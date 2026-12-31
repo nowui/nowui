@@ -1,5 +1,6 @@
 mod assembly;
 mod bounded;
+pub mod candidate;
 mod command;
 mod create;
 pub mod diagnostic;

@@ -512,3 +512,94 @@ test("同步服务拒绝间接借用入口专属投影和递归调用", t => {
   assert.match(loop.message, /递归/)
   assert.equal(fragment(loop.span), "lookupItems")
 })
+
+function candidate(t, plan, scope, rejection) {
+  const directory = mkdtempSync(join(target, "candidate-"))
+  t.after(() => rmSync(directory, { recursive: true }))
+  const source = join(directory, "plan.json")
+  const approved = join(directory, "scope.json")
+  writeFileSync(source, JSON.stringify(plan))
+  writeFileSync(approved, JSON.stringify(scope))
+  const result = spawnSync(compiler, ["--diagnostics=json", "candidate", source, approved], {
+    encoding: "utf8", timeout: 30_000,
+  })
+  if (rejection) {
+    assert.equal(result.status, 2, result.stderr)
+    assert.equal(result.stdout, "")
+    const report = JSON.parse(result.stderr)
+    assert.equal(report.kind, "configuration")
+    assert.match(report.diagnostics[0].message, rejection)
+    return
+  }
+  assert.equal(result.status, 0, result.stderr)
+  const value = JSON.parse(result.stdout)
+  const bytes = JSON.stringify({ ...value, candidateId: "" })
+  assert.equal(value.candidateId, createHash("sha256").update(bytes).digest("hex"))
+  return value
+}
+
+const list = ["list.itemId", "list.name", "list.quantity", "list.version"]
+const one = { operationId: "40eb8e1b-a7cb-46e9-9b43-f10c43d01aa2", input: ["itemId"],
+  output: ["item.itemId", "item.name", "item.quantity", "item.version"] }
+const keys = { operationId: "c2481b3b-533b-49e5-8898-113c770bc1c0", input: ["ids"], output: list }
+const top = { operationId: "f01d9421-b804-40b6-9104-1f38c2a14f93", input: [], output: list }
+const service = { operationId: "7fffbf0a-70f4-4a14-bc2c-80fc1e008f1a", input: ["ids"], output: list }
+
+function approval(plan, operations) {
+  return {
+    providerApplicationId: plan.assembly.application.id,
+    consumerProjectId: JSON.parse(readFileSync(join(sample, "package.json"))).nowui.id,
+    target: "web", buildId: plan.buildId, operations,
+  }
+}
+
+test("候选只交付本次批准的完整投影，隐藏字段来源和服务实现", t => {
+  const reads = plan(join(sample, "apps/reads"))
+  const scope = approval(reads, [one, keys, top])
+  const all = candidate(t, reads, scope)
+  assert.deepEqual(all, candidate(t, reads, { ...scope, operations: [top, keys, one] }))
+  const [get, byIds, first] = all.operations
+  assert.deepEqual(get.input, { kind: "uuid", name: "itemId" })
+  assert.equal(get.output.kind, "nullableObject")
+  assert.deepEqual(byIds.input, { kind: "uuidArray", name: "ids", minItems: 0, maxItems: 100 })
+  assert.deepEqual(first.input, { kind: "none" })
+  assert.equal(first.output.maxItems, 10)
+  const fields = [
+    { name: "itemId", kind: "uuid", nullable: false },
+    { name: "name", kind: "text", nullable: false, maxLength: 80 },
+    { name: "quantity", kind: "integer", nullable: false, min: 0 },
+    { name: "version", kind: "version", nullable: false },
+  ]
+  for (const op of all.operations) assert.deepEqual(op.output.fields, fields)
+
+  const subset = candidate(t, reads, approval(reads, [keys]))
+  assert.deepEqual(subset.operations, [byIds])
+  assert.notEqual(subset.candidateId, all.candidateId)
+  const services = plan(join(sample, "apps/services"))
+  const forwarded = candidate(t, services, approval(services, [service]))
+  assert.deepEqual(forwarded.operations, [{ ...byIds, operationId: service.operationId, name: "itemWebLookup" }])
+  for (const value of [subset, forwarded]) {
+    assert.doesNotMatch(JSON.stringify(value), /itemWebGet|itemWebTop|itemName|lookupItems|modules\/|\.ts"|serviceId|moduleId|"model"/)
+  }
+})
+
+test("候选拒绝错版本、未选操作、缺失或重复的批准路径及无独立恢复能力的命令", t => {
+  const reads = plan(join(sample, "apps/reads"))
+  const scope = approval(reads, [keys])
+  for (const [changes, reason] of [
+    [{ providerApplicationId: scope.consumerProjectId }, /应用/],
+    [{ buildId: reads.revision }, /构建/],
+    [{ target: "app" }, /目标/],
+    [{ consumerProjectId: "" }, /消费工程/],
+    [{ operations: [] }, /未提供/],
+    [{ operations: [keys, keys] }, /重复/],
+    [{ operations: [keys, service] }, /未选用/],
+    [{ operations: [{ ...keys, input: [] }] }, /输入/],
+    [{ operations: [{ ...keys, output: list.slice(1) }] }, /输出/],
+    [{ operations: [{ ...keys, output: [...list, "list.name"] }] }, /重复/],
+    [{ operations: [{ ...keys, output: [...list, "list.extra"] }] }, /未声明/],
+  ]) candidate(t, reads, { ...scope, ...changes }, reason)
+  candidate(t, { ...reads, maxRequestBytes: 1 }, scope, /buildId/)
+  const writes = plan(join(sample, "apps/writes"))
+  candidate(t, writes, approval(writes, [{ operationId: writes.operations[0].id, input: [], output: [] }]), /回执/)
+})
