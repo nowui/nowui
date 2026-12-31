@@ -31,8 +31,26 @@ function checkEnum(use: ApiUse, raw: unknown, models: Models) {
   }
 }
 
+// 同一个币种允许被多个金额共用。按同版投影路径和原字段核对公开别名，不依赖声明先后。
+function checkDecimal(use: ApiUse, item: Record<string, unknown>, currency?: ApiUse) {
+  const spec = use.field.decimal
+  if (!spec || use.role !== "read" || use.join ||
+    item.precision !== spec.precision || item.scale !== spec.scale) {
+    throw new Error("小数候选须直接读取原行并保留总位数和小数位数")
+  }
+  const keys = ["name", "kind", "nullable", "precision", "scale"]
+  if (spec.currency) {
+    keys.push("currency")
+    if (!currency || currency.join || currency.field.id !== spec.currency.fieldId ||
+      use.currencyPaths?.length !== 1 || use.currencyPaths[0] !== currency.path) {
+      throw new Error("金额候选须引用同一行原币种的唯一公开别名")
+    }
+  }
+  if (Object.keys(item).some(key => !keys.includes(key))) throw new Error("小数候选含多余字段")
+}
+
 // 请求限制只影响这一处筛选。相同字段的返回投影仍按原声明核对。
-function checkField(use: ApiUse, item: Record<string, unknown>, models: Models) {
+function checkField(use: ApiUse, item: Record<string, unknown>, models: Models, currency?: ApiUse) {
   const field = use.field
   const local = use.inputConstraint
   if ("default" in item || "createDefault" in item) throw new Error("候选字段不能携带创建默认值")
@@ -40,15 +58,18 @@ function checkField(use: ApiUse, item: Record<string, unknown>, models: Models) 
   if (field.kind === "reference" && (!field.targetKey || use.join || use.role !== "read")) {
     throw new Error("候选外键须直接读取原行并能定位目标主键")
   }
-  const kind = field.kind === "primaryKey" || field.kind === "reference" ? "uuid" : field.kind
+  const kind = field.kind === "primaryKey" || field.kind === "reference" ? "uuid" :
+    field.system?.valueKind === "instant" ? "instant" : field.kind
   if (item.kind !== kind || item.nullable !== (local?.nullable ?? field.nullable)) {
     throw new Error("候选与来源字段类型或可空性不符")
   }
   if (use.role === "read" && "optional" in item) throw new Error("候选输出字段不能省略")
-  if (kind === "instant" && use.join) throw new Error("瞬时值候选须直接读取原行")
-  if (kind === "uuid" || kind === "instant" || kind === "dateOnly" || kind === "timeOnly" || kind === "localDateTime") {
+  if (kind === "decimal") return checkDecimal(use, item, currency)
+  if ("precision" in item || "scale" in item || "currency" in item) throw new Error("只有小数候选能声明精度和币种")
+  if ((kind === "instant" || kind === "currency") && use.join) throw new Error("瞬时值和币种候选须直接读取原行")
+  if (["uuid", "instant", "dateOnly", "timeOnly", "localDateTime", "currency", "version"].includes(kind)) {
     if (use.role !== "read" || Object.keys(item).some(key => !["name", "kind", "nullable"].includes(key))) {
-      throw new Error("键与时间候选只能包含输出名称、类型和可空性")
+      throw new Error("键、时间、币种和版本候选只能包含输出名称、类型和可空性")
     }
     return
   }
@@ -89,7 +110,18 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   const input = record(contract.input)
   const output = record(contract.output)
   const inputs = new Map(entry.uses.filter(u => u.role === "filter" && u.input).map(u => [u.input!.name, u]))
-  const outputs = new Map(entry.uses.filter(u => u.role === "read").map(u => [output.name + "." + u.output, u]))
+  const outputs = new Map<string, ApiUse>()
+  const currencies = new Set<string>()
+  for (const use of entry.uses) {
+    if (use.role !== "read") continue
+    const path = output.name + "." + use.output
+    if (outputs.has(path)) throw new Error("候选输出路径重复")
+    if (use.field.kind === "currency") {
+      if (currencies.has(use.field.id)) throw new Error("同一币种字段不能有多个公开别名")
+      currencies.add(use.field.id)
+    }
+    outputs.set(path, use)
+  }
   function checkFields(fields: unknown, uses: Map<string, ApiUse>, prefix = "") {
     const remaining = new Map(uses)
     for (const raw of list(fields)) {
@@ -98,7 +130,8 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
       const use = remaining.get(path)
       if (!use) throw new Error("候选字段重复或没有同版用途")
       if (use.role === "filter" && item.optional !== use.input?.optional) throw new Error("候选筛选的可省略性不符")
-      checkField(use, item, models)
+      const currency = typeof item.currency === "string" ? uses.get(prefix + item.currency) : undefined
+      checkField(use, item, models, currency)
       remaining.delete(path)
     }
     if (remaining.size) throw new Error("候选缺少同版用途对应的字段")
