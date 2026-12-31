@@ -1,0 +1,107 @@
+import * as ts from "typescript/ast"
+import type { Project } from "typescript/async"
+import type { SourceSpan } from "../facts.js"
+import { Bindings, type Declaration } from "./bindings.js"
+import { readClass, readLink } from "./declarations.js"
+import { readOperation } from "./operations.js"
+import { check, location } from "./source.js"
+import { call, identity, object, Reader } from "./syntax.js"
+
+function members(node: ts.Node) {
+  check(ts.isArrayLiteralExpression(node), node, "请直接列出操作或操作集合，不使用中间数组")
+  return node.elements.map(item => {
+    check(ts.isIdentifier(item), item, "请直接引用具名声明")
+    return item
+  })
+}
+
+function selection(reader: Reader, entry: ts.ExportAssignment) {
+  const args = reader.sdkCall(entry.expression, "application", 1)
+  const operations = object(args[0]!, ["operations"]).get("operations")
+  check(operations, entry, "应用必须显式选择 operations")
+  const selected = new Map<string, ts.Identifier>()
+  for (const item of members(operations.value)) {
+    const key = reader.bindings.symbol(item)
+    check(!selected.has(key), item, "同一集合只能选用一次")
+    selected.set(key, item)
+  }
+  return selected
+}
+
+function moduleInput(bindings: Bindings, declarations: Declaration[], selected: Map<string, ts.Identifier>) {
+  const reader = new Reader(bindings)
+  const classes = []
+  const sets = []
+  const actions = []
+  for (const statement of declarations) {
+    check(!statement.modifiers?.some(item => item.kind !== ts.SyntaxKind.ExportKeyword), statement,
+      "声明不支持装饰器、默认导出或其他修饰符")
+    if (ts.isClassDeclaration(statement)) {
+      classes.push(statement)
+      continue
+    }
+    const variable = statement.declarationList.declarations[0]!
+    check(variable.initializer && !variable.type && ts.isIdentifier(variable.name), variable, "需要直接声明具名常量")
+    const invocation = call(variable.initializer)
+    const name = variable.name.text
+    switch (bindings.sdk(invocation.expression)) {
+      case "Field.via":
+        readLink(reader, name, invocation)
+        break
+      case "api.operations":
+        check(statement.modifiers?.some(item => item.kind === ts.SyntaxKind.ExportKeyword),
+          statement, "模块须具名导出集合")
+        sets.push({ name: variable.name, references: members(call(invocation, 1).arguments[0]!) })
+        break
+      default:
+        actions.push({ statement, name, invocation })
+    }
+  }
+  const models = []
+  const contracts = []
+  for (const declaration of classes) {
+    const result = readClass(reader, declaration)
+    if (result.kind === "model") models.push(result.model)
+    else contracts.push(result.contract)
+  }
+  const operations = actions.map(({ statement, name, invocation }) => readOperation(reader, statement, name, invocation))
+  const byName = new Map(operations.map(operation => [operation.name, operation]))
+  const groups = sets.map(({ name, references }) => {
+    const key = bindings.symbol(name)
+    const use = selected.get(key)
+    selected.delete(key)
+    const members = references.map(item => {
+      const operation = byName.get(bindings.local(item))
+      check(operation, item, "集合只能直接引用本模块的操作")
+      return { id: operation.id, name: operation.name, declaration: operation.span, span: location(item) }
+    })
+    check(members.length, name, "操作集合不能为空")
+    return {
+      name: name.text, span: location(name), moduleId: bindings.workspace.owner(name).identity.id,
+      selectedAt: use ? location(use) : null, members,
+    }
+  })
+  return { groups, models, operations, contracts }
+}
+
+export async function readApplication(project: Project, root: string, entry: string) {
+  const bindings = new Bindings(project, root)
+  const { scopes, application, assembly, lineStarts, revision } = await bindings.read(entry)
+  const selected = selection(new Reader(bindings), application)
+  const modules = []
+  const groups = []
+  for (const [directory, declarations] of scopes) {
+    const owner = bindings.workspace.packages.get(directory)!
+    const { groups: declared, ...scope } = moduleInput(bindings, declarations, selected)
+    groups.push(...declared)
+    modules.push({ moduleId: owner.identity.id, ...scope })
+  }
+  for (const item of selected.values()) {
+    check(false, item, "只能选用具名导出的 api.operations 集合")
+  }
+  const span: SourceSpan = location(application.expression)
+  return {
+    revision, lineStarts, modules,
+    assembly: { ...assembly, application: { id: identity(application), span }, groups },
+  }
+}

@@ -1,5 +1,5 @@
 import * as ts from "typescript/ast"
-import { check, location } from "./bindings.js"
+import { check, location } from "./source.js"
 import { arrow, call, identity, literal, method, object, parameters, type Reader } from "./syntax.js"
 
 function filter(reader: Reader, model: string, input: ts.Identifier, step: ReturnType<typeof method>) {
@@ -94,8 +94,6 @@ function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: 
 
 export function readOperation(reader: Reader, statement: ts.VariableStatement, name: string, invocation: ts.CallExpression) {
   const factory = reader.bindings.sdk(invocation.expression)
-  const exported = reader.bindings.operations.get(name)
-  check(exported, statement, "当前入口未导出该操作")
   check(factory === "api.query" || factory === "api.command", invocation, "仅支持 api.query 或 api.command")
   const isQuery = factory === "api.query"
   const option = isQuery ? "response" : "recovery"
@@ -109,7 +107,7 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   const step = execute.body.statements[0]
   check(step && execute.body.statements.length === 1, execute.body, "execute 只支持一条查询或更新链")
   const operation = {
-    id: identity(statement), name: exported, request: reader.bindings.local(request),
+    id: identity(statement), name, request: reader.bindings.local(request),
     span: location(statement.declarationList.declarations[0]!.name),
   }
   if (isQuery) {

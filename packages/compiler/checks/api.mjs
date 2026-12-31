@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import test from "node:test"
 
@@ -11,7 +11,7 @@ const target = resolve(process.env.CARGO_TARGET_DIR ?? "target")
 const compiler = join(target, "debug", "nowui-compiler")
 
 function compile(project) {
-  const result = spawnSync(compiler, [join(project, "api/tsconfig.json"), "index.ts"], {
+  const result = spawnSync(compiler, [join(project, "tsconfig.json"), "src/main.ts"], {
     encoding: "utf8", timeout: 30_000,
   })
   if (result.error) throw result.error
@@ -28,10 +28,14 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
   const baseline = plan(sample)
   const copy = mkdtempSync(join(target, "api-check-"))
   t.after(() => rmSync(copy, { recursive: true }))
-  for (const file of ["api", "tsconfig.json", "package.json"]) {
-    cpSync(join(sample, file), join(copy, file), { recursive: true })
+  for (const file of ["modules/inventory", "src/main.ts", "tsconfig.json", "package.json"]) {
+    cpSync(join(sample, file), join(copy, file), { recursive: true, filter: file => !file.endsWith("node_modules") })
   }
-  symlinkSync(join(sample, "node_modules"), join(copy, "node_modules"), "junction")
+  mkdirSync(join(copy, "node_modules/@sample"), { recursive: true })
+  for (const name of ["@nowui", "@types"]) {
+    symlinkSync(join(sample, "node_modules", name), join(copy, "node_modules", name), "junction")
+  }
+  symlinkSync(join(copy, "modules/inventory"), join(copy, "node_modules/@sample/inventory"), "junction")
   assert.deepEqual(plan(copy), baseline)
   const bytes = JSON.stringify({ ...baseline, buildId: "" })
   assert.equal(baseline.buildId, createHash("sha256").update(bytes).digest("hex"))
@@ -44,7 +48,7 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
   assert.notEqual(plan(copy).revision, baseline.revision)
   writeFileSync(configFile, config)
 
-  const model = join(copy, "api/model/item.ts")
+  const model = join(copy, "modules/inventory/model/item.ts")
   const source = readFileSync(model, "utf8")
   writeFileSync(model, source.replace("min: 0", "min: 4294967296"))
   const updated = plan(copy)
@@ -53,7 +57,7 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
   assert.equal(item.fields.find(field => field.name === "quantity").min, 4294967296)
   writeFileSync(model, source)
 
-  const update = join(copy, "api/web/item/update.ts")
+  const update = join(copy, "modules/inventory/api/web/item/update.ts")
   const command = readFileSync(update, "utf8")
   writeFileSync(update, command.replace("row.version === item.version", "row.version === row.version"))
   const captured = compile(copy)
@@ -66,4 +70,16 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
   assert.equal(repeated.status, 1)
   assert.equal(repeated.stdout, "")
   assert.match(repeated.stderr, /update\.ts:\d+:\d+ .*行键与旧版本/)
+})
+
+test("两个应用导入同一集合，未选用的应用只保留声明", () => {
+  const enabled = plan(sample)
+  const disabled = plan(join(sample, "apps/disabled"))
+  assert.notEqual(enabled.assembly.application.id, disabled.assembly.application.id)
+  assert.equal(enabled.assembly.groups[0].moduleId, disabled.assembly.groups[0].moduleId)
+  assert.equal(enabled.assembly.groups[0].selectedAt.file, "src/main.ts")
+  assert.equal(disabled.assembly.groups[0].selectedAt, null)
+  assert.equal(enabled.operations.length, 2)
+  assert.deepEqual(disabled.operations, [])
+  assert.deepEqual(disabled.models, [])
 })

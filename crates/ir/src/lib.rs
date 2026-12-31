@@ -22,6 +22,8 @@ pub struct ApiPlan {
     /// 同版 SourceFacts 的输入版本。
     pub revision: String,
     pub max_request_bytes: u32,
+    pub assembly: Assembly,
+    /// 以下仅包含应用选中的操作及实际依赖的模型。
     pub models: Vec<Model>,
     pub operations: Vec<Operation>,
 }
@@ -36,8 +38,9 @@ pub struct SourceSpan {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Model {
+    pub module_id: String,
     pub id: String,
     pub name: String,
     pub table: String,
@@ -80,8 +83,9 @@ pub enum FieldDefault {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Operation {
+    pub module_id: String,
     pub id: String,
     pub name: String,
     pub span: SourceSpan,
