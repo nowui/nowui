@@ -118,7 +118,7 @@ function checkPartialRead(entry: ReturnType<typeof operation>, models: Models) {
 
 function link(entry: ReturnType<typeof operation>, approved: Record<string, unknown>, contract: Record<string, unknown>,
   models: Models) {
-  const command = entry.origin.kind === "command"
+  const command = contract.kind === "command"
   checkPartialRead(entry, models)
   const grouped = "grouped" in entry ? entry.grouped : undefined
   const expected = grouped ? [...queryErrors, grouped.missingError] : command ? commandErrors : queryErrors
@@ -128,11 +128,11 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   }
   const input = record(contract.input)
   const output = record(contract.output)
-  const inputs = command ? commandInputs(entry, contract) :
-    new Map(entry.uses.filter(u => u.role === "filter" && u.input).map(u => [u.input!.name, u]))
+  const write = command ? commandInputs(entry, contract, approved) : undefined
   const group = grouped ? groupedSources(entry, input, output) : undefined
   const totals = entry.origin.kind === "aggregateQuery" ? aggregateSources(entry, input, output) : undefined
-  const inputSites = group?.inputs ?? new Map<string, CandidateSource>(inputs)
+  const filters = new Map(entry.uses.filter(u => u.role === "filter" && u.input).map(u => [u.input!.name, u]))
+  const inputSites = write?.inputs ?? group?.inputs ?? new Map<string, CandidateSource>(filters)
   const outputs = group?.outputs ?? totals?.outputs ?? new Map<string, CandidateSource>()
   function checkFields(fields: unknown, uses: Map<string, ApiUse>, prefix = "") {
     const remaining = new Map(uses)
@@ -175,8 +175,8 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   if (group) {
     projection(group.fields, "list.", "parentPage")
     projection(group.previewFields, group.previewPath + ".", "groupPreview")
-  } else if (command) {
-    checkFields(input.fields, inputs, text(input.name) + ".")
+  } else if (write) {
+    for (const batch of write.branches ?? [write]) checkFields(batch.fields, batch.inputs, batch.prefix)
   } else if (entry.paging) {
     // 每次 whereExists 的外键和条件仅在 uses 中追溯，不能随公开分页合同交付。
     only(input, ["kind", "minPageIndex", "defaultPageIndex", "maxPageIndex", "minPageSize",
@@ -191,14 +191,14 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
       output.maxItems !== entry.paging.maxPageSize) {
       throw new Error("分页候选与原操作的分页合同不符")
     }
-    checkFields(input.fields, inputs)
+    checkFields(input.fields, filters)
     const total = record(output.total)
     only(total, ["name", "kind", "nullable", "min"])
     if (total.name !== "total" || total.kind !== "int64" || total.nullable !== false || total.min !== "0") {
       throw new Error("分页总数须为必填非负 Int64")
     }
     const page = { path: "action.page", span: entry.paging.span }
-    if (inputs.has("pageIndex") || inputs.has("pageSize")) throw new Error("候选筛选不能覆盖分页字段")
+    if (filters.has("pageIndex") || filters.has("pageSize")) throw new Error("候选筛选不能覆盖分页字段")
     inputSites.set("pageIndex", page)
     inputSites.set("pageSize", page)
     outputs.set("total", page)
@@ -222,6 +222,9 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   return {
     contract: structuredClone({ ...kind, input, output, errors: errors.map(text) }),
     input: paths(approved.input, inputSites),
+    ...(write?.branches && { branches: write.branches.map(branch => ({
+      name: branch.name, input: paths(branch.approved, branch.inputs),
+    })) }),
     output: paths(approved.output, outputs),
   }
 }
@@ -248,6 +251,7 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
   const approved = new Map<string, Record<string, unknown>>()
   for (const raw of list(scope.operations)) {
     const selection = record(raw)
+    only(selection, ["operationId", "kind", "input", "branches", "output"])
     const id = text(selection.operationId)
     if (approved.has(id)) throw new Error("候选核对记录中的批准项重复")
     approved.set(id, selection)
@@ -259,7 +263,8 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
     const entry = operations.get(id)
     const selection = approved.get(id)
     if (!selection || !entry || entry.origin.name !== contract.name) throw new Error("候选无法关联获准的根操作")
-    if (entry.origin.kind === "command") {
+    if (!entry.variant && "branches" in selection) throw new Error("只有互斥命令可按分支批准")
+    if (["command", "delete", "variantCommand"].includes(entry.origin.kind)) {
       if (selection.kind !== "command" || contract.kind !== "command") throw new Error("根命令须有明确的写入批准")
     } else if ("kind" in selection || contract.kind !== "query" || "recovery" in contract ||
       !["boundedQuery", "query", "groupedQuery", "aggregateQuery"].includes(entry.origin.kind)) {

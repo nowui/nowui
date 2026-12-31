@@ -960,6 +960,78 @@ test("普通命令候选按根操作单独批准，区分守卫、可选写入�
   reject(c => c.output.fields[1].kind = "int64")
 })
 
+test("删除只批准两项守卫，互斥更新按声明键分别批准同路径的必填字段", async () => {
+  await using dir = await mkdtempDisposable(join(target, "branch-scope-"))
+  const plan = compile(join(sample, "apps/writes"))
+  const { buildId, revision } = plan
+  const remove = { operationId: "831288ac-c2f1-497b-9aa8-04c355282e5c", kind: "command",
+    input: ["items.itemId", "items.version"], output: [] }
+  // 批准次序与 if、else 的顺序相反，不能按下标把同名路径指派给另一支。
+  const adjust = { operationId: "ccb1a7eb-1b1d-4512-a1b7-90f196a4a5d3", kind: "command",
+    input: ["source.sourceType"], output: [], branches: [
+      { name: "memo", input: ["source.items.itemId", "source.items.version", "source.items.memo"] },
+      { name: "quantity", input: ["source.items.itemId", "source.items.version", "source.items.quantity"] },
+    ] }
+  const scope = { providerApplicationId: plan.assembly.application.id, consumerProjectId: randomUUID(),
+    target: "web", buildId, operations: [remove, adjust] }
+  const [file, approved, actual] = ["plan", "scope", "candidate"].map(name => join(dir.path, name + ".json"))
+  writeFileSync(file, JSON.stringify(plan))
+  writeFileSync(approved, JSON.stringify(scope))
+  writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+  const check = lintCandidate(file, approved, actual, 0)
+  const { candidateId, consumerProjectId, target: client } = check.candidate
+  const roots = scope.operations.map(({ operationId }) => ({ operationId }))
+  roots.push({ operationId: plan.operations.find(op => op.action.kind === "create").id })
+  const [deletion, update, create] = new ApiGraph(plan, check).query({ revision, buildId, roots,
+    candidate: { candidateId, consumerProjectId, target: client } }).results
+  assert.equal(create.reason, "operation-not-in-candidate")
+  for (const op of [deletion, update]) {
+    const { contract } = op.candidate
+    assert.equal(contract.kind, "command")
+    assert.equal(contract.recovery, null)
+    assert.deepEqual(contract.output, { kind: "void" })
+    assert.deepEqual(contract.errors, [...queryErrors, "CONFLICT", "COMMIT_UNKNOWN"])
+    assert.ok(op.uses.every(use => use.input.optional === false))
+    assert.equal(op.execution.reason, "no-trace-requested")
+  }
+  assert.equal(deletion.candidate.contract.input.kind, "batchDelete")
+  assert.deepEqual(deletion.candidate.input.map(p => p.path), remove.input)
+  assert.deepEqual(deletion.uses.map(u => [u.role, u.operator, u.permission]),
+    [["key", "equal", "filter"], ["version", "equal", "filter"]])
+  assert.ok(!("recovery" in deletion.batch))
+  assert.deepEqual(update.candidate.input, [{ path: "source.sourceType", source: "action.tag", span: update.variant.tagSpan }])
+  for (const { name, input } of update.candidate.branches) {
+    const branch = update.variant.branches.find(b => b.name === name)
+    const assigned = update.uses.filter(u => u.branchIndex === branch.index)
+    assert.deepEqual(input.map(p => p.path), adjust.branches.find(b => b.name === name).input)
+    assert.deepEqual(input.map(p => p.source), assigned.map(u => u.path))
+    assert.deepEqual(input.map(p => p.span), assigned.map(u => u.input.span))
+    const row = update.candidate.contract.input.branches.find(b => b.name === name).input
+    assert.ok(row.fields.every(field => field.optional === false))
+    assert.equal(row.fields[2].nullable, name === "memo")
+  }
+  for (const change of [
+    d => delete d.recovery,
+    d => d.input.fields[1].optional = true,
+    (_, u) => u.recovery = true,
+    (_, u) => u.input.branches[0].name = "unknown",
+    (_, u) => u.input.branches[1].input.fields[2].optional = true,
+    (_, u) => u.input.branches[0].input = u.input.branches[1].input,
+    (_, u) => u.output = { kind: "list" },
+    (_, u, a) => a.input.push("source.items.itemId"),
+    (_, u, a) => a.branches.pop(),
+    (_, u, a) => a.branches[1].input[2] = "source.items.memo",
+  ]) {
+    const altered = structuredClone(check)
+    change(...altered.candidate.operations, altered.approval.operations[1])
+    altered.evidenceId = digest([plan, altered.approval, altered.candidate])
+    assert.throws(() => new ApiGraph(plan, altered), /命令|候选|批准/)
+  }
+  adjust.branches[1].name = "memo"
+  writeFileSync(approved, JSON.stringify(scope))
+  assert.equal(lintCandidate(file, approved, actual, 2).kind, "configuration")
+})
+
 test("同一候选逐个核对查询与命令的错误清单和回执声明", async () => {
   await using dir = await mkdtempDisposable(join(target, "joint-"))
   const plan = compile(join(sample, "apps/services"))
