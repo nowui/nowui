@@ -1,5 +1,5 @@
 import type { Contract } from "./contracts.js"
-import { maxBatchItems, type Rule } from "./fields.js"
+import { isScalar, maxBatchItems, type Rule } from "./fields.js"
 import { checkSize, maxBytes, maxDepth, parseBody } from "./json.js"
 import { decodeScalar, encodeScalar, invalid } from "./scalar.js"
 
@@ -111,26 +111,33 @@ class Codec {
       rows.push("rule" in item ? this.#field(item.rule, raw, location, depth + 1)
         : this.read(item, raw, location, depth + 1))
     }
-    if (this.#direction === "command" && "fields" in item) checkUpdates(item, rows, path)
+    if (this.#direction === "command" && depth === 2 && "fields" in item) {
+      checkDirectWrites(item, rows, path)
+    }
     return Object.freeze(rows)
   }
 }
 
-// 只有同时声明主键与旧版本的直接更新项才有这一限制。实际赋值仍由编译器核对。
-function checkUpdates(item: Contract<"request" | "response">, rows: unknown[], path: string) {
+// 当前直接映射由编译器保证：主键和版本必填，增量输入与 set 一一对应。
+// 仅匹配的删除合同没有增量输入。嵌套创建项不参与目标去重。
+function checkDirectWrites(item: Contract<"request" | "response">, rows: unknown[], path: string) {
   const fields = Object.entries(item.fields)
-  const key = fields.find(([, field]) => field.kind === "primaryKey")?.[0]
-  const version = fields.find(([, field]) => field.kind === "version")?.[0]
+  const key = fields.find(([, field]) => field.kind === "primaryKey" && !field.isOptional)?.[0]
+  const version = fields.find(([, field]) => field.kind === "version" && !field.isOptional)?.[0]
   if (!key || !version) return
+  const changes = fields.filter(([, field]) => field.isOptional && isScalar(field.rule) &&
+    !["primaryKey", "version", "createdAt", "updatedAt"].includes(field.kind))
   const seen = new Set<string>()
   for (const [i, row] of rows.entries()) {
     const location = path + "[" + i + "]"
-    if (!row || typeof row !== "object") invalid(location, "需要更新项")
+    if (!row || typeof row !== "object") invalid(location, "需要写入项")
     const id = data(row, key, location)
     if (typeof id !== "string" || !Object.hasOwn(row, version)) invalid(location, "需要主键和旧版本")
-    if (seen.has(id)) invalid(location, "批量更新不能重复指定目标记录")
+    if (seen.has(id)) invalid(location, "批量写入不能重复指定目标记录")
     seen.add(id)
-    if (Object.keys(row).length === 2) invalid(location, "至少提供一个待修改字段")
+    if (changes.length && !changes.some(([name]) => Object.hasOwn(row, name))) {
+      invalid(location, "至少提供一个待修改字段")
+    }
   }
 }
 
