@@ -1,0 +1,219 @@
+import type { Declaration, SourceSpan } from "@nowui/compiler"
+import { count, list, record, text } from "./evidence.js"
+import { maxRoots, page, spanKey } from "./locations.js"
+import { collectTraces, execution } from "./trace.js"
+
+export interface ApiQuery {
+  revision: string
+  buildId: string
+  roots: readonly (({ operationId: string; traceId?: string } | { span: SourceSpan }) & { offset?: number })[]
+}
+
+interface FieldOrigin extends Declaration {
+  model: string
+  column: string
+}
+
+interface OperationOrigin extends Declaration {
+  kind: "query" | "command"
+  model: Declaration
+  execute: SourceSpan
+}
+
+/** 每条关系指向本次 IR 的使用位置，权限用途只描述执行所需的条件。 */
+export interface ApiUse {
+  role: "read" | "filter" | "order" | "write" | "key" | "version"
+  path: string
+  span: SourceSpan
+  field: FieldOrigin
+  reference?: SourceSpan
+  join?: { from: FieldOrigin; to: FieldOrigin }
+  input?: { name: string; span: SourceSpan }
+  output?: string
+  operator?: string
+  direction?: string
+}
+
+type Site =
+  | { role: "model" | "field"; declaration: Declaration }
+  | { role: "operation" | "execute" | "source" | "page" | "batch"; operation: OperationOrigin }
+  | { role: "use"; operation: OperationOrigin; use: ApiUse }
+
+function location(raw: unknown): SourceSpan {
+  const value = record(raw)
+  return { file: text(value.file), start: count(value.start), end: count(value.end) }
+}
+
+function declaration(value: Record<string, unknown>): Declaration {
+  return { id: text(value.id), name: text(value.name), span: location(value.span) }
+}
+
+function input(value: Record<string, unknown>) {
+  return { name: text(value.input), span: location(value.inputSpan) }
+}
+
+function model(value: Record<string, unknown>) {
+  const origin = declaration(value)
+  const fields = new Map<string, FieldOrigin>()
+  let key: FieldOrigin | undefined
+  for (const item of list(value.fields)) {
+    const data = record(item)
+    const field = { ...declaration(data), model: origin.name, column: text(data.column) }
+    if (fields.has(field.name)) throw new Error("模型中的字段名重复")
+    fields.set(field.name, field)
+    if (data.kind === "primaryKey") key = field
+  }
+  return { origin, fields, key }
+}
+
+function required<T>(value: T | undefined): T {
+  if (!value) throw new Error("当前计划无法定位所引用的模型或字段")
+  return value
+}
+
+function operation(value: Record<string, unknown>, models: Map<string, ReturnType<typeof model>>) {
+  const action = record(value.action)
+  const base = required(models.get(text(action.model)))
+  const kind = action.kind
+  if (kind !== "query" && kind !== "command") throw new Error("无法解释此操作种类")
+  const origin: OperationOrigin = {
+    ...declaration(value), kind, model: base.origin, execute: location(value.execute),
+  }
+  const uses: ApiUse[] = []
+  if (kind === "command") {
+    function assign(raw: unknown, role: "key" | "version" | "write", path: string) {
+      const item = record(raw)
+      uses.push({
+        role, path, span: location(item.span), input: input(item),
+        field: required(base.fields.get(text(item.field))),
+      })
+    }
+    assign(action.key, "key", "action.key")
+    assign(action.version, "version", "action.version")
+    list(action.set).forEach((item, i) => assign(item, "write", `action.set[${i}]`))
+    const batch = {
+      span: location(action.span), items: text(action.items), minItems: count(action.minItems),
+      maxItems: count(action.maxItems), recovery: text(action.recovery),
+    }
+    return { origin, uses, batch }
+  }
+
+  // 展示、按需筛选和排序各保留一次使用，关联两侧的键都需要 join 权限。
+  function read(raw: unknown, role: "read" | "filter" | "order", path: string) {
+    const item = record(raw)
+    const ref = record(item.field)
+    const target = required(models.get(text(ref.model)))
+    const use: ApiUse = {
+      role, path, span: location(item.span), reference: location(ref.span),
+      field: required(target.fields.get(text(ref.field))),
+    }
+    if (ref.via != null) {
+      use.join = { from: required(base.fields.get(text(ref.via))), to: required(target.key) }
+    } else if (target !== base) throw new Error("跨模型读取缺少关联依据")
+    if (role === "read") use.output = text(item.name)
+    if (role === "filter") {
+      use.input = input(item)
+      use.operator = text(item.operator)
+    }
+    if (role === "order") use.direction = text(item.direction)
+    uses.push(use)
+  }
+  list(action.projection).forEach((item, i) => read(item, "read", `action.projection[${i}]`))
+  list(action.filters).forEach((item, i) => read(item, "filter", `action.filters[${i}]`))
+  list(action.orderBy).forEach((item, i) => read(item, "order", `action.orderBy[${i}]`))
+  const pagination = record(action.page)
+  const paging = {
+    span: location(pagination.span), defaultPageSize: count(pagination.defaultPageSize),
+    maxPageSize: count(pagination.maxPageSize),
+  }
+  return { origin, uses, paging }
+}
+
+/** 一份已获准读取的 ApiPlan 对应一个索引。无需加载业务代码或访问数据库。 */
+export class ApiGraph {
+  readonly #revision: string
+  readonly #buildId: string
+  readonly #maxRequestBytes: number
+  readonly #operations = new Map<string, ReturnType<typeof operation>>()
+  readonly #positions = new Map<string, Site[]>()
+
+  constructor(plan: unknown) {
+    const data = record(plan)
+    this.#revision = text(data.revision)
+    this.#buildId = text(data.buildId)
+    this.#maxRequestBytes = count(data.maxRequestBytes)
+    const models = new Map<string, ReturnType<typeof model>>()
+    for (const raw of list(data.models)) {
+      const entry = model(record(raw))
+      if (models.has(entry.origin.name)) throw new Error("计划中的模型名称重复")
+      models.set(entry.origin.name, entry)
+      this.#bind({ role: "model", declaration: entry.origin }, entry.origin.span)
+      for (const field of entry.fields.values()) {
+        this.#bind({ role: "field", declaration: field }, field.span)
+      }
+    }
+
+    for (const raw of list(data.operations)) {
+      const entry = operation(record(raw), models)
+      const op = entry.origin
+      if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
+      this.#operations.set(op.id, entry)
+      this.#bind({ role: "operation", operation: op }, op.span)
+      this.#bind({ role: "execute", operation: op }, op.execute)
+      this.#bind({ role: "source", operation: op }, op.model.span)
+      if (entry.paging) this.#bind({ role: "page", operation: op }, entry.paging.span)
+      if (entry.batch) this.#bind({ role: "batch", operation: op }, entry.batch.span)
+      for (const use of entry.uses) {
+        this.#bind({ role: "use", operation: op, use }, use.span, use.field.span,
+          use.reference, use.input?.span, use.join?.from.span, use.join?.to.span)
+      }
+    }
+  }
+
+  #bind(site: Site, ...spans: (SourceSpan | undefined)[]) {
+    // 同一条关系的两个端点可能重合，两个独立使用点不能相互去重。
+    const keys = new Set<string>()
+    for (const span of spans) if (span) keys.add(spanKey(span))
+    for (const key of keys) {
+      const sites = this.#positions.get(key)
+      if (sites) sites.push(site)
+      else this.#positions.set(key, [site])
+    }
+  }
+
+  query({ revision, buildId, roots }: ApiQuery, traces: Iterable<unknown> = []) {
+    if (!Array.isArray(roots) || !roots.length || roots.length > maxRoots) {
+      throw new RangeError(`一次查询需要 1 到 ${maxRoots} 个起点`)
+    }
+    const wanted = new Set<string>()
+    if (text(revision) === this.#revision && text(buildId) === this.#buildId) {
+      for (const root of roots) {
+        if ("traceId" in root && this.#operations.has(root.operationId)) wanted.add(text(root.traceId))
+      }
+    }
+    const records = collectTraces(wanted, traces)
+    const results = roots.map((root: ApiQuery["roots"][number]) => {
+      if (revision !== this.#revision) return { kind: "gap" as const, reason: "revision-mismatch" }
+      if (buildId !== this.#buildId) return { kind: "gap" as const, reason: "build-mismatch" }
+      if (("operationId" in root) === ("span" in root)) throw new Error("起点应指定 operationId 或 span")
+      const offset = root.offset ?? 0
+      if ("span" in root) {
+        const sites = this.#positions.get(spanKey(root.span))
+        if (!sites) return { kind: "gap" as const, reason: "span-not-found" }
+        const { items, next } = page(sites, offset)
+        return { kind: "sites" as const, sites: items, ...next }
+      }
+      const entry = this.#operations.get(text(root.operationId))
+      if (!entry) return { kind: "gap" as const, reason: "operation-not-found" }
+      const { items, next } = page(entry.uses, offset)
+      const observed = root.traceId
+        ? execution(entry, buildId, records.get(root.traceId))
+        : { kind: "gap" as const, reason: "no-trace-requested" }
+      return { kind: "operation" as const, ...entry, uses: items, execution: observed, ...next }
+    })
+    return structuredClone({
+      revision: this.#revision, buildId: this.#buildId, maxRequestBytes: this.#maxRequestBytes,
+      coverage: "provided-plan", authorization: "requirements-only", results,
+    })
+  }
+}
