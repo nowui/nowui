@@ -165,6 +165,36 @@ fn validate_aggregate(plan: &ApiPlan, op: &Operation, q: &AggregateQuery) -> Res
     Ok(())
 }
 
+fn validate_values(field: &Field) -> Result<()> {
+    if field.kind == FieldKind::Enum {
+        if field.enum_values.is_empty() {
+            return Err(Error::Plan);
+        }
+        let mut keys = HashSet::new();
+        for value in &field.enum_values {
+            if value.key.is_empty() || value.key.contains('\0') || !keys.insert(&value.key) {
+                return Err(Error::Plan);
+            }
+        }
+    } else if !field.enum_values.is_empty() {
+        return Err(Error::Plan);
+    }
+    if matches!(
+        field.kind,
+        FieldKind::Instant | FieldKind::Int64 | FieldKind::Enum
+    ) && (field.references.is_some()
+        || field.min.is_some()
+        || field.max_length.is_some()
+        || !matches!(
+            (field.nullable, &field.default),
+            (_, None) | (true, Some(FieldDefault::Null))
+        ))
+    {
+        return Err(Error::Plan);
+    }
+    Ok(())
+}
+
 pub fn validate(plan: &ApiPlan) -> Result<()> {
     let mut operations = HashSet::new();
     let mut selected = HashSet::new();
@@ -204,17 +234,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         }
         let mut columns = HashSet::new();
         for column in &table.fields {
-            if column.kind == FieldKind::Instant
-                && (column.references.is_some()
-                    || column.min.is_some()
-                    || column.max_length.is_some()
-                    || !matches!(
-                        (column.nullable, &column.default),
-                        (_, None) | (true, Some(FieldDefault::Null))
-                    ))
-            {
-                return Err(Error::Plan);
-            }
+            validate_values(column)?;
             if column.id.is_empty()
                 || !field_ids.insert(&column.id)
                 || !columns.insert(&column.column)
@@ -297,6 +317,15 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
     Ok(())
 }
 
+// CHECK 不能使用绑定参数。只引用已经校验的声明键，按键排序消除源码重排差异。
+fn enum_literals(mut keys: Vec<&str>) -> String {
+    keys.sort_unstable();
+    keys.into_iter()
+        .map(postgres_protocol::escape::escape_literal)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn definition(field: &Field) -> Result<String> {
     let name = quote(&field.column);
     let kind = match field.kind {
@@ -318,6 +347,12 @@ fn definition(field: &Field) -> Result<String> {
                 .unwrap_or(-MAX_SAFE_INTEGER)
                 .max(-MAX_SAFE_INTEGER);
             format!("bigint CHECK ({name} BETWEEN {min} AND {MAX_SAFE_INTEGER})")
+        }
+        FieldKind::Int64 => "bigint".to_owned(),
+        FieldKind::Enum => {
+            let literals =
+                enum_literals(field.enum_values.iter().map(|v| v.key.as_str()).collect());
+            format!(r#"text COLLATE "C" CHECK ({name} IN ({literals}))"#)
         }
         FieldKind::Instant => format!(
             "timestamptz(6) CHECK ({name} >= TIMESTAMPTZ '0001-01-01 00:00:00+00'
@@ -439,5 +474,19 @@ impl Api {
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         conn.release();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::enum_literals;
+
+    #[test]
+    fn enum_literals_preserve_distinct_keys_and_quote_special_characters() {
+        let keys = vec!["😀", "甲", "a", "A", "a'b", r"a\b"];
+        assert_eq!(
+            enum_literals(keys),
+            r"'A', 'a', 'a''b',  E'a\\b', '甲', '😀'"
+        );
     }
 }

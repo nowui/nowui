@@ -61,6 +61,12 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 瞬时值使用 [`timestamptz(6)`](https://www.postgresql.org/docs/19/datatype-datetime.html)。输入只接受 `YYYY-MM-DDTHH:mm:ss.ffffffZ`，年份限 0001 到 9999。驱动以带时区的时间类型绑定，查询和写入回读统一按 UTC [输出六位微秒](https://www.postgresql.org/docs/19/functions-formatting.html)。可空字段才允许显式 `null`。创建时省略带空值默认的字段才使用默认值，更新时省略字段保留原值。
 
+**枚举和有符号长整数**
+
+枚举键按解码后的字符串原样比较，区分大小写和 Unicode 序列。空键、含 U+0000 的键、重复键或空集合会阻止计划装入。空库初始化使用 PostgreSQL 的 [`C` 排序规则](https://www.postgresql.org/docs/19/collation.html)和 `CHECK` 约束。声明键排序后逐个引用，调换声明顺序不改变约束。请求值仍用绑定参数。投影别名只改变响应名称，授权与执行记录沿用源字段。声明的合法键不代表任何行已存入这些值，删除键之前还要核对存量、任务和消费者。
+
+`Int64` 存为 `bigint`，支持 −9223372036854775808 到 9223372036854775807。传输用规范十进制字符串，拒绝 JSON 数字、正号、前导零、负零和越界值。可空列的 JSON `null` 对应 SQL NULL。读结果和写入逐项回读都保留十进制字符串。版本字段仍要求正数。
+
 请求从进入服务到数据库准入只记录实际到达的位置。旧记录若既无状态也无报告编号，原因未知。状态、编号和放行结论互相矛盾时应报告证据冲突，不从 HTTP 状态码补推。
 
 | `verificationStatus` | 采集位置 | 其他字段 |
