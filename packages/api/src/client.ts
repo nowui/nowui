@@ -3,9 +3,10 @@ import type { decodeDecimal } from "./decimal.js"
 import { checkSize, readResponse } from "./json.js"
 import { booleanValue, currency, data, enumValue, integer, invalid, key, plain, queryErrors, text } from "./wire.js"
 
-export type Filter = { name: string, optional: boolean, nullable: boolean } & (
-  | { kind: "uuid" | "boolean" }
-  | { kind: "text", maxLength: number }
+export type Filter = { name: string, optional: boolean } & (
+  | { kind: "uuid", nullable: false }
+  | { kind: "boolean", nullable: boolean }
+  | { kind: "text", nullable: boolean, maxLength: number }
 )
 
 export type Page = {
