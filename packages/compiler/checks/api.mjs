@@ -2146,6 +2146,24 @@ test("重读复合键集合须重新核对同项来源、唯一组、结果容�
   ]) rejectUniqueEdit(copy, baseline, edit, reason, "uniqueSet")
 })
 
+test("唯一键各项的比较和请求声明不能重叠，判空也不能借用等值位置", t => {
+  const copy = copyProject(t, ["apps/links", "apps/runs"])
+  const links = plan(join(copy, "apps/links"))
+  for (const kind of ["uniqueOne", "uniqueSet"]) {
+    rejectUniqueEdit(copy, links, ({ keys: [first, second] }) => {
+      const { span, fieldSpan, inputSpan } = first
+      Object.assign(second, { span, fieldSpan, inputSpan })
+    }, /等值的源码范围不能重叠/, kind)
+    rejectUniqueEdit(copy, links, ({ keys: [first, second] }) => {
+      second.sourceSpan.start = first.sourceSpan.end - 1
+    }, /声明来源不能重叠/, kind)
+  }
+  const runs = plan(join(copy, "apps/runs"))
+  rejectUniqueEdit(copy, runs, ({ predicate, keys: [key] }) => {
+    predicate.span.start = predicate.fieldSpan.start = key.span.end - 1
+  }, /空值比较.*重叠/)
+})
+
 test("单字段唯一组按实际外键判定，普通索引、错源和可空列不能代替", t => {
   const { copy, project, file, source, sourceId } = linksProject(t)
   removeOperation(copy, "links.ts", "groupLinkWebByKeys")

@@ -226,6 +226,10 @@ fn contains(outer: &SourceSpan, inner: &SourceSpan) -> bool {
         && inner.end <= outer.end
 }
 
+fn overlaps(left: &SourceSpan, right: &SourceSpan) -> bool {
+    left.file == right.file && left.start < right.end && right.start < left.end
+}
+
 pub fn check_plan(model: &Model, op: &Operation, query: &BoundedQuery) -> Result<()> {
     let (keys, predicate, group_span, where_span) = match &query.bound {
         ReadBound::UniqueOne {
@@ -328,7 +332,8 @@ fn check_positions(
     {
         return Err(error(where_span, "唯一键条件须属于本次读取"));
     }
-    for key in keys {
+    // 键序来自声明，与源码顺序无关。每组至多 32 项，只比较彼此独立的范围。
+    for (index, key) in keys.iter().enumerate() {
         if !contains(where_span, &key.span)
             || !contains(&key.span, &key.field_span)
             || !contains(&key.span, &key.input_span)
@@ -340,15 +345,28 @@ fn check_positions(
         {
             return Err(error(&key.span, "唯一键等值与输入来源位置不符"));
         }
+        for previous in &keys[..index] {
+            if overlaps(&previous.span, &key.span) {
+                return Err(error(&key.span, "不同唯一键等值的源码范围不能重叠"));
+            }
+            if overlaps(&previous.source_span, &key.source_span) {
+                return Err(error(&key.source_span, "不同请求字段的声明来源不能重叠"));
+            }
+        }
     }
     if let Some(KeyPredicate::IsNull {
         span, field_span, ..
     }) = predicate
-        && (!contains(where_span, span)
-            || !contains(span, field_span)
-            || field_span.start != span.start)
     {
-        return Err(error(span, "条件唯一的空值比较位置不符"));
+        if !contains(where_span, span)
+            || !contains(span, field_span)
+            || field_span.start != span.start
+        {
+            return Err(error(span, "条件唯一的空值比较位置不符"));
+        }
+        if keys.iter().any(|key| overlaps(&key.span, span)) {
+            return Err(error(span, "空值比较与唯一键等值的源码范围不能重叠"));
+        }
     }
     Ok(())
 }
