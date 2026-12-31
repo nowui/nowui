@@ -31,13 +31,27 @@ fn valid_projection(fields: &[Projection], extra: &[&str]) -> bool {
             .all(|name| valid_name(name) && names.insert(name))
 }
 
-fn validate_read(plan: &ApiPlan, fields: &[Projection], order: &[OrderBy]) -> Result<()> {
+fn validate_read(
+    plan: &ApiPlan,
+    fields: &[Projection],
+    order: &[OrderBy],
+    nullable_order_on: Option<&Model>,
+) -> Result<()> {
     decimal::projection(plan, fields)?;
     for term in order {
         let table = model(plan, &term.field.model)?;
         let column = super::field(table, &term.field.field)?;
         decimal::reject_non_projection(column)?;
-        if column.nullable || column.kind == FieldKind::Boolean {
+        if column.kind == FieldKind::Boolean {
+            return Err(Error::Plan);
+        }
+        // 只有根分页和有界列表能按本表可空列排序。关联键为空时内连接会丢失主行。
+        if let Some(base) = nullable_order_on {
+            let via = super::read::relation(base, table, term.field.via.as_deref())?;
+            if via.is_some_and(|key| key.nullable || column.nullable) {
+                return Err(Error::Plan);
+            }
+        } else if column.nullable {
             return Err(Error::Plan);
         }
     }
@@ -148,13 +162,28 @@ fn validate_bound(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
         super::field(table, &reference.field)?;
     }
     let last = query.order_by.last();
-    if last.is_some_and(|term| term.field.field != pk.name) {
+    let declaration = op
+        .service_calls
+        .last()
+        .map_or(&op.span, |call| &call.declaration);
+    if last.is_some_and(|term| term.field.field != pk.name)
+        || nowui_ir::invalid_order_span(&query.order_by, declaration, &op.execute).is_some()
+    {
         return Err(Error::Plan);
     }
     let capacity = |required| {
         query
             .result_max_items
             .is_some_and(|n| (required..=input::MAX_ITEMS as u32).contains(&n))
+    };
+    // 排序不能借用同一次集合筛选的位置。
+    let before_order = |site: &SourceSpan| {
+        query.order_by.first().is_none_or(|first| {
+            site.file == declaration.file
+                && declaration.end <= site.start
+                && site.start < site.end
+                && site.end <= first.span.start
+        })
     };
     let valid = match &query.bound {
         ReadBound::One { key } => {
@@ -181,6 +210,8 @@ fn validate_bound(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
             key.field == pk.name
                 && key.input_constraint.is_none()
                 && valid_name(&key.input)
+                && before_order(&key.span)
+                && before_order(&key.input_span)
                 && *max_items > 0
                 && min_items <= max_items
                 && capacity(*max_items)
@@ -191,23 +222,42 @@ fn validate_bound(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
             max_items,
             keys,
             group_span,
+            where_span,
             ..
         } => {
             validate_unique_group(table, keys, None, group_span)?;
             op.service_calls.is_empty()
                 && keys.len() >= 2
+                && before_order(where_span)
                 && valid_name(items)
                 && *max_items > 0
                 && min_items <= max_items
                 && capacity(*max_items)
                 && matches!(query.order_by.as_slice(), [term] if term.direction == Direction::Asc)
         }
-        ReadBound::Limit { limit, .. } => last.is_some() && *limit > 0 && capacity(*limit),
+        ReadBound::Limit { limit, span } => {
+            last.is_some_and(|term| term.field.span.end <= span.start)
+                && span.file == op.execute.file
+                && span.start < span.end
+                && span.end <= op.execute.start
+                && *limit > 0
+                && capacity(*limit)
+        }
     };
     if !valid {
         return Err(Error::Plan);
     }
-    Ok(())
+    let nullable = op.service_calls.is_empty()
+        && matches!(
+            query.bound,
+            ReadBound::KeySet { .. } | ReadBound::Limit { .. }
+        );
+    validate_read(
+        plan,
+        &query.projection,
+        &query.order_by,
+        nullable.then_some(table),
+    )
 }
 
 // 当前命令只交付直接取自目标行的主键，更新还须交付同一行的实际新版本。
@@ -493,29 +543,26 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         }
         match &op.action {
             Action::AggregateQuery(q) => validate_aggregate(plan, op, q)?,
-            Action::BoundedQuery(q) => {
-                validate_bound(plan, op, q)?;
-                validate_read(plan, &q.projection, &q.order_by)?;
-            }
+            Action::BoundedQuery(q) => validate_bound(plan, op, q)?,
             Action::Query(q) => {
                 let parent = action_model(plan, op, &q.model)?;
                 let last = &q.order_by.last().ok_or(Error::Plan)?.field;
                 if !op.service_calls.is_empty()
                     || q.page.span != op.execute
-                    || op.span.file != op.execute.file
                     || !valid_page(&q.page)
                     || !valid_projection(&q.projection, &[])
                     || q.order_by.len() > 32
                     || last.via.is_some()
                     || last.model != parent.name
                     || last.field != primary_key(parent)?.name
+                    || nowui_ir::invalid_order_span(&q.order_by, &op.span, &op.execute).is_some()
                     // 请求对象的 64 个键中为页码和页长保留两个。
                     || q.filters.len() > 62
                     || q.invalid_filter_span().is_some()
                 {
                     return Err(Error::Plan);
                 }
-                validate_read(plan, &q.projection, &q.order_by)?;
+                validate_read(plan, &q.projection, &q.order_by, Some(parent))?;
                 // 同一输入只消费一次，不能被分页或另一个筛选先取走而跳过限制。
                 let mut inputs = HashSet::from(["pageIndex", "pageSize", "cursor"]);
                 for filter in &q.filters {
@@ -567,8 +614,8 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 {
                     return Err(Error::Plan);
                 }
-                validate_read(plan, &q.projection, &q.order_by)?;
-                validate_read(plan, &q.preview.projection, &q.preview.order_by)?;
+                validate_read(plan, &q.projection, &q.order_by, None)?;
+                validate_read(plan, &q.preview.projection, &q.preview.order_by, None)?;
                 let child = model(plan, &q.child_model)?;
                 let sum = super::field(child, &q.aggregate.sum.field)?;
                 if sum.kind != FieldKind::Integer || sum.nullable {
