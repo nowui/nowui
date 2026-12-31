@@ -471,7 +471,7 @@ fn validate_system_fields(table: &Model) -> Result<()> {
 
 pub fn validate(plan: &ApiPlan) -> Result<()> {
     let mut operations = HashSet::new();
-    let mut selected = HashSet::new();
+    let mut selected = HashMap::new();
     for group in plan
         .assembly
         .groups
@@ -479,7 +479,8 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         .filter(|g| g.selected_at.is_some())
     {
         for member in &group.members {
-            if !selected.insert((&group.module_id, &member.id)) {
+            let key = (&group.module_id, &member.id);
+            if selected.insert(key, member).is_some() {
                 return Err(Error::Plan);
             }
         }
@@ -550,7 +551,8 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         keys::validate(table, primary.ok_or(Error::Plan)?)?;
     }
     for op in &plan.operations {
-        if !operations.insert(&op.id) || !selected.contains(&(&op.module_id, &op.id)) {
+        let member = selected.get(&(&op.module_id, &op.id)).ok_or(Error::Plan)?;
+        if !operations.insert(&op.id) || member.name != op.name || member.declaration != op.span {
             return Err(Error::Plan);
         }
         match &op.action {
