@@ -174,6 +174,7 @@ export class ApiGraph {
       checkSelection(this.#assembly.members.get(op.id), op)
       if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
       if (calls.length) {
+        if (op.kind === "query") throw new Error("分页须由根操作直接执行")
         if (entry.variant) throw new Error("互斥命令不支持服务转调")
         if (entry.bounded && "group" in entry.bounded.bound) throw new Error("按唯一组合读取不支持服务转调")
         if (entry.result) throw new Error("服务转调的命令不支持返回结果")
@@ -275,7 +276,8 @@ export class ApiGraph {
         if (use.role === "filter" && !result) use.conditionIndex = conditionIndex++
         const site: FieldSite = { role: "use", operation: op, use }
         const branch = use.branchIndex === undefined ? undefined : entry.variant?.branches[use.branchIndex]
-        if (use.field.system || use.inputConstraint || use.input?.sourceSpan || branch || result) {
+        const pageInput = op.kind === "query" && use.role === "filter" && use.input !== undefined
+        if (use.field.system || pageInput || use.inputConstraint || use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
           const owner = required(this.#models.get(use.field.modelId))
           required(owner.details.get(use.field.id)).items.push(site)
