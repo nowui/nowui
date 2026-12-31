@@ -3,25 +3,49 @@ import { invalid } from "./scalar.js"
 const utf8 = new TextEncoder()
 export const maxBytes = 256 * 1024
 export const maxDepth = 12
+export const maxResponseItems = 1024
 
 export function checkSize(text: string) {
   if (text.length > maxBytes || utf8.encode(text).length > maxBytes) invalid("body", "请求或响应超过 256 KiB")
+}
+
+// HTTP 传输层保留原始字段和值，调用方仍需按本次操作的响应合同核对。
+export async function readResponse(response: globalThis.Response): Promise<unknown> {
+  if (!response.body) {
+    if (response.status === 204) return undefined
+    invalid("body", "缺少响应正文")
+  }
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+  let size = 0
+  let text = ""
+  for await (const chunk of response.body) {
+    size += chunk.byteLength
+    if (size > maxBytes) invalid("body", "响应超过 256 KiB")
+    text += decoder.decode(chunk, { stream: true })
+  }
+  return parseBody(text + decoder.decode())
 }
 
 // JSON.parse 会合并重复属性并先把数字转换为浮点数。在此之前只核对原文边界。
 // 完整 JSON 语法、转义和最终的值仍交给标准解析器。
 export function parseBody(text: string): unknown {
   checkSize(text)
-  const objects: Set<string>[] = []
-  let depth = 0
+  // 对象保存已解码的键。数组只累计元素个数。
+  const stack: (Set<string> | null)[] = []
+  let items = 0
   for (let i = 0; i < text.length; i++) {
     const token = text[i]
     if (token === "{" || token === "[") {
-      if (++depth > maxDepth) invalid("body", "嵌套过深")
-      if (token === "{") objects.push(new Set())
+      if (stack.length >= maxDepth) invalid("body", "嵌套过深")
+      stack.push(token === "{" ? new Set() : null)
+      if (token === "[") {
+        while (/\s/.test(text[i + 1] ?? "")) i++
+        if (text[i + 1] !== "]") items++
+      }
     } else if (token === "}" || token === "]") {
-      depth--
-      if (token === "}") objects.pop()
+      stack.pop()
+    } else if (token === "," && stack.at(-1) === null) {
+      items++
     } else if (token === '"') {
       const start = i++
       while (i < text.length && text[i] !== '"') {
@@ -32,7 +56,7 @@ export function parseBody(text: string): unknown {
       while (next < text.length && /\s/.test(text[next]!)) next++
       if (text[next] === ":") {
         const key: string = JSON.parse(text.slice(start, i + 1))
-        const keys = objects.at(-1)
+        const keys = stack.at(-1)
         if (!keys || keys.size >= 64 || keys.has(key)) invalid("body", "重复键或对象字段过多")
         keys.add(key)
       }
@@ -44,6 +68,7 @@ export function parseBody(text: string): unknown {
         invalid("body", "普通数字必须是安全整数字面量")
       }
     }
+    if (items > maxResponseItems) invalid("body", "响应数组累计项数超限")
   }
   return JSON.parse(text)
 }

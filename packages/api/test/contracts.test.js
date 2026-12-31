@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Decimal, Instant } from "@nowui/core"
-import { api, Field, Model, Request, Response } from "@nowui/api"
+import { api, Field, Model, readResponse, Request, Response } from "@nowui/api"
 
 function unexpected() {
   assert.fail("SDK 不应执行声明中的回调")
@@ -96,4 +96,36 @@ test("游标分页只接受游标合同，局部上限不能小于默认值", ()
   assert.throws(() => read.encodeInput({ pageSize: 6 }), /页长/)
   assert.throws(() => read.encodeInput({ pageIndex: 1 }), /合同外/)
   assert.equal(read.decodeOutput('{"list":[],"next":null}').next, null)
+})
+
+test("传输层按字节读取，超限停止，保留跨分块的 UTF-8 字符", async () => {
+  const bytes = new TextEncoder().encode('{"name":"甲","version":"9007199254740993"}')
+  const split = new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, 10))
+      controller.enqueue(bytes.slice(10))
+      controller.close()
+    }
+  })
+  assert.deepEqual(await readResponse(new globalThis.Response(split)), { name: "甲", version: "9007199254740993" })
+  await assert.rejects(readResponse(new globalThis.Response(new Uint8Array([34, 0xff, 34]))), TypeError)
+
+  let stopped = false
+  const large = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(256 * 1024))
+      controller.enqueue(new Uint8Array(1))
+    },
+    cancel() { stopped = true }
+  })
+  await assert.rejects(readResponse(new globalThis.Response(large)), /256 KiB/)
+  assert.ok(stopped)
+})
+
+test("传输层嵌套数组共享项数预算，字符串内的符号不参与计数", async () => {
+  const body = count => new globalThis.Response(JSON.stringify({
+    name: '["}],', rows: [{ children: Array(count).fill(0) }], empty: []
+  }))
+  assert.equal((await readResponse(body(1023))).rows[0].children.length, 1023)
+  await assert.rejects(readResponse(body(1024)), /累计项数/)
 })
