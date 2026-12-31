@@ -3,12 +3,15 @@ import { keyGroups } from "./model-keys.js"
 import { check, fail, location } from "./source.js"
 import { arrow, call, identity, literal, method, object, type Reader } from "./syntax.js"
 
-function options(node: ts.Node | undefined, allowed: string[]) {
-  const values = new Map<string, ReturnType<typeof literal>>()
-  if (node) {
-    for (const [name, { value }] of object(node, allowed)) values.set(name, literal(value))
-  }
-  return values
+type Properties = ReturnType<typeof object>
+
+function options(node: ts.Node | undefined, allowed: string[]): Properties {
+  return node ? object(node, allowed) : new Map()
+}
+
+function option(settings: Properties, key: string) {
+  const property = settings.get(key)
+  return property && literal(property.value)
 }
 
 function positive(value: unknown, node: ts.Node): number {
@@ -16,12 +19,38 @@ function positive(value: unknown, node: ts.Node): number {
   return value
 }
 
-function nullableDefault(settings: ReturnType<typeof options>, node: ts.Node) {
-  const nullable = settings.has("nullable") ? settings.get("nullable") : false
+function nullableDefault(settings: Properties, node: ts.Node) {
+  const nullable = settings.has("nullable") ? option(settings, "nullable") : false
   check(typeof nullable === "boolean", node, "nullable 必须是布尔值")
-  const initial = settings.get("default")
+  const initial = option(settings, "default")
   check(initial === undefined || initial === null && nullable, node, "当前仅支持可空字段的 null 创建默认值")
   return { nullable, default: initial === null ? "null" : undefined }
+}
+
+function decimalField(node: ts.Node, members: Properties) {
+  const settings = object(node, ["precision", "scale", "currency", "nullable", "default"])
+  function digits(name: string, min: number, max: number) {
+    const item = settings.get(name)?.value
+    const message = `${name} 须为 ${min} 至 ${max} 的十进制整数常量`
+    check(item && ts.isNumericLiteral(item), item ?? node, message)
+    // 先核对原文字面量，防止小数或指数经 Number 转换后碰巧成为整数。
+    const raw = item.getText().replaceAll("_", "")
+    check(/^(0|[1-9][0-9]{0,3})$/.test(raw), item, message)
+    const value = Number(raw)
+    check(value >= min && value <= max, item, message)
+    return value
+  }
+  const precision = digits("precision", 1, 1000)
+  const scale = digits("scale", 0, precision)
+  const source = settings.get("currency")?.value
+  let currency
+  if (source) {
+    check(ts.isStringLiteral(source), source, "currency 须直接写本模型的币种字段名")
+    const member = members.get(source.text)
+    check(member, source, "找不到本模型的币种字段")
+    currency = { fieldId: identity(member.node), span: location(source) }
+  }
+  return { decimal: { precision, scale, currency }, ...nullableDefault(settings, node) }
 }
 
 function enumValues(node: ts.Node) {
@@ -33,7 +62,7 @@ function enumValues(node: ts.Node) {
   })
 }
 
-function modelField(reader: Reader, name: string, node: ts.Node, value: ts.Node) {
+function modelField(reader: Reader, members: Properties, name: string, node: ts.Node, value: ts.Node) {
   const invocation = call(value)
   const args = invocation.arguments
   const field = { name, id: identity(node), span: location(node) }
@@ -50,12 +79,13 @@ function modelField(reader: Reader, name: string, node: ts.Node, value: ts.Node)
     case "Field.text": {
       call(value, 1)
       const settings = options(args[0], ["maxLength", "nullable", "default"])
-      const maxLength = positive(settings.get("maxLength"), value)
+      const maxLength = positive(option(settings, "maxLength"), value)
       return { ...field, kind: "text", maxLength, ...nullableDefault(settings, value) }
     }
     case "Field.integer": {
       check(args.length <= 1, value, "整数仅支持一组约束")
-      const min = options(args[0], ["min"]).get("min")
+      const settings = options(args[0], ["min"])
+      const min = option(settings, "min")
       check(min === undefined || typeof min === "number", value, "min 必须是安全整数")
       return { ...field, kind: "integer", min }
     }
@@ -64,6 +94,12 @@ function modelField(reader: Reader, name: string, node: ts.Node, value: ts.Node)
       const settings = options(args[1], ["nullable", "default"])
       return { ...field, kind: "enum", enumValues: enumValues(args[0]!), ...nullableDefault(settings, value) }
     }
+    case "Field.currency":
+      call(value, 0)
+      return { ...field, kind: "currency" }
+    case "Field.decimal":
+      call(value, 1)
+      return { ...field, kind: "decimal", ...decimalField(args[0]!, members) }
     case "Field.int64":
     case "Field.dateOnly":
     case "Field.timeOnly":
@@ -75,7 +111,8 @@ function modelField(reader: Reader, name: string, node: ts.Node, value: ts.Node)
     }
     case "Field.boolean": {
       check(args.length <= 1, value, "布尔字段仅支持一组约束")
-      const initial = options(args[0], ["default"]).get("default")
+      const settings = options(args[0], ["default"])
+      const initial = option(settings, "default")
       check(initial === undefined || typeof initial === "boolean", value, "布尔默认值必须是布尔字面量")
       return { ...field, kind: "boolean", default: initial === undefined ? undefined : { boolean: initial } }
     }
@@ -156,7 +193,8 @@ export async function readClass(reader: Reader, node: ts.ClassDeclaration) {
   const page = factory === "Request.page" ? pageOptions(reader, invocation) : undefined
   const constraints = factory === "Model" ? invocation.arguments[1] : undefined
   if (!page) call(invocation, constraints ? 2 : 1)
-  const entries = [...object(invocation.arguments[0]!)]
+  const members = object(invocation.arguments[0]!)
+  const entries = [...members]
   if (page) check(entries.length, invocation, "没有自定义筛选时不能声明空分页请求类",
     "在操作中直接写 request: Request.page({})，如已配置页长，请保留第二个参数。")
   const name = node.name.text
@@ -164,7 +202,7 @@ export async function readClass(reader: Reader, node: ts.ClassDeclaration) {
   if (factory === "Model") {
     const columns = new Map<string, string>()
     const fields = entries.map(([key, { node, value }]) => {
-      const field = modelField(reader, key, node, value)
+      const field = modelField(reader, members, key, node, value)
       if (constraints) {
         check(ts.isPropertyAssignment(node), node, "请直接声明持久字段")
         columns.set(reader.bindings.symbol(node.name), field.id)

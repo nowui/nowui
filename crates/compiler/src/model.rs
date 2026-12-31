@@ -52,7 +52,35 @@ pub fn register(ids: &mut HashSet<String>, id: &str, span: &SourceSpan) -> Resul
     Ok(id)
 }
 
-fn check_values(field: &Field) -> Result<()> {
+fn check_values(model: &Model, field: &Field) -> Result<()> {
+    if field.kind == FieldKind::Decimal {
+        let spec = field
+            .decimal
+            .as_ref()
+            .ok_or_else(|| error(&field.span, "小数缺少精度声明"))?;
+        if !(1..=1000).contains(&spec.precision) || spec.scale > spec.precision {
+            return Err(error(
+                &field.span,
+                "小数总位数须在 1 至 1000 之间，小数位数不能超过总位数",
+            ));
+        }
+        if let Some(currency) = &spec.currency
+            && !model
+                .fields
+                .iter()
+                .any(|f| f.id == currency.field_id && f.kind == FieldKind::Currency)
+        {
+            return Err(error(
+                &currency.span,
+                "金额须绑定本模型用 Field.currency() 声明的币种字段",
+            ));
+        }
+    } else if field.decimal.is_some() {
+        return Err(error(&field.span, "只有小数字段可以声明精度和币种来源"));
+    }
+    if field.kind == FieldKind::Currency && (field.nullable || field.default.is_some()) {
+        return Err(error(&field.span, "币种字段必须非空且不得设置默认值"));
+    }
     if field.kind == FieldKind::Enum {
         if field.enum_values.is_empty() {
             return Err(error(&field.span, "枚举必须声明至少一个键"));
@@ -77,6 +105,8 @@ fn check_values(field: &Field) -> Result<()> {
             | FieldKind::Instant
             | FieldKind::Int64
             | FieldKind::Enum
+            | FieldKind::Decimal
+            | FieldKind::Currency
     ) {
         if field.min.is_some() || field.max_length.is_some() || field.references.is_some() {
             return Err(error(
@@ -95,7 +125,7 @@ fn check_values(field: &Field) -> Result<()> {
 
 pub fn check_model(model: &Model) -> Result<()> {
     for field in &model.fields {
-        check_values(field)?;
+        check_values(model, field)?;
     }
     if model.unique.is_empty() && model.indexes.is_empty() {
         return Ok(());
@@ -231,6 +261,7 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                 column,
                 kind: field.kind,
                 enum_values: field.enum_values.clone(),
+                decimal: field.decimal.clone(),
                 references: field.references.clone(),
                 nullable: field.nullable,
                 max_length: field.max_length,
@@ -249,6 +280,7 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
             column: "version".into(),
             kind: FieldKind::Version,
             enum_values: Vec::new(),
+            decimal: None,
             references: None,
             nullable: false,
             max_length: None,

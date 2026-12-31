@@ -511,6 +511,19 @@ fn index(plan: &ApiPlan) -> Index {
                 keys.sort_unstable();
                 entry.properties.insert("enumValues", json!(keys));
             }
+            if let Some(spec) = &field.decimal {
+                entry.properties.insert(
+                    "decimal",
+                    json!({
+                        "precision": spec.precision, "scale": spec.scale
+                    }),
+                );
+                if let Some(currency) = &spec.currency {
+                    entry
+                        .properties
+                        .insert("currencyFieldId", json!(currency.field_id));
+                }
+            }
             entry.properties.extend([
                 ("name", json!(field.name)),
                 ("column", json!(field.column)),

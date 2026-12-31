@@ -163,7 +163,7 @@ test("区分原字段改名和同名换身份，缺少发布与部署证据时�
   writeFileSync(file, source.replace("maxLength: 512", "maxLength: 256"))
   const { migration } = compare(copy, baseline, plan(copy))
   assert.equal(migration.proposals[0].kind, "constraintTightened")
-  assert.ok(migration.unsupported.includes("decimalPrecision"))
+  assert.ok(migration.unsupported.includes("decimalDataPreflight"))
 })
 
 function testEvidence(copy, baseline) {

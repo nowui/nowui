@@ -89,6 +89,15 @@ impl input::Parameter {
         optional: bool,
         span: &SourceSpan,
     ) -> Result<()> {
+        if matches!(
+            field.kind,
+            nowui_ir::FieldKind::Decimal | nowui_ir::FieldKind::Currency
+        ) {
+            return Err(error(
+                span,
+                "小数和币种当前只支持读取投影，尚不支持筛选或写入",
+            ));
+        }
         let source = self
             .source
             .as_ref()

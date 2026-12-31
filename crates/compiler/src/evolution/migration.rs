@@ -99,6 +99,13 @@ fn time_kind(value: &Value) -> bool {
     )
 }
 
+/// 两个方向都要容纳原值。总位数增加也可能挤掉整数位。
+fn decimal_capacity(spec: &Value) -> Option<(u64, u64)> {
+    let precision = spec["precision"].as_u64()?;
+    let scale = spec["scale"].as_u64()?;
+    Some((precision.checked_sub(scale)?, scale))
+}
+
 fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
     if !matches!(change.entity, "model" | "field") {
         return None;
@@ -176,6 +183,29 @@ fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
             "defaultChanged",
             false,
             "核对所有创建入口的缺省语义，禁止用新默认值改写存量。",
+        ),
+        "decimal" => {
+            // 新增或移除小数类型时，由 kind 的转换提议阻断。
+            let (old_whole, old_scale) = decimal_capacity(before)?;
+            let (whole, scale) = decimal_capacity(after)?;
+            if whole < old_whole || scale < old_scale {
+                (
+                    "constraintTightened",
+                    true,
+                    "逐项核对存量是否有限、整数位是否足够、小数位能否无损表示。禁止依赖写入时舍入。须明确在途任务、旧写入者及消费者的处置规则。",
+                )
+            } else {
+                (
+                    "constraintRelaxed",
+                    false,
+                    "核实旧读者可接受扩大的数值范围和固定小数位编码，核对历史合同及回退条件。",
+                )
+            }
+        }
+        "currencyFieldId" => (
+            "currencyBindingChanged",
+            true,
+            "按原字段身份核实存量金额、币种和共用该币种的其他金额。明确在途任务、旧写入者和消费者处置规则，禁止给旧金额直接改币种。",
         ),
         "enumValues" => {
             // 字段类型变化由 kind 的转换提议处理。换键也包含一次删除。
@@ -301,6 +331,6 @@ pub(super) fn plan<'a>(
         blockers,
         proposals,
         executor_checks,
-        unsupported: ["decimalPrecision"],
+        unsupported: ["decimalDataPreflight"],
     })
 }

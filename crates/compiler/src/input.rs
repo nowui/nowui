@@ -42,6 +42,7 @@ pub struct Field {
     pub kind: FieldKind,
     #[serde(default)]
     pub enum_values: Vec<nowui_ir::EnumValue>,
+    pub decimal: Option<nowui_ir::DecimalSpec>,
     pub references: Option<String>,
     #[serde(default)]
     pub nullable: bool,
