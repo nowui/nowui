@@ -352,6 +352,106 @@ test("单行、有限主键集合与稳定排序后的限量分别核对，取�
   assert.equal(delta.migration.structureChanged, false)
 })
 
+function requiredRead(t) {
+  const copy = copyProject(t, ["apps/reads"])
+  const project = join(copy, "apps/reads")
+  const baseline = plan(project)
+  const op = baseline.operations.find(o => o.name === "itemWebRequire")
+  const file = resolve(project, op.span.file)
+  return { copy, project, baseline, op, file, source: readFileSync(file, "utf8") }
+}
+
+test("必须命中的单行查询保留原绑定和错误来源，只有非空性和错误码影响返回合同", t => {
+  const { copy, project, baseline, op, file, source } = requiredRead(t)
+  const get = baseline.operations.find(o => o.name === "itemWebGet")
+  const query = op.action
+  assert.equal(query.bound.kind, "one")
+  assert.equal(query.bound.key.field, get.action.bound.key.field)
+  assert.equal(query.resultMaxItems, null)
+  assert.ok(!("onMissing" in get.action))
+  const missing = query.onMissing
+  assert.equal(missing.code, "ITEM_NOT_FOUND")
+  const sites = [missing.responseSpan, missing.declarationSpan, missing.bindingSpan, op.execute,
+    missing.testSpan, missing.failSpan, query.resultSpan]
+  assert.deepEqual(sites.map(s => readFileSync(resolve(project, s.file), "utf8").slice(s.start, s.end)), [
+    "item: Field.object(ItemWebReadRow)", '"ITEM_NOT_FOUND"', "item", "one",
+    "item === null", 'api.fail("ITEM_NOT_FOUND")', "item",
+  ])
+  candidate(t, baseline, approval(baseline, [{ ...one, operationId: op.id }]), /必须命中/)
+
+  const alias = source.replace("api, db", "api as sdk, db").replaceAll("api.", "sdk.")
+    .replace("const item =", "const found =").replace("item === null", "found === null")
+    .replace("return { item }", "return { item: found }")
+  writeFileSync(file, alias)
+  assert.deepEqual(changes(copy, baseline, plan(project)), [])
+  writeFileSync(file, source.replaceAll("ITEM_NOT_FOUND", "NO_MATCH"))
+  const changed = changes(copy, baseline, plan(project))
+  assert.deepEqual(changed.map(c => [c.aspect, c.after, c.operationIds]), [["error", "NO_MATCH", [op.id]]])
+  const nullable = source.replace("Field.object(ItemWebReadRow)", "Field.object(ItemWebReadRow, { nullable: true })")
+    .replace('  errors: ["ITEM_NOT_FOUND"],', "").replace('    if (item === null) return api.fail("ITEM_NOT_FOUND")', "")
+  writeFileSync(file, nullable)
+  const delta = compare(copy, baseline, plan(project))
+  assert.equal(delta.migration.structureChanged, false)
+  assert.deepEqual(delta.changes.map(c => [c.aspect, c.before, c.after]),
+    [["error", "ITEM_NOT_FOUND", null], ["resultNullable", false, true]])
+})
+
+test("单行查询严格判空，声明、失败和成功返回的错误均指向实际表达式", async t => {
+  const { project, op, file, source } = requiredRead(t)
+  await using editor = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  assert.deepEqual((await editor.analyze({ revision: "original" })).diagnostics, [])
+  const declaration = 'errors: ["ITEM_NOT_FOUND"],'
+  const fail = 'api.fail("ITEM_NOT_FOUND")'
+  for (const [revision, text, fragment, reason] of [
+    ["missing", source.replace(declaration, ""), "item === null", /声明未命中错误/],
+    ["extra", source.replace(declaration, 'errors: ["ITEM_NOT_FOUND", "EXTRA"],'), '"EXTRA"', /追加/],
+    ["reserved", source.replaceAll("ITEM_NOT_FOUND", "FORBIDDEN"), '"FORBIDDEN"', /框架错误码/],
+    ["different", source.replace(fail, 'api.fail("OTHER")'), '"OTHER"', /同一错误码/],
+    ["truthy", source.replace("item === null", "!item"), "!item", /=== null/],
+    ["capture", source.replace("item === null", "input === null").replace("return { item }", "return { item: item! }"),
+      "input", /原始绑定/],
+    ["replace", source.replace("return { item }", "return { item: { ...item } }"), "{ ...item }", /原始绑定/],
+    ["else", source.replace("return { item }", "else return { item }"), "return { item }", /成功时直接返回/],
+    ["nullable", source.replace("ItemWebReadRow)", "ItemWebReadRow, { nullable: true })"),
+      "item: Field.object(ItemWebReadRow, { nullable: true })", /非空对象/],
+  ]) {
+    const { diagnostics } = await editor.analyze({ revision, edits: [{ file: op.span.file, text }] })
+    const [error] = diagnostics
+    assert.match(error.message, reason, revision)
+    assert.equal(error.span.file, op.span.file)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment, revision)
+    if (revision === "different" || revision === "reserved") {
+      writeFileSync(file, text)
+      const [formal] = failure(project, "source").diagnostics
+      assert.deepEqual([formal.code, formal.span], [error.code, error.span])
+    }
+  }
+})
+
+test("单行错误只属于本次根操作，重算摘要也不能借用其他分支、位置或键", t => {
+  const { copy, baseline, op } = requiredRead(t)
+  for (const [edit, reason] of [
+    [q => { q.onMissing.code = "FORBIDDEN" }, /框架错误码/],
+    [q => { q.onMissing.testSpan = q.onMissing.failSpan }, /判空/],
+    [q => { q.onMissing.declarationSpan = op.execute }, /判空/],
+    [q => { q.onMissing.responseSpan = q.resultSpan }, /判空/],
+    [q => { q.bound.key.field = "groupId" }, /完整主键/],
+    [q => { q.bound.key.inputSpan = q.onMissing.bindingSpan }, /判空/],
+    [q => { q.resultMaxItems = 1 }, /判空/],
+    [(q, p) => { p.operations[0].action.onMissing = q.onMissing }, /判空/],
+    [(q, p) => { p.operations[1].action.onMissing = q.onMissing }, /主键/],
+    [(q, p) => { p.operations.find(o => o.id === op.id).id = one.operationId }, /原操作声明/],
+  ]) {
+    const next = structuredClone(baseline)
+    edit(next.operations.find(o => o.id === op.id).action, next)
+    next.buildId = createHash("sha256").update(JSON.stringify({ ...next, buildId: "" })).digest("hex")
+    const result = diff(copy, baseline, next)
+    assert.equal(result.status, 2, result.stderr)
+    assert.equal(result.stdout, "")
+    assert.match(result.stderr, reason)
+  }
+})
+
 test("独立写入入口按原项绑定父键、子项和可选列，删除同时核对键与版本", t => {
   const copy = copyProject(t, ["apps/writes"])
   const project = join(copy, "apps/writes")
