@@ -558,7 +558,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                     || nowui_ir::invalid_order_span(&q.order_by, &op.span, &op.execute).is_some()
                     // 请求对象的 64 个键中为页码和页长保留两个。
                     || q.filters.len() > 62
-                    || q.invalid_filter_span().is_some()
+                    || q.invalid_filter_span(&op.span).is_some()
                 {
                     return Err(Error::Plan);
                 }
