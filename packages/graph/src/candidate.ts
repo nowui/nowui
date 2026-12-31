@@ -1,5 +1,6 @@
 import { list, record, text } from "./evidence.js"
 import { commandInputs } from "./candidate-command.js"
+import { groupedSources, type CandidateSource } from "./candidate-grouped.js"
 import { integerRange } from "./constraints.js"
 import { commandErrors, queryErrors } from "./error-codes.js"
 import { digest } from "./locations.js"
@@ -80,6 +81,10 @@ function checkField(use: ApiUse, item: Record<string, unknown>, models: Models, 
     }
     return
   }
+  if (use.role === "read" && Object.keys(item).some(key =>
+    !["name", "kind", "nullable", "maxLength", "min", "max", "values"].includes(key))) {
+    throw new Error("候选输出字段包含公开合同以外的属性")
+  }
   if (kind === "enum") checkEnum(use, item.values, models)
   else if ("values" in item) throw new Error("非枚举字段不能携带枚举键")
   if (item.maxLength !== (local?.maxLength ?? field.maxLength)) throw new Error("候选与字段用途的长度上限不符")
@@ -115,7 +120,8 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   models: Models) {
   const command = entry.origin.kind === "command"
   checkPartialRead(entry, models)
-  const expected = command ? commandErrors : queryErrors
+  const grouped = "grouped" in entry ? entry.grouped : undefined
+  const expected = grouped ? [...queryErrors, grouped.missingError] : command ? commandErrors : queryErrors
   const errors = contract.errors
   if (!Array.isArray(errors) || errors.length !== expected.length || expected.some((code, i) => errors[i] !== code)) {
     throw new Error(`候选操作 ${entry.origin.name} 的错误合同与操作种类不符`)
@@ -124,18 +130,9 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   const output = record(contract.output)
   const inputs = command ? commandInputs(entry, contract) :
     new Map(entry.uses.filter(u => u.role === "filter" && u.input).map(u => [u.input!.name, u]))
-  const outputs = new Map<string, ApiUse>()
-  const currencies = new Set<string>()
-  for (const use of entry.uses) {
-    if (use.role !== "read") continue
-    const path = output.name + "." + use.output
-    if (outputs.has(path)) throw new Error("候选输出路径重复")
-    if (use.field.kind === "currency") {
-      if (currencies.has(use.field.id)) throw new Error("同一币种字段不能有多个公开别名")
-      currencies.add(use.field.id)
-    }
-    outputs.set(path, use)
-  }
+  const group = grouped ? groupedSources(entry, input, output) : undefined
+  const inputSites = group?.inputs ?? new Map<string, CandidateSource>(inputs)
+  const outputs = group?.outputs ?? new Map<string, CandidateSource>()
   function checkFields(fields: unknown, uses: Map<string, ApiUse>, prefix = "") {
     const remaining = new Map(uses)
     for (const raw of list(fields)) {
@@ -154,7 +151,27 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
     }
     if (remaining.size) throw new Error("候选缺少同版用途对应的字段")
   }
-  if (command) {
+  // 父行和每组预览各自解析别名。两个 name 可以同名，但不能跨层替代。
+  function projection(fields: unknown, prefix: string, stage?: "parentPage" | "groupPreview") {
+    const reads = new Map<string, ApiUse>()
+    const currencies = new Set<string>()
+    for (const use of entry.uses) {
+      if (use.role !== "read" || stage && !use.stages?.includes(stage)) continue
+      const path = prefix + use.output
+      if (outputs.has(path) || path === group?.previewPath) throw new Error("候选输出路径重复")
+      if (use.field.kind === "currency") {
+        if (currencies.has(use.field.id)) throw new Error("同一币种字段不能有多个公开别名")
+        currencies.add(use.field.id)
+      }
+      reads.set(path, use)
+      outputs.set(path, use)
+    }
+    checkFields(fields, reads, prefix)
+  }
+  if (group) {
+    projection(group.fields, "list.", "parentPage")
+    projection(group.previewFields, group.previewPath + ".", "groupPreview")
+  } else if (command) {
     checkFields(input.fields, inputs, text(input.name) + ".")
   } else if (entry.paging) {
     if (input.kind !== "page") throw new Error("分页候选缺少对应的输入合同")
@@ -162,28 +179,32 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
     const total = record(output.total)
     if (total.name !== "total" || total.kind !== "int64" || total.nullable !== false || total.min !== "0" ||
       "max" in total || "optional" in total) throw new Error("分页总数须为必填非负 Int64")
+    const page = { path: "action.page", span: entry.paging.span }
+    if (inputs.has("pageIndex") || inputs.has("pageSize")) throw new Error("候选筛选不能覆盖分页字段")
+    inputSites.set("pageIndex", page)
+    inputSites.set("pageSize", page)
+    outputs.set("total", page)
   } else if (entry.bounded?.bound.kind === "limit") {
     if (input.kind !== "none" || output.kind !== "list" || output.name !== entry.bounded.result ||
       output.maxItems !== entry.bounded.bound.limit) throw new Error("限量读取候选与输入、结果或条数上限不符")
   }
-  if (!command || entry.result) checkFields(output.fields, outputs, text(output.name) + ".")
-  function paths(selection: unknown, uses: Map<string, ApiUse>, pageFields: string[]) {
+  if (!group && (!command || entry.result)) projection(output.fields, text(output.name) + ".")
+  function paths(selection: unknown, uses: Map<string, CandidateSource>) {
     const names = list(selection).map(text)
-    if (names.length !== uses.size + pageFields.length || new Set(names).size !== names.length) {
+    if (names.length !== uses.size || new Set(names).size !== names.length) {
       throw new Error("候选路径与显式批准的范围不符")
     }
     return names.map(path => {
       const use = uses.get(path)
       if (use) return { path, source: use.path, span: use.input?.span ?? use.span }
-      if (entry.paging && pageFields.includes(path)) return { path, source: "action.page", span: entry.paging.span }
       throw new Error("候选的公开路径无法关联同版计划")
     })
   }
   const kind = command ? { kind: "command" as const, recovery: null } : { kind: "query" as const }
   return {
     contract: structuredClone({ ...kind, input, output, errors: errors.map(text) }),
-    input: paths(approved.input, inputs, entry.paging ? ["pageIndex", "pageSize"] : []),
-    output: paths(approved.output, outputs, entry.paging ? [text(record(output.total).name)] : []),
+    input: paths(approved.input, inputSites),
+    output: paths(approved.output, outputs),
   }
 }
 
@@ -223,7 +244,7 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
     if (entry.origin.kind === "command") {
       if (selection.kind !== "command" || contract.kind !== "command") throw new Error("根命令须有明确的写入批准")
     } else if ("kind" in selection || contract.kind !== "query" || "recovery" in contract ||
-      entry.origin.kind !== "boundedQuery" && entry.origin.kind !== "query") {
+      entry.origin.kind !== "boundedQuery" && entry.origin.kind !== "query" && entry.origin.kind !== "groupedQuery") {
       throw new Error("候选无法关联获准的根查询")
     }
     links.set(id, link(entry, selection, contract, models))
