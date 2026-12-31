@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { copyFile, lstat, mkdtemp, open, rename, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import type { CalendarKind } from "./calendar.js"
 import { calendarNames, candidate, isCalendarKind } from "./candidate.js"
@@ -192,16 +192,23 @@ function examples({ operations }: Candidate) {
     samples.join("\n\n") + "\n"
 }
 
-async function generate(source: string, destination: string) {
+async function readCandidate(source: string) {
   const file = await open(source, "r")
-  let projection: Candidate
   try {
     const info = await file.stat()
     if (!info.isFile() || info.size > maxBytes) throw new Error("候选文件必须在 256 KiB 以内")
-    projection = candidate(new TextDecoder("utf-8", { fatal: true }).decode(await file.readFile()))
+    return candidate(new TextDecoder("utf-8", { fatal: true }).decode(await file.readFile()))
   } finally {
     await file.close()
   }
+}
+
+async function verifyFile(path: string, expected: Buffer) {
+  const bytes = await readFile(path)
+  if (!bytes.length || !bytes.equals(expected)) throw new Error(`生成文件内容不完整 ${path}`)
+}
+
+async function generate(source: string, destination: string, projection: Candidate) {
   const output = resolve(destination)
   if (await lstat(output).catch(error => {
     if (error.code !== "ENOENT") throw error
@@ -234,16 +241,27 @@ async function generate(source: string, destination: string) {
     return { ...operation, branches }
   })
   const mapping = { ...projection.context, operations }
+  const content = new Map([
+    ["index.js", Buffer.from(entrySource)],
+    ["index.d.ts", Buffer.from(declarations(projection))],
+    ["api-map.json", Buffer.from(JSON.stringify(mapping, null, 2) + "\n")],
+    ["README.md", Buffer.from(examples(projection))]
+  ])
+  for (const name of files) content.set(name, await readFile(new URL(name, import.meta.url)))
+
   const temp = await mkdtemp(join(dirname(output), ".nowui-api-"))
   try {
-    await writeFile(join(temp, "package.json"), JSON.stringify(manifest, null, 2) + "\n")
-    await writeFile(join(temp, "index.js"), entrySource)
-    await writeFile(join(temp, "index.d.ts"), declarations(projection))
-    await writeFile(join(temp, "api-map.json"), JSON.stringify(mapping, null, 2) + "\n")
-    await writeFile(join(temp, "README.md"), examples(projection))
-    for (const name of files) {
-      await copyFile(new URL(name, import.meta.url), join(temp, name))
+    for (const [name, bytes] of content) await writeFile(join(temp, name), bytes)
+    for (const [name, bytes] of content) await verifyFile(join(temp, name), bytes)
+    const current = await readCandidate(source)
+    if (current.context.candidateId !== projection.context.candidateId) {
+      throw new Error(`生成期间输入已改为候选 ${current.context.candidateId}`)
     }
+    // 所有入口和依赖核对后才写包清单，中断的临时目录不能被当成完整包。
+    const file = join(temp, "package.json")
+    const bytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n")
+    await writeFile(file, bytes)
+    await verifyFile(file, bytes)
     await rename(temp, output)
   } catch (error) {
     await rm(temp, { recursive: true, force: true })
@@ -252,10 +270,13 @@ async function generate(source: string, destination: string) {
 }
 
 const [source, destination, ...extra] = process.argv.slice(2)
+let projection: Candidate | undefined
 try {
   if (!source || !destination || extra.length) throw new Error("用法：nowui-generate-api candidate.json 新目录")
-  await generate(source, destination)
+  projection = await readCandidate(source)
+  await generate(source, destination, projection)
 } catch (error) {
+  if (projection) console.error(`候选 ${projection.context.candidateId} 未交付，构建 ${projection.context.buildId}`)
   console.error(error instanceof Error && !(error instanceof SyntaxError) ? error.message : "候选 JSON 无效")
   process.exitCode = 2
 }
