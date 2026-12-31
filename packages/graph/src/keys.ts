@@ -2,6 +2,8 @@ import type { SourceSpan } from "@nowui/compiler"
 import { list, location, record, text } from "./evidence.js"
 import type { FieldOrigin } from "./operation.js"
 
+const maxKeyColumns = 32
+
 export interface KeyGroup {
   modelId: string
   kind: "unique" | "index"
@@ -18,18 +20,22 @@ export function groupSet(name: string, value: unknown) {
 }
 
 // 外层是集合。内部按列序比较，不能按字段名、目标模型或 UUID 排序。
-export function keyGroups(value: Record<string, unknown>, modelId: string, fields: ReadonlyMap<string, FieldOrigin>) {
+export function keyGroups(value: Record<string, unknown>, modelId: string, fields: ReadonlyMap<string, FieldOrigin>,
+  primaryId: string) {
   const result: KeyGroup[] = []
+  // 主键和唯一组合已提供同一列序的索引。其他顺序及单独的反查列仍各自保留。
+  const seen = new Set([JSON.stringify([primaryId])])
   for (const name of ["unique", "indexes"] as const) {
     if (value[name] === undefined) continue
-    const seen = new Set<string>()
     for (const raw of list(value[name])) {
       const group = record(raw)
       if (Object.keys(group).some(key => key !== "fields" && key !== "span")) {
         throw new Error("仅支持无条件的字段组合")
       }
+      const columns = list(group.fields)
+      if (!columns.length || columns.length > maxKeyColumns) throw new Error("字段组合须包含 1 至 32 列")
       const ids = new Set<string>()
-      const members = list(group.fields).map(raw => {
+      const members = columns.map(raw => {
         const member = record(raw)
         const id = text(member.fieldId)
         const field = fields.get(id)
@@ -40,7 +46,7 @@ export function keyGroups(value: Record<string, unknown>, modelId: string, field
         return { field, span: location(member.span) }
       })
       const key = JSON.stringify([...ids])
-      if (!members.length || seen.has(key)) throw new Error("同类字段组合不能重复或为空")
+      if (seen.has(key)) throw new Error("主键、唯一组合和普通索引不能重复相同列序")
       seen.add(key)
       result.push({ modelId, kind: name === "unique" ? "unique" : "index", span: location(group.span), fields: members })
     }
@@ -56,7 +62,7 @@ export function keyEvidence(raw: unknown, kind: KeyGroup["kind"], groups: readon
   if (!Array.isArray(raw)) return invalid
   const actual = new Map<string, string[]>()
   for (const ids of raw) {
-    if (!Array.isArray(ids) || !ids.length || ids.length > fields.size) return invalid
+    if (!Array.isArray(ids) || !ids.length || ids.length > maxKeyColumns || ids.length > fields.size) return invalid
     const members = new Set<string>()
     for (const id of ids) {
       const field = fields.get(id)

@@ -198,7 +198,8 @@ node packages/graph/dist/cli.js graph --plan links.plan.json --reports reports.j
 - `fields` 保留字段身份和列名。外键的 `targetKey` 指向目标模型与主键。用目标主键的声明位置反查 `foreignKey`，从 `from.id` 区分同一目标的不同角色。外键声明本身不能证明查询访问了目标表。
 - `keyGroups` 中的 unique 是组合唯一，index 是普通索引。用内层数组、成员访问或字段声明的源码位置反查 `keyGroup`。成员位置按 `memberIndex` 从零编号。外层组合按集合比较，组内保留声明顺序。改名按所属模型与永久字段身份追溯物理列变化，同名重建不沿用旧身份。
 - `protection.models` 按模型分别给出 `unique` 和 `indexes` 的核对结果。只有同类、同字段身份且列序一致的组合进入 `matched`。`unconfirmed` 是本次未核准的声明，`additional` 是报告中的其他组合。报告中显式空数组表示已核对且无符合组，缺记录为 `key-groups-unrecorded`，重复、外来成员等无效记录为 `invalid-key-evidence`。
-- 必要唯一组合缺证返回 `unique-evidence-missing`。核验报告声称整体保护有效，实际却漏掉声明的唯一组合或存在额外唯一限制时返回 `inconsistent-protection`。两种情况都可查看报告和逐组比对，不给出准入结论。
+- 每组 1 至 32 列。同一模型的主键、唯一组合和普通索引不能重复声明相同列序。不同列序及反查所需的单列索引可独立声明。
+- 声明任一类组合后都要分查两类报告。即使只有普通索引，缺少 `unique` 也返回 `unique-evidence-missing`，显式 `[]` 才表明已核对且没有符合的唯一组合。整体保护与具体唯一组合证据冲突时返回 `inconsistent-protection`。两种缺口都保留报告和逐组比对，不给出准入结论。
 - `indexes` 给出普通索引组合的比对结果。报告中的 `indexDifferences` 单列访问成本差异，与阻断原因 `differences` 分开保留，不改写新写入和存量状态。索引匹配也不能证明唯一性、查询实际选用了该索引或成本达标。当前组合只支持非空持久字段，条件唯一保持阻断。
 
 ## 核对数据库保护

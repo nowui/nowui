@@ -72,13 +72,13 @@ test("只按本次核验的同类有序字段确认，整体保护不能补出�
   // 合成报告只核对证据判定，不代表目标库执行或准入。
   const verificationId = "check"
   const report = { buildId, verificationId, targetDigest: "db", snapshot: "s", checkedAt: "then", blockedOperations: [] }
-  const inspect = changes => {
+  const inspect = (changes, index = graph) => {
     const item = {
       modelId, table: model.table, fields: Object.fromEntries(model.fields.map(f => [f.id, f.column])),
       newWritesProtected: true, existingRowsValidated: true, differences: [], ...changes,
     }
     const request = { revision, buildId, targetDigest: "db", roots: [{ modelId, verificationId }] }
-    return graph.query(request, [], [{ ...report, models: [item] }]).results[0].protection
+    return index.query(request, [], [{ ...report, models: [item] }]).results[0].protection
   }
   assert.equal(inspect({}).reason, "unique-evidence-missing")
   assert.equal(inspect({}).models[0].unique.reason, "key-groups-unrecorded")
@@ -108,6 +108,11 @@ test("只按本次核验的同类有序字段确认，整体保护不能补出�
   for (const unique of [[[from, from]], [[to, "foreign"]], [[from, to], [from, to]]]) {
     assert.equal(inspect({ unique }).models[0].unique.reason, "invalid-key-evidence")
   }
+  // 仅有普通索引时仍要核实有无额外唯一限制。
+  delete model.unique
+  const indexOnly = new ApiGraph(plan)
+  assert.equal(inspect({ indexes: [[to]] }, indexOnly).reason, "unique-evidence-missing")
+  assert.equal(inspect({ indexes: [[to]], unique: [] }, indexOnly).kind, "verification")
 })
 
 test("从操作查到应用、集合和跨包导入，停用只留下声明", () => {

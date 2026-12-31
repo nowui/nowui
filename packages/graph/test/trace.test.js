@@ -4,6 +4,7 @@ import { protection, reportsOnly } from "../dist/protection.js"
 import { inputPaths, writeColumns, writeItem } from "../dist/write-trace.js"
 import { collectRecords, execution } from "../dist/trace.js"
 import { explain } from "../dist/explain.js"
+import { keyEvidence, keyGroups } from "../dist/keys.js"
 
 // 仅验证记录核对规则。合成反例不能作为数据库执行或性能证据。
 const target = {
@@ -191,6 +192,21 @@ test("回滚后仍区分明确未命中、返回不完整和核对中断，矛�
   assert.equal(inspect().item.matched, true)
   trace.groupCount = 1
   assert.equal(inspect().reason, "group-count-mismatch")
+})
+
+test("主键和两类组合共用同序去重，每组最多 32 列", () => {
+  const span = { file: "model.ts", start: 1, end: 2 }
+  const ids = Array.from({ length: 33 }, (_, i) => String(i))
+  const fields = new Map(ids.map(id => [id, { id }]))
+  const group = keys => ({ span, fields: keys.map(fieldId => ({ fieldId, span })) })
+  const read = (unique, indexes) => keyGroups({ unique: unique.map(group), indexes: indexes.map(group) }, "m", fields, "0")
+  assert.throws(() => read([["0"]], []), /相同列序/)
+  assert.throws(() => read([], [["0"]]), /相同列序/)
+  assert.throws(() => read([["1", "2"]], [["1", "2"]]), /相同列序/)
+  assert.equal(read([["1", "2"]], [["2", "1"], ["2"]]).length, 3)
+  assert.equal(read([ids.slice(0, 32)], []).length, 1)
+  assert.throws(() => read([], [ids]), /32 列/)
+  assert.equal(keyEvidence([ids], "index", [], fields).reason, "invalid-key-evidence")
 })
 
 test("同一报告的外层组合换序仍可复用，组内顺序改变则冲突", () => {

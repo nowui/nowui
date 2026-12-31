@@ -111,7 +111,7 @@ export function model(value: Record<string, unknown>) {
     }
   }
   if (!key) throw new Error("模型缺少主键")
-  return { origin, fields, key, byId, keyGroups: keyGroups(value, origin.id, byId) }
+  return { origin, fields, key, byId, keyGroups: keyGroups(value, origin.id, byId, key.id) }
 }
 
 export function required<T>(value: T | undefined): T {

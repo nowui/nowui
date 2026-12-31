@@ -90,7 +90,7 @@ export function protection(
     // 普通索引差异只用于核对访问成本。必要的唯一组合必须另有同序证据。
     if (newWritesProtected && existingRowsValidated && differences.length) inconsistent = true
     if (unique.kind === "gap") {
-      if (unique.reason === "invalid-key-evidence" || model.keyGroups.some(g => g.kind === "unique")) missingUnique = true
+      if (unique.reason === "invalid-key-evidence" || model.keyGroups.length) missingUnique = true
     } else if ((newWritesProtected || existingRowsValidated) && (unique.unconfirmed.length || unique.additional.length)) {
       inconsistent = true
     }
