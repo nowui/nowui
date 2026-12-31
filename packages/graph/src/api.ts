@@ -84,7 +84,7 @@ type ApiResult =
   | (Page & { kind: "sites"; sites: Site[] })
   | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; keyGroups: KeyGroup[];
       enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; systemSites?: FieldSite[]
-      inputSites?: FieldSite[]; orderSites?: FieldSite[]; projectionSites?: FieldSite[]
+      inputSites?: FieldSite[]; orderSites?: FieldSite[]; projectionSites?: FieldSite[]; aggregateSites?: FieldSite[]
       resultSites?: FieldSite[]; protection: Verification })
   | (Page & Operation & {
       kind: "operation"
@@ -294,8 +294,11 @@ export class ApiGraph {
         const pageInput = op.kind === "query" && use.role === "filter" && use.input !== undefined
         const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery")
         const via = use.join?.projection ? use.join : undefined
-        if (via || use.field.system || pageInput || sorted || use.inputConstraint || use.input?.sourceSpan || branch || result) {
+        const aggregated = totals && use.role === "aggregate"
+        if (via || aggregated || use.field.system || pageInput || sorted || use.inputConstraint ||
+          use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
+          if (aggregated) use.permission = "aggregate"
           // 目标列可能就是关联主键。一次投影对同一字段只登记一次。
           const fields = via ? new Set([via.from, via.to, use.field]) : [use.field]
           for (const field of fields) {
@@ -438,7 +441,9 @@ export class ApiGraph {
         const ordinary = system ? [] : uses.filter(site => !site.use.resultName)
         const orderSites = ordinary.filter(site => site.use.role === "order")
         const projectionSites = uses.filter(site => site.use.join?.projection)
-        const inputSites = ordinary.filter(site => site.use.role !== "order" && !site.use.join?.projection)
+        const aggregateSites = ordinary.filter(site => site.use.role === "aggregate")
+        const inputSites = ordinary.filter(site => site.use.role !== "order" && site.use.role !== "aggregate" &&
+          !site.use.join?.projection)
         return { kind: "model" as const, origin: entry.origin,
           fields: part.items.filter(item => "column" in item),
           keyGroups: part.items.filter(item => "fields" in item),
@@ -447,6 +452,7 @@ export class ApiGraph {
           ...(system && sites.length && { systemSites: sites }),
           ...(inputSites.length && { inputSites }),
           ...(orderSites.length && { orderSites }),
+          ...(aggregateSites.length && { aggregateSites }),
           ...(projectionSites.length && { projectionSites }),
           ...(resultSites.length && { resultSites }),
           protection: part.protection, ...part.next }
