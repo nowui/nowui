@@ -136,6 +136,9 @@ export function uniqueOne(bound: Record<string, unknown>, base: ReturnType<typeo
       throw new Error("唯一读取须按声明顺序逐项匹配同名必填外键")
     }
     const span = inside(key.span, whereSpan)
+    if (keys.length === 1 && !predicate && spanKey(span) !== spanKey(whereSpan)) {
+      throw new Error("单列唯一读取的等值比较须覆盖整段筛选条件")
+    }
     const reference = inside(key.fieldSpan, span)
     const input = { name: field.name, optional: false, span: inside(key.inputSpan, span), sourceSpan: location(key.sourceSpan) }
     if (reference.end >= input.span.start) throw new Error("唯一读取的字段与输入位置不符")

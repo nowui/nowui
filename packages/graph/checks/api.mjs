@@ -205,6 +205,9 @@ test("单列外键按完整唯一声明读取，行范围仍用主键，观察�
   const filters = op.uses.filter(u => u.role === "filter")
   assert.deepEqual(filters.map(u => [u.conditionIndex, u.field.name, u.input.name, u.permission]),
     [[0, "sourceId", "sourceId", "filter"]])
+  const shifted = structuredClone(plan)
+  shifted.operations.find(op => op.id === operationId).action.bound.whereSpan.start--
+  assert.throws(() => new ApiGraph(shifted), /等值比较须覆盖整段筛选条件/)
 
   // 本地合成语句只核对观察与保护证据的边界。
   const statement = { kind: "uniqueOne", columns: action.projection.map(p => p.field.field),
