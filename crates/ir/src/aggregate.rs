@@ -25,6 +25,32 @@ pub struct AggregateQuery {
     pub result_max_items: u32,
 }
 
+impl AggregateQuery {
+    /// 每个极值属性须按声明顺序独占一段源码，原列引用位于属性内部。
+    pub fn invalid_extremum_span(&self) -> Option<&SourceSpan> {
+        let base = [&self.key_span, &self.count_span, &self.aggregate.sum.span];
+        let mut end = 0;
+        for item in &self.extrema {
+            let span = &item.span;
+            let field = &item.field.span;
+            if span.file.is_empty()
+                || span.file != field.file
+                || span.start < end
+                || span.start >= field.start
+                || field.start >= field.end
+                || field.end >= span.end
+                || base.iter().any(|other| {
+                    other.file != span.file || other.start < span.end && span.start < other.end
+                })
+            {
+                return Some(span);
+            }
+            end = span.end;
+        }
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Extremum {

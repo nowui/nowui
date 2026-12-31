@@ -33,30 +33,20 @@ fn check_projection(model: &Model, q: &AggregateQuery) -> Result<()> {
     }
 
     // 极值继承原列的可空性与值域，不沿用 sum 对非空列的限制。
-    let mut end = 0;
     for item in &q.extrema {
         let column = direct(model, &item.field)?;
-        let field = &item.field.span;
         if column.kind != FieldKind::Integer {
-            return Err(error(field, "分组极值仅支持当前模型的普通整数列"));
-        }
-        let span = &item.span;
-        if span.file.is_empty()
-            || span.file != field.file
-            || span.start < end
-            || span.start >= field.start
-            || field.start >= field.end
-            || field.end >= span.end
-            || base.iter().any(|(_, other)| {
-                other.file != span.file || other.start < span.end && span.start < other.end
-            })
-        {
             return Err(error(
-                span,
-                "分组极值须按声明顺序分别定位到响应属性及其中的原列",
+                &item.field.span,
+                "分组极值仅支持当前模型的普通整数列",
             ));
         }
-        end = span.end;
+    }
+    if let Some(span) = q.invalid_extremum_span() {
+        return Err(error(
+            span,
+            "分组极值须按声明顺序分别定位到响应属性及其中的原列",
+        ));
     }
     Ok(())
 }
