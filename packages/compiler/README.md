@@ -159,7 +159,7 @@ target/debug/nowui-compiler candidate target/decimals.plan.json approved-writes/
 
 候选的 `maxPageIndex` 描述语言层整数范围。还须用实际页长精确检查 `(pageIndex - 1) * pageSize <= maxOffset`。当前偏移预算为 100000，页长 20 时允许到第 5001 页，页长 1 时允许到第 100001 页。结果中的 `memo` 可为 `null`，`total` 是非负有符号 64 位整数，传输使用规范十进制字符串，客户端读取为 `bigint`。
 
-分页候选目前支持布尔等值和文本筛选、单跳非空外键关联、主键收尾的稳定排序。批准范围不能缺少可选输入和总数。差异检查保留筛选方式、关联两端、投影和排序的永久来源，即使公开类型相同也能复核。
+分页候选目前支持可省略的非空布尔等值和文本筛选、单跳非空外键关联、主键收尾的稳定排序。批准范围不能缺少可选输入和总数。差异检查保留筛选方式、关联两端、投影和排序的永久来源，即使公开类型相同也能复核。
 
 ## 只收紧当前请求的字段
 
@@ -436,6 +436,12 @@ target/debug/nowui-compiler --diagnostics=json "$config" src/main.ts
 
 集合更新未声明回执时，计划中 `recovery` 明确为 `null`。直接更新的 `"receipt"` 只表示恢复要求。当前服务转调和离线候选都不接受该声明。两类命令都需要运行时保护提交身份，提交未知时禁止重发。相同键和旧版本的并发更新只允许一次成功，部分命中须整批回滚，任一项缺少用途权限须零写入。这三项需要在授权的数据库环境中另行验证。
 
+## 普通分页的筛选输入
+
+必填输入用 `where`，可省略的输入用 `wherePresent`。能否省略由请求声明决定，能否传 `null` 取决于原字段和请求对它的限制。必填输入或可空列目前只支持本表字段直接等值比较。
+
+计划按调用顺序保留每个筛选的输入和原列位置。编译器重读计划时据此核对必填标记，避免把必填条件当成可选条件跳过。
+
 ## 普通分页中的关联存在条件
 
 ```sh
@@ -447,7 +453,7 @@ target/debug/nowui-compiler --diagnostics=json "$config" src/main.ts
 - `groupWebSameItem` 调用一次 `.whereExists(Item.fields.groupId, qualifies)`。`qualifies` 返回 `item.enabled && item.quantity > 0`，两个条件必须在同一条可见子项上成立。
 - `groupWebSeparateItems` 分别传入 `isEnabled` 和 `hasQuantity` 调用两次。每次都必须找到匹配的可见子项，允许两次匹配不同的子项。
 
-外键必须非空并指向父模型。具名谓词与分组查询共用同一套检查。计划的 `exists` 按调用顺序保留外键、子项条件和源码位置，没有调用时省略。条件编号先排可选的 `filters`，再逐组展开必需的 `conditions`。每组至少一项，合计最多 64 项。
+外键必须非空并指向父模型。具名谓词与分组查询共用同一套检查。计划的 `exists` 按调用顺序保留外键、子项条件和源码位置，没有调用时省略。条件编号先排全部 `filters`，再逐组展开必需的 `conditions`。每组至少一项，合计最多 64 项。
 
 两个操作分别批准，沿用 `page` 合同。两项的输入路径都是 `pageIndex` 和 `pageSize`，输出路径都是 `list.groupId`、`list.name` 和 `total`。固定的子项条件不会成为客户端输入。
 
