@@ -552,8 +552,34 @@ test("互斥命令保留判别位置、每支来源与单次集合更新，不�
       ["row.itemId === item.itemId", "row.version === item.version"])
     assert.equal(command.recovery, null)
   }
-  candidate(t, writes, approval(writes, [{ operationId: op.id, input: [], output: [] }]), /只支持有界读取/)
-  candidate(t, writes, approval(writes, [{ ...itemChange, operationId: op.id }]), /仅可用于普通集合更新/)
+  candidate(t, writes, approval(writes, [{ operationId: op.id, input: [], output: [] }]), /显式指定/)
+  candidate(t, writes, approval(writes, [{ ...itemChange, operationId: op.id }]), /判别字段/)
+})
+
+test("重读删除和互斥更新时核对本模型守卫、分支声明和显式回执状态", t => {
+  const copy = copyProject(t, ["apps/writes"])
+  const source = plan(join(copy, "apps/writes"))
+  for (const [edit, reason] of [
+    [d => { d.key.field = "groupId" }, /主键和旧版本/],
+    [d => { d.version.input = d.key.input }, /共用一个输入/],
+    [d => { d.maxItems = 101 }, /1 至 100/],
+    [(d, v, batch, root) => { root.moduleId = source.assembly.project.id }, /本模块/],
+    [(d, v) => { v.tagSpan = v.branches[0].execute }, /同一互斥声明/],
+    [(d, v, batch) => { batch.set[0].field = "version" }, /禁止写入/],
+    [(d, v, batch) => { batch.set[0].input = batch.key.input }, /独立的原项输入/],
+    [(d, v, batch) => { batch.recovery = "receipt" }, /回执/],
+    [(d, v, batch) => { batch.recovery = true }, /boolean/],
+    [(d, v, batch) => { delete batch.recovery }, /missing field .recovery/],
+  ]) {
+    const changed = structuredClone(source)
+    const [, deletion, { action: variant }] = changed.operations
+    edit(deletion.action, variant, variant.branches[1].command, deletion)
+    changed.buildId = createHash("sha256").update(JSON.stringify({ ...changed, buildId: "" })).digest("hex")
+    const result = diff(copy, source, changed)
+    assert.equal(result.status, 2, result.stderr)
+    assert.equal(result.stdout, "")
+    assert.match(result.stderr, reason)
+  }
 })
 
 test("互斥命令按实际分支键比较，换序不改语义，局部限制只影响对应一支", t => {
@@ -561,6 +587,9 @@ test("互斥命令按实际分支键比较，换序不改语义，局部限制�
   const project = join(copy, "apps/writes")
   const baseline = plan(project)
   const op = baseline.operations.find(o => o.action.kind === "variantCommand")
+  const approved = approval(baseline, [itemAdjust])
+  const delivery = (after, selection = itemAdjust) =>
+    compareScopes(copy, baseline, after, approved, approval(after, [selection])).changes
   const request = resolve(project, op.action.span.file)
   const command = resolve(project, op.execute.file)
   const contract = readFileSync(request, "utf8")
@@ -580,9 +609,11 @@ test("互斥命令按实际分支键比较，换序不改语义，局部限制�
   const inverted = plan(project)
   assert.deepEqual(inverted.operations.at(-1).action.branches.map(b => b.name), ["memo", "quantity"])
   assert.deepEqual(changes(copy, baseline, inverted), [])
+  assert.deepEqual(delivery(inverted), [])
 
   writeFileSync(request, contract.replace("memo: Item.fields.memo", "memo: Item.fields.memo.with({ maxLength: 40 })"))
-  const changed = changes(copy, baseline, plan(project))
+  const shorter = plan(project)
+  const changed = changes(copy, baseline, shorter)
   assert.deepEqual(changed.map(c => [c.id, c.aspect, c.operationIds]), [[op.id, "branches", [op.id]]])
   const { before, after } = changed[0]
   assert.deepEqual(after.quantity, before.quantity)
@@ -590,10 +621,27 @@ test("互斥命令按实际分支键比较，换序不改语义，局部限制�
   assert.deepEqual(before.memo.input.required, ["itemId", "version", "memo"])
   assert.deepEqual([input.optional, input.nullable, input.maxLength], [false, true, 200])
   assert.deepEqual(after.memo.inputConstraints["source.items.memo"], { ...input, maxLength: 40 })
+  const narrowed = delivery(shorter)
+  assert.deepEqual(narrowed.map(c => c.aspect), ["branches", "contract"])
+  assert.deepEqual(narrowed[0], changed[0])
+  assert.equal(narrowed[1].after.input.branches.find(b => b.name === "memo").input.fields[2].maxLength, 40)
 
   writeFileSync(request, contract.replace("sourceType", "selection"))
   writeFileSync(command, body.replace("sourceType", "selection"))
-  assert.deepEqual(changes(copy, baseline, plan(project)).map(c => [c.aspect, c.after]), [["tag", "selection"]])
+  const renamed = plan(project)
+  assert.deepEqual(changes(copy, baseline, renamed).map(c => [c.aspect, c.after]), [["tag", "selection"]])
+  assert.deepEqual(delivery(renamed, { ...itemAdjust, input: ["source.selection"] }).map(c => c.aspect), ["contract", "tag"])
+
+  writeFileSync(request, contract.replace("source: Field.variant", "choice: Field.variant"))
+  writeFileSync(command, body.replaceAll("input.source.", "input.choice."))
+  const moved = delivery(plan(project), {
+    ...itemAdjust, input: ["choice.sourceType"],
+    branches: itemAdjust.branches.map(({ name, input }) => ({
+      name, input: input.map(path => path.replace("source.", "choice.")),
+    })),
+  })
+  assert.deepEqual(moved.map(c => c.aspect), ["branches", "contract", "source"])
+  assert.equal(moved[0].after.memo.inputConstraints["choice.items.memo"].nullable, true)
 
   // 输入路径和分支名都没变，仍须发现真正更新的目标列改变。
   writeFileSync(request, contract.replace("Item.fields.memo", "Item.fields.itemName"))
@@ -844,6 +892,18 @@ const itemChange = {
   operationId: "5e08e8ff-17fd-4cb1-a1aa-ea6147661c7d", kind: "command",
   input: ["items.itemId", "items.version", "items.quantity", "items.memo"], output: [],
 }
+const itemDelete = {
+  operationId: "831288ac-c2f1-497b-9aa8-04c355282e5c", kind: "command",
+  input: ["items.itemId", "items.version"], output: [],
+}
+const itemAdjust = {
+  operationId: "ccb1a7eb-1b1d-4512-a1b7-90f196a4a5d3", kind: "command",
+  input: ["source.sourceType"], output: [],
+  branches: [
+    { name: "quantity", input: ["source.items.itemId", "source.items.version", "source.items.quantity"] },
+    { name: "memo", input: ["source.items.itemId", "source.items.version", "source.items.memo"] },
+  ],
+}
 const decimalUpdate = {
   operationId: "a1f398cb-f679-4012-a6af-76bbdffd6371", kind: "command",
   input: ["items.sampleId", "items.version", "items.amount", "items.secondAmount", "items.currencyCode"],
@@ -907,8 +967,9 @@ test("候选拒绝错版本、未选操作、缺失或重复的批准路径及�
   candidate(t, { ...reads, maxRequestBytes: 1 }, scope, /buildId/)
   const writes = plan(join(sample, "apps/writes"))
   candidate(t, writes, approval(writes, [{ operationId: writes.operations[0].id, input: [], output: [] }]), /回执/)
-  for (const op of writes.operations.filter(o => ["create", "delete"].includes(o.action.kind))) {
-    candidate(t, writes, approval(writes, [{ ...itemChange, operationId: op.id }]), /仅可用于普通集合更新/)
+  for (const source of [writes, plan(sample)]) {
+    const op = source.operations.find(o => o.action.recovery === "receipt")
+    candidate(t, source, approval(source, [{ ...itemChange, operationId: op.id }]), /回执/)
   }
 })
 
@@ -997,6 +1058,85 @@ test("离线命令候选区分空结果与按主键读回的列表，保留原�
     { name: "currencyCode", kind: "currency", nullable: false, optional: true },
   ])
   assert.deepEqual(update.output, { kind: "list", name: "list", maxItems: 100, fields: [key, version] })
+})
+
+test("删除只交付主键和旧版本，互斥更新按声明键逐支交付必填字段", t => {
+  const source = plan(join(sample, "apps/writes"))
+  const project = (...selections) => candidate(t, source, approval(source, selections))
+  const value = project(itemDelete, itemAdjust)
+  const [deletion, adjustment] = value.operations
+  assert.deepEqual(value.operations.map(o => o.name), ["itemWebDelete", "itemWebAdjust"])
+  assert.deepEqual(project(itemDelete).operations, [deletion])
+  assert.deepEqual(project({ ...itemAdjust, branches: itemAdjust.branches.toReversed() }).operations, [adjustment])
+  assert.doesNotMatch(JSON.stringify(value), /branchIndex|fieldId|moduleId|guard|inputSpan|groupWebCreate|\.ts"/)
+  for (const op of value.operations) {
+    assert.equal(op.kind, "command")
+    assert.equal(op.recovery, null)
+    assert.deepEqual(op.output, { kind: "void" })
+    assert.deepEqual(op.errors, ["INVALID_INPUT", "LIMIT", "FORBIDDEN", "BUILD_MISMATCH", "DATABASE_UNVERIFIED",
+      "OVERLOADED", "EXECUTION_FAILED", "CONFLICT", "COMMIT_UNKNOWN"])
+  }
+  const guards = [
+    { name: "itemId", kind: "uuid", nullable: false, optional: false },
+    { name: "version", kind: "version", nullable: false, optional: false },
+  ]
+  const batch = { name: "items", minItems: 1, maxItems: 100 }
+  assert.deepEqual(deletion.input, { kind: "batchDelete", ...batch, fields: guards })
+  const branch = field => ({
+    name: field.name, input: { kind: "batchUpdate", ...batch, fields: [...guards, { ...field, optional: false }] },
+  })
+  assert.deepEqual(adjustment.input, {
+    kind: "variantUpdate", name: "source", tag: "sourceType",
+    branches: [
+      branch({ name: "quantity", kind: "integer", nullable: false, min: 0 }),
+      branch({ name: "memo", kind: "text", nullable: true, maxLength: 200 }),
+    ],
+  })
+})
+
+test("删除和互斥命令不能借用读取批准、路径并集或另一分支的批准", t => {
+  const source = plan(join(sample, "apps/writes"))
+  const [quantity, memo] = itemAdjust.branches
+  for (const [selection, reason] of [
+    [{ ...itemDelete, kind: undefined }, /显式指定/],
+    [{ ...itemDelete, input: ["items.itemId"] }, /items.version/],
+    [{ ...itemDelete, input: itemChange.input }, /未声明/],
+    [{ ...itemDelete, branches: itemAdjust.branches }, /只有互斥/],
+    [{ ...itemAdjust, output: ["items.version"] }, /只确认/],
+    [{ ...itemAdjust, input: [...itemAdjust.input, ...quantity.input, "source.items.memo"] }, /判别字段/],
+    [{ ...itemAdjust, branches: undefined }, /逐支批准/],
+    [{ ...itemAdjust, branches: [quantity] }, /批准范围无效/],
+    [{ ...itemAdjust, branches: [memo, memo] }, /缺少分支 quantity/],
+    [{ ...itemAdjust, branches: [quantity, { ...memo, input: quantity.input }] }, /分支 memo .*source.items.memo/],
+    [{ ...itemAdjust, branches: [{ ...quantity, input: [...quantity.input, "source.items.memo"] }, memo] }, /未声明/],
+  ]) candidate(t, source, approval(source, [selection]), reason)
+})
+
+test("删除守卫与每支写入按永久身份比较，同形换源不改变公开值合同", t => {
+  const copy = copyProject(t, ["apps/writes"])
+  const project = join(copy, "apps/writes")
+  const baseline = plan(project)
+  const select = plan => approval(plan, [itemDelete, itemAdjust])
+  const delivery = next => compareScopes(copy, baseline, next, select(baseline), select(next)).changes
+  const model = baseline.models.find(m => m.name === "Item")
+  const id = name => model.fields.find(f => f.name === name).id
+  const file = resolve(project, model.span.file)
+  const source = readFileSync(file, "utf8")
+  const replacementFieldId = "ab83b7cd-1a2b-4506-93e3-940bd9203cad"
+  writeFileSync(file, source.replace(id("itemId"), replacementFieldId))
+  const guards = delivery(plan(project))
+  assert.deepEqual(guards.map(c => c.aspect).sort(), ["branches", "guard"])
+  assert.equal(guards.find(c => c.id === itemDelete.operationId).after[0].fieldId, replacementFieldId)
+  for (const branch of Object.values(guards.find(c => c.id === itemAdjust.operationId).after)) {
+    assert.equal(branch.guard[0].fieldId, replacementFieldId)
+  }
+  writeFileSync(file, source.replace(id("memo"), replacementFieldId))
+  const changed = delivery(plan(project))
+  assert.deepEqual(changed.map(c => [c.id, c.aspect]), [[itemAdjust.operationId, "branches"]])
+  const { before, after } = changed[0]
+  assert.deepEqual(after.quantity, before.quantity)
+  assert.equal(after.memo.write[0].fieldId, replacementFieldId)
+  assert.equal(after.memo.inputConstraints["source.items.memo"].fieldId, replacementFieldId)
 })
 
 test("命令须明确获准，拒绝错误类型、冒用提供方、缺项和不完整的更新守卫", t => {

@@ -1,5 +1,5 @@
 //! 请求只收紧本次输入。模型默认值、输出和其他操作仍使用原字段。
-use crate::{Result, error, model};
+use crate::{Result, command, error, field, model};
 use nowui_ir::{
     Action, ApiPlan, Assignment, Command, Field, FieldKind, InputConstraint, ReadBound,
 };
@@ -133,27 +133,31 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
             }
             Action::VariantCommand(v) => {
                 crate::variant::check(v)?;
-                if let Some(call) = op.service_calls.first() {
-                    return Err(error(&call.call, "互斥命令不支持服务转调"));
-                }
+                let model = command::direct_model(plan, op, &v.branches[0].command.model)?;
                 for branch in &v.branches {
                     let c = &branch.command;
-                    for (key, kind) in [
-                        (&c.key, FieldKind::PrimaryKey),
-                        (&c.version, FieldKind::Version),
-                    ] {
-                        check_key(key)?;
-                        let source = fields.get(&(c.model.as_str(), key.field.as_str()));
-                        if !source.is_some_and(|f| f.kind == kind) {
-                            return Err(error(&key.span, "互斥分支必须按原模型主键和旧版本更新"));
-                        }
+                    if branch.execute.file != op.execute.file || c.span.file != op.execute.file {
+                        return Err(error(
+                            &branch.execute,
+                            "互斥分支的执行点和集合须位于根操作内",
+                        ));
                     }
+                    command::guard_fields(model, &c.key, &c.version)?;
+                    let value = &c.set[0];
+                    command::check_target(
+                        model,
+                        field(model, &value.field, &value.span)?,
+                        &value.span,
+                    )?;
                     parameters.extend(update_inputs(c, Some(&v.source)));
                 }
             }
             Action::Delete(d) => {
-                check_key(&d.key)?;
-                check_key(&d.version)?;
+                let model = command::direct_model(plan, op, &d.model)?;
+                if d.items.is_empty() || !command::valid_batch(d.min_items, d.max_items) {
+                    return Err(error(&d.span, "删除须使用具名集合，项数须在 1 至 100 内"));
+                }
+                command::guard_fields(model, &d.key, &d.version)?;
             }
             Action::BoundedQuery(q) => match &q.bound {
                 ReadBound::One { key } | ReadBound::KeySet { key, .. } => check_key(key)?,

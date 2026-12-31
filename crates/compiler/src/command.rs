@@ -1,4 +1,6 @@
-use nowui_ir::{Assignment, Command, Delete, FieldKind, Model, SourceSpan};
+use nowui_ir::{
+    ApiPlan, Assignment, Command, Delete, Field, FieldKind, Model, Operation, SourceSpan,
+};
 use std::collections::HashSet;
 
 use crate::{Catalog, Result, error, field, input};
@@ -37,10 +39,10 @@ pub fn request_batch<'a>(
         .as_ref()
         .ok_or_else(|| error(&parameter.span, "批量命令需要数组输入"))?;
     let max_items = array.max_items.unwrap_or(MAX_BATCH_ITEMS);
-    if request.fields.len() != 1 || !valid_batch(array.min_items, max_items) {
+    if parameter.optional || request.fields.len() != 1 || !valid_batch(array.min_items, max_items) {
         return Err(error(
             &parameter.span,
-            "只支持一个数组输入，项数须在 1 至 100 内",
+            "只支持一个必填数组输入，项数须在 1 至 100 内",
         ));
     }
     let row = catalog.contract(&array.row, "Request", &parameter.span)?;
@@ -79,6 +81,39 @@ fn guards<'a>(
     let key = key.ok_or_else(|| error(site, "缺少主键条件"))?;
     let version = version.ok_or_else(|| error(site, "缺少旧版本条件"))?;
     Ok((key, version))
+}
+
+pub fn direct_model<'a>(plan: &'a ApiPlan, op: &Operation, name: &str) -> Result<&'a Model> {
+    if !op.service_calls.is_empty() || op.span.file != op.execute.file {
+        return Err(error(&op.execute, "删除与互斥更新只支持根操作直接执行"));
+    }
+    plan.models
+        .iter()
+        .find(|m| m.module_id == op.module_id && m.name == name)
+        .ok_or_else(|| error(&op.span, "删除与互斥更新须使用本模块的模型"))
+}
+
+/// 重读计划和提取候选都按实际字段识别守卫，允许原输入使用别名。
+pub fn guard_fields<'a>(
+    model: &'a Model,
+    key: &Assignment,
+    version: &Assignment,
+) -> Result<[&'a Field; 2]> {
+    let check = |item: &Assignment, role| {
+        crate::constraint::check_key(item)?;
+        let column = field(model, &item.field, &item.span)?;
+        if column.kind != role || column.nullable || item.input.is_empty() {
+            return Err(error(&item.span, "集合写入必须按原模型主键和旧版本匹配"));
+        }
+        Ok(column)
+    };
+    if key.input == version.input {
+        return Err(error(&version.input_span, "主键和旧版本不能共用一个输入"));
+    }
+    Ok([
+        check(key, FieldKind::PrimaryKey)?,
+        check(version, FieldKind::Version)?,
+    ])
 }
 
 pub fn delete(

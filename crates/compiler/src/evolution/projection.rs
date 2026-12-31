@@ -24,6 +24,8 @@ fn approved(plan: &ApiPlan, candidate: &Candidate) -> Result<Index, String> {
         // 位置移动和内部操作集合更名不改变公开合同。来源身份、用途和排序仍须复核。
         let kind = entry.properties.get("kind").and_then(|k| k.as_str());
         let command = kind == Some("command");
+        let delete = kind == Some("delete");
+        let variant = kind == Some("variantCommand");
         let grouped = kind == Some("groupedQuery");
         let totals = kind == Some("aggregateQuery");
         entry.properties.retain(|aspect, _| match *aspect {
@@ -33,10 +35,21 @@ fn approved(plan: &ApiPlan, candidate: &Candidate) -> Result<Index, String> {
             "limit" | "result" | "resultMaxItems" => totals,
             "childModel" | "join" | "previewKey" | "previewOutput" | "previewOrder"
             | "previewLimit" | "itemsName" | "hasMoreName" | "error" => grouped,
-            "guard" | "write" | "inputConstraints" | "currencyChecks" | "recovery"
-            | "modelProvider" => command,
+            "guard" => command || delete,
+            "source" | "tag" | "branches" => variant,
+            "write" | "inputConstraints" | "currencyChecks" | "recovery" | "modelProvider" => {
+                command
+            }
             _ => false,
         });
+        // 候选保留当前 if / else 顺序，跨构建只按声明键比较。
+        let mut contract = json!(op);
+        if let Some(branches) = contract
+            .pointer_mut("/input/branches")
+            .and_then(|b| b.as_array_mut())
+        {
+            branches.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        }
         entry.properties.extend([
             (
                 "providerApplicationId",
@@ -47,7 +60,7 @@ fn approved(plan: &ApiPlan, candidate: &Candidate) -> Result<Index, String> {
             ("formatVersion", json!(candidate.format_version)),
             ("maxRequestBytes", json!(candidate.max_request_bytes)),
             ("maxResponseBytes", json!(candidate.max_response_bytes)),
-            ("contract", json!(op)),
+            ("contract", contract),
         ]);
         selected.insert(key, entry);
     }

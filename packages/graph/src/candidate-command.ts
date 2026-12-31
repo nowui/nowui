@@ -1,24 +1,25 @@
-import { list, only, record } from "./evidence.js"
+import { list, only, record, text } from "./evidence.js"
+import type { batchCommand } from "./command.js"
 import type { ApiUse, operation } from "./operation.js"
 
-/** 只核对根命令的公开合同。读回再用一次主键，不新增请求字段或写入权。 */
-export function commandInputs(entry: ReturnType<typeof operation>, contract: Record<string, unknown>) {
-  const { batch, result } = entry
-  if (entry.origin.kind !== "command" || batch?.recovery !== null || contract.recovery !== null) {
-    throw new Error("仅支持明确不声明回执的集合更新候选")
-  }
-  only(contract, ["operationId", "name", "kind", "recovery", "input", "output", "errors"])
-  const input = record(contract.input)
+type Operation = ReturnType<typeof operation>
+type Batch = ReturnType<typeof batchCommand>["batch"]
+
+function batchInputs(entry: Operation, batch: Batch, input: Record<string, unknown>, branchIndex?: number) {
+  const deleting = entry.origin.kind === "delete"
   only(input, ["kind", "name", "minItems", "maxItems", "fields"])
-  if (input.kind !== "batchUpdate" || input.name !== batch.items || input.minItems !== batch.minItems ||
+  if (input.kind !== (deleting ? "batchDelete" : "batchUpdate") ||
+    input.name !== batch.items || input.minItems !== batch.minItems ||
     input.maxItems !== batch.maxItems || batch.minItems < 1 || batch.minItems > batch.maxItems || batch.maxItems > 100) {
     throw new Error("命令候选的集合名称或项数与根操作不符")
   }
+  const prefix = (entry.variant ? entry.variant.source + "." : "") + batch.items + "."
   const inputs = new Map<string, ApiUse>()
   const fields = list(input.fields)
-  const assignments = entry.uses.filter(use => use.role === "key" || use.role === "version" || use.role === "write")
+  const assignments = entry.uses.filter(use => use.branchIndex === branchIndex &&
+    (use.role === "key" || use.role === "version" || use.role === "write"))
   const writeCount = assignments.length - 2
-  if (assignments.length !== fields.length || writeCount < 1 || writeCount > 32) {
+  if (assignments.length !== fields.length || (deleting ? writeCount !== 0 : writeCount < 1 || writeCount > 32)) {
     throw new Error("命令候选的输入与守卫、赋值数量不符")
   }
   for (const [i, use] of assignments.entries()) {
@@ -26,11 +27,38 @@ export function commandInputs(entry: ReturnType<typeof operation>, contract: Rec
     only(item, ["name", "kind", "nullable", "optional", "maxLength", "min", "max", "values", "precision", "scale", "currency"])
     if (!use.input || item.name !== use.input.name || item.optional !== use.input.optional ||
       use.role !== "write" && (use.field.nullable || use.operator !== "equal")) {
-      throw new Error("命令候选须依次保留必填主键、旧版本和各可选赋值")
+      throw new Error("命令候选须按顺序保留主键、旧版本、赋值及其必填性")
     }
-    inputs.set(batch.items + "." + use.input.name, use)
+    inputs.set(prefix + use.input.name, use)
   }
+  return { inputs, fields, prefix }
+}
 
+// 候选和批准清单均按声明键匹配。两个分支可含相同路径，不能在根操作下合并。
+function byName(raw: unknown, size: number) {
+  if (!Array.isArray(raw) || raw.length !== size) throw new Error("候选与批准须覆盖全部互斥分支")
+  const entries = new Map<string, Record<string, unknown>>()
+  for (const item of raw) {
+    const branch = record(item)
+    only(branch, ["name", "input"])
+    const name = text(branch.name)
+    if (entries.has(name)) throw new Error("候选或批准中的分支重复")
+    entries.set(name, branch)
+  }
+  return entries
+}
+
+/** 只核对根命令的公开合同。读回再用一次主键，不新增请求字段或写入权。 */
+export function commandInputs(entry: Operation, contract: Record<string, unknown>, approved: Record<string, unknown>) {
+  const { batch, result, variant } = entry
+  only(contract, ["operationId", "name", "kind", "recovery", "input", "output", "errors"])
+  if (contract.recovery !== null || entry.origin.kind === "command" && batch?.recovery !== null) {
+    throw new Error("命令候选必须明确不声明回执")
+  }
+  if (entry.origin.kind !== "command" && "serviceCalls" in entry) {
+    throw new Error("删除和互斥命令候选不支持服务转调")
+  }
+  const input = record(contract.input)
   const output = record(contract.output)
   if (!result) {
     if (output.kind !== "void" || Object.keys(output).length !== 1) throw new Error("无结果命令只能确认完成")
@@ -38,7 +66,25 @@ export function commandInputs(entry: ReturnType<typeof operation>, contract: Rec
     only(output, ["kind", "name", "maxItems", "fields"])
     // 读回每个输入键一行。响应声明可以更宽，公开结果仍受原批次上限约束。
     if (result.order !== "keyAsc" || output.kind !== "list" || output.name !== result.name ||
-      output.maxItems !== batch.maxItems) throw new Error("命令候选与更新读回的名称、排序或容量不符")
+      output.maxItems !== batch?.maxItems) throw new Error("命令候选与更新读回的名称、排序或容量不符")
   }
-  return inputs
+  if (!variant) {
+    if (!batch) throw new Error("命令候选缺少集合来源")
+    return { ...batchInputs(entry, batch, input), branches: undefined }
+  }
+
+  only(input, ["kind", "name", "tag", "branches"])
+  if (input.kind !== "variantUpdate" || input.name !== variant.source || input.tag !== variant.tag) {
+    throw new Error("候选判别字段与互斥声明不符")
+  }
+  const offered = byName(input.branches, variant.branches.length)
+  const selected = byName(approved.branches, variant.branches.length)
+  const branches = variant.branches.map(({ index, name, batch }) => {
+    const branch = offered.get(name)
+    const approval = selected.get(name)
+    if (!branch || !approval) throw new Error("候选或批准缺少已声明的分支")
+    return { name, approved: approval.input, ...batchInputs(entry, batch, record(branch.input), index) }
+  })
+  const tag = { path: "action.tag", span: variant.tagSpan }
+  return { inputs: new Map([[variant.source + "." + variant.tag, tag]]), branches }
 }

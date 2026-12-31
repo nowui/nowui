@@ -16,6 +16,9 @@ export function batchCommand(action: Record<string, unknown>, base: Model, kind:
   if ((branchIndex !== undefined || kind === "delete") && action.result !== undefined) {
     throw new Error("互斥分支和删除不支持返回结果")
   }
+  if (kind === "delete" && ("recovery" in action || "set" in action)) {
+    throw new Error("删除计划不能携带回执声明或赋值")
+  }
   const uses: ApiUse[] = []
   const prefix = branchIndex === undefined ? "action" : `action.branches[${branchIndex}].command`
   const columns = new Set<string>()
@@ -37,7 +40,7 @@ export function batchCommand(action: Record<string, unknown>, base: Model, kind:
     uses.push({
       role, path: prefix + "." + path, span: location(item.span), field, ...source,
       permission: role === "write" ? "write" : "filter",
-      ...(kind === "command" && branchIndex === undefined && role !== "write" && { operator: "equal" }),
+      ...(role !== "write" && { operator: "equal" }),
       ...(branchIndex !== undefined && { branchIndex }),
     })
   }
@@ -59,6 +62,7 @@ export function batchCommand(action: Record<string, unknown>, base: Model, kind:
 /** 下标只在当前计划内有效。分支名称来自声明，条件与两个执行点分别定位。 */
 export function variantCommand(action: Record<string, unknown>, models: ReadonlyMap<string, Model>) {
   if (action.result !== undefined) throw new Error("互斥命令不支持返回结果")
+  if ("recovery" in action) throw new Error("互斥命令仅按各支计划核对回执声明")
   const source = text(action.source)
   const tag = text(action.tag)
   const span = location(action.span)

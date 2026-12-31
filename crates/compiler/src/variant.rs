@@ -71,6 +71,15 @@ pub fn check(variant: &VariantCommand) -> Result<()> {
     if yes.name == no.name || yes.span == no.span || yes.execute == no.execute {
         return Err(error(&no.span, "互斥分支须有不同的声明键和独立的执行点"));
     }
+    for site in [&variant.tag_span, &yes.span, &no.span] {
+        if site.file != variant.span.file
+            || site.start < variant.span.start
+            || site.start >= site.end
+            || site.end > variant.span.end
+        {
+            return Err(error(site, "判别字段和分支键须来自同一互斥声明"));
+        }
+    }
     if yes.command.items != no.command.items || yes.command.model != no.command.model {
         return Err(error(
             &no.command.span,
@@ -96,6 +105,16 @@ pub fn check(variant: &VariantCommand) -> Result<()> {
         }
         if !command::valid_batch(update.min_items, update.max_items) {
             return Err(error(&update.span, "互斥分支的集合项数须在 1 至 100 内"));
+        }
+        let value = &update.set[0];
+        if value.input.is_empty()
+            || value.input == update.key.input
+            || value.input == update.version.input
+        {
+            return Err(error(
+                &value.input_span,
+                "互斥分支的赋值须使用独立的原项输入",
+            ));
         }
     }
     Ok(())
