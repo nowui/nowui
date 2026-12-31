@@ -1,5 +1,5 @@
 import * as ts from "typescript/ast"
-import { aggregate } from "./aggregate.js"
+import { aggregate, aggregateInput } from "./aggregate.js"
 import { constant, ordered, returned, select, Statements } from "./group-syntax.js"
 import { conjuncts } from "./predicate.js"
 import { check, location } from "./source.js"
@@ -60,6 +60,9 @@ function readChain(reader: Reader, expression: ts.Expression, input: ts.Identifi
     }
   }
 
+  if (!one && !input && invokes(end.receiver, "where")) {
+    return { kind: "totalQuery", ...aggregateInput(reader, end.receiver), execute: end.span }
+  }
   const order = ordered(reader, end.receiver)
   check(input && invokes(order.source, "where"), order.source,
     "one 需要完整主键或唯一键等值条件，list 需要有界键集合或稳定排序后的 limit")

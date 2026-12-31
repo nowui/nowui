@@ -4,7 +4,7 @@ use nowui_ir::{Action, ApiPlan, Assembly, Operation, OperationGroup, SourceSpan}
 
 use crate::{
     Catalog, Result, aggregate, bounded, command, create, error, grouped, input, model, query,
-    service,
+    service, total,
 };
 
 fn check_packages(assembly: &Assembly, ids: &mut HashSet<String>) -> Result<()> {
@@ -65,6 +65,9 @@ fn compile_module(
             input::Action::AggregateQuery(q) => {
                 Action::AggregateQuery(Box::new(aggregate::compile(catalog, op, q)?))
             }
+            input::Action::TotalQuery(q) => {
+                Action::TotalQuery(Box::new(total::compile(catalog, op, q)?))
+            }
             input::Action::GroupedQuery(q) => {
                 Action::GroupedQuery(Box::new(grouped::compile(catalog, op, q)?))
             }
@@ -112,6 +115,7 @@ fn compile_module(
                     }
                     Action::BoundedQuery(q) => required.push(q.model.clone()),
                     Action::AggregateQuery(q) => required.push(q.model.clone()),
+                    Action::TotalQuery(q) => required.push(q.model.clone()),
                     Action::GroupedQuery(q) => {
                         required.extend([q.model.clone(), q.child_model.clone()])
                     }
