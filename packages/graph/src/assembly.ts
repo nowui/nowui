@@ -1,11 +1,27 @@
 import type { Declaration, SourceSpan } from "@nowui/compiler"
-import { flag, list, location, record, text } from "./evidence.js"
+import { posix } from "node:path"
+import type { deleteLock } from "./command.js"
+import { flag, list, location, only, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 import type { OperationOrigin } from "./operation.js"
 
 function owner(raw: unknown) {
   const data = record(raw)
   return { id: text(data.id), name: text(data.name), version: text(data.version), manifest: text(data.manifest) }
+}
+
+function ordinaryPath(path: string) {
+  return !/[\\:?#%\p{Cc}]/u.test(path) &&
+    path.split("/").every(part => part !== "" && part !== "." && part !== "..")
+}
+
+// 包清单本身可位于工程上级。只检查从包根到声明处的路径，不按机器工作目录解析。
+function moduleFile(manifest: string, file: string) {
+  const prefix = manifest.slice(0, manifest.lastIndexOf("/") + 1)
+  const local = file.slice(prefix.length)
+  if (manifest !== prefix + "package.json" || !ordinaryPath(manifest.replace(/^(\.\.\/)+/, "")) ||
+    !file.startsWith(prefix) || !ordinaryPath(local)) throw new Error("声明文件不属于对应模块")
+  return local
 }
 
 interface Group {
@@ -22,6 +38,15 @@ export interface Membership {
   declaration: SourceSpan
 }
 
+function serviceLock(raw: unknown) {
+  const data = record(raw)
+  only(data, ["lockId", "slot", "argument", "parameter", "typeSpan"])
+  return {
+    lockId: text(data.lockId), slot: text(data.slot), argument: location(data.argument),
+    parameter: location(data.parameter), typeSpan: location(data.typeSpan),
+  }
+}
+
 /** 从根操作到执行点依次读取。私有函数只有当前构建的声明位置。 */
 export function serviceCalls(raw: unknown) {
   if (raw === undefined) return []
@@ -32,16 +57,19 @@ export function serviceCalls(raw: unknown) {
       moduleId: text(edge.moduleId), name: text(edge.name),
       declaration: location(edge.declaration), call: location(edge.call),
       argument: location(edge.argument), parameter: location(edge.parameter),
+      ...(edge.lock !== undefined && { lock: serviceLock(edge.lock) }),
     }
   })
 }
+
+export type ServiceCall = ReturnType<typeof serviceCalls>[number]
 
 interface ServiceSite {
   role: "serviceCall"
   operation: OperationOrigin
   index: number
   callerModuleId: string
-  service: ReturnType<typeof serviceCalls>[number]
+  service: ServiceCall
 }
 
 export type AssemblySite = Membership | ServiceSite | { role: "group"; group: Group } | {
@@ -112,14 +140,20 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
     let callerModuleId = operation.moduleId
     for (const [index, service] of calls.entries()) {
       const site: ServiceSite = { role: "serviceCall", operation, index, callerModuleId, service }
-      const { serviceId, moduleId, declaration, call, argument, parameter } = service
+      const { serviceId, moduleId, declaration, call, argument, parameter, lock } = service
       if (moduleId !== operation.model.moduleId) throw new Error("Service 调用与读写模型所属的包不一致")
       if (serviceId) {
         const sites = callers.get(serviceId) ?? []
         const prior = sites[0]?.service
         if (prior && (prior.moduleId !== moduleId || prior.name !== service.name ||
-          spanKey(prior.declaration) !== spanKey(declaration))) {
+          spanKey(prior.declaration) !== spanKey(declaration) || spanKey(prior.parameter) !== spanKey(parameter))) {
           throw new Error("同一 Service 身份指向多个声明")
+        }
+        const old = prior?.lock
+        if (prior && (old?.lockId !== lock?.lockId || old && lock && (
+          spanKey(old.parameter) !== spanKey(lock.parameter) || spanKey(old.typeSpan) !== spanKey(lock.typeSpan)
+        ))) {
+          throw new Error("同一 Service 声明的锁身份、形参和类型引用须一致")
         }
         sites.push(site)
         callers.set(serviceId, sites)
@@ -127,10 +161,49 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
       lookup(callerModuleId).sites.push(site)
       if (callerModuleId !== moduleId) lookup(moduleId).sites.push(site)
       bind(site, declaration, call, argument, parameter, operation.execute)
+      if (lock) bind(site, lock.argument, lock.parameter, lock.typeSpan)
       callerModuleId = moduleId
     }
   }
-  return { context, modules, members, callers, registerCalls }
+
+  function checkLockProvider(op: OperationOrigin, lock: ReturnType<typeof deleteLock>, service?: ServiceCall) {
+    const provider = lookup(lock.moduleId).owner
+    const directory = posix.dirname(provider.manifest)
+    if (lock.declarationSpan.file !== posix.join(directory, "locks.ts")) {
+      throw new Error("锁声明须来自实际写入模块的 locks.ts")
+    }
+    if (!service) return
+    const caller = lookup(op.moduleId)
+    if (op.moduleId === project.id || provider.id === project.id) throw new Error("带锁服务须连接两个不同的模块")
+    moduleFile(caller.owner.manifest, op.span.file)
+    const prefix = provider.name + "/"
+    function directImport(file: string) {
+      for (const site of caller.sites) {
+        if (site.role !== "import" || site.reexport || site.consumerId !== op.moduleId ||
+          site.providerId !== provider.id || site.span.file !== op.span.file || site.target !== file) continue
+        if (!site.specifier.startsWith(prefix) || !ordinaryPath(site.specifier.slice(prefix.length)) ||
+          /\p{White_Space}/u.test(site.specifier) || site.span.end > op.span.start) {
+          throw new Error("服务和锁须从提供方的有效公开子路径直接导入")
+        }
+        return site
+      }
+      throw new Error("带锁删除须在根操作文件直接导入提供方的服务和锁")
+    }
+    const serviceImport = directImport(service.declaration.file)
+    const lockImport = directImport(lock.declarationSpan.file)
+    if (serviceImport.specifier === lockImport.specifier ||
+      serviceImport.span.start < lockImport.span.end && lockImport.span.start < serviceImport.span.end) {
+      throw new Error("服务与锁须有各自的公开子路径，导入位置不能重叠")
+    }
+    // 同一模块的直接删除也有请求行，不能借用那个入口的字段位置。
+    for (const file of [service.declaration.file, lock.foreignKey.span.file]) {
+      const local = moduleFile(provider.manifest, file)
+      if (local === "api.ts" || local.startsWith("api/")) {
+        throw new Error("服务和请求外键须来自提供方的非入口声明")
+      }
+    }
+  }
+  return { context, modules, members, callers, registerCalls, checkLockProvider }
 }
 
 export function checkSelection(membership: Membership | undefined, operation: Declaration & { moduleId: string }) {

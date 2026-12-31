@@ -1,4 +1,5 @@
 import type { Declaration, SourceSpan } from "@nowui/compiler"
+import { serviceCalls, type ServiceCall } from "./assembly.js"
 import { count, flag, list, location, publicName, record, text } from "./evidence.js"
 import { declaredError } from "./error-codes.js"
 import { aggregateQuery, childScope, grouped, totalQuery } from "./grouped.js"
@@ -38,7 +39,7 @@ export interface EnumValue {
 
 export type FieldSite =
   | { role: "use"; operation: OperationOrigin; use: ApiUse }
-  | { role: "lockCandidate"; operation: OperationOrigin; lock: ReturnType<typeof deleteLock> }
+  | { role: "lockCandidate"; operation: OperationOrigin; lock: ReturnType<typeof deleteLock>; service?: ServiceCall }
   | { role: "systemWrite"; operation: OperationOrigin; write: SystemWrite }
 
 interface FieldDetails {
@@ -330,15 +331,19 @@ export function required<T>(value: T | undefined): T {
 }
 
 export function operation(value: Record<string, unknown>, models: Map<string, ReturnType<typeof model>>,
-  service?: SourceSpan) {
+  calls = serviceCalls(value.serviceCalls)) {
   const action = record(value.action)
   const kind = action.kind
+  const service = calls.at(-1)?.declaration
   if (kind !== "query" && kind !== "boundedQuery" && kind !== "groupedQuery" && kind !== "aggregateQuery" &&
     kind !== "totalQuery" && kind !== "command" && kind !== "variantCommand" && kind !== "create" && kind !== "delete") {
     throw new Error("无法解释此操作种类")
   }
-  if (action.lock !== undefined && (kind !== "delete" || service)) {
-    throw new Error("参数锁只支持根命令直接删除")
+  if (kind !== "delete" && (action.lock !== undefined || calls.some(call => call.lock))) {
+    throw new Error("参数锁仅支持集合删除")
+  }
+  if (kind === "delete" && service && (calls.length !== 1 || !calls[0]?.lock || !action.lock)) {
+    throw new Error("服务删除须由根操作一次同步传入已锁资源")
   }
   if (action.precondition !== undefined && (kind !== "command" || service || action.recovery !== null ||
     action.result !== undefined)) {
@@ -364,7 +369,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   if (kind === "command" || kind === "delete") {
     const { batch, uses } = batchCommand(action, base, kind)
     if (action.lock !== undefined) {
-      return { origin, batch, uses, lock: deleteLock(action.lock, models, origin, batch, uses) }
+      return { origin, batch, uses, lock: deleteLock(action.lock, models, origin, batch, uses, calls[0]) }
     }
     if (action.precondition !== undefined) {
       uses.push(updatePrecondition(action.precondition, base, origin, batch, uses))

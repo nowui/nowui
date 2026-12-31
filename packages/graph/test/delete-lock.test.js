@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { assembly } from "../dist/assembly.js"
 import { commandInputs } from "../dist/candidate-command.js"
 import { deleteLockScope, lockApprovalGap } from "../dist/delete-lock.js"
 import { operation } from "../dist/operation.js"
@@ -74,6 +75,98 @@ test("普通删除即使命中且已提交也不能证明获锁", () => {
 })
 
 const command = operation(declaration, models)
+
+function serviceDeletion(offset = 50) {
+  const op = structuredClone(declaration)
+  const lock = op.action.lock
+  const root = (start, end) => span(offset + start, offset + end, "caller/remove.ts")
+  op.id = "caller"
+  op.moduleId = "consumer"
+  for (const site of [op.span, lock.callSpan, lock.itemsSpan, lock.inputSpan, lock.lockedSpan]) {
+    Object.assign(site, root(site.start, site.end))
+  }
+  op.serviceCalls = [{
+    serviceId: "73b1adac-8f17-4175-89bd-2c5b6a879121", moduleId: "module", name: "removeLinks",
+    call: root(55, 91), argument: root(67, 72), declaration: span(0, 11), parameter: span(12, 17),
+    lock: { lockId: lock.id, slot: lock.slot, argument: root(74, 90), parameter: span(20, 25), typeSpan: span(33, 43) },
+  }]
+  return op
+}
+
+test("锁槽和原输入只可一次直传，根实参与提供方形参分别按源码核对", () => {
+  const entry = operation(serviceDeletion(), models)
+  assert.equal(entry.lock.moduleId, "module")
+  assert.equal(entry.origin.moduleId, "consumer")
+  assert.deepEqual(entry.lock.requirements, command.lock.requirements)
+  assert.throws(() => commandInputs(entry, {}, {}), /带锁删除/)
+  for (const change of [
+    call => delete call.lock,
+    call => call.lock = null,
+    call => call.lock.lockId = call.serviceId,
+    call => call.lock.slot = "other",
+    call => call.lock.argument = call.argument,
+    call => call.lock.parameter = call.parameter,
+    call => call.lock.typeSpan = call.call,
+    call => call.moduleId = "consumer",
+    (call, op) => op.serviceCalls.push(call),
+    (call, op) => delete op.action.lock,
+    (call, op) => op.action.lock.foreignKey.span = call.argument,
+    (call, op) => op.action.kind = "command",
+  ]) {
+    const op = serviceDeletion()
+    change(op.serviceCalls[0], op)
+    assert.throws(() => operation(op, models), /锁|证据/)
+  }
+})
+
+test("同一把锁的直接删除与服务删除须分别批准，不能换用另一侧外键或彼此的记录", () => {
+  const op = serviceDeletion()
+  const through = operation(op, models)
+  const operations = new Map([["op", command], [op.id, through]])
+  const scope = deleteLockScope(operations)
+  const direct = scope.get("op")
+  const service = { ...direct, operationId: op.id, serviceId: op.serviceCalls[0].serviceId, providerModuleId: "module" }
+  assert.deepEqual(scope.get(op.id), service)
+  assert.equal(lockApprovalGap(scope, [service, direct]), undefined)
+  assert.equal(lockApprovalGap(scope, [direct]), "lock-approval-missing")
+  for (const change of [{ serviceId: "other" }, { providerModuleId: "consumer" }, { foreignKeyId: "link/right" }]) {
+    assert.equal(lockApprovalGap(scope, [direct, { ...service, ...change }]), "lock-approval-mismatch")
+  }
+  assert.equal(lockApprovalGap(scope, [direct, { ...direct, operationId: op.id }]), "lock-approval-mismatch")
+  assert.equal(execution(through, "build", { buildId: "build", operationId: "op" }).reason, "trace-mismatch")
+  op.action.lock.foreignKey.field = op.action.lock.input = "right"
+  operations.set(op.id, operation(op, models))
+  assert.throws(() => deleteLockScope(operations), /同一外键/)
+})
+
+test("多个根可复用同一服务声明，公开导入仍须分别属于各自的根", () => {
+  const op = serviceDeletion()
+  const { origin, lock } = operation(op, models)
+  const [call] = op.serviceCalls
+  const pkg = (id, manifest) => ({ id, name: id, manifest, version: "1" })
+  const data = {
+    project: pkg("project", "app/package.json"), application: { id: "app", span: span(0, 3, "app/main.ts") },
+    sdkVersion: "1", sdkAbi: "abi", modules: [pkg("consumer", "caller/package.json"), pkg("module", "package.json")],
+    groups: [], imports: ["delete", "locks"].map((name, i) => ({
+      consumerId: "consumer", providerId: "module", reexport: false, specifier: "module/" + name,
+      span: span(1 + i * 20, 16 + i * 20, op.span.file), target: name + ".ts",
+    })),
+  }
+  const index = () => assembly(data, () => {})
+  const graph = index()
+  graph.checkLockProvider(origin, lock, call)
+  graph.registerCalls(origin, [call])
+  const second = { ...serviceDeletion(200), id: "second" }
+  const other = operation(second, models)
+  graph.checkLockProvider(other.origin, other.lock, second.serviceCalls[0])
+  graph.registerCalls(other.origin, second.serviceCalls)
+  assert.deepEqual(graph.callers.get(call.serviceId).map(s => s.operation.id), ["caller", "second"])
+  assert.throws(() => graph.checkLockProvider({ ...origin, span: call.declaration }, lock, call), /模块/)
+  for (const name of ["module/", "module/../locks", "module/a//locks", "module/delete", "module/%2e/locks"]) {
+    data.imports[1].specifier = name
+    assert.throws(() => index().checkLockProvider(origin, lock, call), /公开/)
+  }
+})
 
 test("锁批准按根操作和两端原列双向核对，不能覆盖未保护的同模型写入", () => {
   const operations = new Map([["op", command]])
