@@ -8,6 +8,7 @@ import { constraints, requestInput, type InputConstraint } from "./constraints.j
 import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
 import { keyGroups, uniqueBound, type KeyGroup } from "./keys.js"
 import { spanKey } from "./locations.js"
+import { checkOrder } from "./order.js"
 import { systemFields, type SystemWrite } from "./system-fields.js"
 
 export interface FieldOrigin extends Declaration {
@@ -108,6 +109,8 @@ export interface ApiUse {
   value?: number | boolean
   stages?: readonly ("parentPage" | "groupTotals" | "groupPreview")[]
   direction?: string
+  /** 静态的排序规则。执行记录不含业务值，不能据此还原实际行序。 */
+  nulls?: "last"
   orderSource?: string
 }
 
@@ -150,8 +153,17 @@ function checkPage(origin: OperationOrigin, page: ReturnType<typeof paging>, use
     throw new Error("分页默认页长须为正数且不能超过页长上限，最多 100 项")
   }
   const names = new Set(["pageIndex", "pageSize", "cursor"])
-  let end = 0
+  const firstOrder = uses.find(use => use.role === "order")?.span.start ?? page.span.start
+  let end = origin.span.end
+  let existsEnd = end
   for (const use of uses) {
+    // 具名谓词可能另处声明，只核对当前链上的 whereExists 和外键位置。
+    if (use.role === "join" && use.exists) {
+      const site = use.exists.span
+      if (site.file !== page.span.file || use.span.file !== site.file || site.start < existsEnd ||
+        site.end > use.span.start || use.span.end > firstOrder) throw new Error("关联存在筛选须位于声明和排序之间")
+      existsEnd = use.span.end
+    }
     if (use.role !== "filter" || use.exists) continue
     const input = required(use.input)
     const name = publicName(input.name, "筛选输入")
@@ -161,7 +173,7 @@ function checkPage(origin: OperationOrigin, page: ReturnType<typeof paging>, use
     const field = required(use.reference)
     const positions = input.optional ? [use.span, input.span, field] : [use.span, field, input.span]
     for (const span of positions) {
-      if (span.file !== page.span.file || span.start < end || span.start >= span.end || span.end > page.span.start) {
+      if (span.file !== page.span.file || span.start < end || span.start >= span.end || span.end > firstOrder) {
         throw new Error("分页筛选的调用、输入和原列位置与 where 或 wherePresent 不符")
       }
       end = span.end
@@ -237,7 +249,8 @@ export function required<T>(value: T | undefined): T {
   return value
 }
 
-export function operation(value: Record<string, unknown>, models: Map<string, ReturnType<typeof model>>) {
+export function operation(value: Record<string, unknown>, models: Map<string, ReturnType<typeof model>>,
+  service?: SourceSpan) {
   const action = record(value.action)
   const kind = action.kind
   if (kind !== "query" && kind !== "boundedQuery" && kind !== "groupedQuery" && kind !== "aggregateQuery" &&
@@ -269,7 +282,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   if (kind === "aggregateQuery") return { origin, ...aggregateQuery(action, base) }
   if (kind === "groupedQuery") {
     const child = required(models.get(text(action.childModel)))
-    return { origin, paging: paging(action.page), ...grouped(action, base, child) }
+    return { origin, paging: paging(action.page), ...grouped(action, base, child, origin.span) }
   }
 
   // 展示、筛选和排序各保留一次使用，关联两侧的键都需要 join 权限。
@@ -289,8 +302,15 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     if (role !== "filter" && item.inputConstraint !== undefined) throw new Error("投影和排序不能携带请求限制")
     if (role === "read") use.output = text(item.name)
     if (role === "filter") pageFilter(use, item)
-    if (role === "order") use.direction = text(item.direction)
+    if (role === "order") {
+      if (Object.keys(item).some(key => !["field", "direction", "span"].includes(key)) ||
+        Object.keys(ref).some(key => !["model", "field", "via", "span"].includes(key))) {
+        throw new Error("排序不能添加计划以外的设置")
+      }
+      use.direction = text(item.direction)
+    }
     uses.push(use)
+    return use
   }
   list(action.projection).forEach((item, i) => read(item, "read", `action.projection[${i}]`))
   if (kind === "query") {
@@ -315,7 +335,9 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
       }
     }
   }
-  list(action.orderBy).forEach((item, i) => read(item, "order", `action.orderBy[${i}]`))
+  const terms = list(action.orderBy)
+  if (terms.length > 32) throw new Error("排序最多支持 32 项")
+  const order = terms.map((item, i) => read(item, "order", `action.orderBy[${i}]`))
   if (kind === "boundedQuery") {
     const bounded = {
       bound: readBound(action.bound, base, uses),
@@ -336,7 +358,6 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
         whereSpan.end > origin.execute.start) {
         throw new Error("唯一读取的筛选条件与执行点不符")
       }
-      const order = uses.filter(use => use.role === "order")
       if (bounded.bound.kind === "uniqueSet") {
         const capacity = bounded.resultMaxItems
         if (capacity === null || capacity < bounded.bound.maxItems || capacity > 100 ||
@@ -346,10 +367,25 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
       } else if (order.length || bounded.resultMaxItems !== null) {
         throw new Error("唯一读取只返回单行或空值，不支持排序")
       }
+    } else if (bounded.bound.kind === "one" && order.length) throw new Error("主键单行读取不支持排序")
+    const { bound } = bounded
+    if (bound.kind === "limit") {
+      if (bound.span.file !== origin.execute.file || bound.span.end > origin.execute.start) {
+        throw new Error("限量位置须在同一列表执行点之前")
+      }
+      checkOrder(order, base.key, service ?? origin.span, bound.span)
+    } else if (order.length) {
+      const start = service ?? origin.span
+      const where = bound.kind === "keySet" ? bound.span : bound.kind === "uniqueSet" ? bound.whereSpan : undefined
+      if (where && (where.file !== start.file || where.start < start.end || where.end > order[0]!.span.start)) {
+        throw new Error("集合筛选须在实际声明之后、排序之前")
+      }
+      checkOrder(order, base.key, start, origin.execute)
     }
     return { origin, uses, bounded }
   }
   const page = paging(action.page)
+  checkOrder(order, base.key, origin.span, page.span)
   checkPage(origin, page, uses)
   return { origin, uses, paging: page }
 }
