@@ -3,10 +3,7 @@ import * as ts from "typescript/ast"
 import { API } from "typescript/async"
 import { readDiagnostics } from "../diagnostics.js"
 import { createProject, sourcePath } from "../project.js"
-import { Bindings, check } from "./bindings.js"
-import { readClass, readLink } from "./declarations.js"
-import { readOperation } from "./operations.js"
-import { call, Reader } from "./syntax.js"
+import { readApplication } from "./application.js"
 
 async function readInput(config: string, file: string) {
   const root = dirname(config)
@@ -28,37 +25,7 @@ async function readInput(config: string, file: string) {
     throw new Error(messages.join("\n"))
   }
 
-  const bindings = new Bindings(project)
-  const { declarations, revision, lineStarts } = await bindings.read(root, entry)
-  const reader = new Reader(bindings)
-  const classes = []
-  const operations = []
-  for (const statement of declarations) {
-    check(!statement.modifiers?.some(item => item.kind !== ts.SyntaxKind.ExportKeyword), statement,
-      "声明不支持装饰器、默认导出或其他修饰符")
-    if (ts.isClassDeclaration(statement)) {
-      classes.push(statement)
-      continue
-    }
-    const variable = statement.declarationList.declarations[0]!
-    check(variable.initializer && !variable.type && ts.isIdentifier(variable.name), variable, "需要直接声明具名常量")
-    const invocation = call(variable.initializer)
-    const name = variable.name.text
-    if (bindings.sdk(invocation.expression) === "Field.via") readLink(reader, name, invocation)
-    else operations.push({ statement, name, invocation })
-  }
-  const models = []
-  const contracts = []
-  for (const declaration of classes) {
-    const result = readClass(reader, declaration)
-    if (result.kind === "model") models.push(result.model)
-    else contracts.push(result.contract)
-  }
-  const actions = operations.map(op => readOperation(reader, op.statement, op.name, op.invocation))
-  if (!actions.length || actions.length !== bindings.operations.size) {
-    throw new Error("入口只能导出已声明的 API 操作，且至少需要一个操作")
-  }
-  return { revision, lineStarts, models, contracts, operations: actions }
+  return await readApplication(project, root, entry)
 }
 
 try {

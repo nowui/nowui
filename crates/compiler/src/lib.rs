@@ -1,9 +1,10 @@
+mod assembly;
 mod command;
 mod input;
 mod model;
 mod query;
 
-use nowui_ir::{Action, ApiPlan, Field, Model, Operation, SourceSpan};
+use nowui_ir::{ApiPlan, Field, Model, SourceSpan};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
@@ -100,46 +101,11 @@ impl input::Parameter {
     }
 }
 
-fn validate(input: &input::Input) -> Result<ApiPlan> {
-    let mut ids = HashSet::new();
-    let models = model::models(&input.models, &mut ids)?;
-    let catalog = Catalog {
-        models: models.iter().map(|m| (m.name.as_str(), m)).collect(),
-        contracts: input
-            .contracts
-            .iter()
-            .map(|c| (c.name.as_str(), c))
-            .collect(),
-    };
-    let mut operations = Vec::new();
-    for op in &input.operations {
-        let id = model::register(&mut ids, &op.id, &op.span)?;
-        let action = match &op.action {
-            input::Action::Query(q) => Action::Query(query::compile(&catalog, op, q)?),
-            input::Action::Command(c) => Action::Command(command::compile(&catalog, op, c)?),
-        };
-        operations.push(Operation {
-            id,
-            name: op.name.clone(),
-            span: op.span.clone(),
-            execute: op.execute.clone(),
-            action,
-        });
-    }
-    Ok(ApiPlan {
-        build_id: String::new(),
-        revision: input.revision.clone(),
-        max_request_bytes: 256 * 1024,
-        models,
-        operations,
-    })
-}
-
 /// 接收同版 TypeScript 前端的声明事实。校验失败不产生可执行计划。
 pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, String> {
     let input: input::Input =
         serde_json::from_slice(source).map_err(|e| format!("前端数据无效：{e}"))?;
-    let mut plan = validate(&input).map_err(|diagnostic| {
+    let mut plan = assembly::validate(&input).map_err(|diagnostic| {
         let SourceSpan { file, start, end } = diagnostic.span;
         let line_starts = input
             .line_starts

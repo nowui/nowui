@@ -9,6 +9,14 @@ use serde::Deserialize;
 pub struct Input {
     pub revision: String,
     pub line_starts: HashMap<String, Vec<u32>>,
+    pub assembly: nowui_ir::Assembly,
+    pub modules: Vec<Module>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Module {
+    pub module_id: String,
     pub models: Vec<Model>,
     pub contracts: Vec<Contract>,
     pub operations: Vec<Operation>,

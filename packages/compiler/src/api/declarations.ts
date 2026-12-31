@@ -1,5 +1,5 @@
 import * as ts from "typescript/ast"
-import { check, fail, location } from "./bindings.js"
+import { check, fail, location } from "./source.js"
 import { arrow, call, identity, literal, method, object, type Reader } from "./syntax.js"
 
 function options(node: ts.Node | undefined, allowed: string[]) {

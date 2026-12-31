@@ -1,39 +1,10 @@
 import { createHash } from "node:crypto"
-import { isAbsolute, relative, sep } from "node:path"
+import { isAbsolute, resolve } from "node:path"
 import * as ts from "typescript/ast"
 import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
-import type { SourceSpan } from "../facts.js"
 import { batches, projectFiles } from "../symbols.js"
-
-export function location(node: ts.Node): SourceSpan {
-  const source = node.getSourceFile()
-  const file = paths.get(source)
-  if (!file) throw new Error("缺少当前程序的源码路径")
-  return { file, start: node.getStart(), end: node.end }
-}
-
-const paths = new WeakMap<ts.SourceFile, string>()
-
-function checkComments(source: ts.SourceFile, file: string) {
-  if (!/@ts-/i.test(source.text)) return
-  const scanner = ts.createScanner(false, source.languageVariant, source.text)
-  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFile; token = scanner.scan()) {
-    if (token !== ts.SyntaxKind.SingleLineCommentTrivia && token !== ts.SyntaxKind.MultiLineCommentTrivia) continue
-    if (!/@ts-(?:nocheck|ignore|expect-error)\b/i.test(scanner.getTokenText())) continue
-    const { line, character } = source.getLineAndCharacterOfPosition(scanner.getTokenStart())
-    throw new Error(`${file}:${line + 1}:${character + 1} API 声明不能通过注释跳过类型检查`)
-  }
-}
-
-export function fail(node: ts.Node, message: string): never {
-  const span = location(node)
-  const { line, character } = node.getSourceFile().getLineAndCharacterOfPosition(span.start)
-  throw new Error(`${span.file}:${line + 1}:${character + 1} [${span.start},${span.end}) ${message}`)
-}
-
-export function check(value: unknown, node: ts.Node, message: string): asserts value {
-  if (!value) fail(node, message)
-}
+import { check, checkComments, fail, paths } from "./source.js"
+import { Workspace } from "./workspace.js"
 
 function key(symbol: Binding): string {
   const handle = symbol.valueDeclaration ?? symbol.declarations[0]
@@ -41,14 +12,19 @@ function key(symbol: Binding): string {
   return `${handle.sourceFileId}:${handle.index}`
 }
 
-// 只比较官方前端给出的真实声明，局部同名和结构相同均不能授予 SDK 语义。
+export type Declaration = ts.ClassDeclaration | ts.VariableStatement
+
+// 比较官方前端给出的真实声明。临时符号编号只在当前程序中有效。
 export class Bindings {
   readonly #nodes = new Map<ts.Node, Binding>()
   readonly #sdk = new Map<string, string>()
-  readonly #local = new Map<string, string>()
-  readonly operations = new Map<string, string>()
+  readonly #local = new Map<string, ts.Identifier>()
+  readonly #aliases = new Map<Binding, Promise<Binding>>()
+  readonly workspace: Workspace
 
-  constructor(readonly project: Project) {}
+  constructor(readonly project: Project, root: string) {
+    this.workspace = new Workspace(root, project.program)
+  }
 
   symbol(node: ts.Node): string {
     const symbol = this.#nodes.get(node)
@@ -59,8 +35,8 @@ export class Bindings {
   local(node: ts.Node): string {
     check(ts.isIdentifier(node), node, "请直接引用具名声明")
     const name = this.#local.get(this.symbol(node))
-    check(name, node, "只能引用本次工程的声明")
-    return name
+    check(name && this.workspace.owner(name) === this.workspace.owner(node), node, "声明须来自当前模块")
+    return name.text
   }
 
   sdk(node: ts.Node): string {
@@ -73,69 +49,83 @@ export class Bindings {
     return name
   }
 
-  async read(root: string, entry: string) {
+  #original(symbol: Binding) {
+    if (!(symbol.flags & SymbolFlags.Alias)) return symbol
+    let target = this.#aliases.get(symbol)
+    if (!target) {
+      target = this.project.checker.getAliasedSymbol(symbol)
+      this.#aliases.set(symbol, target)
+    }
+    return target
+  }
+
+  async #symbols(source: ts.SourceFile) {
+    const { checker } = this.project
+    for (const nodes of batches(source)) {
+      const symbols = await checker.getSymbolAtLocation(nodes)
+      await Promise.all(nodes.map(async (node, index) => {
+        const parent = node.parent
+        const symbol = ts.isShorthandPropertyAssignment(parent)
+          ? await checker.getShorthandAssignmentValueSymbol(parent)
+          : symbols[index]
+        if (symbol) this.#nodes.set(node, await this.#original(symbol))
+      }))
+    }
+  }
+
+  async read(entry: string) {
     const { program, checker } = this.project
+    const { root } = this.workspace
     const files = await projectFiles(root, this.project)
     const hash = createHash("sha256")
-    // 相同源码在不同检出目录构建，不能因为绝对路径不同而改变版本。
     hash.update(JSON.stringify(program.getCompilerOptions(), (_, value) =>
-      typeof value === "string" && isAbsolute(value) ? relative(root, value).split(sep).join("/") : value))
-    const aliases = new Map<Binding, Promise<Binding>>()
-    const original = (symbol: Binding) => {
-      if (!(symbol.flags & SymbolFlags.Alias)) return symbol
-      let target = aliases.get(symbol)
-      if (!target) {
-        target = checker.getAliasedSymbol(symbol)
-        aliases.set(symbol, target)
-      }
-      return target
-    }
-
-    let sdkFile: string | undefined
-    const declarations: (ts.ClassDeclaration | ts.VariableStatement)[] = []
+      typeof value === "string" && isAbsolute(value) ? this.workspace.path(value) : value))
+    const scopes = new Map<string, Declaration[]>()
     const names = new Set<string>()
+    let application: ts.ExportAssignment | undefined
+    let sdkFile: string | undefined
+    let sdkVersion: string | undefined
     for (const { file, source } of files.values()) {
       paths.set(source, file)
       checkComments(source, file)
+      check(!source.isDeclarationFile && file.endsWith(".ts"), source, "API 声明只支持 .ts 源码")
       hash.update(JSON.stringify([file, source.text]))
-      check(!source.isDeclarationFile && file.endsWith(".ts") && !file.startsWith("../"), source, "API 只支持工程内的 .ts 源码")
-      for (const nodes of batches(source)) {
-        const symbols = await checker.getSymbolAtLocation(nodes)
-        await Promise.all(nodes.map(async (node, index) => {
-          const parent = node.parent
-          const symbol = ts.isShorthandPropertyAssignment(parent)
-            ? await checker.getShorthandAssignmentValueSymbol(parent)
-            : symbols[index]
-          if (symbol) this.#nodes.set(node, await original(symbol))
-        }))
-      }
-
+      await this.workspace.add(source)
+    }
+    for (const { source } of files.values()) {
+      const owner = this.workspace.owner(source)
+      const declarations = scopes.get(owner.directory) ?? []
+      scopes.set(owner.directory, declarations)
+      await this.#symbols(source)
       for (const statement of source.statements) {
         if (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) {
           if (ts.isImportDeclaration(statement)) check(statement.importClause, statement, "不支持仅用于副作用的导入")
-          const specifier = statement.moduleSpecifier
-          if (!specifier) continue
-          check(ts.isStringLiteral(specifier) && !statement.attributes, statement, "不支持动态模块或导入属性")
-          if (specifier.text !== "@nowui/api") {
-            check(/^\.{1,2}\/.+\.js$/.test(specifier.text), specifier, "工程内引用须使用相对 .js 路径")
-            continue
+          if (ts.isExportDeclaration(statement)) {
+            check(source.fileName !== entry && statement.exportClause && ts.isNamedExports(statement.exportClause),
+              statement, "模块只支持具名导出，应用入口仅默认导出 application()")
           }
-          const resolved = await program.getResolvedModuleFromModuleSpecifier(specifier)
-          check(resolved?.isExternalLibraryImport && resolved.packageId?.name === "@nowui/api" &&
-            resolved.packageId.version === "0.0.1", specifier, "需要实际安装的 @nowui/api 0.0.1 公开入口")
+          const sdk = await this.workspace.dependency(statement)
+          if (!sdk) continue
           if (sdkFile) {
-            check(sdkFile === resolved.resolvedFileName, specifier, "同一程序不能混用多个 SDK 实例")
+            check(sdkFile === sdk.file, statement, "同一应用不能混用多个 SDK 实例")
             continue
           }
-          sdkFile = resolved.resolvedFileName
-          const module = await checker.getSymbolAtLocation(specifier)
-          check(module, specifier, "无法读取 SDK 导出")
+          sdkFile = sdk.file
+          sdkVersion = sdk.version
+          const module = await checker.getSymbolAtLocation(sdk.specifier)
+          check(module, sdk.specifier, "无法读取 SDK 导出")
           for (const symbol of await checker.getExportsOfModule(module)) {
-            this.#sdk.set(key(await original(symbol)), symbol.name)
+            this.#sdk.set(key(await this.#original(symbol)), symbol.name)
           }
           continue
         }
-
+        if (ts.isExportAssignment(statement)) {
+          check(source.fileName === entry && !application && !statement.isExportEquals, statement,
+            "只有 src/main.ts 可以默认导出一次 application()")
+          application = statement
+          continue
+        }
+        check(source.fileName !== entry, statement, "应用入口仅导入操作集合并默认导出 application()")
         let name: ts.Node | undefined
         if (ts.isClassDeclaration(statement)) {
           name = statement.name
@@ -143,35 +133,37 @@ export class Bindings {
           const list = statement.declarationList
           check(list.declarations.length === 1 && (list.flags & ts.NodeFlags.Const), statement, "每条语句只能声明一个 const")
           name = list.declarations[0]?.name
-        } else {
-          fail(statement, "API 顶层只允许导入、导出、合同类和具名常量")
-        }
+        } else fail(statement, "API 顶层只允许导入、导出、合同类和具名常量")
         check(name && ts.isIdentifier(name), statement, "请使用具名声明")
-        check(!names.has(name.text), name, "当前 API 子集要求顶层声明名称唯一")
-        names.add(name.text)
-        this.#local.set(this.symbol(name), name.text)
+        const qualified = `${owner.directory}:${name.text}`
+        check(!names.has(qualified), name, "同一模块的 API 声明名称不能重复")
+        names.add(qualified)
+        this.#local.set(this.symbol(name), name)
         declarations.push(statement)
       }
     }
-
     const entryFile = await program.getSourceFile(entry)
     if (!entryFile) throw new Error("无法读取 API 入口")
-    const module = await checker.getSymbolAtLocation(entryFile)
-    check(module, entryFile, "API 入口须具名导出操作")
-    for (const exported of await checker.getExportsOfModule(module)) {
-      const binding = key(await original(exported))
-      const local = this.#local.get(binding)
-      check(local && !this.operations.has(local), entryFile, "入口只能逐个导出本工程的操作")
-      this.operations.set(local, exported.name)
+    check(entry === resolve(root, "src/main.ts") && application && sdkVersion, entryFile,
+      "请在 src/main.ts 默认导出 application({ operations: [...] })")
+    const project = this.workspace.owner(entryFile)
+    check(project.directory === root, entryFile, "入口与应用配置须属于同一工程")
+    const modules = []
+    for (const owner of this.workspace.packages.values()) {
+      hash.update(JSON.stringify([owner.identity, owner.metadata.dependencies, owner.metadata.exports]))
+      if (owner !== project) modules.push(owner.identity)
     }
+    const abi = createHash("sha256")
     for (const name of [...await program.getSourceFileNames()].sort()) {
       const offset = name.lastIndexOf("/node_modules/@nowui/api/")
       if (offset < 0) continue
       const sdk = await program.getSourceFile(name)
-      if (sdk) hash.update(JSON.stringify([name.slice(offset), sdk.text]))
+      if (sdk) abi.update(JSON.stringify([name.slice(offset), sdk.text]))
     }
+    const sdkAbi = abi.digest("hex")
     const lineStarts = Object.fromEntries([...files.values()].map(({ file, source }) =>
       [file, Array.from(source.getLineStarts())]))
-    return { declarations, revision: hash.digest("hex"), lineStarts }
+    const assembly = { project: project.identity, modules, imports: this.workspace.imports, sdkVersion, sdkAbi }
+    return { scopes, application, assembly, lineStarts, revision: hash.update(sdkAbi).digest("hex") }
   }
 }
