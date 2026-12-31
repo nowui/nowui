@@ -266,12 +266,34 @@ pub struct Projection {
     pub span: SourceSpan,
 }
 
+/// Request 中一次 with 的显式设置。未声明的限制沿用原模型字段。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InputConstraint {
+    pub field_id: String,
+    /// Request 中 Model.fields.列 的列名。
+    pub source_span: SourceSpan,
+    /// with 的参数对象，区别于执行表达式里的 inputSpan。
+    pub span: SourceSpan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<i64>,
+    /// 只能显式排除 null，输入能否缺省仍由原用途决定。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nullable: Option<bool>,
+}
+
 /// 仅输入缺项才跳过该条件，多个条件取交集。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Filter {
     pub input: String,
     pub input_span: SourceSpan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_constraint: Option<Box<InputConstraint>>,
     pub field: FieldRef,
     pub operator: Operator,
     pub span: SourceSpan,
@@ -330,6 +352,9 @@ pub struct Assignment {
     pub field: String,
     pub input: String,
     pub input_span: SourceSpan,
+    /// 仅允许用于 set，键和版本条件不得附加此项。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_constraint: Option<Box<InputConstraint>>,
     pub span: SourceSpan,
 }
 
