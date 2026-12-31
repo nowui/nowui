@@ -10,6 +10,7 @@ mod explain;
 mod filter;
 mod grouped;
 mod input;
+mod keys;
 mod output;
 mod protection;
 mod read;
@@ -49,7 +50,7 @@ type Result<T> = std::result::Result<T, Error>;
 impl From<tokio_postgres::Error> for Error {
     fn from(error: tokio_postgres::Error) -> Self {
         match error.code().map(|code| code.code()) {
-            Some("40P01" | "40001" | "23503") => Error::Conflict,
+            Some("40P01" | "40001" | "23503" | "23505") => Error::Conflict,
             Some("55P03" | "57014") => Error::Busy,
             _ => Error::Database,
         }

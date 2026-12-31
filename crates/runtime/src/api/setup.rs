@@ -1,7 +1,7 @@
 use super::{
     Api, Error, Result,
     db::{Bindings, Lease},
-    input, model, primary_key,
+    input, keys, model, primary_key,
 };
 use nowui_ir::{
     Action, AggregateOrderKind, AggregateQuery, ApiPlan, Assignment, BoundedQuery, Direction,
@@ -189,16 +189,31 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
     }
     // 行授权和计划内模型引用都按名称查找，重名时无法确定目标。
     let mut model_names = HashSet::new();
+    let mut model_ids = HashSet::new();
+    let mut physical_tables = HashSet::new();
+    let mut field_ids = HashSet::new();
     for table in &plan.models {
-        if !model_names.insert(&table.name) || !valid_name(&table.table) || table.fields.len() > 64
+        if table.id.is_empty()
+            || !model_ids.insert(&table.id)
+            || !model_names.insert(&table.name)
+            || !physical_tables.insert(&table.table)
+            || !valid_name(&table.table)
+            || table.fields.len() > 64
         {
             return Err(Error::Plan);
         }
+        let mut columns = HashSet::new();
         for column in &table.fields {
-            if !valid_name(&column.column) || column.max_length.is_some_and(|n| n > 4096) {
+            if column.id.is_empty()
+                || !field_ids.insert(&column.id)
+                || !columns.insert(&column.column)
+                || !valid_name(&column.column)
+                || column.max_length.is_some_and(|n| n > 4096)
+            {
                 return Err(Error::Plan);
             }
         }
+        keys::validate(table)?;
         for kind in [FieldKind::PrimaryKey, FieldKind::Version] {
             if table.fields.iter().filter(|f| f.kind == kind).count() != 1 {
                 return Err(Error::Plan);
@@ -307,16 +322,23 @@ fn definition(field: &Field) -> Result<String> {
 }
 
 fn table_sql(table: &Model) -> Result<String> {
-    let fields = table
+    let mut fields = table
         .fields
         .iter()
         .map(definition)
         .collect::<Result<Vec<_>>>()?;
-    Ok(format!(
-        "CREATE TABLE {} ({})",
-        quote(&table.table),
-        fields.join(", ")
-    ))
+    for group in &table.unique {
+        fields.push(format!("UNIQUE ({})", keys::columns(table, group)?));
+    }
+    let name = quote(&table.table);
+    let mut sql = format!("CREATE TABLE {name} ({})", fields.join(", "));
+    for group in &table.indexes {
+        sql.push_str(&format!(
+            "; CREATE INDEX ON {name} ({})",
+            keys::columns(table, group)?
+        ));
+    }
+    Ok(sql)
 }
 
 async fn seed(tx: &tokio_postgres::Transaction<'_>, table: &Model, rows: &RawValue) -> Result<()> {
