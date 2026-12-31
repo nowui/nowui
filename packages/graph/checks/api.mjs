@@ -985,6 +985,61 @@ test("可空整数合计沿用原列，排序空值在后，计数仍覆盖全�
   assert.equal(op.execution.reason, "no-trace-requested")
 })
 
+function groupedCandidate(directory) {
+  const file = join(directory, "plan.json")
+  const actual = join(directory, "candidate.json")
+  const scope = join(sample, "client/totals-scope.json")
+  writeFileSync(file, JSON.stringify(compile(join(sample, "apps/totals"))))
+  writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, scope]))
+  return { file, actual, check: lintCandidate(file, scope, actual, 0) }
+}
+
+test("无分组总计按筛选范围计数，只有合计关联原列，不能沿用按组批准的候选", async () => {
+  await using dir = await mkdtempDisposable(join(target, "total-"))
+  const inventory = copyInventory(dir.path, "apps/totals")
+  const source = join(inventory, "api/web/item/top-groups.ts")
+  const original = read(source)
+  writeFileSync(source, original.replace("  groupId: Item.fields.groupId,\n", "")
+    .replace("Field.sum(Item.fields.quantity)", "Field.sum(Item.fields.quantity, { nullable: true })")
+    .replace("Field.array(ItemTotals)", "Field.array(ItemTotals, { minItems: 1, maxItems: 1 })")
+    .replace(/      \.(groupBy|orderBy|limit)\(.*\n/g, ""))
+  const plan = compile(join(dir.path, "apps/totals"))
+  const { id: operationId, action, execute } = plan.operations[0]
+  const [op, count, sum, field, result, terminal] = query(plan, { operationId },
+    ...[action.countSpan, action.sumSpan, action.sum.span, action.resultSpan, execute].map(span => ({ span }))).results
+  assert.equal(op.origin.kind, "totalQuery")
+  assert.deepEqual([op.total.resultMinItems, op.total.resultMaxItems], [1, 1])
+  assert.deepEqual([op.total.count.min, op.total.count.nullable, op.total.sum.nullable], ["0", false, true])
+  const uses = site => site.sites.flatMap(s => s.use ? [s.use] : [])
+  assert.deepEqual(uses(count).map(u => u.permission), ["filter", "filter"])
+  assert.deepEqual(uses(sum), op.uses)
+  assert.deepEqual(uses(result), op.uses)
+  assert.deepEqual(uses(terminal), op.uses)
+  const [column] = uses(field)
+  assert.equal(column.field.id, op.total.sum.fieldId)
+  assert.deepEqual([column.field.name, column.permission, column.field.nullable], ["quantity", "aggregate", false])
+  assert.equal(read(source).slice(column.reference.start, column.reference.end), "quantity")
+  assert.equal(op.execution.reason, "no-trace-requested")
+
+  const { check } = groupedCandidate(dir.path)
+  check.approval.buildId = plan.buildId
+  check.candidate.buildId = plan.buildId
+  check.evidenceId = digest([plan, check.approval, check.candidate])
+  assert.throws(() => new ApiGraph(plan, check), /无分组总计/)
+  for (const change of [
+    a => a.resultMinItems = 0,
+    a => a.sum.field = "adjustment",
+    a => a.sum.span = a.countSpan,
+    a => a.countSpan = a.whereSpan,
+    a => a.conditions.reverse(),
+    a => a.orderBy = [],
+  ]) {
+    const copy = structuredClone(plan)
+    change(copy.operations[0].action)
+    assert.throws(() => new ApiGraph(copy), /总计/)
+  }
+})
+
 test("合计候选按实际限量交付组键、正计数和有符号合计，只读取贡献行", async () => {
   await using dir = await mkdtempDisposable(join(target, "totals-"))
   const plan = compile(join(sample, "apps/totals"))
@@ -1083,14 +1138,8 @@ test("同一列的最小值和最大值各有来源和聚合用途，不能沿�
   assert.equal(observe(columns.slice(0, 3)).reason, "projection-mismatch")
   assert.equal(observe(columns.toReversed()).reason, "projection-mismatch")
 
-  const file = join(dir.path, "plan.json")
   const approved = join(dir.path, "scope.json")
-  const actual = join(dir.path, "candidate.json")
-  const previous = compile(join(sample, "apps/totals"))
-  writeFileSync(file, JSON.stringify(previous))
-  const scope = join(sample, "client/totals-scope.json")
-  writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, scope]))
-  const check = lintCandidate(file, scope, actual, 0)
+  const { file, actual, check } = groupedCandidate(dir.path)
   assert.throws(() => new ApiGraph(plan, check), /证据已变化/)
   check.approval.buildId = buildId
   check.candidate.buildId = buildId

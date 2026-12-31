@@ -1,7 +1,7 @@
 import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { count, flag, list, location, publicName, record, text } from "./evidence.js"
 import { declaredError } from "./error-codes.js"
-import { aggregateQuery, childScope, grouped } from "./grouped.js"
+import { aggregateQuery, childScope, grouped, totalQuery } from "./grouped.js"
 import { creation } from "./creation.js"
 import { batchCommand, variantCommand } from "./command.js"
 import { commandResult } from "./command-result.js"
@@ -72,7 +72,8 @@ function fieldDetails(field: FieldOrigin, raw: unknown): FieldDetails {
 
 export interface OperationOrigin extends Declaration {
   moduleId: string
-  kind: "query" | "boundedQuery" | "groupedQuery" | "aggregateQuery" | "command" | "variantCommand" | "create" | "delete"
+  kind: "query" | "boundedQuery" | "groupedQuery" | "aggregateQuery" | "totalQuery"
+    | "command" | "variantCommand" | "create" | "delete"
   model: Declaration & { moduleId: string; table: string }
   execute: SourceSpan
 }
@@ -332,7 +333,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   const action = record(value.action)
   const kind = action.kind
   if (kind !== "query" && kind !== "boundedQuery" && kind !== "groupedQuery" && kind !== "aggregateQuery" &&
-    kind !== "command" && kind !== "variantCommand" && kind !== "create" && kind !== "delete") {
+    kind !== "totalQuery" && kind !== "command" && kind !== "variantCommand" && kind !== "create" && kind !== "delete") {
     throw new Error("无法解释此操作种类")
   }
   if (action.onMissing !== undefined && kind !== "boundedQuery") throw new Error("未命中分支只支持根操作按完整键读取单行")
@@ -364,6 +365,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   const uses: ApiUse[] = []
 
   if (kind === "aggregateQuery") return { origin, ...aggregateQuery(action, base) }
+  if (kind === "totalQuery") return { origin, ...totalQuery(action, base, origin.span, origin.execute) }
   if (kind === "groupedQuery") {
     const child = required(models.get(text(action.childModel)))
     return { origin, paging: paging(action.page), ...grouped(action, base, child, origin.span) }

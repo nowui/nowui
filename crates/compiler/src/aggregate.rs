@@ -107,8 +107,8 @@ pub fn compile(
                 key_output = Some(output);
             }
             (None, Some(Computed::Count)) if count.is_none() => count = Some(output),
-            (None, Some(Computed::Sum { column })) if total.is_none() => {
-                total = Some((output, grouped::column(model, column)?));
+            (None, Some(Computed::Sum(definition))) if total.is_none() => {
+                total = Some((output, grouped::grouped_sum(model, definition)?));
             }
             (None, Some(Computed::Extremum { operation, column })) => {
                 extrema.push(Extremum {

@@ -2490,6 +2490,94 @@ test("分组限量的合计和排序共用原列的可空性，计数与筛选�
   assert.deepEqual(orderChange.after[0].source, sumChange.after.sum)
 })
 
+function totalProject(t) {
+  const copy = copyProject(t, ["apps/totals"])
+  const project = join(copy, "apps/totals")
+  const grouped = plan(project)
+  const file = resolve(project, grouped.operations[0].span.file)
+  const original = readFileSync(file, "utf8")
+  const source = (original.slice(0, original.indexOf(".groupBy(")) + original.slice(original.indexOf(".list()")))
+    .replace("groupId: Item.fields.groupId,", "")
+    .replace("Field.sum(Item.fields.quantity)", "Field.sum(Item.fields.quantity, { nullable: true })")
+    .replace("Field.array(ItemTotals)", "Field.array(ItemTotals, { minItems: 1, maxItems: 1 })")
+  writeFileSync(file, source)
+  return { copy, project, file, source, grouped }
+}
+
+test("无分组总计只交付一行，按真实筛选和合计原列比较，不能借用分组候选", t => {
+  const { copy, project, file, source, grouped } = totalProject(t)
+  const baseline = plan(project)
+  const [op] = baseline.operations
+  const q = op.action
+  assert.equal(q.kind, "totalQuery")
+  assert.deepEqual([q.result, q.resultMinItems, q.resultMaxItems], ["list", 1, 1])
+  assert.deepEqual(q.conditions.map(c => [c.field.field, c.value]), [["enabled", true], ["quantity", 0]])
+  assert.deepEqual([q.whereSpan, op.execute, q.resultSpan, q.countSpan, q.sumSpan, q.sum.span]
+    .map(span => source.slice(span.start, span.end)), [
+    "where", "list", "top", "itemCount: Field.count()",
+    "totalQuantity: Field.sum(Item.fields.quantity, { nullable: true })", "quantity",
+  ])
+  const scope = approval(baseline, [{ operationId: op.id, input: [], output: ["list.itemCount", "list.totalQuantity"] }])
+  candidate(t, baseline, scope, /无分组总计/)
+  compareScopes(copy, grouped, baseline, approval(grouped, [totalsScope]), scope, /无分组总计/)
+
+  writeFileSync(file, "\n" + source)
+  assert.deepEqual(changes(copy, baseline, plan(project)), [])
+  const quantity = baseline.models.find(m => m.name === q.model).fields.find(f => f.name === q.sum.field)
+  const model = resolve(project, quantity.span.file)
+  const replacementFieldId = "f0542245-331a-4e44-b862-b0a1345d1a91"
+  writeFileSync(model, readFileSync(model, "utf8").replace(quantity.id, replacementFieldId))
+  writeFileSync(file, source.replace("quantity > 0", "quantity > 7").replace("itemCount:", "count:")
+    .replace("totalQuantity:", "sum:").replace("list: Field.array", "rows: Field.array").replace("{ list: top }", "{ rows: top }"))
+  const delta = changes(copy, baseline, plan(project)).filter(c => c.id === op.id)
+  assert.deepEqual(delta.map(c => c.aspect), ["aggregate", "filter", "result"])
+  const [aggregate, filter, result] = delta
+  assert.deepEqual([aggregate.after.countName, aggregate.after.sumName, result.after], ["count", "sum", "rows"])
+  assert.equal(aggregate.before.sum.nullable, true)
+  assert.equal(aggregate.before.sum.fieldId, quantity.id)
+  assert.equal(aggregate.after.sum.fieldId, replacementFieldId)
+  assert.equal(filter.after[1].source.fieldId, replacementFieldId)
+  assert.equal(filter.after[1].value, 7)
+})
+
+test("无分组总计拒绝不确定的可空性、额外投影、错误容量和错位来源", async t => {
+  const { copy, project, file, source } = totalProject(t)
+  const baseline = plan(project)
+  await using editor = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  const initial = await editor.analyze({ revision: "initial" })
+  assert.deepEqual(initial.diagnostics, [])
+  for (const [revision, text, fragment] of [
+    ["required", source.replace(", { nullable: true }", ""), "Field.sum(Item.fields.quantity)"],
+    ["nullable", source.replace("Item.fields.quantity", "Item.fields.adjustment"), "adjustment"],
+    ["extra", source.replace("itemCount:", "other: Field.count(), itemCount:"), "itemCount: Field.count()"],
+    ["array", source.replace("minItems: 1", "minItems: 0"), "list: Field.array(ItemTotals, { minItems: 0, maxItems: 1 })"],
+  ]) {
+    const edits = [{ file: baseline.operations[0].span.file, text }]
+    const { diagnostics } = await editor.analyze({ revision, edits })
+    assert.equal(diagnostics.length, 1, revision)
+    const [{ span, message }] = diagnostics
+    assert.equal(text.slice(span.start, span.end), fragment, message)
+    writeFileSync(file, text)
+    assert.deepEqual(failure(project, "source").diagnostics, diagnostics)
+  }
+  for (const [edit, reason] of [
+    [q => { q.resultMaxItems = 2 }, /恰有一项/],
+    [q => { q.sum.field = "adjustment" }, /非空普通整数/],
+    [q => { q.sum.model = "Group" }, /当前模型/],
+    [q => { q.sumName = q.countName }, /不同的有效字段名/],
+    [q => { q.sum.span = q.countSpan }, /位置不一致/],
+    [q => { q.conditions.reverse() }, /位置不一致/],
+    [q => { q.whereSpan = q.resultSpan }, /位置不一致/],
+  ]) {
+    const changed = structuredClone(baseline)
+    edit(changed.operations[0].action)
+    changed.buildId = createHash("sha256").update(JSON.stringify({ ...changed, buildId: "" })).digest("hex")
+    const rejected = diff(copy, baseline, changed)
+    assert.equal(rejected.status, 2)
+    assert.match(rejected.stderr, reason)
+  }
+})
+
 function extremaProject(t) {
   const copy = copyProject(t, ["apps/totals"])
   const project = join(copy, "apps/totals")

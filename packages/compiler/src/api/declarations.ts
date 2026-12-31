@@ -221,9 +221,16 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
       return { ...field, array: { row: reader.bindings.local(args[0]!), minItems, maxItems } }
     }
     if (response) {
-      if (factory === "Field.sum" || factory === "Field.min" || factory === "Field.max") {
+      if (factory === "Field.sum") {
+        const args = invocation.arguments
+        check(args.length === 1 || args.length === 2, value, "合计需要原列和可选的可空性声明")
+        const column = reader.direct(args[0]!)
+        const nullable = allowsNull(options(args[1], ["nullable"]))
+        if (args[1]) check(nullable, args[1], "无分组总计须声明 nullable: true，分组合计请省略第二个参数")
+        return { ...field, computed: { kind: "sum", column, nullable, span: location(value) } }
+      }
+      if (factory === "Field.min" || factory === "Field.max") {
         const column = reader.direct(call(value, 1).arguments[0]!)
-        if (factory === "Field.sum") return { ...field, computed: { kind: "sum", column } }
         return { ...field, computed: { kind: "extremum", operation: factory.slice("Field.".length), column } }
       }
       if (factory === "Field.object") {

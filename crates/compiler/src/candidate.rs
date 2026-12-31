@@ -213,6 +213,7 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
             Action::AggregateQuery(q) if op.service_calls.is_empty() => {
                 contract::totals(plan, op, q, selection)?
             }
+            Action::TotalQuery(_) => return Err("当前候选不支持无分组总计".into()),
             Action::Command(update) => contract::update(plan, op, update, selection)?,
             Action::Delete(delete) => contract::delete(plan, op, delete, selection)?,
             Action::VariantCommand(variant) => contract::variant(plan, op, variant, selection)?,

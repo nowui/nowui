@@ -21,6 +21,16 @@ pub fn column(model: &Model, source: &input::Column) -> Result<FieldRef> {
     Ok(reference)
 }
 
+pub fn grouped_sum(model: &Model, sum: &input::Sum) -> Result<FieldRef> {
+    if sum.nullable {
+        return Err(error(
+            &sum.span,
+            "分组合计沿用原列的可空性，请省略第二个参数",
+        ));
+    }
+    column(model, &sum.column)
+}
+
 pub fn sum_source<'a>(model: &'a Model, source: &FieldRef) -> Result<&'a Field> {
     let field = direct(model, source)?;
     if field.kind != FieldKind::Integer {
@@ -179,8 +189,8 @@ pub fn compile(
                     Some(Computed::Count) if count_name.is_none() => {
                         count_name = Some(target.name.clone())
                     }
-                    Some(Computed::Sum { column: col }) if sum.is_none() => {
-                        sum = Some((target.name.clone(), column(child, col)?));
+                    Some(Computed::Sum(definition)) if sum.is_none() => {
+                        sum = Some((target.name.clone(), grouped_sum(child, definition)?));
                     }
                     _ => return Err(error(&mapping.span, "计数与合计各需一处 Int64 输出")),
                 }

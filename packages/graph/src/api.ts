@@ -259,13 +259,15 @@ export class ApiGraph {
         this.#bind(site, write.field.span, write.execute)
       }
       const group = "grouped" in entry ? entry.grouped : undefined
-      const totals = "aggregate" in entry ? entry.aggregate : undefined
+      const totals = "aggregate" in entry ? entry.aggregate : "total" in entry ? entry.total : undefined
       if (totals) {
         if (calls.length) throw new Error("合计查询不能通过服务转调")
         this.#bind({ role: "groupStep", operation: op, step: "where" }, totals.whereSpan)
-        this.#bind({ role: "groupStep", operation: op, step: "groupBy" }, totals.groupSpan)
         this.#bind({ role: "groupStep", operation: op, step: "count" }, totals.count.span)
-        this.#bind({ role: "bound", operation: op }, totals.limitSpan)
+        if ("groupSpan" in totals) {
+          this.#bind({ role: "groupStep", operation: op, step: "groupBy" }, totals.groupSpan)
+          this.#bind({ role: "bound", operation: op }, totals.limitSpan)
+        }
         this.#bind({ role: "result", operation: op }, totals.resultSpan)
       }
       if (group) {

@@ -265,6 +265,12 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - `aggregate.extrema` 逐项给出运算、结果名、原字段身份、范围和可空性。`span` 定位响应属性，`reference` 定位引用的原列。按原字段查 `aggregateSites` 能分别看到最小值和最大值。极值无法说明其他字段来自哪一行。含极值的查询暂不生成客户端候选。
 - 同版读语句的 `kind` 为 `aggregate`。`columns` 先列分组键和合计来源列，再按声明顺序列出各极值的来源。同一列用于两次运算时保留两项。核对必需条件下标和 `limit`。结果中的 `resultCount` 只计交付组数，不能据此推断扫描行数、库内产生的组数或限量实际发生的位置。
 
+## 查无分组总计
+
+在 `totalQuery` 中，沿 `total.whereSpan` 和条件查计数范围，沿 `total.count.span` 查计数声明。计数统计行，没有对应的物理列。`total.sum.span` 定位合计声明，`total.sum.reference` 定位原列。若同一列也参与筛选，可分别查到 `filter` 和 `aggregate` 两种用途。
+
+成功时，`total` 语句的 `rowCount` 和响应的 `resultCount` 都为 1。贡献行数看响应中的计数值。仅凭这两个记录值无法判断有多少行参与合计。
+
 ## 从独立计划采样查回源码
 
 使用 [Server 的脱敏采样](../../crates/server/README.md#独立采样)和配套核验报告，每行一份 JSON。采样与 HTTP 请求可在同一批查询中分别指定起点。每个采样起点都须提供自己的操作、样本和核验编号，不能附加追踪号。

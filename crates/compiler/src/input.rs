@@ -118,9 +118,7 @@ pub enum Computed {
     Int64,
     Boolean,
     Count,
-    Sum {
-        column: Column,
-    },
+    Sum(Sum),
     Extremum {
         operation: nowui_ir::ExtremumKind,
         column: Column,
@@ -129,6 +127,14 @@ pub enum Computed {
         row: String,
         nullable: bool,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sum {
+    pub column: Column,
+    pub nullable: bool,
+    pub span: SourceSpan,
 }
 
 #[derive(Deserialize)]
@@ -176,6 +182,7 @@ pub enum Action {
     Query(Query),
     BoundedQuery(Box<BoundedQuery>),
     AggregateQuery(Box<AggregateQuery>),
+    TotalQuery(Box<TotalQuery>),
     GroupedQuery(Box<GroupedQuery>),
     Command(Command),
     VariantCommand(Box<VariantCommand>),
@@ -248,6 +255,18 @@ pub struct IsNull {
     pub field: String,
     pub span: SourceSpan,
     pub field_span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TotalQuery {
+    pub model: String,
+    pub selected: String,
+    pub conditions: Vec<nowui_ir::Condition>,
+    pub where_span: SourceSpan,
+    pub response: String,
+    pub result: String,
+    pub result_span: SourceSpan,
 }
 
 #[derive(Deserialize)]

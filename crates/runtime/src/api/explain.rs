@@ -146,6 +146,9 @@ impl Api {
                 let (query, _) = self.aggregate_sql(q, grant, rows[0])?;
                 (true, vec![query])
             }
+            Action::TotalQuery(q) if stage == "total" => {
+                (true, vec![self.total_sql(q, grant, rows[0])?])
+            }
             Action::GroupedQuery(q) => (
                 true,
                 vec![

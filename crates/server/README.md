@@ -216,6 +216,12 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 成功时记录一条 `aggregate` 语句。`columns` 先列分组键和求和源字段，再按投影顺序为每个极值记录一次来源列。`resultCount` 只统计实际交付组数，不推算限量前组数或扫描行数。独立采样可指定 `aggregate` 阶段。
 
+## 无分组总计
+
+请求体为 `{}`。Server 先核对操作、行范围、每个条件列的 `filter` 权限和合计列的 `aggregate` 权限。缺少任一项返回 403，不执行 SQL。明确授权的空范围与筛选后没有入选行都返回一行，计数为 `"0"`，合计为 `null`。
+
+数据库在同一条语句中完成筛选、计数和求和。原列为非空普通整数，有入选行时合计一定有值，相抵为零时返回 `"0"`。计数和有值的合计均按 Int64 十进制字符串传输。合计超出范围时返回 413 `LIMIT`。执行记录中的语句类型为 `total`，`columns` 只列合计原列。
+
 ## 如何核对执行成本
 
 按同一构建、操作和 `traceId` 对照客户端与 Server。字段缺失表示没有该项观测，不补零。原始参数、SQL、数据库错误正文和身份凭据不进入记录。
@@ -245,6 +251,7 @@ target/debug/nowui-server explain plan.json private.json grants.json "$identity"
 ```
 
 - `page`、`parentPage`、`groupTotals`、`groupPreview` 分别采样普通页、首屏父页、汇总和预览。每次只分析目标阶段。汇总和预览在同一只读快照先取得真实页内键，预览还先核对实际展开量。空页没有后续阶段。
+- `aggregate` 采样按合计排序的前几组，`total` 采样无分组总计。两者都直接分析聚合语句，无需先读取分组键。
 - `update` 复用批量更新的授权、分组和绑定。涉及金额时先列出 `currencyCheck` 估算，再列出各组更新估算。两者都不执行，不能据此推断命中、币种状态或提交。所有采样在只读事务中进行，最后回滚。正常请求不触发采样。
 - 标准错误流给出本次准入报告。标准输出为独立的 `kind: "explain"` 样本，含 `sampleId`、构建、操作和核验编号、`inputCount`、`analyzed`、准备读取 `preparation` 和 `plans`。每个计划含语句元数据 `statement` 和提取后的节点树 `root`。节点只保留已知枚举和必要数值，省略对象名、排序键、条件正文和原计划。
 

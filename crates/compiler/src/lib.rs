@@ -14,6 +14,7 @@ mod model;
 mod predicate;
 mod query;
 mod service;
+mod total;
 mod variant;
 
 use nowui_ir::{ApiPlan, Field, InputConstraint, Model, SourceSpan, digest};
@@ -195,6 +196,16 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
             nowui_ir::Action::AggregateQuery(query) => {
                 let source = model(&query.model).ok_or("找不到分组限量的来源模型")?;
                 aggregate::check_sources(source, query).map_err(|diagnostic| diagnostic.message)?;
+            }
+            nowui_ir::Action::TotalQuery(query) => {
+                if !op.service_calls.is_empty()
+                    || assembly::selected_group(&plan.assembly, op).is_none()
+                {
+                    return Err("无分组总计须由已选根操作直接执行".into());
+                }
+                let source = model(&query.model).ok_or("找不到本模块的总计来源模型")?;
+                total::check_sources(source, query, &op.span, &op.execute)
+                    .map_err(|diagnostic| diagnostic.message)?;
             }
             nowui_ir::Action::GroupedQuery(group) => {
                 check_declared_error(&group.missing_error)?;

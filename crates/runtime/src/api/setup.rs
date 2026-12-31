@@ -7,7 +7,7 @@ use nowui_ir::{
     Action, AggregateOrderKind, AggregateQuery, ApiPlan, Assignment, BoundedQuery, Command,
     CommandResult, Direction, Field, FieldDefault, FieldKind, FieldRef, KeyPredicate,
     MAX_SAFE_INTEGER, Model, Operation, Operator, OrderBy, Page, Projection, ReadBound, SourceSpan,
-    UniqueMatch, VariantCommand, quote_identifier as quote,
+    TotalQuery, UniqueMatch, VariantCommand, quote_identifier as quote,
 };
 use serde_json::{Value, value::RawValue};
 use std::collections::{HashMap, HashSet};
@@ -40,23 +40,25 @@ fn value_field<'a>(table: &'a Model, name: &str) -> Result<&'a Field> {
     Ok(column)
 }
 
-// 存在条件、分组键和预览合计只用本表非空列。全局分组的合计和极值单独核对。
+// 存在条件、分组键、预览合计和无分组总计只用本表非空列。
 fn validate_direct(
     table: &Model,
     columns: &[&FieldRef],
     conditions: &[nowui_ir::Condition],
 ) -> Result<()> {
-    for source in columns
-        .iter()
-        .copied()
-        .chain(conditions.iter().map(|c| &c.field))
-    {
-        if source.model != table.name
-            || source.via.is_some()
-            || super::field(table, &source.field)?.nullable
-        {
+    let resolve = |source: &FieldRef| {
+        if source.model != table.name || source.via.is_some() {
             return Err(Error::Plan);
         }
+        super::field(table, &source.field)
+    };
+    for source in columns {
+        if resolve(source)?.nullable {
+            return Err(Error::Plan);
+        }
+    }
+    for term in conditions {
+        super::filter::comparison(resolve(&term.field)?, term)?;
     }
     Ok(())
 }
@@ -372,6 +374,24 @@ fn validate_variant(plan: &ApiPlan, op: &Operation, spec: &VariantCommand) -> Re
     Ok(())
 }
 
+fn validate_total(plan: &ApiPlan, op: &Operation, q: &TotalQuery) -> Result<()> {
+    let table = action_model(plan, op, &q.model)?;
+    if !op.service_calls.is_empty()
+        || !valid_name(&q.result)
+        || !valid_name(&q.count_name)
+        || !valid_name(&q.sum_name)
+        || q.count_name == q.sum_name
+        || q.result_min_items != 1
+        || q.result_max_items != 1
+        || !(1..=64).contains(&q.conditions.len())
+        || q.invalid_span(&op.span, &op.execute).is_some()
+        || super::field(table, &q.sum.field)?.kind != FieldKind::Integer
+    {
+        return Err(Error::Plan);
+    }
+    validate_direct(table, &[&q.sum], &q.conditions)
+}
+
 fn validate_aggregate(plan: &ApiPlan, op: &Operation, q: &AggregateQuery) -> Result<()> {
     let table = action_model(plan, op, &q.model)?;
     let aggregate = &q.aggregate;
@@ -576,6 +596,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         }
         match &op.action {
             Action::AggregateQuery(q) => validate_aggregate(plan, op, q)?,
+            Action::TotalQuery(q) => validate_total(plan, op, q)?,
             Action::BoundedQuery(q) => validate_bound(plan, op, q)?,
             Action::Query(q) => {
                 let parent = action_model(plan, op, &q.model)?;

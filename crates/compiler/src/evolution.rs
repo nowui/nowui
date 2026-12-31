@@ -679,6 +679,28 @@ fn index(plan: &ApiPlan) -> Index {
                     ("resultMaxItems", json!(query.result_max_items)),
                 ]);
             }
+            Action::TotalQuery(query) => {
+                let base = query.model.as_str();
+                // 空输入仍有一行。计数没有来源列，合计结果始终允许 null。
+                let mut sum = usage.reference(op, base, &query.sum);
+                sum["nullable"] = json!(true);
+                entry.properties.extend([
+                    ("kind", json!("totalQuery")),
+                    ("model", json!(usage.models[base].id)),
+                    ("filter", usage.conditions(op, base, &query.conditions)),
+                    (
+                        "aggregate",
+                        json!({
+                            "countName": query.count_name,
+                            "sumName": query.sum_name,
+                            "sum": sum,
+                        }),
+                    ),
+                    ("result", json!(query.result)),
+                    ("resultMinItems", json!(query.result_min_items)),
+                    ("resultMaxItems", json!(query.result_max_items)),
+                ]);
+            }
             Action::GroupedQuery(query) => {
                 let base = &query.model;
                 let child = &query.child_model;

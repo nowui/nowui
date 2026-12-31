@@ -1,5 +1,5 @@
-//! 先在获准输入上按键分组，数据库按未转成文本的合计排序并限量。
-use nowui_ir::{AggregateQuery, ExtremumKind, Field, quote_identifier as quote};
+//! 在获准输入上计算分组结果或无分组总计。计数和合计共用同一条语句。
+use nowui_ir::{AggregateQuery, ExtremumKind, Field, TotalQuery, quote_identifier as quote};
 use serde_json::{Value, json};
 use tokio_postgres::{Row, types::Type};
 use uuid::Uuid;
@@ -15,7 +15,7 @@ use super::{
     trace::Statement,
 };
 
-// PostgreSQL 对 bigint 求和得到 numeric。两种分组读取都按十进制检查 Int64 范围。
+// PostgreSQL 对 bigint 求和得到 numeric。按十进制检查 Int64 范围。
 fn integer_sum(decimal: &str) -> Result<i64> {
     decimal.parse().map_err(|_| Error::Limit)
 }
@@ -25,13 +25,20 @@ pub(super) fn totals(row: &Row) -> Result<(Uuid, i64, i64)> {
     Ok((row.try_get(0)?, row.try_get(1)?, sum))
 }
 
-// 组里有行也可能没有非空贡献。只有原列可空时才能交付 null。
 fn sum_value(decimal: Option<&str>, nullable: bool) -> Result<Value> {
     match decimal {
         Some(n) => Ok(Value::String(integer_sum(n)?.to_string())),
         None if nullable => Ok(Value::Null),
         None => Err(Error::Database),
     }
+}
+
+// 无分组总计的来源列非空，只有零行时合计才应为空。相抵为零仍有贡献。
+fn total_sum(count: i64, decimal: Option<&str>) -> Result<Value> {
+    if count < 0 || (count == 0) != decimal.is_none() {
+        return Err(Error::Database);
+    }
+    sum_value(decimal, true)
 }
 
 // 极值沿用原整数的可空性和范围。没有非空贡献时不能用创建默认值代替 NULL。
@@ -107,15 +114,30 @@ impl Api {
         Ok((query, AggregateFields { sum, extrema }))
     }
 
-    pub(super) async fn aggregate(
+    pub(super) fn total_sql(&self, q: &TotalQuery, grant: &Grant, raw: &str) -> Result<BoundSql> {
+        if !input::object(raw)?.0.is_empty() {
+            return Err(Error::Input);
+        }
+        let table = model(&self.plan, &q.model)?;
+        let sum = direct(table, &q.sum, &grant.aggregate)?;
+        let mut args = Bindings::default();
+        let mut indexes = Vec::new();
+        let source =
+            RowFilters::new(grant, &mut args, &mut indexes, 0).source(table, &q.conditions)?;
+        let column = quote(&sum.column);
+        Ok(BoundSql {
+            sql: format!("SELECT count(*), sum(c.{column})::text {source}"),
+            statement: Statement::read("total", vec![sum.name.clone()], indexes, &args),
+            args,
+        })
+    }
+
+    async fn aggregate_rows(
         &self,
-        q: &AggregateQuery,
-        grant: &Grant,
-        raw: &str,
+        query: BoundSql,
         admission: &Admission,
         trace: &mut Trace,
-    ) -> Result<Value> {
-        let (query, fields) = self.aggregate_sql(q, grant, raw)?;
+    ) -> Result<Vec<Row>> {
         let mut conn = admission.acquire(&self.pool, trace).await?;
         trace.outcome = Outcome::Failed;
         trace.record(query.statement);
@@ -126,7 +148,40 @@ impl Api {
             .await?;
         trace.rows(rows.len());
         conn.release();
+        Ok(rows)
+    }
 
+    pub(super) async fn total(
+        &self,
+        q: &TotalQuery,
+        grant: &Grant,
+        raw: &str,
+        admission: &Admission,
+        trace: &mut Trace,
+    ) -> Result<Value> {
+        let query = self.total_sql(q, grant, raw)?;
+        let rows = self.aggregate_rows(query, admission, trace).await?;
+        let [row] = rows.as_slice() else {
+            return Err(Error::Database);
+        };
+        let count: i64 = row.try_get(0)?;
+        let sum = total_sum(count, row.try_get(1)?)?;
+        Ok(json!({(q.result.as_str()): [{
+            (q.count_name.as_str()): count.to_string(),
+            (q.sum_name.as_str()): sum,
+        }]}))
+    }
+
+    pub(super) async fn aggregate(
+        &self,
+        q: &AggregateQuery,
+        grant: &Grant,
+        raw: &str,
+        admission: &Admission,
+        trace: &mut Trace,
+    ) -> Result<Value> {
+        let (query, fields) = self.aggregate_sql(q, grant, raw)?;
+        let rows = self.aggregate_rows(query, admission, trace).await?;
         if rows.len() > q.limit as usize {
             return Err(Error::Database);
         }
@@ -155,6 +210,15 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn total_requires_a_sum_exactly_when_rows_contribute() {
+        assert_eq!(total_sum(0, None), Ok(Value::Null));
+        assert_eq!(total_sum(2, Some("0")), Ok(json!("0")));
+        assert_eq!(total_sum(0, Some("0")), Err(Error::Database));
+        assert_eq!(total_sum(1, None), Err(Error::Database));
+        assert_eq!(total_sum(-1, Some("1")), Err(Error::Database));
+    }
 
     #[test]
     fn sum_distinguishes_zero_from_no_contribution() {
