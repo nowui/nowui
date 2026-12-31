@@ -3,7 +3,7 @@ import { assembly, checkSelection, serviceCalls, type AssemblySite, type Members
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { count, list, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
-import { consumers } from "./grouped.js"
+import { aggregateConsumers, consumers } from "./grouped.js"
 import { maxRoots, page, spanKey, type Page } from "./locations.js"
 import { model, operation, required, type ApiUse, type FieldOrigin, type OperationOrigin } from "./operation.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
@@ -150,6 +150,15 @@ export class ApiGraph {
         }
       }
       const group = "grouped" in entry ? entry.grouped : undefined
+      const totals = "aggregate" in entry ? entry.aggregate : undefined
+      if (totals) {
+        if (calls.length) throw new Error("合计查询不能通过服务转调")
+        this.#bind({ role: "groupStep", operation: op, step: "where" }, totals.whereSpan)
+        this.#bind({ role: "groupStep", operation: op, step: "groupBy" }, totals.groupSpan)
+        this.#bind({ role: "groupStep", operation: op, step: "count" }, totals.count.span)
+        this.#bind({ role: "bound", operation: op }, totals.limitSpan)
+        this.#bind({ role: "result", operation: op }, totals.resultSpan)
+      }
       if (group) {
         const { child, aggregate, preview, sites } = group
         this.#bind({ role: "source", operation: op }, child.span)
@@ -161,6 +170,7 @@ export class ApiGraph {
       }
       // 原样传参时，每次调用都能反查输入最终用于筛选、版本匹配还是赋值。
       const inputs = calls.flatMap(service => [service.call, service.argument, service.parameter])
+      const execute = bounded || entry.batch || totals || op.kind === "query" ? op.execute : undefined
       let conditionIndex = 0
       for (const use of entry.uses) {
         if (use.role === "filter") use.conditionIndex = conditionIndex++
@@ -168,11 +178,11 @@ export class ApiGraph {
           use.reference, use.input?.span, use.join?.from.span, use.join?.to.span, use.keySource?.span,
           use.exists?.span, use.exists && use.role === "join" ? models.get(use.field.model)?.origin.span : undefined,
           op.kind === "query" ? entry.paging?.span : undefined,
-          bounded?.resultSpan, (bounded || entry.batch || op.kind === "query") ? op.execute : undefined, entry.batch?.span,
+          execute, bounded?.resultSpan, entry.batch?.span,
           bounded?.bound.kind === "limit" && use.role === "order" ? bounded.bound.span : undefined,
           ...(use.input ? inputs : []),
           use.insert === "insertParent" ? create?.parent.execute : use.insert === "insertChild" ? create?.child.execute : undefined,
-          ...(group ? consumers(group, use) : []))
+          ...(group ? consumers(group, use) : []), ...(totals ? aggregateConsumers(totals, use) : []))
       }
     }
     for (const { group, member } of this.#assembly.members.values()) {

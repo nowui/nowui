@@ -1,6 +1,6 @@
 import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { count, flag, list, location, record, text } from "./evidence.js"
-import { childScope, grouped } from "./grouped.js"
+import { aggregateQuery, childScope, grouped } from "./grouped.js"
 import { creation } from "./creation.js"
 
 export interface FieldOrigin extends Declaration {
@@ -16,7 +16,7 @@ export interface FieldOrigin extends Declaration {
 
 export interface OperationOrigin extends Declaration {
   moduleId: string
-  kind: "query" | "boundedQuery" | "groupedQuery" | "command" | "create" | "delete"
+  kind: "query" | "boundedQuery" | "groupedQuery" | "aggregateQuery" | "command" | "create" | "delete"
   model: Declaration & { moduleId: string; table: string }
   execute: SourceSpan
 }
@@ -42,6 +42,7 @@ export interface ApiUse {
   value?: number | boolean
   stages?: readonly ("parentPage" | "groupTotals" | "groupPreview")[]
   direction?: string
+  orderSource?: string
 }
 
 function declaration(value: Record<string, unknown>): Declaration {
@@ -113,7 +114,7 @@ export function required<T>(value: T | undefined): T {
 export function operation(value: Record<string, unknown>, models: Map<string, ReturnType<typeof model>>) {
   const action = record(value.action)
   const kind = action.kind
-  if (kind !== "query" && kind !== "boundedQuery" && kind !== "groupedQuery" &&
+  if (kind !== "query" && kind !== "boundedQuery" && kind !== "groupedQuery" && kind !== "aggregateQuery" &&
     kind !== "command" && kind !== "create" && kind !== "delete") {
     throw new Error("无法解释此操作种类")
   }
@@ -145,6 +146,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     return { origin, uses, batch }
   }
 
+  if (kind === "aggregateQuery") return { origin, ...aggregateQuery(action, base) }
   if (kind === "groupedQuery") {
     const child = required(models.get(text(action.childModel)))
     return { origin, paging: paging(action.page), ...grouped(action, base, child) }

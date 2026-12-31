@@ -161,6 +161,14 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 | `statements[].parameterCount`、`bindingElementCount` | 参数槽和实际绑定元素。数组占一个槽，按长度计入元素 |
 | `statements[].rowCount` | 驱动完整返回的行数，可能包含翻页预读、总数或更新回读。流中断时不补算 |
 
+## 从按合计排序的全局前几组查来源
+
+用 `../nowui-test/apps/totals/tsconfig.json` 和 `src/main.ts` 生成计划。按根操作或返回位置查 `aggregateQuery`。沿 `aggregate.whereSpan`、`groupSpan`、`limitSpan` 分别回到筛选、分组和决定前几组的排序。
+
+- `aggregate.rowModelId` 是获准贡献行所属的模型。分组键本身直接返回，需要 read。用外键分组不读取它指向的模型。条件需要 filter，键与合计来源列各需 aggregate 和 order。
+- `orderSource` 指向本操作中同一份合计或分组键。先按合计降序，再按键升序。按计数位置查贡献行的筛选和分组依据。计数与非空普通整数合计按非空 Int64 交付，线上使用十进制字符串。Graph 不把合计别名当作物理列。
+- 同版读语句的 `kind` 为 `aggregate`，`columns` 顺序为分组键、合计来源列。核对必需条件下标和 `limit`。结果中的 `resultCount` 只计交付组数，不能据此推断扫描行数、库内产生的组数或限量实际发生的位置。
+
 ## 从独立计划采样查回源码
 
 使用 [Server 的脱敏采样](../../crates/server/README.md#独立采样)和配套核验报告，每行一份 JSON。采样与 HTTP 请求可在同一批查询中分别指定起点。每个采样起点都须提供自己的操作、样本和核验编号，不能附加追踪号。

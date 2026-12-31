@@ -81,11 +81,12 @@ export function readSource(target: ReturnType<typeof operation>, index: number,
   observed: ReturnType<typeof statement>, indexes: unknown) {
   const grouped = "grouped" in target ? target.grouped : undefined
   const stage = grouped ? (["parentPage", "groupTotals", "groupPreview"] as const)[index] : undefined
-  const expected = grouped ? stage : target.bounded?.bound.kind ?? "page"
+  const single = target.origin.kind === "aggregateQuery" ? "aggregate" : target.bounded?.bound.kind ?? "page"
+  const expected = grouped ? stage : single
   if (observed.kind !== expected || observed.inputIndexes.length || observed.matchedIndexes.length) {
     return gap("read-stage-mismatch")
   }
-  const role = stage === "groupTotals" ? "aggregate" : "read"
+  const role = stage === "groupTotals" || expected === "aggregate" ? "aggregate" : "read"
   const selected = target.uses.filter(use => use.role === role && (!stage || use.stages?.includes(stage)))
   const { columns } = observed
   if (columns.length !== selected.length || columns.some((name, i) => name !== selected[i]?.field.name)) {
@@ -140,7 +141,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     check.verificationStatus !== "unavailable" && !check.verificationAllowed)) return gap("protection-failure-conflict")
 
   const bounded = target.bounded
-  const query = target.origin.kind === "query" || target.origin.kind === "groupedQuery" || !!bounded
+  const aggregate = "aggregate" in target ? target.aggregate : undefined
+  const query = target.origin.kind === "query" || target.origin.kind === "groupedQuery" || !!bounded || !!aggregate
   const grouped = "grouped" in target ? target.grouped : undefined
   const create = "creation" in target ? target.creation : undefined
   if (inputPath && query) return gap("not-a-write")
@@ -150,6 +152,9 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (!query && groupCount !== null && (groupCount < sqlCount || groupCount > inputCount ||
     outcome === "committed" && groupCount !== sqlCount)) return gap("group-count-mismatch")
   if (query && sqlCount > (grouped ? 3 : 1)) return { ...gap("unexpected-read-count"), sqlCount }
+  if (aggregate && resultCount !== null && (outcome !== "read" || resultCount > aggregate.limit)) {
+    return gap("result-count-mismatch")
+  }
   if (bounded) {
     const error = checkBoundedRead(bounded, outcome, inputCount, sqlCount, resultCount)
     if (error) return error
@@ -173,8 +178,9 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     if (query) {
       const source = readSource(target, index, observed, item.conditionIndexes)
       if ("kind" in source) return source
-      // 有界读取不含游标预读行和汇总行。只在两项都有实测值时比对。
-      if (bounded && outcome === "read" && resultCount !== null && observed.rowCount !== null &&
+      // 有界列表和全局合计没有额外预读行。只在两项都有实测值时比对。
+      if (aggregate && observed.rowCount !== null && observed.rowCount > aggregate.limit) return gap("row-count-mismatch")
+      if ((bounded || aggregate) && outcome === "read" && resultCount !== null && observed.rowCount !== null &&
         resultCount !== observed.rowCount) return gap("result-count-mismatch")
       linked.push({ ...observed, ...source })
     } else {

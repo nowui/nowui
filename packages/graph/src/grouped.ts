@@ -14,15 +14,12 @@ function directField(raw: unknown, owner: Model, path: string, role: ApiUse["rol
   return { path, role, field, span, reference: span }
 }
 
-/** 普通分页的每次存在判断和分组读取都要求同一条可见子项满足一组条件。 */
-export function childScope(source: Record<string, unknown>, parent: Model, child: Model, path: string) {
-  const foreign = directField(source.foreignKey, child, path + ".foreignKey", "join")
-  if (!parent.key || foreign.field.references !== parent.origin.name || foreign.field.kind !== "reference" ||
-    foreign.field.nullable) throw new Error("子项外键与父键不一致")
-  foreign.join = { from: foreign.field, to: parent.key }
-  const conditions = list(source.conditions).map((raw, i) => {
+function predicates(source: Record<string, unknown>, owner: Model, path: string) {
+  const terms = list(source.conditions)
+  if (!terms.length || terms.length > 64) throw new Error("筛选函数需要 1 至 64 项条件")
+  return terms.map((raw, i) => {
     const item = record(raw)
-    const use = directField(item.field, child, `${path}.conditions[${i}]`, "filter")
+    const use = directField(item.field, owner, `${path}.conditions[${i}]`, "filter")
     use.span = location(item.span)
     use.operator = text(item.comparison)
     const value = item.value
@@ -32,8 +29,64 @@ export function childScope(source: Record<string, unknown>, parent: Model, child
     use.value = value
     return use
   })
-  if (!conditions.length) throw new Error("存在判断缺少子项条件")
-  return { foreign, conditions }
+}
+
+/** 普通分页的每次存在判断和分组读取都要求同一条可见子项满足一组条件。 */
+export function childScope(source: Record<string, unknown>, parent: Model, child: Model, path: string) {
+  const foreign = directField(source.foreignKey, child, path + ".foreignKey", "join")
+  if (!parent.key || foreign.field.references !== parent.origin.name || foreign.field.kind !== "reference" ||
+    foreign.field.nullable) throw new Error("子项外键与父键不一致")
+  foreign.join = { from: foreign.field, to: parent.key }
+  return { foreign, conditions: predicates(source, child, path) }
+}
+
+/** 全局限量只读取贡献行模型。用外键自身分组，不访问它所指的模型。 */
+export function aggregateQuery(action: Record<string, unknown>, owner: Model) {
+  const projection = record(action.aggregate)
+  const key = directField(projection.key, owner, "action.aggregate.key", "aggregate")
+  const sum = directField(projection.sum, owner, "action.aggregate.sum", "aggregate")
+  if (key.field.kind !== "reference" || key.field.nullable || sum.field.kind !== "integer" || sum.field.nullable) {
+    throw new Error("当前合计需要同一模型的非空外键和非空整数")
+  }
+  sum.output = text(projection.sumName)
+  const keyName = text(action.keyName)
+  const read: ApiUse = {
+    role: "read", path: "action.keyName", field: key.field, span: location(action.keySpan), output: keyName,
+  }
+  const orderBy = list(action.orderBy)
+  if (orderBy.length !== 2) throw new Error("合计排序缺少稳定的排序依据")
+  function order(index: number, kind: "sum" | "key", direction: "desc" | "asc"): ApiUse {
+    const term = record(orderBy[index])
+    if (term.kind !== kind || term.direction !== direction) throw new Error("合计降序后须按原分组键升序排列")
+    const source = kind === "sum" ? sum : key
+    return {
+      role: "order", path: `action.orderBy[${index}]`, field: source.field, direction,
+      span: location(term.span), reference: source.span, orderSource: source.path,
+    }
+  }
+  const limit = count(action.limit)
+  const resultMaxItems = count(action.resultMaxItems)
+  if (!limit || limit > resultMaxItems || resultMaxItems > 100) throw new Error("合计限量与列表容量不符")
+  // 计数来自获准且通过筛选的行集合，不能虚构一列作为计数来源。
+  const integer = { kind: "int64", nullable: false, encoding: "decimal-string" } as const
+  const aggregate = {
+    rowModelId: owner.origin.id, whereSpan: location(action.whereSpan), groupSpan: location(projection.span),
+    key: { fieldId: key.field.id, name: keyName, span: read.span },
+    count: { ...integer, name: text(projection.countName), span: location(action.countSpan) },
+    sum: { ...integer, fieldId: sum.field.id, name: sum.output, span: sum.span },
+    limit, limitSpan: location(action.limitSpan), resultMaxItems,
+    result: text(action.result), resultSpan: location(action.resultSpan),
+  }
+  const uses = [...predicates(action, owner, "action"), key, sum, read, order(0, "sum", "desc"), order(1, "key", "asc")]
+  return { aggregate, uses }
+}
+
+export function aggregateConsumers(group: ReturnType<typeof aggregateQuery>["aggregate"], use: ApiUse) {
+  const spans = [group.resultSpan, group.groupSpan]
+  if (use.role === "filter") spans.push(group.whereSpan, group.count.span)
+  if (use.role === "aggregate" && use.field.id === group.key.fieldId) spans.push(group.key.span, group.count.span)
+  if (use.role === "order") spans.push(group.limitSpan)
+  return spans
 }
 
 /** 条件只声明一次，分别参与父页入选、页内汇总和预览。按实际投影保留顺序与别名。 */

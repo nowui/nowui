@@ -164,6 +164,37 @@ test("从分组结果和预览取值位置反查共享条件、分组键、汇�
   assert.equal(op.execution.reason, "no-trace-requested")
 })
 
+test("全局前几组的排序复用同一合计与键，计数只追溯通过筛选的贡献行", () => {
+  const root = join(sample, "apps/totals")
+  const plan = compile(root)
+  const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  const [operation] = plan.operations
+  const { action, execute } = operation
+  assert.equal(action.kind, "aggregateQuery")
+  const [op, result, call, count, limit, sum] = query(plan, { operationId: operation.id },
+    { span: action.resultSpan }, { span: execute }, { span: action.countSpan },
+    { span: action.limitSpan }, { span: action.aggregate.sum.span }).results
+  const uses = site => site.sites.filter(s => s.use).map(s => s.use)
+  assert.deepEqual(uses(result), op.uses)
+  assert.deepEqual(uses(call), op.uses)
+  assert.equal(op.aggregate.limit, 10)
+  assert.equal(op.aggregate.resultMaxItems, 100)
+  assert.equal(op.origin.model.name, "Item")
+  assert.ok(op.uses.every(u => u.field.modelId === op.aggregate.rowModelId && !u.join))
+  assert.deepEqual(op.uses.map(u => [u.role, u.field.name]), [
+    ["filter", "enabled"], ["filter", "quantity"], ["aggregate", "groupId"], ["aggregate", "quantity"],
+    ["read", "groupId"], ["order", "quantity"], ["order", "groupId"],
+  ])
+  assert.deepEqual(uses(count).map(u => u.path), ["action.conditions[0]", "action.conditions[1]", "action.aggregate.key"])
+  assert.deepEqual(uses(sum).map(u => u.role), ["aggregate", "order"])
+  assert.deepEqual(uses(limit).map(u => [u.orderSource, u.direction, snippet(u.span)]), [
+    ["action.aggregate.sum", "desc", "db.value(item, ItemTotals.fields.totalQuantity)"],
+    ["action.aggregate.key", "asc", "item.groupId"],
+  ])
+  assert.deepEqual([op.aggregate.count, op.aggregate.sum].map(u => [u.name, u.kind, u.nullable, u.encoding]),
+    [["itemCount", "int64", false, "decimal-string"], ["totalQuantity", "int64", false, "decimal-string"]])
+})
+
 test("从有界读取的交付和执行位置查回别名、必要条件、排序与上限", () => {
   const root = join(sample, "apps/reads")
   const plan = compile(root)

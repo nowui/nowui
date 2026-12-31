@@ -309,6 +309,31 @@ test("键集按原始键数核对，空集零语句，实际语句须与读取�
   assert.equal(read({ statements: [{ ...statement, columns: ["label"] }] }).reason, "projection-mismatch")
 })
 
+test("合计按实际来源列和交付组数核对，不用别名替代原列或从交付量计算中间分组数", () => {
+  const query = {
+    origin: { id: "op", kind: "aggregateQuery" }, aggregate: { limit: 2 },
+    uses: [
+      { role: "filter", path: "action.conditions[0]" },
+      { role: "aggregate", field: { name: "key" }, path: "action.aggregate.key" },
+      { role: "aggregate", field: { name: "amount" }, path: "action.aggregate.sum", output: "total" },
+      { role: "read", field: { name: "key" } },
+    ],
+  }
+  const statement = { kind: "aggregate", columns: ["key", "amount"], conditionIndexes: [0],
+    inputIndexes: [], matchedIndexes: [], rowCount: 2 }
+  const read = (changes, fields) => execution(query, "build", {
+    buildId: "build", traceId: "read", operationId: "op", outcome: "read", inputCount: 1, resultCount: 2,
+    sqlCount: 1, statements: [{ ...statement, ...fields }], ...changes,
+  })
+  assert.equal(read().groupCount, null)
+  assert.deepEqual(read().statements[0].paths, ["action.aggregate.key", "action.aggregate.sum"])
+  assert.equal(read({}, { conditionIndexes: [] }).statements[0].conditions.missingRequired, true)
+  assert.equal(read({}, { columns: ["key", "total"] }).reason, "projection-mismatch")
+  assert.equal(read({}, { rowCount: 3 }).reason, "row-count-mismatch")
+  assert.equal(read({ resultCount: 3 }).reason, "result-count-mismatch")
+  assert.equal(read({ outcome: "rejected", statements: [], sqlCount: 0, resultCount: undefined }).resultCount, null)
+})
+
 test("逐条读取只采用记录的条件，缺失、越界和重复都不能证明已筛选", () => {
   const query = {
     origin: { id: "op", kind: "query" },
