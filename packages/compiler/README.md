@@ -58,6 +58,29 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/tsconfig.json src/m
 - `diff` 先核对两份计划与各自的标识。`changes` 按永久身份比较，保留变化项、前后值、源码位置和受影响的 `operationIds`。`presence` 只说明两版中是否可见。仅凭缺失不能决定删除数据、解除权限或迁移旧意图。需要结合提供方和消费方发布记录复核。
 - `Compiler.analyze()` 对 API 入口的内存草稿运行与正式编译共用的检查。`NUI1001` 定位不受支持的声明、绑定或表达式，`NUI2001` 定位 Rust 校验出的身份、装配或数据语义问题。
 
+## 核对结构与迁移建议
+
+```sh
+target/debug/nowui-compiler diff previous.json candidate.json --evidence evidence.json
+```
+
+`previous.json` 应从发布档案取得，`candidate.json` 由当前工程编译。没有核对资料时省略 `--evidence` 即可比较候选声明。两版 `buildId` 通过校验只能确认各自内容一致。成功生成报告时退出 0，迁移是否缺少依据须另查 `migration.status`。
+
+- `structureChanged` 比较两版已选模型的结构摘要。按永久身份排序，包含所属模块、物理表列、类型、外键目标、默认和约束。源码位置、文件顺序、操作筛选及其他接口变化不参与结构摘要。摘要相同仍须检查 `changes` 中的合同变化。
+- `proposals[].changeIndex` 从 0 开始指向 `changes`，可复查旧值、新值、源码行和受影响的操作。相同身份更改物理名为 `rename`。同一位置换身份为 `sameNameReplacement`，分别保留两个身份和 `conflictingId`。`notInTarget` 只说明本次不可见。停用模块不能据此清表。
+- `constraintTightened` 包括文本长度缩短、整数下限升高及禁止空值。核对存量、所有写入者和处置规则前阻断。复杂转换与归属变更须单独给出规则。当前 IR 没有 Decimal 持久列精度，`unsupported` 明列 `decimalPrecision`，不推断转换结果。
+
+核对资料由获授权的发布方提供，采用一个 JSON 对象。只填写已取得的事实。缺少资料时保留缺口。
+
+| 字段 | 来源与范围 |
+| --- | --- |
+| `targetDigest` | 独立取得的预期目标库与环境摘要 |
+| `dataState` | 已核实存在数据用 `present`，已核实为空用 `empty`，未确认用 `unknown` |
+| `ledger` | 已发布账本的 `releaseId`、`targetDigest`、`buildId`、`structureDigest`、`migrationDigest`。结构摘要应来自当时归档的目标结构，迁移摘要应来自已执行原件。缺失时传 `null` |
+| `verification` | 运行时 `nowui-server verify` 对上版计划取得的一份完整报告。核对目标、版本、模型与列映射、新写入保护和存量验证。缺失时传 `null` |
+
+`blocked` 表示存在 `blockers`。已有数据却缺账本会报告 `existingDataWithoutLedger`，禁止自动建立基线。部署快照不能补齐账本。即使输入一致，`reviewRequired` 仍需独立授权的执行器按 `executorChecks` 加锁、核对原件和实际目录，验证并发回填、切换和恢复条件。编译器不执行 DDL，不授予清退或回退权限。
+
 ## 分组查询支持范围
 
 游标查询按父模型主键排序。一个具名函数用同一子项的布尔相等、整数相等或大于条件做筛选，可用 `&&` 连接。父页按关联存在入选，空页直接返回。汇总和预览复用同一页内键集合和原筛选函数。子项排序以主键收尾，`takePer` 与响应数组的上限必须相同，范围为 1 至 100。

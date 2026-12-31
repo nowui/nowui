@@ -32,15 +32,19 @@ fn frontend() -> Result<PathBuf, Failure> {
     Ok(entry)
 }
 
-fn read_plan(path: &OsStr) -> Result<nowui_ir::ApiPlan, Failure> {
+fn read_file(path: &OsStr) -> Result<Vec<u8>, Failure> {
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes))
         .map_err(|e| Failure::configuration(e.to_string()))?;
     if bytes.len() > 16 * 1024 * 1024 {
-        return Err(Failure::configuration("计划超出 16 MiB 预算"));
+        return Err(Failure::configuration("输入文件超出 16 MiB 预算"));
     }
-    nowui_compiler::read_plan(&bytes).map_err(Failure::configuration)
+    Ok(bytes)
+}
+
+fn read_plan(path: &OsStr) -> Result<nowui_ir::ApiPlan, Failure> {
+    nowui_compiler::read_plan(&read_file(path)?).map_err(Failure::configuration)
 }
 
 fn write(value: &impl serde::Serialize) -> Result<(), Failure> {
@@ -48,10 +52,24 @@ fn write(value: &impl serde::Serialize) -> Result<(), Failure> {
 }
 
 fn run(args: &[OsString]) -> Result<(), Failure> {
-    if args.len() == 3 && args[0] == "diff" {
+    if args.first().is_some_and(|command| command == "diff") {
+        let evidence = match args {
+            [_, _, _] => nowui_compiler::evolution::Evidence::default(),
+            [_, _, _, flag, file] if flag == "--evidence" => {
+                serde_json::from_slice(&read_file(file)?)
+                    .map_err(|e| Failure::configuration(format!("迁移核对资料无效：{e}")))?
+            }
+            _ => {
+                return Err(Failure::configuration(
+                    "用法：nowui-compiler diff <上版计划> <目标计划> [--evidence <核对资料>]",
+                ));
+            }
+        };
         let before = read_plan(&args[1])?;
         let after = read_plan(&args[2])?;
-        return write(&nowui_compiler::evolution::compare(&before, &after));
+        let result = nowui_compiler::evolution::compare(&before, &after, &evidence)
+            .map_err(Failure::configuration)?;
+        return write(&result);
     }
     if args.first().is_some_and(|command| command == "check") {
         if args.len() != 2 || args[1] != VERSION {

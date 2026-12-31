@@ -1,5 +1,11 @@
 //! 比较已校验的两版计划，只说明可见差异和需要复核的操作。
 //! 上版缺失不能证明首次创建，本版缺失不能证明可以删除物理数据。
+mod evidence;
+mod migration;
+
+pub use evidence::Evidence;
+pub use migration::Migration;
+
 use nowui_ir::{Action, ApiPlan, FieldKind, FieldRef, Model, OrderBy, Projection, SourceSpan};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -7,10 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Evolution {
+pub struct Evolution<'a> {
     pub previous_build_id: String,
     pub build_id: String,
     pub changes: Vec<Change>,
+    pub migration: Migration<'a>,
 }
 
 #[derive(Serialize)]
@@ -353,7 +360,11 @@ fn index(plan: &ApiPlan) -> Index {
     index
 }
 
-pub fn compare(previous: &ApiPlan, next: &ApiPlan) -> Evolution {
+pub fn compare<'a>(
+    previous: &ApiPlan,
+    next: &ApiPlan,
+    evidence: &'a Evidence,
+) -> Result<Evolution<'a>, String> {
     let before = index(previous);
     let after = index(next);
     let mut changes = Vec::new();
@@ -400,9 +411,11 @@ pub fn compare(previous: &ApiPlan, next: &ApiPlan) -> Evolution {
             }
         }
     }
-    Evolution {
+    let migration = migration::plan(previous, next, &before, &after, &changes, evidence)?;
+    Ok(Evolution {
         previous_build_id: previous.build_id.clone(),
         build_id: next.build_id.clone(),
         changes,
-    }
+        migration,
+    })
 }

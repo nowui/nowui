@@ -54,20 +54,30 @@ function copyProject(t, extra = []) {
   return copy
 }
 
-function diff(copy, before, after) {
+function diff(copy, before, after, evidence) {
   const previous = join(copy, "previous.json")
   const current = join(copy, "current.json")
   writeFileSync(previous, JSON.stringify(before))
   writeFileSync(current, JSON.stringify(after))
-  const result = spawnSync(compiler, ["diff", previous, current], { encoding: "utf8", timeout: 30_000 })
+  const args = ["diff", previous, current]
+  if (evidence) {
+    const path = join(copy, "evidence.json")
+    writeFileSync(path, JSON.stringify(evidence))
+    args.push("--evidence", path)
+  }
+  const result = spawnSync(compiler, args, { encoding: "utf8", timeout: 30_000 })
   if (result.error) throw result.error
   return result
 }
 
-function changes(copy, before, after) {
-  const result = diff(copy, before, after)
+function compare(copy, before, after, evidence) {
+  const result = diff(copy, before, after, evidence)
   assert.equal(result.status, 0, result.stderr)
-  return JSON.parse(result.stdout).changes
+  return JSON.parse(result.stdout)
+}
+
+function changes(copy, before, after) {
+  return compare(copy, before, after).changes
 }
 
 test("实际工程换目录后计划一致，配置与语义变更分别使旧构建失效", t => {
@@ -92,7 +102,11 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
   assert.notEqual(updated.buildId, baseline.buildId)
   const item = updated.models.find(model => model.name === "Item")
   assert.equal(item.fields.find(field => field.name === "quantity").min, 4294967296)
-  const change = changes(copy, baseline, updated).find(change => change.entity === "field" && change.aspect === "min")
+  const report = compare(copy, baseline, updated)
+  const [proposal] = report.migration.proposals
+  assert.equal(proposal.kind, "constraintTightened")
+  const change = report.changes[proposal.changeIndex]
+  assert.equal(change.aspect, "min")
   assert.equal(change.before, 0)
   assert.equal(change.after, 4294967296)
   assert.ok(change.operationIds.includes(updated.operations.find(op => op.name === "itemWebUpdate").id))
@@ -114,6 +128,76 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
   assert.match(repeated.stderr, /update\.ts:\d+:\d+ .*行键与旧版本/)
 })
 
+test("区分原字段改名和同名换身份，缺少发布与部署证据时阻断迁移", t => {
+  const copy = copyProject(t)
+  const baseline = plan(copy)
+  const file = join(copy, "modules/inventory/model/group.ts")
+  const source = readFileSync(file, "utf8")
+  const model = baseline.models.find(m => m.name === "Group")
+  const path = model.fields.find(f => f.name === "treePath")
+  writeFileSync(file, source.replace("treePath:", "fullPath:"))
+  const renamed = compare(copy, baseline, plan(copy), { dataState: "present", ledger: null })
+  assert.equal(renamed.migration.status, "blocked")
+  assert.ok(renamed.migration.blockers.includes("existingDataWithoutLedger"))
+  assert.ok(renamed.migration.blockers.includes("missingVerification"))
+  assert.equal(renamed.migration.proposals.length, 1)
+  const [proposal] = renamed.migration.proposals
+  assert.equal(proposal.kind, "rename")
+  assert.equal(renamed.changes[proposal.changeIndex].id, path.id)
+  assert.equal(proposal.before.column, "tree_path")
+  assert.equal(proposal.after.column, "full_path")
+
+  const other = "35c5bd95-1f86-475f-88b6-d0e0bb3166cc"
+  writeFileSync(file, source.replace(path.id, other))
+  const replaced = compare(copy, baseline, plan(copy))
+  assert.equal(replaced.migration.structureChanged, true)
+  assert.equal(replaced.migration.proposals.length, 2)
+  for (const step of replaced.migration.proposals) {
+    const id = replaced.changes[step.changeIndex].id
+    assert.equal(step.kind, "sameNameReplacement")
+    assert.deepEqual(new Set([id, step.conflictingId]), new Set([path.id, other]))
+    assert.equal(step.requiresRule, true)
+  }
+  assert.ok(replaced.migration.blockers.includes("manualResolutionRequired"))
+
+  writeFileSync(file, source.replace("maxLength: 512", "maxLength: 256"))
+  const { migration } = compare(copy, baseline, plan(copy))
+  assert.equal(migration.proposals[0].kind, "constraintTightened")
+  assert.ok(migration.unsupported.includes("decimalPrecision"))
+})
+
+test("账本与快照须分别匹配上版结构、目标库和已选范围", t => {
+  const copy = copyProject(t)
+  const baseline = plan(copy)
+  const { previousStructureDigest } = compare(copy, baseline, baseline).migration
+  // 仅验证输入合同的对照样本，不作为实际部署或存量核对记录。
+  const targetDigest = "a".repeat(64)
+  const evidence = {
+    dataState: "present",
+    targetDigest,
+    ledger: {
+      releaseId: "test-only", targetDigest, buildId: baseline.buildId,
+      structureDigest: previousStructureDigest, migrationDigest: "b".repeat(64),
+    },
+    verification: {
+      verificationId: "test-only", buildId: baseline.buildId, targetDigest,
+      checkedAt: "test-only", snapshot: "test-only", blockedOperations: [],
+      models: baseline.models.map(model => ({
+        modelId: model.id, table: model.table,
+        fields: Object.fromEntries(model.fields.map(field => [field.id, field.column])),
+        newWritesProtected: true, existingRowsValidated: true, differences: [],
+      })),
+    },
+  }
+  assert.equal(compare(copy, baseline, baseline, evidence).migration.status, "reviewRequired")
+  evidence.ledger.structureDigest = "c".repeat(64)
+  evidence.verification.targetDigest = "d".repeat(64)
+  evidence.verification.models.pop()
+  const { migration } = compare(copy, baseline, baseline, evidence)
+  assert.equal(migration.status, "blocked")
+  assert.deepEqual(migration.blockers, ["ledgerMismatch", "verificationMismatch", "protectionUnconfirmed"])
+})
+
 test("分组查询按永久身份比较筛选值，单独移动源码不会产生合同变化", t => {
   const copy = copyProject(t)
   const file = join(copy, "modules/inventory/api/web/group/list.ts")
@@ -122,7 +206,10 @@ test("分组查询按永久身份比较筛选值，单独移动源码不会产�
   const changed = readFileSync(file, "utf8").replace("item.quantity > 0", "item.quantity > 7")
   writeFileSync(file, changed)
   const updated = plan(copy)
-  const delta = changes(copy, baseline, updated)
+  const { changes: delta, migration } = compare(copy, baseline, updated)
+  assert.equal(migration.structureChanged, false)
+  assert.equal(migration.previousStructureDigest, migration.targetStructureDigest)
+  assert.deepEqual(migration.proposals, [])
   assert.equal(delta.length, 1)
   assert.equal(delta[0].entity, "operation")
   assert.equal(delta[0].id, group.id)
