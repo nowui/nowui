@@ -30,6 +30,8 @@ export interface ApiUse {
   reference?: SourceSpan
   join?: { from: FieldOrigin; to: FieldOrigin }
   input?: { name: string; span: SourceSpan; optional?: boolean }
+  /** 集合更新、删除所需的字段用途，不能证明某次请求已获准。 */
+  permission?: "filter" | "write"
   insert?: "insertParent" | "insertChild"
   keySource?: FieldOrigin
   output?: string
@@ -45,6 +47,11 @@ function declaration(value: Record<string, unknown>): Declaration {
 
 function input(value: Record<string, unknown>) {
   return { name: text(value.input), span: location(value.inputSpan) }
+}
+
+function recovery(value: unknown): "receipt" | null {
+  if (value === null || value === "receipt") return value
+  throw new Error("集合更新计划必须显式提供 recovery，取值为 null 或 receipt")
 }
 
 function paging(raw: unknown) {
@@ -120,7 +127,8 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     function assign(raw: unknown, role: "key" | "version" | "write", path: string) {
       const item = record(raw)
       uses.push({
-        role, path, span: location(item.span), input: input(item),
+        role, path, span: location(item.span), input: { ...input(item), optional: role === "write" },
+        permission: role === "write" ? "write" : "filter",
         field: required(base.fields.get(text(item.field))),
       })
     }
@@ -129,7 +137,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     if (kind === "command") list(action.set).forEach((item, i) => assign(item, "write", `action.set[${i}]`))
     const batch = {
       span: location(action.span), items: text(action.items), minItems: count(action.minItems),
-      maxItems: count(action.maxItems), ...(kind === "command" ? { recovery: text(action.recovery) } : {}),
+      maxItems: count(action.maxItems), ...(kind === "command" ? { recovery: recovery(action.recovery) } : {}),
     }
     return { origin, uses, batch }
   }

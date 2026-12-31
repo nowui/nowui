@@ -113,7 +113,7 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
     for (const [index, service] of calls.entries()) {
       const site: ServiceSite = { role: "serviceCall", operation, index, callerModuleId, service }
       const { serviceId, moduleId, declaration, call, argument, parameter } = service
-      if (moduleId !== operation.model.moduleId) throw new Error("Service 调用与查询模型所属的包不一致")
+      if (moduleId !== operation.model.moduleId) throw new Error("Service 调用与读写模型所属的包不一致")
       if (serviceId) {
         const sites = callers.get(serviceId) ?? []
         const prior = sites[0]?.service

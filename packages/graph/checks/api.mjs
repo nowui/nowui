@@ -52,6 +52,7 @@ test("从操作查到应用、集合和跨包导入，停用只留下声明", ()
     assert.deepEqual(op.origin.span, op.membership.declaration)
     assert.equal(op.execution.reason, "no-trace-requested")
   }
+  assert.equal(operations.find(op => op.origin.kind === "command").batch.recovery, "receipt")
   for (const op of query(disabled, ...roots).results) {
     assert.equal(op.membership.group.module.id, moduleId)
     assert.equal(op.membership.group.selectedAt, null)
@@ -117,8 +118,7 @@ test("从有界读取的交付和执行位置查回别名、必要条件、排�
 test("跨包 Service 从每次调用、实参和形参回到根操作与提供方模型", () => {
   const root = join(sample, "apps/services")
   const plan = compile(root)
-  const [operation] = plan.operations
-  assert.equal(plan.operations.length, 1)
+  const operation = plan.operations.find(op => op.action.kind === "boundedQuery")
   const [service] = operation.serviceCalls
   const { serviceId, moduleId, declaration, call, argument, parameter } = service
   const positions = [declaration, call, argument, parameter, operation.execute]
@@ -148,8 +148,38 @@ test("跨包 Service 从每次调用、实参和形参回到根操作与提供�
   }
   assert.equal(op.execution.reason, "no-trace-requested")
   const missing = structuredClone(plan)
-  missing.operations[0].serviceCalls[0].serviceId = null
+  missing.operations.find(op => op.id === operation.id).serviceCalls[0].serviceId = null
   assert.throws(() => new ApiGraph(missing), /跨包调用/)
+})
+
+test("跨包更新按根命令查原项、匹配条件与可选赋值，普通命令必须明确标为 null", () => {
+  const root = join(sample, "apps/services")
+  const plan = compile(root)
+  const command = plan.operations.find(op => op.action.kind === "command")
+  const [service] = command.serviceCalls
+  const positions = [service.call, service.argument, service.parameter, command.action.span, command.execute]
+  const [op, callers, asOperation, ...byPosition] = query(plan, { operationId: command.id },
+    { serviceId: service.serviceId }, { operationId: service.serviceId }, ...positions.map(span => ({ span }))).results
+  assert.equal(op.batch.recovery, null)
+  assert.equal(op.batch.minItems, 1)
+  assert.equal(op.membership.group.module.id, command.moduleId)
+  assert.notEqual(service.moduleId, command.moduleId)
+  assert.equal(callers.sites[0].operation.id, command.id)
+  assert.equal(asOperation.reason, "operation-not-found")
+  assert.ok(op.uses.every(use => use.field.moduleId === service.moduleId))
+  assert.deepEqual(op.uses.map(use => [use.field.name, use.permission, use.input.optional]), [
+    ["itemId", "filter", false], ["version", "filter", false],
+    ["quantity", "write", true], ["memo", "write", true],
+  ])
+  for (const { sites } of byPosition) {
+    assert.deepEqual(sites.filter(site => site.use).map(site => site.use), op.uses)
+  }
+  for (const { file, start, end } of op.uses.map(use => use.input.span)) {
+    assert.ok(read(join(root, file)).slice(start, end).trim())
+  }
+  assert.equal(op.execution.reason, "no-trace-requested")
+  delete command.action.recovery
+  assert.throws(() => new ApiGraph(plan), /recovery/)
 })
 
 test("独立写入应用从按原项展开和返回位置查到生成键，删除保留键与旧版本", () => {
