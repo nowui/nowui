@@ -175,7 +175,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const create = "creation" in target ? target.creation : undefined
   const declaredError = trace.declaredError
   if (declaredError !== undefined) {
-    if (typeof declaredError !== "string" || bounded?.bound.kind !== "one" || declaredError !== bounded.onMissing?.code ||
+    const single = bounded?.bound.kind === "one" || bounded?.bound.kind === "uniqueOne"
+    if (!single || typeof declaredError !== "string" || declaredError !== bounded.onMissing?.code ||
       outcome !== "failed" || sqlCount !== 1 || trace.resultCount !== undefined || protectionFailure) {
       return gap("declared-error-mismatch")
     }
@@ -247,7 +248,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     if (query) {
       const source = readSource(target, index, observed, item.conditionIndexes)
       if ("kind" in source) return source
-      // 零行也可能随后发生故障。只有记录中的声明错误、主键条件和完整零行观察一致才能归因。
+      // 零行后仍可能发生故障。声明错误须与完整键、适用的判空条件和零行观察一致。
       if (declaredError !== undefined) {
         const { conditions } = source
         if (observed.rowCount === null || conditions.kind === "gap" && conditions.reason === "conditions-unrecorded") {

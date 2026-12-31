@@ -129,6 +129,8 @@ test("唯一读取从比较、输入和模型声明双向追到同一组条件�
     const { bound, resultMaxItems } = op.bounded
     const { group, rowKey } = bound
     assert.equal(resultMaxItems, null)
+    assert.equal(op.bounded.resultNullable, true)
+    assert.equal(op.bounded.onMissing, undefined)
     assert.equal(source(op.origin.execute), "one")
     assert.equal(rowKey.kind, "primaryKey")
     assert.equal(rowKey.modelId, op.origin.model.id)
@@ -169,6 +171,8 @@ test("唯一读取从比较、输入和模型声明双向追到同一组条件�
     reject(b => b.keys[0].input = rowKey.name)
     reject(b => b.keys[0].fieldId = rowKey.id)
     reject(b => b.groupSpan = b.whereSpan)
+    reject(b => b.whereSpan.end++)
+    reject(b => b.keys[0].sourceSpan = b.keys[0].inputSpan)
     if (app === "links") {
       reject(b => b.keys.reverse())
       reject(b => b.keys.shift())
@@ -176,6 +180,7 @@ test("唯一读取从比较、输入和模型声明双向追到同一组条件�
       reject((_, model) => model.unique.push({ ...model.unique[0], fields: [...model.unique[0].fields].reverse() }))
     } else {
       reject(b => delete b.predicate)
+      reject(b => b.predicate.fieldSpan = b.predicate.span)
       reject(b => b.predicate.fieldId = rowKey.id)
       reject(b => b.predicate.kind = "isNotNull")
       reject(b => {
@@ -183,6 +188,56 @@ test("唯一读取从比较、输入和模型声明双向追到同一组条件�
         b.predicate.fieldSpan.start = b.predicate.span.start
       })
     }
+  }
+})
+
+test("唯一读取要求命中时，换序后的全部条件与声明错误仍归属同一次查询", async () => {
+  for (const [app, source, code] of [
+    ["links", "group-link/get.ts", "LINK_NOT_FOUND"],
+    ["runs", "group-run/active.ts", "ACTIVE_RUN_NOT_FOUND"],
+  ]) {
+    await using copy = await mkdtempDisposable(join(target, "unique-"))
+    const inventory = copyInventory(copy.path, "apps/" + app)
+    const file = join(inventory, "api/web", source)
+    const text = read(file).replace(", { nullable: true }", "")
+      .replace("  execute(input)", `  errors: ["${code}"],\n  execute(input)`)
+      .replace(".one()", `.one()\n    if (item === null) return api.fail("${code}")`)
+      .replace(/\.where\(row => (.+) && (.+)\)/, ".where(row => $2 && $1)")
+    writeFileSync(file, text)
+    const plan = compile(join(copy.path, "apps", app))
+    const { revision, buildId } = plan
+    const { id: operationId, action } = plan.operations.find(o => o.action.bound?.kind === "uniqueOne")
+    const { bound, onMissing } = action
+    const [op, site] = query(plan, { operationId }, { span: onMissing.failSpan }).results
+    assert.equal(op.bounded.resultNullable, false)
+    assert.equal(site.sites.find(s => s.operation.id === operationId).declaredError, code)
+    const filters = op.uses.filter(use => use.role === "filter")
+    assert.deepEqual(filters.map(use => use.conditionIndex), [0, 1])
+    assert.ok(filters[1].span.start < filters[0].span.start)
+    assert.equal(filters[1].operator, bound.predicate ? "isNull" : "equal")
+
+    // 合成记录只核对归因。缺少第二项时，不能证明完整组合或条件唯一适用。
+    const graph = new ApiGraph(plan)
+    const observe = conditionIndexes => {
+      const traceId = "missing"
+      const trace = { traceId, buildId, operationId, outcome: "failed", declaredError: code,
+        inputCount: 1, sqlCount: 1, driverCallCount: 1,
+        verificationStatus: "checked", verificationId: "verified", verificationAllowed: true,
+        statements: [{ kind: "uniqueOne", columns: action.projection.map(p => p.field.field),
+          inputIndexes: [], matchedIndexes: [], rowCount: 0, conditionIndexes }] }
+      return graph.query({ revision, buildId, roots: [{ operationId, traceId }] }, [trace]).results[0].execution
+    }
+    const observed = observe([0, 1])
+    assert.equal(observed.declaredError, code)
+    assert.deepEqual(observed.statements[0].conditions.applied.map(c => c.span), filters.map(u => u.span))
+    assert.equal(observe([0]).reason, "declared-error-mismatch")
+    assert.equal(observe(undefined).reason, "declared-error-unverified")
+    const original = bound.keys[0].sourceSpan
+    bound.keys[0].sourceSpan = onMissing.responseSpan
+    assert.throws(() => new ApiGraph(plan), /重叠/)
+    bound.keys[0].sourceSpan = original
+    bound.whereSpan.start = onMissing.bindingSpan.start
+    assert.throws(() => new ApiGraph(plan), /未命中分支|唯一读取/)
   }
 })
 
