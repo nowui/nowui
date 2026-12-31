@@ -75,6 +75,26 @@ node packages/graph/dist/cli.js graph --plan plan.json \
 
 `batch.recovery` 为 null 表示普通集合更新，receipt 表示声明了回执要求，缺少此字段的计划会被拒绝。两者都按根事务的 `outcome` 核对结果。声明不能证明已收到回执或具备恢复能力，提交未知时不得重发。
 
+## 从消费工程反查客户端候选
+
+构建侧使用同版正式计划、独立的批准清单和实际交付给生成器的候选。保留编译器输出的原始紧凑 JSON。先用 Lint 调用 [正式候选命令](../compiler/README.md#生成获准范围内的客户端候选) 重新投影并比对，成功后再交付核对文件。禁止从待核计划中自动批准操作。
+
+```sh
+node packages/graph/dist/cli.js lint --plan plan.json --scope scope.json \
+  --candidate candidate.json > checked.json
+```
+
+Graph 只读计划和这份核对文件。查询时显式指定消费工程、目标、候选和根操作。沿用同一份计划的 revision 与 buildId。
+
+```sh
+node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked.json \
+  --query '{"revision":"输入版本","buildId":"构建标识","candidate":{"consumerProjectId":"消费工程身份","target":"web","candidateId":"候选标识"},"roots":[{"operationId":"根查询身份"}]}'
+```
+
+- `candidate.contract` 是候选的公开输入和输出。分页上下限、缺省值、偏移限制和 total 的约束直接取自正式合同。筛选值为 false 仍是传入值。实际是否用于某条 SQL 另查该次执行的 conditionIndexes。
+- `candidate.input` 和 `candidate.output` 按批准路径给出来源。分页参数和总数都指向 action.page。其他 source 对应 `uses[].path`，可核对别名、关联两端、实际筛选和独立排序用途。内部模型、字段及原行只供获准的构建侧核查，不能交给客户端。
+- `candidate-only` 只说明该候选与指定范围一致。核对摘要不能证明批准方身份、实际发布、用户授权、调用或送达。请从可信来源取得检查文件。候选查询不接收执行记录或核验报告。
+
 ## 从一次操作反查原行
 
 使用编译器实际输出的 plan.json 和获准查看的 Server JSON Lines 记录。把示例占位值替换为计划里的 revision、buildId、操作永久身份和响应头 X-NowUI-Trace。只查编译结果时省略 traceId 与 --traces。

@@ -61,6 +61,58 @@ test("从操作查到应用、集合和跨包导入，停用只留下声明", ()
   }
 })
 
+test("按独立批准范围反查正式分页候选，拒绝替换消费方、缩减路径和改写候选", async () => {
+  await using dir = await mkdtempDisposable(join(target, "candidate-"))
+  const plan = compile(sample)
+  const { revision, buildId } = plan
+  const operationId = "5a4ad79f-40a8-48f1-aaac-c04481beb2d2"
+  const selection = {
+    operationId, input: ["pageIndex", "pageSize", "enabled", "groupName"],
+    output: ["list.itemId", "list.name", "list.groupName", "list.quantity", "list.memo", "list.version", "total"],
+  }
+  const scope = {
+    providerApplicationId: "56b63028-5843-4364-9722-868ea9dba1fd", consumerProjectId: randomUUID(),
+    target: "web", buildId, operations: [selection],
+  }
+  const [file, approved, actual] = ["plan", "scope", "candidate"].map(name => join(dir.path, name + ".json"))
+  writeFileSync(file, JSON.stringify(plan))
+  writeFileSync(approved, JSON.stringify(scope))
+  writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+  function check(status) {
+    const args = [join(target, "cli.js"), "lint", "--plan", file, "--scope", approved, "--candidate", actual]
+    const result = spawnSync(process.execPath, args, { encoding: "utf8" })
+    assert.equal(result.status, status, result.stderr || result.stdout)
+    const evidence = JSON.parse(result.stdout)
+    assert.equal(evidence.complete, status === 0)
+    return evidence
+  }
+  const verified = check(0)
+  const graph = new ApiGraph(plan, verified)
+  const { consumerProjectId, target: client, candidateId } = verified.candidate
+  const candidate = { consumerProjectId, target: client, candidateId }
+  const roots = [{ operationId }, { operationId: plan.operations.find(op => op.action.kind === "command").id }]
+  const request = { revision, buildId, candidate, roots }
+  verified.candidate.operations[0].input.maxOffset = 1
+  assert.throws(() => new ApiGraph(plan, verified), /证据已变化/)
+  const [op, excluded] = graph.query(request).results
+  assert.equal(op.candidate.status, "candidate-only")
+  assert.equal(op.execution.reason, "no-trace-requested")
+  assert.equal(excluded.reason, "operation-not-in-candidate")
+  assert.deepEqual(op.candidate.input.map(p => p.path), selection.input)
+  assert.deepEqual(op.candidate.output.map(p => p.path), selection.output)
+  assert.equal(op.candidate.contract.input.maxOffset, 100000)
+  assert.equal(op.candidate.contract.output.total.min, "0")
+  assert.ok(!JSON.stringify(op.candidate.contract).includes("groupId"))
+  assert.deepEqual(op.uses.filter(u => u.join).map(u => u.role), ["read", "filter", "order"])
+  const other = { ...candidate, consumerProjectId: randomUUID() }
+  assert.equal(graph.query({ ...request, candidate: other }).results[0].reason, "candidate-mismatch")
+  writeFileSync(actual, JSON.stringify(verified.candidate))
+  assert.equal(check(1).kind, "mismatch")
+  selection.output.pop()
+  writeFileSync(approved, JSON.stringify(scope))
+  assert.equal(check(2).kind, "configuration")
+})
+
 test("从分组结果和预览取值位置反查共享条件、分组键、汇总与稳定排序", () => {
   const plan = compile(sample)
   const operation = plan.operations.find(op => op.action.kind === "groupedQuery")
