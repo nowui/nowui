@@ -279,8 +279,9 @@ impl Api {
         output::check_scalars(&self.plan, &q.model, &q.projection, list.iter())?;
 
         let value = match q.bound {
-            ReadBound::One { .. } => one(list, q.on_missing.as_ref().map(|m| m.code.as_str()))?,
-            ReadBound::UniqueOne { .. } => one(list, None)?,
+            ReadBound::One { .. } | ReadBound::UniqueOne { .. } => {
+                one(list, q.on_missing.as_ref().map(|m| m.code.as_str()))?
+            }
             _ => Value::Array(list),
         };
         let mut response = json!({});

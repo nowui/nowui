@@ -192,6 +192,13 @@ fn validate_bound(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
     {
         return Err(Error::Plan);
     }
+    // 要求命中时 valid_on_missing 已核过整段 where。可空单行和集合也要核对唯一键来源。
+    if query.on_missing.is_none() {
+        query
+            .bound
+            .check_unique_spans(&op.span, &op.execute)
+            .map_err(|_| Error::Plan)?;
+    }
     let last = query.order_by.last();
     let declaration = op
         .service_calls
