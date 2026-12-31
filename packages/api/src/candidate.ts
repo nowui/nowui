@@ -3,7 +3,7 @@ import type { CalendarKind } from "./calendar.js"
 import type { Column, CursorPage, CursorResult, Field, Filter, Input, Output, Page } from "./client.js"
 import { commandErrors, isDeclaredError } from "./error-codes.js"
 import { maxBytes, parseBody } from "./json.js"
-import type { Batch, Result } from "./submit.js"
+import type { Batch, CommandInput, Result } from "./submit.js"
 import { integer, isText, queryErrors } from "./wire.js"
 
 export const calendarNames = {
@@ -251,19 +251,22 @@ function outputOf(value: unknown, input: Input): Output {
   return { kind, name, maxItems, fields }
 }
 
-function batchOf(value: unknown): Batch {
+function batchOf(value: unknown, branch = false): Batch {
   object(value)
   exact(value, "kind", "name", "minItems", "maxItems", "fields")
-  check(value.kind === "batchUpdate", "命令只支持集合更新")
+  const { kind } = value
+  check(kind === "batchUpdate" || (!branch && kind === "batchDelete"), "不支持此集合命令")
   const maxItems = integer(value.maxItems, "maxItems", 1, 100)
   const minItems = integer(value.minItems, "minItems", 1, maxItems)
-  check(Array.isArray(value.fields) && value.fields.length >= 3 && value.fields.length <= 34,
-    "更新需要主键、版本和一至三十二个可选列")
+  check(Array.isArray(value.fields), "命令需要字段合同")
+  if (kind === "batchDelete") check(value.fields.length === 2, "删除只能提供主键和旧版本")
+  else if (branch) check(value.fields.length === 3, "互斥分支需要主键、版本和一个赋值列")
+  else check(value.fields.length >= 3 && value.fields.length <= 34, "更新需要主键、版本和一至三十二个赋值列")
   const fields = value.fields.map((raw: unknown, index) => {
     object(raw)
     const { optional, ...rule } = raw
     const field = fieldOf(rule)
-    check(optional === (index >= 2), "更新字段的可选性不符")
+    check(optional === (!branch && index >= 2), "命令字段的可选性不符")
     if (index < 2) {
       check(field.kind === (index === 0 ? "uuid" : "version") && !field.nullable, "需要非空主键与旧版本")
     } else {
@@ -273,15 +276,35 @@ function batchOf(value: unknown): Batch {
     return { ...field, optional }
   })
   checkFields(fields)
-  return { kind: value.kind, name: nameOf(value.name), minItems, maxItems, fields }
+  return { kind, name: nameOf(value.name), minItems, maxItems, fields }
 }
 
-function resultOf(value: unknown, batch: Batch): Result {
+function commandInput(value: unknown): CommandInput {
+  object(value)
+  if (value.kind !== "variantUpdate") return batchOf(value)
+  exact(value, "kind", "name", "tag", "branches")
+  const tag = nameOf(value.tag)
+  check(Array.isArray(value.branches) && value.branches.length === 2, "互斥更新需要两个分支")
+  const branches = value.branches.map(branch => {
+    object(branch)
+    exact(branch, "name", "input")
+    const input = batchOf(branch.input, true)
+    check(tag !== input.name, "判别字段不能与集合重名")
+    return { name: nameOf(branch.name), input }
+  })
+  const [first, second] = branches
+  check(first && second && first.name !== second.name, "分支名称重复")
+  check(first.input.name === second.input.name, "分支需要同一集合路径")
+  return { kind: value.kind, name: nameOf(value.name), tag, branches }
+}
+
+function resultOf(value: unknown, batch: CommandInput): Result {
   object(value)
   if (value.kind === "void") {
     exact(value, "kind")
     return { kind: "void" }
   }
+  check(batch.kind === "batchUpdate", "删除和互斥更新只交付空确认")
   exact(value, "kind", "name", "maxItems", "fields")
   check(value.kind === "list" && value.maxItems === batch.maxItems, "命令结果容量须与原批次一致")
   check(Array.isArray(value.fields) && value.fields.length === 2, "更新结果只能交付主键与新版本")
@@ -307,7 +330,7 @@ function operationOf(value: unknown) {
     check(codes.length === known.length, "命令错误合同不符")
     exact(value, ...properties, "recovery")
     check(value.recovery === null, "不支持承诺恢复的命令")
-    const input = batchOf(value.input)
+    const input = commandInput(value.input)
     return { operationId, name, kind: "command" as const, input, output: resultOf(value.output, input), errors: known }
   }
   exact(value, ...properties)

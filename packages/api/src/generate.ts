@@ -5,7 +5,7 @@ import type { CalendarKind } from "./calendar.js"
 import { calendarNames, candidate, isCalendarKind } from "./candidate.js"
 import type { Field, Input, Output } from "./client.js"
 import { maxBytes } from "./json.js"
-import type { Batch, Result } from "./submit.js"
+import type { Batch, CommandInput, Result } from "./submit.js"
 
 type Candidate = ReturnType<typeof candidate>
 const types = {
@@ -13,15 +13,24 @@ const types = {
   currency: "string", decimal: 'import("@nowui/core").Decimal'
 }
 
-function inputType(input: Input | Batch) {
+function batchType(input: Batch) {
+  const fields = input.fields.map(field =>
+    `readonly ${field.name}${field.optional ? "?" : ""}: ${fieldType(field)}${field.nullable ? " | null" : ""}`)
+  const item = input.fields.some(field => field.optional)
+    ? `{ ${fields.slice(0, 2).join("; ")} } & Changes<{ ${fields.slice(2).join("; ")} }>`
+    : `{ ${fields.join("; ")} }`
+  return `readonly ${input.name}: readonly (${item})[]`
+}
+
+function inputType(input: Input | CommandInput) {
   if (input.kind === "none") return "Readonly<Record<string, never>>"
   if (input.kind === "cursorPage") return "{ readonly cursor?: string; readonly pageSize?: number }"
-  if (input.kind === "batchUpdate") {
-    const fields = input.fields.map(field =>
-      `readonly ${field.name}${field.optional ? "?" : ""}: ${fieldType(field)}${field.nullable ? " | null" : ""}`)
-    const item = `{ ${fields.slice(0, 2).join("; ")} } & Changes<{ ${fields.slice(2).join("; ")} }>`
-    return `{ readonly ${input.name}: readonly (${item})[] }`
+  if (input.kind === "variantUpdate") {
+    const choices = input.branches.map(branch =>
+      `{ readonly ${input.tag}: ${JSON.stringify(branch.name)}; ${batchType(branch.input)} }`)
+    return `{ readonly ${input.name}: ${choices.join(" | ")} }`
   }
+  if (input.kind === "batchUpdate" || input.kind === "batchDelete") return `{ ${batchType(input)} }`
   if (input.kind === "page") {
     const filters = input.fields.map(field =>
       `readonly ${field.name}?: ${field.kind === "boolean" ? "boolean" : "string"}`)
@@ -58,10 +67,13 @@ function outputType(output: Output | Result) {
   return `{ readonly ${output.name}: ${type}${total} }`
 }
 
-function inputs(input: Input | Batch) {
+function inputs(input: Input | CommandInput) {
   if (input.kind === "none") return []
   if (input.kind === "cursorPage") return ["cursor", "pageSize"]
-  if (input.kind === "batchUpdate") return input.fields.map(field => input.name + "." + field.name)
+  if (input.kind === "variantUpdate") return [input.name + "." + input.tag]
+  if (input.kind === "batchUpdate" || input.kind === "batchDelete") {
+    return input.fields.map(field => input.name + "." + field.name)
+  }
   if (input.kind === "page") return ["pageIndex", "pageSize", ...input.fields.map(field => field.name)]
   return [input.name]
 }
@@ -83,8 +95,11 @@ function declarations({ operations }: Candidate) {
   const hasCommand = operations.some(op => op.kind === "command")
   const changes = hasCommand ? `type Changes<T> = { [K in keyof T]-?: T & Required<Pick<T, K>> }[keyof T]
 type Keys<T> = T extends unknown ? keyof T : never
-type RowKeys<T> = T[keyof T] extends readonly (infer Row extends object)[] ? Keys<Row> : never
-type KnownColumns<I, T> = Exclude<RowKeys<I>, RowKeys<T>> extends never ? unknown : never
+type RowKeys<V> = V extends readonly (infer Row extends object)[] ? Keys<Row> : never
+type ExtraColumns<I, T> = Exclude<RowKeys<I[keyof I]>, RowKeys<T[keyof T]>>
+type ExtraInBranch<I, T> = T extends readonly unknown[] ? never : T extends object
+  ? I extends T ? Exclude<keyof I, keyof T> | ExtraColumns<I, T> : never : never
+type KnownColumns<I, T> = ExtraColumns<I, T> | ExtraInBranch<I[keyof I], T[keyof T]> extends never ? unknown : never
 ` : ""
   const check = hasCommand ? " & KnownColumns<I, InputOf<NoInfer<O>>>" : ""
   return `${changes}declare const identity: unique symbol
@@ -114,6 +129,7 @@ function entry({ context, operations }: Candidate) {
     const selected = operations.filter(op => op.kind === kind)
     if (!selected.length) continue
     const fields = selected.flatMap(op => {
+      if (op.input.kind === "variantUpdate") return op.input.branches.flatMap(b => b.input.fields)
       if (op.kind === "command") return op.input.fields
       if (op.output.kind === "cursorPage") return [...op.output.fields, ...op.output.preview.fields]
       return op.output.fields
@@ -209,7 +225,13 @@ async function generate(source: string, destination: string) {
       for (const field of preview.fields) paths.push("list." + preview.name + "." + field.name)
       paths.push("list." + hasMore.name, "next")
     }
-    return { operationId, name, ...(kind === "command" ? { kind } : {}), input: inputs(input), output: paths }
+    const operation = { operationId, name, ...(kind === "command" ? { kind } : {}), input: inputs(input), output: paths }
+    if (input.kind !== "variantUpdate") return operation
+    const branches = input.branches.map(branch => ({
+      name: branch.name,
+      input: inputs(branch.input).map(path => input.name + "." + path)
+    }))
+    return { ...operation, branches }
   })
   const mapping = { ...projection.context, operations }
   const temp = await mkdtemp(join(dirname(output), ".nowui-api-"))

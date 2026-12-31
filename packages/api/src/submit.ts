@@ -6,11 +6,14 @@ import { checkSize, maxBytes, readResponse } from "./json.js"
 import { booleanValue, currency, data, encodeInt64, enumValue, integer, invalid, key, plain, text } from "./wire.js"
 
 export type Batch = {
-  kind: "batchUpdate", name: string, minItems: number, maxItems: number,
+  kind: "batchUpdate" | "batchDelete", name: string, minItems: number, maxItems: number,
   fields: (Field & { optional: boolean })[]
 }
+export type CommandInput = Batch | {
+  kind: "variantUpdate", name: string, tag: string, branches: { name: string, input: Batch }[]
+}
 export type Result = { kind: "void" } | { kind: "list", name: string, maxItems: number, fields: Field[] }
-type Command = { operationId: string, input: Batch, output: Result }
+type Command = { operationId: string, input: CommandInput, output: Result }
 type Intent = { operationId: string, buildId: string, intentId: string }
 type Submit = (request: Readonly<Intent & { body: string }>) => Promise<unknown>
 type Encoders = { calendar?: ReturnType<typeof calendarEncoder>, decimal?: typeof encodeDecimal }
@@ -40,9 +43,7 @@ function change(field: Field, value: unknown, encoders: Encoders) {
   }
 }
 
-function prepare(batch: Batch, input: unknown, encoders: Encoders) {
-  plain(input, "input")
-  if (Reflect.ownKeys(input).length !== 1) invalid("input", "字段不符")
+function encodeBatch(batch: Batch, input: object, encoders: Encoders) {
   const items = data(input, batch.name, batch.name)
   if (!Array.isArray(items)) invalid(batch.name, "需要数组")
   if (items.length > 100) throw limit
@@ -64,7 +65,7 @@ function prepare(batch: Batch, input: unknown, encoders: Encoders) {
     const encoded: Record<string, unknown> = { [id.name]: value, [version.name]: previous }
     let count = 0
     for (const field of changes) {
-      if (!Object.hasOwn(item, field.name)) continue
+      if (field.optional && !Object.hasOwn(item, field.name)) continue
       const raw = data(item, field.name, field.name)
       if (typeof raw === "string") {
         remaining -= raw.length
@@ -73,10 +74,33 @@ function prepare(batch: Batch, input: unknown, encoders: Encoders) {
       encoded[field.name] = change(field, raw, encoders)
       count++
     }
-    if (!count || Reflect.ownKeys(item).length !== count + 2) invalid(batch.name, "需要已声明的更新字段")
+    if (batch.kind === "batchUpdate" && !count) invalid(batch.name, "缺少更新字段")
+    if (Reflect.ownKeys(item).length !== count + 2) invalid(batch.name, "存在未声明的字段")
     rows.push(encoded)
   }
-  const body = JSON.stringify({ [batch.name]: rows })
+  return { rows, targets }
+}
+
+function prepare(rule: CommandInput, input: unknown, encoders: Encoders) {
+  plain(input, "input")
+  if (Reflect.ownKeys(input).length !== 1) invalid("input", "字段不符")
+  let body: string
+  let targets: Map<string, bigint>
+  if (rule.kind === "variantUpdate") {
+    const source = data(input, rule.name, rule.name)
+    plain(source, rule.name)
+    if (Reflect.ownKeys(source).length !== 2) invalid(rule.name, "分支字段不符")
+    const tag = data(source, rule.tag, rule.tag)
+    const branch = rule.branches.find(b => b.name === tag)
+    if (!branch) invalid(rule.tag, "未知分支")
+    const encoded = encodeBatch(branch.input, source, encoders)
+    body = JSON.stringify({ [rule.name]: { [rule.tag]: tag, [branch.input.name]: encoded.rows } })
+    targets = encoded.targets
+  } else {
+    const encoded = encodeBatch(rule, input, encoders)
+    body = JSON.stringify({ [rule.name]: encoded.rows })
+    targets = encoded.targets
+  }
   try {
     checkSize(body)
   } catch {
