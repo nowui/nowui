@@ -131,7 +131,7 @@ test("唯一读取从比较、输入和模型声明双向追到同一组条件�
     const root = join(sample, "apps", app)
     const plan = compile(root)
     const source = ({ file, start, end }) => read(join(root, file)).slice(start, end)
-    const selected = plan.operations.find(op => op.action.bound.kind === "uniqueOne")
+    const selected = plan.operations.find(op => op.action.bound?.kind === "uniqueOne")
     const operationId = selected.id
     const [op] = query(plan, { operationId }).results
     const { bound, resultMaxItems } = op.bounded
@@ -381,6 +381,53 @@ test("条件唯一从比较、字段访问和声明回查，空值条件不改�
   assert.equal(projection.field.kind, "instant")
   assert.equal(projection.field.nullable, true)
   assert.ok(!operation.uses.some(use => use.role === "filter"))
+})
+
+test("分页降序和限量升序都将空值排在末尾，按原字段追溯排序与主键收尾", () => {
+  const root = join(sample, "apps/runs")
+  const plan = compile(root)
+  const source = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  const model = plan.models.find(m => m.name === "GroupRun")
+  const field = model.fields.find(f => f.name === "endedAt")
+  const [byField] = query(plan, { modelId: model.id, fieldId: field.id }).results
+  const sites = byField.orderSites
+  assert.equal(sites.length, 2)
+  const page = sites.find(s => s.operation.kind === "query")
+  const top = sites.find(s => s.operation.kind === "boundedQuery")
+  for (const [site, direction] of [[page, "desc"], [top, "asc"]]) {
+    const operationId = site.operation.id
+    const { span, reference } = site.use
+    const [op, method, column, execution] = query(plan, { operationId }, { span },
+      { span: reference }, { span: site.operation.execute }).results
+    assert.equal(source(span), "orderBy")
+    assert.match(source(reference), /\.endedAt$/)
+    assert.equal(op.execution.reason, "no-trace-requested")
+    assert.equal(op.protection.reason, "static-only")
+    if (site === top) assert.equal(op.bounded.bound.limit, 4)
+    const order = op.uses.filter(u => u.role === "order")
+    assert.deepEqual(order.map(u => [u.field.name, u.direction, u.nulls, u.permission]), [
+      ["endedAt", direction, "last", "order"], ["runId", "asc", undefined, "order"],
+    ])
+    assert.ok(order.every(u => u.field.modelId === model.id && !u.join))
+    for (const result of [method, column, execution]) {
+      assert.ok(result.sites.some(s => s.operation?.id === operationId && s.use?.field.id === field.id && s.use.role === "order"))
+    }
+  }
+  for (const change of [
+    terms => terms[0].direction = "first",
+    terms => terms[0].span = terms[1].span,
+    terms => terms[0].field.span = field.span,
+    terms => terms[1].field.field = "groupId",
+    terms => Object.assign(terms[1].field, { model: "Group", field: "groupId", via: "groupId" }),
+    (terms, models) => {
+      Object.assign(terms[0].field, { model: "Group", field: "groupName", via: "groupId" })
+      models.find(m => m.name === "Group").fields.find(f => f.name === "groupName").nullable = true
+    },
+  ]) {
+    const copy = structuredClone(plan)
+    change(copy.operations.find(op => op.id === page.operation.id).action.orderBy, copy.models)
+    assert.throws(() => new ApiGraph(copy), /排序/)
+  }
 })
 
 test("含条件唯一的读取候选只交付本行外键和可空瞬时值，目标主键改换身份后旧核对失效", async () => {
@@ -672,8 +719,13 @@ test("分页候选合同相同，仍按每次存在判断反查父子键和同�
       assert.deepEqual(join.exists.rowModelIds, { parent: op.origin.model.id, child: conditions[0].field.modelId })
     }
   }
+  const misplaced = structuredClone(plan)
+  misplaced.operations[0].action.exists = plan.operations[1].action.exists
+  assert.throws(() => new ApiGraph(misplaced), /关联存在筛选/)
   const changed = structuredClone(plan)
-  changed.operations[0].action.exists = plan.operations[1].action.exists
+  const groups = changed.operations.find(op => op.action.exists.length === 2).action.exists
+  const second = groups.pop()
+  groups[0].conditions.push(...second.conditions)
   assert.throws(() => new ApiGraph(changed, check), /证据已变化/)
   for (const [key, value] of Object.entries({
     maxOffset: 100001, minPageIndex: 0, defaultPageIndex: 2, maxPageIndex: 50, minPageSize: 0,
@@ -958,6 +1010,11 @@ test("从有界读取的交付和执行位置查回别名、必要条件、排�
       assert.equal(snippet(bound.span), String(bound.limit))
       const [limit] = query(plan, { span: bound.span }).results
       assert.deepEqual(limit.sites.filter(site => site.use).map(site => site.use), order)
+      for (const position of [order.at(-1).reference, execute]) {
+        const changed = structuredClone(plan)
+        changed.operations.find(op => op.id === id).action.bound.span = position
+        assert.throws(() => new ApiGraph(changed), /位置/)
+      }
     } else {
       assert.equal(filter.field.kind, "primaryKey")
       assert.equal(snippet(filter.input.span), "input." + action.bound.key.input)
@@ -1009,6 +1066,11 @@ test("分页按原位置区分必填和可空筛选，语句只证明条件是�
   assert.deepEqual(conditions([0, 1]).skipped.map(c => c.index), [2])
   assert.deepEqual(conditions([2]).missing.map(c => c.index), [0, 1])
   assert.equal(conditions(undefined).reason, "conditions-unrecorded")
+  for (const position of [page.origin.span, filters[2].span]) {
+    const changed = structuredClone(plan)
+    changed.operations.find(op => op.id === operationId).action.orderBy[0].span = position
+    assert.throws(() => new ApiGraph(changed), /位置/)
+  }
   for (const change of [
     filters => delete filters[1].required,
     filters => filters.reverse(),

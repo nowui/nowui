@@ -254,7 +254,6 @@ pub fn check_plan(model: &Model, op: &Operation, query: &BoundedQuery) -> Result
         } => {
             check_array(items, *min_items, *max_items, items_span)?;
             check_width(keys.len(), where_span)?;
-            check_set_order(model, &query.order_by, &op.execute)?;
             if !query
                 .result_max_items
                 .is_some_and(|n| (*max_items..=MAX_ROWS).contains(&n))

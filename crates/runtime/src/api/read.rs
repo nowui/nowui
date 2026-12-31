@@ -269,8 +269,9 @@ impl Api {
             let (column, _) = select.column(&term.field, &grant.order)?;
             let direction = direction(term.direction);
             sort_keys.push(format!("{column} AS s{i}"));
-            order.push(format!("{column} {direction}"));
-            page_order.push(format!("p.s{i} {direction}"));
+            // 截页与外层恢复顺序使用相同的空值规则，尤其是降序。
+            order.push(format!("{column} {direction} NULLS LAST"));
+            page_order.push(format!("p.s{i} {direction} NULLS LAST"));
         }
         let limit = select.bindings.push(size, Type::INT8);
         let skip = select.bindings.push(offset, Type::INT8);

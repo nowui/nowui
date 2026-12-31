@@ -271,6 +271,7 @@ impl Query {
     /// 找到第一处顺序或位置不符的筛选。where 先读行字段，wherePresent 先取请求输入。
     pub fn invalid_filter_span(&self) -> Option<&SourceSpan> {
         let page = &self.page.span;
+        let limit = self.order_by.first().map_or(page.start, |o| o.span.start);
         let mut end = 0;
         for filter in &self.filters {
             let site = &filter.span;
@@ -285,11 +286,24 @@ impl Query {
                 || end > site.start
                 || site.end > first.start
                 || first.end > second.start
-                || second.end > page.start
+                || second.end > limit
             {
                 return Some(site);
             }
             end = second.end;
+        }
+        // whereExists 与普通筛选可以交错。具名谓词的函数体可以在其他文件。
+        end = 0;
+        for group in &self.exists {
+            let site = &group.span;
+            if site.file != page.file
+                || end > site.start
+                || site.start >= site.end
+                || site.end > limit
+            {
+                return Some(site);
+            }
+            end = site.end;
         }
         None
     }
@@ -371,6 +385,31 @@ pub struct OrderBy {
     pub field: FieldRef,
     pub direction: Direction,
     pub span: SourceSpan,
+}
+
+/// 普通分页或有界列表中，依次核对每个 orderBy 方法及其字段。
+/// 经服务转调时，传入实际执行查询的函数声明。
+pub fn invalid_order_span<'a>(
+    terms: &'a [OrderBy],
+    declaration: &SourceSpan,
+    execute: &SourceSpan,
+) -> Option<&'a SourceSpan> {
+    let mut end = declaration.end;
+    for term in terms {
+        let site = &term.span;
+        let column = &term.field.span;
+        if [declaration, site, column, execute]
+            .iter()
+            .any(|s| s.file != execute.file || s.start >= s.end)
+            || end > site.start
+            || site.end > column.start
+            || column.end > execute.start
+        {
+            return Some(site);
+        }
+        end = column.end;
+    }
+    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

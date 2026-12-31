@@ -81,7 +81,7 @@ type ApiResult =
   | (Page & { kind: "sites"; sites: Site[] })
   | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; keyGroups: KeyGroup[];
       enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; systemSites?: FieldSite[]
-      inputSites?: FieldSite[]; resultSites?: FieldSite[]; protection: Verification })
+      inputSites?: FieldSite[]; orderSites?: FieldSite[]; resultSites?: FieldSite[]; protection: Verification })
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
@@ -169,14 +169,15 @@ export class ApiGraph {
       // 授权和执行记录仍属于根操作，模型由实际读写它的包提供。
       const modelModuleId = calls[0]?.moduleId ?? text(data.moduleId)
       const models = required(byModule.get(modelModuleId))
-      const entry: Operation = operation(data, models)
+      const entry: Operation = operation(data, models, calls.at(-1)?.declaration)
       const op = entry.origin
       checkSelection(this.#assembly.members.get(op.id), op)
       if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
       if (calls.length) {
         if (op.kind === "query") throw new Error("分页须由根操作直接执行")
         if (entry.variant) throw new Error("互斥命令不支持服务转调")
-        if (entry.bounded && "group" in entry.bounded.bound) throw new Error("按唯一组合读取不支持服务转调")
+        if (entry.bounded && entry.bounded.bound.kind !== "keySet") throw new Error("服务转调只支持按主键集合读取")
+        if (entry.uses.some(use => use.nulls)) throw new Error("服务转调不支持可空排序")
         if (entry.result) throw new Error("服务转调的命令不支持返回结果")
         entry.serviceCalls = calls
         this.#assembly.registerCalls(op, calls)
@@ -277,7 +278,8 @@ export class ApiGraph {
         const site: FieldSite = { role: "use", operation: op, use }
         const branch = use.branchIndex === undefined ? undefined : entry.variant?.branches[use.branchIndex]
         const pageInput = op.kind === "query" && use.role === "filter" && use.input !== undefined
-        if (use.field.system || pageInput || use.inputConstraint || use.input?.sourceSpan || branch || result) {
+        const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery")
+        if (use.field.system || pageInput || sorted || use.inputConstraint || use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
           const owner = required(this.#models.get(use.field.modelId))
           required(owner.details.get(use.field.id)).items.push(site)
@@ -411,8 +413,11 @@ export class ApiGraph {
         const bindings = part.items.filter(item => "amount" in item)
         const sites = part.items.filter(item => "role" in item)
         const system = root.fieldId && entry.byId.get(root.fieldId)?.system
-        const resultSites = sites.filter(site => site.role === "use" && site.use.resultName)
-        const inputSites = system ? [] : sites.filter(site => site.role === "use" && !site.use.resultName)
+        const uses = sites.filter(site => site.role === "use")
+        const resultSites = uses.filter(site => site.use.resultName)
+        const ordinary = system ? [] : uses.filter(site => !site.use.resultName)
+        const orderSites = ordinary.filter(site => site.use.role === "order")
+        const inputSites = ordinary.filter(site => site.use.role !== "order")
         return { kind: "model" as const, origin: entry.origin,
           fields: part.items.filter(item => "column" in item),
           keyGroups: part.items.filter(item => "fields" in item),
@@ -420,6 +425,7 @@ export class ApiGraph {
           ...(bindings.length && { currencyBindings: bindings }),
           ...(system && sites.length && { systemSites: sites }),
           ...(inputSites.length && { inputSites }),
+          ...(orderSites.length && { orderSites }),
           ...(resultSites.length && { resultSites }),
           protection: part.protection, ...part.next }
       }

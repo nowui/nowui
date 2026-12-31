@@ -1,5 +1,7 @@
+import type { SourceSpan } from "@nowui/compiler"
 import { count, list, location, record, text } from "./evidence.js"
 import { declaredError } from "./error-codes.js"
+import { checkOrder } from "./order.js"
 import type { ApiUse, model } from "./operation.js"
 
 type Model = ReturnType<typeof model>
@@ -91,7 +93,7 @@ export function aggregateConsumers(group: ReturnType<typeof aggregateQuery>["agg
 }
 
 /** 条件只声明一次，分别参与父页入选、页内汇总和预览。按实际投影保留顺序与别名。 */
-export function grouped(action: Record<string, unknown>, parent: Model, child: Model) {
+export function grouped(action: Record<string, unknown>, parent: Model, child: Model, declaration: SourceSpan) {
   const uses: ApiUse[] = []
   function direct(raw: unknown, owner: Model, path: string, role: ApiUse["role"],
     stages: NonNullable<ApiUse["stages"]>) {
@@ -108,12 +110,18 @@ export function grouped(action: Record<string, unknown>, parent: Model, child: M
       use.span = location(item.span)
       use.output = text(item.name)
     })
-    list(source.orderBy).forEach((raw, i) => {
+    const terms = list(source.orderBy)
+    if (stage === "parentPage" && terms.length !== 1) throw new Error("分组父页只按本表主键排序")
+    const order = terms.map((raw, i) => {
       const item = record(raw)
       const use = direct(item.field, owner, `${path}.orderBy[${i}]`, "order", [stage])
+      if (use.field.nullable) throw new Error("分组查询不支持可空排序")
       use.span = location(item.span)
       use.direction = text(item.direction)
+      return use
     })
+    const end = stage === "parentPage" ? record(source.page).span : source.span
+    checkOrder(order, owner.key, declaration, location(end))
   }
 
   const key = direct(action.key, parent, "action.key", "join", ["parentPage"])

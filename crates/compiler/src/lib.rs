@@ -180,11 +180,19 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
             nowui_ir::Action::Query(query) => {
                 query::check_plan(op, query, model).map_err(|diagnostic| diagnostic.message)?;
             }
+            nowui_ir::Action::BoundedQuery(query) => {
+                bounded::check_plan(&plan, op, query).map_err(|diagnostic| diagnostic.message)?;
+            }
             nowui_ir::Action::AggregateQuery(query) => {
                 let source = model(&query.model).ok_or("找不到分组限量的来源模型")?;
                 aggregate::check_sources(source, query).map_err(|diagnostic| diagnostic.message)?;
             }
-            nowui_ir::Action::GroupedQuery(group) => grouped::check_error(&group.missing_error)?,
+            nowui_ir::Action::GroupedQuery(group) => {
+                grouped::check_error(&group.missing_error)?;
+                let parent = model(&group.model).ok_or("找不到分组查询的父模型")?;
+                let child = model(&group.child_model).ok_or("找不到分组查询的子模型")?;
+                grouped::check_sources(parent, child, group).map_err(|d| d.message)?;
+            }
             _ => {}
         }
     }

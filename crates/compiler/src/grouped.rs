@@ -41,7 +41,10 @@ fn order(model: &Model, terms: &[OrderBy], site: &SourceSpan) -> Result<()> {
     let mut stable = false;
     for term in terms {
         let field = direct(model, &term.field)?;
-        query::check_order_field(field, &term.field.span)?;
+        query::check_order_type(field, &term.field.span)?;
+        if field.nullable {
+            return Err(error(&term.field.span, "分组查询仅支持按非空字段排序"));
+        }
         stable = field.kind == FieldKind::PrimaryKey;
     }
     if !stable {

@@ -6,23 +6,27 @@ use std::collections::HashSet;
 
 use crate::{Catalog, Result, error, field, input, predicate};
 
-/// 投影、筛选和排序逐次校验。同名外键不能跨模型借用。
+/// 先核对关联角色，防止借用其他模型的同名外键。
+fn reference(base: &Model, source: &input::Column) -> Result<FieldRef> {
+    let owner = source.via.as_ref().map(|_| &base.name);
+    if source.via_model.as_ref() != owner {
+        return Err(error(&source.span, "跨模型读取必须沿当前查询模型的外键"));
+    }
+    Ok(FieldRef {
+        model: source.model.clone(),
+        field: source.field.clone(),
+        via: source.via.clone(),
+        span: source.span.clone(),
+    })
+}
+
 fn resolve<'a>(
     catalog: &'a Catalog,
     base: &Model,
     source: &input::Column,
 ) -> Result<(&'a Field, FieldRef)> {
     let target = catalog.model(&source.model, &source.span)?;
-    let owner = source.via.as_ref().map(|_| &base.name);
-    if source.via_model.as_ref() != owner {
-        return Err(error(&source.span, "跨模型读取必须沿当前查询模型的外键"));
-    }
-    let reference = FieldRef {
-        model: target.name.clone(),
-        field: source.field.clone(),
-        via: source.via.clone(),
-        span: source.span.clone(),
-    };
+    let reference = reference(base, source)?;
     Ok((resolve_field(base, target, &reference)?, reference))
 }
 
@@ -102,41 +106,81 @@ pub fn projection(
     Ok(projection)
 }
 
-pub fn check_order_field(field: &Field, span: &nowui_ir::SourceSpan) -> Result<()> {
+pub fn check_order_type(field: &Field, span: &SourceSpan) -> Result<()> {
     if matches!(field.kind, FieldKind::Decimal | FieldKind::Currency) {
         return Err(error(span, "当前不支持按小数或币种排序"));
     }
-    if field.nullable || field.kind == FieldKind::Boolean {
-        return Err(error(span, "当前排序仅支持非空文本、键或数值"));
+    if field.kind == FieldKind::Boolean {
+        return Err(error(span, "当前不支持按布尔字段排序"));
     }
     Ok(())
 }
 
-pub fn stable_order(
-    catalog: &Catalog,
-    model: &Model,
-    terms: &[input::OrderBy],
-    site: &nowui_ir::SourceSpan,
-) -> Result<Vec<OrderBy>> {
-    let mut order_by = Vec::new();
-    for order in terms {
-        let (definition, field) = resolve(catalog, model, &order.field)?;
-        check_order_field(definition, &field.span)?;
-        order_by.push(OrderBy {
-            field,
-            direction: order.direction,
-            span: order.span.clone(),
-        });
+pub fn order_terms(model: &Model, terms: &[input::OrderBy]) -> Result<Vec<OrderBy>> {
+    terms
+        .iter()
+        .map(|term| {
+            Ok(OrderBy {
+                field: reference(model, &term.field)?,
+                direction: term.direction,
+                span: term.span.clone(),
+            })
+        })
+        .collect()
+}
+
+/// 普通分页与有界列表都按声明次序排序，升降序均将空值置后，最后按本表主键打破并列。
+pub fn check_stable_order<'a>(
+    terms: &[OrderBy],
+    declaration: &SourceSpan,
+    execute: &SourceSpan,
+    resolve: impl Fn(&FieldRef) -> Result<&'a Field>,
+) -> Result<()> {
+    if let Some(extra) = terms.get(32) {
+        return Err(error(&extra.span, "排序最多支持 32 项"));
     }
-    let last = order_by
+    if let Some(site) = nowui_ir::invalid_order_span(terms, declaration, execute) {
+        return Err(error(site, "排序调用与字段位置须依次位于声明和执行点之间"));
+    }
+    let mut stable = false;
+    for term in terms {
+        let field = resolve(&term.field)?;
+        check_order_type(field, &term.field.span)?;
+        stable = term.field.via.is_none() && field.kind == FieldKind::PrimaryKey;
+    }
+    let last = terms
         .last()
-        .ok_or_else(|| error(site, "读取需要稳定排序"))?;
-    if last.field.via.is_some()
-        || field(model, &last.field.field, &last.span)?.kind != FieldKind::PrimaryKey
-    {
+        .ok_or_else(|| error(execute, "读取需要稳定排序"))?;
+    if !stable {
         return Err(error(&last.span, "排序的最后一项必须是当前模型主键"));
     }
-    Ok(order_by)
+    Ok(())
+}
+
+fn check_page_order<'a>(
+    base: &Model,
+    query: &Query,
+    declaration: &SourceSpan,
+    model: impl Fn(&str) -> Option<&'a Model>,
+) -> Result<()> {
+    check_stable_order(&query.order_by, declaration, &query.page.span, |source| {
+        let target = model(&source.model)
+            .ok_or_else(|| error(&source.span, "分页排序目标须属于当前模块"))?;
+        let column = resolve_field(base, target, source)?;
+        if let Some(key) = &source.via
+            && (column.nullable || field(base, key, &source.span)?.nullable)
+        {
+            return Err(error(&source.span, "关联排序要求外键和目标字段均非空"));
+        }
+        Ok(column)
+    })?;
+    if let Some(site) = query.invalid_filter_span() {
+        return Err(error(
+            site,
+            "where、wherePresent 或 whereExists 的位置不符，筛选须在排序之前",
+        ));
+    }
+    Ok(())
 }
 
 fn check_filter(base: &Model, filter: &Filter, column: &Field) -> Result<()> {
@@ -260,15 +304,10 @@ pub fn check_plan<'a>(
             .ok_or_else(|| error(&source.span, "分页筛选目标须属于当前模块"))?;
         check_filter(base, filter, resolve_field(base, target, source)?)?;
     }
-    if let Some(site) = query.invalid_filter_span() {
-        return Err(error(
-            site,
-            "分页筛选的调用、输入和原列位置与 where 或 wherePresent 不符",
-        ));
-    }
     predicate::check_exists(base, query.filters.len(), &query.exists, |key| {
         model(&key.model).ok_or_else(|| error(&key.span, "找不到同一模块内的子模型"))
-    })
+    })?;
+    check_page_order(base, query, &op.span, model)
 }
 
 pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -> Result<Query> {
@@ -308,16 +347,16 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
     predicate::check_exists(model, filters.len(), &query.exists, |key| {
         catalog.model(&key.model, &key.span)
     })?;
-    if let Some(extra) = query.order_by.get(32) {
-        return Err(error(&extra.span, "分页排序最多支持 32 项"));
-    }
-    let order_by = stable_order(catalog, model, &query.order_by, &op.execute)?;
-    Ok(Query {
+    let result = Query {
         model: model.name.clone(),
         projection,
         filters,
         exists: query.exists.clone(),
-        order_by,
+        order_by: order_terms(model, &query.order_by)?,
         page,
-    })
+    };
+    check_page_order(model, &result, &op.span, |name| {
+        catalog.models.get(name).copied()
+    })?;
+    Ok(result)
 }
