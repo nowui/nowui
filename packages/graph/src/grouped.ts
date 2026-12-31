@@ -1,4 +1,5 @@
 import { count, list, location, record, text } from "./evidence.js"
+import { declaredError } from "./error-codes.js"
 import type { ApiUse, model } from "./operation.js"
 
 type Model = ReturnType<typeof model>
@@ -139,7 +140,7 @@ export function grouped(action: Record<string, unknown>, parent: Model, child: M
 
   const sites = record(action.sites)
   const grouped = {
-    child: child.origin, missingError: text(action.missingError),
+    child: child.origin, missingError: declaredError(action.missingError),
     aggregate: { countName: text(aggregate.countName), sumName: sum.output, span: location(aggregate.span) },
     preview: {
       limit: count(preview.limit), itemsName: text(preview.itemsName),

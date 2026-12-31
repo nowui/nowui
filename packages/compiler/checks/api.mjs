@@ -229,6 +229,46 @@ test("分组查询按永久身份比较筛选值，单独移动源码不会产�
   assert.deepEqual(changes(copy, updated, moved), [])
 })
 
+test("分组查询的额外错误码不能冒用框架状态，源码诊断指向原字面量，重读计划同样拒绝", async t => {
+  const copy = copyProject(t)
+  const file = "modules/inventory/api/web/group/list.ts"
+  const path = join(copy, file)
+  const original = readFileSync(path, "utf8")
+  const baseline = plan(copy)
+  const group = p => p.operations.find(op => op.action.kind === "groupedQuery").action
+  assert.equal(group(baseline).missingError, "INCOMPLETE_GROUP")
+  await using session = new Compiler({ tsconfig: join(copy, "tsconfig.json"), entry: "src/main.ts" })
+  for (const code of ["bad_case", "COMMIT_UNKNOWN", "FORBIDDEN", "A".repeat(64)]) {
+    const text = original.replaceAll("INCOMPLETE_GROUP", code)
+    const { diagnostics } = await session.analyze({ revision: code, edits: [{ file, text }] })
+    const start = text.indexOf(`"${code}"`)
+    assert.equal(diagnostics[0].code, "NUI2001")
+    assert.deepEqual(diagnostics[0].span, { file, start, end: start + code.length + 2 })
+  }
+  const reserved = original.replaceAll("INCOMPLETE_GROUP", "COMMIT_UNKNOWN")
+  writeFileSync(path, reserved)
+  const [error] = failure(copy, "source").diagnostics
+  assert.equal(error.span.start, reserved.indexOf('"COMMIT_UNKNOWN"'))
+  assert.match(error.message, /框架错误码/)
+  const duplicate = original.replace('["INCOMPLETE_GROUP"]', '["INCOMPLETE_GROUP", "INCOMPLETE_GROUP"]')
+  writeFileSync(path, duplicate)
+  const [second] = failure(copy, "source").diagnostics
+  assert.equal(second.span.start, duplicate.indexOf('"INCOMPLETE_GROUP"]'))
+  assert.match(second.message, /重复/)
+  const different = original.replace('api.fail("INCOMPLETE_GROUP")', 'api.fail("OTHER")')
+  writeFileSync(path, different)
+  const [mismatch] = failure(copy, "source").diagnostics
+  assert.equal(mismatch.span.start, different.indexOf('"OTHER"'))
+
+  const valid = "A".repeat(63)
+  writeFileSync(path, original.replaceAll("INCOMPLETE_GROUP", valid))
+  const updated = plan(copy)
+  assert.deepEqual(changes(copy, baseline, updated).map(c => [c.aspect, c.after]), [["error", valid]])
+  group(updated).missingError = "FORBIDDEN"
+  updated.buildId = createHash("sha256").update(JSON.stringify({ ...updated, buildId: "" })).digest("hex")
+  candidate(t, updated, approval(updated, [page]), /框架错误码/)
+})
+
 test("分组读取必须保留页内条件、按原键对齐并限制预览，禁止在回调里读写", async () => {
   await using session = new Compiler({ tsconfig: join(sample, "tsconfig.json"), entry: "src/main.ts" })
   const file = "modules/inventory/api/web/group/list.ts"

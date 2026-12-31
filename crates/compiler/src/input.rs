@@ -241,6 +241,7 @@ pub struct GroupedQuery {
     pub preview_span: SourceSpan,
     pub limit: u32,
     pub missing_error: String,
+    pub missing_error_span: SourceSpan,
     pub mapping: Vec<Mapping>,
     pub sites: nowui_ir::GroupSites,
 }

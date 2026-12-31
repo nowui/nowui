@@ -499,6 +499,42 @@ test("从分组结果和预览取值位置反查共享条件、分组键、汇�
   assert.equal(op.execution.reason, "no-trace-requested")
 })
 
+test("分组缺失错误仅代表同版声明和失败位置，拒绝非法名称和框架保留码", () => {
+  const plan = compile(sample)
+  const { id, action } = plan.operations.find(op => op.action.kind === "groupedQuery")
+  const { file, start, end } = action.sites.fail
+  const [op, atFail] = query(plan, { operationId: id }, { span: action.sites.fail }).results
+  assert.equal(op.grouped.missingError, "INCOMPLETE_GROUP")
+  assert.equal(read(join(sample, file)).slice(start, end), 'api.fail("INCOMPLETE_GROUP")')
+  assert.equal(atFail.sites.find(s => s.step === "fail" && s.operation.id === id).declaredError, op.grouped.missingError)
+  assert.equal(op.execution.reason, "no-trace-requested")
+  for (const code of ["", "bad_case", "1BAD", "BAD-KEY", "A".repeat(64),
+    ...queryErrors, "CONFLICT", "COMMIT_UNKNOWN", "CANCELLED"]) {
+    action.missingError = code
+    assert.throws(() => new ApiGraph(plan), /声明错误码/)
+  }
+})
+
+test("分组错误重复或冒用框架码时，Lint 保留正式编译器的原位置", async () => {
+  await using copy = await mkdtempDisposable(join(target, "errors-"))
+  const inventory = copyInventory(copy.path, "src")
+  const row = join(inventory, "api/web/group/list.ts")
+  const original = read(row)
+  for (const [invalid, literal] of [
+    [original.replaceAll("INCOMPLETE_GROUP", "COMMIT_UNKNOWN"), '"COMMIT_UNKNOWN"'],
+    [original.replace('["INCOMPLETE_GROUP"]', '["INCOMPLETE_GROUP", "INCOMPLETE_GROUP"]'), '"INCOMPLETE_GROUP"'],
+  ]) {
+    writeFileSync(row, invalid)
+    const { status, output } = lintApi(join(copy.path, "tsconfig.json"))
+    assert.equal(status, 1)
+    assert.equal(output.kind, "source")
+    // 指向声明中的保留码或第二个重复项，不能挪到下面的 api.fail。
+    const start = invalid.lastIndexOf(literal, invalid.indexOf("]", invalid.indexOf("errors: [")))
+    assert.ok(output.diagnostics.some(({ span }) => span && join(copy.path, span.file) === row &&
+      span.start === start && span.end === start + literal.length))
+  }
+})
+
 test("全局前几组的排序复用同一合计与键，计数只追溯通过筛选的贡献行", () => {
   const root = join(sample, "apps/totals")
   const plan = compile(root)

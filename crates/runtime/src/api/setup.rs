@@ -479,7 +479,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                     || !(1..=64).contains(&q.conditions.len())
                     || q.order_by.len() != 1
                     || !(1..=32).contains(&q.preview.order_by.len())
-                    || !valid_name(&q.missing_error)
+                    || !nowui_ir::valid_declared_error(&q.missing_error)
                 {
                     return Err(Error::Plan);
                 }

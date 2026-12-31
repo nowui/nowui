@@ -49,7 +49,7 @@ type Site =
   | { role: "operation" | "execute" | "source" | "page" | "batch" | "bound" | "result"; operation: OperationOrigin }
   | { role: "commandResult"; operation: OperationOrigin; result: NonNullable<Operation["result"]> }
   | FieldSite
-  | { role: "groupStep"; operation: OperationOrigin; step: string }
+  | { role: "groupStep"; operation: OperationOrigin; step: string; declaredError?: string }
   | { role: "createStep"; operation: OperationOrigin; step: string }
   | { role: "branch"; operation: OperationOrigin; source: string; tag: string; branch: VariantBranch }
 
@@ -251,7 +251,8 @@ export class ApiGraph {
         this.#bind({ role: "groupStep", operation: op, step: "aggregate" }, aggregate.span)
         this.#bind({ role: "groupStep", operation: op, step: "preview" }, preview.span)
         for (const [step, span] of Object.entries(sites)) {
-          this.#bind({ role: "groupStep", operation: op, step }, span)
+          this.#bind({ role: "groupStep", operation: op, step,
+            ...(step === "fail" && { declaredError: group.missingError }) }, span)
         }
       }
       // 原样传参时，每次调用都能反查输入最终用于筛选、版本匹配还是赋值。

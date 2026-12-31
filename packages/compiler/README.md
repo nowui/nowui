@@ -445,6 +445,8 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/exists/tsconfi
 
 汇总包含按关联键分组的计数和非空整数合计。本地 `Map` 用于按原父键对齐，缺项必须返回声明的错误。编译器逐步检查实际绑定，拒绝丢弃的新查询、回调中的额外操作和逐组查库。计划中的 `sites` 可反查各处使用位置。授权范围、读取快照与实际 SQL 数量由运行时核验。
 
+每个分组查询只声明一个缺项错误，例如 `errors: ["INCOMPLETE_GROUP"]`。对应的 `api.fail("INCOMPLETE_GROUP")` 须逐字一致。错误码以大写英文字母开头，后续只允许大写英文字母、数字和下划线，总长 1 至 63 字节。禁止重复声明或占用 `FORBIDDEN`、`COMMIT_UNKNOWN` 等框架错误码。编译器在编辑、正式编译和重读计划时都核对错误码，其他查询的错误集合保持不变。
+
 ### 按合计取全局前几组
 
 ```sh

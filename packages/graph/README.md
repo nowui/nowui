@@ -206,6 +206,10 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 ## 从分组结果核对查询工作量
 
+`grouped.missingError` 是本版分组查询在汇总或预览缺失时声明的错误。用 `grouped.sites.fail` 反查时，`groupStep` 的 `declaredError` 给出该处 `api.fail` 使用的错误码。这里只能定位调用，不能证明某次请求实际返回了这个错误。
+
+声明的错误码须为 1 至 63 个 ASCII 字节，以大写字母开头，只含大写字母、数字或下划线。查询和命令候选里的框架错误码均不可重复声明。`CANCELLED` 也由框架保留，当前候选不公开它。
+
 用分组操作的永久身份查询。沿 `grouped.sites.result` 查结果映射，沿 `lookupTotal` 与 `lookupPreview` 查按键取值。用这些 span 反查时，`use` 标出条件、投影、关联键、汇总与排序的源码位置，stages 标出每次使用所属的读取阶段。计数来自合格行集合，求和另有列来源。每组的 limit、itemsName 和 hasMoreName 来自预览声明，独立于父页游标。
 
 执行记录按顺序核对父页 parentPage、页内汇总 groupTotals 和每组预览 groupPreview。一次成功读取只允许父页一条或完整三条。各语句的 execute 指向执行位置。仅据这些记录不能证明驱动往返、实际扫描行数或多个语句使用的数据库快照。
