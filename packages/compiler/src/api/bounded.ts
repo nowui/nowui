@@ -10,7 +10,7 @@ function invokes(node: ts.Node, name: string) {
     node.expression.name.text === name
 }
 
-function equalities(reader: Reader, body: ts.Expression, row: ts.Identifier, input: ts.Identifier) {
+function equalities(reader: Reader, body: ts.Expression, row: ts.Identifier, input: ts.Identifier, kind: "one" | "some") {
   const keys = []
   let predicate
   for (const term of conjuncts(body)) {
@@ -19,6 +19,7 @@ function equalities(reader: Reader, body: ts.Expression, row: ts.Identifier, inp
     const field = reader.member(term.left, row)
     const comparison = { field, span: location(term), fieldSpan: location(term.left) }
     if (term.right.kind === ts.SyntaxKind.NullKeyword) {
+      check(kind === "one", term, "复合键集合只支持同一项内完整的无条件唯一键等值")
       check(!predicate, term, "one 只支持一项条件唯一的空值判断")
       predicate = comparison
     } else {
@@ -33,8 +34,7 @@ function setBound(reader: Reader, body: ts.Expression, row: ts.Identifier, input
   const some = method(body, "some", 1)
   const items = reader.member(some.receiver, input)
   const item = arrow(some.args[0]!, 1)
-  const { keys, predicate } = equalities(reader, item.body, row, item.params[0]!)
-  check(!predicate, item.body, "复合键集合只支持同一项内完整的无条件唯一键等值")
+  const { keys } = equalities(reader, item.body, row, item.params[0]!, "some")
   return { kind: "uniqueSet", items, itemsSpan: location(some.receiver), keys, whereSpan: location(body) }
 }
 
@@ -68,7 +68,7 @@ function readChain(reader: Reader, expression: ts.Expression, input: ts.Identifi
   const { params, body } = arrow(where.args[0]!, 1)
   const query = { kind: "boundedQuery", model, selected: row, orderBy: order.bind(model), execute: end.span }
   if (one) {
-    const bound = { kind: "one", ...equalities(reader, body, params[0]!, input), whereSpan: location(body) }
+    const bound = { kind: "one", ...equalities(reader, body, params[0]!, input, "one"), whereSpan: location(body) }
     return { ...query, bound }
   }
   if (invokes(body, "some")) return { ...query, bound: setBound(reader, body, params[0]!, input) }
