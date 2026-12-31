@@ -60,7 +60,7 @@ pub struct Contract {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PageOptions {
     pub default_page_size: Option<u32>,
-    pub max_page_size: u32,
+    pub max_page_size: Option<u32>,
     pub span: SourceSpan,
 }
 
@@ -197,6 +197,8 @@ pub struct Query {
     pub selected: String,
     pub response: String,
     pub filters: Vec<Filter>,
+    pub exists: Vec<nowui_ir::Exists>,
+    pub inline_page: Option<PageOptions>,
     pub order_by: Vec<OrderBy>,
 }
 

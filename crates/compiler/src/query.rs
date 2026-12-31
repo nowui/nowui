@@ -3,7 +3,7 @@ use nowui_ir::{
 };
 use std::collections::HashSet;
 
-use crate::{Catalog, Result, error, field, input};
+use crate::{Catalog, Result, error, exists, field, input};
 
 /// 投影、筛选和排序逐次校验。同名外键不能跨模型借用。
 fn resolve<'a>(
@@ -97,38 +97,18 @@ pub fn stable_order(
     Ok(order_by)
 }
 
-pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -> Result<Query> {
-    let model = catalog.model(&query.model, &op.execute)?;
-    let request = catalog.contract(op.request()?, "Request.page", &op.span)?;
-    let mut page = Page {
-        default_page_size: 20,
-        max_page_size: 100,
-        span: op.execute.clone(),
-    };
-    if let Some(options) = &request.page {
-        page.default_page_size = options.default_page_size.unwrap_or(page.default_page_size);
-        page.max_page_size = options.max_page_size;
-        if !(1..=100).contains(&page.max_page_size)
-            || !(1..=page.max_page_size).contains(&page.default_page_size)
-        {
-            return Err(error(&options.span, "页长须满足 1 ≤ 默认值 ≤ 上限 ≤ 100")
-                .suggest("上限低于 20 时，请在同一处给出不超过上限的 defaultPageSize。"));
-        }
-    }
-    if query.selected != query.response {
-        return Err(error(
-            &op.execute,
-            "db.select 与 Response.page 必须引用同一份行声明",
-        ));
-    }
-    let response = catalog.contract(&query.response, "Response", &op.span)?;
+fn filters(
+    catalog: &Catalog,
+    model: &Model,
+    request: &input::Contract,
+    query: &input::Query,
+) -> Result<Vec<Filter>> {
     if request.fields.len() > 62 {
         return Err(error(
             &request.span,
             "分页请求包含页码和页长在内最多支持 64 个字段",
         ));
     }
-    let projection = projection(catalog, model, response)?;
     let mut filters = Vec::new();
     let mut used = HashSet::new();
     for condition in &query.filters {
@@ -160,13 +140,76 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
         });
     }
     request.check_used(&used)?;
+    Ok(filters)
+}
 
+pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -> Result<Query> {
+    let model = catalog.model(&query.model, &op.execute)?;
+    let (filters, options) = match (&op.request, &query.inline_page) {
+        (Some(name), None) => {
+            let request = catalog.contract(name, "Request.page", &op.span)?;
+            let options = request
+                .page
+                .as_ref()
+                .ok_or_else(|| error(&request.span, "缺少分页声明"))?;
+            (filters(catalog, model, request, query)?, options)
+        }
+        (None, Some(options)) if query.filters.is_empty() => (Vec::new(), options),
+        _ => {
+            return Err(error(
+                &op.span,
+                "分页无筛选时请直接使用 Request.page({})，有筛选时请使用具名请求类",
+            ));
+        }
+    };
+    let page = Page {
+        default_page_size: options.default_page_size.unwrap_or(20),
+        max_page_size: options.max_page_size.unwrap_or(100),
+        span: op.execute.clone(),
+    };
+    if !(1..=100).contains(&page.max_page_size)
+        || !(1..=page.max_page_size).contains(&page.default_page_size)
+    {
+        return Err(error(&options.span, "页长须满足 1 ≤ 默认值 ≤ 上限 ≤ 100")
+            .suggest("上限低于 20 时，请在同一处给出不超过上限的 defaultPageSize。"));
+    }
+    if query.selected != query.response {
+        return Err(error(
+            &op.execute,
+            "db.select 与 Response.page 必须引用同一份行声明",
+        ));
+    }
+    let response = catalog.contract(&query.response, "Response", &op.span)?;
+    let projection = projection(catalog, model, response)?;
+
+    // 先为可选筛选预留位置，再按调用顺序计算必需条件。不能把同一行的条件拆开。
+    let mut count = filters.len();
+    for group in &query.exists {
+        let child = catalog.model(&group.foreign_key.model, &group.foreign_key.span)?;
+        exists::check(
+            model,
+            child,
+            &group.foreign_key,
+            &group.conditions,
+            &group.span,
+        )?;
+        count += group.conditions.len();
+        if count > 64 {
+            return Err(error(
+                &group.span,
+                "分页筛选和关联存在条件合计最多支持 64 项",
+            ));
+        }
+    }
+    if let Some(extra) = query.order_by.get(32) {
+        return Err(error(&extra.span, "分页排序最多支持 32 项"));
+    }
     let order_by = stable_order(catalog, model, &query.order_by, &op.execute)?;
     Ok(Query {
         model: model.name.clone(),
         projection,
         filters,
-        exists: Vec::new(),
+        exists: query.exists.clone(),
         order_by,
         page,
     })

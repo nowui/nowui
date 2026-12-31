@@ -9,7 +9,8 @@ pub use migration::Migration;
 pub use projection::{Delivery, compare_candidates};
 
 use nowui_ir::{
-    Action, ApiPlan, FieldKind, FieldRef, Model, OrderBy, Projection, ReadBound, SourceSpan,
+    Action, ApiPlan, Condition, FieldKind, FieldRef, Model, OrderBy, Projection, ReadBound,
+    SourceSpan,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -77,15 +78,19 @@ impl<'a> Usage<'a> {
         &field.id
     }
 
+    fn primary(&mut self, op: &str, model: &str) -> &'a str {
+        let key = self.models[model]
+            .fields
+            .iter()
+            .find(|f| f.kind == FieldKind::PrimaryKey)
+            .expect("已校验主键");
+        self.field(op, model, &key.name)
+    }
+
     fn reference(&mut self, op: &str, base: &str, source: &FieldRef) -> Value {
         let key = source.via.as_ref().map(|via| {
             let foreign = self.field(op, base, via);
-            let primary = self.models[source.model.as_str()]
-                .fields
-                .iter()
-                .find(|f| f.kind == FieldKind::PrimaryKey)
-                .expect("已校验主键");
-            let target = self.field(op, &source.model, &primary.name);
+            let target = self.primary(op, &source.model);
             json!([foreign, target])
         });
         json!({
@@ -93,6 +98,21 @@ impl<'a> Usage<'a> {
             "fieldId": self.field(op, &source.model, &source.field),
             "join": key
         })
+    }
+
+    fn conditions(&mut self, op: &str, child: &str, terms: &[Condition]) -> Value {
+        Value::Array(
+            terms
+                .iter()
+                .map(|term| {
+                    json!({
+                        "source": self.reference(op, child, &term.field),
+                        "comparison": term.comparison,
+                        "value": term.value,
+                    })
+                })
+                .collect(),
+        )
     }
 
     fn insert(&mut self, op: &str, insert: &nowui_ir::Insert) -> Value {
@@ -250,6 +270,22 @@ fn index(plan: &ApiPlan) -> Index {
                     ("defaultPageSize", json!(query.page.default_page_size)),
                     ("maxPageSize", json!(query.page.max_page_size)),
                 ]);
+                if !query.exists.is_empty() {
+                    let parent_key = usage.primary(op, base);
+                    let groups = query
+                        .exists
+                        .iter()
+                        .map(|group| {
+                            let child = &group.foreign_key.model;
+                            json!({
+                                "parentKey": parent_key,
+                                "foreignKey": usage.reference(op, child, &group.foreign_key),
+                                "conditions": usage.conditions(op, child, &group.conditions),
+                            })
+                        })
+                        .collect();
+                    entry.properties.insert("exists", Value::Array(groups));
+                }
             }
             Action::BoundedQuery(query) => {
                 let base = query.model.as_str();
@@ -283,19 +319,7 @@ fn index(plan: &ApiPlan) -> Index {
                 let base = &query.model;
                 let child = &query.child_model;
 
-                let filter = Value::Array(
-                    query
-                        .conditions
-                        .iter()
-                        .map(|condition| {
-                            json!({
-                                "source": usage.reference(op, child, &condition.field),
-                                "comparison": condition.comparison,
-                                "value": condition.value,
-                            })
-                        })
-                        .collect(),
-                );
+                let filter = usage.conditions(op, child, &query.conditions);
                 let join = json!({
                     "key": usage.reference(op, base, &query.key),
                     "foreignKey": usage.reference(op, child, &query.foreign_key),

@@ -32,6 +32,7 @@ fn approved(plan: &ApiPlan, candidate: &Candidate) -> Result<Index, String> {
                     | "output"
                     | "order"
                     | "filter"
+                    | "exists"
                     | "defaultPageSize"
                     | "maxPageSize"
             )

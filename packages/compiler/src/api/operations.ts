@@ -3,6 +3,8 @@ import { check, location } from "./source.js"
 import { create } from "./create.js"
 import { bounded } from "./bounded.js"
 import { grouped } from "./grouped.js"
+import { existence } from "./exists.js"
+import { pageOptions } from "./declarations.js"
 import { checkReadOnly } from "./effects.js"
 import { service } from "./service.js"
 import { arrow, call, identity, literal, method, object, parameters, type Reader } from "./syntax.js"
@@ -23,7 +25,8 @@ function filter(reader: Reader, model: string, input: ts.Identifier, step: Retur
   return { ...condition, field, operator: "includes" }
 }
 
-function query(reader: Reader, input: ts.Identifier, body: ts.Node, response: ts.Node) {
+function query(reader: Reader, input: ts.Identifier, body: ts.Node, response: ts.Node,
+  inlinePage?: ReturnType<typeof pageOptions>) {
   const result = reader.sdkCall(response, "Response.page", 1)
   const page = method(body, "page", 2)
   check(reader.member(page.args[0]!, input) === "pageIndex" && reader.member(page.args[1]!, input) === "pageSize",
@@ -33,15 +36,18 @@ function query(reader: Reader, input: ts.Identifier, body: ts.Node, response: ts
   let source = page.receiver
   const sorts = []
   const conditions = []
+  const groups = []
   while (ts.isCallExpression(source) && ts.isPropertyAccessExpression(source.expression)) {
     const name = source.expression.name.text
     if (name === "from") break
-    check(name === "orderBy" || name === "wherePresent", source.expression.name, "当前不支持该查询步骤")
+    check(name === "orderBy" || name === "wherePresent" || name === "whereExists",
+      source.expression.name, "当前不支持该查询步骤")
     const step = method(source, name, 2)
     if (name === "orderBy") {
-      check(!conditions.length, source, "请先筛选再排序")
+      check(!conditions.length && !groups.length, source, "请先筛选再排序")
       sorts.push(step)
-    } else conditions.push(step)
+    } else if (name === "whereExists") groups.push(step)
+    else conditions.push(step)
     source = step.receiver
   }
 
@@ -49,6 +55,7 @@ function query(reader: Reader, input: ts.Identifier, body: ts.Node, response: ts
   const selected = reader.sdkCall(from.receiver, "db.select", 1)
   const model = reader.bindings.local(from.args[0]!)
   const filters = conditions.reverse().map(step => filter(reader, model, input, step))
+  const exists = groups.reverse().map(step => existence(reader, step).group)
   const orderBy = sorts.reverse().map(step => {
     const { params, body } = arrow(step.args[0]!, 1)
     const field = reader.queryField(body, model, params[0]!)
@@ -59,7 +66,7 @@ function query(reader: Reader, input: ts.Identifier, body: ts.Node, response: ts
   return {
     execute: page.span,
     action: {
-      kind: "query", model, filters, orderBy,
+      kind: "query", model, filters, exists, orderBy, inlinePage,
       selected: reader.bindings.local(selected[0]!), response: reader.bindings.local(result[0]!),
     },
   }
@@ -139,9 +146,16 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   const errors = config.get("errors")?.value
   const declaration = { id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name) }
   if (isQuery) checkReadOnly(reader.bindings, execute.body)
+  let inlinePage
   if (isQuery && request && ts.isCallExpression(request)) {
-    check(errors, invocation, "分组查询必须声明结果缺失的错误")
-    return { ...declaration, ...grouped(reader, input!, execute.body, request, response!, errors) }
+    if (reader.bindings.sdk(request.expression) === "Request.page") {
+      inlinePage = pageOptions(reader, request)
+      check(!object(request.arguments[0]!).size, request.arguments[0]!, "有自定义筛选时请使用具名分页请求类")
+      check(response && ts.isCallExpression(response), response ?? invocation, "分页请求须对应 Response.page")
+    } else {
+      check(errors, invocation, "分组查询必须声明结果缺失的错误")
+      return { ...declaration, ...grouped(reader, input!, execute.body, request, response!, errors) }
+    }
   }
   check(!errors, errors ?? invocation, "当前操作尚不支持自定义错误")
   if (input && request && ts.isIdentifier(request) &&
@@ -156,7 +170,7 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
       return { ...root, ...write(reader, forwarded.input, forwarded.body) }
     }
   }
-  const operation = { ...declaration, request: request && reader.bindings.local(request) }
+  const operation = { ...declaration, request: request && !inlinePage ? reader.bindings.local(request) : undefined }
   if (isQuery && response && ts.isIdentifier(response)) {
     return { ...operation, ...bounded(reader, execute.body, input, response) }
   }
@@ -168,5 +182,5 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   const [step, extra] = execute.body.statements
   check(step && !extra && ts.isReturnStatement(step) && step.expression, extra ?? step ?? execute.body,
     "查询必须直接返回一条分页链的结果")
-  return { ...operation, ...query(reader, input, step.expression, response!) }
+  return { ...operation, ...query(reader, input, step.expression, response!, inlinePage) }
 }
