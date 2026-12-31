@@ -68,10 +68,15 @@ fn order(model: &Model, terms: &[OrderBy], site: &SourceSpan) -> Result<()> {
 
 // 编译和候选交付共用同一份来源核对。入选、统计、预览必须沿同一外键。
 pub fn check_sources(parent: &Model, child: &Model, q: &GroupedQuery) -> Result<()> {
-    query::check_projection(&q.projection, &q.page.span, |source| direct(parent, source))?;
-    query::check_projection(&q.preview.projection, &q.preview.span, |source| {
-        direct(child, source)
+    query::check_projection(&q.projection, "list", &q.page.span, |source| {
+        direct(parent, source)
     })?;
+    query::check_projection(
+        &q.preview.projection,
+        &q.preview.items_name,
+        &q.preview.span,
+        |source| direct(child, source),
+    )?;
     let key = direct(parent, &q.key)?;
     if key.kind != FieldKind::PrimaryKey
         || q.order_by.len() != 1

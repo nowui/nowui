@@ -299,7 +299,7 @@ pub fn check_plan(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
         ));
     }
     check_result_name(&query.result, &query.result_span)?;
-    query::check_projection(&query.projection, &op.execute, |source| {
+    query::check_projection(&query.projection, &query.result, &op.execute, |source| {
         check_projection_source(model, source)?;
         field(model, &source.field, &source.span)
     })?;
@@ -316,7 +316,7 @@ pub fn compile(
     let result = result_field(catalog, &q.response, &q.result, &q.result_span)?;
     let result_max_items = result_capacity(result, &q.selected, &bound, q.on_missing.is_some())?;
     let row = catalog.contract(&q.selected, "Response", &op.execute)?;
-    let projection = query::projection(catalog, model, row)?;
+    let projection = query::projection(catalog, model, row, &q.result)?;
     for term in &projection {
         check_projection_source(model, &term.field)?;
     }

@@ -55,6 +55,7 @@ pub fn check_value_use(column: &Field, span: &SourceSpan) -> Result<()> {
 /// 源码编译和重读都要先解析实际列。金额与币种还必须沿同一外键角色。
 pub fn check_projection<'a>(
     projection: &[Projection],
+    result_name: &str,
     span: &SourceSpan,
     resolve: impl Fn(&FieldRef) -> Result<&'a Field>,
 ) -> Result<()> {
@@ -79,12 +80,17 @@ pub fn check_projection<'a>(
             .as_ref()
             .and_then(|s| s.currency.as_ref())
         {
-            amounts.push((currency, source));
+            amounts.push((currency, output));
         }
     }
-    for (currency, source) in amounts {
+    for (currency, output) in amounts {
+        let source = &output.field;
         if !currencies.contains(&(&currency.field_id, &source.via)) {
-            return Err(error(&source.span, "金额投影缺少同一行、同一关联角色的原币种字段")
+            let message = format!(
+                "金额 {}.{} 缺少原币种投影，原币种字段须来自同一行、同一关联角色",
+                result_name, output.name
+            );
+            return Err(error(&source.span, message)
                 .suggest("请将金额声明中 currency 对应的字段沿相同来源加入本行投影。可以使用不同的公开别名。"));
         }
     }
@@ -95,6 +101,7 @@ pub fn projection(
     catalog: &Catalog,
     model: &Model,
     response: &input::Contract,
+    result_name: &str,
 ) -> Result<Vec<Projection>> {
     if response.fields.len() > 32 {
         return Err(error(&response.span, "当前执行目标最多支持 32 个投影字段"));
@@ -114,7 +121,7 @@ pub fn projection(
             span: output.span.clone(),
         });
     }
-    check_projection(&projection, &response.span, |source| {
+    check_projection(&projection, result_name, &response.span, |source| {
         let target = catalog.model(&source.model, &source.span)?;
         resolve_field(model, target, source)
     })?;
@@ -328,7 +335,7 @@ pub fn check_plan<'a>(
         return Err(error(&op.execute, "分页须由根操作直接执行"));
     }
     check_page(&query.page, &op.execute)?;
-    check_projection(&query.projection, &op.execute, |source| {
+    check_projection(&query.projection, "list", &op.execute, |source| {
         let target = model(&source.model)
             .ok_or_else(|| error(&source.span, "分页投影目标须属于当前模块"))?;
         resolve_field(base, target, source)
@@ -385,7 +392,7 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
         ));
     }
     let response = catalog.contract(&query.response, "Response", &op.span)?;
-    let projection = projection(catalog, model, response)?;
+    let projection = projection(catalog, model, response, "list")?;
 
     predicate::check_exists(model, filters.len(), &query.exists, |key| {
         catalog.model(&key.model, &key.span)

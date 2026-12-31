@@ -28,7 +28,7 @@ fn compile(
         span: list.span.clone(),
         return_span: output.return_span.clone(),
         max_items,
-        projection: query::projection(catalog, model, row)?,
+        projection: query::projection(catalog, model, row, &list.name)?,
         order_by: read.map(|r| r.order_by.clone()),
         read_back: read.map(|r| ReadBackSites {
             input_key_span: r.input_key_span.clone(),

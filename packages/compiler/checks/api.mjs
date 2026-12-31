@@ -1352,7 +1352,10 @@ test("命令须明确获准，拒绝错误类型、冒用提供方、缺项和�
     [{ ...itemChange, output: ["list.itemId"] }, /只确认/],
   ]) candidate(t, source, approval(source, [selection]), reason)
   for (const [edit, reason] of [
-    [(op, plan) => { plan.assembly.imports = [] }, /公开 API/],
+    [(op, plan) => {
+      const assembly = plan.assembly
+      assembly.imports = assembly.imports.filter(site => site.consumerId !== assembly.project.id)
+    }, /公开 API/],
     [(op, plan) => {
       plan.assembly.modules = plan.assembly.modules.filter(m => m.id !== op.serviceCalls[0].moduleId)
     }, /服务提供方模块/],
