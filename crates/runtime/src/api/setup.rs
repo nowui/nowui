@@ -4,7 +4,7 @@ use super::{
     input, model, primary_key,
 };
 use nowui_ir::{
-    Action, ApiPlan, Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model,
+    Action, ApiPlan, Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Page, Projection,
     quote_identifier as quote,
 };
 use serde_json::{Value, value::RawValue};
@@ -12,6 +12,21 @@ use std::collections::HashSet;
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 63 && !name.contains('\0')
+}
+
+fn valid_page(page: &Page) -> bool {
+    (1..=100).contains(&page.max_page_size)
+        && (1..=page.max_page_size).contains(&page.default_page_size)
+}
+
+fn valid_projection(fields: &[Projection], extra: &[&str]) -> bool {
+    let mut names = HashSet::new();
+    (1..=32).contains(&fields.len())
+        && fields
+            .iter()
+            .map(|p| p.name.as_str())
+            .chain(extra.iter().copied())
+            .all(|name| valid_name(name) && names.insert(name))
 }
 
 pub fn validate(plan: &ApiPlan) -> Result<()> {
@@ -57,13 +72,29 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         }
         match &op.action {
             Action::Query(q) => {
-                let mut names = HashSet::new();
-                if q.projection.is_empty()
-                    || q.projection.len() > 32
-                    || q.order_by.is_empty()
-                    || q.projection
-                        .iter()
-                        .any(|p| !valid_name(&p.name) || !names.insert(&p.name))
+                if !valid_page(&q.page)
+                    || !valid_projection(&q.projection, &[])
+                    || !(1..=32).contains(&q.order_by.len())
+                    || q.filters.len() > 64
+                {
+                    return Err(Error::Plan);
+                }
+            }
+            Action::GroupedQuery(q) => {
+                let extra = [
+                    q.aggregate.count_name.as_str(),
+                    &q.aggregate.sum_name,
+                    &q.preview.items_name,
+                    &q.preview.has_more_name,
+                ];
+                if !valid_page(&q.page)
+                    || !valid_projection(&q.projection, &extra)
+                    || !valid_projection(&q.preview.projection, &[])
+                    || !(1..=100).contains(&q.preview.limit)
+                    || !(1..=64).contains(&q.conditions.len())
+                    || q.order_by.len() != 1
+                    || !(1..=32).contains(&q.preview.order_by.len())
+                    || !valid_name(&q.missing_error)
                 {
                     return Err(Error::Plan);
                 }

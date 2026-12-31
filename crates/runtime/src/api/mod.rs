@@ -1,7 +1,10 @@
 //! 只执行编译器提供的 ApiPlan。所有输入值经校验后以参数传入 PostgreSQL。
 mod access;
+mod cursor;
 mod db;
+mod grouped;
 mod input;
+mod output;
 mod protection;
 mod read;
 mod setup;
@@ -18,16 +21,16 @@ pub use trace::{Outcome, Trace};
 use crate::{BatchExecutor, BatchLimits, Rejection};
 use deadpool_postgres::Pool;
 use nowui_ir::{Action, ApiPlan, Field, FieldKind, Model};
-use serde_json::Value;
 use std::time::Duration;
 
 pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Input,
     Forbidden,
     Conflict,
+    Declared(String),
     Limit,
     Busy,
     CommitUnknown,
@@ -108,7 +111,7 @@ impl Api {
         grant: &Grant,
         body: &[u8],
         trace: &mut Trace,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Option<Vec<u8>>> {
         if trace.build_id != self.plan.build_id || grant.operation_id != trace.operation_id {
             return Err(Error::Forbidden);
         }
@@ -130,12 +133,17 @@ impl Api {
             let admission = self.admission.read().await;
             let active = admission.as_ref().ok_or(Error::Protection)?;
             active.authorize(operation, trace)?;
-            match &operation.action {
-                Action::Query(query) => self.page(query, grant, rows[0], trace).await.map(Some),
+            let page = match &operation.action {
+                Action::GroupedQuery(query) => self.grouped(query, grant, rows[0], trace).await?,
+                Action::Query(query) => self.page(query, grant, rows[0], trace).await?,
                 Action::Command(command) => {
-                    self.update(command, grant, rows, trace).await.map(|_| None)
+                    self.update(command, grant, rows, trace).await?;
+                    return Ok(None);
                 }
-            }
+            };
+            let bytes = output::encode(&page)?;
+            trace.outcome = Outcome::Read;
+            Ok(Some(bytes))
         });
         match tokio::time::timeout(Duration::from_secs(8), work).await {
             Ok(Ok(result)) => result,

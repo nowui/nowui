@@ -1,9 +1,11 @@
+use futures_util::TryStreamExt;
 use nowui_ir::{
     ApiPlan, Direction, Field, FieldKind, FieldRef, Model, Operator, Page, Query,
     quote_identifier as quote,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::pin::pin;
 use tokio_postgres::types::Type;
 
 use super::{
@@ -12,7 +14,9 @@ use super::{
     db::{Bindings, Lease},
     field,
     input::{self, Object},
-    model, primary_key,
+    model,
+    output::ReadBudget,
+    primary_key,
     trace::Statement,
 };
 
@@ -23,13 +27,8 @@ fn pagination(page: &Page, input: &mut Object<'_>) -> Result<(i64, i64)> {
         .map(input::integer)
         .transpose()?
         .unwrap_or(1);
-    let size = input
-        .0
-        .remove("pageSize")
-        .map(input::integer)
-        .transpose()?
-        .unwrap_or(page.default_page_size.into());
-    if index < 1 || !(1..=i64::from(page.max_page_size.min(100))).contains(&size) {
+    let size = page_size(page, input)?;
+    if index < 1 {
         return Err(Error::Input);
     }
     let offset = (index - 1)
@@ -37,6 +36,56 @@ fn pagination(page: &Page, input: &mut Object<'_>) -> Result<(i64, i64)> {
         .filter(|n| *n <= 100_000)
         .ok_or(Error::Limit)?;
     Ok((size, offset))
+}
+
+pub(super) fn page_size(page: &Page, input: &mut Object<'_>) -> Result<i64> {
+    let size = input
+        .0
+        .remove("pageSize")
+        .map(input::integer)
+        .transpose()?
+        .unwrap_or(page.default_page_size.into());
+    if !(1..=i64::from(page.max_page_size.min(100))).contains(&size) {
+        return Err(Error::Input);
+    }
+    Ok(size)
+}
+
+// 内层只取需要的列，外层按响应名称组装已截页的行。内部别名与模型、响应同名也不会冲突。
+#[derive(Default)]
+pub(super) struct ProjectionSql {
+    values: Vec<String>,
+    entries: Vec<String>,
+    pub fields: Vec<String>,
+}
+
+impl ProjectionSql {
+    pub fn push(&mut self, column: String, field: &Field, name: &str, params: &mut Bindings) {
+        let alias = format!("v{}", self.values.len());
+        let key = params.push(name.to_owned(), Type::TEXT);
+        let cast = if field.kind == FieldKind::Version {
+            "::text"
+        } else {
+            ""
+        };
+        self.values.push(format!("{column} AS {alias}"));
+        self.entries.push(format!("{key}, {alias}{cast}"));
+        self.fields.push(field.name.clone());
+    }
+
+    pub fn columns(&self) -> String {
+        self.values.join(", ")
+    }
+    pub fn json(&self) -> String {
+        format!("json_build_object({})::text", self.entries.join(", "))
+    }
+}
+
+pub(super) fn direction(dir: Direction) -> &'static str {
+    match dir {
+        Direction::Asc => "ASC",
+        Direction::Desc => "DESC",
+    }
 }
 
 struct Select<'a> {
@@ -118,16 +167,14 @@ impl Api {
         };
         select.scope("m", base)?;
 
-        let mut columns = Vec::new();
+        let mut projection = ProjectionSql::default();
         for output in &query.projection {
-            let (mut column, field) = select.column(&output.field, &grant.read)?;
-            if field.kind == FieldKind::Version {
-                column.push_str("::text");
-            }
-            columns.push(format!("{column} AS {}", quote(&output.name)));
+            let (column, field) = select.column(&output.field, &grant.read)?;
+            projection.push(column, field, &output.name, &mut select.bindings);
         }
 
-        for filter in &query.filters {
+        let mut condition_indexes = Vec::new();
+        for (index, filter) in query.filters.iter().enumerate() {
             let Some(raw) = input.0.remove(&filter.input) else {
                 continue;
             };
@@ -152,19 +199,21 @@ impl Api {
                 Operator::Equal => format!("{column} = {param}"),
                 _ => return Err(Error::Plan),
             });
+            condition_indexes.push(index);
         }
         if !input.0.is_empty() {
             return Err(Error::Input);
         }
 
+        let mut sort_keys = Vec::new();
         let mut order = Vec::new();
-        for term in &query.order_by {
+        let mut page_order = Vec::new();
+        for (i, term) in query.order_by.iter().enumerate() {
             let (column, _) = select.column(&term.field, &grant.order)?;
-            let direction = match term.direction {
-                Direction::Asc => "ASC",
-                Direction::Desc => "DESC",
-            };
+            let direction = direction(term.direction);
+            sort_keys.push(format!("{column} AS s{i}"));
             order.push(format!("{column} {direction}"));
+            page_order.push(format!("p.s{i} {direction}"));
         }
         let limit = select.bindings.push(size, Type::INT8);
         let skip = select.bindings.push(offset, Type::INT8);
@@ -176,33 +225,42 @@ impl Api {
         );
         // 两处使用相同的授权条件和参数。一个语句快照，越过末页也保留总数。
         let sql = format!(
-            "SELECT (SELECT count(*) {scope}),
-              (SELECT COALESCE(json_agg(p), '[]'::json) FROM
-               (SELECT {} {scope} ORDER BY {} LIMIT {limit} OFFSET {skip}) AS p)",
-            columns.join(", "),
-            order.join(", ")
+            "SELECT totals.total, CASE WHEN p.present THEN {} ELSE 'null' END
+             FROM (SELECT count(*) AS total {scope}) totals
+             LEFT JOIN (SELECT true AS present, {}, {} {scope}
+                        ORDER BY {} LIMIT {limit} OFFSET {skip}) p ON true
+             ORDER BY {}",
+            projection.json(),
+            projection.columns(),
+            sort_keys.join(", "),
+            order.join(", "),
+            page_order.join(", ")
         );
 
         let mut conn = Lease::acquire(&self.pool).await?;
         trace.outcome = Outcome::Failed;
-        trace.record(Statement {
-            kind: "page",
-            columns: query
-                .projection
-                .iter()
-                .map(|p| p.field.field.clone())
-                .collect(),
-            input_indexes: vec![],
-            matched_indexes: vec![],
-        });
-        let row = conn
-            .client()
-            .query_typed_one(&sql, &select.bindings.params())
-            .await?;
+        trace.record(Statement::read(
+            "page",
+            projection.fields,
+            condition_indexes,
+        ));
+        let mut rows = pin!(
+            conn.client()
+                .query_typed_raw(&sql, select.bindings.params())
+                .await?
+        );
+        let mut budget = ReadBudget::default();
+        let mut list = Vec::new();
+        let mut total = None;
+        while let Some(row) = rows.try_next().await? {
+            total = Some(row.try_get::<_, i64>(0)?);
+            let item = budget.row(&row, 1)?;
+            if !item.is_null() {
+                list.push(item);
+            }
+        }
         conn.release();
-        let total: i64 = row.try_get(0)?;
-        let list: Value = row.try_get(1)?;
-        trace.outcome = Outcome::Read;
+        let total = total.ok_or(Error::Database)?;
         Ok(json!({"list":list,"total":total.to_string()}))
     }
 }

@@ -10,6 +10,8 @@ use super::{Error, Result};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Grant {
     pub operation_id: String,
+    #[serde(skip)]
+    pub(super) cursor: super::cursor::CursorKey,
     #[serde(deserialize_with = "row_keys")]
     rows: BTreeMap<String, BTreeSet<uuid::Uuid>>,
     #[serde(default)]
