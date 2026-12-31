@@ -1066,6 +1066,76 @@ test("枚举键按所属字段反查到投影别名，语句只核对记录的�
   assert.equal(inspect(["valueId", "status", "delta"]).reason, "projection-mismatch")
 })
 
+test("只按本次核准的读取候选关联枚举别名和可空 Int64，换序或增删后须重新核对", async () => {
+  await using copy = await mkdtempDisposable(join(target, "values-"))
+  const inventory = copyInventory(copy.path, "apps/values")
+  const root = join(copy.path, "apps/values")
+  const source = join(inventory, "model/value-sample.ts")
+  const original = read(source)
+  const [file, approved, actual] = ["plan", "scope", "candidate"].map(name => join(copy.path, name + ".json"))
+  const operationId = "d545b60f-89dd-4fd5-9733-f09799140b96"
+  const selection = { operationId, input: [], output: ["list.valueId", "list.status", "list.delta"] }
+  const scope = { providerApplicationId: "67efd668-1f98-4f8c-abda-3263a906f857",
+    consumerProjectId: randomUUID(), target: "web", operations: [selection] }
+
+  function project(keys, previous) {
+    writeFileSync(source, original.replace(/Field\.enum\(.*\)/, "Field.enum(" + JSON.stringify(keys) + ")"))
+    const plan = compile(root)
+    const { revision, buildId } = plan
+    writeFileSync(file, JSON.stringify(plan))
+    if (previous) {
+      assert.throws(() => new ApiGraph(plan, previous.check), /证据已变化/)
+      assert.equal(lintCandidate(file, approved, actual, 2).kind, "configuration")
+    }
+    writeFileSync(approved, JSON.stringify({ ...scope, buildId }))
+    writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+    const check = lintCandidate(file, approved, actual, 0)
+    const graph = new ApiGraph(plan, check)
+    const candidate = { consumerProjectId: scope.consumerProjectId, target: scope.target,
+      candidateId: check.candidate.candidateId }
+    const request = { revision, buildId, roots: [{ operationId }], candidate }
+    if (previous) {
+      const [old] = graph.query({ ...request, candidate: previous.candidate }).results
+      assert.equal(old.reason, "candidate-mismatch")
+    }
+    const [op] = graph.query(request).results
+    assert.deepEqual(op.candidate.input, [])
+    assert.deepEqual(op.candidate.output.map(p => p.path), selection.output)
+    const fields = op.candidate.contract.output.fields
+    assert.deepEqual(fields[2], { name: "delta", kind: "int64", nullable: true, min: "-9223372036854775808" })
+    assert.ok(!JSON.stringify(op.candidate.contract).includes("ValueSample"))
+    for (const [name, column] of [["status", "state"], ["delta", "delta"]]) {
+      const path = op.candidate.output.find(p => p.path === "list." + name)
+      const use = op.uses.find(u => u.path === path.source)
+      assert.equal(use.field.name, column)
+      assert.deepEqual(use.span, path.span)
+    }
+    return { check, plan, candidate, fields }
+  }
+
+  const first = project(["A", "a", "甲", "😀"])
+  assert.deepEqual(first.fields[1], { name: "status", kind: "enum", nullable: false, values: ["A", "a", "甲", "😀"] })
+  const reordered = project(["😀", "甲", "a", "A"], first)
+  assert.deepEqual(reordered.fields, first.fields)
+  // U+E000 在 UTF-8 中排在补充平面之前。两个写法不同的重音字符不能合并。
+  const changed = project(["😀", "\uE000", "a", 'q"\\', "甲", "é", "e\u0301"], reordered)
+  assert.deepEqual(changed.fields[1].values, ["a", "e\u0301", 'q"\\', "é", "甲", "\uE000", "😀"])
+  const { plan, check } = changed
+  for (const change of [
+    status => status.values.sort(), status => status.values.pop(), status => status.values[0] = "A",
+    status => status.values[0] = status.values[1], status => status.values[0] = "",
+    status => status.values[0] = "\0", status => status.values[0] = "\ud800",
+    (_, delta) => delta.min = "0", (_, delta) => delta.max = "9223372036854775807",
+    (_, delta) => delta.nullable = false, (_, delta) => delta.optional = true,
+  ]) {
+    const altered = structuredClone(check)
+    const [, status, delta] = altered.candidate.operations[0].output.fields
+    change(status, delta)
+    altered.evidenceId = digest([plan, altered.approval, altered.candidate])
+    assert.throws(() => new ApiGraph(plan, altered), /枚举|Int64|可空性|省略/)
+  }
+})
+
 test("两个枚举共用同一键时，删除一处不会借用另一处的声明或投影", async () => {
   await using copy = await mkdtempDisposable(join(target, "enum-"))
   const folder = copyInventory(copy.path, "apps/values")

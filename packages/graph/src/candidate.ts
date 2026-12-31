@@ -1,7 +1,7 @@
 import { list, record, text } from "./evidence.js"
 import { integerRange } from "./constraints.js"
 import { digest } from "./locations.js"
-import type { ApiUse, operation } from "./operation.js"
+import type { ApiUse, model, operation } from "./operation.js"
 
 export interface CandidateRoot {
   consumerProjectId: string
@@ -14,16 +14,35 @@ export type CandidateProjection = CandidateRoot & ReturnType<typeof link> & {
   status: "candidate-only"
 }
 
+type Models = ReadonlyMap<string, ReturnType<typeof model>>
+
+// 原声明允许换序，候选按 Rust 的 UTF-8 字节序严格递增。直接核对本字段已登记的键。
+function checkEnum(use: ApiUse, raw: unknown, models: Models) {
+  const { modelId, id } = use.field
+  const declared = models.get(modelId)?.details.get(id)?.enumValues
+  const values = list(raw)
+  if (!declared || declared.size !== values.length) throw new Error("候选枚举值域与来源字段不符")
+  let previous: Buffer | undefined
+  for (const key of values) {
+    if (typeof key !== "string" || !declared.has(key)) throw new Error("候选枚举键不属于来源字段")
+    const bytes = Buffer.from(key)
+    if (previous && Buffer.compare(previous, bytes) >= 0) throw new Error("候选枚举键重复或顺序不符")
+    previous = bytes
+  }
+}
+
 // 请求限制只影响这一处筛选。相同字段的返回投影仍按原声明核对。
-function checkField(use: ApiUse, item: Record<string, unknown>) {
+function checkField(use: ApiUse, item: Record<string, unknown>, models: Models) {
   const field = use.field
   const local = use.inputConstraint
   if ("default" in item || "createDefault" in item) throw new Error("候选字段不能携带创建默认值")
-  const constrained = (kind: unknown) => kind === "integer" || kind === "boolean" || kind === "text"
-  if (!constrained(field.kind) && !constrained(item.kind)) return
-  if (item.kind !== field.kind || item.nullable !== (local?.nullable ?? field.nullable)) {
+  const kind = field.kind === "primaryKey" ? "uuid" : field.kind
+  if (item.kind !== kind || item.nullable !== (local?.nullable ?? field.nullable)) {
     throw new Error("候选与来源字段类型或可空性不符")
   }
+  if (use.role === "read" && "optional" in item) throw new Error("候选输出字段不能省略")
+  if (kind === "enum") checkEnum(use, item.values, models)
+  else if ("values" in item) throw new Error("非枚举字段不能携带枚举键")
   if (item.maxLength !== (local?.maxLength ?? field.maxLength)) throw new Error("候选与字段用途的长度上限不符")
   if (field.kind === "integer") {
     const range = integerRange(field)
@@ -32,10 +51,13 @@ function checkField(use: ApiUse, item: Record<string, unknown>) {
     if (item.min !== min || item.max !== (max < Number.MAX_SAFE_INTEGER ? max : undefined)) {
       throw new Error("候选与来源字段的整数范围不符")
     }
+  } else if (kind === "int64") {
+    if (item.min !== "-9223372036854775808" || "max" in item) throw new Error("候选与原列的 Int64 范围不符")
   } else if ("min" in item || "max" in item) throw new Error("非整数候选字段不能携带整数范围")
 }
 
-function link(entry: ReturnType<typeof operation>, approved: Record<string, unknown>, contract: Record<string, unknown>) {
+function link(entry: ReturnType<typeof operation>, approved: Record<string, unknown>, contract: Record<string, unknown>,
+  models: Models) {
   const input = record(contract.input)
   const output = record(contract.output)
   const inputs = new Map(entry.uses.filter(u => u.role === "filter" && u.input).map(u => [u.input!.name, u]))
@@ -48,7 +70,7 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
       const use = remaining.get(path)
       if (!use) throw new Error("候选字段重复或没有同版用途")
       if (use.role === "filter" && item.optional !== use.input?.optional) throw new Error("候选筛选的可省略性不符")
-      checkField(use, item)
+      checkField(use, item, models)
       remaining.delete(path)
     }
     if (remaining.size) throw new Error("候选缺少同版用途对应的字段")
@@ -56,6 +78,12 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   if (entry.paging) {
     if (input.kind !== "page") throw new Error("分页候选缺少对应的输入合同")
     checkFields(input.fields, inputs)
+    const total = record(output.total)
+    if (total.name !== "total" || total.kind !== "int64" || total.nullable !== false || total.min !== "0" ||
+      "max" in total || "optional" in total) throw new Error("分页总数须为必填非负 Int64")
+  } else if (entry.bounded?.bound.kind === "limit") {
+    if (input.kind !== "none" || output.kind !== "list" || output.name !== entry.bounded.result ||
+      output.maxItems !== entry.bounded.bound.limit) throw new Error("限量读取候选与输入、结果或条数上限不符")
   }
   checkFields(output.fields, outputs, text(output.name) + ".")
   function paths(selection: unknown, uses: Map<string, ApiUse>, pageFields: string[]) {
@@ -79,11 +107,12 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
 
 /** 只读构建侧 Lint 交付的核对记录，摘要只用于发现内容串换。 */
 export function candidateIndex(plan: Record<string, unknown>, raw: unknown, applicationId: string,
-  operations: ReadonlyMap<string, ReturnType<typeof operation>>) {
+  operations: ReadonlyMap<string, ReturnType<typeof operation>>, models: Models) {
   const check = record(raw)
   const candidate = record(check.candidate)
   const scope = record(check.approval)
-  if (check.scope !== "candidate" || check.complete !== true || check.evidenceId !== digest([plan, scope, candidate])) {
+  if (check.scope !== "candidate" || check.complete !== true || candidate.formatVersion !== 1 ||
+    check.evidenceId !== digest([plan, scope, candidate])) {
     throw new Error("候选核对未完成或证据已变化")
   }
   const identity = {
@@ -112,7 +141,7 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
       entry.origin.kind !== "boundedQuery" && entry.origin.kind !== "query") {
       throw new Error("候选无法关联获准的根查询")
     }
-    links.set(id, link(entry, selection, contract))
+    links.set(id, link(entry, selection, contract, models))
     approved.delete(id)
   }
   if (approved.size || !links.size) throw new Error("候选操作与批准清单不一致")
