@@ -410,9 +410,12 @@ target/debug/nowui-compiler "$config" src/main.ts
 | `.where(row => row.itemId === input.itemId).one()` | 请求键与行键必须来自同一完整主键。响应字段用 `Field.object(Row, { nullable: true })`。未命中返回 `null`，多行须报错 |
 | 按模型的 `unique` 声明调用 `.one()` | 在同一条 `where` 中用 `===` 逐一匹配完整键。每个键须为本模型的非空直接外键，请求必须复用该字段且同名必填。单列和多列沿用同一写法。条件唯一还须满足声明的判空条件 |
 | `.where(row => input.ids.includes(row.itemId)).list()` | `ids` 用 `Field.array(Item.fields.itemId, { maxItems: 100 })` 声明。空集匹配零行，重复键不扩行。仅限制外键无法证明明细有界 |
+| 按复合唯一键取集合 | 在同一次 `some` 中，用当前数组项的字段逐列匹配同一行。拆开各列会把不同项的值配在一起，编译器会拒绝 |
 | `.orderBy(row => row.quantity, "desc").orderBy(row => row.itemId, "asc").limit(10).list()` | 省略 `request` 并使用 `execute()`。全局上限为 1 至 100 的整数常量，末项必须是主键。`limit(1)` 仍返回列表 |
 
 按主键读取时，计划记录 `one`。按唯一组读取时，计划记录 `uniqueOne`，必须能确定唯一一组声明，暂不支持排序、Service 转调或生成客户端候选。两种读取都返回一行或 `null`，多行报错。
+
+按复合键取集合时，计划记录 `uniqueSet`。每项必须完整匹配一组无条件唯一键，包含 2 至 32 个非空直接外键。请求项按原字段同名声明，数组最多 100 项。查询按本表主键升序返回，暂不支持 Service 转调或生成客户端候选。
 
 列表字段用 `Field.array(Row)`，必须允许空集，容量须覆盖声明的最大结果。显式声明排序时须用主键收尾。授权范围、多行冲突及实际数据库读取由运行时核验。
 
