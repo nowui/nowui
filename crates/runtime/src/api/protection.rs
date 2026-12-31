@@ -109,6 +109,11 @@ fn compare(model: &Model, expected: &Value, actual: &Value) -> Protection {
     } else if keys.unique != declared.unique {
         differences.push("实际生效的唯一约束键列与声明不符".into());
     }
+    if keys.partial_unique.is_none() {
+        differences.push("无法核实条件唯一索引的键列或条件字段".into());
+    } else if keys.partial_unique != declared.partial_unique {
+        differences.push("实际生效的条件唯一索引与声明的键列或空值条件不符".into());
+    }
     // 普通索引的覆盖情况单独报告，不能由此推断唯一性或写入失效。
     let mut index_differences = Vec::new();
     if keys.indexes.is_none() {

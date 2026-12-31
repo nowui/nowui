@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{
     Error, Grant, Result, Trace,
     access::allow,
-    db::{Bindings, BoundSql},
+    db::{Bindings, BoundSql, json_value},
     field,
     input::{self, Object},
     model, primary_key,
@@ -127,11 +127,14 @@ impl<'a> Target<'a> {
         let mut fields = vec![self.generated];
         fields.extend(mask.into_iter().map(|i| self.columns[i]));
         let mut columns = vec![self.key.name.clone()];
+        let mut names = Vec::new();
         let mut returning = Vec::new();
         for (i, column) in fields.iter().enumerate() {
             let values: Vec<_> = rows.iter().map(|row| &row.values[i]).collect();
             params.push(args.array(column, &values)?);
-            returning.push(quote(&column.column));
+            let name = quote(&column.column);
+            returning.push(json_value(&name, column));
+            names.push(name);
             columns.push(column.name.clone());
         }
         let key = quote(&self.key.column);
@@ -142,13 +145,14 @@ impl<'a> Target<'a> {
             .find(|f| f.kind == FieldKind::Version)
             .ok_or(Error::Plan)?;
         // 缺省列不进 INSERT，使用已核验的数据库创建默认值。
-        let names = returning.join(", ");
         let sql = format!(
-            "INSERT INTO {} ({key}, {names}) SELECT * FROM unnest({})
-            RETURNING {key}, {}, json_build_array({names})",
+            "INSERT INTO {} ({key}, {}) SELECT * FROM unnest({})
+            RETURNING {key}, {}, json_build_array({})",
             quote(&self.table.table),
+            names.join(", "),
             params.join(", "),
-            quote(&version.column)
+            quote(&version.column),
+            returning.join(", ")
         );
         let statement = Statement::write(
             self.kind,

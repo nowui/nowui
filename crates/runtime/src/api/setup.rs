@@ -204,6 +204,17 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         }
         let mut columns = HashSet::new();
         for column in &table.fields {
+            if column.kind == FieldKind::Instant
+                && (column.references.is_some()
+                    || column.min.is_some()
+                    || column.max_length.is_some()
+                    || !matches!(
+                        (column.nullable, &column.default),
+                        (_, None) | (true, Some(FieldDefault::Null))
+                    ))
+            {
+                return Err(Error::Plan);
+            }
             if column.id.is_empty()
                 || !field_ids.insert(&column.id)
                 || !columns.insert(&column.column)
@@ -308,6 +319,10 @@ fn definition(field: &Field) -> Result<String> {
                 .max(-MAX_SAFE_INTEGER);
             format!("bigint CHECK ({name} BETWEEN {min} AND {MAX_SAFE_INTEGER})")
         }
+        FieldKind::Instant => format!(
+            "timestamptz(6) CHECK ({name} >= TIMESTAMPTZ '0001-01-01 00:00:00+00'
+                AND {name} <= TIMESTAMPTZ '9999-12-31 23:59:59.999999+00')"
+        ),
         FieldKind::Version => format!("bigint DEFAULT 1 CHECK ({name} > 0)"),
         FieldKind::Boolean => "boolean".to_owned(),
     };
@@ -327,16 +342,29 @@ fn table_sql(table: &Model) -> Result<String> {
         .iter()
         .map(definition)
         .collect::<Result<Vec<_>>>()?;
-    for group in &table.unique {
-        fields.push(format!("UNIQUE ({})", keys::columns(table, group)?));
-    }
     let name = quote(&table.table);
-    let mut sql = format!("CREATE TABLE {name} ({})", fields.join(", "));
+    let mut indexes = Vec::new();
+    for group in &table.unique {
+        let columns = keys::columns(table, group)?;
+        if let Some(field) = keys::null_field(table, group)? {
+            let column = quote(&field.column);
+            indexes.push(format!(
+                "CREATE UNIQUE INDEX ON {name} ({columns}) WHERE {column} IS NULL"
+            ));
+        } else {
+            fields.push(format!("UNIQUE ({columns})"));
+        }
+    }
     for group in &table.indexes {
-        sql.push_str(&format!(
-            "; CREATE INDEX ON {name} ({})",
+        indexes.push(format!(
+            "CREATE INDEX ON {name} ({})",
             keys::columns(table, group)?
         ));
+    }
+    let mut sql = format!("CREATE TABLE {name} ({})", fields.join(", "));
+    for index in indexes {
+        sql.push_str("; ");
+        sql.push_str(&index);
     }
     Ok(sql)
 }

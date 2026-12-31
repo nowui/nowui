@@ -7,7 +7,7 @@ use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
     admission::Admission,
-    db::{Bindings, BoundSql},
+    db::{Bindings, BoundSql, json_value},
     field, input, model, output,
     trace::Statement,
 };
@@ -135,7 +135,7 @@ impl<'a> Update<'a> {
             names.push(format!("c{i}"));
             let name = quote(&column.column);
             assignments.push(format!("{name} = s.c{i}"));
-            returning.push(format!("t.{name}"));
+            returning.push(json_value(&format!("t.{name}"), column));
         }
         // 每个绑定数组都从同一组原项按相同顺序生成，缺省列不出现在 SET 中。
         let sql = format!(

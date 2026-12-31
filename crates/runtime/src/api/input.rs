@@ -6,6 +6,7 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
 
 use super::{Error, Result};
+use time::{UtcDateTime, macros::format_description};
 
 pub const MAX_ITEMS: usize = 100;
 
@@ -145,6 +146,20 @@ pub fn key(text: &str) -> Result<uuid::Uuid> {
     Ok(id)
 }
 
+// 传输只接受 UTC 的唯一形式。固定六位小数，避免驱动把额外精度截为微秒。
+pub(super) fn instant(text: &str) -> Result<UtcDateTime> {
+    let format =
+        format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]Z");
+    if text.len() != 27 {
+        return Err(Error::Input);
+    }
+    let time = UtcDateTime::parse(text, &format).map_err(|_| Error::Input)?;
+    if time.year() < 1 || !time.nanosecond().is_multiple_of(1000) {
+        return Err(Error::Input);
+    }
+    Ok(time)
+}
+
 pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
     if field.nullable && raw.get() == "null" {
         return Ok(Value::Null);
@@ -166,6 +181,11 @@ pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
             key(&text)?;
             Ok(text.into())
         }
+        FieldKind::Instant => {
+            let text: String = serde_json::from_str(raw.get()).map_err(|_| Error::Input)?;
+            instant(&text)?;
+            Ok(text.into())
+        }
         FieldKind::Text => {
             let s: String = serde_json::from_str(raw.get()).map_err(|_| Error::Input)?;
             if s.contains('\0') || s.chars().count() > field.max_length.ok_or(Error::Plan)? as usize
@@ -180,6 +200,22 @@ pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_noncanonical_or_invalid_instants() {
+        for value in [
+            "0000-01-01T00:00:00.000000Z",
+            "2023-02-29T00:00:00.000000Z",
+            "2024-01-01T24:00:00.000000Z",
+            "2016-12-31T23:59:60.000000Z",
+            "2024-01-01T00:00:00.001Z",
+            "2024-01-01T00:00:00.0000001Z",
+            "2024-01-01T00:00:00.000000+00:00",
+            "infinity",
+        ] {
+            assert_eq!(instant(value), Err(Error::Input));
+        }
+    }
+
     #[test]
     fn nested_arrays_can_be_empty_but_not_silently_truncated() {
         let empty = serde_json::from_str("[]").unwrap();

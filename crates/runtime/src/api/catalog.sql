@@ -27,7 +27,7 @@ WITH scope AS (
           FROM constraints GROUP BY conrelid, contype) grouped
     GROUP BY conrelid
 ), index_definitions AS (
-    SELECT i.indrelid, i.indisunique,
+    SELECT i.indrelid, i.indisunique, i.indpred IS NOT NULL AS partial, predicate.null_column,
         -- 保留会影响写入的全部定义，包括计划外的唯一、表达式、部分或失效索引。
         i.indisunique OR i.indisexclusion OR i.indexprs IS NOT NULL OR i.indpred IS NOT NULL
             OR NOT (i.indisvalid AND i.indisready AND i.indislive) AS affects_writes,
@@ -37,12 +37,13 @@ WITH scope AS (
             pg_get_expr(i.indexprs,i.indrelid)) AS rule,
         CASE WHEN NOT i.indisprimary AND NOT i.indisexclusion
             AND i.indisvalid AND i.indisready AND i.indislive
-            AND i.indexprs IS NULL AND i.indpred IS NULL AND NOT i.indnullsnotdistinct
+            AND i.indexprs IS NULL AND NOT i.indnullsnotdistinct
             AND am.amname = 'btree' AND parts.supported
-            AND (NOT i.indisunique OR (
-                i.indimmediate AND u.conenforced AND u.convalidated
-                AND NOT u.condeferrable AND NOT u.condeferred AND u.conparentid = 0
-                AND u.conkey = parts.positions))
+            AND (NOT i.indisunique OR (i.indimmediate AND (
+                predicate.null_column IS NOT NULL OR (
+                    i.indpred IS NULL AND u.conenforced AND u.convalidated
+                    AND NOT u.condeferrable AND NOT u.condeferred AND u.conparentid = 0
+                    AND u.conkey = parts.positions))))
             THEN parts.names END AS members
     FROM pg_catalog.pg_index i
     JOIN scope s ON s.oid = i.indrelid
@@ -65,11 +66,30 @@ WITH scope AS (
             AND a.attnum = i.indkey[k.pos] AND a.attnum > 0 AND NOT a.attisdropped
         JOIN pg_catalog.pg_opclass op ON op.oid = i.indclass[k.pos]
     ) parts
+    -- 仅接受对本表一个可空列的完整 IS NULL 判断。先核实索引对列号的真实依赖，
+    -- 再由 PostgreSQL 引用该列并逐字核对完整反解式，排除同名、取反或附加条件。
+    LEFT JOIN LATERAL (
+        SELECT a.attname AS null_column
+        FROM pg_catalog.pg_depend d
+        JOIN pg_catalog.pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+        WHERE i.indisunique AND i.indpred IS NOT NULL AND u.oid IS NULL
+            AND d.classid = 'pg_catalog.pg_class'::regclass
+            AND d.objid = i.indexrelid AND d.objsubid = 0
+            AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = i.indrelid
+            AND a.attnum > 0 AND NOT a.attisdropped AND NOT a.attnotnull
+            AND pg_get_expr(i.indpred, i.indrelid, false) COLLATE "C"
+                = format('(%I IS NULL)', a.attname)
+    ) predicate ON true
 ), indexes AS (
     SELECT indrelid,
         jsonb_agg(rule ORDER BY rule) FILTER (WHERE affects_writes) AS facts,
-        jsonb_agg(members ORDER BY members) FILTER (WHERE members IS NOT NULL AND indisunique) AS unique_keys,
-        jsonb_agg(members ORDER BY members) FILTER (WHERE members IS NOT NULL AND NOT indisunique) AS index_keys
+        jsonb_agg(members ORDER BY members)
+            FILTER (WHERE members IS NOT NULL AND NOT partial AND indisunique) AS unique_keys,
+        jsonb_agg(members ORDER BY members)
+            FILTER (WHERE members IS NOT NULL AND NOT partial AND NOT indisunique) AS index_keys,
+        jsonb_agg(jsonb_build_object('fields', members, 'nullColumn', null_column)
+            ORDER BY members, null_column)
+            FILTER (WHERE members IS NOT NULL AND partial AND null_column IS NOT NULL) AS partial_unique_keys
     FROM index_definitions GROUP BY indrelid
 ), triggers AS (
     SELECT t.tgrelid, t.oid, t.xmin::text AS revision, jsonb_build_array(
@@ -93,6 +113,7 @@ SELECT s.relname::text, jsonb_build_object(
         FROM triggers t WHERE t.tgrelid = s.oid),
     'uniqueKeys', coalesce(i.unique_keys, '[]'::jsonb),
     'indexKeys', coalesce(i.index_keys, '[]'::jsonb),
+    'partialUniqueKeys', coalesce(i.partial_unique_keys, '[]'::jsonb),
     'indexes', i.facts, 'triggers', (SELECT jsonb_agg(rule ORDER BY rule)
         FROM triggers t WHERE t.tgrelid = s.oid))
 FROM scope s
