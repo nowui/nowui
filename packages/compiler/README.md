@@ -1,14 +1,16 @@
 # 编译 API 工程
 
-在框架根目录执行。示例假定相邻的 `nowui-test` 已按它的 README 安装同版 SDK。
+在框架根目录执行。请先为外部应用安装同版 SDK，将 `config` 设为对应应用的 `tsconfig.json` 路径。入口文件相对配置目录解析。下文按不同应用说明各项能力，运行前请切换到相应的配置。
+
+比较启用与停用时，`config` 和 `disabledConfig` 分别指向两个版本的配置文件。
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm --filter @nowui/compiler run build
 cargo build --locked -p nowui-compiler
 export PATH="$PWD/target/debug:$PATH"
-target/debug/nowui-compiler ../nowui-test/tsconfig.json src/main.ts > target/enabled.json
-target/debug/nowui-compiler ../nowui-test/apps/disabled/tsconfig.json src/main.ts > target/disabled.json
+target/debug/nowui-compiler "$config" src/main.ts > target/enabled.json
+target/debug/nowui-compiler "$disabledConfig" src/main.ts > target/disabled.json
 target/debug/nowui-compiler diff target/enabled.json target/disabled.json
 ```
 
@@ -29,7 +31,7 @@ pnpm --filter @nowui/compiler pack --pack-destination "$tool"
   pnpm install --ignore-workspace --ignore-scripts
 )
 export PATH="$tool/bin:$PATH"
-"$tool/bin/nowui-compiler" --diagnostics=json ../nowui-test/tsconfig.json src/main.ts
+"$tool/bin/nowui-compiler" --diagnostics=json "$config" src/main.ts
 ```
 
 同平台迁移时保留 `bin/`、`node_modules/` 及其内部链接，并把新目录的 `bin` 放到编辑器与 Lint 的 PATH 首位。Rust 根据自身位置加载工具目录内的 `@nowui/compiler`。Cargo 默认构建目录 `target/<profile>/` 使用工作区根清单中的同版直接依赖。自定义产物目录请先按上面布局安装。前端与 Rust 双向校验版本，缺少依赖或版本不一致时停止检查。
@@ -37,7 +39,7 @@ export PATH="$tool/bin:$PATH"
 ## 供 Lint 和编辑器使用的诊断
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/tsconfig.json src/main.ts
+target/debug/nowui-compiler --diagnostics=json "$config" src/main.ts
 ```
 
 此选项只改变失败时的输出格式。成功退出 0，标准输出仍是同一份计划。失败时标准输出为空，标准错误为一份 JSON 对象。
@@ -87,7 +89,7 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/tsconfig.json src/m
 ```
 
 ```sh
-target/debug/nowui-compiler ../nowui-test/apps/reads/tsconfig.json src/main.ts > target/reads.plan.json
+target/debug/nowui-compiler "$config" src/main.ts > target/reads.plan.json
 target/debug/nowui-compiler candidate target/reads.plan.json scope.json
 target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --scopes previous.scope.json scope.json
 ```
@@ -124,10 +126,12 @@ target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --sco
 }
 ```
 
+分别将 `servicesConfig` 和 `decimalsConfig` 设为跨包更新应用和金额更新应用的配置文件路径。
+
 ```sh
-target/debug/nowui-compiler ../nowui-test/apps/services/tsconfig.json src/main.ts > target/services.plan.json
+target/debug/nowui-compiler "$servicesConfig" src/main.ts > target/services.plan.json
 target/debug/nowui-compiler candidate target/services.plan.json approved-writes/services-scope.json
-target/debug/nowui-compiler ../nowui-test/apps/decimals/tsconfig.json src/main.ts > target/decimals.plan.json
+target/debug/nowui-compiler "$decimalsConfig" src/main.ts > target/decimals.plan.json
 target/debug/nowui-compiler candidate target/decimals.plan.json approved-writes/decimals-scope.json
 ```
 
@@ -188,7 +192,7 @@ target/debug/nowui-compiler candidate target/decimals.plan.json approved-writes/
 ## 核对枚举与有符号长整数
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/values/tsconfig.json src/main.ts
+target/debug/nowui-compiler --diagnostics=json "$config" src/main.ts
 ```
 
 示例将 `state: Field.enum(["A", "a", "甲", "😀"])` 投影为 `status`。从 `projection` 的公开名沿 `field` 回到原模型字段，再核对所属模块、模型和字段的永久身份。该字段的 `enumValues` 按源码顺序列出每个允许的 `key` 和字面量的 `span`，不能据此判断某一行的实际值。
@@ -200,7 +204,7 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/values/tsconfi
 按本次构建的独立批准范围生成候选。范围须完整列出 `list.valueId`、`list.status`、`list.delta`。
 
 ```sh
-target/debug/nowui-compiler ../nowui-test/apps/values/tsconfig.json src/main.ts > target/values.plan.json
+target/debug/nowui-compiler "$config" src/main.ts > target/values.plan.json
 target/debug/nowui-compiler candidate target/values.plan.json values-scope.json
 ```
 
@@ -209,7 +213,7 @@ target/debug/nowui-compiler candidate target/values.plan.json values-scope.json
 ## 核对精确小数和金额
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/decimals/tsconfig.json src/main.ts > target/decimals.plan.json
+target/debug/nowui-compiler --diagnostics=json "$config" src/main.ts > target/decimals.plan.json
 target/debug/nowui-compiler candidate target/decimals.plan.json decimals-scope.json
 ```
 
@@ -286,7 +290,7 @@ return { list }
 ## 核对模型的唯一组合与普通索引
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/links/tsconfig.json src/main.ts
+target/debug/nowui-compiler --diagnostics=json "$config" src/main.ts
 ```
 
 独立示例的 `GroupLink` 用 `linkId` 作为唯一的行主键。`sourceId` 和 `targetId` 是指向同一 `Group` 的两个非空外键。模型工厂的第二个参数写成以下形式。
@@ -307,7 +311,7 @@ fields => ({
 ### 条件唯一与瞬时字段
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/runs/tsconfig.json src/main.ts > target/runs.plan.json
+target/debug/nowui-compiler --diagnostics=json "$config" src/main.ts > target/runs.plan.json
 target/debug/nowui-compiler candidate target/runs.plan.json runs-scope.json
 ```
 
@@ -330,7 +334,7 @@ fields => ({
 ### 日期、钟点、本地日期时间与瞬时
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/calendar/tsconfig.json src/main.ts > target/calendar.plan.json
+target/debug/nowui-compiler --diagnostics=json "$config" src/main.ts > target/calendar.plan.json
 target/debug/nowui-compiler candidate target/calendar.plan.json calendar-scope.json
 ```
 
@@ -394,7 +398,7 @@ target/debug/nowui-compiler diff previous.json candidate.json --evidence evidenc
 ## 单独核对有界读取
 
 ```sh
-target/debug/nowui-compiler ../nowui-test/apps/reads/tsconfig.json src/main.ts
+target/debug/nowui-compiler "$config" src/main.ts
 ```
 
 从 `db.select(Row).from(Item)` 开始，在一条链内完成读取。用 `const` 接收结果并直接返回对应的响应字段。当前只支持单模型直接投影。计划在 `boundedQuery.bound` 中记录选择依据，`resultMaxItems` 单独表示响应数组容量。
@@ -410,7 +414,7 @@ target/debug/nowui-compiler ../nowui-test/apps/reads/tsconfig.json src/main.ts
 ## 单独核对同步 Service
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/services/tsconfig.json src/main.ts
+target/debug/nowui-compiler --diagnostics=json "$config" src/main.ts
 ```
 
 示例从同一直接依赖的公开子路径具名导入函数和合同，可用导入别名。提供方用 `export function` 和声明前的 `@nowuiId` 标明公开身份，显式标注输入与返回类型。服务不能反向引用入口专属合同或投影。
@@ -427,7 +431,7 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/services/tscon
 ## 普通分页中的关联存在条件
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/exists/tsconfig.json src/main.ts
+target/debug/nowui-compiler --diagnostics=json "$config" src/main.ts
 ```
 
 没有自定义筛选时直接写 `request: Request.page({})`，有自定义筛选时使用具名请求类。两者都能用工厂的第二个参数收紧页长。查询在排序前用 `whereExists` 判断父项是否有满足条件的子项。
@@ -440,7 +444,7 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/exists/tsconfi
 两个操作分别批准，沿用 `page` 合同。两项的输入路径都是 `pageIndex` 和 `pageSize`，输出路径都是 `list.groupId`、`list.name` 和 `total`。固定的子项条件不会成为客户端输入。
 
 ```sh
-target/debug/nowui-compiler ../nowui-test/apps/exists/tsconfig.json src/main.ts > target/exists.plan.json
+target/debug/nowui-compiler "$config" src/main.ts > target/exists.plan.json
 target/debug/nowui-compiler candidate target/exists.plan.json exists-scope.json
 ```
 
@@ -470,7 +474,7 @@ target/debug/nowui-compiler candidate target/exists.plan.json exists-scope.json
 ```
 
 ```sh
-target/debug/nowui-compiler ../nowui-test/tsconfig.json src/main.ts > target/main.plan.json
+target/debug/nowui-compiler "$config" src/main.ts > target/main.plan.json
 target/debug/nowui-compiler candidate target/main.plan.json groups-scope.json
 ```
 
@@ -483,7 +487,7 @@ target/debug/nowui-compiler candidate target/main.plan.json groups-scope.json
 ### 按合计取全局前几组
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/totals/tsconfig.json src/main.ts > target/totals.plan.json
+target/debug/nowui-compiler --diagnostics=json "$config" src/main.ts > target/totals.plan.json
 target/debug/nowui-compiler candidate target/totals.plan.json totals-scope.json
 ```
 
@@ -509,7 +513,7 @@ const top = db.select(ItemTotals)
 ## 单独核对批量创建、删除和互斥更新
 
 ```sh
-target/debug/nowui-compiler ../nowui-test/apps/writes/tsconfig.json src/main.ts
+target/debug/nowui-compiler "$config" src/main.ts
 ```
 
 这个应用选用 `@sample/inventory/api/writes` 的三个操作。原应用仍只选用列表、更新和分组查询。
@@ -536,9 +540,11 @@ target/debug/nowui-compiler ../nowui-test/apps/writes/tsconfig.json src/main.ts
 
 ## 按影响验证
 
+独立工程检查需要外部验收工程。请先将环境变量 `NOWUI_PROJECT_DIR` 设为该工程的根目录并导出。工程需安装同版 SDK，包含这些检查使用的应用、模块和声明。公开仓库不附带该工程。
+
 ```sh
 pnpm --filter @nowui/compiler run test
-PATH="$PWD/target/debug:$PATH" NOWUI_TEST=../nowui-test node --test packages/compiler/checks/api.mjs
+PATH="$PWD/target/debug:$PATH" node --test packages/compiler/checks/api.mjs
 ```
 
 第一条核对源码分析和增量编辑。第二条读取实际的独立工程，修改仅发生在临时副本或内存中。它核对跨目录构建、合同变化、选用范围、版本条件和诊断，不连接数据库。

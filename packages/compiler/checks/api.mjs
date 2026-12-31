@@ -2,12 +2,20 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import test from "node:test"
 import { Compiler } from "@nowui/compiler"
 
-const sample = resolve(process.env.NOWUI_TEST ?? "../nowui-test")
+const projectDir = process.env.NOWUI_PROJECT_DIR
+if (!projectDir?.trim()) {
+  throw new Error("请设置 NOWUI_PROJECT_DIR，指向已安装同版 SDK 的外部验收工程根目录。")
+}
+const sample = resolve(projectDir)
+if (!existsSync(join(sample, "tsconfig.json"))) {
+  throw new Error("NOWUI_PROJECT_DIR 指定的目录下找不到 tsconfig.json。")
+}
+
 const target = resolve(process.env.CARGO_TARGET_DIR ?? "target")
 const compiler = join(target, "debug", "nowui-compiler")
 

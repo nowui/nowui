@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { mkdtempDisposable } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
@@ -10,7 +10,15 @@ import { ApiGraph } from "@nowui/graph"
 import { digest } from "../dist/locations.js"
 import { writeColumns } from "../dist/write-trace.js"
 
-const sample = resolve(process.env.NOWUI_TEST ?? "../nowui-test")
+const projectDir = process.env.NOWUI_PROJECT_DIR
+if (!projectDir?.trim()) {
+  throw new Error("请设置 NOWUI_PROJECT_DIR，指向已安装同版 SDK 的外部验收工程根目录。")
+}
+const sample = resolve(projectDir)
+if (!existsSync(join(sample, "tsconfig.json"))) {
+  throw new Error("NOWUI_PROJECT_DIR 指定的目录下找不到 tsconfig.json。")
+}
+
 const target = resolve("packages/graph/dist")
 const entry = "src/main.ts"
 const read = file => readFileSync(file, "utf8")

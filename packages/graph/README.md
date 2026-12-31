@@ -4,7 +4,7 @@
 
 ## 检查 API
 
-先在框架根目录构建同版[编译器](../compiler/README.md)和 Graph。以下示例假定相邻的独立工程已安装同版 SDK。入口和源码位置均相对应用配置目录。
+先在框架根目录构建同版[编译器](../compiler/README.md)和 Graph。请先为外部应用安装同版 SDK，并将 `config` 设为对应应用的 `tsconfig.json` 路径。入口和源码位置均相对应用配置目录。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -12,7 +12,6 @@ pnpm --filter @nowui/compiler run build
 pnpm --filter @nowui/graph run build
 cargo build --locked -p nowui-compiler
 export PATH="$PWD/target/debug:$PATH"
-config=../nowui-test/tsconfig.json
 node packages/graph/dist/cli.js lint --api --tsconfig "$config" --entry src/main.ts
 nowui-compiler "$config" src/main.ts > plan.json
 ```
@@ -23,11 +22,11 @@ API Lint 调用正式编译器的 `--diagnostics=json`，在标准输出交付�
 
 检查工作区源码用 `lint --tsconfig "$config" --entry src/main.ts --revision "$revision"`，版本由工作区提供。加 `--edits edits.json` 可检查未保存的修改。文件是编译器的编辑数组，每项提供相对配置目录的 file 及全文 text，删除用 null。诊断中的 span 对应本轮草稿。草稿不写回，也不产生正式构建标识。
 
-用以下命令在本地复核。独立工程检查使用临时副本，覆盖选用与停用、身份变化、分组来源、创建和删除、正式编译与草稿的位置、多个错误及截断。无需数据库。
+本地单元测试可直接运行。第二条命令需要包含对应应用、模块和声明的外部验收工程。请先安装同版 SDK，将环境变量 `NOWUI_PROJECT_DIR` 设为该工程的根目录并导出。公开仓库不附带该工程。独立工程检查使用临时副本，覆盖选用与停用、身份变化、分组来源、创建和删除、正式编译与草稿的位置、多个错误及截断。无需数据库。
 
 ```sh
 pnpm --filter @nowui/graph run test
-NOWUI_TEST=../nowui-test node --test packages/graph/checks/api.mjs
+node --test packages/graph/checks/api.mjs
 ```
 
 ### 独立安装 Compiler 与 Graph
@@ -65,7 +64,7 @@ node packages/graph/dist/cli.js graph --plan plan.json \
 
 ## 追溯跨包 Service
 
-独立应用使用 `../nowui-test/apps/services/tsconfig.json` 和入口 `src/main.ts`。从公开函数的 `{"serviceId":"函数永久身份"}` 查已选操作中的每次调用。也可用声明、调用、实参、形参或最终执行点的源码位置查询。私有函数按位置查，不按名称合并。
+独立应用使用 对应应用的 `tsconfig.json` 和入口 `src/main.ts`。从公开函数的 `{"serviceId":"函数永久身份"}` 查已选操作中的每次调用。也可用声明、调用、实参、形参或最终执行点的源码位置查询。私有函数按位置查，不按名称合并。
 
 `serviceCall` 位置记录保留根操作、调用方包、从零开始的调用顺序和目标函数。从根操作查 `serviceCalls` 可顺序核实每次传参。键集读取与集合更新都原样传递输入。调用、实参和形参位置能反查实际读取或更新的提供方字段。
 
@@ -136,7 +135,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 ## 从普通分页查关联存在条件
 
-用 `../nowui-test/apps/exists/tsconfig.json` 和 `src/main.ts` 生成计划。按根操作查 `uses`，或用 `paging.span` 反查该页的投影、筛选、关联和排序。沿每处 `exists.span` 可单查这次 `whereExists` 使用的外键和谓词。比较式和字段各有原行，分别保存在 `span` 和 `reference`。
+用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按根操作查 `uses`，或用 `paging.span` 反查该页的投影、筛选、关联和排序。沿每处 `exists.span` 可单查这次 `whereExists` 使用的外键和谓词。比较式和字段各有原行，分别保存在 `span` 和 `reference`。
 
 - 同一操作内，`exists.index` 相同的条件必须由同一条可见子项满足。两次调用的下标不同，即使用相同外键，也允许由不同子项满足。每组至少一项，连同普通筛选合计最多 64 项。
 - `exists.rowModelIds` 标明需要行权限的父、子模型。两端关联键见 `join.from` 和 `join.to`。谓词需要 filter 用途。仅参与关联或筛选的子项字段不会变成 read 投影。Graph 不据此判定某次请求已经获权。
@@ -145,7 +144,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 ## 从返回字段查单行、键集和限量读取
 
-独立读取应用使用 `../nowui-test/apps/reads/tsconfig.json` 和入口 `src/main.ts`。按操作查询后，取 `bounded.resultSpan` 或 `origin.execute` 作为源码起点，可反查投影别名、原模型字段、条件与排序。授权按原字段检查。三个读取方式都不计算总数。
+独立读取应用使用 对应应用的 `tsconfig.json` 和入口 `src/main.ts`。按操作查询后，取 `bounded.resultSpan` 或 `origin.execute` 作为源码起点，可反查投影别名、原模型字段、条件与排序。授权按原字段检查。三个读取方式都不计算总数。
 
 | `bounded.bound.kind` | 读取依据 | 同版执行记录 |
 | --- | --- | --- |
@@ -157,7 +156,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 ## 从原项查创建和删除
 
-独立写入应用使用 `../nowui-test/apps/writes/tsconfig.json` 和同一入口 `src/main.ts`。用该应用实际生成的计划和同一构建的记录查询。例如第二个父项的第一个子项用下列起点。
+独立写入应用使用 对应应用的 `tsconfig.json` 和同一入口 `src/main.ts`。用该应用实际生成的计划和同一构建的记录查询。例如第二个父项的第一个子项用下列起点。
 
 ```json
 {"operationId":"操作身份","traceId":"追踪号","inputPath":[1,0]}
@@ -237,7 +236,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 ## 从按合计排序的全局前几组查来源
 
-用 `../nowui-test/apps/totals/tsconfig.json` 和 `src/main.ts` 生成计划。按根操作或返回位置查 `aggregateQuery`。沿 `aggregate.whereSpan`、`groupSpan`、`limitSpan` 分别回到筛选、分组和决定前几组的排序。
+用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按根操作或返回位置查 `aggregateQuery`。沿 `aggregate.whereSpan`、`groupSpan`、`limitSpan` 分别回到筛选、分组和决定前几组的排序。
 
 - `aggregate.rowModelId` 是获准贡献行所属的模型。分组键本身直接返回，需要 read。用外键分组不读取它指向的模型。条件需要 filter，键与合计来源列各需 aggregate 和 order。
 - `orderSource` 指向本操作中同一份合计或分组键。先按合计降序，再按键升序。按计数位置查贡献行的筛选和分组依据。计数与非空普通整数合计按非空 Int64 交付，线上使用十进制字符串。Graph 不把合计别名当作物理列。
@@ -264,7 +263,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --samples samples.jsonl \
 
 ## 反查外键角色、组合唯一和普通索引
 
-用 `../nowui-test/apps/links/tsconfig.json` 和 `src/main.ts` 生成计划。按 `modelId` 查模型，可用同模型的 `fieldId` 限定某个字段及其参与的组合。字段与组合共用同一分页预算。省略核验编号时只查声明。
+用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按 `modelId` 查模型，可用同模型的 `fieldId` 限定某个字段及其参与的组合。字段与组合共用同一分页预算。省略核验编号时只查声明。
 
 ```sh
 node packages/graph/dist/cli.js graph --plan links.plan.json --reports reports.jsonl \
@@ -280,13 +279,13 @@ node packages/graph/dist/cli.js graph --plan links.plan.json --reports reports.j
 
 ### 从空值条件查保护范围
 
-用 `../nowui-test/apps/runs/tsconfig.json` 和 `src/main.ts` 生成计划。按 `GroupRun` 的 `groupId` 或 `endedAt` 字段身份都能查到同一条件唯一组。`predicate.span` 指向 `row.endedAt === null`，`predicate.fieldSpan` 指向 `row.endedAt`。这两个位置和 `endedAt` 声明都可反查 `keyPredicate`。投影保留 `instant` 和可空性，Graph 不采集实际时间值。
+用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按 `GroupRun` 的 `groupId` 或 `endedAt` 字段身份都能查到同一条件唯一组。`predicate.span` 指向 `row.endedAt === null`，`predicate.fieldSpan` 指向 `row.endedAt`。这两个位置和 `endedAt` 声明都可反查 `keyPredicate`。投影保留 `instant` 和可空性，Graph 不采集实际时间值。
 
 仅在 `endedAt` 为空的行中核对 `groupId` 唯一。核验按 `isNull` 与本模型的可空字段身份匹配。若同列改为全表唯一，查 `unique.additional` 和 `partialUnique.unconfirmed`。条件唯一不能证明全表唯一、充当外键目标或作为 `.one()` 的依据。
 
 ### 从枚举键查到投影和语句
 
-用 `../nowui-test/apps/values/tsconfig.json` 和 `src/main.ts` 生成计划。沿用同一构建的 `revision` 和 `buildId`。以下为 `roots` 中的一个起点。
+用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。沿用同一构建的 `revision` 和 `buildId`。以下为 `roots` 中的一个起点。
 
 ```json
 {"modelId":"模型身份","fieldId":"枚举字段身份","enumKey":"甲"}
@@ -298,7 +297,7 @@ node packages/graph/dist/cli.js graph --plan links.plan.json --reports reports.j
 
 ### 反查小数精度、金额和币种
 
-用 `../nowui-test/apps/decimals/tsconfig.json` 和 `src/main.ts` 生成计划。按 `modelId` 和 `fieldId` 查原字段。小数的 `decimal.precision` 和 `decimal.scale` 分别表示总位数和固定小数位数。普通小数 `fraction` 没有币种绑定。
+用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按 `modelId` 和 `fieldId` 查原字段。小数的 `decimal.precision` 和 `decimal.scale` 分别表示总位数和固定小数位数。普通小数 `fraction` 没有币种绑定。
 
 - 从金额或币种字段都可查 `currencyBindings`。每项给出金额字段、币种字段和原字符串字面量的 `span`。按该位置或任一字段声明查 `currencyBinding`，可区分共用同一币种的多个金额。
 - 从上述位置或两侧投影反查 `currencyProjection`。本例 `price` 和 `secondPrice` 分别来源于 `amount` 和 `secondAmount`，共用的 `unit` 来源于 `currencyCode`。金额用途的 `currencyPaths` 指向同一读取阶段、同一关联角色下的币种用途。各列都须单独取得读取权限。
