@@ -2,6 +2,7 @@
 use crate::{Catalog, Result, bounded, command::MAX_BATCH_ITEMS, error, field, input, query};
 use nowui_ir::{
     Action, ApiPlan, Command, CommandResult, Direction, FieldKind, Insert, Model, ReadBackSites,
+    SourceSpan,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -42,7 +43,7 @@ pub fn created(
     output: &input::CommandOutput,
 ) -> Result<CommandResult> {
     let result = compile(catalog, model, output, parent.max_items, None)?;
-    check(model, &result, parent.max_items, &parent.key, None)?;
+    check_created(model, parent, &result)?;
     Ok(result)
 }
 
@@ -50,6 +51,7 @@ pub fn updated(
     catalog: &Catalog,
     model: &Model,
     command: &Command,
+    execute: &SourceSpan,
     read: &input::ReadBack,
 ) -> Result<CommandResult> {
     if read.input_key != command.key.input {
@@ -63,13 +65,7 @@ pub fn updated(
         return Err(error(&read.key.span, "回读只能按刚更新的同一模型主键筛选"));
     }
     let result = compile(catalog, model, &read.output, command.max_items, Some(read))?;
-    check(
-        model,
-        &result,
-        command.max_items,
-        &command.key.field,
-        Some(&command.version.field),
-    )?;
+    check_updated(model, command, execute, &result)?;
     Ok(result)
 }
 
@@ -81,48 +77,82 @@ fn valid_name(name: &str) -> bool {
 pub fn check_plan(plan: &ApiPlan) -> Result<()> {
     let models: HashMap<_, _> = plan.models.iter().map(|m| (&m.name, m)).collect();
     for op in &plan.operations {
-        let (model, result, required, key, version) = match &op.action {
-            Action::Create(c) => {
-                let parent = &c.parent;
-                (
-                    &parent.model,
-                    &c.result,
-                    parent.max_items,
-                    &parent.key,
-                    None,
-                )
-            }
-            Action::Command(c) => {
-                let Some(result) = c.result.as_deref() else {
-                    continue;
-                };
-                if c.recovery.is_some() {
-                    return Err(error(&result.span, "当前带结果的更新不支持回执"));
-                }
-                (
-                    &c.model,
-                    result,
-                    c.max_items,
-                    &c.key.field,
-                    Some(c.version.field.as_str()),
-                )
-            }
-            _ => continue,
+        let table = |name: &String| {
+            models
+                .get(name)
+                .copied()
+                .filter(|m| m.module_id == op.module_id && op.service_calls.is_empty())
+                .ok_or_else(|| error(&op.span, "结果只支持根命令直接写入本模块的模型"))
         };
-        if !op.service_calls.is_empty() {
-            return Err(error(&result.span, "服务转调不支持交付命令结果"));
+        match &op.action {
+            Action::Create(c) => check_created(table(&c.parent.model)?, &c.parent, &c.result)?,
+            Action::Command(c) => {
+                if let Some(result) = &c.result {
+                    check_updated(table(&c.model)?, c, &op.execute, result)?;
+                }
+            }
+            _ => {}
         }
-        let table = models
-            .get(model)
-            .filter(|m| m.module_id == op.module_id)
-            .ok_or_else(|| error(&result.span, "找不到根命令所在模块的结果模型"))?;
-        check(table, result, required, key, version)?;
     }
     Ok(())
 }
 
+fn check_created(model: &Model, parent: &Insert, result: &CommandResult) -> Result<()> {
+    if result.order_by.is_some() || result.read_back.is_some() {
+        return Err(error(&result.span, "创建按原父项交付，不能追加读回或排序"));
+    }
+    check_array(model, result, parent.max_items, &parent.key, None)
+}
+
+fn check_updated(
+    model: &Model,
+    command: &Command,
+    execute: &SourceSpan,
+    result: &CommandResult,
+) -> Result<()> {
+    if command.recovery.is_some() {
+        return Err(error(&result.span, "当前带结果的更新不支持回执"));
+    }
+    let (Some(order), Some(read)) = (&result.order_by, &result.read_back) else {
+        return Err(error(&result.span, "更新须同时保留主键升序和读回位置"));
+    };
+    let steps = [
+        execute,
+        &read.input_key_span,
+        &read.key_span,
+        &order.span,
+        &order.field.span,
+        &read.execute,
+        &result.return_span,
+    ];
+    if steps
+        .iter()
+        .any(|s| s.file != execute.file || s.start >= s.end)
+        || steps.windows(2).any(|pair| pair[0].end > pair[1].start)
+    {
+        return Err(error(
+            &result.return_span,
+            "命令须能依次定位更新、收集键、筛选、排序、读取和返回",
+        ));
+    }
+    let source = &order.field;
+    if source.model != model.name || source.via.is_some() || source.field != command.key.field {
+        return Err(error(&source.span, "更新结果须按本次更新的主键排序"));
+    }
+    if order.direction != Direction::Asc {
+        return Err(error(&order.span, "更新结果须按主键升序排列"));
+    }
+    check_array(
+        model,
+        result,
+        command.max_items,
+        &command.key.field,
+        Some(&command.version.field),
+    )
+}
+
 /// 创建的 key 对象只有原名主键。更新的具名行可以改用公开别名，必须有主键和新版本。
-fn check(
+fn check_array(
     model: &Model,
     result: &CommandResult,
     required: u32,
@@ -137,42 +167,6 @@ fn check(
             &result.span,
             "结果数组容量须覆盖全部原项且不超过 100 项",
         ));
-    }
-    match (&result.order_by, &result.read_back, version) {
-        (None, None, None) => {}
-        (Some(order), Some(read), Some(_)) => {
-            let steps = [
-                &read.input_key_span,
-                &read.key_span,
-                &order.span,
-                &read.execute,
-                &result.return_span,
-            ];
-            if steps
-                .iter()
-                .any(|s| s.file != result.return_span.file || s.start >= s.end)
-                || steps.windows(2).any(|pair| pair[0].end > pair[1].start)
-            {
-                return Err(error(
-                    &result.return_span,
-                    "命令读回须能依次定位收集键、筛选、排序、读取和返回",
-                ));
-            }
-            let source = &order.field;
-            if source.model != model.name
-                || source.via.is_some()
-                || source.field != key
-                || order.direction != Direction::Asc
-            {
-                return Err(error(&order.span, "更新结果须按本次更新的主键升序排列"));
-            }
-        }
-        _ => {
-            return Err(error(
-                &result.span,
-                "创建按原父项交付，更新须同时保留主键升序和读回位置",
-            ));
-        }
     }
     let mut has_key = false;
     let mut has_version = false;

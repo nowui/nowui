@@ -190,13 +190,10 @@ pub fn update(
         span: command.span.clone(),
     };
     if let Some(read) = &command.result {
-        if !optional || compiled.recovery.is_some() {
-            return Err(error(
-                &read.output.return_span,
-                "当前只有无回执的直接更新可以交付结果",
-            ));
+        if !optional {
+            return Err(error(&read.output.return_span, "互斥分支不能交付更新结果"));
         }
-        let result = crate::command_result::updated(catalog, model, &compiled, read)?;
+        let result = crate::command_result::updated(catalog, model, &compiled, execute, read)?;
         compiled.result = Some(Box::new(result));
     }
     Ok(compiled)
