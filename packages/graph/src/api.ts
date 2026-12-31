@@ -34,6 +34,7 @@ type Site =
   | { role: "field"; declaration: FieldOrigin }
   | { role: "foreignKey"; from: FieldOrigin; to: FieldOrigin }
   | { role: "keyGroup"; group: KeyGroup; memberIndex?: number }
+  | { role: "keyPredicate"; group: Extract<KeyGroup, { kind: "partialUnique" }> }
   | { role: "operation" | "execute" | "source" | "page" | "batch" | "bound" | "result"; operation: OperationOrigin }
   | { role: "use"; operation: OperationOrigin; use: ApiUse }
   | { role: "groupStep"; operation: OperationOrigin; step: string }
@@ -114,6 +115,10 @@ export class ApiGraph {
         group.fields.forEach(({ field, span }, memberIndex) => {
           this.#bind({ role: "keyGroup", group, memberIndex }, field.span, span)
         })
+        if (group.kind === "partialUnique") {
+          const { span, fieldSpan, field } = group.predicate
+          this.#bind({ role: "keyPredicate", group }, span, fieldSpan, field.span)
+        }
       }
     }
 
@@ -279,7 +284,9 @@ export class ApiGraph {
         const field = root.fieldId === undefined ? undefined : entry.byId.get(text(root.fieldId))
         if (root.fieldId !== undefined && !field) return { kind: "gap", reason: "field-not-found" }
         const fields = field ? [field] : [...entry.fields.values()]
-        const groups = field ? entry.keyGroups.filter(g => g.fields.some(m => m.field === field)) : entry.keyGroups
+        const groups = field ? entry.keyGroups.filter(group =>
+          group.fields.some(member => member.field === field) ||
+          group.kind === "partialUnique" && group.predicate.field === field) : entry.keyGroups
         const id = root.verificationId
         const verified = id ? protection(buildId, targetDigest, id, checks.get(id), [entry])
           : { kind: "gap" as const, reason: "static-only" }

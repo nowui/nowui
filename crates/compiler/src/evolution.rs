@@ -9,10 +9,10 @@ pub use migration::Migration;
 pub use projection::{Delivery, compare_candidates};
 
 use nowui_ir::{
-    Action, ApiPlan, Condition, FieldKind, FieldRef, KeyGroup, Model, OrderBy, Projection,
-    ReadBound, SourceSpan,
+    Action, ApiPlan, Condition, FieldKind, FieldRef, KeyGroup, KeyPredicate, Model, OrderBy,
+    Projection, ReadBound, SourceSpan,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -168,6 +168,7 @@ impl<'a> Usage<'a> {
 fn key_groups(groups: &[KeyGroup]) -> Vec<Vec<&str>> {
     let mut keys: Vec<_> = groups
         .iter()
+        .filter(|group| group.predicate.is_none())
         .map(|group| {
             group
                 .fields
@@ -178,6 +179,42 @@ fn key_groups(groups: &[KeyGroup]) -> Vec<Vec<&str>> {
         .collect();
     keys.sort_unstable();
     keys
+}
+
+// 结构摘要与核验报告共用同一种条件描述，不比较文件位置。
+#[derive(Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+struct PartialUnique {
+    fields: Vec<String>,
+    predicate: Predicate,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Predicate {
+    IsNull { field_id: String },
+}
+
+fn partial_unique(model: &Model) -> Vec<PartialUnique> {
+    let mut conditions = Vec::new();
+    for group in &model.unique {
+        let Some(KeyPredicate::IsNull { field_id, .. }) = &group.predicate else {
+            continue;
+        };
+        conditions.push(PartialUnique {
+            fields: group.fields.iter().map(|f| f.field_id.clone()).collect(),
+            predicate: Predicate::IsNull {
+                field_id: field_id.clone(),
+            },
+        });
+    }
+    conditions.sort_unstable();
+    conditions
 }
 
 fn index(plan: &ApiPlan) -> Index {
@@ -457,9 +494,14 @@ fn index(plan: &ApiPlan) -> Index {
             ("provider", json!(model.module_id)),
         ]);
         for (kind, groups) in [("unique", &model.unique), ("indexes", &model.indexes)] {
-            if !groups.is_empty() {
-                entry.properties.insert(kind, json!(key_groups(groups)));
+            let keys = key_groups(groups);
+            if !keys.is_empty() {
+                entry.properties.insert(kind, json!(keys));
             }
+        }
+        let partial = partial_unique(model);
+        if !partial.is_empty() {
+            entry.properties.insert("partialUnique", json!(partial));
         }
         for field in &model.fields {
             let entry = item(&mut index, "field", &field.id, &field.span);

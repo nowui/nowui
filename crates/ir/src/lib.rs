@@ -57,7 +57,7 @@ pub struct Model {
     pub name: String,
     pub table: String,
     pub fields: Vec<Field>,
-    /// 声明的无条件唯一组合。目标库是否已保护写入由运行时另验。
+    /// 声明的唯一组合。带条件时只保护满足条件的行，实际写入保护另验。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unique: Vec<KeyGroup>,
     /// 普通索引只描述访问路径，不提供唯一性证明。
@@ -66,12 +66,30 @@ pub struct Model {
     pub span: SourceSpan,
 }
 
-/// 每个内层数组对应一组，成员顺序按声明保留。
+/// 无条件组定位到内层数组，条件唯一组定位到整个对象。成员按声明顺序保留。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyGroup {
     pub fields: Vec<KeyMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicate: Option<KeyPredicate>,
     pub span: SourceSpan,
+}
+
+/// 仅用于模型的条件唯一组合。字段身份属于同一模型。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum KeyPredicate {
+    IsNull {
+        field_id: String,
+        span: SourceSpan,
+        field_span: SourceSpan,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +124,8 @@ pub enum FieldKind {
     Text,
     Integer,
     Boolean,
+    /// UTC 瞬时，保留六位微秒。只有声明可空时才允许真实空值。
+    Instant,
     Version,
 }
 

@@ -1,5 +1,5 @@
 //! 由授权方提供一次发布核对的只读资料。匹配只能证明输入相互一致。
-use super::key_groups;
+use super::{PartialUnique, key_groups, partial_unique};
 use nowui_ir::{ApiPlan, KeyGroup, Model};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -53,6 +53,7 @@ struct Protection {
     table: String,
     fields: BTreeMap<String, String>,
     unique: Option<Vec<Vec<String>>>,
+    partial_unique: Option<Vec<PartialUnique>>,
     indexes: Option<Vec<Vec<String>>>,
     #[serde(default)]
     index_differences: Vec<String>,
@@ -65,6 +66,13 @@ fn matches_groups(groups: &[KeyGroup], confirmed: &[Vec<String>]) -> bool {
     let mut actual: Vec<_> = confirmed.iter().map(Vec::as_slice).collect();
     actual.sort_unstable();
     actual.into_iter().eq(key_groups(groups))
+}
+
+fn matches_partial(model: &Model, confirmed: &[PartialUnique]) -> bool {
+    let expected = partial_unique(model);
+    let mut actual: Vec<_> = confirmed.iter().collect();
+    actual.sort_unstable();
+    actual.into_iter().eq(&expected)
 }
 
 fn known_index_fields(model: &Model, keys: &[Vec<String>]) -> bool {
@@ -90,6 +98,7 @@ impl Verification {
         let mut pending: BTreeMap<_, _> = previous.models.iter().map(|m| (&m.id, m)).collect();
         let mut differences: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         let mut protected = !pending.is_empty() && self.blocked_operations.is_empty();
+        let mut partial_unknown = false;
         let mut index_unknown = false;
         let mut index_review = false;
         for report in &self.models {
@@ -109,6 +118,13 @@ impl Verification {
                 Some(keys) => matches_groups(&model.unique, keys),
                 None => !grouped,
             };
+            match &report.partial_unique {
+                Some(keys) if !matches_partial(model, keys) => protected = false,
+                None if model.unique.iter().any(|g| g.predicate.is_some()) => {
+                    partial_unknown = true
+                }
+                _ => {}
+            }
             if model.table != report.table
                 || model.fields.len() != report.fields.len()
                 || model
@@ -130,8 +146,17 @@ impl Verification {
                 _ => {}
             }
         }
-        if !protected || !pending.is_empty() {
+        if pending
+            .values()
+            .any(|m| m.unique.iter().any(|g| g.predicate.is_some()))
+        {
+            partial_unknown = true;
+        }
+        if !protected || partial_unknown || !pending.is_empty() {
             blockers.push("protectionUnconfirmed");
+        }
+        if partial_unknown {
+            blockers.push("partialUniqueCoverageUnknown");
         }
         if index_unknown
             || pending

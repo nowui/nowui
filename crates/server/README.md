@@ -45,13 +45,21 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 **唯一约束和普通索引**
 
-`init` 在空验收空间内按声明顺序建无条件 `UNIQUE` 和普通 B-tree 索引，行身份仍由一个主键确定。每组限本模型 1 到 [32 个键列](https://www.postgresql.org/docs/19/limits.html)，只接受非空持久字段，排除系统版本。主键、唯一约束和普通索引之间不允许完全同序的重复组。写入遇到唯一冲突时返回 409，不输出冲突值。
+`init` 在空验收空间内按声明顺序建无条件 `UNIQUE`、部分唯一索引和普通 B-tree 索引，行身份仍由一个主键确定。每组限本模型 1 到 [32 个键列](https://www.postgresql.org/docs/19/limits.html)，只接受非空持久字段，排除系统版本。同一条件下，主键、唯一约束和普通索引之间不允许完全同序的重复组。写入遇到唯一冲突时返回 409，不输出冲突值。
 
 核验从 [约束](https://www.postgresql.org/docs/19/catalog-pg-constraint.html) 和 [支撑索引](https://www.postgresql.org/docs/19/catalog-pg-index.html) 读取实际键序、角色、覆盖范围、检查时点、有效性和默认比较规则。只把与部署表、列身份一致的有效键组映射回本模型字段 ID。主键单独核对，`INCLUDE` 列不计入键。
 
 - `models[].unique` 和 `models[].indexes` 分别记录核实的无条件唯一约束和普通索引。外层为集合，内层按实际键序排列。字段缺失表示此类证据不完整，`[]` 表示已查且没有符合条件的组。
 - 缺少必要唯一保护、额外的唯一限制或无法确认写入安全时，`differences` 说明阻断原因。普通索引不提供唯一保护。
 - 单纯增减普通索引或改变键序时，`indexDifferences` 单列差异，未发现差异时省略。此类差异不改变写入保护、存量验证或操作准入。索引存在不说明查询选用它或成本已达标。
+
+**条件唯一与瞬时时间**
+
+条件唯一仅支持本模型可空字段的 `=== null`。数据库生成 `CREATE UNIQUE INDEX … WHERE … IS NULL`。核验按[索引对表和列的依赖](https://www.postgresql.org/docs/19/catalog-pg-depend.html)锁定实际条件列，并逐字核对 [PostgreSQL 反解的完整谓词](https://www.postgresql.org/docs/19/functions-info.html)。取反、附加条件和列身份不符都不能证明原条件仍生效。
+
+`models[].partialUnique` 单独记录条件唯一组。每项的 `fields` 按键序列出永久字段 ID，`predicate.kind` 为 `isNull`，`predicate.fieldId` 是条件字段的永久 ID。缺失表示证据不足，`[]` 表示查过且没有相符类型的组。此处只能证明写入保护的覆盖范围。外键仍只引用主键，单行查询仍按完整主键匹配，优化器是否采用索引需另验。
+
+瞬时值使用 [`timestamptz(6)`](https://www.postgresql.org/docs/19/datatype-datetime.html)。输入只接受 `YYYY-MM-DDTHH:mm:ss.ffffffZ`，年份限 0001 到 9999。驱动以带时区的时间类型绑定，查询和写入回读统一按 UTC [输出六位微秒](https://www.postgresql.org/docs/19/functions-formatting.html)。可空字段才允许显式 `null`。创建时省略带空值默认的字段才使用默认值，更新时省略字段保留原值。
 
 请求从进入服务到数据库准入只记录实际到达的位置。旧记录若既无状态也无报告编号，原因未知。状态、编号和放行结论互相矛盾时应报告证据冲突，不从 HTTP 状态码补推。
 

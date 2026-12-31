@@ -4,7 +4,7 @@ import { protection, reportsOnly } from "../dist/protection.js"
 import { inputPaths, writeColumns, writeItem } from "../dist/write-trace.js"
 import { collectRecords, execution } from "../dist/trace.js"
 import { explain } from "../dist/explain.js"
-import { keyEvidence, keyGroups } from "../dist/keys.js"
+import { keyEvidence, keyGroups, partialEvidence } from "../dist/keys.js"
 
 // 仅验证记录核对规则。合成反例不能作为数据库执行或性能证据。
 const target = {
@@ -207,6 +207,19 @@ test("主键和两类组合共用同序去重，每组最多 32 列", () => {
   assert.equal(read([ids.slice(0, 32)], []).length, 1)
   assert.throws(() => read([], [ids]), /32 列/)
   assert.equal(keyEvidence([ids], "index", [], fields).reason, "invalid-key-evidence")
+})
+
+test("同一键的条件改到另一个可空字段时分别列出原声明和本次核验", () => {
+  const span = { file: "model.ts", start: 1, end: 2 }
+  const fields = new Map(["id", "a", "b"].map(id => [id, { id, nullable: id !== "id" }]))
+  const predicate = fieldId => ({ kind: "isNull", fieldId })
+  const observed = fieldId => ({ fields: ["id"], predicate: predicate(fieldId) })
+  const rule = { fields: [{ fieldId: "id", span }], span, predicate: { ...predicate("a"), span, fieldSpan: span } }
+  const groups = keyGroups({ unique: [rule] }, "model", fields, "pk")
+  assert.deepEqual(partialEvidence([observed("b")], groups, fields), {
+    kind: "checked", matched: [], unconfirmed: [observed("a")], additional: [observed("b")],
+  })
+  assert.throws(() => keyGroups({ indexes: [rule] }, "model", fields, "pk"), /条件唯一/)
 })
 
 test("同一报告的外层组合换序仍可复用，组内顺序改变则冲突", () => {

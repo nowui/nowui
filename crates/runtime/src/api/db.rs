@@ -141,6 +141,17 @@ impl Drop for Lease {
     }
 }
 
+// 查询和写入后的逐项核对共用同一编码。显式指定 UTC，保留六位微秒和 SQL NULL。
+pub(super) fn json_value(column: &str, field: &Field) -> String {
+    match field.kind {
+        FieldKind::Version => format!("{column}::text"),
+        FieldKind::Instant => {
+            format!(r#"to_char({column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#)
+        }
+        _ => column.to_owned(),
+    }
+}
+
 // 仅在进程内保留 SQL 和绑定。执行记录与独立采样共用这一份生成结果。
 pub(super) struct BoundSql {
     pub sql: String,
@@ -201,7 +212,18 @@ impl Bindings {
                 values.iter().map(|v| v.as_bool()).collect::<Vec<_>>(),
                 Type::BOOL_ARRAY,
             ),
-            _ => self.push_array(
+            FieldKind::Instant => {
+                let times = values
+                    .iter()
+                    .map(|value| match value {
+                        Value::Null if field.nullable => Ok(None),
+                        Value::String(text) => super::input::instant(text).map(Some),
+                        _ => Err(Error::Input),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                self.push_array(times, Type::TIMESTAMPTZ_ARRAY)
+            }
+            FieldKind::Text => self.push_array(
                 values
                     .iter()
                     .map(|v| v.as_str().map(str::to_owned))
@@ -222,6 +244,25 @@ impl Bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driver_keeps_microseconds_and_real_nulls() {
+        use super::super::input::instant;
+        use tokio_postgres::types::FromSql;
+
+        let values = vec![
+            Some(instant("0001-01-01T00:00:00.000000Z").unwrap()),
+            Some(instant("1999-12-31T23:59:59.999999Z").unwrap()),
+            None,
+            Some(instant("2000-01-01T00:00:00.000000Z").unwrap()),
+            Some(instant("9999-12-31T23:59:59.999999Z").unwrap()),
+        ];
+        let mut bytes = Default::default();
+        let kind = Type::TIMESTAMPTZ_ARRAY;
+        values.to_sql(&kind, &mut bytes).unwrap();
+        let decoded = Vec::<Option<time::UtcDateTime>>::from_sql(&kind, &bytes).unwrap();
+        assert_eq!(values, decoded);
+    }
 
     #[test]
     fn changed_target_stops_old_and_new_connections_in_the_pool() {

@@ -12,7 +12,7 @@ use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
     admission::Admission,
-    db::{Bindings, BoundSql},
+    db::{Bindings, BoundSql, json_value},
     field,
     filter::RowFilters,
     input::{self, Object},
@@ -63,12 +63,7 @@ pub(super) struct ProjectionSql {
 
 pub(super) fn json_entry(column: &str, field: &Field, name: &str, params: &mut Bindings) -> String {
     let key = params.push(name.to_owned(), Type::TEXT);
-    let cast = if field.kind == FieldKind::Version {
-        "::text"
-    } else {
-        ""
-    };
-    format!("{key}, {column}{cast}")
+    format!("{key}, {}", json_value(column, field))
 }
 
 impl ProjectionSql {
@@ -219,7 +214,12 @@ impl Api {
                 {
                     select.bindings.push(input::key(&s)?, Type::UUID)
                 }
-                Value::String(s) => select.bindings.push(s, Type::TEXT),
+                Value::String(s) if field.kind == FieldKind::Instant => {
+                    select.bindings.push(input::instant(&s)?, Type::TIMESTAMPTZ)
+                }
+                Value::String(s) if field.kind == FieldKind::Text => {
+                    select.bindings.push(s, Type::TEXT)
+                }
                 Value::Bool(b) => select.bindings.push(b, Type::BOOL),
                 Value::Number(n) => select
                     .bindings

@@ -28,7 +28,7 @@ function selection(reader: Reader, entry: ts.ExportAssignment) {
   return selected
 }
 
-function moduleInput(bindings: Bindings, declarations: Declaration[], selected: Map<string, ts.Identifier>) {
+async function moduleInput(bindings: Bindings, declarations: Declaration[], selected: Map<string, ts.Identifier>) {
   const reader = new Reader(bindings)
   const classes = []
   const sets = []
@@ -67,7 +67,7 @@ function moduleInput(bindings: Bindings, declarations: Declaration[], selected: 
   const models = []
   const contracts = []
   for (const declaration of classes) {
-    const result = readClass(reader, declaration)
+    const result = await readClass(reader, declaration)
     if (result.kind === "model") models.push(result.model)
     else contracts.push(result.contract)
   }
@@ -99,7 +99,7 @@ export async function readApplication(project: Project, root: string, entry: str
   const groups = []
   for (const [directory, declarations] of scopes) {
     const owner = bindings.workspace.packages.get(directory)!
-    const { groups: declared, ...scope } = moduleInput(bindings, declarations, selected)
+    const { groups: declared, ...scope } = await moduleInput(bindings, declarations, selected)
     groups.push(...declared)
     modules.push({ moduleId: owner.identity.id, ...scope })
   }

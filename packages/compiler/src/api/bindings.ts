@@ -34,6 +34,18 @@ export class Bindings {
     return key(symbol)
   }
 
+  // Values<F> 的映射属性可能没有声明位置。沿本行的实际类型参数 F 找回模型字段。
+  async rowField(access: ts.PropertyAccessExpression) {
+    const member = this.#nodes.get(access.name)
+    const checker = this.project.checker
+    const row = await checker.getTypeAtLocation(access.expression)
+    const args = await row?.getAliasTypeArguments()
+    check(member && args?.length === 1, access, "无法确认条件中行字段的所属模型")
+    const field = await checker.getPropertyOfType(args[0]!, member.name)
+    check(field?.declarations.length === 1, access, "无法确认条件中字段的原始声明")
+    return key(field)
+  }
+
   isBuiltinMap(node: ts.Node) {
     return ts.isIdentifier(node) && this.#builtinMaps.has(this.symbol(node))
   }

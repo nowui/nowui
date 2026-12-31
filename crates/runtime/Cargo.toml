@@ -7,7 +7,8 @@ rust-version.workspace = true
 [dependencies]
 nowui-ir = { path = "../ir" }
 deadpool-postgres = "=0.15.0"
-tokio-postgres = { version = "=0.7.19", features = ["with-serde_json-1", "with-uuid-1"] }
+tokio-postgres = { version = "=0.7.19", features = ["with-serde_json-1", "with-uuid-1", "with-time-0_3"] }
+time = { version = "=0.3.55", features = ["macros", "parsing"] }
 tokio = { version = "=1.55.1", features = ["time", "sync"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.158", features = ["raw_value"] }
