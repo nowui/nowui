@@ -5,8 +5,9 @@ use super::{
 };
 use nowui_ir::{
     Action, AggregateOrderKind, AggregateQuery, ApiPlan, Assignment, BoundedQuery, Command,
-    CommandResult, Direction, Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Operation,
-    Operator, OrderBy, Page, Projection, ReadBound, VariantCommand, quote_identifier as quote,
+    CommandResult, Direction, Field, FieldDefault, FieldKind, KeyPredicate, MAX_SAFE_INTEGER,
+    Model, Operation, Operator, OrderBy, Page, Projection, ReadBound, SourceSpan, UniqueMatch,
+    VariantCommand, quote_identifier as quote,
 };
 use serde_json::{Value, value::RawValue};
 use std::collections::{HashMap, HashSet};
@@ -82,7 +83,53 @@ fn validate_versioned_batch(
     Ok(())
 }
 
-fn validate_bound(table: &Model, query: &BoundedQuery) -> Result<()> {
+fn validate_unique_one(
+    table: &Model,
+    matches: &[UniqueMatch],
+    predicate: Option<&KeyPredicate>,
+    group_span: &SourceSpan,
+) -> Result<()> {
+    let minimum = if predicate.is_some() { 1 } else { 2 };
+    if !(minimum..=32).contains(&matches.len()) {
+        return Err(Error::Plan);
+    }
+    if let Some(column) = keys::null_field(table, predicate)? {
+        decimal::reject_non_projection(column)?;
+    }
+    let mut ids = HashSet::new();
+    for key in matches {
+        let field = keys::by_id(table, &key.field_id)?;
+        if field.kind != FieldKind::Reference
+            || field.nullable
+            || field.name != key.input
+            || !valid_name(&key.input)
+            || !ids.insert(&field.id)
+        {
+            return Err(Error::Plan);
+        }
+    }
+    // 等值条件可交换顺序。若两组仅键序不同，也不能凭源码位置任选一组。
+    let mut groups = table.unique.iter().filter(|group| {
+        group.fields.len() == ids.len()
+            && group
+                .fields
+                .iter()
+                .all(|member| ids.contains(&member.field_id))
+            && keys::null_id(group.predicate.as_ref()) == keys::null_id(predicate)
+    });
+    let group = groups.next().ok_or(Error::Plan)?;
+    let declaration = group.fields.iter().map(|member| &member.field_id);
+    if groups.next().is_some()
+        || !declaration.eq(matches.iter().map(|key| &key.field_id))
+        || &group.span != group_span
+    {
+        return Err(Error::Plan);
+    }
+    Ok(())
+}
+
+fn validate_bound(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Result<()> {
+    let table = action_model(plan, op, &query.model)?;
     let pk = primary_key(table)?;
     if !valid_name(&query.result)
         || !valid_projection(&query.projection, &[])
@@ -117,6 +164,15 @@ fn validate_bound(table: &Model, query: &BoundedQuery) -> Result<()> {
                 && valid_name(&key.input)
                 && last.is_none()
                 && query.result_max_items.is_none()
+        }
+        ReadBound::UniqueOne {
+            keys,
+            predicate,
+            group_span,
+            ..
+        } => {
+            validate_unique_one(table, keys, predicate.as_ref(), group_span)?;
+            op.service_calls.is_empty() && last.is_none() && query.result_max_items.is_none()
         }
         ReadBound::KeySet {
             key,
@@ -422,7 +478,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         match &op.action {
             Action::AggregateQuery(q) => validate_aggregate(plan, op, q)?,
             Action::BoundedQuery(q) => {
-                validate_bound(action_model(plan, op, &q.model)?, q)?;
+                validate_bound(plan, op, q)?;
                 validate_read(plan, &q.projection, &q.order_by)?;
             }
             Action::Query(q) => {
@@ -593,7 +649,7 @@ fn table_sql(table: &Model) -> Result<String> {
     let mut indexes = Vec::new();
     for group in &table.unique {
         let columns = keys::columns(table, group)?;
-        if let Some(field) = keys::null_field(table, group)? {
+        if let Some(field) = keys::null_field(table, group.predicate.as_ref())? {
             let column = quote(&field.column);
             indexes.push(format!(
                 "CREATE UNIQUE INDEX ON {name} ({columns}) WHERE {column} IS NULL"

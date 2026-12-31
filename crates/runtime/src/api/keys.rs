@@ -6,6 +6,10 @@ use std::collections::{BTreeSet, HashSet};
 
 type Groups = BTreeSet<Vec<String>>;
 
+pub(super) fn by_id<'a>(table: &'a Model, id: &str) -> Result<&'a Field> {
+    table.fields.iter().find(|f| f.id == id).ok_or(Error::Plan)
+}
+
 fn members<'a>(table: &'a Model, group: &KeyGroup) -> Result<Vec<&'a Field>> {
     // PostgreSQL 标准构建每个索引至多 32 个键。
     if !(1..=32).contains(&group.fields.len()) {
@@ -14,11 +18,7 @@ fn members<'a>(table: &'a Model, group: &KeyGroup) -> Result<Vec<&'a Field>> {
     let mut fields = Vec::new();
     let mut seen = HashSet::new();
     for member in &group.fields {
-        let field = table
-            .fields
-            .iter()
-            .find(|field| field.id == member.field_id)
-            .ok_or(Error::Plan)?;
+        let field = by_id(table, &member.field_id)?;
         if field.nullable || field.kind.is_system() || !seen.insert(&field.id) {
             return Err(Error::Plan);
         }
@@ -35,15 +35,21 @@ pub(super) fn columns(table: &Model, group: &KeyGroup) -> Result<String> {
         .join(", "))
 }
 
-pub(super) fn null_field<'a>(table: &'a Model, group: &KeyGroup) -> Result<Option<&'a Field>> {
-    let Some(KeyPredicate::IsNull { field_id, .. }) = &group.predicate else {
+pub(super) fn null_id(predicate: Option<&KeyPredicate>) -> Option<&str> {
+    predicate.map(|KeyPredicate::IsNull { field_id, .. }| field_id.as_str())
+}
+
+pub(super) fn null_field<'a>(
+    table: &'a Model,
+    predicate: Option<&KeyPredicate>,
+) -> Result<Option<&'a Field>> {
+    let Some(field_id) = null_id(predicate) else {
         return Ok(None);
     };
-    let column = table
-        .fields
-        .iter()
-        .find(|f| &f.id == field_id && f.nullable && !f.kind.is_system())
-        .ok_or(Error::Plan)?;
+    let column = by_id(table, field_id)?;
+    if !column.nullable || column.kind.is_system() {
+        return Err(Error::Plan);
+    }
     Ok(Some(column))
 }
 
@@ -58,7 +64,7 @@ pub(super) fn validate(table: &Model, primary: &Field) -> Result<()> {
             .into_iter()
             .map(|field| &field.id)
             .collect();
-        let condition = null_field(table, group)?.map(|f| &f.id);
+        let condition = null_field(table, group.predicate.as_ref())?.map(|f| &f.id);
         if !seen.insert((ids, condition)) {
             return Err(Error::Plan);
         }
