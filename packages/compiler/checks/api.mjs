@@ -2027,7 +2027,9 @@ test("唯一组读取拒绝不完整、同形错源、重复、歧义和额外�
   const original = readFileSync(path, "utf8")
   const left = "row.sourceId === input.sourceId"
   const right = "row.targetId === input.targetId"
+  const longName = "x".repeat(64)
   for (const [from, to, fragment] of [
+    [/\bitem\b/g, longName, longName + ": Field.object(GroupLinkWebReadRow, { nullable: true })"],
     [" && " + right, "", left],
     ["GroupLink.fields.sourceId", "GroupLink.fields.targetId", "targetId"],
     ["input.sourceId", "input.targetId", "input.targetId"],
@@ -2070,6 +2072,7 @@ test("重读唯一组计划时重新核对外键目标、键序、适用条件�
     [bound => { bound.keys.reverse() }, /成员顺序/],
     [bound => { bound.keys[0].fieldId = bound.keys[1].fieldId }, /同名的非空直接外键/],
     [bound => { bound.groupSpan.start++ }, /声明位置/],
+    [(bound, model, action) => { action.result = "x".repeat(64) }, /结果字段名/],
     [(bound, model, action) => { action.projection[0].field.via = "sourceId" }, /直接投影/],
   ]) rejectUniqueEdit(copy, pair, edit, reason)
   const partial = plan(join(copy, "apps/runs"))
