@@ -1,7 +1,7 @@
 import type { CalendarKind, calendarDecoder } from "./calendar.js"
 import type { decodeDecimal } from "./decimal.js"
 import { checkSize, readResponse } from "./json.js"
-import { booleanValue, currency, data, enumValue, integer, invalid, key, plain, text } from "./wire.js"
+import { booleanValue, currency, data, enumValue, integer, invalid, key, plain, queryErrors, text } from "./wire.js"
 
 export type Filter = { name: string, optional: true, nullable: false } & (
   | { kind: "boolean" }
@@ -37,11 +37,6 @@ export type Output = { name: string, fields: Field[] } & (
 
 type Query = { operationId: string, input: Input, output: Output }
 type Send = (operationId: string, buildId: string, body: string) => Promise<Response>
-
-export const errors = {
-  INVALID_INPUT: 400, LIMIT: 413, FORBIDDEN: 403, BUILD_MISMATCH: 409,
-  DATABASE_UNVERIFIED: 503, OVERLOADED: 503, EXECUTION_FAILED: 500
-}
 
 const offsetLimit = Symbol()
 
@@ -167,7 +162,7 @@ function knownCode<Code extends string>(codes: Record<Code, number>, code: strin
   return Object.hasOwn(codes, code)
 }
 
-type Failure = (code: keyof typeof errors | "CONFLICT" | "COMMIT_UNKNOWN", outcome?: "committed") => Error
+type Failure = (code: keyof typeof queryErrors | "CONFLICT" | "COMMIT_UNKNOWN", outcome?: "committed") => Error
 export type Call = (input: unknown, failure: Failure) => Promise<unknown>
 
 export function queries(buildId: string, send: Send, decoders: Decoders = {}) {
@@ -179,12 +174,12 @@ export function queries(buildId: string, send: Send, decoders: Decoders = {}) {
     } catch (error) {
       throw failure(error === offsetLimit ? "LIMIT" : "INVALID_INPUT")
     }
-    let code: keyof typeof errors
+    let code: keyof typeof queryErrors
     try {
       const response = await send(query.operationId, buildId, encoded.body)
       const body = await readResponse(response)
       if (response.status === 200) return decode(query.output, body, encoded.page, decoders)
-      code = rejected(errors, response.status, body)
+      code = rejected(queryErrors, response.status, body)
     } catch {
       code = "EXECUTION_FAILED"
     }

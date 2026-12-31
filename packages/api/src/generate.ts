@@ -107,6 +107,7 @@ function entry({ context, operations }: Candidate) {
     const factory = reading ? "queries" : "commands"
     const runtime = reading ? "client.js" : "submit.js"
     files.add(runtime)
+    if (!reading) files.add("error-codes.js")
     imports.push(`import { ${bind} } from "@nowui/api-host"`, `import { ${factory} } from "./${runtime}"`)
     const times = fields.map(f => f.kind).filter(isCalendarKind)
     if (times.length) {

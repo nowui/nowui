@@ -7,6 +7,23 @@ function unexpected() {
   assert.fail("SDK 不应执行声明中的回调")
 }
 
+test("额外错误码按原文核对，不能重复或冒用框架错误", () => {
+  const response = Response({ label: Field.text({ maxLength: 10 }) })
+  const declare = errors => api.query({ errors, response, execute: unexpected })
+  const valid = ["INCOMPLETE_GROUP", "A", "A1_".repeat(21)]
+  assert.deepEqual(declare(valid).errors, valid)
+  assert.throws(() => declare(["A", "A"]), TypeError)
+  for (const code of [
+    "", "bad_case", "1A", "_A", "Ａ", "A\n", "A".repeat(64), null, ["OK"],
+    "INVALID_INPUT", "LIMIT", "FORBIDDEN", "BUILD_MISMATCH", "DATABASE_UNVERIFIED",
+    "OVERLOADED", "EXECUTION_FAILED", "CONFLICT", "COMMIT_UNKNOWN", "CANCELLED"
+  ]) {
+    assert.throws(() => declare([code]), TypeError)
+    assert.throws(() => api.command({ errors: [code], execute: unexpected }), TypeError)
+    assert.throws(() => api.fail(code), TypeError)
+  }
+})
+
 test("关系延迟绑定，字段收紧不改变创建默认值，系统字段受保护", () => {
   class Entry extends Model({
     entryId: Field.primaryKey(),

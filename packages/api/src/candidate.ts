@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto"
 import type { CalendarKind } from "./calendar.js"
-import { errors, type Field, type Filter, type Input, type Output, type Page } from "./client.js"
+import type { Field, Filter, Input, Output, Page } from "./client.js"
+import { commandErrors } from "./error-codes.js"
 import { maxBytes, parseBody } from "./json.js"
-import { commandErrors, type Batch, type Result } from "./submit.js"
-import { integer, isText } from "./wire.js"
+import type { Batch, Result } from "./submit.js"
+import { integer, isText, queryErrors } from "./wire.js"
 
 export const calendarNames = {
   dateOnly: "DateOnly", timeOnly: "TimeOnly", localDateTime: "LocalDateTime", instant: "Instant"
@@ -236,7 +237,7 @@ function operationOf(value: unknown) {
   check(!["request", "InputOf", "OutputOf", "ErrorOf", "isApiError", "default", "then"].includes(name),
     "操作名称与公开入口冲突")
   const codes = value.errors
-  const known = Object.keys(value.kind === "command" ? commandErrors : errors)
+  const known = Object.keys(value.kind === "command" ? commandErrors : queryErrors)
   check(Array.isArray(codes) && codes.length === known.length && known.every((code, i) => codes[i] === code),
     "错误合同与当前客户端不符")
   if (value.kind === "command") {
