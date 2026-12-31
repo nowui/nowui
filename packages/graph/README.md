@@ -30,6 +30,26 @@ pnpm --filter @nowui/graph run test
 NOWUI_TEST=../nowui-test node --test packages/graph/checks/api.mjs
 ```
 
+### 独立安装 Compiler 与 Graph
+
+下面沿用[编译器的独立工具目录](../compiler/README.md#安装到独立工具目录)。两个包都从本地安装。工具目录自己的 pnpm 配置让 Graph 也使用这份编译器包。保留 `bin`、`node_modules` 和内部链接，同平台换目录后更新 PATH。
+
+```sh
+tool="$(mktemp -d)"
+mkdir "$tool/bin"
+cp target/debug/nowui-compiler "$tool/bin/"
+pnpm --filter @nowui/compiler pack --pack-destination "$tool"
+pnpm --filter @nowui/graph pack --pack-destination "$tool"
+(
+  cd "$tool"
+  printf '%s\n' '{"private":true,"dependencies":{"@nowui/compiler":"file:./nowui-compiler-0.0.1.tgz","@nowui/graph":"file:./nowui-graph-0.0.1.tgz"}}' > package.json
+  printf '%s\n' 'overrides:' '  "@nowui/compiler": "file:./nowui-compiler-0.0.1.tgz"' > pnpm-workspace.yaml
+  pnpm install --ignore-scripts
+)
+export PATH="$tool/bin:$tool/node_modules/.bin:$PATH"
+nowui lint --api --tsconfig "$config" --entry src/main.ts
+```
+
 ## 从应用选用查到操作集合
 
 每份计划单独建立索引。将下面的占位值替换为该计划的版本、构建标识和包的永久身份。
