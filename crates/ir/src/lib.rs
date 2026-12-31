@@ -1,11 +1,13 @@
 //! 编译器、Server 和 Graph 共用的 API 计划。计划内按模型名和字段名引用，
 //! 跨版本核对使用声明的永久身份。table 和 column 为原名转换的单数 snake_case，
 //! 不附加前后缀，保持未加引号的原值。生成 SQL 时逐个引用标识符，包括保留字。
+mod aggregate;
 mod assembly;
 mod bounded;
 mod grouped;
 mod writes;
 
+pub use aggregate::{AggregateOrderBy, AggregateOrderKind, AggregateQuery};
 pub use assembly::{
     Application, Assembly, GroupMember, ImportSite, OperationGroup, Package, ServiceCall,
 };
@@ -113,6 +115,7 @@ pub struct Operation {
 pub enum Action {
     Query(Query),
     BoundedQuery(Box<BoundedQuery>),
+    AggregateQuery(Box<AggregateQuery>),
     GroupedQuery(Box<GroupedQuery>),
     Command(Command),
     Create(Box<Create>),
