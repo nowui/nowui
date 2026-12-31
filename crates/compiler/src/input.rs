@@ -53,6 +53,15 @@ pub struct Contract {
     pub factory: String,
     pub span: SourceSpan,
     pub fields: Vec<Parameter>,
+    pub page: Option<PageOptions>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageOptions {
+    pub default_page_size: Option<u32>,
+    pub max_page_size: u32,
+    pub span: SourceSpan,
 }
 
 #[derive(Deserialize)]
