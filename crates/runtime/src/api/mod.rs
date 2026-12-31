@@ -1,0 +1,134 @@
+//! 只执行编译器提供的 ApiPlan。所有输入值经校验后以参数传入 PostgreSQL。
+mod access;
+mod db;
+mod input;
+mod read;
+mod setup;
+mod trace;
+mod write;
+
+pub use access::Grant;
+pub use db::Database;
+pub use trace::{Outcome, Trace};
+
+use crate::{BatchExecutor, BatchLimits, Rejection};
+use deadpool_postgres::Pool;
+use nowui_ir::{Action, ApiPlan, Field, FieldKind, Model};
+use serde_json::Value;
+use std::time::Duration;
+
+pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Input,
+    Forbidden,
+    Conflict,
+    Limit,
+    Busy,
+    CommitUnknown,
+    Database,
+    Plan,
+}
+type Result<T> = std::result::Result<T, Error>;
+
+impl From<tokio_postgres::Error> for Error {
+    fn from(error: tokio_postgres::Error) -> Self {
+        match error.code().map(|code| code.code()) {
+            Some("40P01" | "40001") => Error::Conflict,
+            Some("55P03" | "57014") => Error::Busy,
+            _ => Error::Database,
+        }
+    }
+}
+
+fn model<'a>(plan: &'a ApiPlan, name: &str) -> Result<&'a Model> {
+    plan.models
+        .iter()
+        .find(|m| m.name == name)
+        .ok_or(Error::Plan)
+}
+
+fn field<'a>(model: &'a Model, name: &str) -> Result<&'a Field> {
+    model
+        .fields
+        .iter()
+        .find(|f| f.name == name)
+        .ok_or(Error::Plan)
+}
+
+fn primary_key(model: &Model) -> Result<&Field> {
+    model
+        .fields
+        .iter()
+        .find(|f| f.kind == FieldKind::PrimaryKey)
+        .ok_or(Error::Plan)
+}
+
+pub struct Api {
+    plan: ApiPlan,
+    pool: Pool,
+    budget: BatchExecutor,
+}
+
+impl Api {
+    pub fn new(plan: ApiPlan, database: Database) -> Result<Self> {
+        setup::validate(&plan)?;
+        let max_bytes = (plan.max_request_bytes as usize).min(MAX_REQUEST_BYTES);
+        let budget = BatchExecutor::new(BatchLimits {
+            max_items: input::MAX_ITEMS,
+            max_bytes,
+            max_concurrent_batches: db::CONNECTIONS,
+            max_in_flight_bytes: max_bytes * db::CONNECTIONS,
+        })
+        .map_err(|_| Error::Plan)?;
+        Ok(Self {
+            plan,
+            pool: database.pool()?,
+            budget,
+        })
+    }
+
+    pub fn plan(&self) -> &ApiPlan {
+        &self.plan
+    }
+
+    pub async fn execute(
+        &self,
+        grant: &Grant,
+        body: &[u8],
+        trace: &mut Trace,
+    ) -> Result<Option<Value>> {
+        if trace.build_id != self.plan.build_id || grant.operation_id != trace.operation_id {
+            return Err(Error::Forbidden);
+        }
+        let operation = self
+            .plan
+            .operations
+            .iter()
+            .find(|op| op.id == grant.operation_id)
+            .ok_or(Error::Forbidden)?;
+        if body.len() > self.plan.max_request_bytes as usize || body.len() > MAX_REQUEST_BYTES {
+            return Err(Error::Limit);
+        }
+        let rows = input::split(
+            &operation.action,
+            std::str::from_utf8(body).map_err(|_| Error::Input)?,
+        )?;
+        trace.input_count = rows.len();
+        let work = self.budget.run(&rows, |rows| async {
+            match &operation.action {
+                Action::Query(query) => self.page(query, grant, rows[0], trace).await.map(Some),
+                Action::Command(command) => {
+                    self.update(command, grant, rows, trace).await.map(|_| None)
+                }
+            }
+        });
+        match tokio::time::timeout(Duration::from_secs(8), work).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(Rejection::TooManyItems | Rejection::TooManyBytes)) => Err(Error::Limit),
+            Err(_) if trace.outcome == Outcome::Unknown => Err(Error::CommitUnknown),
+            _ => Err(Error::Busy),
+        }
+    }
+}
