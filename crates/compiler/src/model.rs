@@ -71,7 +71,12 @@ fn check_values(field: &Field) -> Result<()> {
     }
     if matches!(
         field.kind,
-        FieldKind::Instant | FieldKind::Int64 | FieldKind::Enum
+        FieldKind::DateOnly
+            | FieldKind::TimeOnly
+            | FieldKind::LocalDateTime
+            | FieldKind::Instant
+            | FieldKind::Int64
+            | FieldKind::Enum
     ) {
         if field.min.is_some() || field.max_length.is_some() || field.references.is_some() {
             return Err(error(

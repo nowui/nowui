@@ -92,6 +92,13 @@ impl<'a> Structure<'a> {
     }
 }
 
+fn time_kind(value: &Value) -> bool {
+    matches!(
+        value.as_str(),
+        Some("dateOnly" | "timeOnly" | "localDateTime" | "instant")
+    )
+}
+
 fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
     if !matches!(change.entity, "model" | "field") {
         return None;
@@ -206,6 +213,11 @@ fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
             "ownershipChanged",
             true,
             "先明确原归属、新归属及每项数据的迁移映射。",
+        ),
+        "kind" if time_kind(before) || time_kind(after) => (
+            "conversionRequired",
+            true,
+            "核对日期、钟点、本地日期时间和瞬时的取值范围、精度与转换规则。不得推断时区、补入当天日期或截断微秒。",
         ),
         _ => (
             "conversionRequired",

@@ -1126,7 +1126,7 @@ test("当前 PostgreSQL 目标允许 32 个索引键，超过时指出第一个�
   assert.equal(text.slice(error.span.start, error.span.end), "fields.n32")
 })
 
-test("瞬时字段沿用普通投影和集合写入，创建缺项须有默认值，更新可独立省略", t => {
+test("四类时间字段沿用普通投影和集合写入，创建缺项须有默认值，更新可独立省略", t => {
   const copy = copyProject(t, ["apps/writes"])
   const project = join(copy, "apps/writes")
   const modelFile = join(copy, "modules/inventory/model/item.ts")
@@ -1136,15 +1136,18 @@ test("瞬时字段沿用普通投影和集合写入，创建缺项须有默认�
   function setType(type) {
     writeFileSync(modelFile, item.replace("Field.text({ maxLength: 200, nullable: true, default: null })", type))
   }
-  for (const [type, nullable, initial] of [
-    ["Field.instant()", false, null],
-    ["Field.instant({ nullable: true })", true, null],
-    ["Field.instant({ nullable: true, default: null })", true, "null"],
+  for (const [kind, settings, nullable, initial] of [
+    ["instant", "", false, null],
+    ["instant", "{ nullable: true }", true, null],
+    ["instant", "{ nullable: true, default: null }", true, "null"],
+    ["dateOnly", "", false, null],
+    ["timeOnly", "{ nullable: true }", true, null],
+    ["localDateTime", "{ nullable: true, default: null }", true, "null"],
   ]) {
-    setType(type)
+    setType(`Field.${kind}(${settings})`)
     const main = plan(copy)
     const field = main.models.find(m => m.name === "Item").fields.find(f => f.name === "memo")
-    assert.deepEqual([field.kind, field.nullable, field.default], ["instant", nullable, initial])
+    assert.deepEqual([field.kind, field.nullable, field.default], [kind, nullable, initial])
     const query = main.operations.find(op => op.name === "itemWebList").action
     assert.equal(query.projection.find(p => p.name === "memo").field.field, field.name)
     const update = main.operations.find(op => op.name === "itemWebUpdate").action
@@ -1153,7 +1156,7 @@ test("瞬时字段沿用普通投影和集合写入，创建缺项须有默认�
     writeFileSync(requestFile, optional ? request : request.replace("memo.optional()", "memo"))
     const create = plan(project).operations.find(op => op.action.kind === "create").action
     assert.equal(create.child.values.find(v => v.field === field.name).optional, optional)
-    if (optional) candidate(t, main, approval(main, [page]), /瞬时字段/)
+    if (optional) candidate(t, main, approval(main, [page]), /字段尚未核准客户端交付/)
   }
   setType("Field.instant({ nullable: true })")
   const [missing] = failure(project, "source").diagnostics
