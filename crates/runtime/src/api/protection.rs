@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio_postgres::Client;
 
-use super::{Api, Error, Result, Trace, db::Lease};
+use super::{Api, Error, Result, Trace, db::Lease, model, primary_key};
 
 type Catalog = BTreeMap<String, Value>;
 
@@ -19,6 +19,8 @@ pub struct Report {
     target_digest: String,
     checked_at: String,
     snapshot: String,
+    #[serde(skip)]
+    trigger_revisions: BTreeMap<String, Value>,
     pub blocked_operations: BTreeSet<String>,
     models: Vec<Protection>,
 }
@@ -171,7 +173,50 @@ impl Api {
         Ok(())
     }
 
-    async fn inspect(&self, client: &Client) -> Result<Report> {
+    // 触发器被关闭再开启，外键的 convalidated 仍可能为真。启动、切换或
+    // 触发器修订变化后，按一批反连接检查存量。正常复核只读目录。
+    async fn check_references(
+        &self,
+        client: &Client,
+        models: &mut [Protection],
+        changed: &BTreeSet<String>,
+    ) -> Result<()> {
+        let mut checks = Vec::new();
+        for (index, source) in self.plan.models.iter().enumerate() {
+            if !models[index].existing_rows_validated {
+                continue;
+            }
+            for fk in &source.fields {
+                let Some(name) = &fk.references else { continue };
+                let target = model(&self.plan, name)?;
+                if !changed.contains(&source.name) && !changed.contains(&target.name) {
+                    continue;
+                }
+                let from = quote_identifier(&source.table);
+                let to = quote_identifier(&target.table);
+                let key = quote_identifier(&fk.column);
+                let parent = quote_identifier(&primary_key(target)?.column);
+                checks.push(format!(
+                    "SELECT {index} WHERE EXISTS (
+                    SELECT FROM {from} s WHERE s.{key} IS NOT NULL AND NOT EXISTS
+                    (SELECT FROM {to} p WHERE p.{parent}=s.{key}))"
+                ));
+            }
+        }
+        if checks.is_empty() {
+            return Ok(());
+        }
+        for row in client.query(&checks.join(" UNION "), &[]).await? {
+            let affected = &mut models[row.try_get::<_, i32>(0)? as usize];
+            affected.existing_rows_validated = false;
+            affected
+                .differences
+                .push("存量存在失去引用目标的外键".into());
+        }
+        Ok(())
+    }
+
+    async fn inspect(&self, client: &Client, previous: Option<&Report>) -> Result<Report> {
         let target_digest = self.target.verify(client).await?;
         let row = client
             .query_one(
@@ -188,17 +233,33 @@ impl Api {
         let expected: Value = row.try_get(2)?;
         let actual = self.catalog(client).await?;
         let mut models = Vec::new();
-        let mut blocked = BTreeSet::new();
+        let mut trigger_revisions = BTreeMap::new();
+        let mut changed = BTreeSet::new();
         for model in &self.plan.models {
             let protection = compare(
                 model,
                 &expected[&model.table],
                 actual.get(&model.table).unwrap_or(&Value::Null),
             );
-            if !protection.differences.is_empty() {
-                blocked.insert(&model.name);
+            let revision = actual
+                .get(&model.table)
+                .map(|table| table["triggerRevisions"].clone())
+                .unwrap_or_default();
+            if previous.and_then(|r| r.trigger_revisions.get(&model.name)) != Some(&revision) {
+                changed.insert(model.name.clone());
+            }
+            if protection.existing_rows_validated {
+                trigger_revisions.insert(model.name.clone(), revision);
             }
             models.push(protection);
+        }
+        self.check_references(client, &mut models, &changed).await?;
+        let mut blocked = BTreeSet::new();
+        for (model, result) in self.plan.models.iter().zip(&models) {
+            if !result.differences.is_empty() {
+                trigger_revisions.remove(&model.name);
+                blocked.insert(&model.name);
+            }
         }
         // 一个操作依赖根模型与实际引用的关联模型。写入也依赖引用方的外键保护。
         let blocked_operations = self
@@ -237,6 +298,7 @@ impl Api {
             target_digest,
             checked_at: row.try_get(3)?,
             snapshot: row.try_get(4)?,
+            trigger_revisions,
             blocked_operations,
             models,
         })
@@ -252,7 +314,7 @@ impl Api {
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
             .start()
             .await?;
-        let report = self.inspect(tx.client()).await?;
+        let report = self.inspect(tx.client(), None).await?;
         tx.commit().await?;
         conn.release();
         Ok(report)
@@ -261,10 +323,13 @@ impl Api {
     /// 先等在途工作结束再释放旧保护。取得表锁之后才建立快照，避免使用等锁前的结论。
     pub async fn refresh(&self) -> Result<Report> {
         let mut admission = self.admission.write().await;
-        if let Some(mut old) = admission.take() {
+        let previous = if let Some(mut old) = admission.take() {
             old.guard.client().batch_execute("ROLLBACK").await?;
             old.guard.release();
-        }
+            Some(old.report)
+        } else {
+            None
+        };
         let mut guard = Lease::acquire(&self.pool).await?;
         let mut tables: Vec<_> = self
             .plan
@@ -281,7 +346,7 @@ impl Api {
             tables.join(", ")
         );
         guard.client().batch_execute(&lock).await?;
-        let report = self.inspect(guard.client()).await?;
+        let report = self.inspect(guard.client(), previous.as_ref()).await?;
         let expires = Instant::now() + Duration::from_secs(4);
         *admission = Some(Admission {
             guard,

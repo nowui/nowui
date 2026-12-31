@@ -22,6 +22,8 @@ pub struct Grant {
     pub join: BTreeSet<String>,
     #[serde(default)]
     pub write: BTreeSet<String>,
+    #[serde(default)]
+    pub aggregate: BTreeSet<String>,
 }
 
 fn row_keys<'de, D: serde::Deserializer<'de>>(

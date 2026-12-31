@@ -102,6 +102,20 @@ async fn main() -> Result<(), &'static str> {
     if settings.build_id != plan.build_id {
         return Err("计划与配置版本不一致");
     }
+    // 仅声明或导入集合不会开通路由。停用应用也不执行数据库初始化。
+    if matches!(mode.as_str(), "init" | "serve")
+        && extra.len() == 1
+        && plan.operations.is_empty()
+        && plan.models.is_empty()
+        && plan
+            .assembly
+            .groups
+            .iter()
+            .all(|group| group.selected_at.is_none() || group.members.is_empty())
+    {
+        eprintln!("应用未选用操作，无需建表或监听端口");
+        return Ok(());
+    }
     let api = Api::new(plan, settings.database).map_err(|_| "计划或数据库配置无效")?;
     if mode == "verify" && extra.is_empty() {
         let report = api

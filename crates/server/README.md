@@ -34,6 +34,23 @@ target/debug/nowui-server serve plan.json private.json grants.json
 运行 `target/debug/nowui-server verify plan.json private.json` 做切换前检查。它在目标库使用只读、可重复读快照，只查计划中的模型和关联对象。标准输出为一条可交给 Graph 的 JSON。必要保护缺失或无法取得完整证据时退出码非零。该命令不修改数据库，也不会把现有表登记成可信基线。
 
 - `init` 只在本轮新建表的事务里写入部署记录。表和列按永久身份映射，主外键、检查约束、唯一索引、触发器、权限和目标连接环境来自实际系统目录。
-- `serve` 先核对启动条件，随后每两秒独立复核。运行记录中的 `verificationId` 关联标准错误流的核对报告。报告含 `buildId`、`targetDigest`、`checkedAt`、`snapshot`、`blockedOperations` 和 `models`。模型分别说明 `newWritesProtected`、`existingRowsValidated` 和 `differences`。报告不含请求值、连接凭据、函数正文或触发器参数。
+- `serve` 先核对启动条件，随后每两秒独立复核。运行记录中的 `verificationId` 关联标准错误流的核对报告。报告含 `buildId`、`targetDigest`、`checkedAt`、`snapshot`、`blockedOperations` 和 `models`。模型分别说明 `newWritesProtected`、`existingRowsValidated` 和 `differences`。触发器修订变化或启动与切换时，还会按关联检查是否存在孤立引用。报告不含请求值、连接凭据、函数正文或触发器参数。
 - 每轮检查使用一条独立连接。先对计划内表取得 `SHARE UPDATE EXCLUSIVE` 锁，再建立快照。业务查询和普通写入仍可并发。复核交接时先等待在途执行结束，再释放旧锁。连接失效、证据过期或保护条件变化时，相关请求返回 503 `DATABASE_UNVERIFIED`。业务 SQL 不扫描系统目录。
 - 目前限单实例隔离验收。该锁会与并发建索引、部分维护操作和另一实例的同类锁冲突。写节点或实例启动时间改变时暂停准入，需另行核实部署。此入口不执行生产迁移或主备切换。
+
+## 分组游标查询
+
+沿用同一 HTTP 入口、编译版本和身份令牌。首屏可传 `{}` 或 `{"pageSize":1}`，后续请求把上一页非空的 `next` 原样作为 `cursor`。游标只在本次服务、同一构建、操作和授权下有效。跨身份、篡改或失效的游标按 400 `INVALID_INPUT` 拒绝。主列表通过 `next` 为 `null` 判断结束。每行的 `hasMore` 只反映本组预览是否完整。计数与整数合计按十进制字符串返回。各次翻页重新检查权限，每一页的读取共用一个只读快照。
+
+示例的 `grants.json` 为这个独立操作提供以下用途。未授予的用途默认拒绝。
+
+| 用途 | 需要的字段或范围 |
+| --- | --- |
+| `rows` | `Group` 和 `Item` 各自的可见主键列表 |
+| `read` | `Group.groupId`、`Group.groupName`、`Item.itemId`、`Item.itemName`、`Item.quantity` |
+| `join` | `Group.groupId`、`Item.groupId` |
+| `filter` | `Item.enabled`、`Item.quantity` |
+| `order` | `Group.groupId`、`Item.quantity`、`Item.itemId` |
+| `aggregate` | `Item.groupId`、`Item.quantity` |
+
+服务记录的 `inputCount` 为 1。空父页只执行 `parentPage`，非空时再执行 `groupTotals` 和 `groupPreview`，按实际顺序写入 `statements[].kind`。三者的 `columns` 分别按声明给出父页投影的源字段名、分组键和求和源字段名、预览投影的源字段名。读操作的两个原项下标数组均为空。缺失应有的汇总或预览时按计划声明的错误拒绝，禁止补零。
