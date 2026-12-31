@@ -1126,6 +1126,117 @@ test("当前 PostgreSQL 目标允许 32 个索引键，超过时指出第一个�
   assert.equal(text.slice(error.span.start, error.span.end), "fields.n32")
 })
 
+test("每个模型保留三列系统字段，结构差异按实际创建和更新职责标明受影响的操作", t => {
+  const copy = copyProject(t, ["apps/writes"])
+  for (const project of [copy, join(copy, "apps/writes")]) {
+    const current = plan(project)
+    assert.equal(current.models.length, 2)
+    const entry = join(project, "src/main.ts")
+    writeFileSync(entry, readFileSync(entry, "utf8").replace(/operations: \[.*\]/, "operations: []"))
+    const report = compare(copy, plan(project), current)
+    assert.ok(report.migration.blockers.includes("manualResolutionRequired"))
+    for (const model of current.models) {
+      const columns = model.fields.slice(-3)
+      assert.deepEqual(columns.map(f => f.column), ["version", "created_at", "updated_at"])
+      assert.deepEqual(columns.map(f => f.kind), ["version", "createdAt", "updatedAt"])
+      for (const field of columns) {
+        assert.equal(field.id, model.id + "/" + field.kind)
+        assert.equal(field.name, field.kind)
+        assert.deepEqual(field.span, model.span)
+        assert.equal(field.nullable, false)
+        assert.equal(field.default, null)
+        if (field.kind === "version") continue
+        const affected = current.operations.filter(({ action }) => action.kind === "create" ||
+          (action.kind === "command" && action.model === model.name && field.kind === "updatedAt"))
+        const index = report.changes.findIndex(change => change.id === field.id)
+        assert.deepEqual(report.changes[index].operationIds, affected.map(op => op.id))
+        const proposal = report.migration.proposals.find(p => p.changeIndex === index)
+        assert.equal(proposal.requiresRule, true)
+        assert.match(proposal.prerequisite, /历史来源和回填规则/)
+      }
+    }
+  }
+})
+
+test("同一投影别名改用另一列系统时间时按身份比较，客户端暂不交付", t => {
+  const copy = copyProject(t, ["apps/reads"])
+  const project = join(copy, "apps/reads")
+  const file = join(copy, "modules/inventory/api/web/item/response/read.ts")
+  const source = readFileSync(file, "utf8")
+  function read(name) {
+    const text = source.replace("version: Item.fields.version", "version: Item.fields.version,\n  recorded: Item.fields." + name)
+    writeFileSync(file, text)
+    const result = plan(project)
+    const op = result.operations.find(op => op.id === top.operationId)
+    const field = op.action.projection.at(-1).field
+    assert.equal(field.field, name)
+    assert.equal(resolve(project, field.span.file), file)
+    assert.equal(text.slice(field.span.start, field.span.end), name)
+    candidate(t, result, approval(result, [{ ...top, output: [...list, "list.recorded"] }]), /瞬时字段/)
+    return result
+  }
+  const before = read("createdAt")
+  const model = before.models.find(m => m.name === "Item")
+  const report = compare(copy, before, read("updatedAt"))
+  assert.equal(report.migration.structureChanged, false)
+  const change = report.changes.find(c => c.id === top.operationId && c.aspect === "output")
+  assert.equal(change.before.at(-1).source.fieldId, model.id + "/createdAt")
+  assert.equal(change.after.at(-1).source.fieldId, model.id + "/updatedAt")
+})
+
+test("系统时间不能重声明、占用物理列名或加入组合，三列系统字段都计入上限", t => {
+  const { project, file, source } = linksProject(t)
+  function insert(names) {
+    const fields = names.map((name, i) =>
+      "  /** @nowuiId 384219bc-f32a-499d-b01d-" + String(i).padStart(12, "0") + " */\n  " + name + ": Field.integer(),\n")
+    writeFileSync(file, source.replace("Model({\n", "Model({\n" + fields.join("")))
+  }
+  for (const [name, column] of [["CreatedAt", "created_at"], ["UpdatedAt", "updated_at"]]) {
+    insert([name])
+    const [error] = failure(project, "source").diagnostics
+    assert.ok(error.message.includes(column))
+    assert.equal(readFileSync(file, "utf8").slice(error.span.start, error.span.end), name + ": Field.integer()")
+  }
+  insert(["createdAt"])
+  assert.ok(failure(project, "source").diagnostics.some(d => resolve(project, d.span.file) === file))
+  writeFileSync(file, source.replace("[[fields.targetId]]", "[[fields.updatedAt]]"))
+  const [member] = failure(project, "source").diagnostics
+  assert.equal(readFileSync(file, "utf8").slice(member.span.start, member.span.end), "updatedAt")
+  // GroupLink 已有主键、两个外键及三列系统字段。
+  const names = Array.from({ length: 64 - 6 }, (_, i) => "n" + i)
+  insert(names)
+  assert.equal(plan(project).models.find(m => m.name === "GroupLink").fields.length, 64)
+  insert([...names, "last"])
+  const [extra] = failure(project, "source").diagnostics
+  assert.match(extra.message, /64 列/)
+  assert.match(readFileSync(file, "utf8").slice(extra.span.start, extra.span.end), /^targetId:/)
+})
+
+test("创建和更新禁止写入系统时间，时间也不能代替旧版本", t => {
+  const copy = copyProject(t, ["apps/writes"])
+  const directory = join(copy, "modules/inventory/api/web")
+  for (const [project, path, from, to, name] of [
+    [join(copy, "apps/writes"), "group/create.ts", "groupName: item.name", "createdAt: item.name, groupName: item.name", "createdAt"],
+    [copy, "item/update.ts", "memo: item.memo", "updatedAt: item.memo, memo: item.memo", "updatedAt"],
+  ]) {
+    const file = join(directory, path)
+    const source = readFileSync(file, "utf8")
+    const edited = source.replace(from, to)
+    writeFileSync(file, edited)
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(resolve(project, error.span.file), file)
+    assert.ok(edited.slice(error.span.start, error.span.end).includes(name))
+    writeFileSync(file, source)
+  }
+  const request = join(directory, "item/request/update.ts")
+  const update = join(directory, "item/update.ts")
+  writeFileSync(request, readFileSync(request, "utf8").replace("Item.fields.version", "Item.fields.updatedAt"))
+  writeFileSync(update, readFileSync(update, "utf8").replace("row.version", "row.updatedAt"))
+  const [guard] = failure(copy, "source").diagnostics
+  assert.match(guard.message, /行键与旧版本/)
+  assert.equal(resolve(copy, guard.span.file), update)
+})
+
 test("四类时间字段沿用普通投影和集合写入，创建缺项须有默认值，更新可独立省略", t => {
   const copy = copyProject(t, ["apps/writes"])
   const project = join(copy, "apps/writes")
@@ -1415,7 +1526,7 @@ test("小数按原字段身份配对币种，公开别名不改变来源，错�
   assert.deepEqual(model.fields.find(f => f.name === "fraction").decimal, { precision: 6, scale: 6 })
   assert.deepEqual(op.action.projection.map(p => [p.name, p.field.field]), [
     ["sampleId", "sampleId"], ["fraction", "fraction"], ["price", "amount"], ["unit", "currencyCode"],
-    ["secondPrice", "secondAmount"], ["version", "version"],
+    ["secondPrice", "secondAmount"], ["version", "version"], ["createdAt", "createdAt"], ["updatedAt", "updatedAt"],
   ])
   candidate(t, baseline, approval(baseline, [{
     operationId: op.id, input: [], output: op.action.projection.map(p => "list." + p.name),
