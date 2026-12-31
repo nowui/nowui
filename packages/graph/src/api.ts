@@ -135,7 +135,7 @@ export class ApiGraph {
     }
     const records = collectRecords("traceId", wanted, traces)
     for (const trace of records.values()) {
-      if (trace?.buildId === buildId && trace.verificationId !== undefined) verifications.add(text(trace.verificationId))
+      if (trace?.buildId === buildId && typeof trace.verificationId === "string") verifications.add(trace.verificationId)
     }
     const checks = collectRecords("verificationId", verifications, reports)
     const results = roots.map((root: ApiQuery["roots"][number]) => {
@@ -173,13 +173,19 @@ export class ApiGraph {
       const observed = root.traceId
         ? execution(entry, buildId, records.get(root.traceId))
         : { kind: "gap" as const, reason: "no-trace-requested" }
-      const id = observed.kind === "execution" && observed.verificationId
-      const verified = id ? protection(buildId, targetDigest, id, checks.get(id),
-        required(this.#dependencies.get(entry.origin.id)), { operationId: entry.origin.id, sqlCount: observed.sqlCount })
-        : { kind: "gap" as const, reason: root.traceId ? "verification-unavailable" : "static-only" }
+      const verify = () => {
+        if (observed.kind === "gap") return root.traceId ? observed : { kind: "gap" as const, reason: "static-only" }
+        const { verificationStatus, verificationAllowed, verificationId, sqlCount } = observed
+        if (verificationStatus === "notReached" || verificationStatus === "unavailable") {
+          return { kind: verificationStatus }
+        }
+        if (!verificationId) return { kind: "gap" as const, reason: "verification-unrecorded" }
+        return protection(buildId, targetDigest, verificationId, checks.get(verificationId),
+          required(this.#dependencies.get(entry.origin.id)), { operationId: entry.origin.id, sqlCount, verificationAllowed })
+      }
       return {
         kind: "operation" as const, membership, ...entry, uses: items,
-        execution: observed, protection: verified, ...next,
+        execution: observed, protection: verify(), ...next,
       }
     })
     return structuredClone({
