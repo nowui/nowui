@@ -2,10 +2,12 @@
 //! 跨版本核对使用声明的永久身份。table 和 column 为原名转换的单数 snake_case，
 //! 不附加前后缀，保持未加引号的原值。生成 SQL 时逐个引用标识符，包括保留字。
 mod assembly;
+mod bounded;
 mod grouped;
 mod writes;
 
 pub use assembly::{Application, Assembly, GroupMember, ImportSite, OperationGroup, Package};
+pub use bounded::{BoundedQuery, ReadBound};
 pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
 };
@@ -104,6 +106,7 @@ pub struct Operation {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
     Query(Query),
+    BoundedQuery(Box<BoundedQuery>),
     GroupedQuery(Box<GroupedQuery>),
     Command(Command),
     Create(Box<Create>),
