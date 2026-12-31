@@ -6,22 +6,8 @@ use nowui_ir::{Assignment, BoundedQuery, FieldKind, Model, ReadBound, SourceSpan
 
 pub const MAX_ROWS: u32 = 100;
 
-fn request_key<'a>(
-    catalog: &'a Catalog,
-    op: &input::Operation,
-    model: &Model,
-    key: &Assignment,
-) -> Result<&'a input::Parameter> {
+fn request_key<'a>(request: &'a input::Contract, key: &Assignment) -> Result<&'a input::Parameter> {
     crate::constraint::check_key(key)?;
-    let primary = field(model, &key.field, &key.span)?;
-    if primary.kind != FieldKind::PrimaryKey {
-        return Err(error(
-            &key.span,
-            "单个字段不能证明唯一或有界，须按查询模型的完整主键匹配",
-        )
-        .suggest("请核对完整主键，或在 one 的同一条 where 中列出全部唯一键及适用条件。"));
-    }
-    let request = catalog.contract(op.request()?, "Request", &op.span)?;
     let parameter = request.parameter(&key.input, &key.input_span)?;
     if request.fields.len() != 1 || parameter.optional {
         return Err(error(&request.span, "按键读取只接受一个必填的键或键集合"));
@@ -36,18 +22,32 @@ fn check_bound(
     source: &input::ReadBound,
 ) -> Result<ReadBound> {
     match source {
-        input::ReadBound::UniqueOne(query) => {
+        input::ReadBound::One(query) => {
             let request = catalog.contract(op.request()?, "Request", &op.span)?;
+            if let [term] = query.keys.as_slice()
+                && query.predicate.is_none()
+                && let column = field(model, &term.field, &term.field_span)?
+                && column.kind == FieldKind::PrimaryKey
+            {
+                let key = Assignment {
+                    field: term.field.clone(),
+                    input: term.input.clone(),
+                    input_span: term.input_span.clone(),
+                    input_constraint: None,
+                    span: term.span.clone(),
+                };
+                let input = request_key(request, &key)?;
+                input.check_source(column, &model.name, false, &key.input_span)?;
+                return Ok(ReadBound::One { key });
+            }
             unique::compile(model, request, query)
         }
-        input::ReadBound::One { key } => {
-            let input = request_key(catalog, op, model, key)?;
-            let primary = field(model, &key.field, &key.span)?;
-            input.check_source(primary, &model.name, false, &key.input_span)?;
-            Ok(ReadBound::One { key: key.clone() })
-        }
         input::ReadBound::KeySet { key } => {
-            let input = request_key(catalog, op, model, key)?;
+            if field(model, &key.field, &key.span)?.kind != FieldKind::PrimaryKey {
+                return Err(error(&key.span, "有界键集合须按查询模型的完整主键匹配"));
+            }
+            let request = catalog.contract(op.request()?, "Request", &op.span)?;
+            let input = request_key(request, key)?;
             let keys = input
                 .keys
                 .as_ref()
