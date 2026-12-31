@@ -58,6 +58,7 @@ fn compile_module(
                 id,
                 name: op.name.clone(),
                 span: op.span.clone(),
+                service_calls: Vec::new(),
                 execute: op.execute.clone(),
                 action,
             },

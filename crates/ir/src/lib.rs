@@ -6,7 +6,9 @@ mod bounded;
 mod grouped;
 mod writes;
 
-pub use assembly::{Application, Assembly, GroupMember, ImportSite, OperationGroup, Package};
+pub use assembly::{
+    Application, Assembly, GroupMember, ImportSite, OperationGroup, Package, ServiceCall,
+};
 pub use bounded::{BoundedQuery, ReadBound};
 pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
@@ -93,11 +95,15 @@ pub enum FieldDefault {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Operation {
+    /// 始终为选中操作的声明模块。执行和授权只认根操作。
     pub module_id: String,
     pub id: String,
     pub name: String,
     pub span: SourceSpan,
-    /// 查询的 page 或命令的 execute 调用位置。
+    /// 从根操作开始，按调用顺序记录。直接读取不产生此字段。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_calls: Vec<ServiceCall>,
+    /// 最终查询或写入的执行位置。
     pub execute: SourceSpan,
     pub action: Action,
 }
