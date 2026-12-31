@@ -62,9 +62,9 @@ function checkField(use: ApiUse, item: Record<string, unknown>, models: Models, 
   const field = use.field
   const local = use.inputConstraint
   if ("default" in item || "createDefault" in item) throw new Error("候选字段不能携带创建默认值")
-  // targetKey 已按所属模块绑定真实主键。返回本行的键值不授予目标表读取权。
-  if (field.kind === "reference" && (!field.targetKey || use.join || use.role !== "read")) {
-    throw new Error("候选外键须直接读取原行并能定位目标主键")
+  // 投影或筛选都只用本行的外键值。targetKey 能定位声明，不授予目标表读取权。
+  if (field.kind === "reference" && (!field.targetKey || use.join || !["read", "filter"].includes(use.role))) {
+    throw new Error("候选外键须直接使用原行字段并能定位目标主键")
   }
   const kind = field.kind === "primaryKey" || field.kind === "reference" ? "uuid" :
     field.system?.valueKind === "instant" ? "instant" : field.kind
@@ -76,7 +76,7 @@ function checkField(use: ApiUse, item: Record<string, unknown>, models: Models, 
   if ("precision" in item || "scale" in item || "currency" in item) throw new Error("只有小数候选能声明精度和币种")
   if ((kind === "instant" || kind === "currency") && use.join) throw new Error("瞬时值和币种候选须直接读取原行")
   if (["uuid", "instant", "dateOnly", "timeOnly", "localDateTime", "currency", "version"].includes(kind)) {
-    if (use.role === "filter" || Object.keys(item).some(key => !["name", "kind", "nullable"].includes(key))) {
+    if (Object.keys(item).some(key => !["name", "kind", "nullable"].includes(key))) {
       throw new Error("键、时间、币种和版本候选的值合同只能包含名称、类型和可空性")
     }
     return
@@ -137,21 +137,26 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   const outputs = group?.outputs ?? totals?.outputs ?? new Map<string, CandidateSource>()
   function checkFields(fields: unknown, uses: Map<string, ApiUse>, prefix = "") {
     const remaining = new Map(uses)
-    for (const raw of list(fields)) {
+    for (const [index, raw] of list(fields).entries()) {
       const item = record(raw)
       const path = prefix + text(item.name)
       const use = remaining.get(path)
       if (!use) throw new Error("候选字段重复或没有同版用途")
       if (use.role === "filter") {
         only(item, ["name", "kind", "nullable", "optional", "maxLength"])
-        if (!use.input?.optional || use.field.nullable || !["boolean", "text"].includes(use.field.kind)) {
-          throw new Error("分页候选只支持可省略的非空布尔或文本筛选")
+        if (use.conditionIndex !== index || !use.input || item.optional !== use.input.optional) {
+          throw new Error(`分页候选筛选 ${path} 的顺序或可省略性不符`)
         }
-        if (item.optional !== true) throw new Error("候选筛选的可省略性不符")
+        // 直接等值、关联和文本包含已在读取分页计划时核对。
+        const { kind, nullable } = use.field
+        const foreign = kind === "reference" && !nullable
+        if (!foreign && kind !== "boolean" && kind !== "text") {
+          throw new Error(`分页候选筛选 ${path} 只支持本表非空外键、布尔和文本`)
+        }
       }
       const currency = typeof item.currency === "string" ? uses.get(prefix + item.currency) : undefined
-      if (command && use.input) {
-        // 批量输入的 optional 已按守卫或赋值核对。字段值合同与返回投影共用。
+      if (use.input) {
+        // 输入是否必填已按用途核对。值类型与可空性继续与投影共用同一套检查。
         const { optional, ...value } = item
         checkField(use, value, models, currency)
       } else checkField(use, item, models, currency)

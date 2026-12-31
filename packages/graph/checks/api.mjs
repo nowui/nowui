@@ -541,26 +541,6 @@ test("按独立批准范围反查正式分页候选，拒绝替换消费方、�
   const candidate = { consumerProjectId, target: client, candidateId }
   const roots = [{ operationId }, { operationId: plan.operations.find(op => op.action.kind === "command").id }]
   const request = { revision, buildId, candidate, roots }
-  // 即使同时修改证据与计划，必填或可空筛选仍超出当前分页候选的能力。
-  for (const required of [true, false]) {
-    const modified = structuredClone(plan)
-    const evidence = structuredClone(verified)
-    const field = evidence.candidate.operations[0].input.fields.find(f => f.name === "enabled")
-    if (required) {
-      const { filters } = modified.operations.find(op => op.id === operationId).action
-      const filter = filters.find(f => f.input === field.name)
-      const inputSpan = filter.inputSpan
-      filter.required = true
-      filter.inputSpan = filter.field.span
-      filter.field.span = inputSpan
-      field.optional = false
-    } else {
-      modified.models.find(m => m.name === "Item").fields.find(f => f.name === field.name).nullable = true
-      field.nullable = true
-    }
-    evidence.evidenceId = digest([modified, evidence.approval, evidence.candidate])
-    assert.throws(() => new ApiGraph(modified, evidence), /分页候选只支持可省略的非空/)
-  }
   const altered = structuredClone(verified)
   altered.approval.operations[0].input.pop()
   altered.evidenceId = digest([plan, altered.approval, altered.candidate])
@@ -590,7 +570,8 @@ test("按独立批准范围反查正式分页候选，拒绝替换消费方、�
   assert.equal(filter.field.maxLength, 80)
   assert.deepEqual(projection.field, filter.field)
   assert.ok(!("inputConstraint" in projection) && !("inputConstraint" in order))
-  assert.equal(op.candidate.contract.input.fields.find(f => f.name === "groupName").maxLength, 40)
+  assert.deepEqual(op.candidate.contract.input.fields.find(f => f.name === "groupName"),
+    { name: "groupName", kind: "text", nullable: false, optional: true, maxLength: 40 })
   assert.equal(op.candidate.contract.output.fields.find(f => f.name === "groupName").maxLength, 80)
   const other = { ...candidate, consumerProjectId: randomUUID() }
   assert.equal(graph.query({ ...request, candidate: other }).results[0].reason, "candidate-mismatch")
@@ -1035,6 +1016,58 @@ test("分页按原位置区分必填和可空筛选，语句只证明条件是�
   const failure = lintApi(join(root, "tsconfig.json"))
   assert.equal(failure.status, 1)
   assert.equal(snippet(failure.output.diagnostics[0].span), "wherePresent")
+})
+
+test("分页候选逐项对应原条件，筛选外键只使用本行，必填与可空分别核对", async () => {
+  await using dir = await mkdtempDisposable(join(target, "filtered-"))
+  const plan = compile(join(sample, "apps/reads"))
+  const { revision, buildId } = plan
+  const approved = join(sample, "client/filtered-scope.json")
+  const file = join(dir.path, "plan.json")
+  const actual = join(dir.path, "candidate.json")
+  writeFileSync(file, JSON.stringify(plan))
+  writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+  const check = lintCandidate(file, approved, actual, 0)
+  const { candidateId, consumerProjectId, target: client } = check.candidate
+  const operationId = plan.operations.find(op => op.name === "itemWebFilteredPage").id
+  const roots = [{ operationId }, { operationId: plan.operations[0].id }]
+  const [page, other] = new ApiGraph(plan, check).query({ revision, buildId, roots,
+    candidate: { candidateId, consumerProjectId, target: client } }).results
+  assert.equal(other.reason, "operation-not-in-candidate")
+  assert.equal(page.candidate.status, "candidate-only")
+  assert.equal(page.execution.reason, "no-trace-requested")
+  assert.deepEqual(page.candidate.contract.input.fields, [
+    { name: "groupId", kind: "uuid", nullable: false, optional: false },
+    { name: "enabled", kind: "boolean", nullable: false, optional: false },
+    { name: "memo", kind: "text", nullable: true, optional: true, maxLength: 200 },
+  ])
+  const filters = page.uses.filter(u => u.role === "filter")
+  for (const use of filters) {
+    const path = page.candidate.input.find(p => p.path === use.input.name)
+    assert.equal(path.source, use.path)
+    assert.deepEqual(path.span, use.input.span)
+  }
+  const [targetKey] = query(plan, filters[0].field.targetKey).results
+  assert.equal(targetKey.origin.name, "Group")
+  assert.equal(targetKey.fields[0].kind, "primaryKey")
+  assert.ok(page.uses.every(use => !use.join && use.field.modelId === page.origin.model.id))
+  // 主键同样是 UUID，不能用它冒充本次筛选的外键。
+  const otherKey = structuredClone(plan)
+  otherKey.operations.find(op => op.id === operationId).action.filters[0].field.field = "itemId"
+  const changed = { ...check, evidenceId: digest([otherKey, check.approval, check.candidate]) }
+  assert.throws(() => new ApiGraph(otherKey, changed), /非空外键/)
+  for (const change of [
+    fields => fields.reverse(),
+    fields => fields[0].targetKey = filters[0].field.targetKey,
+    fields => fields[1].optional = true,
+    fields => fields[2].nullable = false,
+    fields => fields[2].maxLength = 201,
+  ]) {
+    const altered = structuredClone(check)
+    change(altered.candidate.operations[0].input.fields)
+    altered.evidenceId = digest([plan, altered.approval, altered.candidate])
+    assert.throws(() => new ApiGraph(plan, altered), /顺序|合同|可省略性|可空性|长度/)
+  }
 })
 
 test("跨包 Service 从每次调用、实参和形参回到根操作与提供方模型", () => {
