@@ -186,6 +186,21 @@ node packages/graph/dist/cli.js graph --plan plan.json --samples samples.jsonl \
 - `metrics` 保留 PostgreSQL 的节点类型和计量名称。估算行数看 `Plan Rows`。只有 `analyzed` 为真时才查 `Actual Rows` 与 `Actual Loops`。更新仅估算，不代表命中、写入或提交。排序空间单位为 kB，临时块读写另列。父子节点的累计值不能直接相加。缺测值保留未知。
 - 对照固定页长和每组预览上限的不同基数时，按各自样本分查父页、汇总和预览。响应字节只取对应 HTTP 请求的完整记录。独立样本不能证明该请求的库内行为、物理往返或额外开销。
 
+## 反查外键角色、组合唯一和普通索引
+
+用 `../nowui-test/apps/links/tsconfig.json` 和 `src/main.ts` 生成计划。按 `modelId` 查模型，可用同模型的 `fieldId` 限定某个字段及其参与的组合。字段与组合共用同一分页预算。省略核验编号时只查声明。
+
+```sh
+node packages/graph/dist/cli.js graph --plan links.plan.json --reports reports.jsonl \
+  --query '{"revision":"输入版本","buildId":"构建标识","targetDigest":"预期目标摘要","roots":[{"modelId":"模型身份","fieldId":"字段身份","verificationId":"核对标识"}]}'
+```
+
+- `fields` 保留字段身份和列名。外键的 `targetKey` 指向目标模型与主键。用目标主键的声明位置反查 `foreignKey`，从 `from.id` 区分同一目标的不同角色。外键声明本身不能证明查询访问了目标表。
+- `keyGroups` 中的 unique 是组合唯一，index 是普通索引。用内层数组、成员访问或字段声明的源码位置反查 `keyGroup`。成员位置按 `memberIndex` 从零编号。外层组合按集合比较，组内保留声明顺序。改名按所属模型与永久字段身份追溯物理列变化，同名重建不沿用旧身份。
+- `protection.models` 按模型分别给出 `unique` 和 `indexes` 的核对结果。只有同类、同字段身份且列序一致的组合进入 `matched`。`unconfirmed` 是本次未核准的声明，`additional` 是报告中的其他组合。报告中显式空数组表示已核对且无符合组，缺记录为 `key-groups-unrecorded`，重复、外来成员等无效记录为 `invalid-key-evidence`。
+- 必要唯一组合缺证返回 `unique-evidence-missing`。核验报告声称整体保护有效，实际却漏掉声明的唯一组合或存在额外唯一限制时返回 `inconsistent-protection`。两种情况都可查看报告和逐组比对，不给出准入结论。
+- 普通索引差异单独列在 `indexes`，不改写新写入和存量状态。匹配也不能证明唯一性、查询实际选用了该索引或成本达标。当前组合只支持非空持久字段，条件唯一保持阻断。
+
 ## 核对数据库保护
 
 从获准核对的目标部署记录取 `targetDigest`，提供同版执行记录和运行时输出的核对报告。每行一份 JSON，不混入普通服务日志。

@@ -193,8 +193,16 @@ test("回滚后仍区分明确未命中、返回不完整和核对中断，矛�
   assert.equal(inspect().reason, "group-count-mismatch")
 })
 
+test("同一报告的外层组合换序仍可复用，组内顺序改变则冲突", () => {
+  const report = unique => ({ verificationId: "check", models: [{ unique }] })
+  const first = report([["b", "a"], ["c"]])
+  const compare = groups => collectRecords("verificationId", new Set(["check"]), [first, report(groups)]).get("check")
+  assert.equal(compare([["c"], ["b", "a"]]), first)
+  assert.equal(compare([["a", "b"], ["c"]]), null)
+})
+
 test("同次核对分别检查目标、物理映射、写入与存量，未执行不能断言已放行", () => {
-  const model = { origin: { id: "model", table: "t" }, fields: new Map([["x", { id: "field", column: "x" }]]) }
+  const model = { origin: { id: "model", table: "t" }, fields: new Map([["x", { id: "field", column: "x" }]]), keyGroups: [] }
   const item = {
     modelId: "model", table: "t", fields: { field: "x" }, newWritesProtected: true,
     existingRowsValidated: true, differences: [],
