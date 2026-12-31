@@ -174,6 +174,21 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/services/tscon
 
 集合更新未声明回执时，计划中 `recovery` 明确为 `null`。直接更新的 `"receipt"` 只表示恢复要求。当前服务转调不接受该声明，客户端候选不交付命令。两类命令都需要运行时保护提交身份，提交未知时禁止重发。相同键和旧版本的并发更新只允许一次成功，部分命中须整批回滚，任一项缺少用途权限须零写入。这三项需要在授权的数据库环境中另行验证。
 
+## 普通分页中的关联存在条件
+
+```sh
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/exists/tsconfig.json src/main.ts
+```
+
+没有自定义筛选时直接写 `request: Request.page({})`，有自定义筛选时使用具名请求类。两者都能用工厂的第二个参数收紧页长。查询在排序前用 `whereExists` 判断父项是否有满足条件的子项。
+
+- `groupWebSameItem` 调用一次 `.whereExists(Item.fields.groupId, qualifies)`。`qualifies` 返回 `item.enabled && item.quantity > 0`，两个条件必须在同一条可见子项上成立。
+- `groupWebSeparateItems` 分别传入 `isEnabled` 和 `hasQuantity` 调用两次。每次都必须找到匹配的可见子项，允许两次匹配不同的子项。
+
+外键必须非空并指向父模型。具名谓词与分组查询共用同一套检查。计划的 `exists` 按调用顺序保留外键、子项条件和源码位置，没有调用时省略。条件编号先排可选的 `filters`，再逐组展开必需的 `conditions`。每组至少一项，合计最多 64 项。
+
+`diff` 按永久身份比较关联两端、条件字段、运算符、值和分组。当前 `candidate` 与 `diff --scopes` 拒绝包含此类操作的交付范围。父子权限、父项去重、总数与分页共用快照由运行时验证。
+
 ## 分组查询支持范围
 
 游标查询按父模型主键排序。一个具名函数用同一子项的布尔相等、整数相等或大于条件做筛选，可用 `&&` 连接。父页按关联存在入选，空页直接返回。汇总和预览复用同一页内键集合和原筛选函数。子项排序以主键收尾，`takePer` 与响应数组的上限必须相同，范围为 1 至 100。

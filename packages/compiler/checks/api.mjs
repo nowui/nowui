@@ -605,7 +605,7 @@ test("候选拒绝错版本、未选操作、缺失或重复的批准路径及�
   candidate(t, writes, approval(writes, [{ operationId: writes.operations[0].id, input: [], output: [] }]), /回执/)
 })
 
-function compareScopes(copy, before, after, scope, approved) {
+function compareScopes(copy, before, after, scope, approved, rejection) {
   const args = ["diff"]
   for (const [name, contents] of Object.entries({ before, after, scope, approved })) {
     const path = join(copy, name + ".json")
@@ -614,6 +614,12 @@ function compareScopes(copy, before, after, scope, approved) {
     args.push(path)
   }
   const result = spawnSync(compiler, args, { encoding: "utf8", timeout: 30_000 })
+  if (rejection) {
+    assert.equal(result.status, 2, result.stderr)
+    assert.equal(result.stdout, "")
+    assert.match(result.stderr, rejection)
+    return
+  }
   assert.equal(result.status, 0, result.stderr)
   return JSON.parse(result.stdout)
 }
@@ -725,6 +731,7 @@ const page = {
 test("分页候选只交付完整公开路径、可空性、总数精度和实际页长限制", t => {
   const copy = copyProject(t)
   const before = plan(copy)
+  assert.ok(!("exists" in before.operations.find(op => op.id === page.operationId).action))
   const scope = approval(before, [page])
   const value = candidate(t, before, scope)
   assert.doesNotMatch(JSON.stringify(value), /groupId|itemName|itemWebUpdate|groupWebList|"filter"|"orderBy"|"via"/)
@@ -788,4 +795,102 @@ test("分页公开形状未变时，关联两端换身份或筛选条件变化�
   const file = join(directory, "api/web/item/list.ts")
   writeFileSync(file, readFileSync(file, "utf8").replace(".includes(name)", " === name"))
   assert.deepEqual(changes().map(change => change.aspect), ["filter"])
+})
+
+function existsProject(t) {
+  const copy = copyProject(t, ["apps/exists"])
+  const project = join(copy, "apps/exists")
+  const file = join(copy, "modules/inventory/api/web/group/same-item.ts")
+  return { copy, project, file, source: readFileSync(file, "utf8") }
+}
+
+test("关联存在调用逐组保留条件、来源和分页，不向未核准的客户端交付", t => {
+  const { copy, project } = existsProject(t)
+  const baseline = plan(project)
+  assert.deepEqual(baseline, plan(join(sample, "apps/exists")))
+  const [same, separate] = baseline.operations
+  const enabled = ["enabled", "equal", true]
+  const quantity = ["quantity", "greaterThan", 0]
+  const fragment = span => readFileSync(resolve(project, span.file), "utf8").slice(span.start, span.end)
+  for (const [op, groups] of [[same, [[enabled, quantity]]], [separate, [[enabled], [quantity]]]]) {
+    const query = op.action
+    assert.equal(query.model, "Group")
+    assert.deepEqual(query.projection.map(p => [p.name, p.field.field]), [["groupId", "groupId"], ["name", "groupName"]])
+    assert.deepEqual(query.orderBy.map(o => [o.field.field, o.direction]), [["groupId", "asc"]])
+    assert.deepEqual([query.page.defaultPageSize, query.page.maxPageSize], [20, 100])
+    assert.deepEqual(query.filters, [])
+    assert.deepEqual(query.exists.map(g => g.conditions.map(c => [c.field.field, c.comparison, c.value])), groups)
+    for (const group of query.exists) {
+      assert.equal(fragment(group.span), "whereExists")
+      assert.deepEqual([group.foreignKey.model, fragment(group.foreignKey.span)], ["Item", "groupId"])
+      for (const term of group.conditions) assert.equal(fragment(term.field.span), "item." + term.field.field)
+    }
+  }
+
+  const scope = approval(baseline, [{
+    operationId: same.id, input: ["pageIndex", "pageSize"], output: ["list.groupId", "list.name", "total"],
+  }])
+  candidate(t, baseline, scope, /whereExists/)
+  compareScopes(copy, baseline, baseline, scope, scope, /whereExists/)
+})
+
+test("关联存在的差异按主外键、比较值和同项分组核对，忽略位置变化", t => {
+  const { copy, project, file, source } = existsProject(t)
+  const baseline = plan(project)
+  const [same] = baseline.operations
+  const field = (model, name) => baseline.models.find(m => m.name === model).fields.find(f => f.name === name).id
+  function delta(text) {
+    writeFileSync(file, text)
+    const result = compare(copy, baseline, plan(project))
+    assert.equal(result.migration.structureChanged, false)
+    return result.changes
+  }
+
+  assert.deepEqual(delta("\n" + source), [])
+  const [changed] = delta(source.replace("quantity > 0", "quantity === 7"))
+  assert.deepEqual([changed.id, changed.aspect, changed.operationIds], [same.id, "exists", [same.id]])
+  const [group] = changed.after
+  assert.equal(group.parentKey, field("Group", "groupId"))
+  assert.equal(group.foreignKey.fieldId, field("Item", "groupId"))
+  const term = group.conditions[1]
+  assert.deepEqual([term.source.fieldId, term.comparison, term.value], [field("Item", "quantity"), "equal", 7])
+
+  const split = source.replace("item.enabled && ", "")
+    .replace("function qualifies", "function active(row: Item) { return row.enabled }\nfunction qualifies")
+    .replace(".whereExists(", ".whereExists(Item.fields.groupId, active)\n      .whereExists(")
+  const [regrouped] = delta(split)
+  assert.equal(regrouped.aspect, "exists")
+  assert.deepEqual(regrouped.after.map(g => g.conditions.length), [1, 1])
+  assert.deepEqual(regrouped.after.flatMap(g => g.conditions), regrouped.before[0].conditions)
+})
+
+test("无筛选分页拒绝空请求类，关联谓词必须可判定，必需和可选条件共用上限", t => {
+  const { project, file, source } = existsProject(t)
+  function reject(text, fragment, reason) {
+    writeFileSync(file, text)
+    const [error] = failure(project, "source").diagnostics
+    assert.match(error.message, reason)
+    assert.equal(resolve(project, error.span.file), file)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment)
+    return error
+  }
+  const named = source.replace("request: Request.page({})", "request: Filter")
+    .replace("function qualifies", "class Filter extends Request.page({}) {}\nfunction qualifies")
+  const empty = reject(named, "Request.page({})", /空分页请求类/)
+  assert.match(empty.suggestion, /request: Request\.page\(\{\}\)/)
+  reject(source.replace(" && ", " || "), "||", /逻辑与/)
+  reject(source.replace("return item.enabled", "db.update\n  return item.enabled"), "db.update", /间接使用/)
+  writeFileSync(file, source.replace("Request.page({})", "Request.page({}, { defaultPageSize: 5, maxPageSize: 8 })"))
+  const { page } = plan(project).operations[0].action
+  assert.deepEqual([page.defaultPageSize, page.maxPageSize], [5, 8])
+
+  const mixed = named.replace("Request.page({})", "Request.page({ name: Group.fields.groupName.optional() })")
+    .replace(".orderBy(", ".wherePresent(input.name, (row, name) => row.groupName === name)\n      .orderBy(")
+  const terms = count => mixed.replace("item.enabled && item.quantity > 0",
+    Array.from({ length: count }, (_, i) => "item.quantity > " + i).join(" && "))
+  writeFileSync(file, terms(63))
+  const { filters, exists } = plan(project).operations[0].action
+  assert.deepEqual(filters.map(filter => filter.input), ["name"])
+  assert.equal(exists[0].conditions.length, 63)
+  reject(terms(64), "whereExists", /合计最多支持 64 项/)
 })
