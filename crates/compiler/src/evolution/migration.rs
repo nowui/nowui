@@ -6,7 +6,7 @@ use super::{
 use nowui_ir::{ApiPlan, MAX_SAFE_INTEGER};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -170,6 +170,28 @@ fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
             false,
             "核对所有创建入口的缺省语义，禁止用新默认值改写存量。",
         ),
+        "enumValues" => {
+            // 字段类型变化由 kind 的转换提议处理。换键也包含一次删除。
+            let (old, new) = (before.as_array()?, after.as_array()?);
+            let allowed: BTreeSet<_> = new.iter().filter_map(Value::as_str).collect();
+            if old
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|key| !allowed.contains(key))
+            {
+                (
+                    "enumValuesRemoved",
+                    true,
+                    "按原字段身份核实被移除的键。检查存量、在途任务、旧写入者和所有消费者，明确处置规则后再切换。",
+                )
+            } else {
+                (
+                    "enumValuesAdded",
+                    false,
+                    "核对目标库允许的键及所有旧任务和消费者能否接收新增键，单独验证回退条件。",
+                )
+            }
+        }
         "min" | "maxLength" | "nullable" if tightened => (
             "constraintTightened",
             true,

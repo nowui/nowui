@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use nowui_ir::{Field, FieldKind, KeyPredicate, MAX_SAFE_INTEGER, Model, SourceSpan};
+use nowui_ir::{Field, FieldDefault, FieldKind, KeyPredicate, MAX_SAFE_INTEGER, Model, SourceSpan};
 
 use crate::{Result, error, input};
 
@@ -52,7 +52,46 @@ pub fn register(ids: &mut HashSet<String>, id: &str, span: &SourceSpan) -> Resul
     Ok(id)
 }
 
-pub fn check_groups(model: &Model) -> Result<()> {
+fn check_values(field: &Field) -> Result<()> {
+    if field.kind == FieldKind::Enum {
+        if field.enum_values.is_empty() {
+            return Err(error(&field.span, "枚举必须声明至少一个键"));
+        }
+        let mut keys = HashSet::new();
+        for value in &field.enum_values {
+            if value.key.is_empty() || value.key.contains('\0') {
+                return Err(error(&value.span, "枚举键不能为空或含有 U+0000"));
+            }
+            if !keys.insert(&value.key) {
+                return Err(error(&value.span, "同一字段不能重复声明相同的枚举键"));
+            }
+        }
+    } else if !field.enum_values.is_empty() {
+        return Err(error(&field.span, "只有枚举字段可以声明枚举键"));
+    }
+    if matches!(
+        field.kind,
+        FieldKind::Instant | FieldKind::Int64 | FieldKind::Enum
+    ) {
+        if field.min.is_some() || field.max_length.is_some() || field.references.is_some() {
+            return Err(error(
+                &field.span,
+                "该字段不支持整数下限、文本长度或外键目标",
+            ));
+        }
+        if let Some(default) = field.default
+            && !(field.nullable && default == FieldDefault::Null)
+        {
+            return Err(error(&field.span, "该字段仅支持可空时声明 null 创建默认值"));
+        }
+    }
+    Ok(())
+}
+
+pub fn check_model(model: &Model) -> Result<()> {
+    for field in &model.fields {
+        check_values(field)?;
+    }
     if model.unique.is_empty() && model.indexes.is_empty() {
         return Ok(());
     }
@@ -178,16 +217,6 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                 {
                     return Err(error(&field.span, "整数下限超出安全范围"));
                 }
-                FieldKind::Instant
-                    if field.default.is_some()
-                        && !(field.nullable
-                            && matches!(field.default, Some(nowui_ir::FieldDefault::Null))) =>
-                {
-                    return Err(error(
-                        &field.span,
-                        "瞬时字段仅支持可空时声明 null 创建默认值",
-                    ));
-                }
                 FieldKind::Version => return Err(error(&field.span, "version 由系统提供")),
                 _ => {}
             }
@@ -196,6 +225,7 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                 name: field.name.clone(),
                 column,
                 kind: field.kind,
+                enum_values: field.enum_values.clone(),
                 references: field.references.clone(),
                 nullable: field.nullable,
                 max_length: field.max_length,
@@ -213,6 +243,7 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
             name: "version".into(),
             column: "version".into(),
             kind: FieldKind::Version,
+            enum_values: Vec::new(),
             references: None,
             nullable: false,
             max_length: None,
@@ -230,7 +261,7 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
             indexes: model.indexes.clone(),
             span: model.span.clone(),
         };
-        check_groups(&compiled)?;
+        check_model(&compiled)?;
         result.push(compiled);
     }
     Ok(result)

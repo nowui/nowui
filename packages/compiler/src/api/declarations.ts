@@ -24,6 +24,15 @@ function nullableDefault(settings: ReturnType<typeof options>, node: ts.Node) {
   return { nullable, default: initial === null ? "null" : undefined }
 }
 
+function enumValues(node: ts.Node) {
+  check(ts.isArrayLiteralExpression(node) && node.elements.length, node, "枚举需要非空的字符串字面量数组")
+  return node.elements.map(item => {
+    check(ts.isStringLiteral(item), item, "枚举键必须直接写成字符串字面量")
+    check(item.text.isWellFormed(), item, "枚举键不能含孤立的代理码元")
+    return { key: item.text, span: location(item) }
+  })
+}
+
 function modelField(reader: Reader, name: string, node: ts.Node, value: ts.Node) {
   const invocation = call(value)
   const args = invocation.arguments
@@ -50,10 +59,16 @@ function modelField(reader: Reader, name: string, node: ts.Node, value: ts.Node)
       check(min === undefined || typeof min === "number", value, "min 必须是安全整数")
       return { ...field, kind: "integer", min }
     }
+    case "Field.enum": {
+      check(args.length === 1 || args.length === 2, value, "枚举需要键数组和可选的一组约束")
+      const settings = options(args[1], ["nullable", "default"])
+      return { ...field, kind: "enum", enumValues: enumValues(args[0]!), ...nullableDefault(settings, value) }
+    }
+    case "Field.int64":
     case "Field.instant": {
-      check(args.length <= 1, value, "瞬时字段仅支持一组约束")
+      check(args.length <= 1, value, "字段仅支持一组约束")
       const settings = options(args[0], ["nullable", "default"])
-      return { ...field, kind: "instant", ...nullableDefault(settings, value) }
+      return { ...field, kind: factory.slice("Field.".length), ...nullableDefault(settings, value) }
     }
     case "Field.boolean": {
       check(args.length <= 1, value, "布尔字段仅支持一组约束")

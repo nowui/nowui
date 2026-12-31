@@ -151,6 +151,8 @@ fn fields<'a, 'm>(
             }
             FieldKind::Version if !nullable => Value::Version { nullable },
             FieldKind::Instant => return Err("瞬时字段尚未核准客户端交付".into()),
+            FieldKind::Enum => return Err("枚举字段尚未核准客户端交付".into()),
+            FieldKind::Int64 => return Err("模型的 Int64 字段尚未核准客户端交付".into()),
             _ => return Err("尚不支持此输出字段类型".into()),
         };
         fields.push(Field { name, value });
