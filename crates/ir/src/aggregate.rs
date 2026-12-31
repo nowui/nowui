@@ -1,6 +1,25 @@
-//! 在同一授权范围内筛选、分组、排序并限制返回的组数。
+//! 在同一授权范围内按组聚合或对全部入选行做总计。
 use super::{Aggregate, Condition, Direction, FieldRef, SourceSpan};
 use serde::{Deserialize, Serialize};
+
+/// 无分组时始终返回一行。空输入的计数为零，合计为 null。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TotalQuery {
+    pub model: String,
+    pub conditions: Vec<Condition>,
+    pub where_span: SourceSpan,
+    pub count_name: String,
+    pub count_span: SourceSpan,
+    pub sum_name: String,
+    /// 非空普通整数原列。sum.span 指原列，sum_span 指整个合计属性。
+    pub sum: FieldRef,
+    pub sum_span: SourceSpan,
+    pub result: String,
+    pub result_span: SourceSpan,
+    pub result_min_items: u32,
+    pub result_max_items: u32,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -8,7 +27,7 @@ pub struct AggregateQuery {
     pub model: String,
     pub conditions: Vec<Condition>,
     pub where_span: SourceSpan,
-    /// 按非空外键分组。计数和普通整数的合计均为非空 Int64。
+    /// 按非空外键分组。计数非空，合计沿用原列的可空性。
     pub aggregate: Aggregate,
     pub key_name: String,
     pub key_span: SourceSpan,

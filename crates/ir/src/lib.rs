@@ -8,7 +8,9 @@ mod digest;
 mod grouped;
 mod writes;
 
-pub use aggregate::{AggregateOrderBy, AggregateOrderKind, AggregateQuery, Extremum, ExtremumKind};
+pub use aggregate::{
+    AggregateOrderBy, AggregateOrderKind, AggregateQuery, Extremum, ExtremumKind, TotalQuery,
+};
 pub use assembly::{
     Application, Assembly, GroupMember, ImportSite, OperationGroup, Package, ServiceCall,
 };
@@ -246,6 +248,7 @@ pub enum Action {
     Query(Query),
     BoundedQuery(Box<BoundedQuery>),
     AggregateQuery(Box<AggregateQuery>),
+    TotalQuery(Box<TotalQuery>),
     GroupedQuery(Box<GroupedQuery>),
     Command(Command),
     VariantCommand(Box<VariantCommand>),
