@@ -138,10 +138,12 @@ impl Api {
                 Action::Query(query) => self.page(query, grant, rows[0], trace).await?,
                 Action::Command(command) => {
                     self.update(command, grant, rows, trace).await?;
+                    trace.result_count = Some(0);
                     return Ok(None);
                 }
             };
             let bytes = output::encode(&page)?;
+            trace.result_count = page["list"].as_array().map(Vec::len);
             trace.outcome = Outcome::Read;
             Ok(Some(bytes))
         });
