@@ -13,6 +13,7 @@ pub use aggregate::{
 };
 pub use assembly::{
     Application, Assembly, GroupMember, ImportSite, OperationGroup, Package, ServiceCall,
+    ServiceLock,
 };
 pub use bounded::{BoundedQuery, OnMissing, ReadBound, UniqueMatch};
 pub use digest::digest;
@@ -240,6 +241,15 @@ pub struct Operation {
     /// 普通操作指向执行点，互斥命令指向根判别条件。
     pub execute: SourceSpan,
     pub action: Action,
+}
+
+impl Operation {
+    /// 模型和锁由最终执行的模块提供。授权与事务仍归根操作。
+    pub fn provider_id(&self) -> &str {
+        self.service_calls
+            .last()
+            .map_or(&self.module_id, |call| &call.module_id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -236,7 +236,7 @@ impl ApiPlan {
                 && let Some(lock) = delete.lock.as_deref()
             {
                 protected
-                    .entry((&op.module_id, &delete.model))
+                    .entry((op.provider_id(), &delete.model))
                     .or_insert((op, lock));
             }
         }
@@ -244,10 +244,7 @@ impl ApiPlan {
             return None;
         }
         for op in &self.operations {
-            let provider = op
-                .service_calls
-                .last()
-                .map_or(&op.module_id, |call| &call.module_id);
+            let provider = op.provider_id();
             let lookup = |model: &String| protected.get(&(provider, model)).copied();
             let conflict = match &op.action {
                 Action::Delete(delete) => lookup(&delete.model).filter(|(_, expected)| {
@@ -278,26 +275,87 @@ impl ApiPlan {
     }
 }
 
+impl Operation {
+    /// 锁只能随原输入传给一跳同步删除。根调用和提供方函数分别按各自源码顺序核对。
+    pub fn invalid_lock_span(&self) -> Option<&SourceSpan> {
+        let Action::Delete(delete) = &self.action else {
+            return self
+                .service_calls
+                .iter()
+                .find_map(|call| call.lock.as_ref().map(|l| &l.argument));
+        };
+        let site = match self.service_calls.as_slice() {
+            [] => return delete.invalid_lock_span(&self.span, &self.execute),
+            [site] => site,
+            [_, extra, ..] => return Some(&extra.call),
+        };
+        let (Some(lock), Some(proof)) = (&delete.lock, &site.lock) else {
+            return Some(&site.call);
+        };
+        if site.service_id.is_none()
+            || site.module_id == self.module_id
+            || self.span.file == site.declaration.file
+        {
+            return Some(&site.declaration);
+        }
+        if proof.lock_id != lock.id {
+            return Some(&proof.type_span);
+        }
+        if proof.slot != lock.slot {
+            return Some(&proof.argument);
+        }
+        if let Some(span) =
+            invalid_sequence([&self.span, &lock.call_span, &lock.locked_span, &site.call])
+                .or_else(|| invalid_sequence([&site.argument, &proof.argument]))
+                .or_else(|| {
+                    invalid_sequence([
+                        &site.declaration,
+                        &site.parameter,
+                        &proof.parameter,
+                        &proof.type_span,
+                        &delete.span,
+                    ])
+                })
+        {
+            return Some(span);
+        }
+        if site.argument.file != site.call.file
+            || site.argument.start <= site.call.start
+            || proof.argument.end >= site.call.end
+        {
+            return Some(&site.call);
+        }
+        if lock.declaration_span.file == self.span.file
+            || lock.foreign_key.span.file == self.span.file
+        {
+            return Some(&site.call);
+        }
+        delete.invalid_sites(lock, &site.declaration, &self.execute)
+    }
+}
+
 impl Delete {
-    /// 映射位于锁调用内。执行参数、删除集合和两处匹配条件须依次来自同一根命令。
+    /// 直接删除的锁和写入都在同一个根操作内。
     pub fn invalid_lock_span<'a>(
         &'a self,
         declaration: &'a SourceSpan,
         execute: &'a SourceSpan,
     ) -> Option<&'a SourceSpan> {
         let lock = self.lock.as_deref()?;
+        invalid_sequence([declaration, &lock.call_span, &lock.locked_span, &self.span])
+            .or_else(|| self.invalid_sites(lock, declaration, execute))
+    }
+
+    fn invalid_sites<'a>(
+        &'a self,
+        lock: &'a DeleteLock,
+        declaration: &'a SourceSpan,
+        execute: &'a SourceSpan,
+    ) -> Option<&'a SourceSpan> {
         let call = &lock.call_span;
         let mut guards = [&self.key.span, &self.version.span];
         guards.sort_by_key(|span| span.start);
-        let sites = [
-            declaration,
-            call,
-            &lock.locked_span,
-            &self.span,
-            guards[0],
-            guards[1],
-            execute,
-        ];
+        let sites = [&self.span, guards[0], guards[1], execute];
         if let Some(span) = invalid_sequence(sites)
             .or_else(|| invalid_input_span(&self.key))
             .or_else(|| invalid_input_span(&self.version))
