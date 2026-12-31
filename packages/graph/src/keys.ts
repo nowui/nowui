@@ -19,7 +19,7 @@ export type KeyGroup = {
 
 /** 同一核验报告可重复送达。只在比较副本时忽略组合之间的排列。 */
 export function groupSet(name: string, value: unknown) {
-  if ((name === "unique" || name === "indexes" || name === "partialUnique") && Array.isArray(value)) {
+  if ((name === "unique" || name === "indexes" || name === "partialUnique" || name === "deleteLocks") && Array.isArray(value)) {
     return value.map(group => JSON.stringify(group)).sort()
   }
   return value

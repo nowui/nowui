@@ -1,3 +1,4 @@
+import { lockApprovalGap, type LockScope } from "./delete-lock.js"
 import { count, flag, list, record, text } from "./evidence.js"
 import { keyEvidence, partialEvidence } from "./keys.js"
 import type { model } from "./operation.js"
@@ -54,6 +55,7 @@ export function protection(
   buildId: string, targetDigest: string | undefined, verificationId: string,
   report: Record<string, unknown> | null | undefined, dependencies: readonly Model[],
   request?: Request | { operationId: string; sample: true },
+  declaredLocks: ReadonlyMap<string, LockScope> = new Map(),
 ) {
   if (report === undefined) return gap("report-not-found")
   if (report === null) return gap("conflicting-report")
@@ -103,13 +105,19 @@ export function protection(
       indexes, ...(indexDifferences && { indexDifferences }) })
   }
   if (pending.size) return gap("model-not-verified")
+  const lockGap = lockApprovalGap(declaredLocks, report.deleteLocks)
+  const deleteLocks = lockGap ? [] : [...declaredLocks.values()].filter(lock => request
+    ? request.operationId === lock.operationId
+    : dependencies.some(m => m.origin.id === lock.modelId || m.origin.id === lock.parentModelId))
   const snapshot = {
     kind: "verification" as const, verificationId, targetDigest,
     checkedAt: text(report.checkedAt), snapshot: text(report.snapshot), models,
+    ...(deleteLocks.length && { deleteLocks }),
   }
   // 保留原报告中的声明和逐组比对，缺证或矛盾时不发出准入结论。
   if (inconsistent) return { ...snapshot, ...gap("inconsistent-protection") }
   if (missingUnique) return { ...snapshot, ...gap("unique-evidence-missing") }
+  if (lockGap) return { ...snapshot, ...gap(lockGap) }
   if (!request) return { ...snapshot, admission: "snapshot-only" as const }
 
   const blocked = list(report.blockedOperations).includes(request.operationId)

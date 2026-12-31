@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { commandInputs } from "../dist/candidate-command.js"
+import { deleteLockScope, lockApprovalGap } from "../dist/delete-lock.js"
 import { operation } from "../dist/operation.js"
 import { execution } from "../dist/trace.js"
 
@@ -70,4 +71,83 @@ test("普通删除即使命中且已提交也不能证明获锁", () => {
   const ordinary = structuredClone(declaration)
   delete ordinary.action.lock
   assert.equal(execution(operation(ordinary, models), "b", trace, [0]).item.effect, "committed")
+})
+
+const command = operation(declaration, models)
+
+test("锁批准按根操作和两端原列双向核对，不能覆盖未保护的同模型写入", () => {
+  const operations = new Map([["op", command]])
+  const scope = deleteLockScope(operations)
+  const expected = {
+    operationId: "op", lockId: declaration.action.lock.id, mode: "exclusive", modelId: "link",
+    foreignKeyId: "link/left", parentModelId: "parent", parentKeyId: "parent/id",
+  }
+  assert.equal(lockApprovalGap(scope, [expected]), undefined)
+  assert.equal(lockApprovalGap(scope, undefined), "lock-approval-missing")
+  assert.equal(lockApprovalGap(scope, []), "lock-approval-missing")
+  assert.equal(lockApprovalGap(scope, [{ ...expected, foreignKeyId: "link/right" }]), "lock-approval-mismatch")
+  assert.equal(lockApprovalGap(scope, [expected, expected]), "lock-approval-mismatch")
+  const ordinary = structuredClone(declaration)
+  delete ordinary.action.lock
+  operations.set("other", operation({ ...ordinary, id: "other" }, models))
+  assert.throws(() => deleteLockScope(operations), /未声明共同锁.*other/)
+})
+
+function sample() {
+  const check = {
+    kind: "lockCheck", columns: ["id", "version", "left"], inputIndexes: [0, 1, 2],
+    matchedIndexes: [0, 1, 2], rowCount: 3, parameterCount: 3, bindingElementCount: 9,
+  }
+  const acquire = {
+    kind: "lockAcquire", columns: ["id"], inputIndexes: [], matchedIndexes: [], parameterCount: 1,
+    bindingElementCount: 2, rowCount: 2, resourceInputIndexes: [[0], [1, 2]], acquiredResourceIndexes: [1, 0],
+  }
+  const remove = { ...structuredClone(check), kind: "delete" }
+  const inspect = (items, outcome = "rolledBack", index = 0) => execution(command, "build", {
+    buildId: "build", operationId: "op", traceId: "t", outcome, inputCount: 3,
+    sqlCount: items.length, driverCallCount: items.length, statements: items, groupCount: items.length ? 1 : undefined,
+  }, [index])
+  return { check, acquire, remove, inspect }
+}
+
+test("同一父资源的两项共享获锁记录，删除按第三条的实际命中和事务终态取证", () => {
+  const { check, acquire, remove, inspect } = sample()
+  const stages = [check, acquire, remove]
+  for (const [index, resource] of [0, 1, 1].entries()) {
+    const result = inspect(stages, "committed", index)
+    assert.equal(result.item.statementIndex, 2)
+    assert.deepEqual(result.item.lock, { lockId: command.lock.id, checkMatched: true, resourceIndex: resource, acquired: true })
+    assert.equal(result.item.effect, "committed")
+    assert.deepEqual(result.statements[1].acquiredResourceIndexes, [1, 0])
+  }
+  remove.matchedIndexes = [1, 2]
+  remove.rowCount = 2
+  assert.equal(inspect(stages).item.lock.checkMatched, true)
+  assert.equal(inspect(stages).item.matched, false)
+  assert.equal(inspect(stages, "rolledBack", 1).item.effect, "rolledBack")
+  assert.equal(inspect(stages, "committed").reason, "incomplete-commit")
+  assert.equal(inspect([check, acquire]).item.kind, "not-executed")
+  assert.equal(inspect([check, acquire, { ...remove, matchedIndexes: [0, 1, 2], rowCount: 3 }], "unknown").item.effect, "unknown")
+  assert.equal(inspect([check, remove]).reason, "lock-stage-missing")
+  assert.equal(inspect([], "rejected").item.lock.checkMatched, null)
+})
+
+test("缺失的锁证据不能由行数补齐，资源组和绑定矛盾时拒绝归因", () => {
+  const { check, acquire, remove, inspect } = sample()
+  for (const groups of [[[0], [0, 1, 2]], [[0], [1]], [[1, 2], [0]], [[0], [2, 1]]]) {
+    assert.equal(inspect([check, { ...acquire, resourceInputIndexes: groups }]).reason, "invalid-resource-groups")
+  }
+  assert.equal(inspect([check, { ...acquire, acquiredResourceIndexes: [1, 1] }]).reason, "lock-acquisition-mismatch")
+  assert.equal(inspect([check, { ...acquire, bindingElementCount: 3 }]).reason, "lock-binding-mismatch")
+  assert.equal(inspect([check, acquire, { ...remove, columns: ["id", "version", "right"] }]).reason, "lock-row-mismatch")
+  const incomplete = { ...acquire, acquiredResourceIndexes: [1], rowCount: 1 }
+  assert.equal(inspect([check, incomplete]).item.lock.acquired, false)
+  assert.equal(inspect([check, incomplete, remove]).reason, "lock-acquisition-incomplete")
+  delete acquire.acquiredResourceIndexes
+  assert.equal(inspect([check, acquire]).item.lock.acquired, null)
+  assert.equal(inspect([check, acquire, remove]).reason, "lock-acquisition-unrecorded")
+  check.matchedIndexes = [1]
+  check.rowCount = 1
+  assert.equal(inspect([check]).item.lock.checkMatched, false)
+  assert.equal(inspect([check, acquire]).reason, "lock-check-incomplete")
 })

@@ -3,6 +3,7 @@ import { isPrecondition, type VariantBranch } from "./command.js"
 import { currencyCheck } from "./currency-trace.js"
 import { count, list, record, text } from "./evidence.js"
 import { groupSet } from "./keys.js"
+import { lockStages, type LockStages } from "./lock-trace.js"
 import { failureReason } from "./protection.js"
 import { inputPaths, writeColumns, writeItem } from "./write-trace.js"
 
@@ -170,8 +171,6 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (trace === null) return gap("conflicting-trace")
   if (trace.kind === "explain" || trace.sampleId !== undefined ||
     trace.buildId !== buildId || trace.operationId !== target.origin.id) return gap("trace-mismatch")
-  // 普通删除的命中和提交记录没有证明候选键已核实、已取得锁或锁后复查。
-  if (target.lock) return gap("lock-evidence-unavailable")
   const outcome = text(trace.outcome)
   const inputCount = count(trace.inputCount)
   const sqlCount = count(trace.sqlCount)
@@ -231,6 +230,24 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (batch && sqlCount && (inputCount < batch.minItems || inputCount > batch.maxItems)) {
     return gap("input-count-mismatch")
   }
+  let locked: LockStages | undefined
+  if (target.lock) {
+    if (sqlCount > 3) return gap("lock-stage-mismatch")
+    if (driverCallCount !== null && driverCallCount !== sqlCount) return gap("driver-count-mismatch")
+    if (sqlCount && groupCount !== null && groupCount !== 1) return gap("group-count-mismatch")
+    const rows = statements.map(record)
+    if (rows.some(row => row.conditionIndexes !== undefined || row.currencyChecks !== undefined)) {
+      return gap("lock-stage-mismatch")
+    }
+    const stages = lockStages(target.lock, target.uses, inputCount, outcome, rows.map(statement),
+      rows[1]?.resourceInputIndexes, rows[1]?.acquiredResourceIndexes)
+    if ("kind" in stages) return stages
+    if (protectionCheckCount !== null && (protectionCheckCount > 1 ||
+      outcome === "committed" && protectionCheckCount !== 1 || sqlCount < 3 && protectionCheckCount !== 0)) {
+      return gap("protection-count-mismatch")
+    }
+    locked = stages
+  }
   // 原币种预读计入业务 SQL，但不占用赋值组和更新命中的原项。
   const first = !query && sqlCount ? record(statements[0]) : undefined
   const preRead = first?.kind === "currencyCheck" ? currencyCheck(target, statement(first), first.currencyChecks,
@@ -241,7 +258,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (driverCallCount !== null && driverCallCount !== sqlCount && (preRead || target.uses.some(isPrecondition))) {
     return gap("driver-count-mismatch")
   }
-  const writes = preRead ? sqlCount - 1 : sqlCount
+  const beforeWrite = locked?.stages.length ?? (preRead ? 1 : 0)
+  const writes = sqlCount - beforeWrite
   if (!query && groupCount !== null && (groupCount < writes || groupCount > inputCount ||
     outcome === "committed" && groupCount !== writes)) return gap("group-count-mismatch")
   if (query && sqlCount > (grouped ? 3 : 1)) return { ...gap("unexpected-read-count"), sqlCount }
@@ -271,8 +289,12 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   let missed = false
   const linked = []
   for (const [index, raw] of statements.entries()) {
-    if (preRead && index === 0) continue
     const item = record(raw)
+    if ((!locked || index !== 1) &&
+      (item.resourceInputIndexes !== undefined || item.acquiredResourceIndexes !== undefined)) {
+      return gap("unexpected-lock-evidence")
+    }
+    if (index < beforeWrite) continue
     if (item.kind === "currencyCheck" || item.currencyChecks !== undefined) return gap("unexpected-currency-check")
     const observed = statement(item)
     if (query) {
@@ -308,7 +330,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       linked.push({ ...observed, ...source })
     } else {
       const { kind, columns, inputIndexes, matchedIndexes } = observed
-      const assignments = writeColumns(target, kind, columns, branch)
+      const assignments = locked ? { paths: locked.paths, execute: target.origin.execute }
+        : writeColumns(target, kind, columns, branch)
       if (!assignments || !inputIndexes.length) return gap("assignment-not-found")
       const guards = writeConditions(target, observed, item.conditionIndexes)
       if ("kind" in guards) return guards
@@ -347,7 +370,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (typeof evidence === "string") return gap(evidence)
   const item = inputPath && (target.variant && !branch ? gap("branch-unrecorded")
     : create && !originals ? gap("input-paths-unrecorded")
-    : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses, preRead))
+    : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses, preRead, locked))
   // 更新按真实主键排序，脱敏记录没有键值，不能由输入或语句顺序推算结果行号。
   const row = item?.kind === "write" && inputPath?.length === 1 && target.result &&
     evidence?.resultCheck === "passed" && evidence.resultDelivery === "responseRecorded"
@@ -363,6 +386,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     }),
     ...(originals && { inputPaths: originals }), ...(item && { item: row ? { ...item, result: row } : item }),
     sqlCount, sqlScope: "top-level-business-statements",
-    statements: preRead ? [{ ...preRead.statement, ...preReadConditions }, ...linked] : linked,
+    statements: locked ? [...locked.stages, ...linked]
+      : preRead ? [{ ...preRead.statement, ...preReadConditions }, ...linked] : linked,
   }
 }

@@ -5,6 +5,7 @@ import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./
 import { isPrecondition, type VariantBranch } from "./command.js"
 import { consumerIndex, type ConsumerEvidence, type ConsumerPage } from "./consumer.js"
 import { currencyProjections, currencyUpdates, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
+import { deleteLockScope } from "./delete-lock.js"
 import { count, list, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
@@ -109,6 +110,7 @@ export class ApiGraph {
   readonly #dependencies = new Map<string, ReturnType<typeof model>[]>()
   readonly #operations = new Map<string, Operation>()
   readonly #locks = new Map<string, LockSite[]>()
+  readonly #deleteLocks: ReturnType<typeof deleteLockScope>
   readonly #positions = new Map<string, Site[]>()
 
   constructor(plan: unknown, candidateCheck?: unknown, consumer?: ConsumerEvidence) {
@@ -389,6 +391,7 @@ export class ApiGraph {
       if (lockNames.has(qualified)) throw new Error("同一模块的同名锁不能指向不同身份")
       lockNames.add(qualified)
     }
+    this.#deleteLocks = deleteLockScope(this.#operations)
     if (candidateCheck !== undefined) {
       this.#candidate = candidateIndex(data, candidateCheck, application.id, this.#operations, this.#models)
     }
@@ -469,7 +472,7 @@ export class ApiGraph {
         const items = member ? [member.field, member]
           : details?.items ?? [...entry.fields.values(), ...entry.keyGroups, ...entry.currencyBindings]
         const id = root.verificationId
-        const verified = id ? protection(buildId, targetDigest, id, checks.get(id), [entry])
+        const verified = id ? protection(buildId, targetDigest, id, checks.get(id), [entry], undefined, this.#deleteLocks)
           : { kind: "gap" as const, reason: "static-only" }
         const basis = [revision, buildId, "model", root.modelId, root.fieldId, id, targetDigest]
         if (member) basis.push(member.key)
@@ -547,7 +550,7 @@ export class ApiGraph {
         const sample = explain(entry, buildId, sampleId, verificationId, observations.get(sampleId))
         if (sample.kind === "gap") return sample
         const verified = protection(buildId, targetDigest, verificationId, checks.get(verificationId),
-          required(this.#dependencies.get(operationId)), { operationId, sample: true })
+          required(this.#dependencies.get(operationId)), { operationId, sample: true }, this.#deleteLocks)
         const part = verifiedPage(sample.nodes, root.offset, [revision, buildId, operationId, targetDigest, sample],
           verified, events)
         if (!part) return stale
@@ -562,9 +565,12 @@ export class ApiGraph {
         if (verificationStatus === "notReached" || verificationStatus === "unavailable") {
           return { kind: verificationStatus }
         }
-        if (!verificationId) return { kind: "gap" as const, reason: "verification-unrecorded" }
+        if (!verificationId || entry.lock && verificationStatus !== "checked") {
+          return { kind: "gap" as const, reason: "verification-unrecorded" }
+        }
         return protection(buildId, targetDigest, verificationId, checks.get(verificationId),
-          required(this.#dependencies.get(entry.origin.id)), { operationId: entry.origin.id, sqlCount, verificationAllowed })
+          required(this.#dependencies.get(entry.origin.id)), { operationId: entry.origin.id, sqlCount, verificationAllowed },
+          this.#deleteLocks)
       }
       // 只固定该起点所依赖的观察。追加其他追踪号不会使此前的结果过期。
       const verified = verify()
