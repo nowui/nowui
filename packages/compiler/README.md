@@ -169,6 +169,12 @@ fields => ({
 
 ### 日期、钟点、本地日期时间与瞬时
 
+```sh
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/calendar/tsconfig.json src/main.ts
+```
+
+`calendarSampleWebList` 按主键升序取前十条记录。投影中的 `day`、`clock` 和 `local` 分别指向原模型的三个独立字段。应用须在自己的 `package.json` 中声明工程身份与直接依赖。
+
 | 字段工厂 | 计划中的类型 | JSON 字符串格式 | PostgreSQL 目标类型 |
 | --- | --- | --- | --- |
 | `Field.dateOnly()` | `dateOnly` | `YYYY-MM-DD` | `date` |

@@ -1348,3 +1348,46 @@ test("枚举拒绝空键、解码后重复的键、非法文本和计算值，�
     assert.equal(text.slice(error.span.start, error.span.end), key)
   }
 })
+
+test("独立日期工程保留四列来源，本地时间改成瞬时必须明确转换规则", t => {
+  const copy = copyProject(t, ["apps/calendar"])
+  const project = join(copy, "apps/calendar")
+  const manifest = join(project, "package.json")
+  const baseline = plan(project)
+  assert.deepEqual(baseline, plan(join(sample, "apps/calendar")))
+  assert.equal(baseline.assembly.project.id, JSON.parse(readFileSync(manifest, "utf8")).nowui.id)
+  const [model] = baseline.models
+  const [operation] = baseline.operations
+  const columns = operation.action.projection.map(p => {
+    const field = model.fields.find(f => f.name === p.field.field)
+    assert.equal(p.field.model, model.name)
+    assert.equal(p.name, field.name)
+    assert.equal(field.nullable, false)
+    return [p.name, field.kind]
+  })
+  assert.deepEqual(columns, [
+    ["calendarId", "primaryKey"], ["day", "dateOnly"], ["clock", "timeOnly"], ["local", "localDateTime"],
+  ])
+  candidate(t, baseline, approval(baseline, [{
+    operationId: operation.id, input: [], output: columns.map(([name]) => "list." + name),
+  }]), /日期、钟点和本地日期时间/)
+
+  const local = model.fields.find(f => f.kind === "localDateTime")
+  const file = resolve(project, local.span.file)
+  const source = readFileSync(file, "utf8")
+  writeFileSync(file, source.replace("Field.localDateTime()", "Field.instant()"))
+  const change = compare(copy, baseline, plan(project))
+  assert.deepEqual(change.changes.map(c => [c.id, c.aspect, c.before, c.after, c.operationIds]), [
+    [local.id, "kind", "localDateTime", "instant", [operation.id]],
+  ])
+  assert.equal(change.migration.structureChanged, true)
+  assert.equal(change.migration.proposals[0].kind, "conversionRequired")
+  assert.match(change.migration.proposals[0].prerequisite, /不得推断时区/)
+  assert.ok(change.migration.blockers.includes("manualResolutionRequired"))
+
+  writeFileSync(file, source)
+  rmSync(manifest)
+  const [missing] = failure(project, "source").diagnostics
+  assert.equal(missing.span.file, "src/main.ts")
+  assert.match(missing.message, /入口与应用配置须属于同一工程/)
+})
