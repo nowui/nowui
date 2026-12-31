@@ -5,6 +5,7 @@ import { inputPaths, writeColumns, writeItem } from "../dist/write-trace.js"
 import { collectRecords, execution } from "../dist/trace.js"
 import { explain } from "../dist/explain.js"
 import { keyEvidence, keyGroups, partialEvidence } from "../dist/keys.js"
+import { currencyProjections } from "../dist/decimal.js"
 
 // 仅验证记录核对规则。合成反例不能作为数据库执行或性能证据。
 const target = {
@@ -192,6 +193,23 @@ test("回滚后仍区分明确未命中、返回不完整和核对中断，矛�
   assert.equal(inspect().item.matched, true)
   trace.groupCount = 1
   assert.equal(inspect().reason, "group-count-mismatch")
+})
+
+test("币种只匹配同一外键角色和读取阶段，同源的多个别名全部保留", () => {
+  const read = (field, path, role, stage) => ({ role: "read", field, path, join: { from: { id: role } }, stages: [stage] })
+  const code = { id: "unit", kind: "currency" }
+  const price = { kind: "decimal", decimal: { currency: { fieldId: code.id } } }
+  const amount = read(price, "price", "source", "parentPage")
+  const wrong = [
+    read(code, "unit", "target", "parentPage"),
+    read(code, "unit", "source", "groupPreview"),
+    read({ ...code, id: "other" }, "unit", "source", "parentPage"),
+  ]
+  assert.throws(() => [...currencyProjections([amount, ...wrong])], /原币种投影/)
+  const unit = read(code, "unit", "source", "parentPage")
+  const alias = { ...unit, path: "anotherName" }
+  const [pair] = [...currencyProjections([unit, ...wrong, amount, alias])]
+  assert.deepEqual(pair.currencies, [unit, alias])
 })
 
 test("主键和两类组合共用同序去重，每组最多 32 列", () => {
