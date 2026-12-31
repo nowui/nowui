@@ -136,21 +136,24 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
         let Some(selection) = selections.remove(&op.id) else {
             continue;
         };
+        check_target(plan, op, &scope.target)?;
+        if !names.insert(&op.name) || !contract::public_name(&op.name) {
+            return Err("公开操作名冲突或不能安全导出".into());
+        }
         let query = match &op.action {
-            Action::BoundedQuery(q) => q,
+            Action::BoundedQuery(q) => contract::bounded(plan, op, q, selection)?,
+            Action::Query(q) if op.service_calls.is_empty() => {
+                contract::page(plan, op, q, selection)?
+            }
             Action::Command(nowui_ir::Command {
                 recovery: Some(_), ..
             })
             | Action::Create(_) => {
                 return Err("回执命令缺少独立核对能力和授权，禁止交付".into());
             }
-            _ => return Err("当前候选只支持有界读取".into()),
+            _ => return Err("当前候选只支持有界读取和普通分页查询".into()),
         };
-        check_target(plan, op, &scope.target)?;
-        if !names.insert(&op.name) || !contract::public_name(&op.name) {
-            return Err("公开操作名冲突或不能安全导出".into());
-        }
-        operations.push(contract::query(plan, op, query, selection)?);
+        operations.push(query);
     }
     if !selections.is_empty() {
         return Err("批准范围含未选用或不存在的操作".into());

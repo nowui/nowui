@@ -25,7 +25,15 @@ fn approved(plan: &ApiPlan, candidate: &Candidate) -> Result<Index, String> {
         entry.properties.retain(|aspect, _| {
             matches!(
                 *aspect,
-                "provider" | "serviceCalls" | "model" | "bound" | "output" | "order"
+                "provider"
+                    | "serviceCalls"
+                    | "model"
+                    | "bound"
+                    | "output"
+                    | "order"
+                    | "filter"
+                    | "defaultPageSize"
+                    | "maxPageSize"
             )
         });
         entry.properties.extend([
