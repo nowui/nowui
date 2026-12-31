@@ -4,39 +4,54 @@ import type { FieldOrigin } from "./operation.js"
 
 const maxKeyColumns = 32
 
-export interface KeyGroup {
+type Fields = ReadonlyMap<string, FieldOrigin>
+
+export type KeyGroup = {
   modelId: string
-  kind: "unique" | "index"
   span: SourceSpan
   fields: { field: FieldOrigin; span: SourceSpan }[]
-}
+} & (
+  | { kind: "unique" | "index" }
+  | { kind: "partialUnique"; predicate: { kind: "isNull"; field: FieldOrigin; span: SourceSpan; fieldSpan: SourceSpan } }
+)
 
 /** 同一核验报告可重复送达。只在比较副本时忽略组合之间的排列。 */
 export function groupSet(name: string, value: unknown) {
-  if ((name === "unique" || name === "indexes") && Array.isArray(value)) {
+  if ((name === "unique" || name === "indexes" || name === "partialUnique") && Array.isArray(value)) {
     return value.map(group => JSON.stringify(group)).sort()
   }
   return value
 }
 
+// 忽略未知条件会改变保护范围。计划中的位置和报告中的身份分别按原格式读取。
+function hasOnly(value: unknown, names: string[]): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) &&
+    Object.keys(value).every(key => names.includes(key))
+}
+
+// 计划和核验都只接受当前模型的可空持久字段。不能根据 SQL 文本或同名列推断条件。
+function nullField(predicate: Record<string, unknown>, fields: Fields) {
+  if (predicate.kind !== "isNull" || typeof predicate.fieldId !== "string") return
+  const field = fields.get(predicate.fieldId)
+  if (field?.nullable && field.kind !== "version") return field
+}
+
 // 外层是集合。内部按列序比较，不能按字段名、目标模型或 UUID 排序。
-export function keyGroups(value: Record<string, unknown>, modelId: string, fields: ReadonlyMap<string, FieldOrigin>,
-  primaryId: string) {
+export function keyGroups(value: Record<string, unknown>, modelId: string, fields: Fields, primaryId: string) {
   const result: KeyGroup[] = []
-  // 主键和唯一组合已提供同一列序的索引。其他顺序及单独的反查列仍各自保留。
-  const seen = new Set([JSON.stringify([primaryId])])
+  // 同序的部分索引只覆盖满足条件的行，与整表索引分开去重。
+  const seen = new Set([JSON.stringify([[primaryId], null])])
   for (const name of ["unique", "indexes"] as const) {
     if (value[name] === undefined) continue
-    for (const raw of list(value[name])) {
-      const group = record(raw)
-      if (Object.keys(group).some(key => key !== "fields" && key !== "span")) {
-        throw new Error("仅支持无条件的字段组合")
+    for (const group of list(value[name])) {
+      if (!hasOnly(group, ["fields", "span", "predicate"])) {
+        throw new Error("无法识别字段组合声明")
       }
       const columns = list(group.fields)
       if (!columns.length || columns.length > maxKeyColumns) throw new Error("字段组合须包含 1 至 32 列")
       const ids = new Set<string>()
-      const members = columns.map(raw => {
-        const member = record(raw)
+      const members = columns.map(member => {
+        if (!hasOnly(member, ["fieldId", "span"])) throw new Error("无法识别组合成员")
         const id = text(member.fieldId)
         const field = fields.get(id)
         if (!field || field.kind === "version" || field.nullable || ids.has(id)) {
@@ -45,42 +60,80 @@ export function keyGroups(value: Record<string, unknown>, modelId: string, field
         ids.add(id)
         return { field, span: location(member.span) }
       })
-      const key = JSON.stringify([...ids])
-      if (seen.has(key)) throw new Error("主键、唯一组合和普通索引不能重复相同列序")
+      const source = { modelId, span: location(group.span), fields: members }
+      let condition: FieldOrigin | undefined
+      if (group.predicate !== undefined) {
+        const predicate = record(group.predicate)
+        condition = nullField(predicate, fields)
+        if (name !== "unique" || !condition || !hasOnly(predicate, ["kind", "fieldId", "span", "fieldSpan"])) {
+          throw new Error("条件唯一只支持判断本模型的可空持久字段是否为空")
+        }
+        result.push({ ...source, kind: "partialUnique", predicate: {
+          kind: "isNull", field: condition, span: location(predicate.span), fieldSpan: location(predicate.fieldSpan),
+        } })
+      } else {
+        result.push({ ...source, kind: name === "unique" ? "unique" : "index" })
+      }
+      const key = JSON.stringify([[...ids], condition?.id ?? null])
+      if (seen.has(key)) throw new Error("同一条件下主键、唯一组合和普通索引不能重复相同列序")
       seen.add(key)
-      result.push({ modelId, kind: name === "unique" ? "unique" : "index", span: location(group.span), fields: members })
     }
   }
   return result
 }
 
+function keyIds(raw: unknown, fields: Fields): string[] | undefined {
+  if (!Array.isArray(raw) || !raw.length || raw.length > maxKeyColumns || raw.length > fields.size) return
+  const members = new Set<string>()
+  for (const id of raw) {
+    const field = fields.get(id)
+    if (!field || field.kind === "version" || field.nullable || members.has(id)) return
+    members.add(id)
+  }
+  return raw
+}
+
 /** 仅比较同一类核验结果。未采集与查过但没有符合条件的组合分别返回。 */
-export function keyEvidence(raw: unknown, kind: KeyGroup["kind"], groups: readonly KeyGroup[],
-  fields: ReadonlyMap<string, FieldOrigin>) {
+function compare<T>(raw: unknown, declared: T[], read: (group: unknown) => T | undefined) {
   if (raw === undefined) return { kind: "gap" as const, reason: "key-groups-unrecorded" }
   const invalid = { kind: "gap" as const, reason: "invalid-key-evidence" }
   if (!Array.isArray(raw)) return invalid
-  const actual = new Map<string, string[]>()
-  for (const ids of raw) {
-    if (!Array.isArray(ids) || !ids.length || ids.length > maxKeyColumns || ids.length > fields.size) return invalid
-    const members = new Set<string>()
-    for (const id of ids) {
-      const field = fields.get(id)
-      if (!field || field.kind === "version" || field.nullable || members.has(id)) return invalid
-      members.add(id)
-    }
-    const key = JSON.stringify(ids)
+  const actual = new Map<string, T>()
+  for (const item of raw) {
+    const group = read(item)
+    if (group === undefined) return invalid
+    const key = JSON.stringify(group)
     if (actual.has(key)) return invalid
-    actual.set(key, ids)
+    actual.set(key, group)
   }
-  const matched: string[][] = []
-  const unconfirmed: string[][] = []
-  for (const group of groups) {
-    if (group.kind !== kind) continue
-    const ids = group.fields.map(member => member.field.id)
-    if (actual.delete(JSON.stringify(ids))) matched.push(ids)
-    else unconfirmed.push(ids)
+  const matched: T[] = []
+  const unconfirmed: T[] = []
+  for (const group of declared) {
+    if (actual.delete(JSON.stringify(group))) matched.push(group)
+    else unconfirmed.push(group)
   }
   const additional = [...actual.keys()].sort().map(key => actual.get(key)!)
   return { kind: "checked" as const, matched, unconfirmed, additional }
+}
+
+function memberIds(group: KeyGroup) {
+  return group.fields.map(member => member.field.id)
+}
+
+export function keyEvidence(raw: unknown, kind: "unique" | "index", groups: readonly KeyGroup[], fields: Fields) {
+  const declared = groups.filter(group => group.kind === kind).map(memberIds)
+  return compare(raw, declared, ids => keyIds(ids, fields))
+}
+
+export function partialEvidence(raw: unknown, groups: readonly KeyGroup[], fields: Fields) {
+  const declared = groups.filter(group => group.kind === "partialUnique").map(group => ({
+    fields: memberIds(group), predicate: { kind: group.predicate.kind, fieldId: group.predicate.field.id },
+  }))
+  return compare(raw, declared, group => {
+    if (!hasOnly(group, ["fields", "predicate"]) || !hasOnly(group.predicate, ["kind", "fieldId"])) return
+    const ids = keyIds(group.fields, fields)
+    const field = nullField(group.predicate, fields)
+    if (!ids || !field) return
+    return { fields: ids, predicate: { kind: "isNull" as const, fieldId: field.id } }
+  })
 }

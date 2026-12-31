@@ -1,5 +1,5 @@
 import { count, flag, list, record, text } from "./evidence.js"
-import { keyEvidence } from "./keys.js"
+import { keyEvidence, partialEvidence } from "./keys.js"
 import type { model } from "./operation.js"
 
 export function failureReason(value: unknown) {
@@ -86,16 +86,21 @@ export function protection(
     const differences = list(item.differences).map(text)
     const indexDifferences = item.indexDifferences === undefined ? undefined : list(item.indexDifferences).map(text)
     const unique = keyEvidence(item.unique, "unique", model.keyGroups, model.byId)
+    const hasPredicate = model.keyGroups.some(group => group.kind === "partialUnique")
+    const partialUnique = partialEvidence(item.partialUnique, model.keyGroups, model.byId)
     const indexes = keyEvidence(item.indexes, "index", model.keyGroups, model.byId)
-    // 普通索引差异只用于核对访问成本。必要的唯一组合必须另有同序证据。
+    // 普通索引只影响访问成本。无条件与条件唯一分开比对，不得相互替代。
     if (newWritesProtected && existingRowsValidated && differences.length) inconsistent = true
-    if (unique.kind === "gap") {
-      if (unique.reason === "invalid-key-evidence" || model.keyGroups.length) missingUnique = true
-    } else if ((newWritesProtected || existingRowsValidated) && (unique.unconfirmed.length || unique.additional.length)) {
-      inconsistent = true
+    for (const [evidence, required] of [[unique, model.keyGroups.length > 0], [partialUnique, hasPredicate]] as const) {
+      if (evidence.kind === "gap") {
+        if (required || evidence.reason === "invalid-key-evidence") missingUnique = true
+      } else if ((newWritesProtected || existingRowsValidated) && (evidence.unconfirmed.length || evidence.additional.length)) {
+        inconsistent = true
+      }
     }
     models.push({ modelId, table: model.origin.table, newWritesProtected, existingRowsValidated, differences,
-      unique, indexes, ...(indexDifferences && { indexDifferences }) })
+      unique, ...(hasPredicate || item.partialUnique !== undefined ? { partialUnique } : {}),
+      indexes, ...(indexDifferences && { indexDifferences }) })
   }
   if (pending.size) return gap("model-not-verified")
   const snapshot = {

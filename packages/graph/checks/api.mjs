@@ -62,24 +62,28 @@ test("同一目标的两个外键按各自角色反查有序唯一组合和普�
   assert.deepEqual(field.sites.filter(s => s.role === "keyGroup").map(s => s.group), [unique, index])
 })
 
-test("只按本次核验的同类有序字段确认，整体保护不能补出某个组合", () => {
-  const plan = compile(join(sample, "apps/links"))
+// 合成报告只核对证据判定，不代表目标库执行或准入。
+function inspectProtection(plan, model) {
   const { revision, buildId } = plan
-  const model = plan.models.find(m => m.name === "GroupLink")
   const modelId = model.id
-  const [from, to] = model.unique[0].fields.map(m => m.fieldId)
   const graph = new ApiGraph(plan)
-  // 合成报告只核对证据判定，不代表目标库执行或准入。
   const verificationId = "check"
   const report = { buildId, verificationId, targetDigest: "db", snapshot: "s", checkedAt: "then", blockedOperations: [] }
-  const inspect = (changes, index = graph) => {
+  return changes => {
     const item = {
       modelId, table: model.table, fields: Object.fromEntries(model.fields.map(f => [f.id, f.column])),
       newWritesProtected: true, existingRowsValidated: true, differences: [], ...changes,
     }
     const request = { revision, buildId, targetDigest: "db", roots: [{ modelId, verificationId }] }
-    return index.query(request, [], [{ ...report, models: [item] }]).results[0].protection
+    return graph.query(request, [], [{ ...report, models: [item] }]).results[0].protection
   }
+}
+
+test("只按本次核验的同类有序字段确认，整体保护不能补出某个组合", () => {
+  const plan = compile(join(sample, "apps/links"))
+  const model = plan.models.find(m => m.name === "GroupLink")
+  const [from, to] = model.unique[0].fields.map(m => m.fieldId)
+  const inspect = inspectProtection(plan, model)
   assert.equal(inspect({}).reason, "unique-evidence-missing")
   assert.equal(inspect({}).models[0].unique.reason, "key-groups-unrecorded")
   const verified = inspect({ unique: [[from, to]], indexes: [[to]] }).models[0]
@@ -110,9 +114,78 @@ test("只按本次核验的同类有序字段确认，整体保护不能补出�
   }
   // 仅有普通索引时仍要核实有无额外唯一限制。
   delete model.unique
-  const indexOnly = new ApiGraph(plan)
-  assert.equal(inspect({ indexes: [[to]] }, indexOnly).reason, "unique-evidence-missing")
-  assert.equal(inspect({ indexes: [[to]], unique: [] }, indexOnly).kind, "verification")
+  const indexOnly = inspectProtection(plan, model)
+  assert.equal(indexOnly({ indexes: [[to]] }).reason, "unique-evidence-missing")
+  assert.equal(indexOnly({ indexes: [[to]], unique: [] }).kind, "verification")
+})
+
+test("条件唯一从比较、字段访问和声明回查，空值条件不改变列表读取或外键目标", () => {
+  const root = join(sample, "apps/runs")
+  const plan = compile(root)
+  const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  const model = plan.models.find(m => m.name === "GroupRun")
+  const group = plan.models.find(m => m.name === "Group")
+  const endedAt = model.fields.find(f => f.name === "endedAt")
+  const groupId = model.fields.find(f => f.name === "groupId")
+  const modelId = model.id
+  const [byTime, byKey, operation] = query(plan, { modelId, fieldId: endedAt.id },
+    { modelId, fieldId: groupId.id }, { operationId: plan.operations[0].id }).results
+  assert.deepEqual(byTime.keyGroups, byKey.keyGroups)
+  assert.equal(byTime.protection.reason, "static-only")
+  assert.equal(byTime.keyGroups.length, 1)
+  const [constraint] = byTime.keyGroups
+  assert.equal(constraint.kind, "partialUnique")
+  assert.equal(constraint.fields[0].field.targetKey.fieldId, group.fields.find(f => f.kind === "primaryKey").id)
+  assert.equal(snippet(constraint.fields[0].span), "fields.groupId")
+  const { predicate } = constraint
+  assert.equal(predicate.kind, "isNull")
+  assert.equal(predicate.field.id, endedAt.id)
+  assert.equal(snippet(predicate.span), "row.endedAt === null")
+  assert.equal(snippet(predicate.fieldSpan), "row.endedAt")
+  const [definition, ...sites] = query(plan, { span: constraint.span }, { span: predicate.span },
+    { span: predicate.fieldSpan }, { span: endedAt.span }).results
+  assert.deepEqual(definition.sites[0].group, constraint)
+  for (const site of sites) {
+    assert.deepEqual(site.sites.find(s => s.role === "keyPredicate").group, constraint)
+  }
+  assert.equal(operation.bounded.bound.kind, "limit")
+  assert.equal(operation.bounded.bound.limit, 10)
+  const projection = operation.uses.find(use => use.role === "read" && use.field.id === endedAt.id)
+  assert.equal(projection.field.kind, "instant")
+  assert.equal(projection.field.nullable, true)
+  assert.ok(!operation.uses.some(use => use.role === "filter"))
+})
+
+test("条件唯一需要本次核验的键和空值条件，全表唯一、缺失和未匹配分开报告", () => {
+  const plan = compile(join(sample, "apps/runs"))
+  const model = plan.models.find(m => m.name === "GroupRun")
+  const inspect = inspectProtection(plan, model)
+  const fields = [model.fields.find(f => f.name === "groupId").id]
+  const predicate = { kind: "isNull", fieldId: model.fields.find(f => f.name === "endedAt").id }
+  const partialUnique = [{ fields, predicate }]
+  const confirmed = inspect({ unique: [], partialUnique })
+  assert.equal(confirmed.admission, "snapshot-only")
+  assert.deepEqual(confirmed.models[0].unique.matched, [])
+  assert.deepEqual(confirmed.models[0].partialUnique.matched, partialUnique)
+  const missing = inspect({ unique: [] })
+  assert.equal(missing.reason, "unique-evidence-missing")
+  assert.equal(missing.models[0].partialUnique.reason, "key-groups-unrecorded")
+  assert.equal(inspect({ partialUnique }).reason, "unique-evidence-missing")
+  const relaxed = inspect({ unique: [fields], partialUnique: [] })
+  assert.equal(relaxed.reason, "inconsistent-protection")
+  assert.ok(!("admission" in relaxed))
+  assert.deepEqual(relaxed.models[0].unique.additional, [fields])
+  assert.deepEqual(relaxed.models[0].partialUnique.unconfirmed, partialUnique)
+  const blocked = inspect({ unique: [], partialUnique: [], newWritesProtected: false,
+    existingRowsValidated: false, differences: ["条件不匹配"] })
+  assert.deepEqual(blocked.models[0].partialUnique.unconfirmed, partialUnique)
+  assert.deepEqual(blocked.models[0].differences, ["条件不匹配"])
+  for (const changed of [{ ...predicate, kind: "isNotNull" }, { ...predicate, fieldId: fields[0] },
+    { ...predicate, fieldId: "endedAt" }, { ...predicate, sql: "ended_at IS NULL" }]) {
+    const invalid = inspect({ unique: [], partialUnique: [{ fields, predicate: changed }] })
+    assert.equal(invalid.models[0].partialUnique.reason, "invalid-key-evidence")
+    assert.ok(!("admission" in invalid))
+  }
 })
 
 test("从操作查到应用、集合和跨包导入，停用只留下声明", () => {
