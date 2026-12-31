@@ -4,8 +4,17 @@ import { data, plain } from "./wire.js"
 // 候选键不能当作已持有的锁。只有执行器能在根事务中提供后者。
 declare const candidate: unique symbol
 declare const held: unique symbol
-type Exclusive = { readonly [candidate]: true }
-type Locked<Name extends string> = { readonly [K in Name]: { readonly [held]: K } }
+type Exclusive<Key extends string> = { readonly [candidate]: Key }
+
+// 仅用于类型检查。展开对象会丢失受保护的成员，不能复制出持锁凭据。
+declare class Held<Key extends string> {
+  private constructor()
+  protected readonly [held]: Key
+}
+
+// 键名来自锁定义，槽名只用于根命令取参。同形锁的实际声明和资源由编译器核对。
+export type Locked<L extends ParameterLock<string>> =
+  L extends ParameterLock<infer Key> ? Held<Key> : never
 
 // 当前只接受一个具名主键和一个具名映射。
 type Single<Name extends string, Value> =
@@ -16,7 +25,7 @@ type Single<Name extends string, Value> =
 export interface ParameterLock<Key extends string> {
   exclusive<Row extends Record<Key, string>>(
     keys: readonly (Row & Record<Exclude<keyof Row, Key>, never>)[]
-  ): Exclusive
+  ): Exclusive<Key>
 }
 
 function single(value: unknown, path: string) {
@@ -41,8 +50,10 @@ export function lock<Key extends string>(
   })
 }
 
-export type LockSelectors<Input, Name extends string> = Single<Name, (input: Input) => Exclusive>
-export type LockedExecute<Input, Name extends string> = (input: Input, locked: Locked<Name>) => undefined
+export type LockSelectors<Input, Name extends string, Key extends string> =
+  Single<Name, (input: Input) => Exclusive<Key>>
+export type LockedExecute<Input, Name extends string, Key extends string> =
+  (input: Input, locked: Readonly<Record<Name, Held<Key>>>) => undefined
 
 export function checkLocks(definition: object) {
   const selector = single(data(definition, "locks", "locks"), "locks")
