@@ -2396,6 +2396,46 @@ test("取全局前几组保留实际合计、排序与条件来源，版本差�
   assert.deepEqual(retargeted[1].after[1].source, groupSource)
 })
 
+test("分组限量的合计和排序共用原列的可空性，计数与筛选不变", t => {
+  const copy = copyProject(t, ["apps/totals"])
+  const project = join(copy, "apps/totals")
+  const before = plan(project)
+  const [op] = before.operations
+  const file = resolve(project, op.span.file)
+  const source = readFileSync(file, "utf8").replaceAll("totalQuantity", "totalAdjustment")
+    .replace("Field.sum(Item.fields.quantity)", "Field.sum(Item.fields.adjustment)")
+  writeFileSync(file, source)
+  const nullable = plan(project)
+  const query = nullable.operations[0].action
+  assert.ok(!("extrema" in query))
+  assert.equal(query.aggregate.countName, op.action.aggregate.countName)
+  assert.equal(query.aggregate.sumName, "totalAdjustment")
+  const field = nullable.models.find(m => m.name === query.model).fields.find(f => f.name === "adjustment")
+  assert.equal(field.nullable, true)
+  const delta = compare(copy, before, nullable)
+  assert.equal(delta.migration.structureChanged, false)
+  assert.deepEqual(delta.changes.map(c => c.aspect), ["aggregate", "order"])
+  const [aggregate, order] = delta.changes
+  assert.equal(aggregate.after.sum.fieldId, field.id)
+  assert.deepEqual(order.after[0], { kind: "sum", direction: "desc", source: aggregate.after.sum })
+  assert.deepEqual(order.after[1], order.before[1])
+  const selection = { ...totalsScope, output: ["list.groupId", "list.itemCount", "list.totalAdjustment"] }
+  const scope = approval(nullable, [selection])
+  candidate(t, nullable, scope, /可空合计/)
+  compareScopes(copy, before, nullable, approval(before, [totalsScope]), scope, /可空合计/)
+
+  const model = resolve(project, field.span.file)
+  writeFileSync(model, readFileSync(model, "utf8").replace("nullable: true, default: 0", "default: 0"))
+  const required = plan(project)
+  const affected = changes(copy, required, nullable).filter(c => c.id === op.id)
+  assert.deepEqual(affected.map(c => c.aspect), ["aggregate", "order"])
+  const [sumChange, orderChange] = affected
+  assert.deepEqual(sumChange.before.sum, { ...aggregate.after.sum, nullable: false })
+  assert.deepEqual(sumChange.after.sum, { ...sumChange.before.sum, nullable: true })
+  assert.deepEqual(orderChange.before[0].source, sumChange.before.sum)
+  assert.deepEqual(orderChange.after[0].source, sumChange.after.sum)
+})
+
 function extremaProject(t) {
   const copy = copyProject(t, ["apps/totals"])
   const project = join(copy, "apps/totals")
@@ -2480,7 +2520,8 @@ test("分组限量候选只交付完整的获准投影，重读时拒绝错误�
   ]) candidate(t, source, approval(source, [{ ...totalsScope, ...change }]), reason)
   for (const [edit, reason] of [
     [q => { q.aggregate.key.field = "itemId" }, /非空外键/],
-    [q => { q.aggregate.sum.field = "adjustment" }, /非空普通整数/],
+    [q => { q.aggregate.sum.field = "adjustment" }, /可空合计/],
+    [q => { q.aggregate.sum.field = "memo" }, /普通整数/],
     [q => { q.conditions[0].field.model = "Group" }, /当前模型/],
     [q => { q.orderBy[0].kind = "key" }, /合计降序/],
     [q => { q.orderBy[1].direction = "desc" }, /分组键升序/],
@@ -2510,7 +2551,8 @@ test("分组限量在编辑时拒绝同形的其他投影、不稳定排序和�
     ["key", source.replace("groupId: Item.fields.groupId", "groupId: Item.fields.itemId"), "itemId"],
     ["extra", source.replace("itemCount:", "name: Item.fields.itemName, itemCount:"), "name: Item.fields.itemName"],
     ["version", source.replace("Item.fields.quantity", "Item.fields.version"), "Item.fields.version"],
-    ["nullable-source", source.replace("Item.fields.quantity", "Item.fields.adjustment"), "adjustment"],
+    ["second-sum", source.replace("itemCount:", "other: Field.sum(Item.fields.adjustment), itemCount:"),
+      "totalQuantity: Field.sum(Item.fields.quantity)"],
     ["nullable", source.replace("quantity)", "quantity, { nullable: true })"),
       "Field.sum(Item.fields.quantity, { nullable: true })"],
     ["limit", source.replace("limit(10)", "limit(101)"), "101"],

@@ -633,7 +633,9 @@ fn index(plan: &ApiPlan) -> Index {
                 let base = query.model.as_str();
                 let aggregate = &query.aggregate;
                 let key = usage.projected_source(op, base, &aggregate.key);
-                let sum = usage.reference(op, base, &aggregate.sum);
+                // 输出与排序共用这一项合计。原列改为可空后，空合计排在最后。
+                let mut sum = usage.reference(op, base, &aggregate.sum);
+                sum["nullable"] = json!(usage.column(base, &aggregate.sum.field).nullable);
                 let mut output = json!({
                     "keyName": query.key_name,
                     "key": key,

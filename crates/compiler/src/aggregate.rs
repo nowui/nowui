@@ -32,7 +32,7 @@ fn check_projection(model: &Model, q: &AggregateQuery) -> Result<()> {
         }
     }
 
-    // 极值继承原列的可空性与值域，不沿用 sum 对非空列的限制。
+    // 极值继承原列的可空性与值域。
     for item in &q.extrema {
         let column = direct(model, &item.field)?;
         if column.kind != FieldKind::Integer {
@@ -58,7 +58,8 @@ pub fn check_sources(model: &Model, q: &AggregateQuery) -> Result<()> {
     if key.kind != FieldKind::Reference || key.nullable {
         return Err(error(&q.aggregate.key.span, "当前分组键必须是非空外键"));
     }
-    grouped::check_sum(model, &q.aggregate.sum)?;
+    // count 统计全部入选行。即使组内有行，合计列也可能全部为 null。
+    grouped::sum_source(model, &q.aggregate.sum)?;
     check_projection(model, q)?;
     let [first, second] = &q.order_by;
     if first.kind != AggregateOrderKind::Sum || first.direction != Direction::Desc {

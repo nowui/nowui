@@ -6,7 +6,7 @@ use crate::{
     query,
 };
 use nowui_ir::{
-    Aggregate, FieldKind, FieldRef, GroupedQuery, Model, OrderBy, Page, Preview, Projection,
+    Aggregate, Field, FieldKind, FieldRef, GroupedQuery, Model, OrderBy, Page, Preview, Projection,
     SourceSpan,
 };
 
@@ -21,12 +21,12 @@ pub fn column(model: &Model, source: &input::Column) -> Result<FieldRef> {
     Ok(reference)
 }
 
-pub fn check_sum(model: &Model, source: &FieldRef) -> Result<()> {
+pub fn sum_source<'a>(model: &'a Model, source: &FieldRef) -> Result<&'a Field> {
     let field = direct(model, source)?;
-    if field.kind != FieldKind::Integer || field.nullable {
-        return Err(error(&source.span, "合计仅支持当前模型的非空普通整数列"));
+    if field.kind != FieldKind::Integer {
+        return Err(error(&source.span, "合计仅支持当前模型的普通整数列"));
     }
-    Ok(())
+    Ok(field)
 }
 
 fn binding(model: &Model, parameter: &input::Parameter) -> Result<FieldRef> {
@@ -85,7 +85,12 @@ pub fn check_sources(parent: &Model, child: &Model, q: &GroupedQuery) -> Result<
             return Err(error(&key.span, "统计和预览必须按入选时的同一外键分组"));
         }
     }
-    check_sum(child, &q.aggregate.sum)?;
+    if sum_source(child, &q.aggregate.sum)?.nullable {
+        return Err(error(
+            &q.aggregate.sum.span,
+            "分组预览的合计仅支持非空普通整数列",
+        ));
+    }
     order(child, &q.preview.order_by, &q.preview.span)
 }
 
