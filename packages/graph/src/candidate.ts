@@ -1,6 +1,6 @@
 import { list, only, record, text } from "./evidence.js"
 import { commandInputs } from "./candidate-command.js"
-import { groupedSources, type CandidateSource } from "./candidate-grouped.js"
+import { aggregateSources, groupedSources, type CandidateSource } from "./candidate-grouped.js"
 import { integerRange } from "./constraints.js"
 import { commandErrors, queryErrors } from "./error-codes.js"
 import { digest } from "./locations.js"
@@ -131,8 +131,9 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   const inputs = command ? commandInputs(entry, contract) :
     new Map(entry.uses.filter(u => u.role === "filter" && u.input).map(u => [u.input!.name, u]))
   const group = grouped ? groupedSources(entry, input, output) : undefined
+  const totals = entry.origin.kind === "aggregateQuery" ? aggregateSources(entry, input, output) : undefined
   const inputSites = group?.inputs ?? new Map<string, CandidateSource>(inputs)
-  const outputs = group?.outputs ?? new Map<string, CandidateSource>()
+  const outputs = group?.outputs ?? totals?.outputs ?? new Map<string, CandidateSource>()
   function checkFields(fields: unknown, uses: Map<string, ApiUse>, prefix = "") {
     const remaining = new Map(uses)
     for (const raw of list(fields)) {
@@ -205,7 +206,7 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
     if (input.kind !== "none" || output.kind !== "list" || output.name !== entry.bounded.result ||
       output.maxItems !== entry.bounded.bound.limit) throw new Error("限量读取候选与输入、结果或条数上限不符")
   }
-  if (!group && (!command || entry.result)) projection(output.fields, text(output.name) + ".")
+  if (!group && (!command || entry.result)) projection(totals?.fields ?? output.fields, text(output.name) + ".")
   function paths(selection: unknown, uses: Map<string, CandidateSource>) {
     const names = list(selection).map(text)
     if (names.length !== uses.size || new Set(names).size !== names.length) {
@@ -261,7 +262,7 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
     if (entry.origin.kind === "command") {
       if (selection.kind !== "command" || contract.kind !== "command") throw new Error("根命令须有明确的写入批准")
     } else if ("kind" in selection || contract.kind !== "query" || "recovery" in contract ||
-      entry.origin.kind !== "boundedQuery" && entry.origin.kind !== "query" && entry.origin.kind !== "groupedQuery") {
+      !["boundedQuery", "query", "groupedQuery", "aggregateQuery"].includes(entry.origin.kind)) {
       throw new Error("候选无法关联获准的根查询")
     }
     links.set(id, link(entry, selection, contract, models))
