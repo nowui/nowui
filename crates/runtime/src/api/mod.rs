@@ -1,12 +1,13 @@
 //! 只执行编译器提供的 ApiPlan。所有输入值经校验后以参数传入 PostgreSQL。
 mod access;
 mod admission;
+mod aggregate;
 mod bounded;
 mod create;
 mod cursor;
 mod db;
-mod exists;
 mod explain;
+mod filter;
 mod grouped;
 mod input;
 mod output;
@@ -145,6 +146,11 @@ impl Api {
             let (page, result_field) = match &operation.action {
                 Action::BoundedQuery(query) => (
                     self.bounded(query, grant, rows[0], &admission, trace)
+                        .await?,
+                    query.result.as_str(),
+                ),
+                Action::AggregateQuery(query) => (
+                    self.aggregate(query, grant, rows[0], &admission, trace)
                         .await?,
                     query.result.as_str(),
                 ),

@@ -140,6 +140,9 @@ impl Api {
         // 只有只读查询才能执行 ANALYZE。更新只请求估算，永不进入业务写入流程。
         let (analyzed, targets) = match &op.action {
             Action::Query(q) if stage == "page" => (true, vec![self.page_sql(q, grant, rows[0])?]),
+            Action::AggregateQuery(q) if stage == "aggregate" => {
+                (true, vec![self.aggregate_sql(q, grant, rows[0])?])
+            }
             Action::GroupedQuery(q) => (
                 true,
                 vec![

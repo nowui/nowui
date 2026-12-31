@@ -264,6 +264,7 @@ impl Api {
             .iter()
             .filter(|op| match &op.action {
                 Action::BoundedQuery(q) => blocked.contains(&q.model),
+                Action::AggregateQuery(q) => blocked.contains(&q.model),
                 Action::GroupedQuery(q) => {
                     blocked.contains(&q.model) || blocked.contains(&q.child_model)
                 }
