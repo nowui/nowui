@@ -16,6 +16,14 @@ function positive(value: unknown, node: ts.Node): number {
   return value
 }
 
+function nullableDefault(settings: ReturnType<typeof options>, node: ts.Node) {
+  const nullable = settings.has("nullable") ? settings.get("nullable") : false
+  check(typeof nullable === "boolean", node, "nullable 必须是布尔值")
+  const initial = settings.get("default")
+  check(initial === undefined || initial === null && nullable, node, "当前仅支持可空字段的 null 创建默认值")
+  return { nullable, default: initial === null ? "null" : undefined }
+}
+
 function modelField(reader: Reader, name: string, node: ts.Node, value: ts.Node) {
   const invocation = call(value)
   const args = invocation.arguments
@@ -34,11 +42,7 @@ function modelField(reader: Reader, name: string, node: ts.Node, value: ts.Node)
       call(value, 1)
       const settings = options(args[0], ["maxLength", "nullable", "default"])
       const maxLength = positive(settings.get("maxLength"), value)
-      const nullable = settings.has("nullable") ? settings.get("nullable") : false
-      check(typeof nullable === "boolean", value, "nullable 必须是布尔值")
-      const initial = settings.get("default")
-      check(initial === undefined || initial === null && nullable, value, "当前仅支持可空文本默认 null")
-      return { ...field, kind: "text", maxLength, nullable, default: initial === null ? "null" : undefined }
+      return { ...field, kind: "text", maxLength, ...nullableDefault(settings, value) }
     }
     case "Field.integer": {
       check(args.length <= 1, value, "整数仅支持一组约束")
@@ -47,10 +51,9 @@ function modelField(reader: Reader, name: string, node: ts.Node, value: ts.Node)
       return { ...field, kind: "integer", min }
     }
     case "Field.instant": {
-      call(value, 1)
-      const settings = options(args[0], ["nullable"])
-      check(settings.get("nullable") === true, value, "当前仅支持 Field.instant({ nullable: true })")
-      return { ...field, kind: "instant", nullable: true }
+      check(args.length <= 1, value, "瞬时字段仅支持一组约束")
+      const settings = options(args[0], ["nullable", "default"])
+      return { ...field, kind: "instant", ...nullableDefault(settings, value) }
     }
     case "Field.boolean": {
       check(args.length <= 1, value, "布尔字段仅支持一组约束")

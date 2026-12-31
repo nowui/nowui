@@ -89,12 +89,6 @@ impl input::Parameter {
         optional: bool,
         span: &SourceSpan,
     ) -> Result<()> {
-        if field.kind == nowui_ir::FieldKind::Instant {
-            return Err(error(
-                span,
-                "瞬时字段目前只支持直接读取和条件唯一，尚不支持请求输入或写入",
-            ));
-        }
         let source = self
             .source
             .as_ref()

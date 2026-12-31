@@ -1125,3 +1125,123 @@ test("当前 PostgreSQL 目标允许 32 个索引键，超过时指出第一个�
   assert.match(error.message, /PostgreSQL.*32/)
   assert.equal(text.slice(error.span.start, error.span.end), "fields.n32")
 })
+
+test("瞬时字段沿用普通投影和集合写入，创建缺项须有默认值，更新可独立省略", t => {
+  const copy = copyProject(t, ["apps/writes"])
+  const project = join(copy, "apps/writes")
+  const modelFile = join(copy, "modules/inventory/model/item.ts")
+  const item = readFileSync(modelFile, "utf8")
+  const requestFile = join(copy, "modules/inventory/api/web/group/request/create.ts")
+  const request = readFileSync(requestFile, "utf8")
+  function setType(type) {
+    writeFileSync(modelFile, item.replace("Field.text({ maxLength: 200, nullable: true, default: null })", type))
+  }
+  for (const [type, nullable, initial] of [
+    ["Field.instant()", false, null],
+    ["Field.instant({ nullable: true })", true, null],
+    ["Field.instant({ nullable: true, default: null })", true, "null"],
+  ]) {
+    setType(type)
+    const main = plan(copy)
+    const field = main.models.find(m => m.name === "Item").fields.find(f => f.name === "memo")
+    assert.deepEqual([field.kind, field.nullable, field.default], ["instant", nullable, initial])
+    const query = main.operations.find(op => op.name === "itemWebList").action
+    assert.equal(query.projection.find(p => p.name === "memo").field.field, field.name)
+    const update = main.operations.find(op => op.name === "itemWebUpdate").action
+    assert.equal(update.set.find(a => a.field === field.name).input, "memo")
+    const optional = initial !== null
+    writeFileSync(requestFile, optional ? request : request.replace("memo.optional()", "memo"))
+    const create = plan(project).operations.find(op => op.action.kind === "create").action
+    assert.equal(create.child.values.find(v => v.field === field.name).optional, optional)
+    if (optional) candidate(t, main, approval(main, [page]), /瞬时字段/)
+  }
+  setType("Field.instant({ nullable: true })")
+  const [missing] = failure(project, "source").diagnostics
+  assert.match(missing.span.file, /group\/create\.ts|group\/request\/create\.ts/)
+  setType('Field.instant({ default: "2026-01-01T00:00:00.000000Z" })')
+  const [unsupported] = failure(copy, "source").diagnostics
+  assert.equal(resolve(copy, unsupported.span.file), modelFile)
+})
+
+test("条件唯一只覆盖实际空值行，条件字段与有序键独立进入差异和核验资料", t => {
+  const copy = copyProject(t, ["apps/runs"])
+  const project = join(copy, "apps/runs")
+  const baseline = plan(project)
+  assert.deepEqual(baseline, plan(join(sample, "apps/runs")))
+  const model = baseline.models.find(m => m.name === "GroupRun")
+  const property = name => model.fields.find(f => f.name === name)
+  const key = property("groupId").id
+  const end = property("endedAt")
+  const file = resolve(project, model.span.file)
+  const source = readFileSync(file, "utf8")
+  const text = span => source.slice(span.start, span.end)
+  const [group] = model.unique
+  assert.deepEqual([end.kind, end.nullable, end.default], ["instant", true, null])
+  assert.deepEqual(group.fields.map(f => f.fieldId), [key])
+  assert.deepEqual([group.predicate.kind, group.predicate.fieldId], ["isNull", end.id])
+  assert.equal(text(group.predicate.span), "row.endedAt === null")
+  assert.equal(text(group.predicate.fieldSpan), "row.endedAt")
+  assert.match(text(group.span), /^\{\s*fields: .*\s+where: .*\s*\}$/)
+  candidate(t, baseline, approval(baseline, [{
+    operationId: baseline.operations[0].id, input: [], output: ["list.runId", "list.groupId", "list.endedAt"],
+  }]), /条件唯一/)
+
+  const evidence = testEvidence(copy, baseline)
+  const reported = evidence.verification.models.find(m => m.modelId === model.id)
+  reported.unique = []
+  reported.indexes = []
+  const verify = () => compare(copy, baseline, baseline, evidence).migration
+  const predicate = { kind: "isNull", fieldId: end.id }
+  const partial = { fields: [key], predicate }
+  assert.deepEqual(verify().blockers, ["protectionUnconfirmed", "partialUniqueCoverageUnknown"])
+  for (const entries of [[], [{ fields: [property("runId").id], predicate }],
+    [{ fields: [key], predicate: { kind: "isNull", fieldId: key } }], [partial, partial]]) {
+    reported.partialUnique = entries
+    assert.deepEqual(verify().blockers, ["protectionUnconfirmed"])
+  }
+  reported.partialUnique = [partial]
+  assert.equal(verify().status, "reviewRequired")
+  reported.unique = [[key]]
+  assert.deepEqual(verify().blockers, ["protectionUnconfirmed"])
+
+  function edit(text) {
+    writeFileSync(file, text)
+    return plan(project)
+  }
+  assert.deepEqual(changes(copy, baseline, edit("\n" + source.replaceAll("row", "entry"))), [])
+  const ordinary = edit(source.replace(text(group.span), "[fields.groupId]"))
+  assert.deepEqual(changes(copy, baseline, ordinary).map(c => c.aspect), ["partialUnique", "unique"])
+  const second = "b17cd9f3-3e11-4b98-8cfe-55b9dc87c10d"
+  const two = source.replace("Model({\n", "Model({\n  /** @nowuiId " + second + " */\n  closedAt: Field.instant({ nullable: true }),\n")
+  const comparison = compare(copy, edit(two), edit(two.replace("row.endedAt", "row.closedAt")))
+  assert.equal(comparison.migration.structureChanged, true)
+  assert.deepEqual(comparison.changes.map(c => c.aspect), ["partialUnique"])
+  assert.deepEqual(comparison.changes[0].before, [partial])
+  assert.equal(comparison.changes[0].after[0].predicate.fieldId, second)
+  assert.deepEqual(comparison.migration.proposals.map(p => [p.kind, p.requiresRule]), [["partialUniqueChanged", true]])
+})
+
+test("条件唯一拒绝非空列、捕获、非严格比较与额外条件，保留同键的全表普通索引", async () => {
+  const project = join(sample, "apps/runs")
+  await using session = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  const base = await session.analyze({ revision: "base" })
+  assert.deepEqual(base.diagnostics, [])
+  const file = base.facts.declarations.find(d => d.name === "GroupRun").span.file
+  const source = readFileSync(resolve(project, file), "utf8")
+  const condition = "row.endedAt === null"
+  for (const [revision, text, fragment] of [
+    ["non-null", source.replace("nullable: true", ""), "row.endedAt"],
+    ["capture", source.replace("row.endedAt", "fields.endedAt"), "fields"],
+    ["loose", source.replace("===", "=="), "row.endedAt == null"],
+    ["other", source.replace(condition, condition + " || Date.now() > 0"), condition + " || Date.now() > 0"],
+  ]) {
+    const { diagnostics } = await session.analyze({ revision, edits: [{ file, text }] })
+    assert.equal(diagnostics.length, 1, revision)
+    const [error] = diagnostics
+    assert.equal(error.span.file, file)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment, error.message)
+  }
+  const indexed = source.replace("unique: [{", "indexes: [[fields.groupId]], unique: [{")
+  const valid = await session.analyze({ revision: "indexed", edits: [{ file, text: indexed }] })
+  assert.deepEqual(valid.diagnostics, [])
+})

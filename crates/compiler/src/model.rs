@@ -178,10 +178,14 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                 {
                     return Err(error(&field.span, "整数下限超出安全范围"));
                 }
-                FieldKind::Instant if !field.nullable || field.default.is_some() => {
+                FieldKind::Instant
+                    if field.default.is_some()
+                        && !(field.nullable
+                            && matches!(field.default, Some(nowui_ir::FieldDefault::Null))) =>
+                {
                     return Err(error(
                         &field.span,
-                        "瞬时字段当前只支持可空且未指定默认值的声明",
+                        "瞬时字段仅支持可空时声明 null 创建默认值",
                     ));
                 }
                 FieldKind::Version => return Err(error(&field.span, "version 由系统提供")),

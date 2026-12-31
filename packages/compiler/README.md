@@ -135,9 +135,27 @@ fields => ({
 
 唯一组合要求同一对来源和目标不能重复，反向的一对可以存在。普通索引供按目标查找，不证明目标唯一。当前 `.one()` 仍须按完整主键读取。
 
-编译器核对回调形参和成员的实际声明。计划中每组记录内层数组的 `span`，每个成员记录原字段的 `fieldId` 和完整访问的 `span`。不为组合新增手写身份。只接受本模型的直接非空字段，拒绝重复成员、计算访问、展开和条件唯一。
+编译器核对回调形参和成员的实际声明。无条件组合的 `span` 指向内层数组，每个成员记录原字段的 `fieldId` 和完整访问的 `span`。不为组合新增手写身份。键只接受本模型的直接非空字段，拒绝重复成员、计算访问和展开。
 
 当前 PostgreSQL 目标每组允许 1 至 32 个键。主键和无条件唯一组合已经提供相同键序的索引，不能再重复声明。不同键序或单独按目标反查的索引可以保留。
+
+### 条件唯一与瞬时字段
+
+```sh
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/runs/tsconfig.json src/main.ts
+```
+
+`GroupRun` 将 `endedAt` 声明为 `Field.instant({ nullable: true })`。以下约束只要求同一组最多有一条未结束的记录。已结束的记录可以有相同的时间。
+
+```ts
+fields => ({
+  unique: [{ fields: [fields.groupId], where: row => row.endedAt === null }]
+})
+```
+
+当前条件只支持本行可空字段严格等于 `null`。组的 `span` 指向整个对象，`predicate` 记录条件字段的永久身份、比较和字段访问的源码位置。条件唯一不能证明全表唯一，不能用作外键目标或 `.one()` 的依据，也不保证查询会选用该索引。
+
+`Field.instant()` 要求非空。`nullable: true` 允许显式写入 `null`。创建时要省略该字段，还需声明 `default: null`。更新时省略可选字段会保留原值。瞬时值按 UTC 传输，保留六位微秒并以 `Z` 结尾。当前不支持非空瞬时默认值，包含瞬时字段或条件唯一模型的操作不生成客户端候选。
 
 ## 核对结构与迁移建议
 
@@ -163,6 +181,7 @@ target/debug/nowui-compiler diff previous.json candidate.json --evidence evidenc
 
 上版模型只要声明了任一类组合，对应的 `verification.models[]` 就需要同时报告 `unique` 和 `indexes`。两者均为二维数组，每个内层数组按目标库实际键序列出本模型字段 ID。显式空数组表示此类已核对且没有符合的组。不能从计划回填实证。没有组合声明的模型沿用原有核对范围。
 
+- `unique` 只记录无条件唯一。上版有条件唯一时还要报告 `partialUnique`，每项含有序字段 ID 数组 `fields` 和 `predicate` 的 `kind: "isNull"`、`fieldId`。缺记录会额外报告 `partialUniqueCoverageUnknown`。显式空数组表示已查但没有匹配的保护。条件字段或键序变化会产生 `partialUniqueChanged` 提议，需要重新核对保护范围。
 - 唯一保护、实际表列、写入或存量验证等必要证据不符时，报告 `protectionUnconfirmed`。
 - 普通索引缺少核对记录时，报告 `indexCoverageUnknown`。已经核对但未匹配或运行时报告了 `indexDifferences` 时，报告 `indexCostReviewRequired`，由授权方复核实际访问成本。原始索引差异按模型 ID 留在 `migration.basis.indexDifferences`。两者都阻断迁移建议的进一步确认，写入保护仍按独立证据判定。
 

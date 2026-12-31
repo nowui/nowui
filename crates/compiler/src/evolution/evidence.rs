@@ -68,12 +68,9 @@ fn matches_groups(groups: &[KeyGroup], confirmed: &[Vec<String>]) -> bool {
     actual.into_iter().eq(key_groups(groups))
 }
 
-fn matches_partial(model: &Model, confirmed: Option<&[PartialUnique]>) -> bool {
+fn matches_partial(model: &Model, confirmed: &[PartialUnique]) -> bool {
     let expected = partial_unique(model);
-    let Some(keys) = confirmed else {
-        return expected.is_empty();
-    };
-    let mut actual: Vec<_> = keys.iter().collect();
+    let mut actual: Vec<_> = confirmed.iter().collect();
     actual.sort_unstable();
     actual.into_iter().eq(&expected)
 }
@@ -101,6 +98,7 @@ impl Verification {
         let mut pending: BTreeMap<_, _> = previous.models.iter().map(|m| (&m.id, m)).collect();
         let mut differences: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         let mut protected = !pending.is_empty() && self.blocked_operations.is_empty();
+        let mut partial_unknown = false;
         let mut index_unknown = false;
         let mut index_review = false;
         for report in &self.models {
@@ -120,6 +118,13 @@ impl Verification {
                 Some(keys) => matches_groups(&model.unique, keys),
                 None => !grouped,
             };
+            match &report.partial_unique {
+                Some(keys) if !matches_partial(model, keys) => protected = false,
+                None if model.unique.iter().any(|g| g.predicate.is_some()) => {
+                    partial_unknown = true
+                }
+                _ => {}
+            }
             if model.table != report.table
                 || model.fields.len() != report.fields.len()
                 || model
@@ -127,7 +132,6 @@ impl Verification {
                     .iter()
                     .any(|f| report.fields.get(&f.id) != Some(&f.column))
                 || !unique
-                || !matches_partial(model, report.partial_unique.as_deref())
                 || !report.new_writes_protected
                 || !report.existing_rows_validated
                 || !report.differences.is_empty()
@@ -142,8 +146,17 @@ impl Verification {
                 _ => {}
             }
         }
-        if !protected || !pending.is_empty() {
+        if pending
+            .values()
+            .any(|m| m.unique.iter().any(|g| g.predicate.is_some()))
+        {
+            partial_unknown = true;
+        }
+        if !protected || partial_unknown || !pending.is_empty() {
             blockers.push("protectionUnconfirmed");
+        }
+        if partial_unknown {
+            blockers.push("partialUniqueCoverageUnknown");
         }
         if index_unknown
             || pending
