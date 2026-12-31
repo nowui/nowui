@@ -74,6 +74,7 @@ function flatten(reader: Reader, statement: ts.Statement, parents: ReturnType<ty
       reader.parameter(value, row.params[0]!)
       childField = name
     } else {
+      check(ts.isPropertyAccessExpression(value), value, "子项必须保留原始引用，不允许重建或替换")
       check(!keyField, value, "每个子项只能绑定一处父键")
       member(reader, value, parent.key, parents.path.key)
       keyField = name

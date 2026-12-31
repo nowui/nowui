@@ -40,10 +40,10 @@ function plan(project) {
   return JSON.parse(stdout)
 }
 
-function copyProject(t) {
+function copyProject(t, extra = []) {
   const copy = mkdtempSync(join(target, "api-check-"))
   t.after(() => rmSync(copy, { recursive: true }))
-  for (const file of ["modules/inventory", "src/main.ts", "tsconfig.json", "package.json"]) {
+  for (const file of ["modules/inventory", "src/main.ts", "tsconfig.json", "package.json", ...extra]) {
     cpSync(join(sample, file), join(copy, file), { recursive: true, filter: file => !file.endsWith("node_modules") })
   }
   mkdirSync(join(copy, "node_modules/@sample"), { recursive: true })
@@ -173,6 +173,57 @@ test("两个应用导入同一集合，未选用的应用只保留声明", () =>
   assert.ok(enabled.operations.length >= 2)
   assert.deepEqual(disabled.operations, [])
   assert.deepEqual(disabled.models, [])
+})
+
+test("独立写入入口按原项绑定父键、子项和可选列，删除同时核对键与版本", t => {
+  const copy = copyProject(t, ["apps/writes"])
+  const project = join(copy, "apps/writes")
+  const baseline = plan(project)
+  assert.deepEqual(baseline, plan(join(sample, "apps/writes")))
+  assert.deepEqual(baseline.operations.map(op => op.action.kind), ["create", "delete"])
+  const [create, deletion] = baseline.operations.map(op => op.action)
+  assert.equal(create.parent.key, "groupId")
+  assert.equal(create.foreignKey.field, "groupId")
+  assert.equal(create.maxTotalItems, 100)
+  assert.equal(create.child.minItems, 0)
+  assert.deepEqual(create.child.values.map(v => [v.input, v.field, v.optional]), [
+    ["name", "itemName", false], ["quantity", "quantity", false],
+    ["enabled", "enabled", true], ["memo", "memo", true],
+  ])
+  assert.deepEqual([deletion.key.field, deletion.version.field], ["itemId", "version"])
+
+  const directory = join(copy, "modules/inventory/api/web")
+  const createFile = join(directory, "group/create.ts")
+  const source = readFileSync(createFile, "utf8")
+  const alias = source.replace("({ item, key })", "({ item, key: assigned })")
+    .replace("groupId: key.groupId", "groupId: assigned.groupId")
+  writeFileSync(createFile, alias)
+  assert.deepEqual(changes(copy, baseline, plan(project)), [])
+  writeFileSync(createFile, alias.replace('"/" + key.', '"/root/" + key.'))
+  const delta = changes(copy, baseline, plan(project))
+  assert.deepEqual(delta.map(d => d.aspect), ["path"])
+  assert.equal(delta[0].after.prefix, "/root/")
+
+  for (const [text, code, fragment] of [
+    [source.replace("groupId: key.groupId", "groupId: item.name"), "NUI1001", "item"],
+    [source.replace(", child }", ", child: { ...child } }"), "NUI1001", "{ ...child }"],
+    [source.replace("groupName: item.name", "treePath: item.name").replace('treePath: "/"', 'groupName: "/"'),
+      "NUI2001", "item.name"],
+  ]) {
+    writeFileSync(createFile, text)
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(error.code, code, error.message)
+    assert.equal(resolve(project, error.span.file), createFile)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment)
+  }
+  writeFileSync(createFile, source)
+  const remove = join(directory, "item/delete.ts")
+  const repeated = readFileSync(remove, "utf8").replace("row.version === item.version", "row.itemId === item.itemId")
+  writeFileSync(remove, repeated)
+  const [error] = failure(project, "source").diagnostics
+  assert.equal(error.code, "NUI2001")
+  assert.equal(resolve(project, error.span.file), remove)
+  assert.equal(error.span.start, repeated.lastIndexOf("row.itemId"))
 })
 
 test("机器诊断明确区分工具故障、配置错误和多条源文件错误，按 UTF-16 定位并说明截断", t => {

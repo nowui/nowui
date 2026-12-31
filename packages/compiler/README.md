@@ -64,6 +64,18 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/tsconfig.json src/m
 
 汇总包含按关联键分组的计数和非空整数合计。本地 `Map` 用于按原父键对齐，缺项必须返回声明的错误。编译器逐步检查实际绑定，拒绝丢弃的新查询、回调中的额外操作和逐组查库。计划中的 `sites` 可反查各处使用位置。授权范围、读取快照与实际 SQL 数量由运行时核验。
 
+## 单独核对批量创建和删除
+
+```sh
+target/debug/nowui-compiler ../nowui-test/apps/writes/tsconfig.json src/main.ts
+```
+
+这个应用选用 `@sample/inventory/api/writes` 的两个操作。原应用仍只选用列表、更新和分组查询。
+
+- `create` 支持一层父项和一层子项。父项插入时可把固定文本前缀与本项生成键拼接。`flatMap` 保留原子项和它所属的父键。子项集合非空时执行一次集合插入，结果只交付按原父项绑定的键。禁止按同名字段、数组返回位置或重建对象推断归属。
+- 输入路径由 `parent.items` 和 `child.items` 指明。两层数组共用 `maxTotalItems` 的 100 项预算。可选列仅在输入缺项时使用模型创建默认值。显式的 `false`、`0` 和 `null` 仍需按原值检查。
+- `delete` 只接受同时包含主键与旧版本等值条件的删除链，不返回数据。跨项重复目标、权限、实际列组合、数据库回滚和恢复能力由运行时另验。创建计划中的 `recovery` 表示声明的要求。
+
 ## 按影响验证
 
 ```sh
