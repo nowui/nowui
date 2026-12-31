@@ -113,9 +113,10 @@ function modelField(reader: Reader, members: Properties, name: string, node: ts.
       call(value, 0)
       return { ...field, kind: "primaryKey" }
     case "Field.reference": {
-      check(args.length === 1, args[1] ?? value, "当前只支持非空外键，Field.reference 仅接受目标模型函数")
+      check(args.length === 1 || args.length === 2, value, "外键需要目标模型函数和可选的可空性声明")
       const target = arrow(args[0]!, 0)
-      return { ...field, kind: "reference", references: reader.bindings.local(target.body) }
+      const nullable = allowsNull(options(args[1], ["nullable"]))
+      return { ...field, kind: "reference", references: reader.bindings.local(target.body), nullable }
     }
     case "Field.text": {
       call(value, 1)

@@ -83,7 +83,11 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
                 .ok_or_else(|| error(&op.span, "结果只支持根命令直接写入本模块的模型"))
         };
         match &op.action {
-            Action::Create(c) => check_created(table(&c.parent.model)?, &c.parent, &c.result)?,
+            Action::Create(c) => {
+                let parent = table(&c.parent.model)?;
+                crate::create::child_foreign_key(table(&c.child.model)?, parent, &c.foreign_key)?;
+                check_created(parent, &c.parent, &c.result)?;
+            }
             Action::Command(c) => {
                 if let Some(result) = &c.result {
                     check_updated(table(&c.model)?, c, &op.execute, result)?;

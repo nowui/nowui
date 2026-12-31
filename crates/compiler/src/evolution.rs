@@ -362,7 +362,16 @@ impl<'a> Usage<'a> {
             fields
                 .iter()
                 .map(|item| {
-                    let source = self.projected_source(op, model, &item.field);
+                    let mut source = self.projected_source(op, model, &item.field);
+                    if let Some(via) = &item.field.via {
+                        let key = self.column(model, via);
+                        let target = self.column(&item.field.model, &item.field.field);
+                        source["nullable"] = json!(key.nullable || target.nullable);
+                        // 即使目标列本就可空，展示可空路径也需额外核对源外键的读取权限。
+                        if key.nullable {
+                            source["requiredReadKeyId"] = json!(key.id);
+                        }
+                    }
                     json!({ "name": item.name, "source": source })
                 })
                 .collect(),

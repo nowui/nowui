@@ -2482,8 +2482,8 @@ test("单字段唯一组按实际外键判定，普通索引、错源和可空�
   const optional = model.replace("Field.reference(() => Group)", "Field.reference(() => Group, { nullable: true })")
   writeFileSync(file, optional)
   const [nullable] = failure(project, "source").diagnostics
-  assert.match(nullable.message, /非空外键/)
-  assert.equal(optional.slice(nullable.span.start, nullable.span.end), "{ nullable: true }")
+  assert.match(nullable.message, /组合不支持可空字段/)
+  assert.equal(optional.slice(nullable.span.start, nullable.span.end), "fields.sourceId")
 })
 
 test("重读唯一组计划时重新核对外键目标、键序、适用条件和直接投影", t => {

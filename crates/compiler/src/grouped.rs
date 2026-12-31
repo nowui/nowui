@@ -58,6 +58,10 @@ fn order(model: &Model, terms: &[OrderBy], site: &SourceSpan) -> Result<()> {
 
 // 编译和候选交付共用同一份来源核对。入选、统计、预览必须沿同一外键。
 pub fn check_sources(parent: &Model, child: &Model, q: &GroupedQuery) -> Result<()> {
+    query::check_projection(&q.projection, &q.page.span, |source| direct(parent, source))?;
+    query::check_projection(&q.preview.projection, &q.preview.span, |source| {
+        direct(child, source)
+    })?;
     let key = direct(parent, &q.key)?;
     if key.kind != FieldKind::PrimaryKey
         || q.order_by.len() != 1
@@ -217,8 +221,6 @@ pub fn compile(
     if projection.is_empty() || projection.len() != header.fields.len() {
         return Err(error(&header.span, "父行投影只允许选择实际返回的字段"));
     }
-    query::check_currencies(catalog, &projection)?;
-    query::check_currencies(catalog, &preview_projection)?;
     let query = GroupedQuery {
         model: parent.name.clone(),
         key,
