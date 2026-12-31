@@ -15,6 +15,7 @@ const types = {
 
 function inputType(input: Input | Batch) {
   if (input.kind === "none") return "Readonly<Record<string, never>>"
+  if (input.kind === "cursorPage") return "{ readonly cursor?: string; readonly pageSize?: number }"
   if (input.kind === "batchUpdate") {
     const fields = input.fields.map(field =>
       `readonly ${field.name}${field.optional ? "?" : ""}: ${fieldType(field)}${field.nullable ? " | null" : ""}`)
@@ -36,10 +37,21 @@ function fieldType(field: Field) {
   return types[field.kind]
 }
 
+function columnTypes(fields: Field[]) {
+  return fields.map(field =>
+    `readonly ${field.name}: ${fieldType(field)}${field.nullable ? " | null" : ""}`)
+}
+
 function outputType(output: Output | Result) {
   if (output.kind === "void") return "void"
-  const columns = output.fields.map(field =>
-    `readonly ${field.name}: ${fieldType(field)}${field.nullable ? " | null" : ""}`)
+  const columns = columnTypes(output.fields)
+  if (output.kind === "cursorPage") {
+    const { count, sum, preview, hasMore } = output
+    const item = `{ ${columnTypes(preview.fields).join("; ")} }`
+    columns.push(`readonly ${count.name}: bigint`, `readonly ${sum.name}: bigint`,
+      `readonly ${preview.name}: readonly ${item}[]`, `readonly ${hasMore.name}: boolean`)
+    return `{ readonly list: readonly { ${columns.join("; ")} }[]; readonly next: string | null }`
+  }
   const row = `{ ${columns.join("; ")} }`
   const type = output.kind === "nullableObject" ? `${row} | null` : `readonly ${row}[]`
   const total = output.kind === "page" ? "; readonly total: bigint" : ""
@@ -48,6 +60,7 @@ function outputType(output: Output | Result) {
 
 function inputs(input: Input | Batch) {
   if (input.kind === "none") return []
+  if (input.kind === "cursorPage") return ["cursor", "pageSize"]
   if (input.kind === "batchUpdate") return input.fields.map(field => input.name + "." + field.name)
   if (input.kind === "page") return ["pageIndex", "pageSize", ...input.fields.map(field => field.name)]
   return [input.name]
@@ -100,7 +113,11 @@ function entry({ context, operations }: Candidate) {
   for (const kind of ["query", "command"] as const) {
     const selected = operations.filter(op => op.kind === kind)
     if (!selected.length) continue
-    const fields = selected.flatMap(op => op.kind === "query" ? op.output.fields : op.input.fields)
+    const fields = selected.flatMap(op => {
+      if (op.kind === "command") return op.input.fields
+      if (op.output.kind === "cursorPage") return [...op.output.fields, ...op.output.preview.fields]
+      return op.output.fields
+    })
     const options = []
     const reading = kind === "query"
     const bind = reading ? "bind" : "bindCommand"
@@ -186,6 +203,12 @@ async function generate(source: string, destination: string) {
   const operations = projection.operations.map(({ operationId, name, kind, input, output }) => {
     const paths = output.kind === "void" ? [] : output.fields.map(field => output.name + "." + field.name)
     if (output.kind === "page") paths.push(output.total.name)
+    if (output.kind === "cursorPage") {
+      const { count, sum, preview, hasMore } = output
+      paths.push("list." + count.name, "list." + sum.name)
+      for (const field of preview.fields) paths.push("list." + preview.name + "." + field.name)
+      paths.push("list." + hasMore.name, "next")
+    }
     return { operationId, name, ...(kind === "command" ? { kind } : {}), input: inputs(input), output: paths }
   })
   const mapping = { ...projection.context, operations }

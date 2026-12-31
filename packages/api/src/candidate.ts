@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import type { CalendarKind } from "./calendar.js"
-import type { Field, Filter, Input, Output, Page } from "./client.js"
-import { commandErrors } from "./error-codes.js"
+import type { CursorPage, CursorResult, Field, Filter, Input, Output, Page } from "./client.js"
+import { commandErrors, isDeclaredError } from "./error-codes.js"
 import { maxBytes, parseBody } from "./json.js"
 import type { Batch, Result } from "./submit.js"
 import { integer, isText, queryErrors } from "./wire.js"
@@ -73,6 +73,13 @@ function inputOf(value: unknown): Input {
   object(value)
   const { kind } = value
   if (kind === "page") return pageOf(value)
+  if (kind === "cursorPage") {
+    exact(value, "kind", "minPageSize", "defaultPageSize", "maxPageSize")
+    check(value.minPageSize === 1, "游标页长下限无效")
+    const maxPageSize = integer(value.maxPageSize, "maxPageSize", 1, 100)
+    const defaultPageSize = integer(value.defaultPageSize, "defaultPageSize", 1, maxPageSize)
+    return { kind, minPageSize: 1, defaultPageSize, maxPageSize }
+  }
   if (kind === "none") {
     exact(value, "kind")
     return { kind }
@@ -158,6 +165,40 @@ function checkFields(fields: Field[]) {
   }
 }
 
+function cursorResult(value: Record<string, unknown>, input: CursorPage, fields: Field[]): CursorResult {
+  exact(value, "kind", "name", "maxItems", "fields", "count", "sum", "preview", "hasMore", "next")
+  check(value.kind === "cursorPage" && value.name === "list" && value.maxItems === input.maxPageSize,
+    "游标结果形状或页长不符")
+  const { count, preview } = value
+  object(count)
+  exact(count, "name", "kind", "nullable", "min")
+  check(count.kind === "int64" && count.min === "1" && count.nullable === false, "分组计数需要正长整数")
+  const countName = nameOf(count.name)
+  const sum = fieldOf(value.sum)
+  check(sum.kind === "int64" && !sum.nullable, "分组合计需要非空长整数")
+  const hasMore = fieldOf(value.hasMore)
+  check(hasMore.kind === "boolean" && !hasMore.nullable, "预览标志需要非空布尔值")
+  const next = fieldOf(value.next)
+  check(next.kind === "text" && next.name === "next" && next.nullable && next.maxLength === 4096,
+    "父页游标合同不符")
+  object(preview)
+  exact(preview, "name", "maxItems", "fields")
+  const previewName = nameOf(preview.name)
+  const names = [...fields.map(field => field.name), countName, sum.name, previewName, hasMore.name]
+  check(names.length <= 32 && new Set(names).size === names.length, "父行字段名重复或过多")
+  check(Array.isArray(preview.fields) && preview.fields.length > 0 && preview.fields.length <= 32, "预览字段数无效")
+  const items = preview.fields.map(fieldOf)
+  checkFields(items)
+  return {
+    kind: "cursorPage", name: "list", maxItems: input.maxPageSize, fields,
+    count: { name: countName, kind: "int64", nullable: false, min: "1" },
+    sum: { ...sum, nullable: false },
+    preview: { name: previewName, maxItems: integer(preview.maxItems, "maxItems", 1, 100), fields: items },
+    hasMore: { name: hasMore.name, kind: "boolean", nullable: false },
+    next: { name: "next", kind: "text", nullable: true, maxLength: 4096 }
+  }
+}
+
 function outputOf(value: unknown, input: Input): Output {
   object(value)
   const name = nameOf(value.name)
@@ -165,6 +206,7 @@ function outputOf(value: unknown, input: Input): Output {
   check(Array.isArray(value.fields) && value.fields.length > 0 && value.fields.length <= 64, "输出字段数无效")
   const fields = value.fields.map(fieldOf)
   checkFields(fields)
+  if (input.kind === "cursorPage") return cursorResult(value, input, fields)
   if (input.kind === "page") {
     exact(value, "kind", "name", "maxItems", "fields", "total")
     check(kind === "page" && name === "list" && value.maxItems === input.maxPageSize, "分页结果形状或上限不符")
@@ -238,9 +280,10 @@ function operationOf(value: unknown) {
     "操作名称与公开入口冲突")
   const codes = value.errors
   const known = Object.keys(value.kind === "command" ? commandErrors : queryErrors)
-  check(Array.isArray(codes) && codes.length === known.length && known.every((code, i) => codes[i] === code),
+  check(Array.isArray(codes) && known.every((code, i) => codes[i] === code),
     "错误合同与当前客户端不符")
   if (value.kind === "command") {
+    check(codes.length === known.length, "命令错误合同不符")
     exact(value, ...properties, "recovery")
     check(value.recovery === null, "不支持承诺恢复的命令")
     const input = batchOf(value.input)
@@ -249,7 +292,14 @@ function operationOf(value: unknown) {
   exact(value, ...properties)
   check(value.kind === "query", "操作类型无效")
   const input = inputOf(value.input)
-  return { operationId, name, kind: "query" as const, input, output: outputOf(value.output, input), errors: known }
+  const query = { operationId, name, kind: "query" as const, input, output: outputOf(value.output, input) }
+  if (input.kind === "cursorPage") {
+    const declaredError = codes[known.length]
+    check(codes.length === known.length + 1 && isDeclaredError(declaredError), "分组查询需要声明一个合法的额外错误")
+    return { ...query, errors: [...known, declaredError], declaredError }
+  }
+  check(codes.length === known.length, "查询错误合同不符")
+  return { ...query, errors: known }
 }
 
 export function candidate(source: string) {

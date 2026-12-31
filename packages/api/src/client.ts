@@ -14,8 +14,13 @@ export type Page = {
   fields: Filter[]
 }
 
+export type CursorPage = {
+  kind: "cursorPage", minPageSize: number, defaultPageSize: number, maxPageSize: number
+}
+
 export type Input =
   | Page
+  | CursorPage
   | { kind: "none" }
   | { kind: "uuid", name: string }
   | { kind: "uuidArray", name: string, minItems: number, maxItems: number }
@@ -29,19 +34,42 @@ export type Field = { name: string, nullable: boolean } & (
   | { kind: "text", maxLength: number }
 )
 
-export type Output = { name: string, fields: Field[] } & (
+export type CursorResult = {
+  kind: "cursorPage", name: string, fields: Field[], maxItems: number,
+  count: { name: string, kind: "int64", nullable: false, min: "1" },
+  sum: { name: string, kind: "int64", nullable: false, min: "-9223372036854775808" },
+  preview: { name: string, maxItems: number, fields: Field[] },
+  hasMore: { name: string, kind: "boolean", nullable: false },
+  next: { name: "next", kind: "text", nullable: true, maxLength: 4096 }
+}
+
+export type Output = CursorResult | ({ name: string, fields: Field[] } & (
   | { kind: "nullableObject" }
   | { kind: "list", maxItems: number }
   | { kind: "page", maxItems: number, total: { name: "total", kind: "int64", nullable: false, min: "0" } }
-)
+))
 
-type Query = { operationId: string, input: Input, output: Output }
+type Query = { operationId: string, input: Input, output: Output, declaredError?: string }
 type Send = (operationId: string, buildId: string, body: string) => Promise<Response>
 
 const offsetLimit = Symbol()
 
 type PageRange = { offset: bigint, size: bigint }
-type Encoded = { body: string, page?: PageRange }
+type Encoded = { body: string, page?: PageRange, cursorSize?: number }
+
+function encodeCursor(input: CursorPage, value: object): Encoded {
+  for (const name of Reflect.ownKeys(value)) {
+    if (name !== "cursor" && name !== "pageSize") invalid("input", "包含未声明的字段")
+  }
+  const fields: { cursor?: string, pageSize?: number } = {}
+  if (Object.hasOwn(value, "cursor")) fields.cursor = text(data(value, "cursor", "input"), "cursor", 4096)
+  if (Object.hasOwn(value, "pageSize")) {
+    fields.pageSize = integer(data(value, "pageSize", "input"), "pageSize", input.minPageSize, input.maxPageSize)
+  }
+  const body = JSON.stringify(fields)
+  checkSize(body)
+  return { body, cursorSize: fields.pageSize ?? input.defaultPageSize }
+}
 
 function encodePage(input: Page, value: object): Encoded {
   const allowed = new Set(["pageIndex", "pageSize", ...input.fields.map(field => field.name)])
@@ -77,6 +105,7 @@ function encodePage(input: Page, value: object): Encoded {
 function encode(input: Input, value: unknown): Encoded {
   plain(value, "input")
   if (input.kind === "page") return encodePage(input, value)
+  if (input.kind === "cursorPage") return encodeCursor(input, value)
   if (Reflect.ownKeys(value).length !== (input.kind === "none" ? 0 : 1)) invalid("input", "字段不符")
   if (input.kind === "none") return { body: "{}" }
   const raw = data(value, input.name, "input")
@@ -122,24 +151,56 @@ function scalar(field: Field, value: unknown, decoders: Decoders) {
   }
 }
 
-export function row(fields: Field[], value: unknown, decoders: Decoders = {}) {
+function columns(fields: Field[], value: unknown, decoders: Decoders, extra = 0) {
   plain(value, "row")
-  if (Object.keys(value).length !== fields.length) invalid("row", "字段不符")
+  if (Object.keys(value).length !== fields.length + extra) invalid("row", "字段不符")
   const result: Record<string, unknown> = {}
   for (const field of fields) result[field.name] = scalar(field, data(value, field.name, field.name), decoders)
+  return result
+}
+
+export function row(fields: Field[], value: unknown, decoders: Decoders = {}) {
+  return Object.freeze(columns(fields, value, decoders))
+}
+
+function group(output: CursorResult, value: unknown, decoders: Decoders) {
+  plain(value, "row")
+  const result = columns(output.fields, value, decoders, 4)
+  const { count, sum, preview, hasMore } = output
+  const size = int64(data(value, count.name, count.name), count.name, 1n)
+  const total = int64(data(value, sum.name, sum.name), sum.name, BigInt(sum.min))
+  const items = data(value, preview.name, preview.name)
+  const more = booleanValue(data(value, hasMore.name, hasMore.name), hasMore.name)
+  const max = BigInt(preview.maxItems)
+  if (!Array.isArray(items) || BigInt(items.length) !== (size < max ? size : max) || more !== (size > max)) {
+    invalid(preview.name, "预览数量或后续标志与计数不符")
+  }
+  result[count.name] = size
+  result[sum.name] = total
+  result[preview.name] = Object.freeze(items.map(item => row(preview.fields, item, decoders)))
+  result[hasMore.name] = more
   return Object.freeze(result)
 }
 
-function decode(output: Output, body: unknown, page: PageRange | undefined, decoders: Decoders) {
+function decode(output: Output, body: unknown, encoded: Encoded, decoders: Decoders) {
   plain(body, "output")
-  if (Object.keys(body).length !== (output.kind === "page" ? 2 : 1)) invalid("output", "字段不符")
+  const paged = output.kind === "page" || output.kind === "cursorPage"
+  if (Object.keys(body).length !== (paged ? 2 : 1)) invalid("output", "字段不符")
   const value = data(body, output.name, "output")
   if (output.kind === "nullableObject") {
     return Object.freeze({ [output.name]: value === null ? null : row(output.fields, value, decoders) })
   }
   if (!Array.isArray(value) || value.length > output.maxItems) invalid(output.name, "结果条数越界")
+  if (output.kind === "cursorPage") {
+    if (!encoded.cursorSize || value.length > encoded.cursorSize) invalid(output.name, "结果超过本次页长")
+    // 父页的游标与各组预览独立，交由服务端核实其内容。
+    const next = scalar(output.next, data(body, "next", "output"), decoders)
+    if (!value.length && next !== null) invalid("next", "空页不能有下一页")
+    return Object.freeze({ list: Object.freeze(value.map(item => group(output, item, decoders))), next })
+  }
   let total: bigint | undefined
   if (output.kind === "page") {
+    const { page } = encoded
     if (!page) invalid("output", "缺少请求的分页范围")
     total = int64(data(body, output.total.name, "output"), output.total.name, 0n)
     const remaining = total > page.offset ? total - page.offset : 0n
@@ -150,19 +211,17 @@ function decode(output: Output, body: unknown, page: PageRange | undefined, deco
   return total === undefined ? Object.freeze({ [output.name]: list }) : Object.freeze({ list, total })
 }
 
-export function rejected<Code extends string>(codes: Record<Code, number>, status: number, body: unknown) {
+export function rejected(codes: Record<string, number>, status: number, body: unknown, declared?: string) {
   plain(body, "error")
   if (Object.keys(body).length !== 1) invalid("error", "字段不符")
   const code = data(body, "code", "error")
-  if (typeof code !== "string" || !knownCode(codes, code) || codes[code] !== status) invalid("error", "错误合同不符")
+  if (typeof code !== "string") invalid("error", "错误码无效")
+  if (code === declared && status === 409) return code
+  if (!Object.hasOwn(codes, code) || codes[code] !== status) invalid("error", "错误合同不符")
   return code
 }
 
-function knownCode<Code extends string>(codes: Record<Code, number>, code: string): code is Code {
-  return Object.hasOwn(codes, code)
-}
-
-type Failure = (code: keyof typeof queryErrors | "CONFLICT" | "COMMIT_UNKNOWN", outcome?: "committed") => Error
+type Failure = (code: string, outcome?: "committed") => Error
 export type Call = (input: unknown, failure: Failure) => Promise<unknown>
 
 export function queries(buildId: string, send: Send, decoders: Decoders = {}) {
@@ -174,12 +233,12 @@ export function queries(buildId: string, send: Send, decoders: Decoders = {}) {
     } catch (error) {
       throw failure(error === offsetLimit ? "LIMIT" : "INVALID_INPUT")
     }
-    let code: keyof typeof queryErrors
+    let code: string
     try {
       const response = await send(query.operationId, buildId, encoded.body)
       const body = await readResponse(response)
-      if (response.status === 200) return decode(query.output, body, encoded.page, decoders)
-      code = rejected(queryErrors, response.status, body)
+      if (response.status === 200) return decode(query.output, body, encoded, decoders)
+      code = rejected(queryErrors, response.status, body, query.declaredError)
     } catch {
       code = "EXECUTION_FAILED"
     }
