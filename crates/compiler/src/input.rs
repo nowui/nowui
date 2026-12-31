@@ -1,0 +1,134 @@
+//! 前端解析出的声明与调用，还没有核对语义。只有通过校验的部分能进入 ApiPlan。
+use std::collections::HashMap;
+
+use nowui_ir::{Assignment, Direction, FieldDefault, FieldKind, Operator, Recovery, SourceSpan};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Input {
+    pub revision: String,
+    pub line_starts: HashMap<String, Vec<u32>>,
+    pub models: Vec<Model>,
+    pub contracts: Vec<Contract>,
+    pub operations: Vec<Operation>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub span: SourceSpan,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Field {
+    pub id: String,
+    pub name: String,
+    pub span: SourceSpan,
+    pub kind: FieldKind,
+    pub references: Option<String>,
+    #[serde(default)]
+    pub nullable: bool,
+    pub min: Option<i64>,
+    pub max_length: Option<u32>,
+    pub default: Option<FieldDefault>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contract {
+    pub name: String,
+    pub factory: String,
+    pub span: SourceSpan,
+    pub fields: Vec<Parameter>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Parameter {
+    pub name: String,
+    pub span: SourceSpan,
+    pub array: Option<Array>,
+    pub source: Option<Column>,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Array {
+    pub row: String,
+    pub min_items: u32,
+    pub max_items: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Column {
+    pub model: String,
+    pub field: String,
+    pub span: SourceSpan,
+    pub via_model: Option<String>,
+    pub via: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Operation {
+    pub id: String,
+    pub name: String,
+    pub request: String,
+    pub span: SourceSpan,
+    pub execute: SourceSpan,
+    pub action: Action,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Action {
+    Query(Query),
+    Command(Command),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Query {
+    pub model: String,
+    pub selected: String,
+    pub response: String,
+    pub filters: Vec<Filter>,
+    pub order_by: Vec<OrderBy>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Filter {
+    pub input: String,
+    pub input_span: SourceSpan,
+    pub field: Column,
+    pub operator: Operator,
+    pub span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderBy {
+    pub field: Column,
+    pub direction: Direction,
+    pub span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Command {
+    pub model: String,
+    pub items: String,
+    pub set: Vec<Assignment>,
+    pub guards: Vec<Assignment>,
+    pub span: SourceSpan,
+    pub recovery: Recovery,
+}

@@ -1,0 +1,38 @@
+use std::{
+    env,
+    path::Path,
+    process::{Command, ExitCode, Stdio},
+};
+
+fn run() -> Result<(), String> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.len() != 2 {
+        return Err("用法：nowui-compiler <tsconfig.json> <相对入口.ts>".into());
+    }
+    let frontend =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/compiler/dist/api/frontend.js");
+    if !frontend.is_file() {
+        return Err("请先运行 pnpm --filter @nowui/compiler run build".into());
+    }
+    let output = Command::new("node")
+        .arg(frontend)
+        .args(args)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|err| format!("无法启动 TypeScript 前端：{err}"))?;
+    if !output.status.success() {
+        return Err("TypeScript 前端未通过，未生成 API 计划".into());
+    }
+    let plan = nowui_compiler::compile(&output.stdout)?;
+    serde_json::to_writer(std::io::stdout().lock(), &plan).map_err(|e| e.to_string())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
