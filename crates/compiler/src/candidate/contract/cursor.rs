@@ -1,7 +1,7 @@
 //! 游标只控制父页。每组预览的上限、计数和后续标志另按同一子项集合核对。
 use super::{
     Contract, Field, Input, Kind, Output, Selection, Value, approved_output, contract,
-    direct_fields, fields, public_name, reject_conditional_keys,
+    direct_fields, fields, public_name, reject_conditional_keys, totals::count_and_sum,
 };
 use crate::{grouped, predicate};
 use nowui_ir::{ApiPlan, GroupedQuery, Model, Operation};
@@ -70,24 +70,13 @@ fn output<'a>(
     let items = fields(&preview.projection, &nested, paths, |source| {
         predicate::direct(child, source).map_err(|e| e.message)
     })?;
+    let [count, sum] = count_and_sum(aggregate);
     Ok(CursorOutput {
         name: "list",
         max_items: q.page.max_page_size,
         fields: header,
-        count: Field {
-            name: &aggregate.count_name,
-            value: Value::Int64 {
-                nullable: false,
-                min: "1",
-            },
-        },
-        sum: Field {
-            name: &aggregate.sum_name,
-            value: Value::Int64 {
-                nullable: false,
-                min: "-9223372036854775808",
-            },
-        },
+        count,
+        sum,
         preview: Preview {
             name: &preview.items_name,
             max_items: preview.limit,

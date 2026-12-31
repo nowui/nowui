@@ -25,7 +25,7 @@ export type Input =
   | { kind: "uuid", name: string }
   | { kind: "uuidArray", name: string, minItems: number, maxItems: number }
 
-export type Field = { name: string, nullable: boolean } & (
+export type Column = { name: string, nullable: boolean } & (
   | { kind: "uuid" | "version" | "boolean" | "currency" | CalendarKind }
   | { kind: "decimal", precision: number, scale: number, currency?: string }
   | { kind: "enum", values: string[] }
@@ -34,9 +34,12 @@ export type Field = { name: string, nullable: boolean } & (
   | { kind: "text", maxLength: number }
 )
 
+type Count = { name: string, kind: "int64", nullable: false, min: "1" }
+export type Field = Column | Count
+
 export type CursorResult = {
   kind: "cursorPage", name: string, fields: Field[], maxItems: number,
-  count: { name: string, kind: "int64", nullable: false, min: "1" },
+  count: Count,
   sum: { name: string, kind: "int64", nullable: false, min: "-9223372036854775808" },
   preview: { name: string, maxItems: number, fields: Field[] },
   hasMore: { name: string, kind: "boolean", nullable: false },

@@ -10,7 +10,7 @@ use nowui_ir::{
     SourceSpan,
 };
 
-fn column(model: &Model, source: &input::Column) -> Result<FieldRef> {
+pub fn column(model: &Model, source: &input::Column) -> Result<FieldRef> {
     let reference = FieldRef {
         model: source.model.clone(),
         field: source.field.clone(),
@@ -21,13 +21,7 @@ fn column(model: &Model, source: &input::Column) -> Result<FieldRef> {
     Ok(reference)
 }
 
-pub fn sum_column(model: &Model, source: &input::Column) -> Result<FieldRef> {
-    let reference = column(model, source)?;
-    check_sum(model, &reference)?;
-    Ok(reference)
-}
-
-fn check_sum(model: &Model, source: &FieldRef) -> Result<()> {
+pub fn check_sum(model: &Model, source: &FieldRef) -> Result<()> {
     let field = direct(model, source)?;
     if field.kind != FieldKind::Integer || field.nullable {
         return Err(error(&source.span, "合计仅支持当前模型的非空普通整数列"));

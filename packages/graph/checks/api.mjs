@@ -680,6 +680,56 @@ test("全局前几组的排序复用同一合计与键，计数只追溯通过�
     [["itemCount", "int64", false, "decimal-string"], ["totalQuantity", "int64", false, "decimal-string"]])
 })
 
+test("合计候选按实际限量交付组键、正计数和有符号合计，只读取贡献行", async () => {
+  await using dir = await mkdtempDisposable(join(target, "totals-"))
+  const plan = compile(join(sample, "apps/totals"))
+  const { revision, buildId, operations: [{ id: operationId, action }] } = plan
+  const selection = { operationId, input: [], output: ["list.groupId", "list.itemCount", "list.totalQuantity"] }
+  const scope = { providerApplicationId: plan.assembly.application.id, consumerProjectId: randomUUID(),
+    target: "web", buildId, operations: [selection] }
+  const [file, approved, actual] = ["plan", "scope", "candidate"].map(name => join(dir.path, name + ".json"))
+  writeFileSync(file, JSON.stringify(plan))
+  writeFileSync(approved, JSON.stringify(scope))
+  writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+  const check = lintCandidate(file, approved, actual, 0)
+  const { candidateId, consumerProjectId, target: client } = check.candidate
+  const [op] = new ApiGraph(plan, check).query({ revision, buildId, roots: [{ operationId }],
+    candidate: { candidateId, consumerProjectId, target: client } }).results
+  const { input, output, contract } = op.candidate
+  assert.deepEqual(input, [])
+  assert.deepEqual(contract.input, { kind: "none" })
+  assert.deepEqual(contract.errors, queryErrors)
+  assert.equal(contract.output.maxItems, action.limit)
+  assert.notEqual(contract.output.maxItems, action.resultMaxItems)
+  assert.deepEqual(contract.output.fields, [
+    { name: "groupId", kind: "uuid", nullable: false },
+    { name: "itemCount", kind: "int64", nullable: false, min: "1" },
+    { name: "totalQuantity", kind: "int64", nullable: false, min: "-9223372036854775808" },
+  ])
+  assert.deepEqual(output.map(p => p.path), selection.output)
+  assert.deepEqual(output.map(p => p.span), [action.keySpan, action.countSpan, action.aggregate.sum.span])
+  const key = op.uses.find(use => use.path === output[0].source)
+  const targetModel = plan.models.find(m => m.id === key.field.targetKey.modelId)
+  assert.equal(key.field.targetKey.fieldId, targetModel.fields.find(f => f.kind === "primaryKey").id)
+  assert.ok(op.uses.every(use => use.field.modelId === op.aggregate.rowModelId && !use.join))
+  assert.deepEqual(op.uses.filter(use => use.role === "order").map(use => use.orderSource),
+    [output[2].source, "action.aggregate.key"])
+  assert.equal(op.execution.reason, "no-trace-requested")
+  for (const edit of [
+    c => c.output.maxItems = action.resultMaxItems,
+    c => c.output.fields[1].min = "0",
+    c => c.output.fields[2].min = "1",
+    c => c.output.fields[0].model = targetModel.name,
+    c => c.input.conditions = action.conditions,
+    c => c.errors.push("INCOMPLETE_GROUP"),
+  ]) {
+    const altered = structuredClone(check)
+    edit(altered.candidate.operations[0])
+    altered.evidenceId = digest([plan, altered.approval, altered.candidate])
+    assert.throws(() => new ApiGraph(plan, altered), /候选/)
+  }
+})
+
 test("合计独立采样只接受同版单语句，排序与限量声明不补作实测", () => {
   const plan = compile(join(sample, "apps/totals"))
   const graph = new ApiGraph(plan)

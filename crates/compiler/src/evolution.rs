@@ -10,8 +10,8 @@ pub use projection::{Delivery, compare_candidates};
 
 use crate::constraint;
 use nowui_ir::{
-    Action, ApiPlan, Condition, FieldKind, FieldRef, KeyGroup, KeyPredicate, MAX_SAFE_INTEGER,
-    Model, OrderBy, Projection, ReadBound, SourceSpan,
+    Action, AggregateOrderKind, ApiPlan, Condition, FieldKind, FieldRef, KeyGroup, KeyPredicate,
+    MAX_SAFE_INTEGER, Model, OrderBy, Projection, ReadBound, SourceSpan,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -303,26 +303,28 @@ impl<'a> Usage<'a> {
         })
     }
 
+    fn projected_source(&mut self, op: &str, model: &str, field: &FieldRef) -> Value {
+        let mut source = self.reference(op, model, field);
+        // 返回本行的外键也依赖其目标身份，但没有读取目标行。
+        let column = self.column(&field.model, &field.field);
+        if let Some(target) = column.references.as_deref() {
+            source["reference"] = json!({
+                "modelId": self.models[target].id,
+                "fieldId": self.primary(op, target)
+            });
+        }
+        if let Some(currency) = column.decimal.as_ref().and_then(|s| s.currency.as_ref()) {
+            source["currencyFieldId"] = json!(currency.field_id);
+        }
+        source
+    }
+
     fn projection(&mut self, op: &str, model: &str, fields: &[Projection]) -> Value {
         Value::Array(
             fields
                 .iter()
                 .map(|item| {
-                    let field = &item.field;
-                    let mut source = self.reference(op, model, field);
-                    // 返回本行的外键也依赖其目标身份，但没有读取目标行。
-                    let column = self.column(&field.model, &field.field);
-                    if let Some(target) = column.references.as_deref() {
-                        source["reference"] = json!({
-                            "modelId": self.models[target].id,
-                            "fieldId": self.primary(op, target)
-                        });
-                    }
-                    if let Some(currency) =
-                        column.decimal.as_ref().and_then(|s| s.currency.as_ref())
-                    {
-                        source["currencyFieldId"] = json!(currency.field_id);
-                    }
+                    let source = self.projected_source(op, model, &item.field);
                     json!({ "name": item.name, "source": source })
                 })
                 .collect(),
@@ -558,17 +560,22 @@ fn index(plan: &ApiPlan) -> Index {
             Action::AggregateQuery(query) => {
                 let base = query.model.as_str();
                 let aggregate = &query.aggregate;
+                let key = usage.projected_source(op, base, &aggregate.key);
+                let sum = usage.reference(op, base, &aggregate.sum);
                 let output = json!({
                     "keyName": query.key_name,
-                    "key": usage.reference(op, base, &aggregate.key),
+                    "key": key,
                     "countName": aggregate.count_name,
                     "sumName": aggregate.sum_name,
-                    "sum": usage.reference(op, base, &aggregate.sum),
+                    "sum": sum,
                 });
-                let order = query
-                    .order_by
-                    .each_ref()
-                    .map(|term| json!({"kind": term.kind, "direction": term.direction}));
+                let order = query.order_by.each_ref().map(|term| {
+                    let source = match term.kind {
+                        AggregateOrderKind::Sum => &sum,
+                        AggregateOrderKind::Key => &key,
+                    };
+                    json!({"kind": term.kind, "direction": term.direction, "source": source})
+                });
                 entry.properties.extend([
                     ("kind", json!("aggregateQuery")),
                     ("model", json!(usage.models[base].id)),

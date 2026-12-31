@@ -9,9 +9,11 @@ use std::collections::{HashMap, HashSet};
 
 mod cursor;
 mod page;
+mod totals;
 mod update;
 pub(super) use cursor::cursor;
 pub(super) use page::page;
+pub(super) use totals::totals;
 pub(super) use update::update;
 
 #[derive(Serialize)]

@@ -4,6 +4,37 @@ import type { ApiUse, operation } from "./operation.js"
 
 export type CandidateSource = Pick<ApiUse, "path" | "span" | "input">
 
+// 每个交付组至少有一行。这个下限仅适用于计数，合计仍覆盖完整的 Int64 范围。
+function checkTotals(uses: ApiUse[], countName: string, count: unknown, sumName: string, sum: unknown) {
+  const source = uses.find(use => use.path === "action.aggregate.sum")
+  if (source?.field.kind !== "integer" || source.field.nullable ||
+    !isDeepStrictEqual(count, { name: countName, kind: "int64", nullable: false, min: "1" }) ||
+    !isDeepStrictEqual(sum, { name: sumName, kind: "int64", nullable: false, min: "-9223372036854775808" })) {
+    throw new Error("分组候选的计数或合计与实际汇总来源不符")
+  }
+  return source
+}
+
+/** 合计排序和分组键已按原操作核对。只有键是直接投影，计数来自本组的贡献行。 */
+export function aggregateSources(entry: ReturnType<typeof operation>, input: Record<string, unknown>,
+  output: Record<string, unknown>) {
+  if (!("aggregate" in entry) || !entry.aggregate) throw new Error("候选缺少分组限量查询")
+  const { count, sum, result, limit } = entry.aggregate
+  const { fields, ...array } = output
+  const row = list(fields)
+  if (!isDeepStrictEqual(input, { kind: "none" }) || row.length !== 3 ||
+    !isDeepStrictEqual(array, { kind: "list", name: result, maxItems: limit })) {
+    throw new Error("分组候选须保留实际限量并只返回组键、计数和合计")
+  }
+  const source = checkTotals(entry.uses, count.name, row[1], sum.name, row[2])
+  const outputs = new Map<string, CandidateSource>([
+    [result + "." + count.name, { path: "action.aggregate.countName", span: count.span }],
+    [result + "." + sum.name, source],
+  ])
+  if (outputs.size !== 2) throw new Error("候选计数与合计名称冲突")
+  return { outputs, fields: [row[0]] }
+}
+
 /** 主游标和组内预览各自有界。派生值只关联已有的字段或执行点。 */
 export function groupedSources(entry: ReturnType<typeof operation>, input: Record<string, unknown>,
   output: Record<string, unknown>) {
@@ -39,12 +70,7 @@ export function groupedSources(entry: ReturnType<typeof operation>, input: Recor
     !isDeepStrictEqual(hasMore, { name: preview.hasMoreName, kind: "boolean", nullable: false })) {
     throw new Error("候选预览名称、每组上限或组内后续标志不符")
   }
-  const source = entry.uses.find(use => use.path === "action.aggregate.sum")
-  if (source?.field.kind !== "integer" || source.field.nullable ||
-    !isDeepStrictEqual(count, { name: aggregate.countName, kind: "int64", nullable: false, min: "1" }) ||
-    !isDeepStrictEqual(sum, { name: aggregate.sumName, kind: "int64", nullable: false, min: "-9223372036854775808" })) {
-    throw new Error("分组候选的计数或合计与实际汇总来源不符")
-  }
+  const source = checkTotals(entry.uses, aggregate.countName, count, aggregate.sumName, sum)
 
   const cursor = { path: "action.page", span }
   const inputs = new Map<string, CandidateSource>([["cursor", cursor], ["pageSize", cursor]])

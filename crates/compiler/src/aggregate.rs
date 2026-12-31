@@ -5,8 +5,34 @@ use crate::{
     predicate::{self, direct},
 };
 use nowui_ir::{
-    Aggregate, AggregateOrderBy, AggregateOrderKind, AggregateQuery, Direction, FieldKind,
+    Aggregate, AggregateOrderBy, AggregateOrderKind, AggregateQuery, Direction, FieldKind, Model,
 };
+
+// 排序项只引用同一投影的两个角色，重读时仍须核对原列、角色顺序和实际限量。
+pub fn check_sources(model: &Model, q: &AggregateQuery) -> Result<()> {
+    predicate::check(model, &q.conditions, &q.where_span)?;
+    let key = direct(model, &q.aggregate.key)?;
+    if key.kind != FieldKind::Reference || key.nullable {
+        return Err(error(&q.aggregate.key.span, "当前分组键必须是非空外键"));
+    }
+    grouped::check_sum(model, &q.aggregate.sum)?;
+    let [first, second] = &q.order_by;
+    if first.kind != AggregateOrderKind::Sum || first.direction != Direction::Desc {
+        return Err(error(&first.span, "必须按本次投影中的同一合计降序排列"));
+    }
+    if second.kind != AggregateOrderKind::Key || second.direction != Direction::Asc {
+        return Err(error(&second.span, "合计并列时必须按原分组键升序排列"));
+    }
+    if !(1..=bounded::MAX_ROWS).contains(&q.limit)
+        || !(q.limit..=bounded::MAX_ROWS).contains(&q.result_max_items)
+    {
+        return Err(error(
+            &q.limit_span,
+            "分组限量须在 1 至 100 之间且不超过结果数组容量",
+        ));
+    }
+    Ok(())
+}
 
 pub fn compile(
     catalog: &Catalog,
@@ -20,11 +46,7 @@ pub fn compile(
         ));
     }
     let model = catalog.model(&q.model, &op.execute)?;
-    predicate::check(model, &q.conditions, &q.where_span)?;
     let key = direct(model, &q.key)?;
-    if key.kind != FieldKind::Reference || key.nullable {
-        return Err(error(&q.key.span, "当前分组键必须是非空外键"));
-    }
 
     let row = grouped::response(catalog, &q.selected, &op.execute)?;
     let mut key_output = None;
@@ -40,7 +62,7 @@ pub fn compile(
             }
             (None, Some(Computed::Count)) if count.is_none() => count = Some(output),
             (None, Some(Computed::Sum { column })) if total.is_none() => {
-                total = Some((output, grouped::sum_column(model, column)?));
+                total = Some((output, grouped::column(model, column)?));
             }
             _ => {
                 return Err(error(
@@ -58,20 +80,17 @@ pub fn compile(
     };
 
     let first = &q.sum_order;
-    if first.projection != q.selected
-        || first.name != total.name
-        || first.direction != Direction::Desc
-    {
+    if first.projection != q.selected || first.name != total.name {
         return Err(error(&first.span, "必须按本次投影中的同一合计降序排列"));
     }
     let second = &q.key_order;
-    if direct(model, &second.field)?.id != key.id || second.direction != Direction::Asc {
+    if direct(model, &second.field)?.id != key.id {
         return Err(error(&second.span, "合计并列时必须按原分组键升序排列"));
     }
 
     let result = bounded::result_field(catalog, &q.response, &q.result, &q.result_span)?;
     let capacity = bounded::list_capacity(result, &q.selected, q.limit)?;
-    Ok(AggregateQuery {
+    let query = AggregateQuery {
         model: model.name.clone(),
         conditions: q.conditions.clone(),
         where_span: q.where_span.clone(),
@@ -102,5 +121,7 @@ pub fn compile(
         result: q.result.clone(),
         result_span: q.result_span.clone(),
         result_max_items: capacity,
-    })
+    };
+    check_sources(model, &query)?;
+    Ok(query)
 }

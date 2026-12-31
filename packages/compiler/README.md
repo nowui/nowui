@@ -94,7 +94,7 @@ target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --sco
 
 第二条命令向标准输出写一份供 SDK 生成器使用的候选 JSON。批准的输入和输出路径必须与该操作全部公开字段一致。无输入时声明 `input: []`。单行输出按 `item.itemId` 等路径列出，即使未命中时整个 `item` 为 `null`。路径指公开别名，不能用内部列名代替。核对模块、根操作和应用直接导入的公开集合后，再用 `api/web/` 或 `api/app/` 核对目标端。
 
-读取候选支持单键、主键集合、全局限量读取、普通分页和分组游标查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数、正 64 位版本、日期、钟点、本地日期时间、瞬时、精确小数和币种。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项和导出冲突。
+读取候选支持单键、主键集合、全局限量读取、普通分页、分组游标查询和按合计排序的分组限量查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数、正 64 位版本、日期、钟点、本地日期时间、瞬时、精确小数和币种。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项和导出冲突。
 
 候选按计划顺序交付，`candidateId` 是将自身置空后按原字段顺序紧凑序列化的 UTF-8 JSON 的 SHA-256 小写十六进制摘要。摘要仅供核对内容。编译器无法从提供方计划证明实际消费工程、调用身份、行权限或线上准入。生成候选不会发布或签发凭据。
 
@@ -483,7 +483,8 @@ target/debug/nowui-compiler candidate target/main.plan.json groups-scope.json
 ### 按合计取全局前几组
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/totals/tsconfig.json src/main.ts
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/totals/tsconfig.json src/main.ts > target/totals.plan.json
+target/debug/nowui-compiler candidate target/totals.plan.json totals-scope.json
 ```
 
 `itemWebTopGroups` 省略 `request`，用 `execute()` 返回 `{ list: top }`。投影 `ItemTotals` 只声明原分组键、`Field.count()` 和 `Field.sum(Item.fields.quantity)`。调用按以下顺序完成。
@@ -501,7 +502,9 @@ const top = db.select(ItemTotals)
 
 当前按单个非空外键分组，合计来源限本模型的非空普通整数。先按投影中的同一合计降序，再按分组键升序打破并列。全局上限为 1 至 100 的整数常量。输出数组须允许空集，容量须覆盖上限。示例最多返回十组，每组一行。
 
-计划 `aggregateQuery` 记录条件、分组键、计数、合计、排序与上限的源码位置。计数与合计按非空 Int64 核对，传输使用十进制字符串。执行端须先核权，在数据库内分组、排序和限量，按原精度检查合计范围。编译器只核对声明和来源，未开放此类查询的客户端候选。
+在 `totals-scope.json` 中单独批准该操作，输入路径为 `[]`，输出路径为 `list.groupId`、`list.itemCount` 和 `list.totalQuantity`。候选的 `maxItems` 取自 `limit(10)`，即使响应数组容量是 100，最多也只交付 10 组。计数和合计都用非空 Int64 十进制字符串传输。每个返回的组至少有一项，只有计数的下限是 1，合计保留完整的有符号范围。错误沿用七个通用查询错误。
+
+计划 `aggregateQuery` 记录条件、分组键、计数、合计、排序与上限的源码位置。`diff --scopes` 按实际字段身份核对筛选、分组、合计和两个排序项。返回本行外键时还会比较它指向的模型及主键身份，无需读取关联行。执行端须先核权，在数据库内分组、排序和限量，按原精度检查合计范围。
 
 ## 单独核对批量创建、删除和互斥更新
 
