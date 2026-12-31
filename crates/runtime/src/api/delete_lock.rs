@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use nowui_ir::{Action, ApiPlan, Delete, DeleteLock, Field, FieldKind, LockMode, Model, Operation};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{Error, Result, field, input, model, primary_key, setup::valid_name};
 
@@ -17,6 +17,47 @@ pub struct DeleteLockApproval {
     foreign_key_id: String,
     parent_model_id: String,
     parent_key_id: String,
+    #[serde(
+        default,
+        deserialize_with = "provided_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    service_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "provided_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    provider_module_id: Option<String>,
+}
+
+// 直接入口省略这两项。显式 null 不能当作未配置。
+fn provided_id<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+fn valid_id(text: &str) -> bool {
+    input::key(text)
+        .is_ok_and(|id| id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122)
+}
+
+impl DeleteLockApproval {
+    fn matches_provider(&self, op: &Operation) -> bool {
+        match (
+            op.service_calls.as_slice(),
+            &self.service_id,
+            &self.provider_module_id,
+        ) {
+            ([], None, None) => true,
+            ([call], Some(service), Some(provider)) => {
+                valid_id(service)
+                    && valid_id(provider)
+                    && call.service_id.as_ref() == Some(service)
+                    && op.provider_id() == provider
+            }
+            _ => false,
+        }
+    }
 }
 
 pub(super) struct Relation<'a> {
@@ -51,22 +92,16 @@ impl<'a> Relation<'a> {
     }
 }
 
-fn check_declaration(
-    op: &Operation,
-    delete: &Delete,
-    lock: &DeleteLock,
-    manifest: &str,
-) -> Result<()> {
-    let id = input::key(&lock.id).map_err(|_| Error::Plan)?;
-    if id.get_version_num() != 4
-        || id.get_variant() != uuid::Variant::RFC4122
+fn check_declaration(delete: &Delete, lock: &DeleteLock, manifest: &str) -> Result<()> {
+    let manifest = Path::new(manifest);
+    if !valid_id(&lock.id)
         || !valid_name(&lock.name)
         || !valid_name(&lock.slot)
         || !valid_name(&lock.key_name)
         || lock.input == delete.key.input
         || lock.input == delete.version.input
-        || Path::new(manifest).with_file_name("locks.ts") != Path::new(&lock.declaration_span.file)
-        || delete.invalid_lock_span(&op.span, &op.execute).is_some()
+        || !manifest.ends_with("package.json")
+        || manifest.with_file_name("locks.ts") != Path::new(&lock.declaration_span.file)
     {
         return Err(Error::Plan);
     }
@@ -120,10 +155,16 @@ pub(super) fn validate(plan: &ApiPlan, approvals: &[DeleteLockApproval]) -> Resu
     let mut definitions = HashMap::new();
     let mut names = HashSet::new();
     for (op, delete, lock) in locked {
-        let manifest = modules.get(&op.module_id).ok_or(Error::Plan)?;
-        check_declaration(op, delete, lock, manifest)?;
+        // 批准跟随根操作，锁声明与模型跟随实际执行删除的模块。
+        let approval = pending.remove(&op.id).ok_or(Error::Plan)?;
+        let table = model(plan, &delete.model)?;
+        if !approval.matches_provider(op) {
+            return Err(Error::Plan);
+        }
+        let manifest = modules.get(&table.module_id).ok_or(Error::Plan)?;
+        check_declaration(delete, lock, manifest)?;
         let definition = (
-            &op.module_id,
+            &table.module_id,
             &lock.name,
             &lock.key_name,
             &lock.key,
@@ -133,12 +174,10 @@ pub(super) fn validate(plan: &ApiPlan, approvals: &[DeleteLockApproval]) -> Resu
             if previous != definition {
                 return Err(Error::Plan);
             }
-        } else if !ids.insert(&lock.id) || !names.insert((&op.module_id, &lock.name)) {
+        } else if !ids.insert(&lock.id) || !names.insert((&table.module_id, &lock.name)) {
             return Err(Error::Plan);
         }
 
-        let approval = pending.remove(&op.id).ok_or(Error::Plan)?;
-        let table = model(plan, &delete.model)?;
         let relation = Relation::resolve(plan, table, lock)?;
         if approval.lock_id != lock.id
             || approval.mode != lock.mode

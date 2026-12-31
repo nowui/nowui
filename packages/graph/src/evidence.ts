@@ -1,5 +1,7 @@
 import type { SourceSpan } from "@nowui/compiler"
 
+export const permanentId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+
 // 只读已交付 JSON 中需要展示的字段。计划结构的唯一来源是 nowui-ir。
 export function record(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {

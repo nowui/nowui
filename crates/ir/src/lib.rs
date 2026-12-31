@@ -6,6 +6,7 @@ mod assembly;
 mod bounded;
 mod digest;
 mod grouped;
+mod service_lock;
 mod writes;
 
 pub use aggregate::{
@@ -13,6 +14,7 @@ pub use aggregate::{
 };
 pub use assembly::{
     Application, Assembly, GroupMember, ImportSite, OperationGroup, Package, ServiceCall,
+    ServiceLock,
 };
 pub use bounded::{BoundedQuery, OnMissing, ReadBound, UniqueMatch};
 pub use digest::digest;
@@ -27,6 +29,18 @@ pub use writes::{
 
 /// Field.integer 使用 PostgreSQL bigint 存储，取值仍受 JavaScript 安全整数范围约束。
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// 永久身份采用 UUIDv4。保存声明时统一为小写。
+pub fn uuid_v4(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 36
+        && bytes[14] == b'4'
+        && matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => *b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
 
 /// 额外声明的错误码最长 63 字节，不能冒用框架保留的执行或提交状态。
 pub fn valid_declared_error(code: &str) -> bool {
@@ -240,6 +254,15 @@ pub struct Operation {
     /// 普通操作指向执行点，互斥命令指向根判别条件。
     pub execute: SourceSpan,
     pub action: Action,
+}
+
+impl Operation {
+    /// 模型和锁由最终执行的模块提供。授权与事务仍归根操作。
+    pub fn provider_id(&self) -> &str {
+        self.service_calls
+            .last()
+            .map_or(&self.module_id, |call| &call.module_id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

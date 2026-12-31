@@ -55,6 +55,32 @@ pub struct ServiceCall {
     pub call: SourceSpan,
     pub argument: SourceSpan,
     pub parameter: SourceSpan,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "service_lock"
+    )]
+    pub lock: Option<Box<ServiceLock>>,
+}
+
+// 未转交锁时省略该项。显式 null 不能冒充未声明。
+fn service_lock<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<Box<ServiceLock>>, D::Error> {
+    Box::deserialize(de).map(Some)
+}
+
+/// 仅记录根操作将已锁参数直接传给服务的绑定。实际获锁由执行端证明。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceLock {
+    pub lock_id: String,
+    pub slot: String,
+    /// 根调用的完整第二实参，如 locked.groups。
+    pub argument: SourceSpan,
+    /// 服务第二形参名及其类型中 typeof 引用的锁标识符。
+    pub parameter: SourceSpan,
+    pub type_span: SourceSpan,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

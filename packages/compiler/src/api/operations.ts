@@ -225,10 +225,16 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
     check(!isQuery && request && ts.isIdentifier(request) && !response && !recovery && !errors,
       locks, "参数锁仅支持无回执、无结果的根删除命令")
     const [input, locked] = parameters(execute, 2)
-    const lock = deleteLock(reader, locks, locked!)
-    const result = write(reader, input!, execute.body)
-    check(result.action.kind === "delete", execute.body, "带锁命令须直接执行一次集合删除")
-    return { ...declaration, request: reader.bindings.local(request), execute: result.execute, action: { ...result.action, lock } }
+    const binding = deleteLock(reader, locks, locked!)
+    const forwarded = service(reader, execute.body, input!, request, undefined, binding)
+    if (!forwarded) reader.bindings.local(binding.reference)
+    const body = forwarded?.body ?? execute.body
+    const result = write(reader, forwarded?.input ?? input!, body)
+    check(result.action.kind === "delete", body, "带锁命令须执行一次集合删除")
+    return {
+      ...declaration, request: forwarded?.request ?? reader.bindings.local(request), serviceCalls: forwarded?.serviceCalls,
+      execute: result.execute, action: { ...result.action, lock: binding.lock },
+    }
   }
   const [input] = parameters(execute, request ? 1 : 0)
   if (isQuery) checkReadOnly(reader.bindings, execute.body)

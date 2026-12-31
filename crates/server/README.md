@@ -295,6 +295,8 @@ target/debug/nowui-server explain plan.json private.json grants.json "$identity"
 
 在绑定构建、写库和目标 schema 的受限配置中，用 `deleteLocks` 单独核准每个带锁操作。每项包含 `operationId`、`lockId`、`mode`、`modelId`、`foreignKeyId`、`parentModelId` 和 `parentKeyId`。模式只允许 `exclusive`。角色不符、缺项、重复、多余或同模型还有未受保护的已选写入口时，阻止装载。
 
+每个根操作独立批准。跨包同步调用还须在该条批准中写明 `serviceId` 和 `providerModuleId`，对应实际执行删除的函数及其所属模块。直接删除省略这两项。同一把锁可以由两个入口共同使用，服务沿用发起调用的根事务和授权。
+
 同一授权须覆盖两表的行范围、子表删除、子表主键和旧版本的筛选，以及外键和父主键两端的筛选与关联。执行器在同一 `READ COMMITTED` 事务内分三步完成。
 
 1. `lockCheck` 按原项核对主键、旧版本与候选外键。全部匹配后才申请锁。

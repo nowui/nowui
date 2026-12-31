@@ -100,7 +100,7 @@ fn confirmation_model<'a>(
     if !scope.output.is_empty() {
         return Err("只确认提交的命令不能批准输出字段".into());
     }
-    let model = command::direct_model(plan, op, name).map_err(|e| e.message)?;
+    let model = command::write_model(plan, op, name).map_err(|e| e.message)?;
     reject_conditional_keys(model)?;
     Ok(model)
 }

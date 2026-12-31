@@ -10,6 +10,8 @@ export interface LockScope {
   foreignKeyId: string
   parentModelId: string
   parentKeyId: string
+  serviceId?: string
+  providerModuleId?: string
 }
 
 function modelKey(model: OperationOrigin["model"]) {
@@ -26,6 +28,7 @@ export function deleteLockScope(operations: ReadonlyMap<string, Operation>) {
       operationId: origin.id, lockId: lock.id, mode: lock.mode,
       modelId: lock.foreignKey.field.modelId, foreignKeyId: lock.foreignKey.field.id,
       parentModelId: lock.key.field.modelId, parentKeyId: lock.key.field.id,
+      ...(lock.serviceId && { serviceId: lock.serviceId, providerModuleId: lock.moduleId }),
     }
     const key = modelKey(origin.model)
     const prior = guarded.get(key)

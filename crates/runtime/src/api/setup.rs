@@ -604,6 +604,8 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         validate_system_fields(table)?;
         keys::validate(table, primary.ok_or(Error::Plan)?)?;
     }
+    // 逐根核对锁调用和跨包转交，包含不允许附加锁的普通操作。
+    plan.check_service_locks().map_err(|_| Error::Plan)?;
     for op in &plan.operations {
         let member = selected.get(&(&op.module_id, &op.id)).ok_or(Error::Plan)?;
         if !operations.insert(&op.id) || member.name != op.name || member.declaration != op.span {
@@ -712,9 +714,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 super::create::validate(plan, c)?;
             }
             Action::Delete(c) => {
-                // 锁覆盖按操作所属模块核对，普通删除也不能冒用其他模块的模型。
-                if !op.service_calls.is_empty()
-                    || op.span.file != op.execute.file
+                if op.service_calls.is_empty() && op.span.file != op.execute.file
                     || c.items.is_empty()
                     || c.key.input.is_empty()
                     || c.version.input.is_empty()

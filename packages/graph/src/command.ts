@@ -1,6 +1,7 @@
 import type { SourceSpan } from "@nowui/compiler"
+import type { ServiceCall } from "./assembly.js"
 import { requestInput } from "./constraints.js"
-import { count, list, location, only, publicName, record, text } from "./evidence.js"
+import { count, list, location, only, permanentId, publicName, record, text } from "./evidence.js"
 import { constantCondition } from "./grouped.js"
 import { spanKey } from "./locations.js"
 import type { ApiUse, model, OperationOrigin } from "./operation.js"
@@ -79,7 +80,7 @@ function ordered(first: SourceSpan, ...rest: SourceSpan[]) {
 }
 
 // 键、旧版本和可能的状态比较可换序，不能指向赋值或彼此的位置。
-function checkBatchSites(origin: OperationOrigin, batch: Batch, uses: ApiUse[], state?: SourceSpan) {
+function checkBatchSites(start: SourceSpan, execute: SourceSpan, batch: Batch, uses: ApiUse[], state?: SourceSpan) {
   const set: SourceSpan[] = []
   const guards = state ? [state] : []
   for (const { role, span, input } of uses) {
@@ -94,7 +95,7 @@ function checkBatchSites(origin: OperationOrigin, batch: Batch, uses: ApiUse[], 
     throw new Error("集合写入只支持 1 至 100 项、最多 32 个赋值")
   }
   guards.sort((a, b) => a.start - b.start)
-  if (!ordered(origin.span, batch.span, ...set, ...guards, origin.execute)) {
+  if (!ordered(start, batch.span, ...set, ...guards, execute)) {
     throw new Error("主键、旧版本和前置条件须分别位于本次集合与赋值之后、执行之前")
   }
 }
@@ -103,7 +104,7 @@ export function updatePrecondition(raw: unknown, base: Model, origin: OperationO
   const state = constantCondition(raw, base, statePath)
   if (state.field.kind !== "boolean") throw new Error("更新前置条件只能比较本模型的非空布尔列和布尔常量")
   state.permission = "filter"
-  checkBatchSites(origin, batch, uses, state.span)
+  checkBatchSites(origin.span, origin.execute, batch, uses, state.span)
   const field = state.reference
   if (!field || field.file !== state.span.file || field.start !== state.span.start ||
     field.start >= field.end || field.end >= state.span.end) {
@@ -112,21 +113,39 @@ export function updatePrecondition(raw: unknown, base: Model, origin: OperationO
   return state
 }
 
+// 根文件核对实参，提供方文件核对形参和删除。不能跨文件比较偏移。
+function checkLockedCall(service: ServiceCall, origin: OperationOrigin, id: string, slot: string, batch: Batch) {
+  const { lock, serviceId, declaration, call, argument, parameter } = service
+  if (!serviceId || !permanentId.test(serviceId) || serviceId === origin.id || serviceId === id ||
+    service.moduleId === origin.moduleId || service.moduleId !== origin.model.moduleId ||
+    !lock || lock.lockId !== id || lock.slot !== slot) {
+    throw new Error("带锁删除须由跨包具名 Service 接收本根操作声明的同一把锁和锁槽")
+  }
+  if (origin.span.file === declaration.file || !ordered(argument, lock.argument) || argument.file !== call.file ||
+    argument.start <= call.start || lock.argument.end >= call.end ||
+    !ordered(declaration, parameter, lock.parameter, lock.typeSpan, batch.span)) {
+    throw new Error("Service 须依次定位原输入、已锁资源的实参和形参及其锁类型")
+  }
+  return serviceId
+}
+
 /** 请求行提供候选键。声明说明要保护哪个资源，无法证明实际归属和获锁。 */
 export function deleteLock(raw: unknown, models: ReadonlyMap<string, Model>, origin: OperationOrigin,
-  batch: Batch, uses: ApiUse[]) {
+  batch: Batch, uses: ApiUse[], service?: ServiceCall) {
   const lock = record(raw)
   only(lock, ["id", "name", "slot", "mode", "keyName", "key", "foreignKey", "input",
     "declarationSpan", "callSpan", "itemsSpan", "inputSpan", "lockedSpan"])
   const id = text(lock.id)
-  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id) ||
-    lock.mode !== "exclusive") throw new Error("删除锁须有永久身份并使用排他模式")
+  if (!permanentId.test(id) || lock.mode !== "exclusive") throw new Error("删除锁须有永久身份并使用排他模式")
+  const slot = publicName(lock.slot)
+  const moduleId = service?.moduleId ?? origin.moduleId
+  const serviceId = service && checkLockedCall(service, origin, id, slot, batch)
 
   function reference(raw: unknown) {
     const ref = record(raw)
     only(ref, ["model", "field", "via", "span"])
     const field = models.get(text(ref.model))?.fields.get(text(ref.field))
-    if (!field || ref.via !== null || field.nullable || field.moduleId !== origin.moduleId) {
+    if (!field || ref.via !== null || field.nullable || field.moduleId !== moduleId) {
       throw new Error("锁键须来自同一模块的直接非空字段")
     }
     return { field, span: location(ref.span) }
@@ -143,26 +162,28 @@ export function deleteLock(raw: unknown, models: ReadonlyMap<string, Model>, ori
     throw new Error("锁参数须由本次删除原项的外键直接映射到对应主键")
   }
 
-  checkBatchSites(origin, batch, uses)
+  const start = service?.declaration ?? origin.span
+  checkBatchSites(start, origin.execute, batch, uses)
   const declarationSpan = location(lock.declarationSpan)
   const callSpan = location(lock.callSpan)
   const itemsSpan = location(lock.itemsSpan)
   const inputSpan = location(lock.inputSpan)
   const lockedSpan = location(lock.lockedSpan)
-  if (!ordered(origin.span, callSpan, lockedSpan, batch.span) || !ordered(itemsSpan, inputSpan) ||
+  if (!ordered(origin.span, callSpan, lockedSpan, service?.call ?? batch.span) || !ordered(itemsSpan, inputSpan) ||
     itemsSpan.file !== callSpan.file || itemsSpan.start <= callSpan.start || inputSpan.end >= callSpan.end) {
     throw new Error("锁键映射须在锁调用内，调用先于第二形参和删除")
   }
   const source = foreignKey.span
   if (!ordered(declarationSpan, key.span) || !ordered(source) ||
-    declarationSpan.file === origin.span.file && declarationSpan.start < origin.execute.end && origin.span.start < key.span.end ||
-    source.file === origin.span.file && source.start < origin.execute.end && origin.span.start < source.end ||
+    service && (declarationSpan.file === origin.span.file || source.file === origin.span.file) ||
+    declarationSpan.file === start.file && declarationSpan.start < origin.execute.end && start.start < key.span.end ||
+    source.file === start.file && source.start < origin.execute.end && start.start < source.end ||
     source.file === declarationSpan.file && source.start < key.span.end && declarationSpan.start < source.end) {
     throw new Error("锁声明、请求外键与删除操作的源码位置不能相互冒用")
   }
   return {
-    status: "declared" as const, moduleId: origin.moduleId, id, name: publicName(lock.name),
-    mode: "exclusive" as const, slot: publicName(lock.slot), keyName, key, foreignKey,
+    status: "declared" as const, moduleId, ...(serviceId && { serviceId }), id, name: publicName(lock.name),
+    mode: "exclusive" as const, slot, keyName, key, foreignKey,
     input: { items: batch.items, name: input, span: inputSpan, optional: false as const },
     requirements: {
       rows: [from.modelId, to.modelId], delete: from.modelId,

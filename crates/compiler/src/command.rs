@@ -84,14 +84,16 @@ fn guards<'a>(
     Ok((key, version))
 }
 
-pub fn direct_model<'a>(plan: &'a ApiPlan, op: &Operation, name: &str) -> Result<&'a Model> {
-    if !op.service_calls.is_empty() || op.span.file != op.execute.file {
+pub fn write_model<'a>(plan: &'a ApiPlan, op: &Operation, name: &str) -> Result<&'a Model> {
+    let locked =
+        matches!(&op.action, nowui_ir::Action::Delete(deletion) if deletion.lock.is_some());
+    if !locked && (!op.service_calls.is_empty() || op.span.file != op.execute.file) {
         return Err(error(&op.execute, "删除与互斥更新只支持根操作直接执行"));
     }
     plan.models
         .iter()
-        .find(|m| m.module_id == op.module_id && m.name == name)
-        .ok_or_else(|| error(&op.span, "删除与互斥更新须使用本模块的模型"))
+        .find(|m| m.module_id == op.provider_id() && m.name == name)
+        .ok_or_else(|| error(&op.span, "执行删除或互斥更新时须使用本模块的模型"))
 }
 
 /// 重读计划和提取候选都按实际字段识别守卫，允许原输入使用别名。
@@ -150,7 +152,7 @@ pub fn delete(
         span: deletion.span.clone(),
     };
     if let Some(lock) = delete.lock.as_deref() {
-        crate::delete_lock::check(model, &delete, lock, &op.span, &op.execute)?;
+        crate::delete_lock::check(model, &delete, lock)?;
     }
     input.row.check_used(&used)?;
     Ok(delete)

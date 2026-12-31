@@ -9,10 +9,12 @@ fn check_action(op: &input::Operation, first: &ServiceCall) -> Result<()> {
             if matches!(query.bound, input::ReadBound::KeySet { .. }) => {}
         input::Action::Command(command)
             if command.recovery.is_none() && command.result.is_none() => {}
+        input::Action::Delete(delete)
+            if delete.lock.is_some() && op.service_calls.len() == 1 && first.lock.is_some() => {}
         _ => {
             return Err(error(
                 &first.call,
-                "当前服务仅支持按主键集合读取或执行一次无结果、无回执的集合更新",
+                "当前服务仅支持按主键集合读取、无结果且无回执的集合更新或一跳带锁删除",
             ));
         }
     }
@@ -47,7 +49,7 @@ pub fn provider<'a>(
     if !direct || first.module_id == root {
         return Err(error(&first.call, "必须直接导入公开的跨包服务"));
     }
-    if !first.service_id.as_deref().is_some_and(model::uuid_v4) {
+    if !first.service_id.as_deref().is_some_and(nowui_ir::uuid_v4) {
         return Err(error(&first.declaration, "公开服务缺少有效永久身份"));
     }
     let mut caller = &declaration.file;

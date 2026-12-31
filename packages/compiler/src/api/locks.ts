@@ -17,9 +17,7 @@ export function readLock(reader: Reader, statement: ts.VariableStatement, name: 
     statement.modifiers?.some(item => item.kind === ts.SyntaxKind.ExportKeyword),
     name, "请在模块 locks.ts 中具名导出锁声明")
   const key = single(call(callSite, 1).arguments[0]!)
-  const id = identity(statement)
-  reader.lockIds.set(reader.bindings.symbol(name), id)
-  return { id, name: name.text, declarationSpan: location(name), keyName: key.name, key: reader.direct(key.value) }
+  return { id: identity(statement), name: name.text, declarationSpan: location(name), keyName: key.name, key: reader.direct(key.value) }
 }
 
 export function deleteLock(reader: Reader, locks: ts.Node, locked: ts.Identifier) {
@@ -27,16 +25,42 @@ export function deleteLock(reader: Reader, locks: ts.Node, locked: ts.Identifier
   const selector = arrow(slot.value, 1)
   const exclusive = method(selector.body, "exclusive", 1)
   check(ts.isIdentifier(exclusive.receiver), exclusive.receiver, "请直接引用具名参数锁")
-  const id = reader.lockIds.get(reader.bindings.symbol(exclusive.receiver))
-  check(id, exclusive.receiver, "须直接引用本模块的参数锁声明")
+  // 不依赖模块遍历顺序，跨包调用和本地删除都从同一符号找回声明。
+  const declaration = reader.bindings.declaration(exclusive.receiver)
+  const variable = declaration?.parent
+  check(declaration && variable && ts.isVariableDeclaration(variable) && variable.initializer &&
+    ts.isCallExpression(variable.initializer) && reader.bindings.sdkExport(variable.initializer.expression) === "lock",
+    exclusive.receiver, "须直接引用 SDK 定义的具名参数锁")
+  const id = identity(variable.parent.parent)
   const map = method(exclusive.args[0]!, "map", 1)
   const items = reader.member(map.receiver, selector.params[0]!)
   const mapping = arrow(map.args[0]!, 1)
   const key = single(mapping.body)
   const input = reader.member(key.value, mapping.params[0]!)
-  return {
+  const lock = {
     id, slot: slot.name, mode: "exclusive", keyName: key.name, items, input,
     callSpan: location(selector.body), itemsSpan: location(map.receiver),
     inputSpan: location(key.value), lockedSpan: location(locked),
+  }
+  return { lock, locked, declaration, reference: exclusive.receiver }
+}
+
+export type LockBinding = ReturnType<typeof deleteLock>
+
+export function serviceLock(reader: Reader, binding: LockBinding, argument: ts.Expression, parameter: ts.ParameterDeclaration) {
+  const slot = reader.member(argument, binding.locked)
+  check(slot === binding.lock.slot, argument, "第二实参须直接传入本次根操作声明的已锁槽位")
+  const type = parameter.type
+  check(type && ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) &&
+    reader.bindings.sdkExport(type.typeName) === "Locked" && type.typeArguments?.length === 1,
+    type ?? parameter, "第二形参须用 SDK 的 Locked<typeof 原锁> 声明")
+  const key = type.typeArguments[0]!
+  check(ts.isTypeQueryNode(key) && !key.typeArguments && ts.isIdentifier(key.exprName),
+    key, "请用 typeof 直接引用提供方的锁声明")
+  check(reader.bindings.declaration(key.exprName) === binding.declaration, key.exprName,
+    "服务要求的锁必须与根操作使用的锁来自同一声明")
+  return {
+    lockId: binding.lock.id, slot, argument: location(argument),
+    parameter: location(parameter.name), typeSpan: location(key.exprName),
   }
 }

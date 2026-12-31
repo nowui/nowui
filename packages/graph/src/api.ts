@@ -1,12 +1,11 @@
 import type { SourceSpan } from "@nowui/compiler"
-import { posix } from "node:path"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { isPrecondition, type VariantBranch } from "./command.js"
 import { consumerIndex, type ConsumerEvidence, type ConsumerPage } from "./consumer.js"
 import { currencyProjections, currencyUpdates, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
 import { deleteLockScope } from "./delete-lock.js"
-import { count, list, record, text } from "./evidence.js"
+import { count, list, permanentId, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import type { KeyGroup } from "./keys.js"
@@ -173,13 +172,14 @@ export class ApiGraph {
       }
     }
 
+    let hasLockedService = false
     for (const raw of list(data.operations)) {
       const data = record(raw)
       const calls = serviceCalls(data.serviceCalls)
       // 授权和执行记录仍属于根操作，模型由实际读写它的包提供。
-      const modelModuleId = calls[0]?.moduleId ?? text(data.moduleId)
+      const modelModuleId = calls.at(-1)?.moduleId ?? text(data.moduleId)
       const models = required(byModule.get(modelModuleId))
-      const entry: Operation = operation(data, models, calls.at(-1)?.declaration)
+      const entry: Operation = operation(data, models, calls)
       const op = entry.origin
       checkSelection(this.#assembly.members.get(op.id), op)
       if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
@@ -211,10 +211,9 @@ export class ApiGraph {
       if (entry.batch) this.#bind({ role: "batch", operation: op }, entry.batch.span)
       if (entry.lock) {
         const lock = entry.lock
-        const manifest = required(this.#assembly.modules.get(op.moduleId)).owner.manifest
-        if (lock.declarationSpan.file !== posix.join(posix.dirname(manifest), "locks.ts")) {
-          throw new Error("锁声明须来自根操作所属模块的 locks.ts")
-        }
+        const service = calls[0]
+        this.#assembly.checkLockProvider(op, lock, service)
+        if (service) hasLockedService = true
         const sites = this.#locks.get(lock.id) ?? []
         const prior = sites[0]?.lock
         if (prior && (prior.moduleId !== lock.moduleId || prior.name !== lock.name || prior.keyName !== lock.keyName ||
@@ -222,7 +221,7 @@ export class ApiGraph {
           spanKey(prior.declarationSpan) !== spanKey(lock.declarationSpan))) {
           throw new Error("同一锁身份指向多个声明")
         }
-        const site: LockSite = { role: "lockCandidate", operation: op, lock }
+        const site: LockSite = { role: "lockCandidate", operation: op, lock, ...(service && { service }) }
         sites.push(site)
         this.#locks.set(lock.id, sites)
         // 两个外键可指向同一主键。只登记这次映射使用的角色，不增加删除匹配列。
@@ -232,7 +231,9 @@ export class ApiGraph {
         }
         this.#bind(site, op.span, lock.declarationSpan, lock.key.span, lock.key.field.span,
           lock.foreignKey.span, lock.foreignKey.field.span, lock.callSpan, lock.itemsSpan,
-          lock.input.span, lock.lockedSpan, entry.batch.span, op.execute)
+          lock.input.span, lock.lockedSpan, entry.batch.span, op.execute,
+          service?.call, service?.argument, service?.declaration, service?.parameter,
+          service?.lock?.argument, service?.lock?.parameter, service?.lock?.typeSpan)
       }
       const readBack = entry.result?.order === "keyAsc" ? entry.result.readBack : undefined
       if (entry.result) {
@@ -380,12 +381,21 @@ export class ApiGraph {
     for (const { group, member } of this.#assembly.members.values()) {
       if (group.selectedAt && !this.#operations.has(member.id)) throw new Error("已选用的操作缺少执行计划")
     }
+    const declared = (id: string) => id === application.id || this.#assembly.modules.has(id) ||
+      this.#assembly.members.has(id) || this.#models.has(id) || fieldIds.has(id)
+    if (hasLockedService) {
+      const names = new Set<string>()
+      for (const [id, sites] of this.#assembly.callers) {
+        if (!permanentId.test(id) || declared(id)) throw new Error("Service 须具有独立的永久身份")
+        const { moduleId, name } = sites[0]!.service
+        const qualified = moduleId + "\0" + name
+        if (names.has(qualified)) throw new Error("同一模块的同名服务不能指向不同身份")
+        names.add(qualified)
+      }
+    }
     const lockNames = new Set<string>()
     for (const [id, sites] of this.#locks) {
-      if (id === application.id || this.#assembly.modules.has(id) || this.#assembly.members.has(id) ||
-        this.#assembly.callers.has(id) || this.#models.has(id) || fieldIds.has(id)) {
-        throw new Error("锁与其他声明不能共用永久身份")
-      }
+      if (declared(id) || this.#assembly.callers.has(id)) throw new Error("锁与其他声明不能共用永久身份")
       const { moduleId, name } = sites[0]!.lock
       const qualified = moduleId + "\0" + name
       if (lockNames.has(qualified)) throw new Error("同一模块的同名锁不能指向不同身份")
