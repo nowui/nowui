@@ -1,0 +1,31 @@
+# 查源码、API 和执行记录
+
+在仓库根目录按项目说明构建，安装包后的可执行入口为 `nowui`。以下命令直接使用构建产物。所有正常输出都是 JSON。只传入已获准读取的本地证据。Graph 不启动编译或执行请求。
+
+## 检查 API
+
+先构建同版的 `@nowui/compiler` 和 `nowui-compiler`，把后者所在目录放入 PATH。指定实际工程配置和相对该配置的入口。
+
+```sh
+export PATH="$PWD/target/debug:$PATH"
+node packages/graph/dist/cli.js lint --api --tsconfig "$config" --entry index.ts
+```
+
+API Lint 调用正式编译器，成功时给出 revision 和 buildId，失败时保留原诊断。仅检查普通 TypeScript 时，用 `lint --tsconfig "$config" --entry index.ts --revision "$revision"`，版本由工作区提供。退出码 0 表示命令正常完成，1 表示编译器报错，2 表示调用失败。查询命令正常完成时仍要逐项检查缺口。
+
+## 从一次操作反查原行
+
+使用编译器实际输出的 plan.json 和获准查看的 Server JSON Lines 记录。把示例占位值替换为计划里的 revision、buildId、操作永久身份和响应头 X-NowUI-Trace。只查编译结果时省略 traceId 与 --traces。
+
+```sh
+node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
+  --query '{"revision":"输入版本","buildId":"构建标识","roots":[{"operationId":"操作身份","traceId":"追踪号"}]}'
+```
+
+- `origin` 给出声明和执行位置。`uses` 中每项的 path 从该操作开始，分别追到投影、条件、排序、键、版本和赋值。join 保留两侧的键。筛选和写入按实际出现的输入参与，键和版本用于匹配。静态结果只描述所需用途，不能证明某个身份已获准。实际行范围和拒绝原因需要另查获准的授权或响应证据。
+- `execution` 按构建、操作和追踪号核对。statements 的 paths 对应 uses 的 path。inputIndexes 是本次请求的原项下标，matchedIndexes 是核对成功的原项。回滚时即使命中也不能算提交。unknown 仍需核对。sqlCount 只计交给驱动的顶层业务 SQL，库内工作、事务控制和网络往返不在此范围。
+- 反查源码时，把起点换成 `{"span":{"file":"src/main.ts","start":20,"end":24}}`。用同版原文和项目相对路径，按 UTF-16 码元左闭右开定位。没有对应源码时只交付位置，不能借当前文件还原旧代码。
+
+普通源码查询使用 `graph --facts facts.json --query '{"revision":"输入版本","roots":[{"id":"快照内声明标识"}]}'`。facts.json 取自 `Compiler.analyze` 的 facts，也支持上面的 span 起点。快照内标识不能跨版本使用。
+
+一次提交 1 到 32 个起点，每项最多返回 32 个位置或使用点。原起点带上 `offset` 为返回的 `nextOffset` 即可继续，保持版本和证据不变。查询 JSON 上限 256 KiB，每个本地证据文件上限 16 MiB。未找到、版本不符及证据冲突分别返回缺口。空页只能说明已提供范围内的查询结果。
