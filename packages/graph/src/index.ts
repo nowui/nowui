@@ -1,8 +1,22 @@
-import { maxRoots, page, spanKey } from "./locations.js"
-import type { Declaration, SourceFacts, SourceSpan } from "@nowui/compiler"
+import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
+import { count, text } from "./evidence.js"
+import type { Declaration, Reference, SourceFacts, SourceSpan } from "@nowui/compiler"
 
-/** id 查逐次引用，span 查该精确区间的所有绑定。续页沿用原起点和版本。 */
-export type SourceRoot = ({ id: string } | { span: SourceSpan }) & { offset?: number }
+/** 由原生产方交付的文件引用检查记录。version 是覆盖修订，不是源码版本。 */
+export interface ReferenceCoverage {
+  revision: string
+  producer: string
+  file: string
+  version: number
+  replaces?: number
+  status: "checked" | "pending"
+  referenceCount: number
+}
+
+export type SourceEvidence = SourceFacts & { readonly coverage?: readonly ReferenceCoverage[] }
+
+/** id 查逐次引用，file 限定引用所在文件。span 查该精确区间的所有绑定。 */
+export type SourceRoot = ({ id: string; file?: string } | { span: SourceSpan }) & { offset?: string }
 
 export interface SourceQuery {
   revision: string
@@ -14,121 +28,213 @@ export type Binding =
   | { kind: "declaration" | "reference"; declaration: Declaration }
   | { kind: "missing-declaration"; target: string }
 
+type Coverage =
+  | { file: string; status: "unrecorded" }
+  | { file: string; producer: string; version: number; status: "pending" | "incomplete" | "checked" }
+
 export type SourceResult =
-  | { kind: "references"; declaration: Declaration; references: readonly SourceSpan[]; nextOffset?: number }
-  | { kind: "bindings"; bindings: readonly Binding[]; nextOffset?: number }
-  | { kind: "gap"; reason: "revision-mismatch" | "declaration-not-found" | "span-not-found" }
+  | (Page & { kind: "references"; declaration: Declaration; references: readonly SourceSpan[]
+      scope?: Coverage; verifiedZero: boolean })
+  | (Page & { kind: "bindings"; bindings: readonly Binding[] })
+  | { kind: "gap"; reason: "revision-mismatch" | "declaration-not-found" | "span-not-found" |
+      "coverage-pending" | "stale-offset" }
 
 export interface SourceAnswer {
-  /** 实际索引版本。只描述已交付的编译事实，空页不能证明全工程无人使用。 */
+  /** 实际索引版本。空页不能证明全工程无人使用。 */
   revision: string
   coverage: "provided-facts"
-  /** 与 roots 一一对应，同一位置的多个角色分别保留。 */
   results: readonly SourceResult[]
 }
 
 interface SymbolEntry {
   declaration: Declaration
   references: SourceSpan[]
+  ranges: Map<string, { start: number; end: number; stamp: string }>
+  stamp: string
 }
 
-// 只保留可交付的字段，避免生产方或读者事后改写同版证据。
 function copySpan({ file, start, end }: SourceSpan): SourceSpan {
   return Object.freeze({ file, start, end })
 }
 
-function buildIndex(facts: SourceFacts) {
-  if (typeof facts.revision !== "string" || !facts.revision.trim()) throw new Error("缺少源码版本")
-  if (!Array.isArray(facts.declarations) || !Array.isArray(facts.references)) {
-    throw new TypeError("编译事实缺少声明或引用数组")
+function copyCoverage(raw: ReferenceCoverage, revision: string): ReferenceCoverage {
+  const { status, replaces } = raw
+  if (raw.revision !== revision || status !== "checked" && status !== "pending") {
+    throw new Error("引用覆盖记录与源码版本或处理状态不符")
   }
-  const byId = new Map<string, SymbolEntry>()
-  const bySpan = new Map<string, Binding[]>()
-
-  function bind(span: SourceSpan, binding: Binding) {
-    const key = spanKey(span)
-    const bindings = bySpan.get(key)
-    Object.freeze(binding)
-    if (bindings) bindings.push(binding)
-    else bySpan.set(key, [binding])
+  const version = count(raw.version)
+  if (replaces !== undefined && count(replaces) >= version) throw new Error("覆盖修订必须前进")
+  return {
+    revision, producer: text(raw.producer), file: text(raw.file), version, status,
+    referenceCount: count(raw.referenceCount), ...(replaces !== undefined && { replaces }),
   }
-
-  for (const { id, name, span } of facts.declarations) {
-    if (typeof id !== "string" || !id || byId.has(id)) throw new Error("声明标识缺失或重复")
-    if (typeof name !== "string") throw new TypeError("声明名称应为字符串")
-    const declaration = Object.freeze({ id, name, span: copySpan(span) })
-    byId.set(id, { declaration, references: [] })
-    bind(declaration.span, { kind: "declaration", declaration })
-  }
-
-  for (const { target, span } of facts.references) {
-    if (typeof target !== "string" || !target) throw new Error("缺少引用目标")
-    const entry = byId.get(target)
-    if (!entry) {
-      bind(span, { kind: "missing-declaration", target })
-      continue
-    }
-    const location = copySpan(span)
-    entry.references.push(location)
-    bind(location, { kind: "reference", declaration: entry.declaration })
-  }
-
-  for (const { references } of byId.values()) {
-    references.sort((a, b) => {
-      if (a.file !== b.file) return a.file < b.file ? -1 : 1
-      return a.start - b.start || a.end - b.end
-    })
-  }
-  return { revision: facts.revision, byId, bySpan }
 }
 
-/**
- * 一个实例只接收同一授权范围的编译事实。查询不会调用编译器。
- * 用本版的声明 id 查引用，用文件和 UTF-16 区间 span 反查绑定。
- *
- * @example
- * const { facts } = await compiler.analyze({ revision })
- * const graph = new SourceGraph(facts)
- * const answer = graph.query({ revision, roots: [{ id }, { span }] })
- * const [references, bindings] = answer.results
- * // 分别检查两项的 kind，gap 表示该起点缺少证据。
- */
-export class SourceGraph {
-  #index: ReturnType<typeof buildIndex>
+function partition(file: string, refs: readonly Reference[], byId: Map<string, SymbolEntry>, report?: ReferenceCoverage) {
+  const bindings = new Map<string, Binding[]>()
+  const targets = new Map<string, SourceSpan[]>()
+  let resolved = true
+  for (const ref of refs) {
+    const target = text(ref.target)
+    const span = copySpan(ref.span)
+    const key = spanKey(span)
+    if (span.file !== file) throw new Error("更正不能混入其他文件的引用")
+    const entry = byId.get(target)
+    const sites = bindings.get(key) ?? []
+    if (entry) {
+      const uses = targets.get(target) ?? []
+      uses.push(span)
+      targets.set(target, uses)
+      sites.push(Object.freeze({ kind: "reference", declaration: entry.declaration }))
+    } else {
+      resolved = false
+      sites.push(Object.freeze({ kind: "missing-declaration", target }))
+    }
+    bindings.set(key, sites)
+  }
+  if (report?.status === "pending" && refs.length) throw new Error("待核范围不能继续交付存疑的引用")
+  const scope: Coverage = report ? {
+    file, producer: report.producer, version: report.version,
+    status: report.status === "pending" ? "pending"
+      : resolved && refs.length === report.referenceCount ? "checked" : "incomplete",
+  } : { file, status: "unrecorded" }
+  return { targets, published: { bindings, report, scope: Object.freeze(scope), targets: new Set(targets.keys()) } }
+}
 
-  constructor(facts: SourceFacts) {
+type Partition = ReturnType<typeof partition>["published"]
+
+// 每个声明只有一份有序位置表。文件起止位置使按文件续查无需扫描其余引用。
+function arrange(entry: SymbolEntry, files: Map<string, Partition>) {
+  entry.references.sort((a, b) => {
+    if (a.file !== b.file) return a.file < b.file ? -1 : 1
+    return a.start - b.start || a.end - b.end
+  })
+  entry.ranges.clear()
+  for (const [i, span] of entry.references.entries()) {
+    const range = entry.ranges.get(span.file)
+    if (range) range.end++
+    else entry.ranges.set(span.file, { start: i, end: i + 1, stamp: "" })
+  }
+  for (const [file, range] of entry.ranges) {
+    range.stamp = digest([files.get(file)?.report, entry.references.slice(range.start, range.end)])
+  }
+  entry.stamp = digest([entry.declaration, [...entry.ranges.values()].map(range => range.stamp)])
+}
+
+function buildIndex(facts: SourceEvidence) {
+  const revision = text(facts.revision)
+  const byId = new Map<string, SymbolEntry>()
+  const declarations = new Map<string, Binding[]>()
+  for (const { id, name, span } of facts.declarations) {
+    if (byId.has(text(id))) throw new Error("声明标识重复")
+    if (typeof name !== "string") throw new TypeError("声明名称应为字符串")
+    const declaration = Object.freeze({ id, name, span: copySpan(span) })
+    byId.set(id, { declaration, references: [], ranges: new Map(), stamp: "" })
+    const key = spanKey(span)
+    const sites = declarations.get(key) ?? []
+    sites.push(Object.freeze({ kind: "declaration", declaration }))
+    declarations.set(key, sites)
+  }
+  const reports = new Map<string, ReferenceCoverage>()
+  const inputs = new Map<string, Reference[]>()
+  for (const raw of facts.coverage ?? []) {
+    const report = copyCoverage(raw, revision)
+    if (reports.has(report.file)) throw new Error("同一文件有多份覆盖记录")
+    reports.set(report.file, report)
+    inputs.set(report.file, [])
+  }
+  for (const ref of facts.references) {
+    const file = text(ref.span.file)
+    const refs = inputs.get(file) ?? []
+    refs.push(ref)
+    inputs.set(file, refs)
+  }
+  const files = new Map<string, Partition>()
+  for (const [file, refs] of inputs) {
+    const { targets, published } = partition(file, refs, byId, reports.get(file))
+    files.set(file, published)
+    for (const [id, spans] of targets) {
+      const entry = byId.get(id)!
+      for (const span of spans) entry.references.push(span)
+    }
+  }
+  for (const entry of byId.values()) arrange(entry, files)
+  return { revision, byId, declarations, files }
+}
+
+type Index = ReturnType<typeof buildIndex>
+
+/** 同一源码只接收原生产方明确替代一个文件的引用，不允许趁机改写声明。 */
+function correct(index: Index, facts: SourceEvidence) {
+  if (facts.declarations.length || facts.coverage?.length !== 1) return false
+  const change = copyCoverage(facts.coverage[0]!, index.revision)
+  const file = change.file
+  const old = index.files.get(file)
+  if (!old?.report || old.report.producer !== change.producer || old.report.version !== change.replaces) {
+    return false
+  }
+  const { targets, published } = partition(file, facts.references, index.byId, change)
+  // 先校验完整个输入。同步切换正反向关系，保留同一声明在其他文件的引用。
+  index.files.set(file, published)
+  for (const id of new Set([...old.targets, ...targets.keys()])) {
+    const entry = index.byId.get(id)!
+    entry.references = entry.references.filter(span => span.file !== file).concat(targets.get(id) ?? [])
+    arrange(entry, index.files)
+  }
+  return true
+}
+
+/** 每个实例仅接收宿主已经授权的输入。源码查询不会启动编译器。 */
+export class SourceGraph {
+  #index: Index
+
+  constructor(facts: SourceEvidence) {
     this.#index = buildIndex(facts)
   }
 
-  /** 仅在基线仍有效时整体替换。拒绝迟到或重复版本，构建失败保留原索引。 */
-  update(expectedRevision: string, facts: SourceFacts): boolean {
-    if (this.#index.revision !== expectedRevision || facts.revision === expectedRevision) return false
+  /** 换版整体发布。同版更正仅替换指定文件的引用，旧任务不能覆盖新修订。 */
+  update(expectedRevision: string, facts: SourceEvidence): boolean {
+    if (this.#index.revision !== expectedRevision) return false
+    if (facts.revision === expectedRevision) return correct(this.#index, facts)
     this.#index = buildIndex(facts)
     return true
   }
 
   query({ revision, roots }: SourceQuery): SourceAnswer {
-    if (typeof revision !== "string" || !revision.trim()) throw new Error("缺少查询版本")
+    text(revision)
     if (!Array.isArray(roots) || roots.length === 0 || roots.length > maxRoots) {
       throw new RangeError(`一次查询需要 1 到 ${maxRoots} 个起点`)
     }
-
     const index = this.#index
     const results = roots.map((root): SourceResult => {
       if (("id" in root) === ("span" in root)) throw new TypeError("每个起点应指定 id 或 span 其中之一")
       if (revision !== index.revision) return { kind: "gap", reason: "revision-mismatch" }
-      const offset = root.offset ?? 0
+      const stale = { kind: "gap" as const, reason: "stale-offset" as const }
       if ("id" in root) {
-        const entry = index.byId.get(root.id)
+        const entry = index.byId.get(text(root.id))
         if (!entry) return { kind: "gap", reason: "declaration-not-found" }
-        const { items, next } = page(entry.references, offset)
-        return { kind: "references", declaration: entry.declaration, references: items, ...next }
+        const { file } = root
+        const part = file === undefined ? undefined : index.files.get(text(file))
+        const scope: Coverage | undefined = file === undefined ? undefined : part?.scope ?? { file, status: "unrecorded" }
+        const range = file === undefined ? undefined : entry.ranges.get(file)
+        const start = range?.start ?? 0
+        const end = file === undefined ? entry.references.length : range?.end ?? 0
+        const basis = file === undefined ? entry.stamp : [entry.declaration, scope, part?.report, range?.stamp]
+        const result = page(entry.references, root.offset, [revision, "references", basis], start, end)
+        if (!result) return stale
+        if (scope?.status === "pending") return { kind: "gap", reason: "coverage-pending" }
+        return { kind: "references", declaration: entry.declaration, references: result.items, ...result.next,
+          ...(scope && { scope }), verifiedZero: scope?.status === "checked" && start === end }
       }
 
-      const bindings = index.bySpan.get(spanKey(root.span))
-      if (!bindings) return { kind: "gap", reason: "span-not-found" }
-      const { items, next } = page(bindings, offset)
-      return { kind: "bindings", bindings: items, ...next }
+      const key = spanKey(root.span)
+      const file = index.files.get(root.span.file)
+      const bindings = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? [])]
+      const result = page(bindings, root.offset, [revision, "bindings", key, file?.report, bindings])
+      if (!result) return stale
+      if (file?.scope.status === "pending") return { kind: "gap", reason: "coverage-pending" }
+      if (!bindings.length) return { kind: "gap", reason: "span-not-found" }
+      return { kind: "bindings", bindings: result.items, ...result.next }
     })
     return { revision: index.revision, coverage: "provided-facts", results }
   }

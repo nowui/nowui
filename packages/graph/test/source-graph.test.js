@@ -6,6 +6,11 @@ const field = { id: "field", name: "id", span: { file: "model.ts", start: 6, end
 const local = { id: "local", name: "id", span: { file: "view.ts", start: 8, end: 10 } }
 const read = { file: "view.ts", start: 16, end: 18 }
 
+function withoutCursor({ offset, ...result }) {
+  if (result.kind !== "gap") assert.equal(typeof offset, "string")
+  return result
+}
+
 test("同名声明按身份区分，解构位置同时声明局部变量和读取字段", () => {
   const facts = {
     revision: "v1",
@@ -17,16 +22,16 @@ test("同名声明按身份区分，解构位置同时声明局部变量和读�
   }
   const graph = new SourceGraph(facts)
   const answer = graph.query({ revision: "v1", roots: [{ id: field.id }, { span: local.span }, { id: local.id }] })
-  assert.deepEqual(answer, {
+  assert.deepEqual({ ...answer, results: answer.results.map(withoutCursor) }, {
     revision: "v1",
     coverage: "provided-facts",
     results: [
-      { kind: "references", declaration: field, references: [local.span, read] },
+      { kind: "references", declaration: field, references: [local.span, read], verifiedZero: false },
       { kind: "bindings", bindings: [
         { kind: "declaration", declaration: local },
         { kind: "reference", declaration: field },
       ] },
-      { kind: "references", declaration: local, references: [] },
+      { kind: "references", declaration: local, references: [], verifiedZero: false },
     ],
   })
 })
@@ -36,7 +41,7 @@ test("缺少目标、缺少起点和版本不符分别报告，不猜测同名�
     revision: "v1", declarations: [local], references: [{ target: field.id, span: read }],
   })
   const roots = [{ span: read }, { id: field.id }, { span: field.span }]
-  assert.deepEqual(graph.query({ revision: "v1", roots }).results, [
+  assert.deepEqual(graph.query({ revision: "v1", roots }).results.map(withoutCursor), [
     { kind: "bindings", bindings: [{ kind: "missing-declaration", target: field.id }] },
     { kind: "gap", reason: "declaration-not-found" },
     { kind: "gap", reason: "span-not-found" },
@@ -56,8 +61,8 @@ test("查询只交付定位字段，输入或上一页被修改后仍能复核�
   use.start = 0
   const [first] = graph.query(query).results
   first.references.length = 0
-  assert.deepEqual(JSON.parse(JSON.stringify(graph.query(query))).results, [
-    { kind: "references", declaration: field, references: [read] },
+  assert.deepEqual(JSON.parse(JSON.stringify(graph.query(query))).results.map(withoutCursor), [
+    { kind: "references", declaration: field, references: [read], verifiedZero: false },
   ])
 })
 
@@ -69,8 +74,8 @@ test("切换版本同时撤下旧引用和旧绑定，失败或迟到的更新�
   assert.equal(graph.update("v1", v2), true)
   assert.equal(graph.update("v1", { ...v1, revision: "late" }), false)
   assert.equal(graph.update("v2", { ...v1, revision: "v2" }), false)
-  assert.deepEqual(graph.query({ revision: "v2", roots: [{ id: field.id }, { span: read }] }).results, [
-    { kind: "references", declaration: field, references: [] },
+  assert.deepEqual(graph.query({ revision: "v2", roots: [{ id: field.id }, { span: read }] }).results.map(withoutCursor), [
+    { kind: "references", declaration: field, references: [], verifiedZero: false },
     { kind: "gap", reason: "span-not-found" },
   ])
 })
@@ -83,10 +88,26 @@ test("限制每批起点和每页结果，按原位置继续读取", () => {
   const graph = new SourceGraph({ revision: "v1", declarations: [field], references })
   assert.throws(() => graph.query({ revision: "v1", roots }), RangeError)
   const query = (offset) => graph.query({ revision: "v1", roots: [{ id: field.id, offset }] }).results[0]
-  const first = query(0)
-  assert.equal(first.nextOffset, 32)
+  const first = query()
+  assert.equal(first.references.length, 32)
+  assert.equal(typeof first.nextOffset, "string")
+  assert.deepEqual(query(first.offset), first)
   const last = query(first.nextOffset)
   assert.equal(last.nextOffset, undefined)
   assert.deepEqual([...first.references, ...last.references], references.map(ref => ref.span))
-  assert.throws(() => query(-1), RangeError)
+  assert.equal(query(32).reason, "stale-offset")
+  assert.equal(query(first.nextOffset + "x").reason, "stale-offset")
+})
+
+test("已检查的空文件有范围依据，漏收记录或未解目标时不能证明零引用", () => {
+  const revision = "v1"
+  const check = (referenceCount, references) => {
+    const coverage = [{ revision, file: read.file, producer: "fixture", status: "checked", version: 1, referenceCount }]
+    const graph = new SourceGraph({ revision, declarations: [field], references, coverage })
+    return graph.query({ revision, roots: [{ id: field.id, file: read.file }] }).results[0]
+  }
+  assert.equal(check(0, []).verifiedZero, true)
+  assert.equal(check(1, []).scope.status, "incomplete")
+  assert.equal(check(1, []).verifiedZero, false)
+  assert.equal(check(1, [{ target: "absent", span: read }]).verifiedZero, false)
 })

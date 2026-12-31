@@ -2,7 +2,7 @@ import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { count, list, record, text } from "./evidence.js"
 import { consumers } from "./grouped.js"
-import { maxRoots, page, spanKey } from "./locations.js"
+import { maxRoots, page, spanKey, type Page } from "./locations.js"
 import { model, operation, required, type ApiUse, type FieldOrigin, type OperationOrigin } from "./operation.js"
 import { protection } from "./protection.js"
 import { collectRecords, execution } from "./trace.js"
@@ -17,7 +17,7 @@ export interface ApiQuery {
     | { moduleId: string }
     | { modelId: string; verificationId?: string }
     | { span: SourceSpan }
-  ) & { offset?: number })[]
+  ) & { offset?: string })[]
 }
 
 type Operation = ReturnType<typeof operation> & { serviceCalls?: ReturnType<typeof serviceCalls> }
@@ -36,15 +36,14 @@ type Verification = ReturnType<typeof protection> | { kind: "notReached" | "unav
 type ApiResult =
   | { kind: "gap"; reason: string }
   | { kind: "declaration"; membership: Membership; execution: { kind: "gap"; reason: string } }
-  | { kind: "module"; module: Membership["group"]["module"]; sites: AssemblySite[]; nextOffset?: number }
-  | { kind: "sites"; sites: Site[]; nextOffset?: number }
-  | { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; protection: Verification; nextOffset?: number }
-  | (Operation & {
+  | (Page & { kind: "module"; module: Membership["group"]["module"]; sites: AssemblySite[] })
+  | (Page & { kind: "sites"; sites: Site[] })
+  | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; protection: Verification })
+  | (Page & Operation & {
       kind: "operation"
       membership: Membership
       execution: ReturnType<typeof execution>
       protection: Verification
-      nextOffset?: number
     })
 
 /** 一份已获准读取的 ApiPlan 对应一个索引。无需加载业务代码或访问数据库。 */
@@ -195,28 +194,32 @@ export class ApiGraph {
     const results = roots.map((root: ApiQuery["roots"][number]): ApiResult => {
       if (revision !== this.#revision) return { kind: "gap" as const, reason: "revision-mismatch" }
       if (buildId !== this.#buildId) return { kind: "gap" as const, reason: "build-mismatch" }
-      const offset = root.offset ?? 0
+      const stale = { kind: "gap" as const, reason: "stale-offset" }
       if ("modelId" in root) {
         const entry = this.#models.get(text(root.modelId))
         if (!entry) return { kind: "gap" as const, reason: "model-not-found" }
-        const { items, next } = page([...entry.fields.values()], offset)
         const id = root.verificationId
         const verified = id ? protection(buildId, targetDigest, id, checks.get(id), [entry])
           : { kind: "gap" as const, reason: "static-only" }
-        return { kind: "model" as const, origin: entry.origin, fields: items, protection: verified, ...next }
+        const part = page([...entry.fields.values()], root.offset, [revision, buildId, "model", root.modelId, id, targetDigest, verified])
+        if (!part) return stale
+        return { kind: "model" as const, origin: entry.origin, fields: part.items, protection: verified, ...part.next }
       }
       if ("moduleId" in root) {
         const entry = this.#assembly.modules.get(text(root.moduleId))
         if (!entry) return { kind: "gap" as const, reason: "module-not-found" }
-        const { items, next } = page(entry.sites, offset)
-        return { kind: "module" as const, module: entry.owner, sites: items, ...next }
+        const part = page(entry.sites, root.offset, [revision, buildId, "module", root.moduleId])
+        if (!part) return stale
+        return { kind: "module" as const, module: entry.owner, sites: part.items, ...part.next }
       }
       if ("span" in root || "serviceId" in root) {
         const sites = "span" in root
           ? this.#positions.get(spanKey(root.span)) : this.#assembly.callers.get(text(root.serviceId))
         if (!sites) return { kind: "gap" as const, reason: "span" in root ? "span-not-found" : "service-not-found" }
-        const { items, next } = page(sites, offset)
-        return { kind: "sites" as const, sites: items, ...next }
+        const key = "span" in root ? ["span", spanKey(root.span)] : ["service", root.serviceId]
+        const part = page(sites, root.offset, [revision, buildId, ...key])
+        if (!part) return stale
+        return { kind: "sites" as const, sites: part.items, ...part.next }
       }
       const membership = this.#assembly.members.get(text(root.operationId))
       if (!membership) return { kind: "gap" as const, reason: "operation-not-found" }
@@ -224,7 +227,6 @@ export class ApiGraph {
         return { kind: "declaration" as const, membership, execution: { kind: "gap" as const, reason: "not-selected" } }
       }
       const entry = required(this.#operations.get(root.operationId))
-      const { items, next } = page(entry.uses, offset)
       const observed = root.traceId
         ? execution(entry, buildId, records.get(root.traceId), root.inputPath)
         : { kind: "gap" as const, reason: "no-trace-requested" }
@@ -238,10 +240,13 @@ export class ApiGraph {
         return protection(buildId, targetDigest, verificationId, checks.get(verificationId),
           required(this.#dependencies.get(entry.origin.id)), { operationId: entry.origin.id, sqlCount, verificationAllowed })
       }
-      return {
-        kind: "operation" as const, membership, ...entry, uses: items,
-        execution: observed, protection: verify(), ...next,
-      }
+      // 只固定该起点所依赖的观察。追加其他追踪号不会使此前的结果过期。
+      const verified = verify()
+      const part = page(entry.uses, root.offset, [revision, buildId, "operation", root.operationId,
+        root.traceId, root.inputPath, targetDigest, observed, verified])
+      if (!part) return stale
+      return { kind: "operation" as const, membership, ...entry, uses: part.items,
+        execution: observed, protection: verified, ...part.next }
     })
     return structuredClone({
       revision: this.#revision, buildId: this.#buildId, maxRequestBytes: this.#maxRequestBytes,

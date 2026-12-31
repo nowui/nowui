@@ -4,6 +4,7 @@ import { mkdtempDisposable, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { test } from "node:test"
 import { Compiler } from "@nowui/compiler"
+import { SourceGraph } from "@nowui/graph"
 
 const dist = join(import.meta.dirname, "../dist")
 
@@ -43,6 +44,71 @@ test("Lint 与同版编译的诊断一致，Graph 离线从 UTF-16 位置反查�
   const binding = answer.output.results[0].bindings[0]
   assert.equal(binding.kind, "reference")
   assert.deepEqual(binding.declaration.span, { file: entry, start: 6, end: 11 })
+})
+
+test("同一源码纠正文件漏报，只撤下相关零结果、反查和续页，重新打开后仍一致", async () => {
+  await using dir = await mkdtempDisposable(join(dist, "correction-"))
+  const tsconfig = join(dir.path, "tsconfig.json")
+  const entry = "main.ts"
+  const revision = "v10"
+  await writeFile(tsconfig, JSON.stringify({ compilerOptions: { types: [], target: "ES2024" } }))
+  await writeFile(join(dir.path, entry), 'import "./a.js"\nimport "./b.js"')
+  const uses = Array(33).fill("shared").join(", ")
+  const a = "const shared = 1, lost = 0\nexport const items = [" + uses + ", lost]"
+  const b = "const shared = 2\nexport const items = [" + uses + "]"
+  await writeFile(join(dir.path, "a.ts"), a)
+  await writeFile(join(dir.path, "b.ts"), b)
+  await using compiler = new Compiler({ tsconfig, entry })
+  const { facts, diagnostics } = await compiler.analyze({ revision })
+  assert.deepEqual(diagnostics, [])
+  const lookup = (file, name) => facts.declarations.find(d => d.span.file === file && d.name === name).id
+  const left = { file: "a.ts", id: lookup("a.ts", "shared") }
+  const right = { file: "b.ts", id: lookup("b.ts", "shared") }
+  const lost = { file: "a.ts", id: lookup("a.ts", "lost") }
+  const start = a.lastIndexOf("lost")
+  const span = { file: "a.ts", start, end: start + 4 }
+  const oldUse = { file: "a.ts", start: a.indexOf("[shared") + 1, end: a.indexOf("[shared") + 7 }
+  const refs = facts.references.filter(ref => ref.span.file === "a.ts")
+  assert.equal(refs.length, 34)
+  assert.deepEqual(refs.find(ref => ref.target === lost.id).span, span)
+  // 外部校对的固定样本。先故意移除最后一处引用，模拟生产方在首版漏报。
+  const report = { producer: "fixture", revision, file: "a.ts", version: 1, status: "checked", referenceCount: 33 }
+  const other = { ...report, file: "b.ts" }
+  const graph = new SourceGraph({ ...facts, references: facts.references.filter(ref => ref.target !== lost.id),
+    coverage: [report, other] })
+  const query = (...roots) => graph.query({ revision, roots }).results
+  const [first, zero, stable, reverse, absent] = query(left, lost, right, { span: oldUse }, { id: lost.id, file: entry })
+  assert.equal(zero.verifiedZero, true)
+  assert.equal(absent.scope.status, "unrecorded")
+  assert.equal(absent.verifiedZero, false)
+  const unaffected = { ...right, offset: stable.nextOffset }
+  const [last] = query(unaffected)
+  assert.equal(last.references.length, 1)
+  assert.equal(query({ ...right, offset: first.nextOffset })[0].reason, "stale-offset")
+  const resume = [{ ...lost, offset: zero.offset }, unaffected, { ...left, offset: first.nextOffset },
+    { span: oldUse, offset: reverse.offset }]
+  const change = { ...report, version: 2, replaces: 1, status: "pending", referenceCount: 0 }
+  const update = (evidence, references) => graph.update(revision, { revision, declarations: [],
+    references, coverage: [evidence] })
+  assert.equal(update({ ...change, producer: "other" }, []), false)
+  assert.equal(update(change, []), true)
+  assert.deepEqual(query(...resume).map(item => item.reason ?? item), ["stale-offset", last, "stale-offset", "stale-offset"])
+  assert.equal(query(lost)[0].reason, "coverage-pending")
+  assert.equal(query({ span: oldUse })[0].reason, "coverage-pending")
+  const corrected = { ...report, version: 3, replaces: 2, referenceCount: 34 }
+  assert.equal(update(corrected, refs), true)
+  assert.equal(update(change, []), false)
+  const [fixed, binding] = query(lost, { span })
+  assert.equal(fixed.verifiedZero, false)
+  assert.deepEqual(fixed.references, [span])
+  assert.equal(binding.bindings[0].declaration.id, lost.id)
+  const roots = [...resume, lost, { span }]
+  const file = join(dir.path, "facts.json")
+  await writeFile(file, JSON.stringify({ ...facts, coverage: [corrected, other] }))
+  const reopened = run("graph", "--facts", file, "--query", JSON.stringify({ revision, roots }))
+  assert.deepEqual(reopened.output.results, query(...roots))
+  assert.deepEqual(reopened.output.results.slice(0, 4).map(item => item.reason ?? item),
+    ["stale-offset", last, "stale-offset", "stale-offset"])
 })
 
 test("正式编译器不可用时检查未完成，不能伪造源码错误", () => {

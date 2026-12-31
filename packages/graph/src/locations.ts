@@ -1,4 +1,5 @@
 import type { SourceSpan } from "@nowui/compiler"
+import { createHash } from "node:crypto"
 
 export const maxRoots = 32
 const pageSize = 32
@@ -11,11 +12,30 @@ export function spanKey({ file, start, end }: SourceSpan): string {
   return `${file}:${start}:${end}`
 }
 
-export function page<T>(items: readonly T[], offset: number) {
-  if (!Number.isSafeInteger(offset) || offset < 0 || offset > items.length) {
-    throw new RangeError("续页位置超出该起点的范围")
+export function digest(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("base64url")
+}
+
+export interface Page {
+  /** 原页可重试，续页须原样带回 nextOffset。 */
+  offset: string
+  nextOffset?: string
+}
+
+// 只用于复核本地证据的一致性。读者和授权范围仍须由宿主核实。
+export function page<T>(items: readonly T[], offset: string | undefined, basis: unknown,
+  start = 0, limit = items.length) {
+  const key = digest(basis)
+  const token = (position: number) => position + "." + digest([key, position])
+  let position = 0
+  if (offset !== undefined) {
+    if (typeof offset !== "string") return
+    position = Number.parseInt(offset, 10)
+    if (!Number.isSafeInteger(position) || position < 0 || position % pageSize !== 0 ||
+      position > 0 && start + position >= limit || offset !== token(position)) return
   }
-  const end = offset + pageSize
-  const next = end < items.length ? { nextOffset: end } : {}
-  return { items: items.slice(offset, end), next }
+  const end = position + pageSize
+  const next: Page = { offset: token(position) }
+  if (start + end < limit) next.nextOffset = token(end)
+  return { items: items.slice(start + position, Math.min(limit, start + end)), next }
 }
