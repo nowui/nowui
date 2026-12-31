@@ -10,6 +10,11 @@ const types = { uuid: "string", text: "string", integer: "number", version: "big
 
 function inputType(input: Input) {
   if (input.kind === "none") return "Readonly<Record<string, never>>"
+  if (input.kind === "page") {
+    const filters = input.fields.map(field =>
+      `readonly ${field.name}?: ${field.kind === "boolean" ? "boolean" : "string"}`)
+    return "{ " + ["readonly pageIndex?: number", "readonly pageSize?: number", ...filters].join("; ") + " }"
+  }
   const type = input.kind === "uuid" ? "string" : "readonly string[]"
   return `{ readonly ${input.name}: ${type} }`
 }
@@ -20,8 +25,15 @@ function fieldType(field: Field) {
 
 function outputType(output: Output) {
   const row = `{ ${output.fields.map(fieldType).join("; ")} }`
-  const type = output.kind === "list" ? `readonly ${row}[]` : `${row} | null`
-  return `{ readonly ${output.name}: ${type} }`
+  const type = output.kind === "nullableObject" ? `${row} | null` : `readonly ${row}[]`
+  const total = output.kind === "page" ? "; readonly total: bigint" : ""
+  return `{ readonly ${output.name}: ${type}${total} }`
+}
+
+function inputs(input: Input) {
+  if (input.kind === "none") return []
+  if (input.kind === "page") return ["pageIndex", "pageSize", ...input.fields.map(field => field.name)]
+  return [input.name]
 }
 
 function declarations({ operations }: Candidate) {
@@ -94,10 +106,11 @@ async function generate(source: string, destination: string) {
     peerDependencies: { "@nowui/api-host": "0.0.1" },
     peerDependenciesMeta: { "@nowui/api-host": { optional: true } }
   }
-  const operations = projection.operations.map(({ operationId, name, input, output }) => ({
-    operationId, name, input: input.kind === "none" ? [] : [input.name],
-    output: output.fields.map(field => output.name + "." + field.name)
-  }))
+  const operations = projection.operations.map(({ operationId, name, input, output }) => {
+    const paths = output.fields.map(field => output.name + "." + field.name)
+    if (output.kind === "page") paths.push(output.total.name)
+    return { operationId, name, input: inputs(input), output: paths }
+  })
   const mapping = { ...projection.context, operations }
   const temp = await mkdtemp(join(dirname(output), ".nowui-api-"))
   try {

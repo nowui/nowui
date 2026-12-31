@@ -1,7 +1,19 @@
 import { checkSize, readResponse } from "./json.js"
 import { data, integer, invalid, key, plain, text } from "./wire.js"
 
+export type Filter = { name: string, optional: true, nullable: false } & (
+  | { kind: "boolean" }
+  | { kind: "text", maxLength: number }
+)
+
+export type Page = {
+  kind: "page", minPageIndex: number, defaultPageIndex: number, maxPageIndex: number,
+  minPageSize: number, defaultPageSize: number, maxPageSize: number, maxOffset: number,
+  fields: Filter[]
+}
+
 export type Input =
+  | Page
   | { kind: "none" }
   | { kind: "uuid", name: string }
   | { kind: "uuidArray", name: string, minItems: number, maxItems: number }
@@ -15,6 +27,7 @@ export type Field = { name: string, nullable: boolean } & (
 export type Output = { name: string, fields: Field[] } & (
   | { kind: "nullableObject" }
   | { kind: "list", maxItems: number }
+  | { kind: "page", maxItems: number, total: { name: "total", kind: "int64", nullable: false, min: "0" } }
 )
 
 type Query = { operationId: string, input: Input, output: Output }
@@ -32,19 +45,64 @@ class RequestError extends Error {
   }
 }
 
-function encode(input: Input, value: unknown) {
+type PageRange = { offset: bigint, size: bigint }
+type Encoded = { body: string, page?: PageRange }
+
+function encodePage(input: Page, value: object): Encoded {
+  const allowed = new Set(["pageIndex", "pageSize", ...input.fields.map(field => field.name)])
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== "string" || !allowed.has(key)) invalid("input", "包含未声明的字段")
+  }
+  // 只用生效值计算范围，请求保留调用方确实提供的属性。
+  const fields: Record<string, number | boolean | string> = {}
+  let index = input.defaultPageIndex
+  let size = input.defaultPageSize
+  if (Object.hasOwn(value, "pageIndex")) {
+    index = integer(data(value, "pageIndex", "input"), "pageIndex", input.minPageIndex, input.maxPageIndex)
+    fields.pageIndex = index
+  }
+  if (Object.hasOwn(value, "pageSize")) {
+    size = integer(data(value, "pageSize", "input"), "pageSize", input.minPageSize, input.maxPageSize)
+    fields.pageSize = size
+  }
+  const offset = BigInt(index - 1) * BigInt(size)
+  if (offset > BigInt(input.maxOffset)) throw new RequestError("LIMIT")
+  for (const field of input.fields) {
+    if (!Object.hasOwn(value, field.name)) continue
+    const raw = data(value, field.name, "input")
+    if (field.kind === "boolean") {
+      if (typeof raw !== "boolean") invalid(field.name, "需要布尔值")
+      fields[field.name] = raw
+    } else {
+      fields[field.name] = text(raw, field.name, field.maxLength)
+    }
+  }
+  const body = JSON.stringify(fields)
+  checkSize(body)
+  return { body, page: { offset, size: BigInt(size) } }
+}
+
+function encode(input: Input, value: unknown): Encoded {
   plain(value, "input")
+  if (input.kind === "page") return encodePage(input, value)
   if (Reflect.ownKeys(value).length !== (input.kind === "none" ? 0 : 1)) invalid("input", "字段不符")
-  if (input.kind === "none") return "{}"
+  if (input.kind === "none") return { body: "{}" }
   const raw = data(value, input.name, "input")
-  if (input.kind === "uuid") return JSON.stringify({ [input.name]: key(raw, input.name) })
+  if (input.kind === "uuid") return { body: JSON.stringify({ [input.name]: key(raw, input.name) }) }
   if (!Array.isArray(raw) || raw.length < input.minItems || raw.length > input.maxItems ||
       Reflect.ownKeys(raw).length !== raw.length + 1) invalid(input.name, "数组不符合合同")
   const keys = []
   for (let i = 0; i < raw.length; i++) keys.push(key(data(raw, String(i), input.name), input.name))
   const body = JSON.stringify({ [input.name]: keys })
   checkSize(body)
-  return body
+  return { body }
+}
+
+function int64(value: unknown, name: string, min: bigint) {
+  if (typeof value !== "string" || !/^(0|[1-9]\d{0,18})$/.test(value)) invalid(name, "整数编码无效")
+  const number = BigInt(value)
+  if (number < min || number > 9223372036854775807n) invalid(name, "整数越界")
+  return number
 }
 
 function scalar(field: Field, value: unknown) {
@@ -53,12 +111,7 @@ function scalar(field: Field, value: unknown) {
     case "uuid": return key(value, field.name)
     case "integer": return integer(value, field.name, field.min)
     case "text": return text(value, field.name, field.maxLength)
-    case "version": {
-      if (typeof value !== "string" || !/^[1-9]\d{0,18}$/.test(value)) invalid(field.name, "版本编码无效")
-      const version = BigInt(value)
-      if (version > 9223372036854775807n) invalid(field.name, "版本越界")
-      return version
-    }
+    case "version": return int64(value, field.name, 1n)
   }
 }
 
@@ -70,16 +123,24 @@ function row(fields: Field[], value: unknown) {
   return Object.freeze(result)
 }
 
-function decode(output: Output, body: unknown) {
+function decode(output: Output, body: unknown, page: PageRange | undefined) {
   plain(body, "output")
-  if (Object.keys(body).length !== 1) invalid("output", "字段不符")
+  if (Object.keys(body).length !== (output.kind === "page" ? 2 : 1)) invalid("output", "字段不符")
   const value = data(body, output.name, "output")
   if (output.kind === "nullableObject") {
     return Object.freeze({ [output.name]: value === null ? null : row(output.fields, value) })
   }
   if (!Array.isArray(value) || value.length > output.maxItems) invalid(output.name, "结果条数越界")
-  const list = value.map(item => row(output.fields, item))
-  return Object.freeze({ [output.name]: Object.freeze(list) })
+  let total: bigint | undefined
+  if (output.kind === "page") {
+    if (!page) invalid("output", "缺少请求的分页范围")
+    total = int64(data(body, output.total.name, "output"), output.total.name, 0n)
+    const remaining = total > page.offset ? total - page.offset : 0n
+    const count = remaining < page.size ? remaining : page.size
+    if (BigInt(value.length) !== count) invalid(output.name, "本页行数与总数不符")
+  }
+  const list = Object.freeze(value.map(item => row(output.fields, item)))
+  return total === undefined ? Object.freeze({ [output.name]: list }) : Object.freeze({ list, total })
 }
 
 function rejected(status: number, body: unknown) {
@@ -106,17 +167,18 @@ export function createClient(buildId: string, send: Send) {
   async function request(handle: object, input: unknown) {
     const query = queries.get(handle)
     if (!query) throw new RequestError("FORBIDDEN")
-    let encoded: string
+    let encoded: Encoded
     try {
       encoded = encode(query.input, input)
-    } catch {
+    } catch (error) {
+      if (error instanceof RequestError) throw error
       throw new RequestError("INVALID_INPUT")
     }
     let error: RequestError
     try {
-      const response = await send(query.operationId, buildId, encoded)
+      const response = await send(query.operationId, buildId, encoded.body)
       const body = await readResponse(response)
-      if (response.status === 200) return decode(query.output, body)
+      if (response.status === 200) return decode(query.output, body, encoded.page)
       error = rejected(response.status, body)
     } catch {
       throw new RequestError("EXECUTION_FAILED")
