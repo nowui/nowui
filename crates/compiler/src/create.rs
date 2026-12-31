@@ -90,6 +90,12 @@ fn output(catalog: &Catalog, create: &input::Create, parent: &Model) -> Result<(
         .as_ref()
         .ok_or_else(|| error(&list.span, "返回值须声明生成键数组"))?;
     let row = catalog.contract(&array.row, "Response", &list.span)?;
+    if array.min_items != 0 || array.max_items.is_some() {
+        return Err(error(
+            &list.span,
+            "创建结果须直接声明生成键数组，数量由原父项决定",
+        ));
+    }
     let primary = key(parent);
     let item = row.parameter(&primary.name, &create.sites.result)?;
     if result.fields.len() != 1 || row.fields.len() != 1 {

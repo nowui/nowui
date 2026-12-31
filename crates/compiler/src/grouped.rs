@@ -190,10 +190,15 @@ pub fn compile(
                     _ => return Err(error(&mapping.span, "计数与合计各需一处 Int64 输出")),
                 }
             }
-            ("preview", Some(Computed::Preview { row, limit }))
-                if mapping.field == "list" && items_name.is_none() =>
-            {
-                if row != &q.preview || *limit != q.limit {
+            ("preview", None) if mapping.field == "list" && items_name.is_none() => {
+                let array = target
+                    .array
+                    .as_ref()
+                    .ok_or_else(|| error(&target.span, "预览结果须为数组"))?;
+                if array.row != q.preview
+                    || array.min_items != 0
+                    || array.max_items != Some(q.limit)
+                {
                     return Err(error(
                         &q.preview_span,
                         "takePer 的行类型和数量必须与预览数组声明一致",
