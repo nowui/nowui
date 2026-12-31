@@ -123,6 +123,9 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   if (entry.uses.some(use => use.role === "order" && use.field.nullable)) {
     throw new Error("可空排序暂不支持客户端候选")
   }
+  if (entry.uses.some(use => use.join?.from.nullable)) {
+    throw new Error("可空外键暂不支持客户端候选")
+  }
   checkPartialRead(entry, models)
   const grouped = "grouped" in entry ? entry.grouped : undefined
   const expected = grouped ? [...queryErrors, grouped.missingError] : command ? commandErrors : queryErrors

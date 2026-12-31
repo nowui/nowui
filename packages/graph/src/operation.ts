@@ -83,7 +83,18 @@ export interface ApiUse {
   span: SourceSpan
   field: FieldOrigin
   reference?: SourceSpan
-  join?: { from: FieldOrigin; to: FieldOrigin }
+  join?: {
+    from: FieldOrigin
+    to: FieldOrigin
+    /** 单值展示要求同一授权覆盖两端的行范围和关联键。判空读取不交付外键。 */
+    projection?: {
+      required: true
+      nullable: boolean
+      rowModelIds: { from: string; to: string }
+      keyPermission: "join"
+      nullCheck?: { fieldId: string; permission: "read" }
+    }
+  }
   /** 金额投影对应的币种投影路径，不能证明实际取值或授权。 */
   currencyPaths?: readonly string[]
   /** 提交此列时需要读原币种。共用金额按模型统计，包含不在 set 中的金额。 */
@@ -320,12 +331,28 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     }
     if (ref.via != null) {
       if (kind === "boundedQuery") throw new Error("有界查询的投影和排序需要当前模型的直接字段")
-      use.join = { from: required(base.fields.get(text(ref.via))), to: required(target.key) }
-      if (use.join.from.references !== target.origin.name) throw new Error("关联目标与外键引用不符")
+      const from = required(base.fields.get(text(ref.via)))
+      const to = target.key
+      if (from.targetKey?.modelId !== target.origin.id || from.targetKey.fieldId !== to.id) {
+        throw new Error("关联目标与外键引用不符")
+      }
+      use.join = { from, to }
+      if (role === "read") {
+        use.join.projection = {
+          required: true, nullable: from.nullable || use.field.nullable,
+          rowModelIds: { from: from.modelId, to: to.modelId }, keyPermission: "join",
+        }
+        if (from.nullable) use.join.projection.nullCheck = { fieldId: from.id, permission: "read" }
+      }
     } else if (target !== base) throw new Error("跨模型读取缺少关联依据")
     if (role !== "filter" && item.inputConstraint !== undefined) throw new Error("投影和排序不能携带请求限制")
     if (role !== "filter" && item.inputAlias !== undefined) throw new Error("投影和排序不能携带输入别名")
-    if (role === "read") use.output = text(item.name)
+    if (role === "read") {
+      if (kind === "query" && Object.keys(item).some(key => !["name", "field", "span"].includes(key))) {
+        throw new Error("分页投影只能指定公开名、来源和位置，可空字段也必须返回键")
+      }
+      use.output = text(item.name)
+    }
     if (role === "filter") pageFilter(use, item)
     if (role === "order") {
       if (Object.keys(item).some(key => !["field", "direction", "span"].includes(key)) ||
@@ -337,8 +364,15 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     uses.push(use)
     return use
   }
-  list(action.projection).forEach((item, i) => read(item, "read", `action.projection[${i}]`))
+  const projection = list(action.projection)
+  if (kind === "query" && (!projection.length || projection.length > 32)) {
+    throw new Error("分页需要 1 至 32 个投影字段")
+  }
+  projection.forEach((item, i) => read(item, "read", `action.projection[${i}]`))
   if (kind === "query") {
+    if (new Set(uses.map(use => publicName(use.output))).size !== uses.length) {
+      throw new Error("分页投影名称不能重复")
+    }
     const filters = list(action.filters)
     const groups = action.exists === undefined ? [] : list(action.exists)
     let remaining = 64 - filters.length

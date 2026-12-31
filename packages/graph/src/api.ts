@@ -81,7 +81,8 @@ type ApiResult =
   | (Page & { kind: "sites"; sites: Site[] })
   | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; keyGroups: KeyGroup[];
       enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; systemSites?: FieldSite[]
-      inputSites?: FieldSite[]; orderSites?: FieldSite[]; resultSites?: FieldSite[]; protection: Verification })
+      inputSites?: FieldSite[]; orderSites?: FieldSite[]; projectionSites?: FieldSite[]
+      resultSites?: FieldSite[]; protection: Verification })
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
@@ -273,16 +274,25 @@ export class ApiGraph {
       const execute = bounded || entry.batch || totals || op.kind === "query" ? op.execute : undefined
       let conditionIndex = 0
       for (const use of entry.uses) {
+        // 可空外键只作为展示路径的起点，不能把它本身当作投影、条件或写入列。
+        if (use.field.kind === "reference" && use.field.nullable) {
+          throw new Error("可空外键当前只支持通过 Field.via 关联展示")
+        }
         const result = use.resultName ? entry.result : undefined
         if (use.role === "filter" && !result) use.conditionIndex = conditionIndex++
         const site: FieldSite = { role: "use", operation: op, use }
         const branch = use.branchIndex === undefined ? undefined : entry.variant?.branches[use.branchIndex]
         const pageInput = op.kind === "query" && use.role === "filter" && use.input !== undefined
         const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery")
-        if (use.field.system || pageInput || sorted || use.inputConstraint || use.input?.sourceSpan || branch || result) {
+        const via = use.join?.projection ? use.join : undefined
+        if (via || use.field.system || pageInput || sorted || use.inputConstraint || use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
-          const owner = required(this.#models.get(use.field.modelId))
-          required(owner.details.get(use.field.id)).items.push(site)
+          // 目标列可能就是关联主键。一次投影对同一字段只登记一次。
+          const fields = via ? new Set([via.from, via.to, use.field]) : [use.field]
+          for (const field of fields) {
+            const owner = required(this.#models.get(field.modelId))
+            required(owner.details.get(field.id)).items.push(site)
+          }
         }
         // 条件按声明键序编号。判空是最后一项，没有请求参数。
         const proof = use.role === "filter" ? unique : undefined
@@ -418,7 +428,8 @@ export class ApiGraph {
         const resultSites = uses.filter(site => site.use.resultName)
         const ordinary = system ? [] : uses.filter(site => !site.use.resultName)
         const orderSites = ordinary.filter(site => site.use.role === "order")
-        const inputSites = ordinary.filter(site => site.use.role !== "order")
+        const projectionSites = uses.filter(site => site.use.join?.projection)
+        const inputSites = ordinary.filter(site => site.use.role !== "order" && !site.use.join?.projection)
         return { kind: "model" as const, origin: entry.origin,
           fields: part.items.filter(item => "column" in item),
           keyGroups: part.items.filter(item => "fields" in item),
@@ -427,6 +438,7 @@ export class ApiGraph {
           ...(system && sites.length && { systemSites: sites }),
           ...(inputSites.length && { inputSites }),
           ...(orderSites.length && { orderSites }),
+          ...(projectionSites.length && { projectionSites }),
           ...(resultSites.length && { resultSites }),
           protection: part.protection, ...part.next }
       }
