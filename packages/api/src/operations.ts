@@ -1,7 +1,9 @@
 import type { DateOnly, Decimal, Instant, LocalDateTime, TimeOnly } from "@nowui/core"
+import type { Contract } from "./contracts.js"
 import { type commandErrors, isDeclaredError } from "./error-codes.js"
 import type { Rule } from "./fields.js"
 import { branchArrays, decodeOutput, encodeInput, type Input, type Output } from "./input.js"
+import { checkLocks, type LockedExecute, type LockSelectors } from "./locks.js"
 import type { queryErrors } from "./wire.js"
 
 type Kind = "query" | "command"
@@ -57,6 +59,7 @@ type Declaration<Req, E, R = undefined> = {
   request?: Req
   errors?: E
   recovery?: R
+  locks?: never
 }
 
 function query<Res extends Output, Req extends Input | undefined = undefined, const E extends Errors = readonly []>(
@@ -66,6 +69,7 @@ function query<Res extends Output, Req extends Input | undefined = undefined, co
   }
 ): Operation<"query", Public<Submitted<Req>>, Public<InstanceType<Res>>, E, undefined>
 function query(definition: Declaration<Input, Errors> & { response: Output, execute: unknown }): Operation {
+  if ("locks" in definition) throw new TypeError("查询不能声明锁")
   if (!definition.response) throw new TypeError("查询必须声明响应")
   const { errors = [] } = definition
   return new Operation("query", definition.request, definition.response, errors, undefined)
@@ -84,7 +88,28 @@ function command<Res extends Output, Req extends Input | undefined = undefined,
     execute(...args: Args<NoInfer<Req>>): InstanceType<NoInfer<Res>>
   }
 ): Operation<"command", Public<Submitted<Req>>, Public<InstanceType<Res>>, E, R>
-function command(definition: Declaration<Input, Errors, Recovery> & { response?: Output, execute: unknown }): Operation {
+// 函数类型通常允许少传形参。声明了锁的命令必须明确接收第二个参数。
+function command<Req extends Contract<"request">, Name extends string,
+    Run extends LockedExecute<InstanceType<NoInfer<Req>>, NoInfer<Name>>>(
+  definition: {
+    request: Req
+    locks: LockSelectors<InstanceType<NoInfer<Req>>, Name>
+    response?: never
+    recovery?: never
+    errors?: never
+    execute: Run
+  } & (Parameters<Run>["length"] extends 2 ? unknown : never)
+): Operation<"command", Public<Submitted<Req>>, void, readonly [], undefined>
+function command(definition: {
+  request?: Input, response?: Output, errors?: Errors, recovery?: Recovery, locks?: unknown, execute: unknown
+}): Operation {
+  if ("locks" in definition) {
+    if (definition.request?.role !== "request" || "response" in definition ||
+        "recovery" in definition || "errors" in definition) {
+      throw new TypeError("参数锁仅支持有输入、无结果、无回执且无额外错误的命令")
+    }
+    checkLocks(definition)
+  }
   const { errors = [] } = definition
   return new Operation("command", definition.request, definition.response, errors, definition.recovery)
 }

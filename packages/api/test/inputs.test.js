@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { api, application, db, Field, Model, Request, Response } from "@nowui/api"
+import { api, application, db, Field, lock, Model, Request, Response } from "@nowui/api"
 
 class RecordModel extends Model({
   recordId: Field.primaryKey(),
@@ -73,6 +73,43 @@ test("同一键与版本可以删除，不能替代更新赋值，重复目标�
     assert.throws(() => remove.encodeInput({ targets: [target] }), /targets\[0\]/)
   }
   assert.throws(() => db.delete(RecordModel, [first]), /NowUI Server/)
+})
+
+test("参数锁只声明候选键，同一资源下仍按删除目标查重", () => {
+  const parentLock = lock({ recordId: fields.recordId })
+  const target = Request({
+    recordId: fields.recordId, version: fields.version, parentId: Field.reference(() => RecordModel)
+  })
+  const request = Request({ targets: Field.array(target, { minItems: 1 }) })
+  const operation = api.command({
+    request,
+    locks: { parents: input => mustNotRun() },
+    execute(input, locked) { mustNotRun() }
+  })
+  const a = { ...first, parentId: first.recordId }
+  const b = { ...second, parentId: first.recordId }
+  assert.equal(JSON.parse(operation.encodeInput({ targets: [a, b] })).targets.length, 2)
+  assert.throws(() => operation.encodeInput({ targets: [a, a] }), /targets\[1\].*重复/)
+  assert.throws(() => operation.encodeInput({ targets: [first] }), /targets\[0\].parentId/)
+  assert.throws(() => operation.encodeInput({ targets: [a], locked: true }), /合同外/)
+  assert.throws(() => parentLock.exclusive([{ recordId: first.recordId }]), /NowUI Server/)
+  assert.equal("locked" in operation, false)
+  assert.equal("locks" in operation, false)
+})
+
+test("参数锁要求一个主键和一个映射，拒绝查询或带回执的命令", () => {
+  for (const fieldsOfLock of [{}, { x: fields.version }, { x: fields.recordId.optional() },
+    { x: fields.recordId, y: fields.recordId }, { get x() { mustNotRun() } }]) {
+    assert.throws(() => lock(fieldsOfLock), TypeError)
+  }
+  const definition = { request: Batch, locks: { parents: mustNotRun }, execute: mustNotRun }
+  assert.throws(() => api.query({ ...definition, response: Result }), TypeError)
+  assert.throws(() => api.command({ ...definition, recovery: "receipt" }), TypeError)
+  assert.throws(() => api.command({ ...definition, response: Result }), TypeError)
+  assert.throws(() => api.command({ ...definition, get locks() { mustNotRun() } }), TypeError)
+  for (const locks of [{}, { x: true }, { x: mustNotRun, y: mustNotRun }, { get x() { mustNotRun() } }]) {
+    assert.throws(() => api.command({ ...definition, locks }), TypeError)
+  }
 })
 
 test("判别值选择整批必填字段，分支内重复目标按原位置拒绝", () => {
