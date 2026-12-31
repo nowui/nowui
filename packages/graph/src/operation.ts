@@ -3,7 +3,7 @@ import { count, flag, list, location, publicName, record, text } from "./evidenc
 import { declaredError } from "./error-codes.js"
 import { aggregateQuery, childScope, grouped, totalQuery } from "./grouped.js"
 import { creation } from "./creation.js"
-import { batchCommand, updatePrecondition, variantCommand } from "./command.js"
+import { batchCommand, deleteLock, updatePrecondition, variantCommand } from "./command.js"
 import { commandResult } from "./command-result.js"
 import { constraints, requestInput, type InputConstraint } from "./constraints.js"
 import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
@@ -38,6 +38,7 @@ export interface EnumValue {
 
 export type FieldSite =
   | { role: "use"; operation: OperationOrigin; use: ApiUse }
+  | { role: "lockCandidate"; operation: OperationOrigin; lock: ReturnType<typeof deleteLock> }
   | { role: "systemWrite"; operation: OperationOrigin; write: SystemWrite }
 
 interface FieldDetails {
@@ -336,6 +337,9 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     kind !== "totalQuery" && kind !== "command" && kind !== "variantCommand" && kind !== "create" && kind !== "delete") {
     throw new Error("无法解释此操作种类")
   }
+  if (action.lock !== undefined && (kind !== "delete" || service)) {
+    throw new Error("参数锁只支持根命令直接删除")
+  }
   if (action.precondition !== undefined && (kind !== "command" || service || action.recovery !== null ||
     action.result !== undefined)) {
     throw new Error("前置条件只支持无回执且无读回的普通根更新")
@@ -359,6 +363,9 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   if (variant) return { origin, uses: variant.uses, variant: variant.variant }
   if (kind === "command" || kind === "delete") {
     const { batch, uses } = batchCommand(action, base, kind)
+    if (action.lock !== undefined) {
+      return { origin, batch, uses, lock: deleteLock(action.lock, models, origin, batch, uses) }
+    }
     if (action.precondition !== undefined) {
       uses.push(updatePrecondition(action.precondition, base, origin, batch, uses))
     }

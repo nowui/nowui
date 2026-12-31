@@ -170,6 +170,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (trace === null) return gap("conflicting-trace")
   if (trace.kind === "explain" || trace.sampleId !== undefined ||
     trace.buildId !== buildId || trace.operationId !== target.origin.id) return gap("trace-mismatch")
+  // 普通删除的命中和提交记录没有证明候选键已核实、已取得锁或锁后复查。
+  if (target.lock) return gap("lock-evidence-unavailable")
   const outcome = text(trace.outcome)
   const inputCount = count(trace.inputCount)
   const sqlCount = count(trace.sqlCount)

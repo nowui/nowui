@@ -1,4 +1,5 @@
 import type { SourceSpan } from "@nowui/compiler"
+import { posix } from "node:path"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { isPrecondition, type VariantBranch } from "./command.js"
@@ -25,6 +26,7 @@ export interface ApiQuery {
     | { operationId: string; traceId?: string; inputPath?: readonly number[]; callOffset?: string }
     | { operationId: string; sampleId: string; verificationId: string }
     | { serviceId: string }
+    | { lockId: string }
     | { moduleId: string }
     | { modelId: string; fieldId?: string; enumKey?: string; verificationId?: string }
     | { span: SourceSpan }
@@ -37,6 +39,7 @@ type Operation = ReturnType<typeof operation> & {
 }
 
 type Projection = CandidateProjection & { consumer?: ConsumerPage }
+type LockSite = Extract<FieldSite, { role: "lockCandidate" }>
 
 const missingSites = ["declarationSpan", "responseSpan", "bindingSpan", "testSpan", "failSpan"] as const
 
@@ -85,7 +88,7 @@ type ApiResult =
   | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; keyGroups: KeyGroup[];
       enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; systemSites?: FieldSite[]
       inputSites?: FieldSite[]; orderSites?: FieldSite[]; projectionSites?: FieldSite[]; aggregateSites?: FieldSite[]
-      preconditionSites?: FieldSite[]; resultSites?: FieldSite[]; protection: Verification })
+      preconditionSites?: FieldSite[]; lockSites?: LockSite[]; resultSites?: FieldSite[]; protection: Verification })
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
@@ -105,6 +108,7 @@ export class ApiGraph {
   readonly #models = new Map<string, ReturnType<typeof model>>()
   readonly #dependencies = new Map<string, ReturnType<typeof model>[]>()
   readonly #operations = new Map<string, Operation>()
+  readonly #locks = new Map<string, LockSite[]>()
   readonly #positions = new Map<string, Site[]>()
 
   constructor(plan: unknown, candidateCheck?: unknown, consumer?: ConsumerEvidence) {
@@ -203,6 +207,31 @@ export class ApiGraph {
       this.#bind({ role: "source", operation: op }, op.model.span)
       if (entry.paging) this.#bind({ role: "page", operation: op }, entry.paging.span)
       if (entry.batch) this.#bind({ role: "batch", operation: op }, entry.batch.span)
+      if (entry.lock) {
+        const lock = entry.lock
+        const manifest = required(this.#assembly.modules.get(op.moduleId)).owner.manifest
+        if (lock.declarationSpan.file !== posix.join(posix.dirname(manifest), "locks.ts")) {
+          throw new Error("锁声明须来自根操作所属模块的 locks.ts")
+        }
+        const sites = this.#locks.get(lock.id) ?? []
+        const prior = sites[0]?.lock
+        if (prior && (prior.moduleId !== lock.moduleId || prior.name !== lock.name || prior.keyName !== lock.keyName ||
+          prior.key.field.id !== lock.key.field.id || spanKey(prior.key.span) !== spanKey(lock.key.span) ||
+          spanKey(prior.declarationSpan) !== spanKey(lock.declarationSpan))) {
+          throw new Error("同一锁身份指向多个声明")
+        }
+        const site: LockSite = { role: "lockCandidate", operation: op, lock }
+        sites.push(site)
+        this.#locks.set(lock.id, sites)
+        // 两个外键可指向同一主键。只登记这次映射使用的角色，不增加删除匹配列。
+        for (const { field } of [lock.foreignKey, lock.key]) {
+          const owner = required(this.#models.get(field.modelId))
+          required(owner.details.get(field.id)).items.push(site)
+        }
+        this.#bind(site, op.span, lock.declarationSpan, lock.key.span, lock.key.field.span,
+          lock.foreignKey.span, lock.foreignKey.field.span, lock.callSpan, lock.itemsSpan,
+          lock.input.span, lock.lockedSpan, entry.batch.span, op.execute)
+      }
       const readBack = entry.result?.order === "keyAsc" ? entry.result.readBack : undefined
       if (entry.result) {
         const { result } = entry
@@ -349,6 +378,17 @@ export class ApiGraph {
     for (const { group, member } of this.#assembly.members.values()) {
       if (group.selectedAt && !this.#operations.has(member.id)) throw new Error("已选用的操作缺少执行计划")
     }
+    const lockNames = new Set<string>()
+    for (const [id, sites] of this.#locks) {
+      if (id === application.id || this.#assembly.modules.has(id) || this.#assembly.members.has(id) ||
+        this.#assembly.callers.has(id) || this.#models.has(id) || fieldIds.has(id)) {
+        throw new Error("锁与其他声明不能共用永久身份")
+      }
+      const { moduleId, name } = sites[0]!.lock
+      const qualified = moduleId + "\0" + name
+      if (lockNames.has(qualified)) throw new Error("同一模块的同名锁不能指向不同身份")
+      lockNames.add(qualified)
+    }
     if (candidateCheck !== undefined) {
       this.#candidate = candidateIndex(data, candidateCheck, application.id, this.#operations, this.#models)
     }
@@ -383,8 +423,8 @@ export class ApiGraph {
           (!("operationId" in root) || "traceId" in root || "sampleId" in root)) {
           throw new Error("候选查询只按根操作追溯静态来源，执行记录请独立核对")
         }
-        const keys = ["operationId", "serviceId", "span", "moduleId", "modelId"]
-        if (keys.filter(key => key in root).length !== 1) throw new Error("请指定一个操作、Service、模型、包或源码位置")
+        const keys = ["operationId", "serviceId", "lockId", "span", "moduleId", "modelId"]
+        if (keys.filter(key => key in root).length !== 1) throw new Error("请指定一个操作、Service、锁、模型、包或源码位置")
         if ("traceId" in root && !("operationId" in root)) throw new Error("核对追踪号需要根操作身份")
         if ("callOffset" in root && !this.#consumer) throw new Error("续查消费调用需要对应的消费材料")
         if ("fieldId" in root && !("modelId" in root)) throw new Error("字段查询需要所属模型身份")
@@ -437,6 +477,7 @@ export class ApiGraph {
         if (!part) return stale
         const bindings = part.items.filter(item => "amount" in item)
         const sites = part.items.filter(item => "role" in item)
+        const lockSites = sites.filter(site => site.role === "lockCandidate")
         const system = root.fieldId && entry.byId.get(root.fieldId)?.system
         const uses = sites.filter(site => site.role === "use")
         const resultSites = uses.filter(site => site.use.resultName)
@@ -457,6 +498,7 @@ export class ApiGraph {
           ...(orderSites.length && { orderSites }),
           ...(aggregateSites.length && { aggregateSites }),
           ...(preconditionSites.length && { preconditionSites }),
+          ...(lockSites.length && { lockSites }),
           ...(projectionSites.length && { projectionSites }),
           ...(resultSites.length && { resultSites }),
           protection: part.protection, ...part.next }
@@ -468,12 +510,13 @@ export class ApiGraph {
         if (!part) return stale
         return { kind: "module" as const, module: entry.owner, sites: part.items, ...part.next }
       }
-      if ("span" in root || "serviceId" in root) {
-        const sites = "span" in root
-          ? this.#positions.get(spanKey(root.span)) : this.#assembly.callers.get(text(root.serviceId))
-        if (!sites) return { kind: "gap" as const, reason: "span" in root ? "span-not-found" : "service-not-found" }
-        const key = "span" in root ? ["span", spanKey(root.span)] : ["service", root.serviceId]
-        const part = page(sites, root.offset, [revision, buildId, ...key])
+      if ("span" in root || "serviceId" in root || "lockId" in root) {
+        const [kind, id, index] = "span" in root ? ["span", spanKey(root.span), this.#positions] as const
+          : "lockId" in root ? ["lock", text(root.lockId), this.#locks] as const
+          : ["service", text(root.serviceId), this.#assembly.callers] as const
+        const sites = index.get(id)
+        if (!sites) return { kind: "gap" as const, reason: kind + "-not-found" }
+        const part = page(sites, root.offset, [revision, buildId, kind, id])
         if (!part) return stale
         return { kind: "sites" as const, sites: part.items, ...part.next }
       }
