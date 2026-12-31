@@ -176,7 +176,13 @@ pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, Failure> {
     Ok(plan)
 }
 
-pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
+pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, Failure> {
+    let plan = parse_plan(bytes).map_err(Failure::configuration)?;
+    delete_lock::check_coverage(&plan).map_err(|d| Failure::invalid_plan(*d))?;
+    Ok(plan)
+}
+
+fn parse_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
     let mut plan: ApiPlan = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     plan.verify_build_id()?;
     let ids = model::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;

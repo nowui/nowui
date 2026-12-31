@@ -1562,6 +1562,10 @@ export const removeLinks = api.command({
   return { copy, file, path, source, baseline: plan(copy) }
 }
 
+function withoutDeleteLock(source) {
+  return source.replace(/^import .*locks\.js"\n|^  sourceId: .*\n|^  locks: .*\n/gm, "").replace(", locked", "")
+}
+
 test("参数锁保留声明和原项，区分同一目标的两种外键角色，不交付删除候选", t => {
   const { copy, path, source, baseline } = lockedDelete(t)
   const [{ id, action }] = baseline.operations
@@ -1587,7 +1591,7 @@ test("参数锁保留声明和原项，区分同一目标的两种外键角色�
   assert.deepEqual([role.before.foreignKey.fieldId, role.after.foreignKey.fieldId],
     ["sourceId", "targetId"].map(name => link.fields.find(f => f.name === name).id))
   assert.equal(role.after.key.fieldId, parent.fields.find(f => f.name === "groupId").id)
-  const plain = compileSource(source.replace(/^import .*locks\.js"\n|^  sourceId: .*\n|^  locks: .*\n/gm, "").replace(", locked", ""))
+  const plain = compileSource(withoutDeleteLock(source))
   assert.equal(plain.assembly.sdkAbi, baseline.assembly.sdkAbi)
   assert.ok(!("lock" in plain.operations[0].action))
   assert.deepEqual(changes(copy, plain, baseline).map(c => [c.id, c.aspect]), [[id, "input"], [id, "lock"]])
@@ -1600,6 +1604,46 @@ test("参数锁保留声明和原项，区分同一目标的两种外键角色�
   writeFileSync(definition, readFileSync(definition, "utf8").replace(lock.id, replacement))
   const rebound = changes(copy, baseline, compileSource(source))
   assert.deepEqual(rebound.map(c => [c.aspect, c.before.id, c.after.id]), [["lock", lock.id, replacement]])
+})
+
+test("同表读取不占写锁，选用无锁删除时定位冲突入口和原锁声明", async t => {
+  const { copy, source, baseline } = lockedDelete(t)
+  const [owner] = baseline.operations
+  const alternate = withoutDeleteLock(source).replace(owner.id, "79d33440-63a6-4799-8207-d9df74ae4ae3")
+    .replace("removeLinks", "removeOther").replaceAll("Row", "OtherRow").replaceAll("Batch", "OtherBatch")
+  writeFileSync(join(copy, "modules/inventory/api/web/group-link/remove.ts"), alternate)
+  writeFileSync(join(copy, "modules/inventory/links.ts"), `import { api } from "@nowui/api"
+import { removeLinks } from "./api/web/group-link/delete.js"
+import { removeOther } from "./api/web/group-link/remove.js"
+import { groupLinkWebList } from "./api/web/group-link/list.js"
+export const inventoryLinks = api.operations([removeLinks, groupLinkWebList])
+export const other = api.operations([removeOther])`)
+  const selected = plan(copy)
+  assert.deepEqual(selected.operations.map(op => op.name), ["removeLinks", "groupLinkWebList"])
+  const file = "src/main.ts"
+  const path = join(copy, file)
+  const main = readFileSync(path, "utf8")
+  const text = main.replaceAll("inventoryLinks", "other, inventoryLinks")
+  await using editor = new Compiler({ tsconfig: join(copy, "tsconfig.json"), entry: file })
+  const { diagnostics } = await editor.analyze({ revision: "both", edits: [{ file, text }] })
+  writeFileSync(path, text)
+  assert.deepEqual(failure(copy, "source").diagnostics, diagnostics)
+  const [{ span, related }] = diagnostics
+  assert.equal(alternate.slice(span.start, span.end), "removeOther")
+  assert.deepEqual(related.map(d => d.span), [owner.span, owner.action.lock.declarationSpan])
+
+  // 合并两次独立选用的操作，模拟旧编译器曾允许保存的冲突计划。
+  writeFileSync(path, main.replaceAll("inventoryLinks", "other"))
+  const other = plan(copy)
+  const combined = structuredClone(selected)
+  const otherGroup = other.assembly.groups.find(g => g.name === "other")
+  combined.assembly.groups.find(g => g.name === "other").selectedAt = otherGroup.selectedAt
+  combined.operations.unshift(...other.operations)
+  combined.buildId = createHash("sha256").update(JSON.stringify({ ...combined, buildId: "" })).digest("hex")
+  const rejected = diff(copy, selected, combined)
+  assert.equal(rejected.status, 2)
+  assert.ok(rejected.stderr.includes(span.file))
+  assert.ok(rejected.stderr.includes(owner.action.lock.declarationSpan.file))
 })
 
 test("带锁删除拒绝错源、借用其他原项和重读时的声明或位置冒用", async t => {

@@ -95,6 +95,37 @@ pub fn check(
     Ok(())
 }
 
+pub fn check_coverage(plan: &ApiPlan) -> Result<()> {
+    let Some((writer, owner)) = plan.delete_lock_conflict() else {
+        return Ok(());
+    };
+    let mut diagnostic = error(
+        &writer.span,
+        format!(
+            "写入口 {} 与同表带锁删除 {} 的参数锁保护不一致",
+            writer.name, owner.name
+        ),
+    )
+    .suggest("请核对该表的所有已选写入口。当前仅支持共用同一参数锁和同一外键的删除。");
+    let mut origin = error(&owner.span, format!("{} 在此声明带锁删除", owner.name));
+    origin.severity = "message".into();
+    diagnostic.related.push(*origin);
+    if let Action::Delete(delete) = &owner.action
+        && let Some(lock) = &delete.lock
+    {
+        let mut definition = error(
+            &lock.declaration_span,
+            format!(
+                "参数锁 {} 的候选键来自 {}.{}",
+                lock.name, delete.model, lock.foreign_key.field
+            ),
+        );
+        definition.severity = "message".into();
+        diagnostic.related.push(*definition);
+    }
+    Err(diagnostic)
+}
+
 /// 同一个锁可以由多个根操作引用，身份、所属模块和定义必须一致。
 pub fn check_plan(plan: &ApiPlan, mut ids: HashSet<String>) -> Result<()> {
     let mut locks = plan

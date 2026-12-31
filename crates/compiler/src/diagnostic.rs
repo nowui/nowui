@@ -96,6 +96,11 @@ impl Failure {
         )
     }
 
+    pub(crate) fn invalid_plan(mut diagnostic: Diagnostic) -> Self {
+        diagnostic.code = "NUI9002".into();
+        Self::single(Kind::Configuration, diagnostic)
+    }
+
     pub fn tool(message: impl Into<String>) -> Self {
         Self::single(
             Kind::Tool,
@@ -108,7 +113,11 @@ impl Failure {
     }
 
     pub fn print(&self) {
-        for d in &self.diagnostics {
+        for d in self
+            .diagnostics
+            .iter()
+            .flat_map(|d| std::iter::once(d).chain(&d.related))
+        {
             if let Some(span) = &d.span {
                 eprint!("{}", span.file);
                 if let Some(point) = &d.point {
@@ -116,7 +125,10 @@ impl Failure {
                 }
                 eprint!(" [{},{}) ", span.start, span.end);
             }
-            eprintln!("{} {}\n  建议：{}", d.code, d.message, d.suggestion);
+            eprintln!("{} {}", d.code, d.message);
+            if d.severity != "message" {
+                eprintln!("  建议：{}", d.suggestion);
+            }
         }
         if self.truncated {
             eprintln!("另有 {} 条诊断未显示", self.omitted);

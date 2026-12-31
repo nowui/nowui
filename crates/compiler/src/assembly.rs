@@ -228,5 +228,6 @@ pub fn validate(input: &input::Input) -> Result<ApiPlan> {
         }
     }
     plan.operations.sort_by_key(|op| selected[&op.id]);
+    crate::delete_lock::check_coverage(&plan)?;
     Ok(plan)
 }
