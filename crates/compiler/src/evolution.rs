@@ -11,7 +11,7 @@ pub use projection::{Delivery, compare_candidates};
 use crate::constraint;
 use nowui_ir::{
     Action, AggregateOrderKind, ApiPlan, Condition, FieldKind, FieldRef, KeyGroup, KeyPredicate,
-    MAX_SAFE_INTEGER, Model, OrderBy, Projection, ReadBound, SourceSpan,
+    MAX_SAFE_INTEGER, Model, OrderBy, Projection, ReadBound, SourceSpan, UniqueMatch,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -303,15 +303,50 @@ impl<'a> Usage<'a> {
         })
     }
 
+    fn reference_target(&mut self, op: &str, target: &str) -> Value {
+        json!({"modelId": self.models[target].id, "fieldId": self.primary(op, target)})
+    }
+
+    fn unique_bound(
+        &mut self,
+        op: &str,
+        model: &str,
+        keys: &[UniqueMatch],
+        predicate: Option<&KeyPredicate>,
+    ) -> Value {
+        let keys: Vec<_> = keys
+            .iter()
+            .map(|key| {
+                let target = self
+                    .column(model, &key.input)
+                    .references
+                    .as_deref()
+                    .expect("已核对外键");
+                json!({
+                    "input": key.input, "fieldId": self.field(op, model, &key.input),
+                    "reference": self.reference_target(op, target),
+                })
+            })
+            .collect();
+        let predicate = predicate.map(|KeyPredicate::IsNull { field_id, .. }| {
+            let column = self.models[model]
+                .fields
+                .iter()
+                .find(|f| f.id == *field_id)
+                .expect("已核对条件字段");
+            Predicate::IsNull {
+                field_id: self.field(op, model, &column.name).to_owned(),
+            }
+        });
+        json!({"kind": "uniqueOne", "keys": keys, "predicate": predicate})
+    }
+
     fn projected_source(&mut self, op: &str, model: &str, field: &FieldRef) -> Value {
         let mut source = self.reference(op, model, field);
         // 返回本行的外键也依赖其目标身份，但没有读取目标行。
         let column = self.column(&field.model, &field.field);
         if let Some(target) = column.references.as_deref() {
-            source["reference"] = json!({
-                "modelId": self.models[target].id,
-                "fieldId": self.primary(op, target)
-            });
+            source["reference"] = self.reference_target(op, target);
         }
         if let Some(currency) = column.decimal.as_ref().and_then(|s| s.currency.as_ref()) {
             source["currencyFieldId"] = json!(currency.field_id);
@@ -536,6 +571,9 @@ fn index(plan: &ApiPlan) -> Index {
                         "kind": "one", "input": key.input,
                         "fieldId": usage.field(op, base, &key.field)
                     }),
+                    ReadBound::UniqueOne {
+                        keys, predicate, ..
+                    } => usage.unique_bound(op, base, keys, predicate.as_ref()),
                     ReadBound::KeySet {
                         key,
                         min_items,

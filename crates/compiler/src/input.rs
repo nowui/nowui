@@ -190,8 +190,35 @@ pub struct BoundedQuery {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ReadBound {
     One { key: Assignment },
+    UniqueOne(UniqueOne),
     KeySet { key: Assignment },
     Limit { limit: u32, span: SourceSpan },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UniqueOne {
+    pub keys: Vec<UniqueInput>,
+    pub predicate: Option<IsNull>,
+    pub where_span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UniqueInput {
+    pub field: String,
+    pub input: String,
+    pub span: SourceSpan,
+    pub field_span: SourceSpan,
+    pub input_span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IsNull {
+    pub field: String,
+    pub span: SourceSpan,
+    pub field_span: SourceSpan,
 }
 
 #[derive(Deserialize)]

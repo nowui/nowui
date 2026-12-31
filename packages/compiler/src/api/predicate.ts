@@ -3,17 +3,23 @@ import { field, typedFunction } from "./group-syntax.js"
 import { check, location } from "./source.js"
 import { literal, type method, type Reader } from "./syntax.js"
 
-function conditions(reader: Reader, predicate: ReturnType<typeof typedFunction>) {
-  const pending = [predicate.expression]
-  const terms = []
+export function* conjuncts(body: ts.Expression) {
+  const pending = [body]
   while (pending.length) {
     const expression = pending.pop()!
+    if (ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+      pending.push(expression.right, expression.left)
+    } else {
+      yield expression
+    }
+  }
+}
+
+function conditions(reader: Reader, predicate: ReturnType<typeof typedFunction>) {
+  const terms = []
+  for (const expression of conjuncts(predicate.expression)) {
     if (ts.isBinaryExpression(expression)) {
       const operator = expression.operatorToken.kind
-      if (operator === ts.SyntaxKind.AmpersandAmpersandToken) {
-        pending.push(expression.right, expression.left)
-        continue
-      }
       check(operator === ts.SyntaxKind.EqualsEqualsEqualsToken || operator === ts.SyntaxKind.GreaterThanToken,
         expression.operatorToken, "条件只支持严格相等、大于和同一行的逻辑与")
       const comparison = operator === ts.SyntaxKind.GreaterThanToken ? "greaterThan" : "equal"
