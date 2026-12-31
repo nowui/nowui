@@ -1,8 +1,8 @@
 //! 只序列化客户端核对请求和结果所需的公开事实。源码和存储映射留在原计划。
 use super::Selection;
 use nowui_ir::{
-    ApiPlan, Assignment, BoundedQuery, FieldKind, FieldRef, MAX_SAFE_INTEGER, Model, Operation,
-    Projection, ReadBound,
+    ApiPlan, Assignment, BoundedQuery, Direction, FieldKind, FieldRef, MAX_SAFE_INTEGER, Model,
+    Operation, Projection, ReadBound,
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -94,6 +94,9 @@ enum Value<'a> {
     LocalDateTime {
         nullable: bool,
     },
+    Instant {
+        nullable: bool,
+    },
     Enum {
         nullable: bool,
         values: Vec<&'a str>,
@@ -122,11 +125,26 @@ fn key_name<'a>(model: &Model, key: &'a Assignment) -> Result<&'a str, String> {
     Ok(&key.input)
 }
 
-fn check_model(model: &Model) -> Result<(), String> {
+fn reject_conditional_keys(model: &Model) -> Result<(), String> {
     if model.unique.iter().any(|group| group.predicate.is_some()) {
-        return Err("含条件唯一约束的模型尚未核准客户端交付".into());
+        return Err("含条件唯一约束的模型仅支持按本表主键升序限量的直接读取".into());
     }
     Ok(())
+}
+
+// 行数由 limit 限定，顺序只依赖本表主键。条件唯一不参与查询或唯一性推导。
+fn limited_by_primary_key(model: &Model, query: &BoundedQuery) -> bool {
+    let [order] = query.order_by.as_slice() else {
+        return false;
+    };
+    matches!(query.bound, ReadBound::Limit { .. })
+        && order.direction == Direction::Asc
+        && order.field.via.is_none()
+        && order.field.model == model.name
+        && model
+            .fields
+            .iter()
+            .any(|f| f.name == order.field.field && f.kind == FieldKind::PrimaryKey && !f.nullable)
 }
 
 fn text_length(field: &nowui_ir::Field) -> Result<u32, String> {
@@ -167,6 +185,7 @@ fn fields<'a>(
         let nullable = field.nullable;
         let value = match field.kind {
             FieldKind::PrimaryKey if !nullable => Value::Uuid { nullable },
+            FieldKind::Reference if column.field.via.is_none() => Value::Uuid { nullable },
             FieldKind::Text => Value::Text {
                 nullable,
                 max_length: text_length(field)?,
@@ -184,8 +203,12 @@ fn fields<'a>(
             FieldKind::DateOnly => Value::DateOnly { nullable },
             FieldKind::TimeOnly => Value::TimeOnly { nullable },
             FieldKind::LocalDateTime => Value::LocalDateTime { nullable },
-            FieldKind::Instant | FieldKind::CreatedAt | FieldKind::UpdatedAt => {
-                return Err(format!("输出 {path} 的瞬时字段尚未核准客户端交付"));
+            FieldKind::Instant if column.field.via.is_none() => Value::Instant { nullable },
+            FieldKind::Instant | FieldKind::Reference => {
+                return Err(format!("输出 {path} 的外键和瞬时仅支持本表直接投影"));
+            }
+            FieldKind::CreatedAt | FieldKind::UpdatedAt => {
+                return Err(format!("输出 {path} 的系统瞬时字段尚未核准客户端交付"));
             }
             FieldKind::Enum => Value::Enum {
                 nullable,
@@ -223,7 +246,9 @@ pub(super) fn bounded<'a>(
         .iter()
         .find(|m| &m.module_id == provider && m.name == query.model)
         .ok_or("查询模型来源与实际提供方不符")?;
-    check_model(model)?;
+    if !op.service_calls.is_empty() || !limited_by_primary_key(model, query) {
+        reject_conditional_keys(model)?;
+    }
     let (input, max_items) = match &query.bound {
         ReadBound::One { key } => (
             Input::Uuid {
