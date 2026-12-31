@@ -3474,10 +3474,14 @@ test("新增投影按原字段交付整数和布尔值域，旧批准范围不�
   const after = plan(project)
   assert.deepEqual(compareScopes(copy, revised, after, scope, approval(after, [selection])).changes, [])
   const sorted = join(copy, "modules/inventory/api/web/item/top.ts")
-  writeFileSync(sorted, readFileSync(sorted, "utf8").replace("row.quantity", "row.adjustment"))
+  // 布尔列可投影，但不能用作排序键。可空整数排序另按查询和交付范围分别核对。
+  const byFlag = readFileSync(sorted, "utf8").replace("row.quantity", "row.reviewed")
+  writeFileSync(sorted, byFlag)
   const [error] = failure(project, "source").diagnostics
   assert.equal(resolve(project, error.span.file), sorted)
-  assert.match(error.message, /非空/)
+  assert.equal(byFlag.slice(error.span.start, error.span.end), "row.reviewed")
+  assert.equal(error.code, "TS2322")
+  assert.match(error.message, /SortKey/)
 })
 
 test("只把默认值变化追到可能省略该列的创建，包括未列入 values 的列", t => {
