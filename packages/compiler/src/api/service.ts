@@ -4,11 +4,21 @@ import { bounded } from "./bounded.js"
 import { check, location } from "./source.js"
 import { call, identity, type Reader } from "./syntax.js"
 
-function checkSource(reader: Reader, node: ts.Node) {
+function checkSource(reader: Reader, node: ts.Node, reference = node) {
   const owner = reader.bindings.workspace.owner(node)
   const file = relative(owner.directory, node.getSourceFile().fileName)
-  check(!file.startsWith("api" + sep) && file !== "api.ts", node,
+  check(!file.startsWith("api" + sep) && file !== "api.ts", reference,
     "Service 不能依赖 API 入口专属的函数或合同")
+}
+
+// 即使输入、输出本身定义在服务侧，也要核对内部投影的实际声明。
+function checkReferences(reader: Reader, node: ts.Node) {
+  if (ts.isIdentifier(node)) {
+    const source = reader.bindings.declaration(node)
+    if (source && ts.isClassDeclaration(source.parent)) checkSource(reader, source, node)
+    return
+  }
+  for (const child of node.childrenIter()) checkReferences(reader, child)
 }
 
 function contract(reader: Reader, type: ts.TypeNode | undefined, expected: ts.Identifier, site: ts.Node) {
@@ -19,7 +29,8 @@ function contract(reader: Reader, type: ts.TypeNode | undefined, expected: ts.Id
   check(declaration && ts.isClassDeclaration(declaration.parent) &&
     declaration === reader.bindings.declaration(expected), name, "转调签名必须与根查询引用同一份输入和输出合同")
   reader.bindings.local(name)
-  checkSource(reader, declaration)
+  checkSource(reader, declaration, name)
+  checkReferences(reader, declaration.parent)
   return name
 }
 

@@ -411,3 +411,104 @@ test("编写时对内存草稿执行与正式编译一致的语义检查，修�
   const repaired = await session.analyze({ revision: "repaired", edits: [{ file, text: original }] })
   assert.deepEqual(repaired.diagnostics, [])
 })
+
+function serviceProject(t) {
+  const copy = copyProject(t, ["apps/services", "modules/reader"])
+  symlinkSync(join(copy, "modules/reader"), join(copy, "node_modules/@sample/reader"), "junction")
+  const project = join(copy, "apps/services")
+  const caller = join(copy, "modules/reader/api/web/item/lookup.ts")
+  const provider = join(copy, "modules/inventory/service/reads.ts")
+  const fragment = span => readFileSync(resolve(project, span.file), "utf8").slice(span.start, span.end)
+  return { copy, project, caller, provider, fragment }
+}
+
+test("跨包查询只交付根操作，转调保留真实的声明、参数来源和公开身份", t => {
+  const { copy, project, caller, provider, fragment } = serviceProject(t)
+  const baseline = plan(project)
+  assert.deepEqual(baseline, plan(join(sample, "apps/services")))
+  assert.equal(baseline.operations.length, 1)
+  const [operation] = baseline.operations
+  const [call] = operation.serviceCalls
+  assert.equal(operation.name, "itemWebLookup")
+  assert.equal(operation.moduleId, baseline.assembly.groups[0].moduleId)
+  assert.notEqual(call.moduleId, operation.moduleId)
+  assert.ok(baseline.models.every(model => model.moduleId === call.moduleId))
+  assert.equal(operation.action.bound.kind, "keySet")
+  assert.equal(operation.action.bound.maxItems, 100)
+  assert.equal(fragment(operation.action.bound.key.inputSpan), "input.ids")
+  assert.equal(fragment(operation.execute), "list")
+
+  const alias = readFileSync(caller, "utf8").replace("lookupItems }", "lookupItems as lookup }")
+    .replace("lookupItems(input)", "lookup(input)")
+  writeFileSync(caller, alias)
+  const source = readFileSync(provider, "utf8")
+  const nested = source.replace("  const list", [
+    "  return readRows(input)",
+    "}",
+    "function readRows(keys: ItemLookupInput): ItemLookupResult {",
+    "  const list",
+  ].join("\n")).replace("input.ids", "keys.ids")
+  writeFileSync(provider, nested)
+  const forwarded = plan(project)
+  const [first, second] = forwarded.operations[0].serviceCalls
+  assert.equal(first.serviceId, call.serviceId)
+  assert.equal(second.serviceId, null)
+  for (const [site, expected] of [
+    [first, ["lookupItems", "lookup(input)", "input", "input"]],
+    [second, ["readRows", "readRows(input)", "input", "keys"]],
+  ]) {
+    assert.deepEqual([site.declaration, site.call, site.argument, site.parameter].map(fragment), expected)
+  }
+  assert.deepEqual(changes(copy, baseline, forwarded), [])
+  writeFileSync(provider, source.replace(call.serviceId, operation.id))
+  const [duplicate] = failure(project, "source").diagnostics
+  assert.match(duplicate.message, /已用于其他声明/)
+  writeFileSync(provider, source)
+  writeFileSync(caller, alias.replace("lookup(input)", "lookup({ ids: [] })"))
+  const [rewritten] = failure(project, "source").diagnostics
+  assert.equal(fragment(rewritten.span), "{ ids: [] }")
+})
+
+test("跨包查询经具名回调写入时定位实际 SDK 调用，并保留途经的函数", async t => {
+  const { project, provider, fragment } = serviceProject(t)
+  const source = readFileSync(provider, "utf8").replace("{ db,", "{ db as store,").replace("db.select", "store.select")
+  const modified = source.replace("  const list", "  input.ids.forEach(touch)\n  const list") + [
+    "function touch(itemId: string) {",
+    "  store.update(Item, [{ itemId }])",
+    "    .set(() => ({ quantity: 0 }))",
+    "    .where((key, row) => row.itemId === key.itemId)",
+    "    .execute()",
+    "}",
+  ].join("\n")
+  await using session = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  const initial = await session.analyze({ revision: "base" })
+  assert.deepEqual(initial.diagnostics, [])
+  const file = initial.facts.declarations.find(d => d.name === "lookupItems").span.file
+  await assert.rejects(session.analyze({ revision: "outside", edits: [{ file: "../../unknown.ts", text: "" }] }),
+    /超出项目范围/)
+  const draft = await session.analyze({ revision: "write", edits: [{ file, text: modified }] })
+  const fixed = await session.analyze({ revision: "fixed", edits: [{ file, text: source }] })
+  assert.deepEqual(fixed.diagnostics, [])
+  writeFileSync(provider, modified)
+  const [error] = failure(project, "source").diagnostics
+  assert.equal(error.code, "NUI1001", error.message)
+  assert.equal(fragment(error.span), "store.update")
+  assert.deepEqual(error.related.map(site => fragment(site.span)), ["lookupItems", "touch"])
+  assert.deepEqual(draft.diagnostics, [error])
+})
+
+test("同步服务拒绝间接借用入口专属投影和递归调用", t => {
+  const { project, provider, fragment } = serviceProject(t)
+  const source = readFileSync(provider, "utf8")
+  const borrowed = source.slice(0, source.indexOf("class ItemLookupRow")) +
+    'import { ItemWebReadRow as ItemLookupRow } from "../api/web/item/response/read.js"\n' +
+    source.slice(source.indexOf("export class ItemLookupResult"))
+  writeFileSync(provider, borrowed)
+  const [contract] = failure(project, "source").diagnostics
+  assert.match(contract.message, /入口专属/)
+  assert.equal(fragment(contract.span), "ItemLookupRow")
+  writeFileSync(provider, source.slice(0, source.indexOf("  const list")) + "  return lookupItems(input)\n}\n")
+  const [loop] = failure(project, "source").diagnostics
+  assert.match(loop.message, /递归/)
+  assert.equal(fragment(loop.span), "lookupItems")
+})
