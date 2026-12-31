@@ -289,7 +289,8 @@ export class ApiGraph {
         const member = use.conditionIndex === undefined ? undefined : proof?.group.fields[use.conditionIndex]
         const predicate = proof?.group.kind === "partialUnique" && use.operator === "isNull" ? proof.group.predicate : undefined
         this.#bind(site, use.span, use.field.span,
-          use.reference, use.input?.span, use.input?.sourceSpan, use.inputConstraint?.sourceSpan, use.inputConstraint?.span,
+          use.reference, use.input?.span, use.input?.sourceSpan, use.inputAlias?.span, use.inputAlias?.sourceSpan,
+          use.inputConstraint?.sourceSpan, use.inputConstraint?.span,
           proof?.whereSpan, proof?.group.span, member?.span, proof?.kind === "uniqueSet" ? proof.itemsSpan : undefined,
           predicate?.span, predicate?.fieldSpan,
           use.join?.from.span, use.join?.to.span, use.keySource?.span,
