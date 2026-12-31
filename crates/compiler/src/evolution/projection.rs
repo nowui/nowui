@@ -22,6 +22,10 @@ fn approved(plan: &ApiPlan, candidate: &Candidate) -> Result<Index, String> {
         let key = ("operation", op.operation_id.to_owned());
         let mut entry = declarations.remove(&key).ok_or("候选操作缺少声明")?;
         // 位置移动和内部操作集合更名不改变公开合同。来源身份、用途和排序仍须复核。
+        let command = entry
+            .properties
+            .get("kind")
+            .is_some_and(|kind| kind == "command");
         entry.properties.retain(|aspect, _| {
             matches!(
                 *aspect,
@@ -35,7 +39,16 @@ fn approved(plan: &ApiPlan, candidate: &Candidate) -> Result<Index, String> {
                     | "exists"
                     | "defaultPageSize"
                     | "maxPageSize"
-            )
+            ) || command
+                && matches!(
+                    *aspect,
+                    "guard"
+                        | "write"
+                        | "inputConstraints"
+                        | "currencyChecks"
+                        | "recovery"
+                        | "modelProvider"
+                )
         });
         entry.properties.extend([
             (

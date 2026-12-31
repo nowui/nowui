@@ -102,8 +102,20 @@ pub fn delete(
     })
 }
 
-// 只检查当前赋值涉及的币种关系。另一个币种下的可空金额不会阻止本列更新。
-fn check_nullable_amount(model: &Model, target: &nowui_ir::Field, span: &SourceSpan) -> Result<()> {
+// 源码编译和候选提取共用赋值范围。只检查当前列涉及的币种关系。
+pub(crate) fn check_target(
+    model: &Model,
+    target: &nowui_ir::Field,
+    span: &SourceSpan,
+) -> Result<()> {
+    if target.kind.is_system()
+        || matches!(target.kind, FieldKind::PrimaryKey | FieldKind::Reference)
+    {
+        return Err(error(
+            span,
+            "当前集合更新禁止写入主键、版本、系统时间或外键",
+        ));
+    }
     if !matches!(target.kind, FieldKind::Decimal | FieldKind::Currency) {
         return Ok(());
     }
@@ -154,14 +166,7 @@ pub fn update(
     let mut set = command.set.clone();
     for assignment in &mut set {
         let column = field(model, &assignment.field, &assignment.span)?;
-        if column.kind.is_system()
-            || matches!(column.kind, FieldKind::PrimaryKey | FieldKind::Reference)
-        {
-            return Err(error(
-                &assignment.span,
-                "当前集合更新禁止写入主键、版本、系统时间或外键",
-            ));
-        }
+        check_target(model, column, &assignment.span)?;
         let input = row.parameter(&assignment.input, &assignment.input_span)?;
         if !optional && input.optional {
             return Err(error(
@@ -171,7 +176,6 @@ pub fn update(
         }
         assignment.input_constraint =
             input.check_source(column, &model.name, optional, &assignment.input_span)?;
-        check_nullable_amount(model, column, &assignment.span)?;
         if !columns.insert(&column.id) || !used.insert(&input.name) {
             return Err(error(&assignment.span, "写入列和输入须一一对应"));
         }

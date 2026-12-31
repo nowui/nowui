@@ -8,17 +8,29 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 mod page;
+mod update;
 pub(super) use page::page;
+pub(super) use update::update;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Query<'a> {
+pub(crate) struct Contract<'a> {
     pub(crate) operation_id: &'a str,
     name: &'a str,
-    kind: &'static str,
+    #[serde(flatten)]
+    kind: Kind,
     input: Input<'a>,
     output: Output<'a>,
-    errors: &'static [&'static str],
+    errors: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Kind {
+    Query,
+    Command {
+        recovery: Option<nowui_ir::Recovery>,
+    },
 }
 
 #[derive(Serialize)]
@@ -38,18 +50,44 @@ enum Input<'a> {
         max_items: u32,
     },
     Page(page::PageInput<'a>),
+    BatchUpdate {
+        name: &'a str,
+        min_items: u32,
+        max_items: u32,
+        fields: Vec<InputField<'a>>,
+    },
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Output<'a> {
-    kind: &'static str,
-    name: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    max_items: Option<u32>,
-    fields: Vec<Field<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    total: Option<Field<'a>>,
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum Output<'a> {
+    Void,
+    NullableObject {
+        name: &'a str,
+        fields: Vec<Field<'a>>,
+    },
+    List {
+        name: &'a str,
+        max_items: u32,
+        fields: Vec<Field<'a>>,
+    },
+    Page {
+        name: &'a str,
+        max_items: u32,
+        fields: Vec<Field<'a>>,
+        total: Field<'a>,
+    },
+}
+
+#[derive(Serialize)]
+struct InputField<'a> {
+    #[serde(flatten)]
+    field: Field<'a>,
+    optional: bool,
 }
 
 #[derive(Serialize)]
@@ -219,7 +257,7 @@ fn fields<'a>(
 
     let mut fields = Vec::with_capacity(sources.len());
     for (name, field) in sources {
-        let value = public_value(field, &currencies)
+        let value = public_value(field, &currencies, None)
             .map_err(|reason| format!("输出 {result}.{name} {reason}"))?;
         fields.push(Field { name, value });
     }
@@ -229,17 +267,22 @@ fn fields<'a>(
 fn public_value<'a>(
     field: &'a nowui_ir::Field,
     currencies: &HashMap<&str, &'a str>,
+    rule: Option<&nowui_ir::InputConstraint>,
 ) -> Result<Value<'a>, String> {
-    let nullable = field.nullable;
+    let nullable = rule.and_then(|r| r.nullable).unwrap_or(field.nullable);
     Ok(match field.kind {
         FieldKind::PrimaryKey if !nullable => Value::Uuid { nullable },
         FieldKind::Reference => Value::Uuid { nullable },
         FieldKind::Text => Value::Text {
             nullable,
-            max_length: text_length(field)?,
+            max_length: rule
+                .and_then(|r| r.max_length)
+                .unwrap_or(text_length(field)?),
         },
         FieldKind::Integer => {
             let (min, max) = crate::model::integer_bounds(field).map_err(|e| e.message)?;
+            let min = rule.and_then(|r| r.min).unwrap_or(min);
+            let max = rule.and_then(|r| r.max).unwrap_or(max);
             Value::Integer {
                 nullable,
                 min,
@@ -289,7 +332,7 @@ pub(super) fn bounded<'a>(
     op: &'a Operation,
     query: &'a BoundedQuery,
     scope: &Selection,
-) -> Result<Query<'a>, String> {
+) -> Result<Contract<'a>, String> {
     let provider = op
         .service_calls
         .last()
@@ -337,44 +380,61 @@ pub(super) fn bounded<'a>(
         (Some(rows), Some(capacity)) if (1..=100).contains(&rows) && rows <= capacity => {}
         _ => return Err("查询上限与响应合同不一致".into()),
     }
-    let output = Output {
-        kind: if max_items.is_some() {
-            "list"
-        } else {
-            "nullableObject"
+    let name = &query.result;
+    let fields = direct_fields(model, &query.projection, name, scope)?;
+    let output = match max_items {
+        Some(max_items) => Output::List {
+            name,
+            max_items,
+            fields,
         },
-        name: &query.result,
-        max_items,
-        fields: fields(&query.projection, &query.result, scope, false, |source| {
-            if source.model != model.name || source.via.is_some() {
-                return Err("当前有界读取只支持同一模型的直接投影".into());
-            }
-            model
-                .fields
-                .iter()
-                .find(|f| f.name == source.field)
-                .ok_or("找不到输出字段来源".into())
-        })?,
-        total: None,
+        None => Output::NullableObject { name, fields },
     };
-    Ok(query_contract(op, input, output))
+    Ok(contract(op, Kind::Query, input, output))
 }
 
-fn query_contract<'a>(op: &'a Operation, input: Input<'a>, output: Output<'a>) -> Query<'a> {
-    Query {
+fn direct_fields<'a>(
+    model: &'a Model,
+    projection: &'a [Projection],
+    name: &str,
+    scope: &Selection,
+) -> Result<Vec<Field<'a>>, String> {
+    fields(projection, name, scope, false, |source| {
+        if source.model != model.name || source.via.is_some() {
+            return Err("只支持同一模型的直接投影".into());
+        }
+        model
+            .fields
+            .iter()
+            .find(|f| f.name == source.field)
+            .ok_or("找不到输出字段来源".into())
+    })
+}
+
+fn contract<'a>(
+    op: &'a Operation,
+    kind: Kind,
+    input: Input<'a>,
+    output: Output<'a>,
+) -> Contract<'a> {
+    let mut errors = vec![
+        "INVALID_INPUT",
+        "LIMIT",
+        "FORBIDDEN",
+        "BUILD_MISMATCH",
+        "DATABASE_UNVERIFIED",
+        "OVERLOADED",
+        "EXECUTION_FAILED",
+    ];
+    if matches!(kind, Kind::Command { .. }) {
+        errors.extend(["CONFLICT", "COMMIT_UNKNOWN"]);
+    }
+    Contract {
         operation_id: &op.id,
         name: &op.name,
-        kind: "query",
+        kind,
         input,
         output,
-        errors: &[
-            "INVALID_INPUT",
-            "LIMIT",
-            "FORBIDDEN",
-            "BUILD_MISMATCH",
-            "DATABASE_UNVERIFIED",
-            "OVERLOADED",
-            "EXECUTION_FAILED",
-        ],
+        errors,
     }
 }

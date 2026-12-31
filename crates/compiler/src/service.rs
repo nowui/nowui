@@ -1,9 +1,9 @@
 //! 授权和事务始终归属根操作。调用链只确定核对合同时使用哪个模块的声明。
 use crate::{Result, error, input, model};
-use nowui_ir::{ServiceCall, SourceSpan};
+use nowui_ir::{Assembly, ServiceCall, SourceSpan};
 use std::collections::{HashMap, HashSet};
 
-fn check_chain(op: &input::Operation, first: &ServiceCall) -> Result<()> {
+fn check_action(op: &input::Operation, first: &ServiceCall) -> Result<()> {
     match &op.action {
         input::Action::BoundedQuery(query)
             if matches!(query.bound, input::ReadBound::KeySet { .. }) => {}
@@ -16,10 +16,44 @@ fn check_chain(op: &input::Operation, first: &ServiceCall) -> Result<()> {
             ));
         }
     }
-    let mut caller = &op.span.file;
-    for (index, hop) in op.service_calls.iter().enumerate() {
+    Ok(())
+}
+
+pub fn provider<'a>(
+    assembly: &Assembly,
+    root: &'a str,
+    declaration: &SourceSpan,
+    execute: &SourceSpan,
+    calls: &'a [ServiceCall],
+) -> Result<&'a str> {
+    let Some(first) = calls.first() else {
+        return Ok(root);
+    };
+    let module = assembly
+        .modules
+        .iter()
+        .find(|module| module.id == first.module_id)
+        .ok_or_else(|| error(&first.call, "找不到服务提供方模块"))?;
+    let direct = assembly.imports.iter().any(|site| {
+        !site.reexport
+            && site.consumer_id == root
+            && site.provider_id == module.id
+            && site
+                .specifier
+                .strip_prefix(&module.name)
+                .is_some_and(|path| path.starts_with('/'))
+            && site.span.file == first.call.file
+    });
+    if !direct || first.module_id == root {
+        return Err(error(&first.call, "必须直接导入公开的跨包服务"));
+    }
+    if !first.service_id.as_deref().is_some_and(model::uuid_v4) {
+        return Err(error(&first.declaration, "公开服务缺少有效永久身份"));
+    }
+    let mut caller = &declaration.file;
+    for (index, hop) in calls.iter().enumerate() {
         if index >= 32
-            || op.service_calls[..index]
+            || calls[..index]
                 .iter()
                 .any(|prev| prev.declaration == hop.declaration)
         {
@@ -38,10 +72,10 @@ fn check_chain(op: &input::Operation, first: &ServiceCall) -> Result<()> {
         }
         caller = &hop.declaration.file;
     }
-    if caller != &op.execute.file {
-        return Err(error(&op.execute, "执行终点不在最后一个被调函数的文件中"));
+    if caller != &execute.file {
+        return Err(error(execute, "执行终点不在最后一个被调函数的文件中"));
     }
-    Ok(())
+    Ok(&first.module_id)
 }
 
 pub fn check(input: &input::Input, ids: &mut HashSet<String>) -> Result<()> {
@@ -51,16 +85,14 @@ pub fn check(input: &input::Input, ids: &mut HashSet<String>) -> Result<()> {
             let Some(first) = op.service_calls.first() else {
                 continue;
             };
-            check_chain(op, first)?;
-            let direct = input.assembly.imports.iter().any(|site| {
-                !site.reexport
-                    && site.consumer_id == module.module_id
-                    && site.provider_id == first.module_id
-                    && site.span.file == first.call.file
-            });
-            if !direct || first.module_id == module.module_id {
-                return Err(error(&first.call, "必须直接导入公开的跨包服务"));
-            }
+            check_action(op, first)?;
+            provider(
+                &input.assembly,
+                &module.module_id,
+                &op.span,
+                &op.execute,
+                &op.service_calls,
+            )?;
             let id = first
                 .service_id
                 .as_deref()

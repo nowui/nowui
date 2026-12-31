@@ -233,6 +233,10 @@ impl<'a> Usage<'a> {
             ("kind", json!("command")),
             ("model", json!(self.models[model.as_str()].id)),
             (
+                "modelProvider",
+                json!(self.models[model.as_str()].module_id),
+            ),
+            (
                 "input",
                 json!({"items":command.items,"required":required,"optional":optional}),
             ),
@@ -243,7 +247,13 @@ impl<'a> Usage<'a> {
         ]);
         let checks = self.currency_checks(op, model, &targets);
         if let Some(result) = &command.result {
-            properties.insert("output", self.command_result(op, model, result));
+            let mut output = self.command_result(op, model, result);
+            // 读回只按原批次的完整主键集合。位置由计划核对，不作为合同差异。
+            output["readBack"] = json!({
+                "input": format!("{}.{}", command.items, command.key.input),
+                "fieldId": self.field(op, model, &command.key.field),
+            });
+            properties.insert("output", output);
         }
         if !checks.is_empty() {
             properties.insert("currencyChecks", json!(checks));
