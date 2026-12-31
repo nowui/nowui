@@ -4,8 +4,8 @@ use super::{
     input, model, primary_key,
 };
 use nowui_ir::{
-    Action, ApiPlan, BoundedQuery, Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Page,
-    Projection, ReadBound, quote_identifier as quote,
+    Action, ApiPlan, Assignment, BoundedQuery, Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER,
+    Model, Operation, Page, Projection, ReadBound, quote_identifier as quote,
 };
 use serde_json::{Value, value::RawValue};
 use std::collections::HashSet;
@@ -29,8 +29,44 @@ fn valid_projection(fields: &[Projection], extra: &[&str]) -> bool {
             .all(|name| valid_name(name) && names.insert(name))
 }
 
-fn validate_bound(plan: &ApiPlan, query: &BoundedQuery) -> Result<()> {
-    let table = model(plan, &query.model)?;
+// 根操作负责授权和事务。直接操作使用本模块的模型，跨包调用只使用提供方的模型。
+fn action_model<'a>(plan: &'a ApiPlan, op: &Operation, name: &str) -> Result<&'a Model> {
+    let table = model(plan, name)?;
+    let same_module = table.module_id == op.module_id;
+    let valid = if op.service_calls.is_empty() {
+        same_module
+    } else {
+        !same_module
+            && op
+                .service_calls
+                .iter()
+                .all(|call| call.module_id == table.module_id)
+    };
+    if !valid {
+        return Err(Error::Plan);
+    }
+    Ok(table)
+}
+
+fn validate_versioned_batch(
+    table: &Model,
+    min: u32,
+    max: u32,
+    key: &Assignment,
+    version: &Assignment,
+) -> Result<()> {
+    if !(1..=input::MAX_ITEMS as u32).contains(&max)
+        || !(1..=max).contains(&min)
+        || primary_key(table)?.name != key.field
+        || super::field(table, &version.field)?.kind != FieldKind::Version
+        || key.input == version.input
+    {
+        return Err(Error::Plan);
+    }
+    Ok(())
+}
+
+fn validate_bound(table: &Model, query: &BoundedQuery) -> Result<()> {
     let pk = primary_key(table)?;
     if !valid_name(&query.result)
         || !valid_projection(&query.projection, &[])
@@ -106,8 +142,11 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
     {
         return Err(Error::Plan);
     }
+    // 行授权和计划内模型引用都按名称查找，重名时无法确定目标。
+    let mut model_names = HashSet::new();
     for table in &plan.models {
-        if !valid_name(&table.table) || table.fields.len() > 64 {
+        if !model_names.insert(&table.name) || !valid_name(&table.table) || table.fields.len() > 64
+        {
             return Err(Error::Plan);
         }
         for column in &table.fields {
@@ -126,7 +165,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
             return Err(Error::Plan);
         }
         match &op.action {
-            Action::BoundedQuery(q) => validate_bound(plan, q)?,
+            Action::BoundedQuery(q) => validate_bound(action_model(plan, op, &q.model)?, q)?,
             Action::Query(q) => {
                 if !valid_page(&q.page)
                     || !valid_projection(&q.projection, &[])
@@ -158,17 +197,15 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
             Action::Create(c) => super::create::validate(plan, c)?,
             Action::Delete(c) => {
                 let target = model(plan, &c.model)?;
-                if !(1..=100).contains(&c.max_items)
-                    || !(1..=c.max_items).contains(&c.min_items)
-                    || primary_key(target)?.name != c.key.field
-                    || super::field(target, &c.version.field)?.kind != FieldKind::Version
-                    || c.key.input == c.version.input
-                {
+                validate_versioned_batch(target, c.min_items, c.max_items, &c.key, &c.version)?;
+            }
+            Action::Command(c) => {
+                let target = action_model(plan, op, &c.model)?;
+                validate_versioned_batch(target, c.min_items, c.max_items, &c.key, &c.version)?;
+                if !(1..=32).contains(&c.set.len()) {
                     return Err(Error::Plan);
                 }
             }
-            Action::Command(c) if c.set.is_empty() || c.set.len() > 32 => return Err(Error::Plan),
-            _ => {}
         }
     }
     Ok(())
