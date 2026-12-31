@@ -118,8 +118,17 @@ pub enum Computed {
     Int64,
     Boolean,
     Count,
-    Sum { column: Column },
-    Object { row: String, nullable: bool },
+    Sum {
+        column: Column,
+    },
+    Extremum {
+        operation: nowui_ir::ExtremumKind,
+        column: Column,
+    },
+    Object {
+        row: String,
+        nullable: bool,
+    },
 }
 
 #[derive(Deserialize)]

@@ -19,6 +19,7 @@ function checkTotals(uses: ApiUse[], countName: string, count: unknown, sumName:
 export function aggregateSources(entry: ReturnType<typeof operation>, input: Record<string, unknown>,
   output: Record<string, unknown>) {
   if (!("aggregate" in entry) || !entry.aggregate) throw new Error("候选缺少分组限量查询")
+  if (entry.aggregate.extrema) throw new Error("含极值的分组查询暂不支持客户端候选")
   const { count, sum, result, limit } = entry.aggregate
   const { fields, ...array } = output
   const row = list(fields)

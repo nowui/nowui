@@ -30,6 +30,9 @@ pub(in crate::candidate) fn totals<'a>(
     q: &'a AggregateQuery,
     scope: &Selection,
 ) -> Result<Contract<'a>, String> {
+    if !q.extrema.is_empty() {
+        return Err("当前不提供含分组极值的客户端候选".into());
+    }
     if !scope.input.is_empty() {
         return Err("分组限量查询没有公开输入".into());
     }

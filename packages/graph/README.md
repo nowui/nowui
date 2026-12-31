@@ -260,7 +260,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - `aggregate.rowModelId` 是获准贡献行所属的模型。分组键本身直接返回，需要 read。用外键分组不读取它指向的模型。条件需要 filter，键与合计来源列各需 aggregate 和 order。
 - `orderSource` 指向本操作中同一份合计或分组键。先按合计降序，再按键升序。按计数位置查贡献行的筛选和分组依据。计数与非空普通整数合计按非空 Int64 交付，线上使用十进制字符串。Graph 不把合计别名当作物理列。
 - 无输入的读取候选按实际 `limit` 核对 `maxItems`。沿 `candidate.output` 查组键投影、计数声明和合计原列。只有已形成的组才会返回，因此计数下限为 1。合计和普通 Int64 列保留完整的有符号范围。
-- 同版读语句的 `kind` 为 `aggregate`，`columns` 顺序为分组键、合计来源列。核对必需条件下标和 `limit`。结果中的 `resultCount` 只计交付组数，不能据此推断扫描行数、库内产生的组数或限量实际发生的位置。
+- `aggregate.extrema` 逐项给出运算、结果名、原字段身份、范围和可空性。`span` 定位响应属性，`reference` 定位引用的原列。按原字段查 `aggregateSites` 能分别看到最小值和最大值。极值无法说明其他字段来自哪一行。含极值的查询暂不生成客户端候选。
+- 同版读语句的 `kind` 为 `aggregate`。`columns` 先列分组键和合计来源列，再按声明顺序列出各极值的来源。同一列用于两次运算时保留两项。核对必需条件下标和 `limit`。结果中的 `resultCount` 只计交付组数，不能据此推断扫描行数、库内产生的组数或限量实际发生的位置。
 
 ## 从独立计划采样查回源码
 

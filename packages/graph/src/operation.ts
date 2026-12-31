@@ -113,7 +113,7 @@ export interface ApiUse {
   inputConstraint?: InputConstraint
   branchIndex?: number
   /** 计划所需的字段用途，不能证明某次请求已获准。 */
-  permission?: "filter" | "write" | "read" | "order"
+  permission?: "filter" | "write" | "read" | "order" | "aggregate"
   insert?: "insertParent" | "insertChild"
   keySource?: FieldOrigin
   /** 命令结果的公开数组名。output 是数组内每一行的公开字段名。 */
@@ -337,6 +337,10 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   }
   if (action.onMissing !== undefined && kind !== "boundedQuery") throw new Error("未命中分支只支持根操作按完整键读取单行")
   if (action.missingError !== undefined && kind !== "groupedQuery") throw new Error("分组缺失错误不能用于其他操作")
+  if (action.extrema !== undefined && kind !== "aggregateQuery") throw new Error("极值只支持分组限量读取")
+  if ((kind === "aggregateQuery" || kind === "groupedQuery") && "extrema" in record(action.aggregate)) {
+    throw new Error("极值须属于分组限量查询，不能附加到共用的计数与合计定义")
+  }
   const variant = kind === "variantCommand" ? variantCommand(action, models) : undefined
   const modelName = variant?.modelName ?? text(kind === "create" ? record(action.parent).model : action.model)
   const base = required(models.get(modelName))

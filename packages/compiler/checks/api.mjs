@@ -2404,6 +2404,81 @@ test("取全局前几组保留实际合计、排序与条件来源，版本差�
   assert.deepEqual(retargeted[1].after[1].source, groupSource)
 })
 
+function extremaProject(t) {
+  const copy = copyProject(t, ["apps/totals"])
+  const project = join(copy, "apps/totals")
+  const before = plan(project)
+  const file = resolve(project, before.operations[0].span.file)
+  const sum = "totalQuantity: Field.sum(Item.fields.quantity)"
+  const source = readFileSync(file, "utf8").replace(sum, [sum,
+    "minAdjustment: Field.min(Item.fields.adjustment)",
+    "maxAdjustment: Field.max(Item.fields.adjustment)",
+  ].join(",\n  "))
+  writeFileSync(file, source)
+  return { copy, project, file, source, before, after: plan(project) }
+}
+
+test("分组极值按声明保留两次聚合，交换运算或替换原列身份均可追溯", t => {
+  const { copy, project, file, source, before, after } = extremaProject(t)
+  const [op] = after.operations
+  const { extrema } = op.action
+  assert.ok(!("extrema" in before.operations[0].action))
+  const model = after.models.find(m => m.name === op.action.model)
+  const field = model.fields.find(f => f.name === "adjustment")
+  assert.deepEqual([field.nullable, field.min, field.max], [true, -8, 12])
+  const fragment = span => source.slice(span.start, span.end)
+  assert.deepEqual(extrema.map(e => [e.kind, e.name, fragment(e.span), fragment(e.field.span)]), [
+    ["min", "minAdjustment", "minAdjustment: Field.min(Item.fields.adjustment)", "adjustment"],
+    ["max", "maxAdjustment", "maxAdjustment: Field.max(Item.fields.adjustment)", "adjustment"],
+  ])
+  const report = compare(copy, before, after)
+  assert.equal(report.migration.structureChanged, false)
+  assert.deepEqual(report.changes.map(c => [c.id, c.aspect]), [[op.id, "aggregate"]])
+  assert.deepEqual(report.changes[0].after.extrema.map(e => e.source.fieldId), [field.id, field.id])
+  const complete = { ...totalsScope, output: [...totalsScope.output, "list.minAdjustment", "list.maxAdjustment"] }
+  candidate(t, after, approval(after, [complete]), /分组极值/)
+  compareScopes(copy, before, after, approval(before, [totalsScope]), approval(after, [totalsScope]), /分组极值/)
+
+  writeFileSync(file, source.replace(/Field\.(min|max)\(/g, (_, kind) => kind === "min" ? "Field.max(" : "Field.min("))
+  const swapped = changes(copy, after, plan(project))
+  assert.deepEqual(swapped.map(c => c.aspect), ["aggregate"])
+  assert.deepEqual(swapped[0].after.extrema.map(e => [e.name, e.kind]), [["minAdjustment", "max"], ["maxAdjustment", "min"]])
+  writeFileSync(file, "\n" + source)
+  assert.deepEqual(changes(copy, after, plan(project)), [])
+  const replacementFieldId = "237c6efb-025a-4a7e-9d33-6ceb43977664"
+  const path = resolve(project, field.span.file)
+  writeFileSync(path, readFileSync(path, "utf8").replace(field.id, replacementFieldId))
+  const affected = changes(copy, after, plan(project)).filter(c => c.id === op.id)
+  assert.deepEqual(affected.map(c => c.aspect), ["aggregate"])
+  assert.deepEqual(affected[0].after.extrema.map(e => e.source.fieldId), [replacementFieldId, replacementFieldId])
+})
+
+test("分组极值拒绝越界、错列、投影位置重叠和另行排序", t => {
+  const { project, file, source, after } = extremaProject(t)
+  for (const [edit, reason] of [
+    [q => { q.extrema[0].name = q.aggregate.countName }, /重复/],
+    [q => { q.extrema[1].field.via = "groupId" }, /直接字段/],
+    [q => { q.extrema[0].field.field = "memo" }, /普通整数/],
+    [q => { q.extrema[1].field.span = q.extrema[0].field.span }, /响应属性/],
+    [q => { q.extrema.reverse() }, /声明顺序/],
+    [q => { q.extrema = Array(30).fill(q.extrema[0]) }, /32 项/],
+  ]) {
+    const changed = structuredClone(after)
+    edit(changed.operations[0].action)
+    changed.buildId = createHash("sha256").update(JSON.stringify({ ...changed, buildId: "" })).digest("hex")
+    candidate(t, changed, approval(changed, [totalsScope]), reason)
+  }
+  for (const [from, to, fragment] of [
+    ["fields.adjustment", "fields.memo", "memo"],
+    ["fields.totalQuantity", "fields.minAdjustment", "db.value(item, ItemTotals.fields.minAdjustment)"],
+  ]) {
+    const text = source.replace(from, to)
+    writeFileSync(file, text)
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(text.slice(error.span.start, error.span.end), fragment, error.message)
+  }
+})
+
 test("分组限量候选只交付完整的获准投影，重读时拒绝错误键、合计、排序和容量", t => {
   const source = plan(join(sample, "apps/totals"))
   for (const [change, reason] of [

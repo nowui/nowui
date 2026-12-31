@@ -143,7 +143,8 @@ impl Api {
         let (analyzed, targets) = match &op.action {
             Action::Query(q) if stage == "page" => (true, vec![self.page_sql(q, grant, rows[0])?]),
             Action::AggregateQuery(q) if stage == "aggregate" => {
-                (true, vec![self.aggregate_sql(q, grant, rows[0])?])
+                let (query, _) = self.aggregate_sql(q, grant, rows[0])?;
+                (true, vec![query])
             }
             Action::GroupedQuery(q) => (
                 true,

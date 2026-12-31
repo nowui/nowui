@@ -525,7 +525,7 @@ target/debug/nowui-compiler --diagnostics=json "$config" src/main.ts > target/to
 target/debug/nowui-compiler candidate target/totals.plan.json totals-scope.json
 ```
 
-`itemWebTopGroups` 省略 `request`，用 `execute()` 返回 `{ list: top }`。投影 `ItemTotals` 只声明原分组键、`Field.count()` 和 `Field.sum(Item.fields.quantity)`。调用按以下顺序完成。
+`itemWebTopGroups` 省略 `request`，用 `execute()` 返回 `{ list: top }`。投影 `ItemTotals` 声明原分组键、`Field.count()` 和 `Field.sum(Item.fields.quantity)`。调用按以下顺序完成。
 
 ```ts
 const top = db.select(ItemTotals)
@@ -539,6 +539,8 @@ const top = db.select(ItemTotals)
 ```
 
 当前按单个非空外键分组，合计来源限本模型的非空普通整数。先按投影中的同一合计降序，再按分组键升序打破并列。全局上限为 1 至 100 的整数常量。输出数组须允许空集，容量须覆盖上限。示例最多返回十组，每组一行。
+
+还可以用 `Field.min` 和 `Field.max` 取本模型普通整数列的极值。每个结果都要有独立名称，全组投影最多 32 项。极值沿用原列的取值范围和可空性。计划的 `extrema` 依声明顺序记录运算、名称和原列位置。普通 `diff` 在 `aggregate` 中报告运算或来源变化。含极值的查询暂不生成客户端候选。
 
 在 `totals-scope.json` 中单独批准该操作，输入路径为 `[]`，输出路径为 `list.groupId`、`list.itemCount` 和 `list.totalQuantity`。候选的 `maxItems` 取自 `limit(10)`，即使响应数组容量是 100，最多也只交付 10 组。计数和合计都用非空 Int64 十进制字符串传输。每个返回的组至少有一项，只有计数的下限是 1，合计保留完整的有符号范围。错误沿用七个通用查询错误。
 

@@ -8,7 +8,7 @@ mod digest;
 mod grouped;
 mod writes;
 
-pub use aggregate::{AggregateOrderBy, AggregateOrderKind, AggregateQuery};
+pub use aggregate::{AggregateOrderBy, AggregateOrderKind, AggregateQuery, Extremum, ExtremumKind};
 pub use assembly::{
     Application, Assembly, GroupMember, ImportSite, OperationGroup, Package, ServiceCall,
 };

@@ -1009,6 +1009,80 @@ test("合计候选按实际限量交付组键、正计数和有符号合计，�
   }
 })
 
+test("同一列的最小值和最大值各有来源和聚合用途，不能沿用只含计数与合计的候选", async () => {
+  await using dir = await mkdtempDisposable(join(target, "extrema-"))
+  const inventory = copyInventory(dir.path, "apps/totals")
+  const root = join(dir.path, "apps/totals")
+  const source = join(inventory, "api/web/item/top-groups.ts")
+  const field = "Item.fields.adjustment"
+  writeFileSync(source, read(source).replace("Field.sum(Item.fields.quantity)", `Field.sum(Item.fields.quantity),
+  minAdjustment: Field.min(${field}),
+  maxAdjustment: Field.max(${field})`))
+  const plan = compile(root)
+  const { revision, buildId, operations: [{ id: operationId }] } = plan
+  const graph = new ApiGraph(plan)
+  const [op] = query(plan, { operationId }).results
+  const uses = op.uses.filter(u => u.field.name === "adjustment")
+  assert.deepEqual(uses.map(u => [u.operator, u.output, u.permission]), [
+    ["min", "minAdjustment", "aggregate"], ["max", "maxAdjustment", "aggregate"],
+  ])
+  const { modelId, id: fieldId } = uses[0].field
+  const [column] = query(plan, { modelId, fieldId }).results
+  assert.deepEqual(column.aggregateSites.map(s => s.use), uses)
+  assert.equal(column.inputSites, undefined)
+  for (const [index, item] of op.aggregate.extrema.entries()) {
+    assert.equal(item.fieldId, fieldId)
+    assert.deepEqual([item.valueKind, item.nullable, item.min, item.max], ["integer", true, -8, 12])
+    const snippet = span => read(join(root, span.file)).slice(span.start, span.end)
+    assert.equal(snippet(item.span), `${item.name}: Field.${item.kind}(${field})`)
+    assert.equal(snippet(item.reference), "adjustment")
+    for (const span of [item.span, item.reference]) {
+      const [site] = query(plan, { span }).results
+      assert.deepEqual(site.sites.map(s => s.use), [uses[index]])
+    }
+  }
+  // 语句记录只提供列序和条件下标。不能据此推断某组的极值或贡献行。
+  const observe = columns => {
+    const traceId = "aggregate"
+    const trace = { buildId, operationId, traceId, outcome: "read", inputCount: 1, sqlCount: 1,
+      statements: [{ kind: "aggregate", inputIndexes: [], matchedIndexes: [], columns, conditionIndexes: [0, 1] }] }
+    return graph.query({ revision, buildId, roots: [{ operationId, traceId }] }, [trace]).results[0].execution
+  }
+  const columns = ["groupId", "quantity", "adjustment", "adjustment"]
+  assert.deepEqual(observe(columns).statements[0].paths.slice(2), uses.map(u => u.path))
+  assert.equal(observe(columns.slice(0, 3)).reason, "projection-mismatch")
+  assert.equal(observe(columns.toReversed()).reason, "projection-mismatch")
+
+  const file = join(dir.path, "plan.json")
+  const approved = join(dir.path, "scope.json")
+  const actual = join(dir.path, "candidate.json")
+  const previous = compile(join(sample, "apps/totals"))
+  writeFileSync(file, JSON.stringify(previous))
+  const scope = join(sample, "client/totals-scope.json")
+  writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, scope]))
+  const check = lintCandidate(file, scope, actual, 0)
+  assert.throws(() => new ApiGraph(plan, check), /证据已变化/)
+  check.approval.buildId = buildId
+  check.candidate.buildId = buildId
+  check.evidenceId = digest([plan, check.approval, check.candidate])
+  assert.throws(() => new ApiGraph(plan, check), /极值/)
+  writeFileSync(file, JSON.stringify(plan))
+  writeFileSync(approved, JSON.stringify(check.approval))
+  assert.equal(lintCandidate(file, approved, actual, 2).kind, "configuration")
+
+  for (const change of [
+    a => a.extrema[0].name = a.aggregate.countName,
+    a => a.extrema[1].field.span = a.extrema[0].field.span,
+    a => a.extrema[0].field.field = "enabled",
+    a => a.extrema.reverse(),
+    a => a.extrema = Array(30).fill(a.extrema[0]),
+  ]) {
+    const copy = structuredClone(plan)
+    change(copy.operations[0].action)
+    assert.throws(() => new ApiGraph(copy), /极值|分组投影/)
+  }
+})
+
 test("合计独立采样只接受同版单语句，排序与限量声明不补作实测", () => {
   const plan = compile(join(sample, "apps/totals"))
   const graph = new ApiGraph(plan)

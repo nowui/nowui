@@ -1,5 +1,6 @@
 import type { SourceSpan } from "@nowui/compiler"
-import { count, list, location, record, text } from "./evidence.js"
+import { count, list, location, publicName, record, text } from "./evidence.js"
+import { integerRange } from "./constraints.js"
 import { declaredError } from "./error-codes.js"
 import { checkOrder } from "./order.js"
 import type { ApiUse, model } from "./operation.js"
@@ -44,6 +45,38 @@ export function childScope(source: Record<string, unknown>, parent: Model, child
   return { foreign, conditions: predicates(source, child, path) }
 }
 
+// 每次极值运算都占一个投影位置。即使原列相同，min 和 max 也不能合成一次用途。
+function extremumUses(raw: unknown, owner: Model, fixed: { name: string; span: SourceSpan }[]) {
+  const items = raw === undefined ? [] : list(raw)
+  const names = new Set(fixed.map(item => item.name))
+  if (names.size !== fixed.length || items.length + fixed.length > 32) {
+    throw new Error("分组投影最多 32 项，且名称不能重复")
+  }
+  let end = 0
+  return items.map((value, index) => {
+    const item = record(value)
+    const kind = item.kind
+    if ((kind !== "min" && kind !== "max") || Object.keys(item).some(k => !["kind", "name", "field", "span"].includes(k)) ||
+      Object.keys(record(item.field)).some(k => !["model", "field", "via", "span"].includes(k))) {
+      throw new Error("极值只支持指定原列的 min 或 max")
+    }
+    const output = publicName(item.name)
+    if (names.has(output)) throw new Error("极值名称不能与其他投影重复")
+    names.add(output)
+    const source = directField(item.field, owner, `action.extrema[${index}]`, "aggregate")
+    if (source.field.kind !== "integer") throw new Error("极值需要本模型的普通整数列")
+    const span = location(item.span)
+    const reference = source.span
+    if (span.file !== reference.file || span.start >= reference.start || reference.start >= reference.end ||
+      reference.end >= span.end || span.start < end ||
+      fixed.some(f => f.span.file !== span.file || f.span.start < span.end && span.start < f.span.end)) {
+      throw new Error("极值须按声明顺序指向各自的响应属性和原列位置")
+    }
+    end = span.end
+    return { ...source, span, reference, operator: kind, output } as const
+  })
+}
+
 /** 全局限量只读取贡献行模型。用外键自身分组，不访问它所指的模型。 */
 export function aggregateQuery(action: Record<string, unknown>, owner: Model) {
   const projection = record(action.aggregate)
@@ -52,8 +85,8 @@ export function aggregateQuery(action: Record<string, unknown>, owner: Model) {
   if (key.field.kind !== "reference" || key.field.nullable || sum.field.kind !== "integer" || sum.field.nullable) {
     throw new Error("当前合计需要同一模型的非空外键和非空整数")
   }
-  sum.output = text(projection.sumName)
-  const keyName = text(action.keyName)
+  sum.output = publicName(projection.sumName)
+  const keyName = publicName(action.keyName)
   const read: ApiUse = {
     role: "read", path: "action.keyName", field: key.field, span: location(action.keySpan), output: keyName,
   }
@@ -73,15 +106,22 @@ export function aggregateQuery(action: Record<string, unknown>, owner: Model) {
   if (!limit || limit > resultMaxItems || resultMaxItems > 100) throw new Error("合计限量与列表容量不符")
   // 计数来自获准且通过筛选的行集合，不能虚构一列作为计数来源。
   const integer = { kind: "int64", nullable: false, encoding: "decimal-string" } as const
+  const keyOutput = { fieldId: key.field.id, name: keyName, span: read.span }
+  const countOutput = { ...integer, name: publicName(projection.countName), span: location(action.countSpan) }
+  const sumOutput = { ...integer, fieldId: sum.field.id, name: sum.output, span: sum.span }
+  const extrema = extremumUses(action.extrema, owner, [keyOutput, countOutput, sumOutput])
   const aggregate = {
     rowModelId: owner.origin.id, whereSpan: location(action.whereSpan), groupSpan: location(projection.span),
-    key: { fieldId: key.field.id, name: keyName, span: read.span },
-    count: { ...integer, name: text(projection.countName), span: location(action.countSpan) },
-    sum: { ...integer, fieldId: sum.field.id, name: sum.output, span: sum.span },
+    key: keyOutput, count: countOutput, sum: sumOutput,
+    ...(extrema.length && { extrema: extrema.map(({ operator, output, field, span, reference }) => ({
+      kind: operator, name: output, fieldId: field.id, span, reference,
+      valueKind: "integer" as const, nullable: field.nullable, ...integerRange(field),
+    })) }),
     limit, limitSpan: location(action.limitSpan), resultMaxItems,
     result: text(action.result), resultSpan: location(action.resultSpan),
   }
-  const uses = [...predicates(action, owner, "action"), key, sum, read, order(0, "sum", "desc"), order(1, "key", "asc")]
+  const uses: ApiUse[] = [...predicates(action, owner, "action"), key, sum, ...extrema, read,
+    order(0, "sum", "desc"), order(1, "key", "asc")]
   return { aggregate, uses }
 }
 

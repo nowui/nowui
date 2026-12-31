@@ -5,8 +5,51 @@ use crate::{
     predicate::{self, direct},
 };
 use nowui_ir::{
-    Aggregate, AggregateOrderBy, AggregateOrderKind, AggregateQuery, Direction, FieldKind, Model,
+    Aggregate, AggregateOrderBy, AggregateOrderKind, AggregateQuery, Direction, Extremum,
+    FieldKind, Model,
 };
+use std::collections::HashSet;
+
+fn check_projection(model: &Model, q: &AggregateQuery) -> Result<()> {
+    let base = [
+        (&q.key_name, &q.key_span),
+        (&q.aggregate.count_name, &q.count_span),
+        (&q.aggregate.sum_name, &q.aggregate.sum.span),
+    ];
+    if let Some(extra) = q.extrema.get(32 - base.len()) {
+        return Err(error(
+            &extra.span,
+            "分组投影含分组键、计数和合计在内最多 32 项",
+        ));
+    }
+    let mut names = HashSet::new();
+    for (name, span) in base
+        .into_iter()
+        .chain(q.extrema.iter().map(|e| (&e.name, &e.span)))
+    {
+        if !crate::valid_name(name) || !names.insert(name) {
+            return Err(error(span, "分组输出名称须为 1 至 63 字节且不能重复"));
+        }
+    }
+
+    // 极值继承原列的可空性与值域，不沿用 sum 对非空列的限制。
+    for item in &q.extrema {
+        let column = direct(model, &item.field)?;
+        if column.kind != FieldKind::Integer {
+            return Err(error(
+                &item.field.span,
+                "分组极值仅支持当前模型的普通整数列",
+            ));
+        }
+    }
+    if let Some(span) = q.invalid_extremum_span() {
+        return Err(error(
+            span,
+            "分组极值须按声明顺序分别定位到响应属性及其中的原列",
+        ));
+    }
+    Ok(())
+}
 
 // 排序项只引用同一投影的两个角色，重读时仍须核对原列、角色顺序和实际限量。
 pub fn check_sources(model: &Model, q: &AggregateQuery) -> Result<()> {
@@ -16,6 +59,7 @@ pub fn check_sources(model: &Model, q: &AggregateQuery) -> Result<()> {
         return Err(error(&q.aggregate.key.span, "当前分组键必须是非空外键"));
     }
     grouped::check_sum(model, &q.aggregate.sum)?;
+    check_projection(model, q)?;
     let [first, second] = &q.order_by;
     if first.kind != AggregateOrderKind::Sum || first.direction != Direction::Desc {
         return Err(error(&first.span, "必须按本次投影中的同一合计降序排列"));
@@ -52,6 +96,7 @@ pub fn compile(
     let mut key_output = None;
     let mut count = None;
     let mut total = None;
+    let mut extrema = Vec::new();
     for output in &row.fields {
         match (&output.source, &output.computed) {
             (Some(source), None) if key_output.is_none() => {
@@ -64,10 +109,18 @@ pub fn compile(
             (None, Some(Computed::Sum { column })) if total.is_none() => {
                 total = Some((output, grouped::column(model, column)?));
             }
+            (None, Some(Computed::Extremum { operation, column })) => {
+                extrema.push(Extremum {
+                    kind: *operation,
+                    name: output.name.clone(),
+                    field: grouped::column(model, column)?,
+                    span: output.span.clone(),
+                });
+            }
             _ => {
                 return Err(error(
                     &output.span,
-                    "分组投影只允许分组键、计数和合计各一项",
+                    "分组投影须含分组键、计数和合计各一项，其余只允许普通整数极值",
                 ));
             }
         }
@@ -104,6 +157,7 @@ pub fn compile(
         key_name: key_output.name.clone(),
         key_span: key_output.span.clone(),
         count_span: count.span.clone(),
+        extrema,
         order_by: [
             AggregateOrderBy {
                 kind: AggregateOrderKind::Sum,

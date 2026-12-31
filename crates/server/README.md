@@ -210,7 +210,9 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 在条目示例中，`rows.Item` 决定可贡献的明细，`read` 需要 `Item.groupId`，`filter` 需要 `Item.enabled` 和 `Item.quantity`，`aggregate` 与 `order` 都需要 `Item.groupId` 和 `Item.quantity`。只使用授权明细的外键值，不读取父表字段。缺少任一必要用途返回 403，业务 SQL 为 0。
 
-成功时记录一条 `aggregate` 语句。`columns` 依次为分组键和求和源字段，计数只统计获准且符合条件的行。`resultCount` 只统计实际交付组数，不推算限量前组数或扫描行数。独立采样可指定 `aggregate` 阶段。
+对普通整数列取最小值和最大值时，数据库在同一条语句中使用相同的获准行和筛选条件。只用于极值的列需要 `aggregate` 权限。极值计算忽略空值，整组该列均为空时返回显式 `null`。零和负数正常参与计算。计数仍包含该列为空的入选行。
+
+成功时记录一条 `aggregate` 语句。`columns` 先列分组键和求和源字段，再按投影顺序为每个极值记录一次来源列。`resultCount` 只统计实际交付组数，不推算限量前组数或扫描行数。独立采样可指定 `aggregate` 阶段。
 
 ## 如何核对执行成本
 
