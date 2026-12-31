@@ -184,6 +184,40 @@ fn index(plan: &ApiPlan) -> Index {
                     ("maxPageSize", json!(query.page.max_page_size)),
                 ]);
             }
+            Action::GroupedQuery(query) => {
+                let base = &query.model;
+                let child = &query.child_model;
+                for projection in &query.projection {
+                    usage.reference(op, base, &projection.field);
+                }
+                for order in &query.order_by {
+                    usage.reference(op, base, &order.field);
+                }
+                for column in [
+                    &query.foreign_key,
+                    &query.aggregate.key,
+                    &query.aggregate.sum,
+                    &query.preview.key,
+                ] {
+                    usage.reference(op, child, column);
+                }
+                for condition in &query.conditions {
+                    usage.reference(op, child, &condition.field);
+                }
+                for column in &query.preview.projection {
+                    usage.reference(op, child, &column.field);
+                }
+                for order in &query.preview.order_by {
+                    usage.reference(op, child, &order.field);
+                }
+                entry.properties.extend([
+                    ("kind", json!("groupedQuery")),
+                    ("model", json!(usage.models[base.as_str()].id)),
+                    ("childModel", json!(usage.models[child.as_str()].id)),
+                    ("previewLimit", json!(query.preview.limit)),
+                    ("error", json!(query.missing_error)),
+                ]);
+            }
             Action::Command(command) => {
                 let base = &command.model;
                 let mut assignment = |a: &nowui_ir::Assignment| json!({"input":a.input, "fieldId":usage.field(op, base, &a.field)});

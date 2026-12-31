@@ -71,8 +71,12 @@ fn compile_module(
                 return Err(error(&member.span, "集合成员的身份与实际声明不符"));
             }
             if group.selected_at.is_some() {
+                if let Action::GroupedQuery(q) = &operation.action {
+                    required.push(q.child_model.clone());
+                }
                 required.push(match &operation.action {
                     Action::Query(q) => q.model.clone(),
+                    Action::GroupedQuery(q) => q.model.clone(),
                     Action::Command(c) => c.model.clone(),
                 });
                 plan.operations.push(operation);
