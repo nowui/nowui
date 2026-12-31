@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process"
 import { open } from "node:fs/promises"
 import { parseArgs } from "node:util"
 import { ApiGraph, SourceGraph } from "./index.js"
-import { list, record, text } from "./evidence.js"
+import { count, flag, list, record, text } from "./evidence.js"
 
 const usage = [
   "nowui lint --tsconfig <文件> --entry <入口> --revision <版本> [--edits <草稿 JSON>]",
@@ -34,19 +34,41 @@ function parseJson(text: string) {
   }
 }
 
-// 只调用正式编译入口。源码解析、API 子集和语义诊断均由编译器负责。
+// 正式编译与 Lint 共用检查入口，只消费机器可读诊断。失败时不交付构建标识。
 function lintApi(tsconfig: string, entry: string) {
-  const result = spawnSync("nowui-compiler", [tsconfig, entry], {
+  const result = spawnSync("nowui-compiler", ["--diagnostics=json", tsconfig, entry], {
     encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000,
   })
   if (result.error) throw result.error
-  if (result.status === 1 && result.stderr.trim()) {
-    process.exitCode = 1
-    return { scope: "api", diagnostics: [{ severity: "error", message: result.stderr.trim() }] }
+  if (result.status === 0) {
+    const plan = record(parseJson(result.stdout))
+    return {
+      scope: "api", complete: true, revision: text(plan.revision), buildId: text(plan.buildId),
+      diagnostics: [], truncated: false, omitted: 0,
+    }
   }
-  if (result.status !== 0) throw new Error("API 编译未正常结束")
-  const plan = record(parseJson(result.stdout))
-  return { scope: "api", revision: text(plan.revision), buildId: text(plan.buildId), diagnostics: [] }
+  if (result.stdout || !result.stderr || result.signal) throw new Error("API 编译未返回有效诊断")
+  const report = record(parseJson(result.stderr))
+  const { kind } = report
+  const source = kind === "source" && result.status === 1
+  const failure = (kind === "configuration" || kind === "tool") && result.status === 2
+  if (!source && !failure) throw new Error("编译器的诊断种类与退出状态不一致")
+  const diagnostics = list(report.diagnostics)
+  const truncated = flag(report.truncated)
+  const omitted = count(report.omitted)
+  if (truncated !== (omitted > 0) || !diagnostics.length && !truncated) {
+    throw new Error("编译器未返回完整的诊断状态")
+  }
+  process.exitCode = result.status
+  return { scope: "api", complete: false, kind, diagnostics, truncated, omitted }
+}
+
+function failedCheck(scope: string, error: unknown) {
+  process.exitCode = 2
+  return {
+    scope, kind: "tool", complete: false, diagnostics: [],
+    error: error instanceof Error ? error.message : "检查未完成",
+  }
 }
 
 async function lint(args: string[]) {
@@ -74,8 +96,12 @@ async function lint(args: string[]) {
   const { Compiler } = await import("@nowui/compiler")
   await using compiler = new Compiler({ tsconfig, entry })
   const { diagnostics } = await compiler.analyze({ revision, edits })
-  if (diagnostics.some(item => item.severity === "error")) process.exitCode = 1
-  return { revision, scope: "source", diagnostics }
+  const failed = diagnostics.some(item => item.severity === "error")
+  if (failed) process.exitCode = 1
+  return {
+    revision, scope: "source", complete: !failed, ...(failed ? { kind: "source" } : {}),
+    diagnostics, truncated: false, omitted: 0,
+  }
 }
 
 async function graph(args: string[]) {
@@ -107,7 +133,13 @@ function* records(logs: string) {
 
 async function main() {
   const [command, ...args] = process.argv.slice(2)
-  if (command === "lint") return lint(args)
+  if (command === "lint") {
+    try {
+      return await lint(args)
+    } catch (error) {
+      return failedCheck(args.includes("--api") ? "api" : "source", error)
+    }
+  }
   if (command === "graph") return graph(args)
   if (command === "--help") return { usage }
   throw new Error("请使用 nowui --help 查看调用方式")

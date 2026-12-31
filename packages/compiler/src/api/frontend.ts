@@ -1,39 +1,67 @@
+import { stat } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
-import * as ts from "typescript/ast"
-import { API } from "typescript/async"
-import { readDiagnostics } from "../diagnostics.js"
+import { API, type Program } from "typescript/async"
+import { readDiagnostics, type Diagnostic } from "../diagnostics.js"
 import { createProject, sourcePath } from "../project.js"
 import { readApplication } from "./application.js"
+import { ApiError, ConfigurationError } from "./source.js"
+
+type Kind = "source" | "configuration" | "tool"
+
+async function report(kind: Kind, errors: Diagnostic[], root: string, program?: Program) {
+  const diagnostics = await Promise.all(errors.slice(0, 32).map(async item => {
+    if (!program || !item.span) return item
+    const source = await program.getSourceFile(resolve(root, item.span.file))
+    if (!source) return item
+    const { line, character } = source.getLineAndCharacterOfPosition(item.span.start)
+    return { ...item, point: { line: line + 1, column: character + 1 } }
+  }))
+  const omitted = errors.length - diagnostics.length
+  process.exitCode = kind === "source" ? 1 : 2
+  return { kind, diagnostics, truncated: omitted > 0, omitted }
+}
 
 async function readInput(config: string, file: string) {
   const root = dirname(config)
-  const entry = sourcePath(root, file)
+  let entry: string
+  try {
+    entry = sourcePath(root, file)
+    for (const path of [config, entry]) {
+      if (!(await stat(path)).isFile()) throw new Error(`不是普通文件：${path}`)
+    }
+  } catch (error) {
+    throw new ConfigurationError(String(error))
+  }
+
   await using api = new API({ cwd: root, runExternalCode: false })
   const { snapshot, id } = await createProject(api, config, entry)
   const project = snapshot.getProject(id)
   if (!project) throw new Error("入口工程未加载")
   const errors = (await readDiagnostics(root, project.program)).filter(item => item.severity === "error")
   if (errors.length) {
-    const messages = []
-    for (const item of errors.slice(0, 32)) {
-      const source = item.span && await project.program.getSourceFile(resolve(root, item.span.file))
-      const point = item.span && source?.getLineAndCharacterOfPosition(item.span.start)
-      const at = item.span && point ? `${item.span.file}:${point.line + 1}:${point.character + 1}` : config
-      messages.push(`${at} ${item.code} ${item.message}`)
-    }
-    if (errors.length > messages.length) messages.push(`另有 ${errors.length - messages.length} 条诊断`)
-    throw new Error(messages.join("\n"))
+    const configuration = errors.some(item => !item.span || item.span.file.endsWith(".json"))
+    return await report(configuration ? "configuration" : "source", errors, root, project.program)
   }
 
-  return await readApplication(project, root, entry)
+  try {
+    return await readApplication(project, root, entry)
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error
+    return await report("source", [error.diagnostic], root, project.program)
+  }
 }
 
 try {
   const [, , config, entry] = process.argv
-  if (!config || !entry) throw new Error("需要 tsconfig 路径和相对入口")
+  if (!config || !entry) throw new ConfigurationError("需要 tsconfig 路径和相对入口")
   const input = await readInput(resolve(config), entry)
   process.stdout.write(JSON.stringify(input))
 } catch (error) {
-  console.error(error instanceof Error ? error.message : error)
-  process.exitCode = 1
+  const config = error instanceof ConfigurationError
+  const failure = await report(config ? "configuration" : "tool", [{
+    code: config ? "NUI9002" : "NUI9001", severity: "error", span: null,
+    message: error instanceof Error ? error.message : String(error),
+    suggestion: config ? "检查工程清单、配置文件和相对入口。" : "检查同版 Node、TypeScript 和编译器的安装及执行权限。",
+  }], "")
+  process.stdout.write(JSON.stringify(failure))
 }
