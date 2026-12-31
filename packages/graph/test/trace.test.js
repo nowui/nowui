@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { protection } from "../dist/protection.js"
+import { protection, reportsOnly } from "../dist/protection.js"
 import { inputPaths, writeColumns, writeItem } from "../dist/write-trace.js"
 import { collectRecords, execution } from "../dist/trace.js"
 
@@ -157,6 +157,47 @@ test("区分未进入准入、报告不可用与已核对，旧记录不推断�
   assert.equal(read({ ...checked, verificationAllowed: true }).verificationAllowed, true)
   const inconsistent = { ...rollback, ...checked, verificationAllowed: false }
   assert.equal(execution(target, "build", inconsistent).reason, "verification-conflict")
+})
+
+test("入口已放行后观察到保护失效，保留原决定、实发确认次数与事务终态", () => {
+  const verify = extra => execution(target, "build", {
+    ...rollback, verificationStatus: "checked", verificationId: "check", verificationAllowed: true,
+    driverCallCount: 2, ...extra,
+  }, [0])
+  assert.equal(verify({}).protectionCheckCount, null)
+  assert.equal(verify({ protectionCheckCount: 0 }).protectionCheckCount, 0)
+  assert.ok(!("protectionFailure" in verify({})))
+  const statements = structuredClone(rollback.statements)
+  statements[1].matchedIndexes = [1]
+  const failed = verify({ statements, outcome: "failed", protectionFailure: "guardUnconfirmed", protectionCheckCount: 1 })
+  assert.equal(failed.verificationAllowed, true)
+  assert.equal(failed.verificationId, "check")
+  assert.equal(failed.driverCallCount, 2)
+  assert.equal(failed.protectionCheckCount, 1)
+  assert.equal(failed.protectionFailure, "guardUnconfirmed")
+  assert.equal(failed.item.effect, "unknown")
+  assert.equal(verify({ protectionFailure: "expired" }).item.effect, "rolledBack")
+  const unavailable = { ...rollback, statements: [], sqlCount: 0, outcome: "rejected",
+    verificationStatus: "unavailable", protectionFailure: "targetChanged", protectionCheckCount: 0 }
+  assert.equal(execution(target, "build", unavailable).protectionFailure, "targetChanged")
+  assert.equal(execution(target, "build", { ...unavailable, verificationStatus: "notReached" }).reason,
+    "protection-failure-conflict")
+})
+
+test("独立失效观察只能关联同版原报告，不能取代核验或用相邻记录补编号", () => {
+  const ids = new Set(["check"])
+  const report = { buildId: "build", verificationId: "check" }
+  const event = { kind: "protectionInvalidated", buildId: "build", previousVerificationId: "check",
+    reason: "guardClosed", observedAtUnixMs: 123 }
+  const events = new Map()
+  const records = [event, report, event, { ...event, previousVerificationId: null, reason: "refreshTimeout" },
+    { ...event, buildId: "other", reason: "refreshFailed" }]
+  const checks = collectRecords("verificationId", ids, reportsOnly(records, "build", ids, events))
+  assert.deepEqual(checks.get("check"), report)
+  assert.equal(events.get("check").reason, "guardClosed")
+  assert.equal(events.size, 1)
+  assert.deepEqual([...reportsOnly([{ ...event, reason: "expired" }], "build", ids, events)], [])
+  assert.equal(events.get("check").reason, "conflicting-invalidation")
 })
 
 test("键集按原始键数核对，空集零语句，实际语句须与读取边界和投影一致", () => {

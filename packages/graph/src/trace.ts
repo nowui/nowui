@@ -1,5 +1,6 @@
 import type { ApiUse, operation } from "./operation.js"
 import { count, list, record, text } from "./evidence.js"
+import { failureReason } from "./protection.js"
 import { inputPaths, writeColumns, writeItem } from "./write-trace.js"
 
 /** 只保留本次要查的记录。重复投递只取一次，同一身份内容冲突则停止归因。 */
@@ -94,10 +95,15 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const statements = list(trace.statements)
   if (statements.length !== sqlCount) return gap("sql-count-mismatch")
   const driverCallCount = measured(trace.driverCallCount)
+  const protectionCheckCount = measured(trace.protectionCheckCount)
   const groupCount = measured(trace.groupCount)
   const resultCount = measured(trace.resultCount)
-  const check = verification(trace, outcome === "read" || sqlCount > 0 || (driverCallCount ?? 0) > 0)
+  const check = verification(trace, outcome === "read" || sqlCount > 0 ||
+    (driverCallCount ?? 0) > 0 || (protectionCheckCount ?? 0) > 0)
   if (!check) return gap("verification-conflict")
+  const protectionFailure = failureReason(trace.protectionFailure)
+  if (trace.protectionFailure !== undefined && (!protectionFailure ||
+    check.verificationStatus !== "unavailable" && !check.verificationAllowed)) return gap("protection-failure-conflict")
 
   const bounded = target.bounded
   const query = target.origin.kind === "query" || target.origin.kind === "groupedQuery" || !!bounded
@@ -194,7 +200,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses))
   return {
     kind: "execution" as const, traceId: text(trace.traceId), outcome, inputCount,
-    ...check, driverCallCount, groupCount,
+    ...check, ...(protectionFailure && { protectionFailure }), driverCallCount, protectionCheckCount, groupCount,
     resultCount, responseBytes: measured(trace.responseBytes),
     ...(originals && { inputPaths: originals }), ...(item && { item }),
     sqlCount, sqlScope: "top-level-business-statements", statements: linked,

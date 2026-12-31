@@ -1,4 +1,39 @@
-import { flag, list, record, text } from "./evidence.js"
+import { count, flag, list, record, text } from "./evidence.js"
+
+export function failureReason(value: unknown) {
+  if (value === "guardClosed" || value === "guardUnconfirmed" || value === "expired" ||
+    value === "targetChanged" || value === "refreshTimeout" || value === "refreshFailed") return value
+  return null
+}
+
+export type Invalidation =
+  | { kind: "protectionInvalidated"; previousVerificationId: string
+      reason: NonNullable<ReturnType<typeof failureReason>>; observedAtUnixMs: number | null }
+  | { kind: "gap"; reason: "invalid-invalidation" | "conflicting-invalidation" }
+
+/** 失效是独立观察，没有原核验编号时不能按时间或相邻顺序配对。 */
+export function* reportsOnly(records: Iterable<unknown>, buildId: string,
+  wanted: Set<string>, events: Map<string, Invalidation>) {
+  for (const raw of records) {
+    const item = record(raw)
+    if (item.kind !== "protectionInvalidated") {
+      yield item
+      continue
+    }
+    const id = item.previousVerificationId
+    if (item.buildId !== buildId || typeof id !== "string" || !wanted.has(id)) continue
+    const reason = failureReason(item.reason)
+    const event: Invalidation = reason ? {
+      kind: "protectionInvalidated", previousVerificationId: id, reason,
+      observedAtUnixMs: item.observedAtUnixMs == null ? null : count(item.observedAtUnixMs),
+    } : { kind: "gap", reason: "invalid-invalidation" }
+    const previous = events.get(id)
+    if (!previous) events.set(id, event)
+    else if (JSON.stringify(previous) !== JSON.stringify(event)) {
+      events.set(id, { kind: "gap", reason: "conflicting-invalidation" })
+    }
+  }
+}
 
 interface Model {
   origin: { id: string; table: string }

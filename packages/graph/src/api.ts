@@ -4,7 +4,7 @@ import { count, list, record, text } from "./evidence.js"
 import { consumers } from "./grouped.js"
 import { maxRoots, page, spanKey, type Page } from "./locations.js"
 import { model, operation, required, type ApiUse, type FieldOrigin, type OperationOrigin } from "./operation.js"
-import { protection } from "./protection.js"
+import { protection, reportsOnly, type Invalidation } from "./protection.js"
 import { collectRecords, execution } from "./trace.js"
 
 export interface ApiQuery {
@@ -32,7 +32,20 @@ type Site =
   | { role: "groupStep"; operation: OperationOrigin; step: string }
   | { role: "createStep"; operation: OperationOrigin; step: string }
 
-type Verification = ReturnType<typeof protection> | { kind: "notReached" | "unavailable" }
+type Verification = (ReturnType<typeof protection> & { invalidation?: Invalidation }) | { kind: "notReached" | "unavailable" }
+
+/** 新查询可见追加的失效观察。续读沿用此前已交付的原页，失效事件不能改写当时的准入。 */
+function verifiedPage<T>(items: T[], offset: string | undefined, basis: unknown[], verified: Verification,
+  events: Map<string, Invalidation>) {
+  const invalidation = verified.kind === "verification" ? events.get(verified.verificationId) : undefined
+  if (invalidation) {
+    const current = { ...verified, invalidation }
+    const part = page(items, offset, [...basis, current])
+    if (part) return { ...part, protection: current }
+  }
+  const part = page(items, offset, [...basis, verified])
+  if (part) return { ...part, protection: verified }
+}
 type ApiResult =
   | { kind: "gap"; reason: string }
   | { kind: "declaration"; membership: Membership; execution: { kind: "gap"; reason: string } }
@@ -190,7 +203,8 @@ export class ApiGraph {
     for (const trace of records.values()) {
       if (trace?.buildId === buildId && typeof trace.verificationId === "string") verifications.add(trace.verificationId)
     }
-    const checks = collectRecords("verificationId", verifications, reports)
+    const events = new Map<string, Invalidation>()
+    const checks = collectRecords("verificationId", verifications, reportsOnly(reports, buildId, verifications, events))
     const results = roots.map((root: ApiQuery["roots"][number]): ApiResult => {
       if (revision !== this.#revision) return { kind: "gap" as const, reason: "revision-mismatch" }
       if (buildId !== this.#buildId) return { kind: "gap" as const, reason: "build-mismatch" }
@@ -201,9 +215,10 @@ export class ApiGraph {
         const id = root.verificationId
         const verified = id ? protection(buildId, targetDigest, id, checks.get(id), [entry])
           : { kind: "gap" as const, reason: "static-only" }
-        const part = page([...entry.fields.values()], root.offset, [revision, buildId, "model", root.modelId, id, targetDigest, verified])
+        const part = verifiedPage([...entry.fields.values()], root.offset,
+          [revision, buildId, "model", root.modelId, id, targetDigest], verified, events)
         if (!part) return stale
-        return { kind: "model" as const, origin: entry.origin, fields: part.items, protection: verified, ...part.next }
+        return { kind: "model" as const, origin: entry.origin, fields: part.items, protection: part.protection, ...part.next }
       }
       if ("moduleId" in root) {
         const entry = this.#assembly.modules.get(text(root.moduleId))
@@ -242,11 +257,11 @@ export class ApiGraph {
       }
       // 只固定该起点所依赖的观察。追加其他追踪号不会使此前的结果过期。
       const verified = verify()
-      const part = page(entry.uses, root.offset, [revision, buildId, "operation", root.operationId,
-        root.traceId, root.inputPath, targetDigest, observed, verified])
+      const part = verifiedPage(entry.uses, root.offset, [revision, buildId, "operation", root.operationId,
+        root.traceId, root.inputPath, targetDigest, observed], verified, events)
       if (!part) return stale
       return { kind: "operation" as const, membership, ...entry, uses: part.items,
-        execution: observed, protection: verified, ...part.next }
+        execution: observed, protection: part.protection, ...part.next }
     })
     return structuredClone({
       revision: this.#revision, buildId: this.#buildId, maxRequestBytes: this.#maxRequestBytes,
