@@ -1,11 +1,11 @@
-//! 分页的字段来源留在正式计划。公开输入仅列出可省略的筛选与分页约束。
+//! 分页的字段来源留在正式计划。公开输入单独说明能否省略和能否传入 null。
 use super::{
     Contract, Field, Input, InputField, Kind, Output, Selection, Value, approved_output, contract,
-    fields, public_name, text_length,
+    fields, public_name, public_value,
 };
 use nowui_ir::{ApiPlan, FieldKind, FieldRef, MAX_SAFE_INTEGER, Model, Operation, Operator};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,8 +68,8 @@ fn source<'a>(
 }
 
 fn filters<'a>(
-    plan: &ApiPlan,
-    base: &Model,
+    plan: &'a ApiPlan,
+    base: &'a Model,
     query: &'a nowui_ir::Query,
     scope: &Selection,
 ) -> Result<Vec<InputField<'a>>, String> {
@@ -77,6 +77,7 @@ fn filters<'a>(
     if paths.len() != scope.input.len() || !paths.remove("pageIndex") || !paths.remove("pageSize") {
         return Err("分页批准范围须完整列出 pageIndex 和 pageSize，输入路径不能重复".into());
     }
+    let currencies = HashMap::new();
     let mut filters = Vec::new();
     for condition in &query.filters {
         let name = &condition.input;
@@ -84,29 +85,22 @@ fn filters<'a>(
             return Err("分页筛选输入未获准或名称冲突".into());
         }
         let field = source(plan, base, &condition.field)?;
-        if condition.required {
-            return Err("尚不支持含必填筛选输入的分页候选".into());
-        }
         let constraint = condition.input_constraint.as_deref();
         if let Some(rule) = constraint {
             crate::constraint::check(field, rule).map_err(|e| e.message)?;
         }
-        if field.nullable {
-            return Err("尚不支持可空的分页筛选输入".into());
+        // read_plan 已核对必填或可空条件只用本表等值。外键仅取本行的值。
+        match (field.kind, condition.operator) {
+            (FieldKind::Reference, Operator::Equal)
+                if condition.field.via.is_none() && !field.nullable => {}
+            (FieldKind::Boolean, Operator::Equal)
+            | (FieldKind::Text, Operator::Equal | Operator::Includes) => {}
+            _ => return Err("分页候选仅支持本表非空外键等值、布尔等值和文本筛选".into()),
         }
-        let value = match (field.kind, condition.operator) {
-            (FieldKind::Boolean, Operator::Equal) => Value::Boolean { nullable: false },
-            (FieldKind::Text, Operator::Includes | Operator::Equal) => Value::Text {
-                nullable: false,
-                max_length: constraint
-                    .and_then(|rule| rule.max_length)
-                    .unwrap_or(text_length(field)?),
-            },
-            _ => return Err("分页筛选只支持布尔等值或非空文本条件".into()),
-        };
+        let value = public_value(field, &currencies, constraint)?;
         filters.push(InputField {
             field: Field { name, value },
-            optional: true,
+            optional: !condition.required,
         });
     }
     if !paths.is_empty() {

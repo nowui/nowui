@@ -887,6 +887,10 @@ const one = { operationId: "40eb8e1b-a7cb-46e9-9b43-f10c43d01aa2", input: ["item
   output: ["item.itemId", "item.name", "item.quantity", "item.version"] }
 const keys = { operationId: "c2481b3b-533b-49e5-8898-113c770bc1c0", input: ["ids"], output: list }
 const top = { operationId: "f01d9421-b804-40b6-9104-1f38c2a14f93", input: [], output: list }
+const filtered = {
+  operationId: "fb6b8d35-4e7a-4a36-afbb-a6800c494f56",
+  input: ["pageIndex", "pageSize", "groupId", "enabled", "memo"], output: [...list, "total"],
+}
 const service = { operationId: "7fffbf0a-70f4-4a14-bc2c-80fc1e008f1a", input: ["ids"], output: list }
 const itemChange = {
   operationId: "5e08e8ff-17fd-4cb1-a1aa-ea6147661c7d", kind: "command",
@@ -1601,8 +1605,8 @@ function filteredPage(t) {
   return { copy, project, baseline, op, file, request }
 }
 
-test("分页逐项保留必填与可选筛选的实际位置，旧批准不能扩大到新操作", t => {
-  const { project, baseline, op, file, request } = filteredPage(t)
+test("分页逐项保留筛选位置，独立批准后分别交付必填性和可空性", t => {
+  const { project, baseline, op } = filteredPage(t)
   const text = span => readFileSync(resolve(project, span.file), "utf8").slice(span.start, span.end)
   const fields = op.action.filters
   assert.deepEqual(fields.map(f => [f.input, f.required, text(f.span), text(f.inputSpan), text(f.field.span)]), [
@@ -1613,19 +1617,27 @@ test("分页逐项保留必填与可选筛选的实际位置，旧批准不能�
   assert.ok(fields.every(f => f.operator === "equal" && f.field.model === "Item" && f.field.via === null))
   assert.deepEqual(candidate(t, baseline, approval(baseline, [one, keys, top])).operations.map(o => o.operationId),
     [one, keys, top].map(o => o.operationId))
-  const scope = { operationId: op.id, input: ["pageIndex", "pageSize", "groupId", "enabled", "memo"], output: [...list, "total"] }
-  candidate(t, baseline, approval(baseline, [scope]), /必填/)
-  // 只保留一个可空条件，不能依赖前面的必填条件替它阻断交付。
-  writeFileSync(file, readFileSync(file, "utf8").replace(/^ +\.where\(.*\)\n/gm, ""))
-  writeFileSync(request, readFileSync(request, "utf8").replace(/^  (groupId|enabled): .*\n/gm, ""))
-  const nullable = plan(project)
-  candidate(t, nullable, approval(nullable, [{ ...scope, input: ["pageIndex", "pageSize", "memo"] }]), /可空/)
+  const result = candidate(t, baseline, approval(baseline, [filtered]))
+  assert.deepEqual(result.operations.map(o => o.operationId), [op.id])
+  const [{ input, output }] = result.operations
+  assert.deepEqual(input.fields, [
+    { name: "groupId", kind: "uuid", nullable: false, optional: false },
+    { name: "enabled", kind: "boolean", nullable: false, optional: false },
+    { name: "memo", kind: "text", nullable: true, maxLength: 200, optional: true },
+  ])
+  assert.deepEqual(output.fields.map(f => "list." + f.name), list)
+  assert.deepEqual(output.total, { name: "total", kind: "int64", nullable: false, min: "0" })
+  assert.doesNotMatch(JSON.stringify(result), /"Group"|"reference"|"modelId"|"fieldId"|"join"/)
+  const incomplete = { ...filtered, input: filtered.input.slice(0, -1) }
+  candidate(t, baseline, approval(baseline, [incomplete]), /筛选输入未获准/)
 })
 
 test("分页差异区分可省略和可空，排除 null 不改变模型与读回", t => {
   const { copy, project, baseline, op, file, request } = filteredPage(t)
   const source = readFileSync(file, "utf8")
   const contract = readFileSync(request, "utf8")
+  const scope = approval(baseline, [filtered])
+  const delivery = next => compareScopes(copy, baseline, next, scope, approval(next, [filtered])).changes
   writeFileSync(request, contract.replace("memo.optional()", "memo.with({ nullable: false }).optional()"))
   const narrower = plan(project)
   const report = compare(copy, baseline, narrower)
@@ -1634,23 +1646,37 @@ test("分页差异区分可省略和可空，排除 null 不改变模型与读�
   const [{ before, after }] = report.changes
   assert.deepEqual([before.memo.optional, before.memo.nullable, after.memo.optional, after.memo.nullable],
     [true, true, true, false])
+  compareScopes(copy, baseline, narrower, scope, scope, /构建版本/)
+  const narrowed = delivery(narrower)
+  assert.deepEqual(narrowed.map(c => c.aspect), ["contract"])
+  assert.deepEqual(narrowed[0].after.input.fields[2],
+    { name: "memo", kind: "text", nullable: false, maxLength: 200, optional: true })
+  assert.deepEqual(narrowed[0].after.output, narrowed[0].before.output)
 
   writeFileSync(request, contract.replace("fields.enabled,", "fields.enabled.optional(),"))
   writeFileSync(file, source.replace("where(row => row.enabled === input.enabled)",
     "wherePresent(input.enabled, (row, enabled) => row.enabled === enabled)"))
-  const delta = changes(copy, baseline, plan(project))
+  const optional = plan(project)
+  const delta = changes(copy, baseline, optional)
   assert.deepEqual(delta.map(c => c.aspect), ["filter", "inputConstraints"])
   assert.deepEqual([delta[0].before[1].required, delta[0].after[1].required], [true, false])
   assert.deepEqual([delta[1].before.enabled.optional, delta[1].after.enabled.optional], [false, true])
   const target = baseline.models.find(m => m.name === "Group")
   assert.deepEqual(delta[0].before[0].source.reference,
     { modelId: target.id, fieldId: target.fields.find(f => f.kind === "primaryKey").id })
+  const changed = delivery(optional)
+  assert.deepEqual(changed.map(c => c.aspect), ["contract", "filter"])
+  assert.deepEqual(changed[0].after.input.fields[1],
+    { name: "enabled", kind: "boolean", nullable: false, optional: true })
 
   writeFileSync(request, contract.replace("memo.optional()", "memo"))
   writeFileSync(file, source.replace("wherePresent(input.memo, (row, memo) => row.memo === memo)",
     "where(row => row.memo === input.memo)"))
-  const required = changes(copy, baseline, plan(project)).find(c => c.aspect === "inputConstraints")
+  const requiredMemo = plan(project)
+  const required = changes(copy, baseline, requiredMemo).find(c => c.aspect === "inputConstraints")
   assert.deepEqual([required.after.memo.optional, required.after.memo.nullable], [false, true])
+  assert.deepEqual(delivery(requiredMemo)[0].after.input.fields[2],
+    { name: "memo", kind: "text", nullable: true, maxLength: 200, optional: false })
 })
 
 test("分页编写时和正式编译都拒绝跳过必填项、捕获及错源", async t => {
@@ -2885,14 +2911,15 @@ test("条件唯一模型按本表主键限量读取，候选仅交付外键值�
   candidate(t, descending, approval(descending, runs), /条件唯一.*主键升序/)
 })
 
-test("外键来源与目标主键分别追溯，返回 UUID 不表示读取了目标表", t => {
-  const copy = copyProject(t, ["apps/runs"])
-  const project = join(copy, "apps/runs")
+function checkGroupReference(t, { app, model, operations, aspect }) {
+  const copy = copyProject(t, [app])
+  const project = join(copy, app)
   const baseline = plan(project)
-  const owner = baseline.models.find(m => m.name === "GroupRun")
+  const owner = baseline.models.find(m => m.name === model)
   const target = baseline.models.find(m => m.name === "Group")
   const foreign = owner.fields.find(f => f.name === "groupId")
   const key = target.fields.find(f => f.kind === "primaryKey")
+  const groupId = entries => entries.find(p => (aspect === "filter" ? p.input : p.name) === "groupId").source
   const source = {
     modelId: owner.id, fieldId: foreign.id, join: null,
     reference: { modelId: target.id, fieldId: key.id },
@@ -2907,13 +2934,22 @@ test("外键来源与目标主键分别追溯，返回 UUID 不表示读取了�
     const text = readFileSync(file, "utf8")
     writeFileSync(file, text.replace(declaration.id, other))
     const revised = plan(project)
-    const result = compareScopes(copy, baseline, revised, approval(baseline, runs), approval(revised, runs))
-    assert.deepEqual(result.changes.map(c => c.aspect), ["output"])
+    const result = compareScopes(copy, baseline, revised, approval(baseline, operations), approval(revised, operations))
+    assert.deepEqual(result.changes.map(c => c.aspect), [aspect])
+    assert.deepEqual(result.scope.affectedOperationIds, operations.map(op => op.operationId))
     const [change] = result.changes
-    assert.deepEqual(change.before.find(p => p.name === "groupId").source, source)
-    assert.deepEqual(change.after.find(p => p.name === "groupId").source, expected)
+    assert.deepEqual(groupId(change.before), source)
+    assert.deepEqual(groupId(change.after), expected)
     writeFileSync(file, text)
   }
+}
+
+test("外键来源与目标主键分别追溯，返回 UUID 不表示读取了目标表", t => {
+  checkGroupReference(t, { app: "apps/runs", model: "GroupRun", operations: runs, aspect: "output" })
+})
+
+test("分页筛选追溯外键、目标模型和目标主键，同形换源只改变筛选来源", t => {
+  checkGroupReference(t, { app: "apps/reads", model: "Item", operations: [filtered], aspect: "filter" })
 })
 
 test("重新计算计划摘要也不能把跨模块字段、缺失或重复的主键当作外键目标", t => {
