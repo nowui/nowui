@@ -1,8 +1,9 @@
-//! 用本模型声明的完整唯一组证明单行。数据库实际保护由执行前准入另验。
-use crate::{Result, error, field, input};
+//! 完整唯一组保证每个输入至多命中一行。数据库实际保护由执行前准入另验。
+use super::MAX_ROWS;
+use crate::{Catalog, Result, error, field, input};
 use nowui_ir::{
-    BoundedQuery, FieldKind, KeyGroup, KeyPredicate, Model, Operation, ReadBound, SourceSpan,
-    UniqueMatch,
+    BoundedQuery, Direction, FieldKind, KeyGroup, KeyPredicate, Model, Operation, OrderBy,
+    ReadBound, SourceSpan, UniqueMatch,
 };
 use std::collections::HashSet;
 
@@ -18,7 +19,7 @@ fn match_group<'a>(
     span: &SourceSpan,
 ) -> Result<&'a KeyGroup> {
     if !(1..=32).contains(&keys.len()) {
-        return Err(error(span, "one 须匹配唯一组的全部 1 至 32 个键字段"));
+        return Err(error(span, "须匹配唯一组的全部 1 至 32 个键字段"));
     }
     if let Some(KeyPredicate::IsNull {
         field_id,
@@ -76,16 +77,22 @@ fn match_group<'a>(
     Ok(group)
 }
 
-pub fn compile(model: &Model, request: &input::Contract, query: &input::One) -> Result<ReadBound> {
+fn bind_keys(
+    model: &Model,
+    request: &input::Contract,
+    terms: &[input::UniqueInput],
+    predicate: Option<&KeyPredicate>,
+    where_span: &SourceSpan,
+) -> Result<(Vec<UniqueMatch>, SourceSpan)> {
     if model.unique.is_empty() {
         return Err(error(
-            &query.where_span,
-            "当前模型没有声明可用于 one 的唯一组，请按完整主键读取",
+            where_span,
+            "当前模型没有声明唯一组，请按完整主键读取",
         ));
     }
     let mut keys = Vec::new();
     let mut used = HashSet::new();
-    for term in &query.keys {
+    for term in terms {
         if term.field != term.input {
             return Err(error(&term.input_span, "唯一键须直接比较同名请求字段"));
         }
@@ -109,6 +116,18 @@ pub fn compile(model: &Model, request: &input::Contract, query: &input::One) -> 
             source_span: source.span.clone(),
         });
     }
+    let group = match_group(model, &keys, predicate, where_span)?;
+    request.check_used(&used)?;
+    keys.sort_by_key(|key| {
+        group
+            .fields
+            .iter()
+            .position(|member| member.field_id == key.field_id)
+    });
+    Ok((keys, group.span.clone()))
+}
+
+pub fn compile(model: &Model, request: &input::Contract, query: &input::One) -> Result<ReadBound> {
     let predicate = if let Some(test) = &query.predicate {
         let column = field(model, &test.field, &test.field_span)?;
         Some(KeyPredicate::IsNull {
@@ -119,20 +138,85 @@ pub fn compile(model: &Model, request: &input::Contract, query: &input::One) -> 
     } else {
         None
     };
-    let group = match_group(model, &keys, predicate.as_ref(), &query.where_span)?;
-    request.check_used(&used)?;
-    keys.sort_by_key(|key| {
-        group
-            .fields
-            .iter()
-            .position(|member| member.field_id == key.field_id)
-    });
+    let (keys, group_span) = bind_keys(
+        model,
+        request,
+        &query.keys,
+        predicate.as_ref(),
+        &query.where_span,
+    )?;
     Ok(ReadBound::UniqueOne {
         keys,
         predicate,
-        group_span: group.span.clone(),
+        group_span,
         where_span: query.where_span.clone(),
     })
+}
+
+fn check_array(items: &str, min: u32, max: u32, span: &SourceSpan) -> Result<()> {
+    if !crate::valid_name(items) || !(1..=MAX_ROWS).contains(&max) || min > max {
+        return Err(error(
+            span,
+            "复合键数组须有合法名称和 1 至 100 的上限，下限可为零且不能超过上限",
+        ));
+    }
+    Ok(())
+}
+
+fn check_width(count: usize, condition: &SourceSpan) -> Result<()> {
+    if !(2..=32).contains(&count) {
+        return Err(error(
+            condition,
+            "复合键集合须在同一项中比较完整的 2 至 32 个键字段",
+        ));
+    }
+    Ok(())
+}
+
+pub fn compile_set(
+    catalog: &Catalog,
+    model: &Model,
+    request: &input::Contract,
+    set: &input::UniqueSet,
+) -> Result<ReadBound> {
+    let parameter = request.parameter(&set.items, &set.items_span)?;
+    let array = parameter
+        .array
+        .as_ref()
+        .filter(|_| !parameter.optional && request.fields.len() == 1)
+        .ok_or_else(|| error(&parameter.span, "复合键集合只接受一个必填的具名请求行数组"))?;
+    let max_items = array.max_items.unwrap_or(MAX_ROWS);
+    check_array(&set.items, array.min_items, max_items, &parameter.span)?;
+    check_width(set.keys.len(), &set.where_span)?;
+    let row = catalog.contract(&array.row, "Request", &parameter.span)?;
+    let (keys, group_span) = bind_keys(model, row, &set.keys, None, &set.where_span)?;
+    Ok(ReadBound::UniqueSet {
+        items: set.items.clone(),
+        items_span: set.items_span.clone(),
+        min_items: array.min_items,
+        max_items,
+        keys,
+        group_span,
+        where_span: set.where_span.clone(),
+    })
+}
+
+pub fn check_set_order(model: &Model, order: &[OrderBy], site: &SourceSpan) -> Result<()> {
+    let [term] = order else {
+        return Err(error(
+            order.first().map_or(site, |t| &t.span),
+            "复合键集合只支持一项本表主键升序",
+        ));
+    };
+    let key = &term.field;
+    if key.model != model.name
+        || key.via.is_some()
+        || term.direction != Direction::Asc
+        || field(model, &key.field, &key.span)?.kind != FieldKind::PrimaryKey
+    {
+        return Err(error(&term.span, "复合键集合须按本表主键升序读取"));
+    }
+    Ok(())
 }
 
 fn contains(outer: &SourceSpan, inner: &SourceSpan) -> bool {
@@ -143,25 +227,74 @@ fn contains(outer: &SourceSpan, inner: &SourceSpan) -> bool {
 }
 
 pub fn check_plan(model: &Model, op: &Operation, query: &BoundedQuery) -> Result<()> {
-    let ReadBound::UniqueOne {
-        keys,
-        predicate,
-        group_span,
-        where_span,
-    } = &query.bound
-    else {
-        return Ok(());
+    let (keys, predicate, group_span, where_span) = match &query.bound {
+        ReadBound::UniqueOne {
+            keys,
+            predicate,
+            group_span,
+            where_span,
+        } => {
+            if !query.order_by.is_empty() || query.result_max_items.is_some() {
+                return Err(error(&op.execute, "按唯一组读取单行时不接受排序或列表容量"));
+            }
+            (keys, predicate.as_ref(), group_span, where_span)
+        }
+        ReadBound::UniqueSet {
+            items,
+            items_span,
+            min_items,
+            max_items,
+            keys,
+            group_span,
+            where_span,
+        } => {
+            check_array(items, *min_items, *max_items, items_span)?;
+            check_width(keys.len(), where_span)?;
+            check_set_order(model, &query.order_by, &op.execute)?;
+            if !query
+                .result_max_items
+                .is_some_and(|n| (*max_items..=MAX_ROWS).contains(&n))
+            {
+                return Err(error(
+                    &query.result_span,
+                    "复合键结果容量须覆盖全部请求项且不能超过 100",
+                ));
+            }
+            if !contains(where_span, items_span)
+                || where_span.start != items_span.start
+                || keys
+                    .iter()
+                    .any(|k| k.span.start <= items_span.end || k.span.end >= where_span.end)
+            {
+                return Err(error(
+                    items_span,
+                    "复合键数组与同项等值须属于同一次 some 调用",
+                ));
+            }
+            (keys, None, group_span, where_span)
+        }
+        _ => return Ok(()),
     };
-    super::check_result_name(&query.result, &query.result_span)?;
-    if !op.service_calls.is_empty()
-        || !query.order_by.is_empty()
-        || query.result_max_items.is_some()
-        || query.projection.is_empty()
-        || query.projection.len() > 32
+    check_projection(model, op, query)?;
+    let group = match_group(model, keys, predicate, where_span)?;
+    if group.span != *group_span
+        || !group
+            .fields
+            .iter()
+            .map(|k| &k.field_id)
+            .eq(keys.iter().map(|k| &k.field_id))
     {
+        return Err(error(group_span, "唯一组的声明位置或成员顺序与模型不符"));
+    }
+    check_positions(op, keys, predicate, where_span)
+}
+
+fn check_projection(model: &Model, op: &Operation, query: &BoundedQuery) -> Result<()> {
+    super::check_result_name(&query.result, &query.result_span)?;
+    if !op.service_calls.is_empty() || query.projection.is_empty() || query.projection.len() > 32 {
         return Err(error(
             &op.execute,
-            "唯一组读取只支持本模型直接返回单行或 null",
+            "唯一组读取须由根操作直接投影本模型的 1 至 32 个字段",
         ));
     }
     let mut names = HashSet::new();
@@ -179,22 +312,21 @@ pub fn check_plan(model: &Model, op: &Operation, query: &BoundedQuery) -> Result
         }
         field(model, &source.field, &source.span)?;
     }
-    let group = match_group(model, keys, predicate.as_ref(), where_span)?;
-    if group.span != *group_span
-        || !group
-            .fields
-            .iter()
-            .map(|k| &k.field_id)
-            .eq(keys.iter().map(|k| &k.field_id))
-    {
-        return Err(error(group_span, "唯一组的声明位置或成员顺序与模型不符"));
-    }
+    Ok(())
+}
+
+fn check_positions(
+    op: &Operation,
+    keys: &[UniqueMatch],
+    predicate: Option<&KeyPredicate>,
+    where_span: &SourceSpan,
+) -> Result<()> {
     if where_span.file != op.execute.file
         || op.span.file != op.execute.file
         || where_span.end > op.execute.start
         || (keys.len() == 1 && predicate.is_none() && keys[0].span != *where_span)
     {
-        return Err(error(where_span, "唯一键条件须属于本次 one 读取"));
+        return Err(error(where_span, "唯一键条件须属于本次读取"));
     }
     for key in keys {
         if !contains(where_span, &key.span)

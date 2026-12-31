@@ -191,6 +191,7 @@ pub struct BoundedQuery {
 pub enum ReadBound {
     One(One),
     KeySet { key: Assignment },
+    UniqueSet(UniqueSet),
     Limit { limit: u32, span: SourceSpan },
 }
 
@@ -199,6 +200,15 @@ pub enum ReadBound {
 pub struct One {
     pub keys: Vec<UniqueInput>,
     pub predicate: Option<IsNull>,
+    pub where_span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UniqueSet {
+    pub items: String,
+    pub items_span: SourceSpan,
+    pub keys: Vec<UniqueInput>,
     pub where_span: SourceSpan,
 }
 

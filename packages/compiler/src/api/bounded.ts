@@ -10,12 +10,12 @@ function invokes(node: ts.Node, name: string) {
     node.expression.name.text === name
 }
 
-function oneBound(reader: Reader, body: ts.Expression, row: ts.Identifier, input: ts.Identifier) {
+function equalities(reader: Reader, body: ts.Expression, row: ts.Identifier, input: ts.Identifier) {
   const keys = []
   let predicate
   for (const term of conjuncts(body)) {
     check(ts.isBinaryExpression(term) && term.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken,
-      term, "one 只支持完整键与请求字段的严格等值及适用的空值条件")
+      term, "请用严格等值比较当前行与同一项的全部键字段")
     const field = reader.member(term.left, row)
     const comparison = { field, span: location(term), fieldSpan: location(term.left) }
     if (term.right.kind === ts.SyntaxKind.NullKeyword) {
@@ -26,8 +26,16 @@ function oneBound(reader: Reader, body: ts.Expression, row: ts.Identifier, input
       keys.push({ ...comparison, input: reader.member(term.right, input), inputSpan: location(term.right) })
     }
   }
-  // 单项等值也可能命中声明的唯一组。保留原位置，交给模型校验判定。
-  return { kind: "one", keys, predicate, whereSpan: location(body) }
+  return { keys, predicate }
+}
+
+function setBound(reader: Reader, body: ts.Expression, row: ts.Identifier, input: ts.Identifier) {
+  const some = method(body, "some", 1)
+  const items = reader.member(some.receiver, input)
+  const item = arrow(some.args[0]!, 1)
+  const { keys, predicate } = equalities(reader, item.body, row, item.params[0]!)
+  check(!predicate, item.body, "复合键集合只支持同一项内完整的无条件唯一键等值")
+  return { kind: "uniqueSet", items, itemsSpan: location(some.receiver), keys, whereSpan: location(body) }
 }
 
 function readChain(reader: Reader, expression: ts.Expression, input: ts.Identifier | undefined) {
@@ -54,13 +62,17 @@ function readChain(reader: Reader, expression: ts.Expression, input: ts.Identifi
 
   const order = ordered(reader, end.receiver)
   check(input && invokes(order.source, "where"), order.source,
-    "one 需要完整主键或唯一键等值条件，list 需要有限主键集合或稳定排序后的 limit")
+    "one 需要完整主键或唯一键等值条件，list 需要有界键集合或稳定排序后的 limit")
   const where = method(order.source, "where", 1)
   const { model, row } = select(reader, where.receiver)
   const { params, body } = arrow(where.args[0]!, 1)
   const query = { kind: "boundedQuery", model, selected: row, orderBy: order.bind(model), execute: end.span }
-  if (one) return { ...query, bound: oneBound(reader, body, params[0]!, input) }
-  check(invokes(body, "includes"), body, "list 需要按有界的输入主键集合筛选")
+  if (one) {
+    const bound = { kind: "one", ...equalities(reader, body, params[0]!, input), whereSpan: location(body) }
+    return { ...query, bound }
+  }
+  if (invokes(body, "some")) return { ...query, bound: setBound(reader, body, params[0]!, input) }
+  check(invokes(body, "includes"), body, "主键集合用 includes，复合唯一键须在同一次 some 内逐列比较")
   const includes = method(body, "includes", 1)
   const key = {
     field: reader.member(includes.args[0]!, params[0]!), input: reader.member(includes.receiver, input),
