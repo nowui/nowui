@@ -15,8 +15,7 @@ mod query;
 mod service;
 mod variant;
 
-use nowui_ir::{ApiPlan, Field, InputConstraint, Model, SourceSpan};
-use sha2::{Digest, Sha256};
+use nowui_ir::{ApiPlan, Field, InputConstraint, Model, SourceSpan, digest};
 use std::collections::{HashMap, HashSet};
 
 use diagnostic::error;
@@ -156,30 +155,16 @@ pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, Failure> {
             .unwrap_or_default();
         Failure::source(*diagnostic, lines)
     })?;
-    plan.build_id = digest(&plan).map_err(Failure::tool)?;
+    plan.build_id = plan.compute_build_id().map_err(Failure::tool)?;
     Ok(plan)
-}
-
-fn digest(value: &impl serde::Serialize) -> std::result::Result<String, String> {
-    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
-    use std::fmt::Write;
-    let mut id = String::new();
-    for byte in Sha256::digest(bytes) {
-        write!(id, "{byte:02x}").map_err(|e| e.to_string())?;
-    }
-    Ok(id)
 }
 
 pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
     let mut plan: ApiPlan = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    let id = std::mem::take(&mut plan.build_id);
-    if digest(&plan)? != id {
-        return Err("计划与 buildId 不匹配，不能用于比较".into());
-    }
+    plan.verify_build_id()?;
     for model in &plan.models {
         model::check_model(model).map_err(|diagnostic| diagnostic.message)?;
     }
     constraint::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
-    plan.build_id = id;
     Ok(plan)
 }

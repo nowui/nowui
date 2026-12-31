@@ -4,6 +4,7 @@
 mod aggregate;
 mod assembly;
 mod bounded;
+mod digest;
 mod grouped;
 mod writes;
 
@@ -12,6 +13,7 @@ pub use assembly::{
     Application, Assembly, GroupMember, ImportSite, OperationGroup, Package, ServiceCall,
 };
 pub use bounded::{BoundedQuery, ReadBound};
+pub use digest::digest;
 pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
 };
