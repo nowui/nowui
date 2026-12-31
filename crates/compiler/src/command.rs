@@ -126,16 +126,34 @@ pub fn delete(
     let input = batch(catalog, op, &deletion.items, &deletion.span)?;
     let mut used = HashSet::new();
     let (key, version) = guards(model, input.row, &deletion.guards, &mut used, &op.execute)?;
-    input.row.check_used(&used)?;
-    Ok(Delete {
+    let lock = if let Some(call) = &deletion.lock {
+        let parameter = input.row.parameter(&call.input, &call.input_span)?;
+        used.insert(&parameter.name);
+        Some(crate::delete_lock::compile(
+            catalog,
+            model,
+            parameter,
+            &deletion.items,
+            call,
+        )?)
+    } else {
+        None
+    };
+    let delete = Delete {
         model: model.name.clone(),
         items: deletion.items.clone(),
         min_items: input.min,
         max_items: input.max,
         key,
         version,
+        lock,
         span: deletion.span.clone(),
-    })
+    };
+    if let Some(lock) = delete.lock.as_deref() {
+        crate::delete_lock::check(model, &delete, lock, &op.span, &op.execute)?;
+    }
+    input.row.check_used(&used)?;
+    Ok(delete)
 }
 
 // 源码编译和候选提取共用赋值范围。只检查当前列涉及的币种关系。

@@ -1,6 +1,6 @@
 import type { SourceSpan } from "@nowui/compiler"
 import { requestInput } from "./constraints.js"
-import { count, list, location, record, text } from "./evidence.js"
+import { count, list, location, only, publicName, record, text } from "./evidence.js"
 import { constantCondition } from "./grouped.js"
 import { spanKey } from "./locations.js"
 import type { ApiUse, model, OperationOrigin } from "./operation.js"
@@ -67,39 +67,109 @@ export function isPrecondition(use: ApiUse) {
   return use.path === statePath
 }
 
-/** 状态与键、旧版本一起参与 where。三项可换序，不能指向赋值或彼此的位置。 */
-export function updatePrecondition(raw: unknown, base: Model, origin: OperationOrigin,
-  batch: ReturnType<typeof batchCommand>["batch"], uses: ApiUse[]) {
-  const state = constantCondition(raw, base, statePath)
-  if (state.field.kind !== "boolean") throw new Error("更新前置条件只能比较本模型的非空布尔列和布尔常量")
-  state.permission = "filter"
+type Batch = ReturnType<typeof batchCommand>["batch"]
+
+function ordered(first: SourceSpan, ...rest: SourceSpan[]) {
+  let end = 0
+  for (const span of [first, ...rest]) {
+    if (span.file !== first.file || span.start < end || span.start >= span.end) return false
+    end = span.end
+  }
+  return true
+}
+
+// 键、旧版本和可能的状态比较可换序，不能指向赋值或彼此的位置。
+function checkBatchSites(origin: OperationOrigin, batch: Batch, uses: ApiUse[], state?: SourceSpan) {
   const set: SourceSpan[] = []
-  const guards = [state.span]
+  const guards = state ? [state] : []
   for (const { role, span, input } of uses) {
     if (!input || input.span.file !== span.file || input.span.start <= span.start ||
       input.span.start >= input.span.end || input.span.end !== span.end) {
-      throw new Error("更新的赋值和键版本比较须分别定位到原输入")
+      throw new Error("赋值和键版本比较须分别定位到原输入")
     }
     if (role === "write") set.push(span)
     else guards.push(span)
   }
   if (batch.minItems < 1 || batch.maxItems > 100 || batch.minItems > batch.maxItems || set.length > 32) {
-    throw new Error("带前置条件的更新只支持 1 至 100 项、最多 32 个赋值")
+    throw new Error("集合写入只支持 1 至 100 项、最多 32 个赋值")
   }
   guards.sort((a, b) => a.start - b.start)
-  let end = 0
-  for (const span of [origin.span, batch.span, ...set, ...guards, origin.execute]) {
-    if (span.file !== origin.span.file || span.start < end || span.start >= span.end) {
-      throw new Error("前置条件与主键、旧版本须分别位于本次赋值之后和执行之前")
-    }
-    end = span.end
+  if (!ordered(origin.span, batch.span, ...set, ...guards, origin.execute)) {
+    throw new Error("主键、旧版本和前置条件须分别位于本次集合与赋值之后、执行之前")
   }
+}
+
+export function updatePrecondition(raw: unknown, base: Model, origin: OperationOrigin, batch: Batch, uses: ApiUse[]) {
+  const state = constantCondition(raw, base, statePath)
+  if (state.field.kind !== "boolean") throw new Error("更新前置条件只能比较本模型的非空布尔列和布尔常量")
+  state.permission = "filter"
+  checkBatchSites(origin, batch, uses, state.span)
   const field = state.reference
   if (!field || field.file !== state.span.file || field.start !== state.span.start ||
     field.start >= field.end || field.end >= state.span.end) {
     throw new Error("前置条件的原列须位于比较左侧")
   }
   return state
+}
+
+/** 请求行提供候选键。声明说明要保护哪个资源，无法证明实际归属和获锁。 */
+export function deleteLock(raw: unknown, models: ReadonlyMap<string, Model>, origin: OperationOrigin,
+  batch: Batch, uses: ApiUse[]) {
+  const lock = record(raw)
+  only(lock, ["id", "name", "slot", "mode", "keyName", "key", "foreignKey", "input",
+    "declarationSpan", "callSpan", "itemsSpan", "inputSpan", "lockedSpan"])
+  const id = text(lock.id)
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id) ||
+    lock.mode !== "exclusive") throw new Error("删除锁须有永久身份并使用排他模式")
+
+  function reference(raw: unknown) {
+    const ref = record(raw)
+    only(ref, ["model", "field", "via", "span"])
+    const field = models.get(text(ref.model))?.fields.get(text(ref.field))
+    if (!field || ref.via !== null || field.nullable || field.moduleId !== origin.moduleId) {
+      throw new Error("锁键须来自同一模块的直接非空字段")
+    }
+    return { field, span: location(ref.span) }
+  }
+  const key = reference(lock.key)
+  const foreignKey = reference(lock.foreignKey)
+  const from = foreignKey.field
+  const to = key.field
+  const input = publicName(lock.input)
+  const keyName = publicName(lock.keyName)
+  if (from.modelId !== origin.model.id || from.kind !== "reference" || to.kind !== "primaryKey" ||
+    from.targetKey?.modelId !== to.modelId || from.targetKey.fieldId !== to.id ||
+    input !== from.name || uses.some(use => use.field.nullable || use.input?.name === input)) {
+    throw new Error("锁参数须由本次删除原项的外键直接映射到对应主键")
+  }
+
+  checkBatchSites(origin, batch, uses)
+  const declarationSpan = location(lock.declarationSpan)
+  const callSpan = location(lock.callSpan)
+  const itemsSpan = location(lock.itemsSpan)
+  const inputSpan = location(lock.inputSpan)
+  const lockedSpan = location(lock.lockedSpan)
+  if (!ordered(origin.span, callSpan, lockedSpan, batch.span) || !ordered(itemsSpan, inputSpan) ||
+    itemsSpan.file !== callSpan.file || itemsSpan.start <= callSpan.start || inputSpan.end >= callSpan.end) {
+    throw new Error("锁键映射须在锁调用内，调用先于第二形参和删除")
+  }
+  const source = foreignKey.span
+  if (!ordered(declarationSpan, key.span) || !ordered(source) ||
+    declarationSpan.file === origin.span.file && declarationSpan.start < origin.execute.end && origin.span.start < key.span.end ||
+    source.file === origin.span.file && source.start < origin.execute.end && origin.span.start < source.end ||
+    source.file === declarationSpan.file && source.start < key.span.end && declarationSpan.start < source.end) {
+    throw new Error("锁声明、请求外键与删除操作的源码位置不能相互冒用")
+  }
+  return {
+    status: "declared" as const, moduleId: origin.moduleId, id, name: publicName(lock.name),
+    mode: "exclusive" as const, slot: publicName(lock.slot), keyName, key, foreignKey,
+    input: { items: batch.items, name: input, span: inputSpan, optional: false as const },
+    requirements: {
+      rows: [from.modelId, to.modelId], delete: from.modelId,
+      filter: [...uses.map(use => use.field.id), from.id, to.id], join: [from.id, to.id],
+    },
+    declarationSpan, callSpan, itemsSpan, lockedSpan,
+  }
 }
 
 /** 下标只在当前计划内有效。分支名称来自声明，条件与两个执行点分别定位。 */
@@ -118,6 +188,7 @@ export function variantCommand(action: Record<string, unknown>, models: Readonly
   const uses: ApiUse[] = []
   const branches = declared.map((raw, index) => {
     const command = record(raw.command)
+    if (command.lock !== undefined) throw new Error("互斥分支不支持锁声明")
     if (command.precondition !== undefined) throw new Error("互斥分支不支持更新前置条件")
     if (command.model !== base.origin.name || command.recovery !== null) {
       throw new Error("两支须更新同一模型且不能声明回执")

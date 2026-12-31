@@ -44,7 +44,7 @@ fn read_file(path: &OsStr) -> Result<Vec<u8>, Failure> {
 }
 
 fn read_plan(path: &OsStr) -> Result<nowui_ir::ApiPlan, Failure> {
-    nowui_compiler::read_plan(&read_file(path)?).map_err(Failure::configuration)
+    nowui_compiler::read_plan(&read_file(path)?)
 }
 
 fn read_scope(path: &OsStr) -> Result<nowui_compiler::candidate::Scope, Failure> {

@@ -185,6 +185,12 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - 派生值的 `keySource` 指向父项下标和生成主键的字段身份。路径已核实且没有对应语句时为 not-executed。没有路径依据时报告缺口。
 - `matched` 为 true 表示该项已核对。只有完整返回的行都已核对，才能把其余项标为 false。驱动未读完或核对中断时，未确认的项为 null。命中后可能整批回滚，提交未知时不重发。
 
+### 从删除项查共同锁
+
+按 `lockId` 查锁声明及使用它的操作，按外键身份查哪些原项提供了候选键。同一目标主键可以对应多个外键角色。核对 `action.lock` 时，要同时确认源外键和目标主键。声明只说明计划保护什么，批准范围须沿同版核验报告的 `deleteLocks` 独立确认。
+
+按原项分别查 `lockCheck` 的归属匹配、`lockAcquire` 的父资源及 `delete` 的锁后匹配。前两步都命中，删除仍可能未命中。只有结合删除命中和根事务提交结果才能确认实际删除。记录缺失时保留未知。
+
 ### 从命令结果查来源和提交前核验
 
 有输出的根命令用 `result` 给出数组名、容量、声明位置 `span` 和返回位置 `returnSpan`。沿 `uses[].resultName` 找到对应数组，`output` 标明行内公开字段名。用模型和字段身份查 `resultSites` 可从原列反查这些用途。

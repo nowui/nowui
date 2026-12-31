@@ -291,6 +291,18 @@ target/debug/nowui-server explain plan.json private.json grants.json "$identity"
 
 执行记录只在识别分支后写入 `branchIndex`，从 0 开始指向同版操作的 `branches`。已定位到具体错误项时，`invalidInputIndex` 指向本支原数组的下标。权限拒绝、版本冲突和整组错误不推断错项。`inputIndexes`、`matchedIndexes` 同样使用原数组下标。记录不含判别值或业务行值。独立更新采样只估算已选分支的 SQL。
 
+## 集合删除的父资源锁
+
+在绑定构建、写库和目标 schema 的受限配置中，用 `deleteLocks` 单独核准每个带锁操作。每项包含 `operationId`、`lockId`、`mode`、`modelId`、`foreignKeyId`、`parentModelId` 和 `parentKeyId`。模式只允许 `exclusive`。角色不符、缺项、重复、多余或同模型还有未受保护的已选写入口时，阻止装载。
+
+同一授权须覆盖两表的行范围、子表删除、子表主键和旧版本的筛选，以及外键和父主键两端的筛选与关联。执行器在同一 `READ COMMITTED` 事务内分三步完成。
+
+1. `lockCheck` 按原项核对主键、旧版本与候选外键。全部匹配后才申请锁。
+2. `lockAcquire` 对父键去重，按父主键升序锁定对应资源行。`resourceInputIndexes` 按资源首次出现的次序列出原项，`acquiredResourceIndexes` 记录实际取得的资源下标。
+3. `delete` 在获得全部锁后用一条新语句再次同时匹配主键、旧版本和真实外键。漏掉任何一项都要整批回滚。
+
+保护范围限于本次核对的写库和已选入口。未覆盖的其他写者和集合版本仍需独立核实，不能据此开放整组替换。
+
 ## 主子创建和按版本删除
 
 独立写入应用也只使用原有 `POST /api/{operationId}`，一次操作一个授权。以下约定限隔离联调，尚未提供跨进程回执核对能力。提交结果未知时不能重发，也不能据此发布承诺恢复的应用。
@@ -299,4 +311,4 @@ target/debug/nowui-server explain plan.json private.json grants.json "$identity"
 - 创建操作的授权需要 `rows: {}`、`create: ["Group","Item"]`、`read: ["Group.groupId"]`、`join: ["Group.groupId","Item.groupId"]`。`write` 需要 `Group.groupName`、`Group.treePath`、`Item.groupId`、`Item.itemName`、`Item.quantity` 及实际提供的 `Item.enabled`、`Item.memo`、`Item.adjustment`、`Item.reviewed`。生成的主键和版本不能由输入赋值。
 - 删除示例的 `items` 数组逐项提供 `itemId` 和旧 `version`。操作授权需要 `delete: ["Item"]`、`rows.Item` 中的获准主键以及 `filter: ["Item.itemId","Item.version"]`。成功返回 204，重复目标拒绝，漏匹配时整批回滚。
 - 创建的 `inputCount` 为父子合计。`inputPaths` 先列出每个父项 `[i]`，再按父项和子项输入顺序列出 `[i,j]`。上例为 `[[0],[1],[0,0]]`。语句的 `inputIndexes` 和 `matchedIndexes` 都指向这张表，不记录实际键。删除直接按原项下标记录。
-- `insertParent` 和 `insertChild` 的 `columns` 依次为生成的主键、路径或外键、按声明顺序实际赋值的字段。缺项留给创建默认值，显式空值、零和假值参与对应列写入。分组数为父子合计的实际列组合数。创建结果数为交付的父键数。`delete` 的列依次为主键和版本。
+- `insertParent` 和 `insertChild` 的 `columns` 依次为生成的主键、路径或外键、按声明顺序实际赋值的字段。缺项留给创建默认值，显式空值、零和假值参与对应列写入。分组数为父子合计的实际列组合数。创建结果数为交付的父键数。普通 `delete` 的列依次为主键和版本，带父资源锁的删除还会核对原外键。

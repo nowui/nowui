@@ -188,7 +188,7 @@ fn check_values(model: &Model, field: &Field) -> Result<()> {
 }
 
 // 读取已保存计划时也要核实声明身份和外键闭包。摘要一致不能证明目标主键存在。
-pub fn check_plan(plan: &ApiPlan) -> Result<()> {
+pub fn check_plan(plan: &ApiPlan) -> Result<HashSet<String>> {
     let mut ids = HashSet::new();
     let mut tables = HashSet::new();
     let models: HashSet<_> = plan
@@ -220,7 +220,7 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
         }
         check_model(model)?;
     }
-    Ok(())
+    Ok(ids)
 }
 
 fn check_model(model: &Model) -> Result<()> {

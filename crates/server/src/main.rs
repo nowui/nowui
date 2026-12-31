@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use nowui_ir::ApiPlan;
-use nowui_runtime::api::{Api, Database, Grant, Trace};
+use nowui_runtime::api::{Api, Database, DeleteLockApproval, Grant, Trace};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
@@ -19,6 +19,8 @@ struct Settings {
     port: u16,
     database: Database,
     build_id: String,
+    #[serde(default)]
+    delete_locks: Vec<DeleteLockApproval>,
     tokens: HashMap<String, String>,
 }
 
@@ -110,6 +112,7 @@ async fn main() -> Result<(), &'static str> {
         && extra.len() == 1
         && plan.operations.is_empty()
         && plan.models.is_empty()
+        && settings.delete_locks.is_empty()
         && plan
             .assembly
             .groups
@@ -119,7 +122,8 @@ async fn main() -> Result<(), &'static str> {
         eprintln!("应用未选用操作，无需建表或监听端口");
         return Ok(());
     }
-    let api = Api::new(plan, settings.database).map_err(|_| "计划或数据库配置无效")?;
+    let api = Api::new(plan, settings.database, settings.delete_locks)
+        .map_err(|_| "计划、锁批准或数据库配置无效")?;
     if mode == "verify" && extra.is_empty() {
         let report = api
             .verify()

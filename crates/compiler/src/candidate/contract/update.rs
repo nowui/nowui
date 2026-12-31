@@ -111,6 +111,9 @@ pub(in crate::candidate) fn delete<'a>(
     deletion: &'a Delete,
     scope: &Selection,
 ) -> Result<Contract<'a>, String> {
+    if deletion.lock.is_some() {
+        return Err("当前客户端候选不支持带参数锁的删除".into());
+    }
     let model = confirmation_model(plan, op, &deletion.model, scope)?;
     if !public_name(&deletion.items)
         || !command::valid_batch(deletion.min_items, deletion.max_items)

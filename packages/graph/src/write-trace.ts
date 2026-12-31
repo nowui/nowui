@@ -1,6 +1,7 @@
 import type { creation } from "./creation.js"
 import type { VariantBranch } from "./command.js"
 import type { currencyCheck } from "./currency-trace.js"
+import type { LockStages } from "./lock-trace.js"
 import type { ApiUse, operation } from "./operation.js"
 
 type Creation = ReturnType<typeof creation>["creation"]
@@ -42,7 +43,7 @@ export function writeColumns(target: ReturnType<typeof operation>, kind: string,
     if (branch && omitted.length) return null
     return { paths: fields.map(u => u.path), omitted, execute: branch?.execute ?? target.origin.execute }
   }
-  if (kind === "delete" && target.origin.kind === "delete") {
+  if (kind === "delete" && target.origin.kind === "delete" && !target.lock) {
     if (columns.length !== target.uses.length || target.uses.some((u, i) => u.field.name !== columns[i])) return null
     return { paths: target.uses.map(u => u.path), execute: target.origin.execute }
   }
@@ -74,6 +75,7 @@ export function writeItem(
   path: readonly number[], total: number, paths: number[][] | undefined,
   statements: Statement[], outcome: string, uses: ApiUse[],
   preRead?: ReturnType<typeof currencyCheck>,
+  locked?: LockStages,
 ) {
   const index = paths
     ? paths.findIndex(p => p.length === path.length && p.every((value, i) => value === path[i]))
@@ -83,6 +85,7 @@ export function writeItem(
   const statement = statements[statementIndex]
   const origin = {
     inputIndex: index,
+    ...(locked && { lock: locked.item(index) }),
     ...(paths && path.length === 2 && { parentInputIndex: path[0] }),
     ...(uses.some(use => use.currencyRead) && { currencyCheck: preRead?.item(index) ?? null }),
   }
@@ -99,7 +102,7 @@ export function writeItem(
         : use.keySource ? "derived-key" : "generated-key",
     }))
   return {
-    kind: "write" as const, ...origin, statementIndex: preRead ? statementIndex + 1 : statementIndex, fields,
+    kind: "write" as const, ...origin, statementIndex: statementIndex + (locked?.stages.length ?? (preRead ? 1 : 0)), fields,
     matched: verified || complete ? verified : null,
     effect: outcome === "committed" ? "committed" : outcome === "rolledBack" ? "rolledBack" : "unknown",
   }

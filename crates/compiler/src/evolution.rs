@@ -768,6 +768,23 @@ fn index(plan: &ApiPlan) -> Index {
                 ]);
             }
             Action::Delete(delete) => {
+                let mut required = vec![&delete.key.input, &delete.version.input];
+                if let Some(lock) = delete.lock.as_deref() {
+                    required.push(&lock.input);
+                    entry.properties.insert(
+                        "lock",
+                        json!({
+                            "moduleId": operation.module_id,
+                            "id": lock.id,
+                            "mode": lock.mode,
+                            "slot": lock.slot,
+                            "keyName": lock.key_name,
+                            "key": usage.reference(op, &lock.key.model, &lock.key),
+                            "input": lock.input,
+                            "foreignKey": usage.reference(op, &delete.model, &lock.foreign_key),
+                        }),
+                    );
+                }
                 let guard = [&delete.key, &delete.version].map(|item| {
                     json!({
                         "input": item.input,
@@ -777,8 +794,8 @@ fn index(plan: &ApiPlan) -> Index {
                 entry.properties.extend([
                     ("kind", json!("delete")),
                     ("model", json!(usage.models[delete.model.as_str()].id)),
-                    ("input", json!({"items":delete.items,"required":[delete.key.input, delete.version.input]})),
-                    ("limits", json!([delete.min_items,delete.max_items])),
+                    ("input", json!({"items":delete.items,"required":required})),
+                    ("limits", json!([delete.min_items, delete.max_items])),
                     ("guard", json!(guard)),
                 ]);
             }

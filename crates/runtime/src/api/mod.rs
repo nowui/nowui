@@ -9,6 +9,7 @@ mod create;
 mod cursor;
 mod db;
 mod decimal;
+mod delete_lock;
 mod explain;
 mod filter;
 mod grouped;
@@ -24,6 +25,7 @@ mod write;
 
 pub use access::Grant;
 pub use db::Database;
+pub use delete_lock::DeleteLockApproval;
 pub use protection::Report;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -86,6 +88,7 @@ fn primary_key(model: &Model) -> Result<&Field> {
 
 pub struct Api {
     plan: ApiPlan,
+    delete_locks: Vec<DeleteLockApproval>,
     pool: Pool,
     target: Arc<db::Target>,
     admission: RwLock<admission::State>,
@@ -93,8 +96,13 @@ pub struct Api {
 }
 
 impl Api {
-    pub fn new(plan: ApiPlan, database: Database) -> Result<Self> {
+    pub fn new(
+        plan: ApiPlan,
+        database: Database,
+        delete_locks: Vec<DeleteLockApproval>,
+    ) -> Result<Self> {
         setup::validate(&plan)?;
+        delete_lock::validate(&plan, &delete_locks)?;
         let max_bytes = (plan.max_request_bytes as usize).min(MAX_REQUEST_BYTES);
         let budget = BatchExecutor::new(BatchLimits {
             max_items: input::MAX_ITEMS,
@@ -106,6 +114,7 @@ impl Api {
         let (pool, target) = database.pool()?;
         Ok(Self {
             plan,
+            delete_locks,
             pool,
             target,
             admission: RwLock::new(admission::State::default()),
@@ -170,10 +179,8 @@ impl Api {
                     return self.write(batch, &admission, trace).await;
                 }
                 Action::Delete(command) => {
-                    let group = self.delete(command, grant, rows)?;
-                    return self
-                        .write(write::Batch::new(vec![group], None), &admission, trace)
-                        .await;
+                    let batch = self.delete(command, grant, rows)?;
+                    return self.write(batch, &admission, trace).await;
                 }
                 Action::Create(command) => {
                     let batch = create::prepare(&self.plan, command, grant, rows, trace)?;

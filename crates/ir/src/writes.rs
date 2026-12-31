@@ -1,8 +1,36 @@
 //! 写入计划按原项绑定输入。根操作持有授权和事务，分支没有独立入口。
 use super::{
-    Assignment, Command, FieldRef, InputConstraint, OrderBy, Projection, Recovery, SourceSpan,
+    Action, ApiPlan, Assignment, Command, FieldRef, InputConstraint, Operation, OrderBy,
+    Projection, Recovery, SourceSpan,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+fn invalid_sequence<'a>(sites: impl IntoIterator<Item = &'a SourceSpan>) -> Option<&'a SourceSpan> {
+    let mut sites = sites.into_iter();
+    let first = sites.next()?;
+    let mut end = 0;
+    for span in std::iter::once(first).chain(sites) {
+        if span.file.is_empty()
+            || span.file != first.file
+            || span.start < end
+            || span.start >= span.end
+        {
+            return Some(span);
+        }
+        end = span.end;
+    }
+    None
+}
+
+fn invalid_input_span(item: &Assignment) -> Option<&SourceSpan> {
+    let input = &item.input_span;
+    (input.file != item.span.file
+        || input.start <= item.span.start
+        || input.start >= input.end
+        || input.end != item.span.end)
+        .then_some(input)
+}
 
 impl Command {
     /// 三项比较允许换序，必须分别位于本次 set 之后、execute 之前。
@@ -14,31 +42,21 @@ impl Command {
         let state = self.precondition.as_deref()?;
         let mut guards = [&self.key.span, &self.version.span, &state.span];
         guards.sort_by_key(|span| span.start);
-        let mut end = 0;
-        for span in [declaration, &self.span]
+        let sites = [declaration, &self.span]
             .into_iter()
             .chain(self.set.iter().map(|item| &item.span))
             .chain(guards)
-            .chain([execute])
-        {
-            if span.file.is_empty()
-                || span.file != declaration.file
-                || span.start < end
-                || span.start >= span.end
-            {
-                return Some(span);
-            }
-            end = span.end;
+            .chain([execute]);
+        if let Some(span) = invalid_sequence(sites) {
+            return Some(span);
         }
-        for item in self.set.iter().chain([&self.key, &self.version]) {
-            let input = &item.input_span;
-            if input.file != item.span.file
-                || input.start <= item.span.start
-                || input.start >= input.end
-                || input.end != item.span.end
-            {
-                return Some(input);
-            }
+        if let Some(span) = self
+            .set
+            .iter()
+            .chain([&self.key, &self.version])
+            .find_map(invalid_input_span)
+        {
+            return Some(span);
         }
         let field = &state.field.span;
         if field.file != state.span.file
@@ -177,5 +195,142 @@ pub struct Delete {
     pub max_items: u32,
     pub key: Assignment,
     pub version: Assignment,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock: Option<Box<DeleteLock>>,
     pub span: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LockMode {
+    Exclusive,
+}
+
+/// 同一模块的锁声明及本次调用。候选键来自删除原项，实际归属和获锁须由执行端核实。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteLock {
+    pub id: String,
+    pub name: String,
+    pub slot: String,
+    pub mode: LockMode,
+    pub key_name: String,
+    /// 锁定义引用的父模型主键。
+    pub key: FieldRef,
+    /// 请求行复用的原表外键。指向同一父模型的不同外键有各自的身份。
+    pub foreign_key: FieldRef,
+    pub input: String,
+    pub declaration_span: SourceSpan,
+    pub call_span: SourceSpan,
+    pub items_span: SourceSpan,
+    pub input_span: SourceSpan,
+    pub locked_span: SourceSpan,
+}
+
+impl ApiPlan {
+    /// 仅核对本次选中的写入口。先收齐保护范围，再按选用顺序返回冲突入口及带锁删除。
+    pub fn delete_lock_conflict(&self) -> Option<(&Operation, &Operation)> {
+        let mut protected = HashMap::new();
+        for op in &self.operations {
+            if let Action::Delete(delete) = &op.action
+                && let Some(lock) = delete.lock.as_deref()
+            {
+                protected
+                    .entry((&op.module_id, &delete.model))
+                    .or_insert((op, lock));
+            }
+        }
+        if protected.is_empty() {
+            return None;
+        }
+        for op in &self.operations {
+            let provider = op
+                .service_calls
+                .last()
+                .map_or(&op.module_id, |call| &call.module_id);
+            let lookup = |model: &String| protected.get(&(provider, model)).copied();
+            let conflict = match &op.action {
+                Action::Delete(delete) => lookup(&delete.model).filter(|(_, expected)| {
+                    delete.lock.as_deref().is_none_or(|lock| {
+                        lock.id != expected.id
+                            || lock.foreign_key.field != expected.foreign_key.field
+                    })
+                }),
+                Action::Command(update) => lookup(&update.model),
+                Action::Create(create) => {
+                    lookup(&create.parent.model).or_else(|| lookup(&create.child.model))
+                }
+                Action::VariantCommand(variant) => variant
+                    .branches
+                    .iter()
+                    .find_map(|branch| lookup(&branch.command.model)),
+                Action::Query(_)
+                | Action::BoundedQuery(_)
+                | Action::AggregateQuery(_)
+                | Action::TotalQuery(_)
+                | Action::GroupedQuery(_) => None,
+            };
+            if let Some((owner, _)) = conflict {
+                return Some((op, owner));
+            }
+        }
+        None
+    }
+}
+
+impl Delete {
+    /// 映射位于锁调用内。执行参数、删除集合和两处匹配条件须依次来自同一根命令。
+    pub fn invalid_lock_span<'a>(
+        &'a self,
+        declaration: &'a SourceSpan,
+        execute: &'a SourceSpan,
+    ) -> Option<&'a SourceSpan> {
+        let lock = self.lock.as_deref()?;
+        let call = &lock.call_span;
+        let mut guards = [&self.key.span, &self.version.span];
+        guards.sort_by_key(|span| span.start);
+        let sites = [
+            declaration,
+            call,
+            &lock.locked_span,
+            &self.span,
+            guards[0],
+            guards[1],
+            execute,
+        ];
+        if let Some(span) = invalid_sequence(sites)
+            .or_else(|| invalid_input_span(&self.key))
+            .or_else(|| invalid_input_span(&self.version))
+            .or_else(|| invalid_sequence([&lock.items_span, &lock.input_span]))
+            .or_else(|| invalid_sequence([&lock.declaration_span, &lock.key.span]))
+        {
+            return Some(span);
+        }
+        if lock.items_span.file != call.file
+            || lock.items_span.start <= call.start
+            || lock.input_span.end >= call.end
+        {
+            return Some(call);
+        }
+        if lock.declaration_span.file.rsplit('/').next() != Some("locks.ts")
+            || lock.declaration_span.file == declaration.file
+                && lock.declaration_span.start < execute.end
+                && declaration.start < lock.key.span.end
+        {
+            return Some(&lock.declaration_span);
+        }
+        let source = &lock.foreign_key.span;
+        if source.file.is_empty()
+            || source.start >= source.end
+            || source.file == declaration.file
+                && source.start < execute.end
+                && declaration.start < source.end
+            || source.file == lock.key.span.file
+                && source.start < lock.key.span.end
+                && lock.declaration_span.start < source.end
+        {
+            return Some(source);
+        }
+        None
+    }
 }

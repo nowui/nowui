@@ -1,11 +1,12 @@
 mod currency;
+mod locked_delete;
 
 use nowui_ir::{
     Command, Comparison, Delete, Field, FieldKind, Model, PredicateValue, quote_identifier as quote,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use tokio_postgres::{Transaction, types::Type};
+use tokio_postgres::{IsolationLevel, Transaction, types::Type};
 
 use super::{
     Api, Error, Grant, Outcome, Result, Trace,
@@ -13,7 +14,9 @@ use super::{
     admission::Admission,
     command_result::Pending,
     db::{Bindings, BoundSql, TRANSACTION_TIME, json_value},
-    decimal, field, input, model,
+    decimal,
+    delete_lock::Relation,
+    field, input, model,
     trace::Statement,
 };
 
@@ -33,28 +36,40 @@ pub(super) struct Write {
     pub expected: Vec<Change>,
 }
 
+enum Work {
+    Groups {
+        currency: Option<Box<currency::Read>>,
+        groups: Vec<Write>,
+    },
+    LockedDelete(Box<locked_delete::Queries>),
+}
+
 pub(super) struct Batch<'a> {
-    currency: Option<currency::Read>,
-    groups: Vec<Write>,
+    work: Work,
     pub(super) result: Option<Pending<'a>>,
 }
 
 impl<'a> Batch<'a> {
     pub(super) fn new(groups: Vec<Write>, result: Option<Pending<'a>>) -> Self {
         Self {
-            currency: None,
-            groups,
+            work: Work::Groups {
+                currency: None,
+                groups,
+            },
             result,
         }
     }
 
     // EXPLAIN 和执行使用同一批 SQL。估算包含加锁读取，但不运行它。
-    pub(super) fn estimates(self) -> Vec<BoundSql> {
-        self.currency
+    pub(super) fn estimates(self) -> Result<Vec<BoundSql>> {
+        let Work::Groups { currency, groups } = self.work else {
+            return Err(Error::Plan);
+        };
+        Ok(currency
             .into_iter()
             .map(|read| read.query)
-            .chain(self.groups.into_iter().map(|group| group.query))
-            .collect()
+            .chain(groups.into_iter().map(|group| group.query))
+            .collect())
     }
 }
 
@@ -342,13 +357,20 @@ impl Api {
             });
         }
         Ok(Batch {
-            currency,
-            groups: writes,
+            work: Work::Groups {
+                currency: currency.map(Box::new),
+                groups: writes,
+            },
             result,
         })
     }
 
-    pub(super) fn delete(&self, cmd: &Delete, grant: &Grant, items: &[&str]) -> Result<Write> {
+    pub(super) fn delete(
+        &self,
+        cmd: &Delete,
+        grant: &Grant,
+        items: &[&str],
+    ) -> Result<Batch<'static>> {
         let table = model(&self.plan, &cmd.model)?;
         if !grant.delete.contains(&table.name) {
             return Err(Error::Forbidden);
@@ -358,6 +380,18 @@ impl Api {
         let version = field(table, &cmd.version.field)?;
         allow(&grant.filter, table, key)?;
         allow(&grant.filter, table, version)?;
+        let relation = cmd
+            .lock
+            .as_deref()
+            .map(|lock| Relation::resolve(&self.plan, table, lock))
+            .transpose()?;
+        let mut parents = Vec::new();
+        if let Some(scope) = &relation {
+            for (model, column) in [(table, scope.foreign), (scope.parent, scope.key)] {
+                allow(&grant.filter, model, column)?;
+                allow(&grant.join, model, column)?;
+            }
+        }
         let mut seen = HashSet::new();
         let mut expected = Vec::new();
         for (index, raw) in items.iter().enumerate() {
@@ -365,6 +399,12 @@ impl Api {
             let id = input::value(key, row.remove(&cmd.key.input).ok_or(Error::Input)?)?;
             let id = input::key(id.as_str().ok_or(Error::Input)?)?;
             let old = input::version(row.remove(&cmd.version.input).ok_or(Error::Input)?)?;
+            if let Some(scope) = &relation {
+                let raw = row.remove(&scope.foreign.name).ok_or(Error::Input)?;
+                let parent = input::value(scope.foreign, raw)?;
+                let parent = input::key(parent.as_str().ok_or(Error::Input)?)?;
+                parents.push(parent);
+            }
             if !row.is_empty() || !seen.insert(id) {
                 return Err(Error::Input);
             }
@@ -376,6 +416,17 @@ impl Api {
                 key: id,
                 version: old,
                 values: Vec::new(),
+            });
+        }
+        if let Some(scope) = relation {
+            let allowed = grant.keys(scope.parent)?;
+            if !parents.iter().all(|id| allowed.contains(id)) {
+                return Err(Error::Forbidden);
+            }
+            let queries = locked_delete::prepare(table, key, version, scope, expected, parents);
+            return Ok(Batch {
+                work: Work::LockedDelete(Box::new(queries)),
+                result: None,
             });
         }
         let mut args = Bindings::default();
@@ -398,14 +449,15 @@ impl Api {
             (0..items.len()).collect(),
             &args,
         );
-        Ok(Write {
+        let group = Write {
             query: BoundSql {
                 sql,
                 args,
                 statement,
             },
             expected,
-        })
+        };
+        Ok(Batch::new(vec![group], None))
     }
 
     pub(super) async fn write(
@@ -414,26 +466,40 @@ impl Api {
         admission: &Admission,
         trace: &mut Trace,
     ) -> Result<Option<Vec<u8>>> {
-        let Batch {
-            currency,
-            groups,
-            mut result,
-        } = batch;
-        if groups.is_empty() || groups.len() > MAX_GROUPS {
+        let Batch { work, mut result } = batch;
+        let group_count = match &work {
+            Work::Groups { groups, .. } => groups.len(),
+            Work::LockedDelete(_) => 1,
+        };
+        if !(1..=MAX_GROUPS).contains(&group_count) {
             return Err(Error::Limit);
         }
-        trace.group_count = Some(groups.len());
+        trace.group_count = Some(group_count);
         let mut conn = admission.acquire(&self.pool, trace).await?;
-        let tx = conn.client().transaction().await?;
+        let tx = match &work {
+            Work::Groups { .. } => conn.client().transaction().await?,
+            Work::LockedDelete(_) => {
+                conn.client()
+                    .build_transaction()
+                    .isolation_level(IsolationLevel::ReadCommitted)
+                    .start()
+                    .await?
+            }
+        };
         trace.outcome = Outcome::Failed;
         let applied = async {
-            if let Some(read) = currency {
-                admission.check(trace)?;
-                read.check(&tx, trace).await?;
-            }
-            for group in groups {
-                admission.check(trace)?;
-                group.apply(&tx, trace, result.as_mut()).await?;
+            match work {
+                Work::LockedDelete(queries) => queries.apply(&tx, admission, trace).await?,
+                Work::Groups { currency, groups } => {
+                    if let Some(read) = currency {
+                        admission.check(trace)?;
+                        read.check(&tx, trace).await?;
+                    }
+                    for group in groups {
+                        admission.check(trace)?;
+                        group.apply(&tx, trace, result.as_mut()).await?;
+                    }
+                }
             }
             let response = match result {
                 Some(pending) => {

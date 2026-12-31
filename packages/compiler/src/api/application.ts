@@ -3,6 +3,7 @@ import type { Project } from "typescript/async"
 import type { SourceSpan } from "../facts.js"
 import { Bindings, type Declaration } from "./bindings.js"
 import { readClass, readLink } from "./declarations.js"
+import { readLock } from "./locks.js"
 import { readOperation } from "./operations.js"
 import { check, location } from "./source.js"
 import { call, identity, literal, object, Reader } from "./syntax.js"
@@ -31,6 +32,7 @@ function selection(reader: Reader, entry: ts.ExportAssignment) {
 async function moduleInput(bindings: Bindings, declarations: Declaration[], selected: Map<string, ts.Identifier>) {
   const reader = new Reader(bindings)
   const classes = []
+  const locks = []
   const sets = []
   const actions = []
   for (const statement of declarations) {
@@ -52,6 +54,9 @@ async function moduleInput(bindings: Bindings, declarations: Declaration[], sele
     }
     const invocation = call(variable.initializer)
     switch (bindings.sdk(invocation.expression)) {
+      case "lock":
+        locks.push(readLock(reader, statement, variable.name, invocation))
+        break
       case "Field.via":
         readLink(reader, name, invocation)
         break
@@ -88,7 +93,7 @@ async function moduleInput(bindings: Bindings, declarations: Declaration[], sele
       selectedAt: use ? location(use) : null, members,
     }
   })
-  return { groups, models, operations, contracts }
+  return { groups, models, operations, contracts, locks }
 }
 
 export async function readApplication(project: Project, root: string, entry: string) {
