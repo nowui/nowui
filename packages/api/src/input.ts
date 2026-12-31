@@ -1,6 +1,6 @@
 import type { Contract } from "./contracts.js"
 import { isScalar, maxBatchItems, type Rule } from "./fields.js"
-import { checkSize, maxBytes, maxDepth, parseBody } from "./json.js"
+import { checkSize, maxBytes, maxDepth, maxResponseItems, parseBody } from "./json.js"
 import { decodeScalar, encodeScalar, invalid } from "./scalar.js"
 
 export type Input = Contract<"request" | "pageRequest" | "cursorRequest">
@@ -32,7 +32,7 @@ class Codec {
 
   constructor(direction: Direction) {
     this.#direction = direction
-    this.#remainingItems = direction === "response" ? 1024 : maxBatchItems
+    this.#remainingItems = direction === "response" ? maxResponseItems : maxBatchItems
   }
 
   read(contract: Input | Output | undefined, raw: unknown, path: string, depth = 1, tag?: string) {
