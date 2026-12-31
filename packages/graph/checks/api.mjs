@@ -520,6 +520,32 @@ function copyInventory(destination, app) {
   return folder
 }
 
+test("日期、钟点和本地日期时间沿读取投影各自回到原声明", () => {
+  const root = join(sample, "apps/calendar")
+  const plan = compile(root)
+  const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  const [result] = query(plan, { operationId: plan.operations[0].id }).results
+  assert.equal(result.bounded.bound.kind, "limit")
+  assert.equal(result.bounded.bound.limit, 10)
+  const order = result.uses.filter(use => use.role === "order")
+  assert.deepEqual(order.map(use => [use.field.name, use.direction]), [["calendarId", "asc"]])
+  const reads = result.uses.filter(use => use.role === "read")
+  assert.deepEqual(reads.map(use => [use.output, use.field.kind]), [
+    ["calendarId", "primaryKey"], ["day", "dateOnly"], ["clock", "timeOnly"], ["local", "localDateTime"],
+  ])
+  for (const use of reads.slice(1)) {
+    const { field } = use
+    assert.equal(field.nullable, false)
+    assert.ok(!("createDefault" in field))
+    assert.equal(snippet(use.reference), field.name)
+    assert.ok(snippet(field.span).includes("Field." + field.kind + "()"))
+    const [source, projection] = query(plan, { span: field.span }, { span: use.span }).results
+    assert.deepEqual(source.sites.find(site => site.role === "use").use, use)
+    assert.equal(projection.sites.find(site => site.role === "use").use.field.id, field.id)
+  }
+  assert.equal(result.execution.reason, "no-trace-requested")
+})
+
 test("枚举键按所属字段反查到投影别名，语句只核对记录的列序", () => {
   const root = join(sample, "apps/values")
   const plan = compile(root)
