@@ -78,6 +78,9 @@ class Codec {
         if (typeof branch !== "string" || !Object.hasOwn(rule.branches, branch)) invalid(path, "未知分支")
         return this.read(rule.branches[branch], value, path, depth, rule.tag)
       }
+      case "count":
+      case "sum":
+        return invalid(path, "内部汇总表达式不能替代公开值字段")
       case "via":
         if (this.#direction !== "response") invalid(path, "关联投影不能作为输入字段")
         if (value === null && rule.reference.rule.kind === "reference" && rule.reference.rule.nullable) return null
