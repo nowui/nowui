@@ -26,6 +26,28 @@ pub use writes::{
 /// Field.integer 使用 PostgreSQL bigint 存储，取值仍受 JavaScript 安全整数范围约束。
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
+/// 额外声明的错误码最长 63 字节，不能冒用框架保留的执行或提交状态。
+pub fn valid_declared_error(code: &str) -> bool {
+    code.len() <= 63
+        && code.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && !matches!(
+            code,
+            "INVALID_INPUT"
+                | "LIMIT"
+                | "FORBIDDEN"
+                | "BUILD_MISMATCH"
+                | "DATABASE_UNVERIFIED"
+                | "OVERLOADED"
+                | "EXECUTION_FAILED"
+                | "CONFLICT"
+                | "COMMIT_UNKNOWN"
+                | "CANCELLED"
+        )
+}
+
 /// 只用于已验证计划中的单个 PostgreSQL 标识符。数据值始终通过参数绑定。
 pub fn quote_identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
@@ -371,4 +393,32 @@ pub struct Assignment {
 #[serde(rename_all = "camelCase")]
 pub enum Recovery {
     Receipt,
+}
+
+#[test]
+fn declared_errors_are_bounded_and_separate_from_framework_errors() {
+    for code in ["A", "A_0", "INCOMPLETE_GROUP", &"A".repeat(63)] {
+        assert!(valid_declared_error(code));
+    }
+    for code in [
+        "",
+        "_A",
+        "1A",
+        "A-B",
+        "bad_case",
+        "A甲",
+        &"A".repeat(64),
+        "INVALID_INPUT",
+        "LIMIT",
+        "FORBIDDEN",
+        "BUILD_MISMATCH",
+        "DATABASE_UNVERIFIED",
+        "OVERLOADED",
+        "EXECUTION_FAILED",
+        "CONFLICT",
+        "COMMIT_UNKNOWN",
+        "CANCELLED",
+    ] {
+        assert!(!valid_declared_error(code), "{code}");
+    }
 }
