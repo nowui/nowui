@@ -88,7 +88,11 @@ impl<'a> Usage<'a> {
             let target = self.field(op, &source.model, &primary.name);
             json!([foreign, target])
         });
-        json!({"fieldId":self.field(op, &source.model, &source.field),"join":key})
+        json!({
+            "modelId": self.models[source.model.as_str()].id,
+            "fieldId": self.field(op, &source.model, &source.field),
+            "join": key
+        })
     }
 
     fn insert(&mut self, op: &str, insert: &nowui_ir::Insert) -> Value {

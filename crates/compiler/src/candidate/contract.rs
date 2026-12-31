@@ -1,10 +1,14 @@
 //! 只序列化客户端核对请求和结果所需的公开事实。源码和存储映射留在原计划。
 use super::Selection;
 use nowui_ir::{
-    ApiPlan, Assignment, BoundedQuery, FieldKind, MAX_SAFE_INTEGER, Model, Operation, ReadBound,
+    ApiPlan, Assignment, BoundedQuery, FieldKind, FieldRef, MAX_SAFE_INTEGER, Model, Operation,
+    Projection, ReadBound,
 };
 use serde::Serialize;
 use std::collections::HashSet;
+
+mod page;
+pub(super) use page::page;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +37,7 @@ enum Input<'a> {
         min_items: u32,
         max_items: u32,
     },
+    Page(page::PageInput<'a>),
 }
 
 #[derive(Serialize)]
@@ -43,6 +48,8 @@ struct Output<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     max_items: Option<u32>,
     fields: Vec<Field<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<Field<'a>>,
 }
 
 #[derive(Serialize)]
@@ -63,6 +70,8 @@ enum Value {
     Text { nullable: bool, max_length: u32 },
     Integer { nullable: bool, min: i64 },
     Version { nullable: bool },
+    Boolean { nullable: bool },
+    Int64 { nullable: bool, min: &'static str },
 }
 
 pub(super) fn public_name(name: &str) -> bool {
@@ -83,43 +92,57 @@ fn key_name<'a>(model: &Model, key: &'a Assignment) -> Result<&'a str, String> {
     Ok(&key.input)
 }
 
-fn fields<'a>(
-    model: &Model,
-    query: &'a BoundedQuery,
+fn text_length(field: &nowui_ir::Field) -> Result<u32, String> {
+    field
+        .max_length
+        .filter(|n| (1..=4096).contains(n))
+        .ok_or("缺少可核实的文本长度上限".into())
+}
+
+fn fields<'a, 'm>(
+    projection: &'a [Projection],
+    result: &str,
     scope: &Selection,
+    total: bool,
+    resolve: impl Fn(&FieldRef) -> Result<&'m nowui_ir::Field, String>,
 ) -> Result<Vec<Field<'a>>, String> {
     let mut paths: HashSet<_> = scope.output.iter().map(String::as_str).collect();
-    if paths.is_empty() || paths.len() != scope.output.len() || !public_name(&query.result) {
+    if !(1..=32).contains(&projection.len())
+        || paths.len() != scope.output.len()
+        || !public_name(result)
+    {
         return Err("请核对公开结果名和获准输出，不能缺失或重复".into());
     }
+    if total && !paths.remove("total") {
+        return Err("分页批准范围缺少 total".into());
+    }
     let mut fields = Vec::new();
-    for projection in &query.projection {
-        let name = &projection.name;
-        let path = format!("{}.{name}", query.result);
+    for column in projection {
+        let name = &column.name;
+        let path = format!("{result}.{name}");
         if !public_name(name) || !paths.remove(path.as_str()) {
             return Err("输出别名不安全、重复或不在本版批准范围".into());
         }
-        let source = &projection.field;
-        if source.model != model.name || source.via.is_some() {
-            return Err("当前仅能交付同一模型的直接投影".into());
-        }
-        let field = model
-            .fields
-            .iter()
-            .find(|f| f.name == source.field)
-            .ok_or("找不到输出字段来源")?;
+        let field = resolve(&column.field)?;
         let nullable = field.nullable;
         let value = match field.kind {
-            FieldKind::PrimaryKey => Value::Uuid { nullable },
+            FieldKind::PrimaryKey if !nullable => Value::Uuid { nullable },
             FieldKind::Text => Value::Text {
                 nullable,
-                max_length: field.max_length.ok_or("文本缺少长度上限")?,
+                max_length: text_length(field)?,
             },
-            FieldKind::Integer => Value::Integer {
-                nullable,
-                min: field.min.unwrap_or(-MAX_SAFE_INTEGER),
-            },
-            FieldKind::Version => Value::Version { nullable },
+            FieldKind::Integer
+                if !nullable
+                    && field.min.is_none_or(|min| {
+                        (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&min)
+                    }) =>
+            {
+                Value::Integer {
+                    nullable,
+                    min: field.min.unwrap_or(-MAX_SAFE_INTEGER),
+                }
+            }
+            FieldKind::Version if !nullable => Value::Version { nullable },
             _ => return Err("尚不支持此输出字段类型".into()),
         };
         fields.push(Field { name, value });
@@ -130,7 +153,7 @@ fn fields<'a>(
     Ok(fields)
 }
 
-pub(super) fn query<'a>(
+pub(super) fn bounded<'a>(
     plan: &'a ApiPlan,
     op: &'a Operation,
     query: &'a BoundedQuery,
@@ -180,21 +203,36 @@ pub(super) fn query<'a>(
         (Some(rows), Some(capacity)) if (1..=100).contains(&rows) && rows <= capacity => {}
         _ => return Err("查询上限与响应合同不一致".into()),
     }
-    Ok(Query {
+    let output = Output {
+        kind: if max_items.is_some() {
+            "list"
+        } else {
+            "nullableObject"
+        },
+        name: &query.result,
+        max_items,
+        fields: fields(&query.projection, &query.result, scope, false, |source| {
+            if source.model != model.name || source.via.is_some() {
+                return Err("当前有界读取只支持同一模型的直接投影".into());
+            }
+            model
+                .fields
+                .iter()
+                .find(|f| f.name == source.field)
+                .ok_or("找不到输出字段来源".into())
+        })?,
+        total: None,
+    };
+    Ok(query_contract(op, input, output))
+}
+
+fn query_contract<'a>(op: &'a Operation, input: Input<'a>, output: Output<'a>) -> Query<'a> {
+    Query {
         operation_id: &op.id,
         name: &op.name,
         kind: "query",
         input,
-        output: Output {
-            kind: if max_items.is_some() {
-                "list"
-            } else {
-                "nullableObject"
-            },
-            name: &query.result,
-            max_items,
-            fields: fields(model, query, scope)?,
-        },
+        output,
         errors: &[
             "INVALID_INPUT",
             "LIMIT",
@@ -204,5 +242,5 @@ pub(super) fn query<'a>(
             "OVERLOADED",
             "EXECUTION_FAILED",
         ],
-    })
+    }
 }
