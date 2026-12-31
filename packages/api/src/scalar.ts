@@ -1,13 +1,9 @@
 import { DateOnly, Decimal, Instant, Int64, LocalDateTime, TimeOnly } from "@nowui/core"
 import type { Scalar } from "./fields.js"
+import { integer, invalid, key, text } from "./wire.js"
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const exact = { dateOnly: DateOnly, timeOnly: TimeOnly, localDateTime: LocalDateTime,
   instant: Instant, createdAt: Instant, updatedAt: Instant, decimal: Decimal }
-
-export function invalid(path: string, reason: string): never {
-  throw new TypeError(path + " " + reason)
-}
 
 function decimal(raw: Decimal, precision: number, scale: number, path: string): string {
   const text = Decimal.prototype.toString.call(raw)
@@ -23,8 +19,7 @@ export function encodeScalar(rule: Scalar, value: unknown, path: string): string
   switch (rule.kind) {
     case "primaryKey":
     case "reference":
-      if (typeof value !== "string" || !uuid.test(value)) invalid(path, "需要小写 UUID")
-      return value
+      return key(value, path)
     case "int64":
     case "version":
       if (typeof value !== "bigint" || BigInt.asIntN(64, value) !== value) invalid(path, "需要 Int64 整数")
@@ -34,19 +29,9 @@ export function encodeScalar(rule: Scalar, value: unknown, path: string): string
       if (typeof value !== "boolean") invalid(path, "需要布尔值")
       return value
     case "integer":
-      if (typeof value !== "number" || !Number.isSafeInteger(value) ||
-          value < (rule.min ?? Number.MIN_SAFE_INTEGER) || value > (rule.max ?? Number.MAX_SAFE_INTEGER)) {
-        invalid(path, "整数超出范围")
-      }
-      return value
-    case "text": {
-      if (typeof value !== "string" || !value.isWellFormed() || value.includes("\0")) invalid(path, "需要合法文本")
-      if (value.length > rule.maxLength) {
-        let length = 0
-        for (const _ of value) if (++length > rule.maxLength) invalid(path, "文本过长")
-      }
-      return value
-    }
+      return integer(value, path, rule.min, rule.max)
+    case "text":
+      return text(value, path, rule.maxLength)
     case "enum":
       if (typeof value !== "string" || !rule.values.includes(value)) invalid(path, "枚举键无效")
       return value

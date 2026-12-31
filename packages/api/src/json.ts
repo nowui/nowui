@@ -1,4 +1,4 @@
-import { invalid } from "./scalar.js"
+import { invalid } from "./wire.js"
 
 const utf8 = new TextEncoder()
 export const maxBytes = 256 * 1024

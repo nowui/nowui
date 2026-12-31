@@ -1,19 +1,12 @@
 import type { Contract } from "./contracts.js"
 import { isScalar, maxBatchItems, type Rule } from "./fields.js"
 import { checkSize, maxBytes, maxDepth, maxResponseItems, parseBody } from "./json.js"
-import { decodeScalar, encodeScalar, invalid } from "./scalar.js"
+import { decodeScalar, encodeScalar } from "./scalar.js"
+import { data, invalid, plain } from "./wire.js"
 
 export type Input = Contract<"request" | "pageRequest" | "cursorRequest">
 export type Output = Contract<"response">
 type Direction = "query" | "command" | "response"
-
-function data(value: object, key: string, path: string): unknown {
-  const property = Object.getOwnPropertyDescriptor(value, key)
-  if (!property?.enumerable || !("value" in property) || property.value === undefined) {
-    invalid(path, "需要明确的值，缺项请省略该属性")
-  }
-  return property.value
-}
 
 function pagination(request: Input | Output, values: Record<string, unknown>, path: string) {
   if (!request.page) return
@@ -37,9 +30,7 @@ class Codec {
 
   read(contract: Input | Output | undefined, raw: unknown, path: string, depth = 1, tag?: string) {
     if (depth > maxDepth) invalid(path, "嵌套过深")
-    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) invalid(path, "需要对象")
-    const prototype = Object.getPrototypeOf(raw)
-    if (prototype !== Object.prototype && prototype !== null) invalid(path, "需要普通对象")
+    plain(raw, path)
 
     const fields = contract?.fields ?? {}
     const keys = Reflect.ownKeys(raw)

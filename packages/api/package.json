@@ -5,6 +5,9 @@
   "files": [
     "dist"
   ],
+  "bin": {
+    "nowui-generate-api": "./dist/generate.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
