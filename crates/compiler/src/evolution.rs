@@ -1,6 +1,6 @@
 //! 比较已校验的两版计划，只说明可见差异和需要复核的操作。
 //! 上版缺失不能证明首次创建，本版缺失不能证明可以删除物理数据。
-use nowui_ir::{Action, ApiPlan, FieldKind, FieldRef, Model, SourceSpan};
+use nowui_ir::{Action, ApiPlan, FieldKind, FieldRef, Model, OrderBy, Projection, SourceSpan};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,6 +79,32 @@ impl<'a> Usage<'a> {
         });
         json!({"fieldId":self.field(op, &source.model, &source.field),"join":key})
     }
+
+    fn projection(&mut self, op: &str, model: &str, fields: &[Projection]) -> Value {
+        Value::Array(
+            fields
+                .iter()
+                .map(|item| {
+                    json!({
+                        "name": item.name, "source": self.reference(op, model, &item.field)
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    fn order(&mut self, op: &str, model: &str, order: &[OrderBy]) -> Value {
+        Value::Array(
+            order
+                .iter()
+                .map(|term| {
+                    json!({
+                        "direction": term.direction, "source": self.reference(op, model, &term.field)
+                    })
+                })
+                .collect(),
+        )
+    }
 }
 
 fn index(plan: &ApiPlan) -> Index {
@@ -142,31 +168,13 @@ fn index(plan: &ApiPlan) -> Index {
         match &operation.action {
             Action::Query(query) => {
                 let base = &query.model;
-                let mut column = |source: &FieldRef| usage.reference(op, base, source);
                 let filters: Vec<_> = query
                     .filters
                     .iter()
                     .map(|f| {
                         json!({
-                            "input": f.input, "operator": f.operator, "source": column(&f.field)
-                        })
-                    })
-                    .collect();
-                let output: Vec<_> = query
-                    .projection
-                    .iter()
-                    .map(|p| {
-                        json!({
-                            "name":p.name, "source":column(&p.field)
-                        })
-                    })
-                    .collect();
-                let order: Vec<_> = query
-                    .order_by
-                    .iter()
-                    .map(|s| {
-                        json!({
-                            "direction":s.direction, "source":column(&s.field)
+                            "input": f.input, "operator": f.operator,
+                            "source": usage.reference(op, base, &f.field)
                         })
                     })
                     .collect();
@@ -177,9 +185,9 @@ fn index(plan: &ApiPlan) -> Index {
                         "input",
                         json!(query.filters.iter().map(|f| &f.input).collect::<Vec<_>>()),
                     ),
-                    ("output", json!(output)),
+                    ("output", usage.projection(op, base, &query.projection)),
                     ("filter", json!(filters)),
-                    ("order", json!(order)),
+                    ("order", usage.order(op, base, &query.order_by)),
                     ("defaultPageSize", json!(query.page.default_page_size)),
                     ("maxPageSize", json!(query.page.max_page_size)),
                 ]);
@@ -187,34 +195,53 @@ fn index(plan: &ApiPlan) -> Index {
             Action::GroupedQuery(query) => {
                 let base = &query.model;
                 let child = &query.child_model;
-                for projection in &query.projection {
-                    usage.reference(op, base, &projection.field);
-                }
-                for order in &query.order_by {
-                    usage.reference(op, base, &order.field);
-                }
-                for column in [
-                    &query.foreign_key,
-                    &query.aggregate.key,
-                    &query.aggregate.sum,
-                    &query.preview.key,
-                ] {
-                    usage.reference(op, child, column);
-                }
-                for condition in &query.conditions {
-                    usage.reference(op, child, &condition.field);
-                }
-                for column in &query.preview.projection {
-                    usage.reference(op, child, &column.field);
-                }
-                for order in &query.preview.order_by {
-                    usage.reference(op, child, &order.field);
-                }
+
+                let filter = Value::Array(
+                    query
+                        .conditions
+                        .iter()
+                        .map(|condition| {
+                            json!({
+                                "source": usage.reference(op, child, &condition.field),
+                                "comparison": condition.comparison,
+                                "value": condition.value,
+                            })
+                        })
+                        .collect(),
+                );
+                let join = json!({
+                    "key": usage.reference(op, base, &query.key),
+                    "foreignKey": usage.reference(op, child, &query.foreign_key),
+                });
+                let aggregate = json!({
+                    "key": usage.reference(op, child, &query.aggregate.key),
+                    "countName": query.aggregate.count_name,
+                    "sumName": query.aggregate.sum_name,
+                    "sum": usage.reference(op, child, &query.aggregate.sum),
+                });
                 entry.properties.extend([
                     ("kind", json!("groupedQuery")),
                     ("model", json!(usage.models[base.as_str()].id)),
                     ("childModel", json!(usage.models[child.as_str()].id)),
+                    ("join", join),
+                    ("filter", filter),
+                    ("aggregate", aggregate),
+                    ("output", usage.projection(op, base, &query.projection)),
+                    ("order", usage.order(op, base, &query.order_by)),
+                    ("previewKey", usage.reference(op, child, &query.preview.key)),
+                    (
+                        "previewOutput",
+                        usage.projection(op, child, &query.preview.projection),
+                    ),
+                    (
+                        "previewOrder",
+                        usage.order(op, child, &query.preview.order_by),
+                    ),
                     ("previewLimit", json!(query.preview.limit)),
+                    ("itemsName", json!(query.preview.items_name)),
+                    ("hasMoreName", json!(query.preview.has_more_name)),
+                    ("defaultPageSize", json!(query.page.default_page_size)),
+                    ("maxPageSize", json!(query.page.max_page_size)),
                     ("error", json!(query.missing_error)),
                 ]);
             }

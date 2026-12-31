@@ -25,8 +25,7 @@ function plan(project) {
   return JSON.parse(stdout)
 }
 
-test("实际工程换目录后计划一致，配置与语义变更分别使旧构建失效", t => {
-  const baseline = plan(sample)
+function copyProject(t) {
   const copy = mkdtempSync(join(target, "api-check-"))
   t.after(() => rmSync(copy, { recursive: true }))
   for (const file of ["modules/inventory", "src/main.ts", "tsconfig.json", "package.json"]) {
@@ -37,6 +36,28 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
     symlinkSync(join(sample, "node_modules", name), join(copy, "node_modules", name), "junction")
   }
   symlinkSync(join(copy, "modules/inventory"), join(copy, "node_modules/@sample/inventory"), "junction")
+  return copy
+}
+
+function diff(copy, before, after) {
+  const previous = join(copy, "previous.json")
+  const current = join(copy, "current.json")
+  writeFileSync(previous, JSON.stringify(before))
+  writeFileSync(current, JSON.stringify(after))
+  const result = spawnSync(compiler, ["diff", previous, current], { encoding: "utf8", timeout: 30_000 })
+  if (result.error) throw result.error
+  return result
+}
+
+function changes(copy, before, after) {
+  const result = diff(copy, before, after)
+  assert.equal(result.status, 0, result.stderr)
+  return JSON.parse(result.stdout).changes
+}
+
+test("实际工程换目录后计划一致，配置与语义变更分别使旧构建失效", t => {
+  const baseline = plan(sample)
+  const copy = copyProject(t)
   assert.deepEqual(plan(copy), baseline)
   const bytes = JSON.stringify({ ...baseline, buildId: "" })
   assert.equal(baseline.buildId, createHash("sha256").update(bytes).digest("hex"))
@@ -56,19 +77,11 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
   assert.notEqual(updated.buildId, baseline.buildId)
   const item = updated.models.find(model => model.name === "Item")
   assert.equal(item.fields.find(field => field.name === "quantity").min, 4294967296)
-  const previous = join(copy, "previous.json")
-  const current = join(copy, "current.json")
-  writeFileSync(previous, JSON.stringify(baseline))
-  writeFileSync(current, JSON.stringify(updated))
-  const diff = spawnSync(compiler, ["diff", previous, current], { encoding: "utf8" })
-  assert.equal(diff.status, 0, diff.stderr)
-  const { changes } = JSON.parse(diff.stdout)
-  const change = changes.find(change => change.entity === "field" && change.aspect === "min")
+  const change = changes(copy, baseline, updated).find(change => change.entity === "field" && change.aspect === "min")
   assert.equal(change.before, 0)
   assert.equal(change.after, 4294967296)
   assert.ok(change.operationIds.includes(updated.operations.find(op => op.name === "itemWebUpdate").id))
-  writeFileSync(current, JSON.stringify({ ...updated, buildId: baseline.buildId }))
-  assert.equal(spawnSync(compiler, ["diff", previous, current]).status, 1)
+  assert.equal(diff(copy, baseline, { ...updated, buildId: baseline.buildId }).status, 1)
   writeFileSync(model, source)
 
   const update = join(copy, "modules/inventory/api/web/item/update.ts")
@@ -84,6 +97,30 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
   assert.equal(repeated.status, 1)
   assert.equal(repeated.stdout, "")
   assert.match(repeated.stderr, /update\.ts:\d+:\d+ .*行键与旧版本/)
+})
+
+test("分组查询按永久身份比较筛选值，单独移动源码不会产生合同变化", t => {
+  const copy = copyProject(t)
+  const file = join(copy, "modules/inventory/api/web/group/list.ts")
+  const baseline = plan(copy)
+  const group = baseline.operations.find(op => op.name === "groupWebList")
+  const changed = readFileSync(file, "utf8").replace("item.quantity > 0", "item.quantity > 7")
+  writeFileSync(file, changed)
+  const updated = plan(copy)
+  const delta = changes(copy, baseline, updated)
+  assert.equal(delta.length, 1)
+  assert.equal(delta[0].entity, "operation")
+  assert.equal(delta[0].id, group.id)
+  assert.deepEqual(delta[0].operationIds, [group.id])
+  assert.equal(delta[0].aspect, "filter")
+  assert.equal(delta[0].before[1].value, 0)
+  assert.equal(delta[0].after[1].value, 7)
+
+  writeFileSync(file, "\n\n" + changed)
+  const moved = plan(copy)
+  assert.notEqual(moved.buildId, updated.buildId)
+  assert.equal(moved.operations.find(op => op.id === group.id).span.start, group.span.start + 2)
+  assert.deepEqual(changes(copy, updated, moved), [])
 })
 
 test("两个应用导入同一集合，未选用的应用只保留声明", () => {
