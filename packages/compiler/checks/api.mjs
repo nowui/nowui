@@ -262,6 +262,52 @@ test("两个应用导入同一集合，未选用的应用只保留声明", () =>
   assert.deepEqual(disabled.models, [])
 })
 
+test("单行、有限主键集合与稳定排序后的限量分别核对，取一条仍是列表", t => {
+  const copy = copyProject(t, ["apps/reads"])
+  const project = join(copy, "apps/reads")
+  const baseline = plan(project)
+  assert.deepEqual(baseline, plan(join(sample, "apps/reads")))
+  const [one, set, top] = baseline.operations.map(op => op.action)
+  assert.deepEqual([one.bound.kind, set.bound.kind, top.bound.kind], ["one", "keySet", "limit"])
+  assert.equal(one.bound.key.field, "itemId")
+  assert.equal(one.resultMaxItems, null)
+  assert.equal(set.bound.key.input, "ids")
+  assert.deepEqual([set.bound.minItems, set.bound.maxItems], [0, 100])
+  assert.deepEqual(top.orderBy.map(t => [t.field.field, t.direction]), [["quantity", "desc"], ["itemId", "asc"]])
+  assert.deepEqual(top.projection.map(p => p.field.field), ["itemId", "itemName", "quantity", "version"])
+
+  const directory = join(copy, "modules/inventory/api/web/item")
+  for (const [file, from, to, fragment] of [
+    ["get.ts", "row.itemId", "row.groupId", "row.groupId === input.itemId"],
+    ["by-ids.ts", "includes(row.itemId)", "includes(row.groupId)", "input.ids.includes(row.groupId)"],
+    ["request/by-ids.ts", "Item.fields.itemId", "Item.fields.groupId", "groupId"],
+    ["top.ts", '.orderBy(row => row.itemId, "asc")', "", "orderBy"],
+    ["top.ts", ".limit(10)", ".limit(101)", "101"],
+    ["response/read.ts", "Field.array(ItemWebReadRow)", "Field.array(ItemWebReadRow, { maxItems: 9 })",
+      "list: Field.array(ItemWebReadRow, { maxItems: 9 })"],
+  ]) {
+    const path = join(directory, file)
+    const original = readFileSync(path, "utf8")
+    const text = original.replace(from, to)
+    writeFileSync(path, text)
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(error.code, "NUI2001", error.message)
+    assert.equal(resolve(project, error.span.file), path)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment)
+    writeFileSync(path, original)
+  }
+  const path = join(directory, "top.ts")
+  writeFileSync(path, readFileSync(path, "utf8").replace(".limit(10)", ".limit(1)"))
+  const limited = plan(project)
+  const result = limited.operations[2].action
+  assert.equal(result.bound.kind, "limit")
+  assert.equal(result.bound.limit, 1)
+  assert.equal(result.result, "list")
+  const delta = compare(copy, baseline, limited)
+  assert.deepEqual(delta.changes.map(d => d.aspect), ["bound"])
+  assert.equal(delta.migration.structureChanged, false)
+})
+
 test("独立写入入口按原项绑定父键、子项和可选列，删除同时核对键与版本", t => {
   const copy = copyProject(t, ["apps/writes"])
   const project = join(copy, "apps/writes")
