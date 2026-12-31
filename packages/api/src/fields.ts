@@ -31,7 +31,11 @@ export type Rule = Scalar
   | { kind: "object", item: Nested, nullable?: boolean }
   | { kind: "variant", tag: string, branches: Branches }
   | { kind: "via", reference: Column<string | null, "reference">, target: Column<unknown> }
+  | { kind: "count" }
+  | { kind: "sum", source: Numeric, nullable: boolean }
 
+type Numeric = Column<number | bigint | Decimal | null, "integer" | "int64" | "decimal">
+type Total<T> = T extends number ? bigint : T extends bigint | Decimal ? Decimal : null
 type Kind = Rule["kind"]
 type Tighten<K> = { nullable?: false } & (K extends "text" ? { maxLength?: number } :
   K extends "integer" ? Bounds : {})
@@ -59,7 +63,7 @@ export class Column<T, K extends Kind = Kind, Optional extends boolean = false, 
   with<const Settings extends Tighten<K>>(settings: Settings) {
     const original = this.rule
     if (original.kind === "array" || original.kind === "object" ||
-        original.kind === "variant" || original.kind === "via") throw new TypeError("只能收紧标量字段")
+        original.kind === "variant" || original.kind === "via" || original.kind === "sum" || original.kind === "count") throw new TypeError("只能收紧标量字段")
     for (const key of Object.keys(settings)) {
       if (key === "nullable" || (key === "maxLength" && original.kind === "text")) continue
       if (original.kind === "integer" && (key === "min" || key === "max")) continue
@@ -194,6 +198,21 @@ export const Field = Object.freeze({
       throw new TypeError("互斥分支不能为空，判别字段不能重名")
     }
     return new Column<Variant<Tag, B>, "variant">({ kind: "variant", tag, branches: Object.freeze({ ...branches }) }, false)
+  },
+
+  count() {
+    return new Column<bigint, "count">({ kind: "count" }, false)
+  },
+
+  sum<Source extends Numeric, const O extends { nullable?: true } = {}>(source: Source, options?: O) {
+    const rule = source.rule
+    if (rule.kind !== "integer" && rule.kind !== "int64" && rule.kind !== "decimal") {
+      throw new TypeError("求和只支持数值字段")
+    }
+    type Result = Nullable<Total<Source[typeof value]>, O>
+    return new Column<Result, "sum">(
+      { kind: "sum", source, nullable: Boolean(rule.nullable || options?.nullable) }, false
+    )
   },
 
   via<Key extends string | null, T>(reference: Column<Key, "reference">, target: Column<T>) {

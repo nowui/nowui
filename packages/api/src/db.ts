@@ -20,10 +20,23 @@ type Changes<M extends Model> = {
 }
 type Exact<T, Shape> = T & Record<Exclude<keyof T, keyof Shape>, never>
 
+type SortKey = string | number | bigint
+type Preview<T> = { readonly list: readonly T[], readonly hasMore: boolean }
+type CursorPage<T> = { readonly list: readonly T[], readonly next: string | null }
+
 interface Selection<Row, Output> {
+  where(filter: (row: Row) => boolean): this
   wherePresent<T>(input: T | undefined, filter: (row: Row, value: T) => boolean): this
-  orderBy(key: (row: Row) => string | number | bigint, direction: "asc" | "desc"): this
+  whereExists<Child extends object>(link: Column<string | null, "reference">, filter: (child: Child) => boolean): this
+  orderBy(key: (row: Row) => SortKey, direction: "asc" | "desc"): Ordered<Row, Output>
+  groupBy(key: (row: Row) => SortKey): { list(): readonly Output[] }
+}
+
+interface Ordered<Row, Output> {
+  orderBy(key: (row: Row) => SortKey, direction: "asc" | "desc"): this
   page(pageIndex: number, pageSize: number): Page<Output>
+  cursorPage(cursor: string | undefined, pageSize: number): CursorPage<Output>
+  takePer<K extends SortKey>(key: (row: Row) => K, size: number): ReadonlyMap<K, Preview<Output>>
 }
 
 interface Insert<M extends Model, Item> {

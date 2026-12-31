@@ -41,7 +41,7 @@ export function Model<F extends RequiredFields>(
     throw new TypeError("模型必须声明一个主键")
   }
   for (const field of columns) {
-    if (field.isOptional || ["object", "array", "variant", "via"].includes(field.kind)) {
+    if (field.isOptional || ["object", "array", "variant", "via", "count", "sum"].includes(field.kind)) {
       throw new TypeError("模型需要持久化标量字段")
     }
     const rule = field.rule
