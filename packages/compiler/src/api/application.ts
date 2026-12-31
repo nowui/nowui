@@ -76,6 +76,9 @@ function moduleInput(bindings: Bindings, declarations: Declaration[], selected: 
     else contracts.push(result.contract)
   }
   const operations = actions.map(({ statement, name, invocation }) => readOperation(reader, statement, name, invocation))
+  for (const fn of reader.predicates.values()) {
+    check(reader.usedPredicates.has(fn), fn, "当前只支持供关联存在条件直接使用的具名纯函数")
+  }
   const byName = new Map(operations.map(operation => [operation.name, operation]))
   const groups = sets.map(({ name, references }) => {
     const key = bindings.symbol(name)

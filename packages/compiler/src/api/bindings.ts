@@ -73,15 +73,15 @@ export class Bindings {
         const symbol = ts.isShorthandPropertyAssignment(parent)
           ? await checker.getShorthandAssignmentValueSymbol(parent)
           : symbols[index]
-          if (!symbol) return
-          const original = await this.#original(symbol)
-          this.#nodes.set(node, original)
-          if (original.name === "Map" && original.valueDeclaration) {
-            const declaration = await original.valueDeclaration.resolve()
-            if (declaration && await this.project.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
-              this.#builtinMaps.add(key(original))
-            }
+        if (!symbol) return
+        const original = await this.#original(symbol)
+        this.#nodes.set(node, original)
+        if (original.name === "Map" && original.valueDeclaration) {
+          const declaration = await original.valueDeclaration.resolve()
+          if (declaration && await this.project.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
+            this.#builtinMaps.add(key(original))
           }
+        }
       }))
     }
   }

@@ -86,6 +86,7 @@ export class Reader {
   readonly links = new Map<string, Column>()
   readonly constants = new Map<string, number>()
   readonly predicates = new Map<string, ts.FunctionDeclaration>()
+  readonly usedPredicates = new Set<ts.FunctionDeclaration>()
   constructor(readonly bindings: Bindings) {}
 
   limit(node: ts.Node) {

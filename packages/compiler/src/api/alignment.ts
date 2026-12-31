@@ -1,5 +1,5 @@
 import * as ts from "typescript/ast"
-import { constant, member, returned } from "./group-syntax.js"
+import { constant, member, returned, Statements } from "./group-syntax.js"
 import { check, fail, location } from "./source.js"
 import { literal, method, object, parameters, type Reader } from "./syntax.js"
 
@@ -68,12 +68,12 @@ export function align(reader: Reader, statement: ts.Statement, end: ts.Statement
   const callback = map.args[0]!
   check(ts.isArrowFunction(callback) && ts.isBlock(callback.body), callback, "需要按原父页顺序逐项组装结果")
   const parent = parameters(callback, 1)[0]!
-  const steps = callback.body.statements
-  check(steps.length === 4, callback.body, "映射只支持两次按键读取、缺失检查和结果构造")
-  const total = lookup(reader, steps[0]!, totals, parent, parentKey)
-  const preview = lookup(reader, steps[1]!, previews, parent, parentKey)
-  const failure = missing(reader, steps[2]!, total.name, preview.name, error)
-  const result = returned(steps[3]!)
+  const steps = new Statements(callback.body)
+  const total = lookup(reader, steps.next(), totals, parent, parentKey)
+  const preview = lookup(reader, steps.next(), previews, parent, parentKey)
+  const failure = missing(reader, steps.next(), total.name, preview.name, error)
+  const result = returned(steps.next())
+  steps.end()
   const mapping = [...object(result)].map(([name, { value }]) => {
     check(ts.isPropertyAccessExpression(value) && !value.questionDotToken && ts.isIdentifier(value.expression),
       value, "结果字段必须直接来自父行、汇总或预览")

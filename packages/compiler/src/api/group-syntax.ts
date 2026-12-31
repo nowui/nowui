@@ -2,6 +2,23 @@ import * as ts from "typescript/ast"
 import { check, location } from "./source.js"
 import { arrow, literal, method, type Reader } from "./syntax.js"
 
+// 依次核对声明和引用。插入或丢弃语句时，在首次不匹配处报错。
+export class Statements {
+  #index = 0
+  constructor(readonly block: ts.Block) {}
+
+  next() {
+    const statement = this.block.statements[this.#index++]
+    check(statement, this.block, "分组读取缺少后续步骤或返回值")
+    return statement
+  }
+
+  end() {
+    const extra = this.block.statements[this.#index]
+    check(!extra, extra ?? this.block, "结果已返回，不能再执行其他步骤")
+  }
+}
+
 export function constant(statement: ts.Statement) {
   check(ts.isVariableStatement(statement) && !statement.modifiers?.length, statement, "请用 const 接收这一阶段的结果")
   const list = statement.declarationList
@@ -23,15 +40,19 @@ export function member(reader: Reader, node: ts.Node, owner: ts.Identifier, fiel
 
 export function typedFunction(reader: Reader, node: ts.Statement) {
   check(ts.isFunctionDeclaration(node) && node.name && node.body && ts.isBlock(node.body) &&
-    node.body.statements.length === 1 && node.parameters.length === 1 && !node.typeParameters &&
+    node.parameters.length === 1 && !node.typeParameters &&
     !node.asteriskToken && !node.modifiers?.length && !node.type, node, "条件函数只能返回一个同步布尔表达式")
   const parameter = node.parameters[0]!
   check(ts.isIdentifier(parameter.name) && parameter.type && ts.isTypeReferenceNode(parameter.type) &&
     !parameter.initializer && !parameter.dotDotDotToken && !parameter.questionToken && !parameter.type.typeArguments,
     parameter, "条件函数需要一个带模型类型的参数")
+  const steps = new Statements(node.body)
+  const result = steps.next()
+  check(ts.isReturnStatement(result) && result.expression, result, "条件函数只能返回布尔表达式，不能包含额外操作")
+  steps.end()
   return {
     name: node.name, parameter: parameter.name, model: reader.bindings.local(parameter.type.typeName),
-    expression: returned(node.body.statements[0]!),
+    expression: result.expression,
   }
 }
 

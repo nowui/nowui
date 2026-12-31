@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import { align, emptyPage, indexTotals } from "./alignment.js"
-import { constant, field, key, member, ordered, select, typedFunction } from "./group-syntax.js"
+import { constant, field, key, member, ordered, select, Statements, typedFunction } from "./group-syntax.js"
 import { check, location } from "./source.js"
 import { arrow, call, literal, method, object, type Reader } from "./syntax.js"
 
@@ -46,6 +46,7 @@ function parentPage(reader: Reader, statement: ts.Statement, input: ts.Identifie
   const fn = reader.predicates.get(reader.bindings.local(exists.args[1]!))
   check(fn, exists.args[1]!, "关联存在条件必须引用具名纯函数")
   const predicate = typedFunction(reader, fn)
+  reader.usedPredicates.add(fn)
   check(predicate.model === foreignKey.model, fn, "关联条件的形参必须是外键所属的子模型")
   return {
     name: page.name, model: parent.model, header: parent.row, predicate, foreignKey,
@@ -91,23 +92,23 @@ export function grouped(reader: Reader, input: ts.Identifier, body: ts.Block, re
   check(typeof missingError === "string" && missingError.length, errors, "需要具名错误")
 
   // 按语句依赖检查。每次链式调用必须被消费，禁止在行映射或循环内读库。
-  const steps = body.statements
-  check(steps.length === 10, body, "需要完整的父页、空页处理、页内汇总、索引、预览与结果映射，不能丢弃查询步骤")
-  const page = parentPage(reader, steps[0]!, input)
-  emptyPage(reader, steps[1]!, page.name)
-  const scope = keyScope(reader, steps[2]!, steps[3]!, page)
+  const steps = new Statements(body)
+  const page = parentPage(reader, steps.next(), input)
+  emptyPage(reader, steps.next(), page.name)
+  const scope = keyScope(reader, steps.next(), steps.next(), page)
   const child = page.foreignKey.model
 
-  const totals = constant(steps[4]!)
+  const totals = constant(steps.next())
   const list = method(totals.value, "list", 0)
   const groupBy = method(list.receiver, "groupBy", 1)
   const aggregate = children(reader, groupBy.receiver, scope.filter, child)
-  const index = indexTotals(reader, steps[5]!, steps[6]!, totals.name, aggregate.row)
-  const previews = constant(steps[7]!)
+  const index = indexTotals(reader, steps.next(), steps.next(), totals.name, aggregate.row)
+  const previews = constant(steps.next())
   const take = method(previews.value, "takePer", 2)
   const order = ordered(reader, take.receiver)
   const preview = children(reader, order.source, scope.filter, child)
-  const result = align(reader, steps[8]!, steps[9]!, page.name, scope.parentKey, index.map, previews.name, missingError)
+  const result = align(reader, steps.next(), steps.next(), page.name, scope.parentKey, index.map, previews.name, missingError)
+  steps.end()
   return {
     execute: page.span,
     action: {

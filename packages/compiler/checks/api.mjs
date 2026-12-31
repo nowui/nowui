@@ -123,6 +123,31 @@ test("分组查询按永久身份比较筛选值，单独移动源码不会产�
   assert.deepEqual(changes(copy, updated, moved), [])
 })
 
+test("分组读取必须保留页内条件、按原键对齐并限制预览，禁止在回调里读写", async () => {
+  await using session = new Compiler({ tsconfig: join(sample, "tsconfig.json"), entry: "src/main.ts" })
+  const file = "modules/inventory/api/web/group/list.ts"
+  const original = readFileSync(join(sample, file), "utf8")
+  const discarded = "db.select(ItemTotals).from(Item).where(inPage)"
+  const mutation = "Object.assign(item, { quantity: 5 })"
+  const perRow = "db.select(ItemTotals).from(Item).where(inPage).groupBy(item => item.groupId).list()"
+  for (const [revision, from, to, fragment, code = "NUI1001"] of [
+    ["discard", "const totals =", discarded + "\n    const totals =", discarded],
+    ["scope", ".where(inPage)", ".where(qualifies)", "qualifies"],
+    ["mutation", "return item.enabled", mutation + "\n  return item.enabled", mutation],
+    ["per-row", "const total =", perRow + "\n      const total =", perRow],
+    ["lookup", "byGroup.get(group.groupId)", "byGroup.get(group.name)", "group.name"],
+    ["limit", "item.groupId, previewSize)", "item.groupId, 3)", "takePer", "NUI2001"],
+  ]) {
+    const text = original.replace(from, to)
+    const { diagnostics } = await session.analyze({ revision, edits: [{ file, text }] })
+    assert.equal(diagnostics.length, 1, revision)
+    const [error] = diagnostics
+    assert.equal(error.code, code, error.message)
+    assert.equal(error.span.file, file)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment, revision)
+  }
+})
+
 test("两个应用导入同一集合，未选用的应用只保留声明", () => {
   const enabled = plan(sample)
   const disabled = plan(join(sample, "apps/disabled"))
