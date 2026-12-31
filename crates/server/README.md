@@ -85,7 +85,22 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 为避免 [PostgreSQL 在检查前舍入](https://www.postgresql.org/docs/19/datatype-numeric.html)，数据库使用不预设精度的 `numeric`。`CHECK` 约束核对[实际小数位](https://www.postgresql.org/docs/19/functions-math.html)和绝对值上限，排除非有限值。隔离初始化把校验过的十进制原文作为文本数组参数绑定，在库内转为 `numeric[]`。投影按文本回读，始终保留末尾的零。
 
-金额和币种可分别命名投影。装入计划时按所属模型、币种字段的永久身份和关联外键角色核对配对，执行时两列分别需要读取权限。币种只能是三个大写 ASCII 字母，该检查不证明代码已登记。目前小数和币种只支持直接投影，不能用于筛选、排序、汇总或局部写入。收紧位数或换绑币种前须另核存量、在途写入及消费者。
+金额和币种可分别命名投影。装入计划时按所属模型、币种字段的永久身份和关联外键角色核对配对，执行时两列分别需要读取权限。币种只能是三个大写 ASCII 字母，该检查不证明代码已登记。小数和币种支持直接投影和集合更新，暂不用于创建、筛选、排序或汇总。收紧位数或换绑币种前须另核存量、在途写入及消费者。
+
+**集合更新金额**
+
+每项按实际赋值列检查 `write`，主键和旧版本需要 `filter`，受影响的原币种需要同一授权中的 `read`。整批先核对行范围和用途，缺权返回 403，业务 SQL 为 0。当前只支持非空关联金额。写入可空金额或改动它绑定的币种会阻止计划装入。独立小数没有该限制。
+
+事务先用主键、旧版本两个数组一次读取所需原币种，[按主键顺序锁行](https://www.postgresql.org/docs/19/sql-select.html#SQL-FOR-UPDATE-SHARE)，按键和版本匹配回原项。缺少命中返回 409。各项按下表核对，整批通过后才按实际提交的列组合更新。省略的列不赋值，显式赋值即使数值相等也算已提交。运行时不读取旧金额，不做换汇。
+
+| `state` | 本项提交和核对结果 |
+| --- | --- |
+| `retained` | 只提交金额，核对并保留原币种 |
+| `same` | 提交的币种等于原币种，允许省略其他金额 |
+| `changed` | 币种改变，已显式提交模型内共用它的全部金额 |
+| `incomplete` | 币种改变但缺少共用金额。整批回滚并返回 400 |
+
+首条 `currencyCheck` 计一次业务 SQL 和一次驱动调用，不计入 `groupCount`。核对 N 项绑定 2N 个元素。`matchedIndexes` 只证明键和版本命中。`currencyChecks` 按命中的原项和币种记录 `inputIndex`、`currencyFieldId`、按赋值顺序排列的本组 `columns` 和 `state`，不记字段值。实际读取零行时为 `[]`，缺失表示没有该项观测。未涉及关联金额或其币种的更新不加这次读取。
 
 请求从进入服务到数据库准入只记录实际到达的位置。旧记录若既无状态也无报告编号，原因未知。状态、编号和放行结论互相矛盾时应报告证据冲突，不从 HTTP 状态码补推。
 
@@ -178,7 +193,7 @@ target/debug/nowui-server explain plan.json private.json grants.json "$identity"
 ```
 
 - `page`、`parentPage`、`groupTotals`、`groupPreview` 分别采样普通页、首屏父页、汇总和预览。每次只分析目标阶段。汇总和预览在同一只读快照先取得真实页内键，预览还先核对实际展开量。空页没有后续阶段。
-- `update` 复用批量更新的校验、分组和绑定，逐组只取估算计划，不执行更新。所有采样在只读事务中进行，最后回滚。正常请求不触发采样。
+- `update` 复用批量更新的授权、分组和绑定。涉及金额时先列出 `currencyCheck` 估算，再列出各组更新估算。两者都不执行，不能据此推断命中、币种状态或提交。所有采样在只读事务中进行，最后回滚。正常请求不触发采样。
 - 标准错误流给出本次准入报告。标准输出为独立的 `kind: "explain"` 样本，含 `sampleId`、构建、操作和核验编号、`inputCount`、`analyzed`、准备读取 `preparation` 和 `plans`。每个计划含语句元数据 `statement` 和提取后的节点树 `root`。节点只保留已知枚举和必要数值，省略对象名、排序键、条件正文和原计划。
 
 独立采样按 `sampleId` 核对。准备读取的顶层语句数和驱动调用数分别为 `preparationSqlCount` 和 `preparationDriverCallCount`，目标采样的两项分别为 `explainSqlCount` 和 `explainDriverCallCount`。采样只返回计划，目标语句的实际输出行数看已执行计划的 `Actual Rows`，同时核对 `Actual Loops`。没有实际执行时保留未知。以下是非空分组首屏的三次独立采样。

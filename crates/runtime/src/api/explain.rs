@@ -70,8 +70,8 @@ fn node(raw: &Value, remaining: &mut usize) -> Result<Value> {
         name @ ("Aggregate" | "Bitmap Heap Scan" | "Bitmap Index Scan" | "Function Scan"
         | "Gather" | "Gather Merge" | "Hash" | "Hash Join" | "Incremental Sort"
         | "Index Only Scan" | "Index Scan" | "Limit" | "Materialize" | "Memoize"
-        | "Merge Join" | "ModifyTable" | "Nested Loop" | "Result" | "Seq Scan" | "Sort"
-        | "Subquery Scan" | "WindowAgg") => name,
+        | "LockRows" | "Merge Join" | "ModifyTable" | "Nested Loop" | "Result"
+        | "Seq Scan" | "Sort" | "Subquery Scan" | "WindowAgg") => name,
         _ => "Other",
     };
     let mut out = json!({"Node Type":kind});
@@ -150,13 +150,9 @@ impl Api {
                         .await?,
                 ],
             ),
-            Action::Command(cmd) if stage == "update" => (
-                false,
-                self.updates(cmd, grant, &rows)?
-                    .into_iter()
-                    .map(|write| write.query)
-                    .collect(),
-            ),
+            Action::Command(cmd) if stage == "update" => {
+                (false, self.updates(cmd, grant, &rows)?.estimates())
+            }
             _ => return Err(Error::Input),
         };
         let options = if analyzed {

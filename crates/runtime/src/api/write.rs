@@ -1,3 +1,5 @@
+mod currency;
+
 use nowui_ir::{Command, Delete, Field, FieldKind, Model, quote_identifier as quote};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -8,7 +10,7 @@ use super::{
     access::allow,
     admission::Admission,
     db::{Bindings, BoundSql, json_value},
-    field, input, model, output,
+    decimal, field, input, model, output,
     trace::Statement,
 };
 
@@ -28,6 +30,29 @@ pub(super) struct Write {
     pub expected: Vec<Change>,
 }
 
+pub(super) struct Batch {
+    currency: Option<currency::Read>,
+    groups: Vec<Write>,
+}
+
+impl Batch {
+    pub(super) fn new(groups: Vec<Write>) -> Self {
+        Self {
+            currency: None,
+            groups,
+        }
+    }
+
+    // EXPLAIN 和执行使用同一批 SQL。估算包含加锁读取，但不运行它。
+    pub(super) fn estimates(self) -> Vec<BoundSql> {
+        self.currency
+            .into_iter()
+            .map(|read| read.query)
+            .chain(self.groups.into_iter().map(|group| group.query))
+            .collect()
+    }
+}
+
 pub(super) struct Created<'a> {
     pub result: &'a str,
     pub key: &'a str,
@@ -39,6 +64,34 @@ struct Update<'a> {
     key: &'a Field,
     version: &'a Field,
     columns: Vec<&'a Field>,
+}
+
+pub(super) fn validate(table: &Model, cmd: &Command) -> Result<()> {
+    let mut inputs = HashSet::from([&cmd.key.input, &cmd.version.input]);
+    let mut fields = HashSet::new();
+    for assignment in &cmd.set {
+        let column = field(table, &assignment.field)?;
+        if !inputs.insert(&assignment.input)
+            || !fields.insert(&column.id)
+            || matches!(
+                column.kind,
+                FieldKind::PrimaryKey | FieldKind::Version | FieldKind::Reference
+            )
+        {
+            return Err(Error::Plan);
+        }
+        // 现在只读旧币种。可空金额未提交时还需辨别旧金额是否为 NULL。
+        if column.nullable && decimal::currency_id(column).is_some()
+            || column.kind == FieldKind::Currency
+                && table
+                    .fields
+                    .iter()
+                    .any(|f| f.nullable && decimal::currency_id(f) == Some(column.id.as_str()))
+        {
+            return Err(Error::Plan);
+        }
+    }
+    Ok(())
 }
 
 impl<'a> Update<'a> {
@@ -53,14 +106,6 @@ impl<'a> Update<'a> {
             .iter()
             .map(|a| field(model, &a.field))
             .collect::<Result<Vec<_>>>()?;
-        if columns.iter().any(|f| {
-            matches!(
-                f.kind,
-                FieldKind::PrimaryKey | FieldKind::Version | FieldKind::Reference
-            )
-        }) {
-            return Err(Error::Plan);
-        }
         Ok(Self {
             model,
             key,
@@ -205,15 +250,12 @@ impl Write {
 }
 
 impl Api {
-    pub(super) fn updates(
-        &self,
-        cmd: &Command,
-        grant: &Grant,
-        items: &[&str],
-    ) -> Result<Vec<Write>> {
+    pub(super) fn updates(&self, cmd: &Command, grant: &Grant, items: &[&str]) -> Result<Batch> {
         let update = Update::new(model(&self.plan, &cmd.model)?, cmd)?;
+        let groups = update.groups(cmd, grant, items)?;
+        let currency = update.currency_read(grant, &groups)?;
         let mut writes = Vec::new();
-        for (mask, mut changes) in update.groups(cmd, grant, items)? {
+        for (mask, mut changes) in groups {
             // 先绑定旧版本，再按更新后的版本核对 RETURNING。
             let query = update.statement(&mask, &changes)?;
             for change in &mut changes {
@@ -224,7 +266,10 @@ impl Api {
                 expected: changes,
             });
         }
-        Ok(writes)
+        Ok(Batch {
+            currency,
+            groups: writes,
+        })
     }
 
     pub(super) fn delete(&self, cmd: &Delete, grant: &Grant, items: &[&str]) -> Result<Write> {
@@ -289,11 +334,12 @@ impl Api {
 
     pub(super) async fn write(
         &self,
-        groups: Vec<Write>,
+        batch: Batch,
         result: Option<Created<'_>>,
         admission: &Admission,
         trace: &mut Trace,
     ) -> Result<Option<Vec<u8>>> {
+        let Batch { currency, groups } = batch;
         if groups.is_empty() || groups.len() > MAX_GROUPS {
             return Err(Error::Limit);
         }
@@ -302,6 +348,10 @@ impl Api {
         let tx = conn.client().transaction().await?;
         trace.outcome = Outcome::Failed;
         let applied = async {
+            if let Some(read) = currency {
+                admission.check(trace)?;
+                read.check(&tx, trace).await?;
+            }
             for group in groups {
                 admission.check(trace)?;
                 group.apply(&tx, trace).await?;

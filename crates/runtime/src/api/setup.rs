@@ -333,9 +333,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 if !(1..=32).contains(&c.set.len()) {
                     return Err(Error::Plan);
                 }
-                for assignment in &c.set {
-                    decimal::reject_non_projection(super::field(target, &assignment.field)?)?;
-                }
+                super::write::validate(target, c)?;
             }
         }
     }
