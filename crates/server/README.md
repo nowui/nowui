@@ -28,3 +28,12 @@ target/debug/nowui-server serve plan.json private.json grants.json
 初始化在指定空 schema 中建表和写样本，失败整体回滚，不清表。服务将实际地址写到标准错误流。黑箱测试只需 `NOWUI_API_URL`（如 `http://127.0.0.1:端口`，不含路径）、`NOWUI_API_BUILD`、`NOWUI_API_TOKEN`。切换身份由验收运行器注入对应令牌，不通过 HTTP 自报身份。运行时组负责数据库和服务生命周期，测试工程无需访问数据库或持有数据库凭据。
 
 分页偏移至多 100000 行，超过返回 413。版本从 1 开始。更新成功只返回提交确认，需用授权查询复核实际效果。
+
+## PostgreSQL 准入
+
+运行 `target/debug/nowui-server verify plan.json private.json` 做切换前检查。它在目标库使用只读、可重复读快照，只查计划中的模型和关联对象。标准输出为一条可交给 Graph 的 JSON。必要保护缺失或无法取得完整证据时退出码非零。该命令不修改数据库，也不会把现有表登记成可信基线。
+
+- `init` 只在本轮新建表的事务里写入部署记录。表和列按永久身份映射，主外键、检查约束、唯一索引、触发器、权限和目标连接环境来自实际系统目录。
+- `serve` 先核对启动条件，随后每两秒独立复核。运行记录中的 `verificationId` 关联标准错误流的核对报告。报告含 `buildId`、`targetDigest`、`checkedAt`、`snapshot`、`blockedOperations` 和 `models`。模型分别说明 `newWritesProtected`、`existingRowsValidated` 和 `differences`。报告不含请求值、连接凭据、函数正文或触发器参数。
+- 每轮检查使用一条独立连接。先对计划内表取得 `SHARE UPDATE EXCLUSIVE` 锁，再建立快照。业务查询和普通写入仍可并发。复核交接时先等待在途执行结束，再释放旧锁。连接失效、证据过期或保护条件变化时，相关请求返回 503 `DATABASE_UNVERIFIED`。业务 SQL 不扫描系统目录。
+- 目前限单实例隔离验收。该锁会与并发建索引、部分维护操作和另一实例的同类锁冲突。写节点或实例启动时间改变时暂停准入，需另行核实部署。此入口不执行生产迁移或主备切换。

@@ -145,13 +145,8 @@ impl Api {
         let input::Object(mut rows) = input::object(fixtures)?;
         let mut conn = Lease::acquire(&self.pool).await?;
         let tx = conn.client().transaction().await?;
-        tx.batch_execute("CREATE TABLE __nowui_build (build_id text PRIMARY KEY)")
+        tx.batch_execute("CREATE TABLE __nowui_build (build_id text PRIMARY KEY, target text NOT NULL, objects jsonb NOT NULL)")
             .await?;
-        tx.execute(
-            "INSERT INTO __nowui_build VALUES ($1)",
-            &[&self.plan.build_id],
-        )
-        .await?;
         for table in &self.plan.models {
             tx.batch_execute(&table_sql(table)?).await?;
             seed(&tx, table, rows.remove(&table.name).ok_or(Error::Input)?).await?;
@@ -177,20 +172,8 @@ impl Api {
                 tx.batch_execute(&sql).await?;
             }
         }
+        self.record_deployment(&tx).await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-        conn.release();
-        Ok(())
-    }
-
-    pub async fn verify_build(&self) -> Result<()> {
-        let mut conn = Lease::acquire(&self.pool).await?;
-        let row = conn
-            .client()
-            .query_one("SELECT build_id FROM __nowui_build", &[])
-            .await?;
-        if row.try_get::<_, &str>(0)? != self.plan.build_id {
-            return Err(Error::Plan);
-        }
         conn.release();
         Ok(())
     }

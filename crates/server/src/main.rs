@@ -94,8 +94,8 @@ fn trace_writer() -> mpsc::Sender<Trace> {
 #[tokio::main]
 async fn main() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [mode, plan, config, input] = args.as_slice() else {
-        return Err("需要 init 或 serve、计划、受限配置和样本或授权文件");
+    let [mode, plan, config, extra @ ..] = args.as_slice() else {
+        return Err("需要 init、verify 或 serve，随后指定计划与受限配置");
     };
     let plan: ApiPlan = serde_json::from_str(&load(plan, false)?).map_err(|_| "ApiPlan 无效")?;
     let settings: Settings = serde_json::from_str(&load(config, true)?).map_err(|_| "配置无效")?;
@@ -103,7 +103,25 @@ async fn main() -> Result<(), &'static str> {
         return Err("计划与配置版本不一致");
     }
     let api = Api::new(plan, settings.database).map_err(|_| "计划或数据库配置无效")?;
-    let input = load(input, false)?;
+    if mode == "verify" && extra.is_empty() {
+        let report = api
+            .verify()
+            .await
+            .map_err(|_| "未取得完整快照，请核对目标库、连接环境、权限和构建标识")?;
+        println!(
+            "{}",
+            serde_json::to_string(&report).map_err(|_| "无法输出核对结果")?
+        );
+        return if report.blocked_operations.is_empty() {
+            Ok(())
+        } else {
+            Err("结构保护不符，禁止切换")
+        };
+    }
+    let [file] = extra else {
+        return Err("请指定一个样本或授权文件");
+    };
+    let input = load(file, false)?;
     match mode.as_str() {
         "init" => api.initialize(&input).await.map_err(|error| {
             eprintln!("初始化未确认成功 {error:?}");
@@ -111,9 +129,19 @@ async fn main() -> Result<(), &'static str> {
         }),
         "serve" => {
             let users = users(settings.tokens, &input, api.plan())?;
-            api.verify_build()
+            let report = api
+                .refresh()
                 .await
-                .map_err(|_| "实例不可用或数据库版本与编译计划不符")?;
+                .map_err(|_| "数据库保护无法确认，禁止启动")?;
+            if !report.blocked_operations.is_empty()
+                && report.blocked_operations.len() == api.plan().operations.len()
+            {
+                eprintln!(
+                    "{}",
+                    serde_json::to_string(&report).map_err(|_| "核对结果无效")?
+                );
+                return Err("所有操作均缺少必要保护，禁止启动");
+            }
             let server = Arc::new(Server {
                 api,
                 users,
@@ -126,6 +154,23 @@ async fn main() -> Result<(), &'static str> {
                 "http://{}",
                 listener.local_addr().map_err(|_| "本机地址不可用")?
             );
+            eprintln!(
+                "{}",
+                serde_json::to_string(&report).map_err(|_| "核对结果无效")?
+            );
+            let active = server.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    match active.api.refresh().await {
+                        Ok(report) => eprintln!(
+                            "{}",
+                            serde_json::to_string(&report).expect("核对结果可序列化")
+                        ),
+                        Err(error) => eprintln!("数据库保护中断，暂停执行 {error:?}"),
+                    }
+                }
+            });
             http::serve(listener, server).await
         }
         _ => Err("未知的运行方式"),

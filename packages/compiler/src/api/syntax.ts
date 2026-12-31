@@ -1,10 +1,11 @@
 import * as ts from "typescript/ast"
-import { Bindings, check, fail, location } from "./bindings.js"
+import type { Bindings } from "./bindings.js"
+import { check, fail, location } from "./source.js"
 
 export function identity(node: ts.Node): string {
   const tags = ts.getJSDocTags(node).filter(tag => tag.tagName.text === "nowuiId")
   check(tags.length === 1, node, "声明前需要且只能有一个 @nowuiId UUIDv4")
-  return ts.getTextOfJSDocComment(tags[0]?.comment)?.trim() ?? ""
+  return ts.getTextOfJSDocComment(tags[0]?.comment)?.trim().toLowerCase() ?? ""
 }
 
 export function call(node: ts.Node, count?: number) {

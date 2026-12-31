@@ -47,7 +47,8 @@ pub fn register(ids: &mut HashSet<String>, id: &str, span: &SourceSpan) -> Resul
     Ok(id)
 }
 
-pub fn models(input: &[input::Model], ids: &mut HashSet<String>) -> Result<Vec<Model>> {
+pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<Model>> {
+    let input = &module.models;
     let names: HashSet<_> = input.iter().map(|model| &model.name).collect();
     let mut tables = HashSet::new();
     let mut result = Vec::new();
@@ -129,6 +130,7 @@ pub fn models(input: &[input::Model], ids: &mut HashSet<String>) -> Result<Vec<M
             span: model.span.clone(),
         });
         result.push(Model {
+            module_id: module.module_id.clone(),
             id,
             name: model.name.clone(),
             table,

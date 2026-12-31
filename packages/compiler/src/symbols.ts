@@ -60,7 +60,8 @@ export async function projectFiles(root: string, { program }: Project) {
   for (const name of [...await program.getSourceFileNames()].sort()) {
     if (name.includes("/node_modules/")) continue
     const metadata = await program.getSourceFileMetadata(name)
-    if (metadata?.isDefaultLibrary || metadata?.isFromExternalLibrary) continue
+    // 官方前端也会把通过 workspace 链接导入的真实模块源码标记为 external。
+    if (metadata?.isDefaultLibrary || (metadata?.isFromExternalLibrary && name.endsWith(".d.ts"))) continue
     const source = await program.getSourceFile(name)
     if (!source) throw new Error(`无法读取本次编译的源码：${name}`)
     const file = relative(root, source.fileName).split(sep).join("/")
