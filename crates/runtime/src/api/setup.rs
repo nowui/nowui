@@ -187,6 +187,8 @@ fn validate_bound(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
     if !valid_name(&query.result)
         || !valid_projection(&query.projection, &[])
         || query.order_by.len() > 32
+        || !op.service_calls.is_empty() && !matches!(query.bound, ReadBound::KeySet { .. })
+        || !query.valid_on_missing(&op.span, &op.execute, &op.service_calls)
     {
         return Err(Error::Plan);
     }
@@ -229,7 +231,7 @@ fn validate_bound(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
             ..
         } => {
             validate_unique_group(table, keys, predicate.as_ref(), group_span)?;
-            op.service_calls.is_empty() && last.is_none() && query.result_max_items.is_none()
+            last.is_none() && query.result_max_items.is_none()
         }
         ReadBound::KeySet {
             key,
@@ -255,8 +257,7 @@ fn validate_bound(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
             ..
         } => {
             validate_unique_group(table, keys, None, group_span)?;
-            op.service_calls.is_empty()
-                && keys.len() >= 2
+            keys.len() >= 2
                 && before_order(where_span)
                 && valid_name(items)
                 && *max_items > 0

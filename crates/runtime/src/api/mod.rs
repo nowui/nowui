@@ -142,24 +142,22 @@ impl Api {
         )?;
         let work = self.budget.run(&request.rows, |rows| async {
             let admission = self.authorize(operation, trace).await?;
-            let (page, result_field) = match &operation.action {
+            let (result, result_field) = match &operation.action {
                 Action::BoundedQuery(query) => (
-                    self.bounded(query, grant, rows[0], &admission, trace)
-                        .await?,
+                    self.bounded(query, grant, rows[0], &admission, trace).await,
                     query.result.as_str(),
                 ),
                 Action::AggregateQuery(query) => (
                     self.aggregate(query, grant, rows[0], &admission, trace)
-                        .await?,
+                        .await,
                     query.result.as_str(),
                 ),
                 Action::GroupedQuery(query) => (
-                    self.grouped(query, grant, rows[0], &admission, trace)
-                        .await?,
+                    self.grouped(query, grant, rows[0], &admission, trace).await,
                     "list",
                 ),
                 Action::Query(query) => (
-                    self.page(query, grant, rows[0], &admission, trace).await?,
+                    self.page(query, grant, rows[0], &admission, trace).await,
                     "list",
                 ),
                 Action::Command(_) | Action::VariantCommand(_) => {
@@ -178,6 +176,20 @@ impl Api {
                     return self.write(batch, &admission, trace).await;
                 }
             };
+            // 分组与单行读取的声明错误也会透露查询结果，交付前须复核本次准入。
+            if let Err(Error::Declared(code)) = &result {
+                admission.check(trace)?;
+                match &operation.action {
+                    Action::BoundedQuery(q)
+                        if q.on_missing.as_ref().is_some_and(|m| &m.code == code) =>
+                    {
+                        trace.declared_error = Some(code.clone());
+                    }
+                    Action::GroupedQuery(q) if &q.missing_error == code => {}
+                    _ => return Err(Error::Plan),
+                }
+            }
+            let page = result?;
             let bytes = output::encode(&page)?;
             admission.check(trace)?;
             trace.result_count = Some(match page.get(result_field) {
