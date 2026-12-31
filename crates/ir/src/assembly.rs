@@ -43,7 +43,7 @@ pub struct ImportSite {
     pub span: SourceSpan,
 }
 
-/// 从根操作到最终查询的一次同步转调。私有函数没有独立永久身份。
+/// 从根操作到最终查询或写入的一次同步转调。私有函数没有独立永久身份。
 /// 位置描述原输入如何传递，不能作为独立入口或权限依据。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

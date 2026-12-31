@@ -138,7 +138,10 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
         };
         let query = match &op.action {
             Action::BoundedQuery(q) => q,
-            Action::Command(_) | Action::Create(_) => {
+            Action::Command(nowui_ir::Command {
+                recovery: Some(_), ..
+            })
+            | Action::Create(_) => {
                 return Err("回执命令缺少独立核对能力和授权，禁止交付".into());
             }
             _ => return Err("当前候选只支持有界读取".into()),
