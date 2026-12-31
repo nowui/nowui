@@ -972,6 +972,8 @@ test("更新结果从返回、主键收集、读回和排序位置反查同版�
     assert.throws(() => new ApiGraph(plan))
     action.result = original
   }
+  action.recovery = "receipt"
+  assert.throws(() => new ApiGraph(plan), /不能声明回执/)
 })
 
 test("更新结果的公开别名沿原列定位，错误的读回键由正式 Lint 定位", async () => {

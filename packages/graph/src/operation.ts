@@ -206,6 +206,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   if (kind === "command" || kind === "delete") {
     const { batch, uses } = batchCommand(action, base, kind)
     if (kind === "command" && action.result !== undefined) {
+      if (batch.recovery !== null) throw new Error("带结果的集合更新不能声明回执")
       const result = commandResult(action.result, base, kind, batch.maxItems, uses)
       return { origin, uses, batch, result }
     }
