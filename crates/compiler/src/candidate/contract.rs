@@ -400,6 +400,12 @@ pub(super) fn bounded<'a>(
     if !op.service_calls.is_empty() || !limited_by_primary_key(model, query) {
         reject_conditional_keys(model)?;
     }
+    for term in &query.order_by {
+        let field = crate::predicate::direct(model, &term.field).map_err(|e| e.message)?;
+        if field.nullable {
+            return Err("当前不交付按可空字段排序的列表候选".into());
+        }
+    }
     let matches = match (&input, scope.input.as_slice()) {
         (Input::None, []) => true,
         (Input::Uuid { name } | Input::UuidArray { name, .. }, [path]) => name == path,

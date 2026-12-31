@@ -1,8 +1,11 @@
 //! 唯一命中、键集合和数量限制分别证明。数量上限不能充当唯一性证明。
 pub mod unique;
 
-use crate::{Catalog, Result, error, field, input, query};
-use nowui_ir::{Assignment, BoundedQuery, FieldKind, Model, ReadBound, SourceSpan};
+use crate::{Catalog, Result, error, field, input, predicate, query, service};
+use nowui_ir::{
+    ApiPlan, Assignment, BoundedQuery, FieldKind, Model, Operation, ReadBound, ServiceCall,
+    SourceSpan,
+};
 
 pub const MAX_ROWS: u32 = 100;
 
@@ -147,6 +150,95 @@ pub fn list_capacity(result: &input::Parameter, selected: &str, required: u32) -
     Ok(capacity)
 }
 
+fn check_order(
+    model: &Model,
+    query: &BoundedQuery,
+    declaration: &SourceSpan,
+    execute: &SourceSpan,
+    calls: &[ServiceCall],
+) -> Result<()> {
+    let terms = &query.order_by;
+    let start = calls.last().map_or(declaration, |call| &call.declaration);
+    let (condition, end) = match &query.bound {
+        ReadBound::One { .. } | ReadBound::UniqueOne { .. } => {
+            if let Some(order) = terms.first() {
+                return Err(error(&order.span, "one 只按完整键直接读取，不能附加排序"));
+            }
+            return Ok(());
+        }
+        ReadBound::UniqueSet { where_span, .. } => {
+            unique::check_set_order(model, terms, execute)?;
+            (Some(where_span), execute)
+        }
+        ReadBound::KeySet { .. } if terms.is_empty() => return Ok(()),
+        ReadBound::KeySet { key, .. } => {
+            if key.input_span.file != key.span.file
+                || key.input_span.start < key.span.start
+                || key.input_span.start >= key.input_span.end
+                || key.input_span.end > key.span.end
+            {
+                return Err(error(&key.input_span, "主键集合输入须位于本次匹配条件内"));
+            }
+            (Some(&key.span), execute)
+        }
+        ReadBound::Limit { span, .. } => {
+            if span.file != execute.file
+                || span.start >= span.end
+                || span.end > execute.start
+                || execute.start >= execute.end
+            {
+                return Err(error(span, "limit 参数位置须在同一次 list 执行之前"));
+            }
+            (None, span)
+        }
+    };
+    if let (Some(condition), Some(first)) = (condition, terms.first())
+        && (condition.file != execute.file
+            || condition.start < start.end
+            || condition.end > first.span.start)
+    {
+        return Err(error(&first.span, "排序位置须在集合匹配条件之后"));
+    }
+    query::check_stable_order(terms, start, end, |source| {
+        let column = predicate::direct(model, source)?;
+        if column.nullable && !calls.is_empty() {
+            return Err(error(&source.span, "服务转调仅支持按非空字段排序"));
+        }
+        Ok(column)
+    })
+}
+
+pub fn check_plan(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Result<()> {
+    let provider = service::provider(
+        &plan.assembly,
+        &op.module_id,
+        &op.span,
+        &op.execute,
+        &op.service_calls,
+    )?;
+    let model = plan
+        .models
+        .iter()
+        .find(|m| m.module_id == provider && m.name == query.model)
+        .ok_or_else(|| error(&op.execute, "查询模型来源与实际提供方不符"))?;
+    if !op.service_calls.is_empty() && !matches!(query.bound, ReadBound::KeySet { .. }) {
+        return Err(error(&op.execute, "服务转调只支持按主键集合读取"));
+    }
+    match &query.bound {
+        ReadBound::One { key } | ReadBound::KeySet { key, .. } => {
+            crate::constraint::check_key(key)?;
+            if field(model, &key.field, &key.span)?.kind != FieldKind::PrimaryKey {
+                return Err(error(&key.span, "主键读取必须匹配本模型的完整主键"));
+            }
+        }
+        ReadBound::UniqueOne { .. } | ReadBound::UniqueSet { .. } => {
+            unique::check_plan(model, op, query)?;
+        }
+        ReadBound::Limit { .. } => {}
+    }
+    check_order(model, query, &op.span, &op.execute, &op.service_calls)
+}
+
 pub fn compile(
     catalog: &Catalog,
     op: &input::Operation,
@@ -154,39 +246,24 @@ pub fn compile(
 ) -> Result<BoundedQuery> {
     let model = catalog.model(&q.model, &op.execute)?;
     let bound = check_bound(catalog, op, model, &q.bound)?;
-    let order_by = match bound {
-        ReadBound::One { .. } | ReadBound::UniqueOne { .. } => {
-            if let Some(order) = q.order_by.first() {
-                return Err(error(&order.span, "one 只按完整键直接读取，不能附加排序"));
-            }
-            vec![]
-        }
-        ReadBound::KeySet { .. } if q.order_by.is_empty() => vec![],
-        _ => query::stable_order(catalog, model, &q.order_by, &op.execute)?,
-    };
-    if matches!(bound, ReadBound::UniqueSet { .. }) {
-        unique::check_set_order(model, &order_by, &op.execute)?;
-    }
     let result = result_field(catalog, &q.response, &q.result, &q.result_span)?;
     let result_max_items = result_capacity(result, &q.selected, &bound)?;
     let row = catalog.contract(&q.selected, "Response", &op.execute)?;
     let projection = query::projection(catalog, model, row)?;
-    for term in projection
-        .iter()
-        .map(|p| &p.field)
-        .chain(order_by.iter().map(|o| &o.field))
-    {
-        if term.via.is_some() {
-            return Err(error(&term.span, "有界读取只支持当前模型的直接投影和排序"));
+    for term in &projection {
+        if term.field.via.is_some() {
+            return Err(error(&term.field.span, "有界读取只支持当前模型的直接投影"));
         }
     }
-    Ok(BoundedQuery {
+    let query = BoundedQuery {
         model: model.name.clone(),
         projection,
-        order_by,
+        order_by: query::order_terms(model, &q.order_by)?,
         bound,
         result: q.result.clone(),
         result_span: q.result_span.clone(),
         result_max_items,
-    })
+    };
+    check_order(model, &query, &op.span, &op.execute, &op.service_calls)?;
+    Ok(query)
 }

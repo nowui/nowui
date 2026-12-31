@@ -1,8 +1,6 @@
 //! 请求只收紧本次输入。模型默认值、输出和其他操作仍使用原字段。
 use crate::{Result, command, error, field, model};
-use nowui_ir::{
-    Action, ApiPlan, Assignment, Command, Field, FieldKind, InputConstraint, ReadBound,
-};
+use nowui_ir::{Action, ApiPlan, Assignment, Command, Field, FieldKind, InputConstraint};
 use std::collections::HashMap;
 
 pub fn check(field: &Field, rule: &InputConstraint) -> Result<()> {
@@ -159,26 +157,6 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
                 }
                 command::guard_fields(model, &d.key, &d.version)?;
             }
-            Action::BoundedQuery(q) => match &q.bound {
-                ReadBound::One { key } | ReadBound::KeySet { key, .. } => {
-                    check_key(key)?;
-                    if !fields
-                        .get(&(q.model.as_str(), key.field.as_str()))
-                        .is_some_and(|f| f.kind == FieldKind::PrimaryKey)
-                    {
-                        return Err(error(&key.span, "主键读取必须匹配本模型的完整主键"));
-                    }
-                }
-                ReadBound::UniqueOne { .. } | ReadBound::UniqueSet { .. } => {
-                    let model = plan
-                        .models
-                        .iter()
-                        .find(|m| m.module_id == op.module_id && m.name == q.model)
-                        .ok_or_else(|| error(&op.execute, "唯一组读取须使用本模块的模型"))?;
-                    crate::bounded::unique::check_plan(model, op, q)?;
-                }
-                ReadBound::Limit { .. } => {}
-            },
             _ => {}
         }
         for input in parameters {

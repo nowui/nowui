@@ -1721,6 +1721,31 @@ test("重读分页计划不接受删改必填性、重复输入、可空包含�
   }
 })
 
+test("重读时排序不能冒用声明、筛选、其他排序字段或限量位置", t => {
+  const { copy, baseline } = filteredPage(t)
+  for (const [selection, edit, reason] of [
+    [filtered, q => { q.orderBy[0].span = q.filters.at(-1).span }, /筛选须在排序之前/],
+    [filtered, (q, op) => { q.orderBy[0].span = op.span }, /排序调用与字段位置/],
+    [filtered, q => { q.orderBy[0].field.model = "Group" }, /跨模型/],
+    [filtered, q => { q.orderBy[0].field.field = "enabled" }, /布尔/],
+    [keys, q => { q.orderBy[0].span = q.bound.key.span }, /匹配条件之后/],
+    [top, q => { q.orderBy[1].field.span = q.orderBy[0].field.span }, /排序调用与字段位置/],
+    [top, q => { q.bound.span = q.orderBy.at(-1).field.span }, /排序调用与字段位置/],
+    [top, (q, op) => { q.bound.span = op.execute }, /limit 参数位置/],
+    [top, q => { q.orderBy[0].field.field = "missing" }, /没有字段/],
+    [top, q => { q.orderBy.pop() }, /主键/],
+  ]) {
+    const next = structuredClone(baseline)
+    const op = next.operations.find(o => o.id === selection.operationId)
+    edit(op.action, op)
+    next.buildId = createHash("sha256").update(JSON.stringify({ ...next, buildId: "" })).digest("hex")
+    const result = diff(copy, baseline, next)
+    assert.equal(result.status, 2, result.stderr)
+    assert.equal(result.stdout, "")
+    assert.match(result.stderr, reason)
+  }
+})
+
 test("分页候选只交付完整公开路径、可空性、总数精度和实际页长限制", t => {
   const copy = copyProject(t)
   const before = plan(copy)
@@ -1892,6 +1917,7 @@ test("关联存在的计划重读拒绝空条件组、跨模型和超限，交�
   for (const [edit, reason] of [
     [g => { g.conditions = [] }, /1 至 64/],
     [g => { g.foreignKey.field = "itemId" }, /指向父模型/],
+    [g => { g.span = baseline.operations[1].action.orderBy[0].span }, /whereExists/],
     [g => { g.conditions[0].field.model = "Group" }, /当前模型/],
     [g => { g.conditions = Array(64).fill(g.conditions[0]) }, /合计最多支持 64/],
   ]) {
@@ -2375,6 +2401,9 @@ test("重读唯一组计划时重新核对外键目标、键序、适用条件�
 
 test("条件唯一读取拒绝漏判和小数判空，可空小数仍可直接投影", t => {
   const copy = copyProject(t, ["apps/runs"])
+  // 本例把时间改成可空小数，只核对判空和投影，不让新增的时间排序引用它。
+  removeOperation(copy, "runs.ts", "groupRunWebPage")
+  removeOperation(copy, "runs.ts", "groupRunWebFirst")
   const project = join(copy, "apps/runs")
   const baseline = plan(project)
   const { bound } = baseline.operations[1].action
@@ -2870,6 +2899,77 @@ const runs = [{
   operationId: "4175c880-208f-429a-b091-5d255ac5a63f", input: [],
   output: ["list.runId", "list.groupId", "list.endedAt"],
 }]
+
+test("分页和限量列表按本表可空时间排序，保留方向和主键，旧批准只交付原列表", t => {
+  const copy = copyProject(t, ["apps/runs"])
+  const project = join(copy, "apps/runs")
+  const baseline = plan(project)
+  const page = baseline.operations.find(o => o.name === "groupRunWebPage")
+  const first = baseline.operations.find(o => o.name === "groupRunWebFirst")
+  const text = span => readFileSync(resolve(project, span.file), "utf8").slice(span.start, span.end)
+  assert.equal(page.action.kind, "query")
+  assert.deepEqual([first.action.bound.kind, first.action.bound.limit, text(first.action.bound.span)], ["limit", 4, "4"])
+  for (const [op, direction] of [[page, "desc"], [first, "asc"]]) {
+    assert.deepEqual(op.action.orderBy.map(({ field, direction, span }) =>
+      [field.model, field.via, field.field, direction, text(span), text(field.span)]), [
+      ["GroupRun", null, "endedAt", direction, "orderBy", "row.endedAt"],
+      ["GroupRun", null, "runId", "asc", "orderBy", "row.runId"],
+    ])
+  }
+  const result = candidate(t, baseline, approval(baseline, runs))
+  assert.deepEqual(result.operations.map(op => op.operationId), [runs[0].operationId])
+  const file = resolve(project, page.span.file)
+  writeFileSync(file, readFileSync(file, "utf8").replace('"desc"', '"asc"'))
+  const revised = plan(project)
+  const delta = changes(copy, baseline, revised)
+  assert.deepEqual(delta.map(c => [c.id, c.aspect]), [[page.id, "order"]])
+  const model = baseline.models.find(m => m.name === "GroupRun")
+  const fieldId = model.fields.find(f => f.name === "endedAt").id
+  assert.deepEqual(delta[0].after[0], { direction: "asc", source: { modelId: model.id, fieldId, join: null } })
+})
+
+test("可空排序只开放给根查询直接列，不扩展服务、分组预览或客户端候选", t => {
+  const { copy, project, provider } = serviceProject(t)
+  const order = '.orderBy(row => row.itemId, "asc")'
+  const nullable = '.orderBy(row => row.memo, "desc")'
+  const source = readFileSync(provider, "utf8").replace(order, nullable + order)
+  writeFileSync(provider, source)
+  const [serviceError] = failure(project, "source").diagnostics
+  assert.equal(source.slice(serviceError.span.start, serviceError.span.end), "row.memo")
+  assert.match(serviceError.message, /服务转调/)
+
+  const group = join(copy, "modules/inventory/api/web/group/list.ts")
+  const preview = readFileSync(group, "utf8").replace('item.quantity, "asc"', 'item.memo, "asc"')
+  writeFileSync(group, preview)
+  const [previewError] = failure(copy, "source").diagnostics
+  assert.equal(preview.slice(previewError.span.start, previewError.span.end), "item.memo")
+  assert.match(previewError.message, /分组查询/)
+
+  const { project: reads, file, baseline } = filteredPage(t)
+  writeFileSync(file, readFileSync(file, "utf8").replace(order, nullable + order))
+  const limited = resolve(reads, baseline.operations.find(op => op.id === top.operationId).span.file)
+  writeFileSync(limited, readFileSync(limited, "utf8").replace("row.quantity", "row.adjustment"))
+  const changed = plan(reads)
+  candidate(t, changed, approval(changed, [filtered]), /分页排序字段/)
+  candidate(t, changed, approval(changed, [top]), /可空字段排序/)
+})
+
+test("分页不得沿关联读取可空排序字段", t => {
+  const copy = copyProject(t)
+  const dir = join(copy, "modules/inventory")
+  const model = join(dir, "model/group.ts")
+  const response = join(dir, "api/web/item/response/list-row.ts")
+  const query = join(dir, "api/web/item/list.ts")
+  writeFileSync(model, readFileSync(model, "utf8").replace("maxLength: 512", "maxLength: 512, nullable: true"))
+  writeFileSync(response, readFileSync(response, "utf8") +
+    "\nexport const treePath = Field.via(Item.fields.groupId, Group.fields.treePath)\n")
+  const source = readFileSync(query, "utf8").replace("groupName, ItemWebListRow", "treePath, groupName, ItemWebListRow")
+    .replace('db.value(row, groupName), "asc"', 'db.value(row, treePath), "asc"')
+  writeFileSync(query, source)
+  const [error] = failure(copy, "source").diagnostics
+  assert.match(error.message, /关联排序/)
+  assert.equal(source.slice(error.span.start, error.span.end), "treePath")
+})
 
 test("条件唯一模型按本表主键限量读取，候选仅交付外键值和可空瞬时", t => {
   const copy = copyProject(t, ["apps/runs"])
