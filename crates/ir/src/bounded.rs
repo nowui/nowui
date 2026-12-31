@@ -14,7 +14,7 @@ pub struct BoundedQuery {
     pub result_span: SourceSpan,
     /// 数组合同的容量。单行响应为 None。
     pub result_max_items: Option<u32>,
-    /// 仅根查询按主键读取且要求命中时声明。实际失败由执行记录证明。
+    /// 仅根查询读取唯一一行且要求命中时声明。实际失败由执行记录证明。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_missing: Option<Box<OnMissing>>,
 }
@@ -37,7 +37,7 @@ pub struct OnMissing {
 }
 
 impl BoundedQuery {
-    /// 只核对本操作的声明与分支位置。主键身份、实际授权和命中行数各自独立核验。
+    /// 只核对本操作的声明与分支位置。键的身份、实际授权和命中行数各自独立核验。
     pub fn valid_on_missing(
         &self,
         declaration: &SourceSpan,
@@ -47,8 +47,20 @@ impl BoundedQuery {
         let Some(missing) = &self.on_missing else {
             return true;
         };
-        let ReadBound::One { key } = &self.bound else {
-            return false;
+        let condition = match &self.bound {
+            ReadBound::One { key } => {
+                if !contains(&key.span, &key.input_span) || key.span.start == key.input_span.start {
+                    return false;
+                }
+                &key.span
+            }
+            ReadBound::UniqueOne { where_span, .. } => {
+                if self.bound.check_unique_spans(declaration, execute).is_err() {
+                    return false;
+                }
+                where_span
+            }
+            _ => return false,
         };
         let response = &missing.response_span;
         if !calls.is_empty()
@@ -65,22 +77,17 @@ impl BoundedQuery {
             declaration,
             &missing.declaration_span,
             &missing.binding_span,
-            &key.span,
+            condition,
             execute,
             &missing.test_span,
             &missing.fail_span,
             &self.result_span,
         ];
-        let input = &key.input_span;
         !declaration.file.is_empty()
             && sites
                 .iter()
                 .all(|s| s.file == declaration.file && s.start < s.end)
             && sites.windows(2).all(|pair| pair[0].end <= pair[1].start)
-            && input.file == key.span.file
-            && key.span.start < input.start
-            && input.start < input.end
-            && input.end <= key.span.end
     }
 }
 
@@ -136,4 +143,116 @@ pub enum ReadBound {
     },
     /// 对稳定排序后的全局列表取前几项。即使 limit 为 1 也不推断唯一。
     Limit { limit: u32, span: SourceSpan },
+}
+
+fn contains(outer: &SourceSpan, inner: &SourceSpan) -> bool {
+    outer.file == inner.file
+        && outer.start <= inner.start
+        && inner.start < inner.end
+        && inner.end <= outer.end
+}
+
+fn overlaps(left: &SourceSpan, right: &SourceSpan) -> bool {
+    left.file == right.file && left.start < right.end && right.start < left.end
+}
+
+impl ReadBound {
+    /// 键按模型声明排列，比较可以换序。源码中每个等值和判空都必须属于本次 where。
+    pub fn check_unique_spans(
+        &self,
+        declaration: &SourceSpan,
+        execute: &SourceSpan,
+    ) -> Result<(), (&SourceSpan, &'static str)> {
+        let (keys, predicate, group, condition) = match self {
+            Self::UniqueOne {
+                keys,
+                predicate,
+                group_span,
+                where_span,
+            } => (keys, predicate.as_ref(), group_span, where_span),
+            Self::UniqueSet {
+                keys,
+                items_span,
+                group_span,
+                where_span,
+                ..
+            } => {
+                if !contains(where_span, items_span)
+                    || where_span.start != items_span.start
+                    || keys
+                        .iter()
+                        .any(|k| k.span.start <= items_span.end || k.span.end >= where_span.end)
+                {
+                    return Err((items_span, "复合键数组与同项等值须属于同一次 some 调用"));
+                }
+                (keys, None, group_span, where_span)
+            }
+            _ => return Ok(()),
+        };
+        if !(1..=32).contains(&keys.len())
+            || declaration.file.is_empty()
+            || declaration.file != condition.file
+            || execute.file != condition.file
+            || declaration.end > condition.start
+            || condition.end > execute.start
+        {
+            return Err((condition, "唯一键条件须属于本次读取"));
+        }
+        let valid_source = |span: &SourceSpan| {
+            !span.file.is_empty()
+                && span.start < span.end
+                && (span.file != declaration.file || span.end <= declaration.start)
+        };
+        if !valid_source(group) {
+            return Err((group, "唯一组声明位置与本次读取不符"));
+        }
+        for (index, key) in keys.iter().enumerate() {
+            if !contains(condition, &key.span)
+                || !contains(&key.span, &key.field_span)
+                || !contains(&key.span, &key.input_span)
+                || key.field_span.start != key.span.start
+                || key.input_span.end != key.span.end
+                || key.field_span.end >= key.input_span.start
+                || !valid_source(&key.source_span)
+            {
+                return Err((&key.span, "唯一键等值与输入来源位置不符"));
+            }
+            for previous in &keys[..index] {
+                if overlaps(&previous.span, &key.span) {
+                    return Err((&key.span, "不同唯一键等值的源码范围不能重叠"));
+                }
+                if overlaps(&previous.source_span, &key.source_span) {
+                    return Err((&key.source_span, "不同请求字段的声明来源不能重叠"));
+                }
+            }
+        }
+        if let Some(KeyPredicate::IsNull {
+            span, field_span, ..
+        }) = predicate
+        {
+            if !contains(condition, span)
+                || !contains(span, field_span)
+                || field_span.start != span.start
+                || field_span.end >= span.end
+            {
+                return Err((span, "条件唯一的空值比较位置不符"));
+            }
+            if keys.iter().any(|key| overlaps(&key.span, span)) {
+                return Err((span, "空值比较与唯一键等值的源码范围不能重叠"));
+            }
+        }
+        if matches!(self, Self::UniqueOne { .. }) {
+            // one 的 whereSpan 恰好覆盖全部比较，不包含 where 调用或前后的其他表达式。
+            let mut terms = keys
+                .iter()
+                .map(|key| &key.span)
+                .chain(predicate.map(|KeyPredicate::IsNull { span, .. }| span));
+            if !terms.clone().any(|s| s.start == condition.start)
+                || !terms.any(|s| s.end == condition.end)
+            {
+                return Err((condition, "唯一键条件须完整覆盖本次比较"));
+            }
+        }
+        Ok(())
+    }
 }
