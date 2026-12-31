@@ -123,6 +123,9 @@ fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
             }
             new > old
         }
+        "max" => {
+            after.as_i64().unwrap_or(MAX_SAFE_INTEGER) < before.as_i64().unwrap_or(MAX_SAFE_INTEGER)
+        }
         // 转换字段类型时，长度属性也可能出现或消失。由类型转换单独阻断。
         "maxLength" if before.is_null() || after.is_null() => return None,
         "maxLength" => after.as_u64() < before.as_u64(),
@@ -237,12 +240,12 @@ fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
                 )
             }
         }
-        "min" | "maxLength" | "nullable" if tightened => (
+        "min" | "max" | "maxLength" | "nullable" if tightened => (
             "constraintTightened",
             true,
             "授权预检越界值与空值，核对仍在写入的入口。存在冲突时须先明确处置规则。",
         ),
-        "min" | "maxLength" | "nullable" => (
+        "min" | "max" | "maxLength" | "nullable" => (
             "constraintRelaxed",
             false,
             "核对旧读者是否能接纳扩大的值域，并单独验证回退条件。",

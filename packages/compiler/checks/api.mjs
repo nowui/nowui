@@ -883,6 +883,7 @@ test("无筛选分页拒绝空请求类，关联谓词必须可判定，必需�
   const empty = reject(named, "Request.page({})", /空分页请求类/)
   assert.match(empty.suggestion, /request: Request\.page\(\{\}\)/)
   reject(source.replace(" && ", " || "), "||", /逻辑与/)
+  reject(source.replace("quantity > 0", "quantity > 1e-400"), "1e-400", /十进制整数/)
   reject(source.replace("return item.enabled", "db.update\n  return item.enabled"), "db.update", /间接使用/)
   writeFileSync(file, source.replace("Request.page({})", "Request.page({}, { defaultPageSize: 5, maxPageSize: 8 })"))
   const { page } = plan(project).operations[0].action
@@ -1124,6 +1125,62 @@ test("当前 PostgreSQL 目标允许 32 个索引键，超过时指出第一个�
   const [error] = failure(project, "source").diagnostics
   assert.match(error.message, /PostgreSQL.*32/)
   assert.equal(text.slice(error.span.start, error.span.end), "fields.n32")
+})
+
+test("整数上下限和默认值按源码检查，舍入后碰巧合法的数字仍须拒绝", async () => {
+  const project = join(sample, "apps/writes")
+  await using session = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  const base = await session.analyze({ revision: "base" })
+  assert.deepEqual(base.diagnostics, [])
+  const file = base.facts.declarations.find(d => d.name === "Item").span.file
+  const source = readFileSync(resolve(project, file), "utf8")
+  for (const [settings, fragment, reason] of [
+    ["min: -9_007_199_254_740_992", "-9_007_199_254_740_992", /安全范围/],
+    ["max: 9007199254740990.1", "9007199254740990.1", /十进制整数/],
+    ["default: 1.0000000000000001", "1.0000000000000001", /十进制整数/],
+    ["min: 1, max: 0", "0", /上限/],
+    ["min: -1, max: 1, default: -2", "-2", /默认值超出/],
+    ["max: -1, default: 0", "0", /默认值超出/],
+  ]) {
+    const text = source.replace("min: 0", settings)
+    const { diagnostics } = await session.analyze({ revision: settings, edits: [{ file, text }] })
+    const [error] = diagnostics
+    assert.equal(error.span.file, file)
+    assert.match(error.message, reason)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment)
+  }
+  const text = source.replace("min: 0", "min: -9_007_199_254_740_991, max: 9007199254740991, default: -9007199254740991")
+  const fixed = await session.analyze({ revision: "endpoints", edits: [{ file, text }] })
+  assert.deepEqual(fixed.diagnostics, [])
+})
+
+test("有效整数边界用于结构和候选比较，安全端点与缺省等价", t => {
+  const copy = copyProject(t, ["apps/reads"])
+  const project = join(copy, "apps/reads")
+  const file = join(copy, "modules/inventory/model/item.ts")
+  const source = readFileSync(file, "utf8")
+  function quantity(settings) {
+    writeFileSync(file, source.replace("Field.integer({ min: 0 })", "Field.integer(" + settings + ")"))
+    return plan(project)
+  }
+  const scope = result => approval(result, [top])
+  const base = quantity("")
+  const full = quantity("{ min: -9007199254740991, max: 9007199254740991 }")
+  const equal = compare(copy, base, full)
+  assert.deepEqual(equal.changes, [])
+  assert.equal(equal.migration.structureChanged, false)
+  assert.deepEqual(compareScopes(copy, base, full, scope(base), scope(full)).changes, [])
+  const bounded = quantity("{ max: 4294967296 }")
+  const { changes, migration } = compare(copy, base, bounded)
+  assert.deepEqual(changes.map(c => [c.aspect, c.after]), [["max", 4294967296]])
+  assert.equal(migration.proposals[0].kind, "constraintTightened")
+  assert.ok(migration.blockers.includes("manualResolutionRequired"))
+  assert.equal(compare(copy, bounded, base).migration.proposals[0].kind, "constraintRelaxed")
+  const delivery = compareScopes(copy, base, bounded, scope(base), scope(bounded))
+  assert.deepEqual(delivery.changes.map(c => c.aspect), ["contract"])
+  assert.deepEqual(delivery.changes[0].after.output.fields[2], {
+    name: "quantity", kind: "integer", nullable: false, min: Number.MIN_SAFE_INTEGER, max: 4294967296,
+  })
 })
 
 test("每个模型保留三列系统字段，结构差异按实际创建和更新职责标明受影响的操作", t => {

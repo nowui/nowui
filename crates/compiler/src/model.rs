@@ -59,7 +59,42 @@ pub fn register(ids: &mut HashSet<String>, id: &str, span: &SourceSpan) -> Resul
     Ok(id)
 }
 
+pub(crate) fn integer_bounds(field: &Field) -> Result<(i64, i64)> {
+    let min = field.min.unwrap_or(-MAX_SAFE_INTEGER);
+    let max = field.max.unwrap_or(MAX_SAFE_INTEGER);
+    if min < -MAX_SAFE_INTEGER || max > MAX_SAFE_INTEGER || min > max {
+        return Err(error(
+            &field.span,
+            "整数上下限须在安全范围内，且下限不能大于上限",
+        ));
+    }
+    Ok((min, max))
+}
+
 fn check_values(model: &Model, field: &Field) -> Result<()> {
+    if field.kind == FieldKind::Integer {
+        let (min, max) = integer_bounds(field)?;
+        if let Some(FieldDefault::Integer(n)) = field.default
+            && !(min..=max).contains(&n)
+        {
+            return Err(error(&field.span, "整数创建默认值超出字段范围"));
+        }
+    } else if field.min.is_some() || field.max.is_some() {
+        return Err(error(&field.span, "只有普通整数可以声明整数上下限"));
+    }
+    match field.default {
+        None => {}
+        Some(FieldDefault::Null) if field.nullable => {}
+        Some(FieldDefault::Boolean(_)) if field.kind == FieldKind::Boolean => {}
+        Some(FieldDefault::Integer(_)) if field.kind == FieldKind::Integer => {}
+        _ => return Err(error(&field.span, "创建默认值与字段类型或可空性不符")),
+    }
+    if field.max_length.is_some() && field.kind != FieldKind::Text {
+        return Err(error(&field.span, "只有文本字段可以声明长度上限"));
+    }
+    if field.references.is_some() && field.kind != FieldKind::Reference {
+        return Err(error(&field.span, "只有外键可以指定关联模型"));
+    }
     if field.kind.is_system() {
         let identity = SYSTEM_FIELDS.iter().any(|(name, column, kind)| {
             field.kind == *kind
@@ -67,13 +102,7 @@ fn check_values(model: &Model, field: &Field) -> Result<()> {
                 && field.column == *column
                 && field.id == format!("{}/{name}", model.id)
         });
-        if !identity
-            || field.nullable
-            || field.default.is_some()
-            || field.min.is_some()
-            || field.max_length.is_some()
-            || field.references.is_some()
-        {
+        if !identity || field.nullable {
             return Err(error(
                 &field.span,
                 "系统字段必须由所属模型派生，不能更改身份、列名或约束",
@@ -123,29 +152,6 @@ fn check_values(model: &Model, field: &Field) -> Result<()> {
         }
     } else if !field.enum_values.is_empty() {
         return Err(error(&field.span, "只有枚举字段可以声明枚举键"));
-    }
-    if matches!(
-        field.kind,
-        FieldKind::DateOnly
-            | FieldKind::TimeOnly
-            | FieldKind::LocalDateTime
-            | FieldKind::Instant
-            | FieldKind::Int64
-            | FieldKind::Enum
-            | FieldKind::Decimal
-            | FieldKind::Currency
-    ) {
-        if field.min.is_some() || field.max_length.is_some() || field.references.is_some() {
-            return Err(error(
-                &field.span,
-                "该字段不支持整数下限、文本长度或外键目标",
-            ));
-        }
-        if let Some(default) = field.default
-            && !(field.nullable && default == FieldDefault::Null)
-        {
-            return Err(error(&field.span, "该字段仅支持可空时声明 null 创建默认值"));
-        }
     }
     Ok(())
 }
@@ -278,13 +284,6 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                 {
                     return Err(error(&field.span, "外键须指向已声明的模型"));
                 }
-                FieldKind::Integer
-                    if field.min.is_some_and(|min| {
-                        !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&min)
-                    }) =>
-                {
-                    return Err(error(&field.span, "整数下限超出安全范围"));
-                }
                 kind if kind.is_system() => {
                     return Err(error(&field.span, "系统字段只能由模型自动提供"));
                 }
@@ -301,6 +300,7 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                 nullable: field.nullable,
                 max_length: field.max_length,
                 min: field.min,
+                max: field.max,
                 default: field.default,
                 span: field.span.clone(),
             });
@@ -319,6 +319,7 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
             nullable: false,
             max_length: None,
             min: None,
+            max: None,
             default: None,
             span: model.span.clone(),
         }));

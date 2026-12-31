@@ -19,12 +19,53 @@ function positive(value: unknown, node: ts.Node): number {
   return value
 }
 
-function nullableDefault(settings: Properties, node: ts.Node) {
-  const nullable = settings.has("nullable") ? option(settings, "nullable") : false
+function allowsNull(settings: Properties) {
+  const node = settings.get("nullable")?.value
+  if (!node) return false
+  const nullable = literal(node)
   check(typeof nullable === "boolean", node, "nullable 必须是布尔值")
+  return nullable
+}
+
+function nullableDefault(settings: Properties, node: ts.Node) {
+  const nullable = allowsNull(settings)
   const initial = option(settings, "default")
   check(initial === undefined || initial === null && nullable, node, "当前仅支持可空字段的 null 创建默认值")
   return { nullable, default: initial === null ? "null" : undefined }
+}
+
+function bound(settings: Properties, name: "min" | "max") {
+  const node = settings.get(name)?.value
+  if (!node) return undefined
+  const value = literal(node)
+  check(typeof value === "number", node, `${name} 必须是安全整数`)
+  return value
+}
+
+function scalarOptions(node: ts.Node | undefined, kind: "integer" | "boolean") {
+  const settings = options(node, kind === "integer" ? ["min", "max", "nullable", "default"] : ["nullable", "default"])
+  const nullable = allowsNull(settings)
+  const min = bound(settings, "min")
+  const max = bound(settings, "max")
+  if (min !== undefined && max !== undefined) {
+    check(min <= max, settings.get("max")!.value, "整数上限 max 不能小于下限 min")
+  }
+  const field = { kind, nullable, min, max }
+  const initial = settings.get("default")?.value
+  if (!initial) return field
+  const value = literal(initial)
+  if (value === null) {
+    check(nullable, initial, "只有可空字段可以声明 null 创建默认值")
+    return { ...field, default: "null" }
+  }
+  if (kind === "boolean") {
+    check(typeof value === "boolean", initial, "布尔默认值必须是布尔字面量")
+    return { ...field, default: { boolean: value } }
+  }
+  check(typeof value === "number", initial, "整数默认值必须是安全整数")
+  check((min === undefined || value >= min) && (max === undefined || value <= max),
+    initial, "整数创建默认值超出字段范围")
+  return { ...field, default: { integer: value } }
 }
 
 function decimalField(node: ts.Node, members: Properties) {
@@ -82,12 +123,10 @@ function modelField(reader: Reader, members: Properties, name: string, node: ts.
       const maxLength = positive(option(settings, "maxLength"), value)
       return { ...field, kind: "text", maxLength, ...nullableDefault(settings, value) }
     }
-    case "Field.integer": {
-      check(args.length <= 1, value, "整数仅支持一组约束")
-      const settings = options(args[0], ["min"])
-      const min = option(settings, "min")
-      check(min === undefined || typeof min === "number", value, "min 必须是安全整数")
-      return { ...field, kind: "integer", min }
+    case "Field.integer":
+    case "Field.boolean": {
+      check(args.length <= 1, value, "字段仅支持一组约束")
+      return { ...field, ...scalarOptions(args[0], factory === "Field.integer" ? "integer" : "boolean") }
     }
     case "Field.enum": {
       check(args.length === 1 || args.length === 2, value, "枚举需要键数组和可选的一组约束")
@@ -108,13 +147,6 @@ function modelField(reader: Reader, members: Properties, name: string, node: ts.
       check(args.length <= 1, value, "字段仅支持一组约束")
       const settings = options(args[0], ["nullable", "default"])
       return { ...field, kind: factory.slice("Field.".length), ...nullableDefault(settings, value) }
-    }
-    case "Field.boolean": {
-      check(args.length <= 1, value, "布尔字段仅支持一组约束")
-      const settings = options(args[0], ["default"])
-      const initial = option(settings, "default")
-      check(initial === undefined || typeof initial === "boolean", value, "布尔默认值必须是布尔字面量")
-      return { ...field, kind: "boolean", default: initial === undefined ? undefined : { boolean: initial } }
     }
     default: return fail(value, `当前不支持模型字段 ${factory}`)
   }

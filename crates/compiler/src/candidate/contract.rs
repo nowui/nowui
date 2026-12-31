@@ -66,12 +66,29 @@ struct Field<'a> {
     rename_all_fields = "camelCase"
 )]
 enum Value {
-    Uuid { nullable: bool },
-    Text { nullable: bool, max_length: u32 },
-    Integer { nullable: bool, min: i64 },
-    Version { nullable: bool },
-    Boolean { nullable: bool },
-    Int64 { nullable: bool, min: &'static str },
+    Uuid {
+        nullable: bool,
+    },
+    Text {
+        nullable: bool,
+        max_length: u32,
+    },
+    Integer {
+        nullable: bool,
+        min: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max: Option<i64>,
+    },
+    Version {
+        nullable: bool,
+    },
+    Boolean {
+        nullable: bool,
+    },
+    Int64 {
+        nullable: bool,
+        min: &'static str,
+    },
 }
 
 pub(super) fn public_name(name: &str) -> bool {
@@ -138,17 +155,15 @@ fn fields<'a, 'm>(
                 nullable,
                 max_length: text_length(field)?,
             },
-            FieldKind::Integer
-                if !nullable
-                    && field.min.is_none_or(|min| {
-                        (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&min)
-                    }) =>
-            {
+            FieldKind::Integer => {
+                let (min, max) = crate::model::integer_bounds(field).map_err(|e| e.message)?;
                 Value::Integer {
                     nullable,
-                    min: field.min.unwrap_or(-MAX_SAFE_INTEGER),
+                    min,
+                    max: (max < MAX_SAFE_INTEGER).then_some(max),
                 }
             }
+            FieldKind::Boolean => Value::Boolean { nullable },
             FieldKind::Version if !nullable => Value::Version { nullable },
             FieldKind::DateOnly | FieldKind::TimeOnly | FieldKind::LocalDateTime => {
                 return Err("日期、钟点和本地日期时间字段尚未核准客户端交付".into());

@@ -47,6 +47,7 @@ pub struct Field {
     #[serde(default)]
     pub nullable: bool,
     pub min: Option<i64>,
+    pub max: Option<i64>,
     pub max_length: Option<u32>,
     pub default: Option<FieldDefault>,
 }
