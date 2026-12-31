@@ -16,7 +16,24 @@ fn valid_name(name: &str) -> bool {
 
 pub fn validate(plan: &ApiPlan) -> Result<()> {
     let mut operations = HashSet::new();
-    if plan.build_id.is_empty() || plan.models.is_empty() {
+    let mut selected = HashSet::new();
+    for group in plan
+        .assembly
+        .groups
+        .iter()
+        .filter(|g| g.selected_at.is_some())
+    {
+        for member in &group.members {
+            if !selected.insert((&group.module_id, &member.id)) {
+                return Err(Error::Plan);
+            }
+        }
+    }
+    if plan.build_id.is_empty()
+        || plan.models.is_empty()
+        || selected.is_empty()
+        || selected.len() != plan.operations.len()
+    {
         return Err(Error::Plan);
     }
     for table in &plan.models {
@@ -35,7 +52,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         }
     }
     for op in &plan.operations {
-        if !operations.insert(&op.id) {
+        if !operations.insert(&op.id) || !selected.contains(&(&op.module_id, &op.id)) {
             return Err(Error::Plan);
         }
         match &op.action {
