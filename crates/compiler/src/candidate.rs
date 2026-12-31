@@ -34,7 +34,23 @@ struct Selection {
     #[serde(default)]
     kind: SelectionKind,
     input: Vec<String>,
+    #[serde(default, deserialize_with = "approved_branches")]
+    branches: Option<[BranchSelection; 2]>,
     output: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BranchSelection {
+    name: String,
+    input: Vec<String>,
+}
+
+// 只有互斥命令有此项。显式 null 或空数组不能当作省略。
+fn approved_branches<'de, D: serde::Deserializer<'de>>(
+    data: D,
+) -> Result<Option<[BranchSelection; 2]>, D::Error> {
+    <[BranchSelection; 2]>::deserialize(data).map(Some)
 }
 
 // 读取范围沿用原格式。只接受明确写出的命令标记，不能从名称或路径升级权限。
@@ -173,8 +189,28 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
         if !names.insert(&op.name) || !contract::public_name(&op.name) {
             return Err("公开操作名冲突或不能安全导出".into());
         }
-        if selection.kind == SelectionKind::Command && !matches!(op.action, Action::Command(_)) {
-            return Err("命令批准仅可用于普通集合更新".into());
+        if selection.branches.is_some() && !matches!(op.action, Action::VariantCommand(_)) {
+            return Err("只有互斥命令可以逐支批准输入".into());
+        }
+        if matches!(
+            op.action,
+            Action::Create(_)
+                | Action::Command(nowui_ir::Command {
+                    recovery: Some(_),
+                    ..
+                })
+        ) {
+            return Err("回执命令缺少独立核对能力和授权，禁止交付".into());
+        }
+        let command = matches!(
+            op.action,
+            Action::Command(_) | Action::Delete(_) | Action::VariantCommand(_)
+        );
+        if command && selection.kind != SelectionKind::Command {
+            return Err("命令须在本次批准中显式指定 kind 为 command".into());
+        }
+        if !command && selection.kind == SelectionKind::Command {
+            return Err("命令批准不能用于查询".into());
         }
         let operation = match &op.action {
             Action::BoundedQuery(q) => contract::bounded(plan, op, q, selection)?,
@@ -187,24 +223,10 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
             Action::AggregateQuery(q) if op.service_calls.is_empty() => {
                 contract::totals(plan, op, q, selection)?
             }
-            Action::Command(nowui_ir::Command {
-                recovery: Some(_), ..
-            })
-            | Action::Create(_) => {
-                return Err("回执命令缺少独立核对能力和授权，禁止交付".into());
-            }
-            Action::Command(command) => {
-                if selection.kind != SelectionKind::Command {
-                    return Err("普通命令须在本次批准中显式指定 kind 为 command".into());
-                }
-                contract::update(plan, op, command, selection)?
-            }
-            _ => {
-                return Err(
-                    "当前候选只支持有界读取、普通分页、分组游标、分组限量和明确批准的普通集合更新"
-                        .into(),
-                );
-            }
+            Action::Command(update) => contract::update(plan, op, update, selection)?,
+            Action::Delete(delete) => contract::delete(plan, op, delete, selection)?,
+            Action::VariantCommand(variant) => contract::variant(plan, op, variant, selection)?,
+            _ => return Err("当前候选不支持此操作的服务转调".into()),
         };
         operations.push(operation);
     }

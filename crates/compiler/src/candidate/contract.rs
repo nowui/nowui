@@ -14,7 +14,7 @@ mod update;
 pub(super) use cursor::cursor;
 pub(super) use page::page;
 pub(super) use totals::totals;
-pub(super) use update::update;
+pub(super) use update::{delete, update, variant};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +65,23 @@ enum Input<'a> {
         max_items: u32,
         fields: Vec<InputField<'a>>,
     },
+    BatchDelete {
+        name: &'a str,
+        min_items: u32,
+        max_items: u32,
+        fields: Vec<InputField<'a>>,
+    },
+    VariantUpdate {
+        name: &'a str,
+        tag: &'a str,
+        branches: Vec<Branch<'a>>,
+    },
+}
+
+#[derive(Serialize)]
+struct Branch<'a> {
+    name: &'a str,
+    input: Input<'a>,
 }
 
 #[derive(Serialize)]
