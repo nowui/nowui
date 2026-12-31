@@ -94,11 +94,48 @@ target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --sco
 
 第二条命令向标准输出写一份供 SDK 生成器使用的候选 JSON。批准的输入和输出路径必须与该操作全部公开字段一致。无输入时声明 `input: []`。单行输出按 `item.itemId` 等路径列出，即使未命中时整个 `item` 为 `null`。路径指公开别名，不能用内部列名代替。核对模块、根操作和应用直接导入的公开集合后，再用 `api/web/` 或 `api/app/` 核对目标端。
 
-候选支持单键、主键集合、全局限量读取和普通分页查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数、正 64 位版本、日期、钟点、本地日期时间、瞬时、精确小数和币种。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项、导出冲突及命令。
+读取候选支持单键、主键集合、全局限量读取和普通分页查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数、正 64 位版本、日期、钟点、本地日期时间、瞬时、精确小数和币种。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项和导出冲突。
 
 候选按计划顺序交付，`candidateId` 是将自身置空后按原字段顺序紧凑序列化的 UTF-8 JSON 的 SHA-256 小写十六进制摘要。摘要仅供核对内容。编译器无法从提供方计划证明实际消费工程、调用身份、行权限或线上准入。生成候选不会发布或签发凭据。
 
 最后一条命令独立核对两份计划及各自的批准范围，按操作永久身份比较提供方、消费工程、目标、公开合同和实际字段来源。构建版本、候选版本单独列出。只改未交付操作时，交付差异可为空。差异报告含内部来源，留在构建侧。
+
+### 普通集合更新的离线合同
+
+为每个提供方单独准备写入批准文件，沿用上面的工程、应用、目标和构建标识。命令须在 `operations` 中明确标注 `"kind": "command"`。读取项省略 `kind`，原读取批准不能授权写入。下面是 `apps/services` 的根操作 `itemWebChange` 的批准项。
+
+```json
+{
+  "operationId": "5e08e8ff-17fd-4cb1-a1aa-ea6147661c7d",
+  "kind": "command",
+  "input": ["items.itemId", "items.version", "items.quantity", "items.memo"],
+  "output": []
+}
+```
+
+`apps/decimals` 的 `decimalSampleWebUpdate` 需要独立批准两笔金额、币种和读回字段。
+
+```json
+{
+  "operationId": "a1f398cb-f679-4012-a6af-76bbdffd6371",
+  "kind": "command",
+  "input": ["items.sampleId", "items.version", "items.amount", "items.secondAmount", "items.currencyCode"],
+  "output": ["list.sampleId", "list.version"]
+}
+```
+
+```sh
+target/debug/nowui-compiler ../nowui-test/apps/services/tsconfig.json src/main.ts > target/services.plan.json
+target/debug/nowui-compiler candidate target/services.plan.json approved-writes/services-scope.json
+target/debug/nowui-compiler ../nowui-test/apps/decimals/tsconfig.json src/main.ts > target/decimals.plan.json
+target/debug/nowui-compiler candidate target/decimals.plan.json approved-writes/decimals-scope.json
+```
+
+只支持 `recovery: null` 的普通集合更新。两例的 `batchUpdate` 均接收 1 至 100 项。主键和旧版本必填，直接赋值列可省略。每项至少提交一列，同批主键不能重复。`optional` 控制缺项，`nullable` 控制显式空值。日期时间输入沿用读取时的四种原类型。金额的 `currency` 指同一输入行的币种公开名。合同必须声明该输入，提交时省略币种须由执行端核对原值。创建、删除、互斥分支和声明回执的命令暂不生成候选。
+
+跨包调用只交付根操作。第一例的 `void` 只确认提交，第二例的 `list` 按原主键升序返回同批键和实际新版本。`diff --scopes` 会核对服务和模型归属、主键与旧版本、赋值列、有效输入限制、币种依赖、恢复声明和读回来源。
+
+这两份候选只用于离线核对。实际调用还需要独立授权、逐列和逐行核权、提交身份保护及结果核验。命令在读取错误之外增加 `CONFLICT` 和 `COMMIT_UNKNOWN`。发送后的异步异常不能证明事务已回滚，提交结果未知时禁止自动重发。
 
 ### 分页与关联读取
 
@@ -209,7 +246,7 @@ db.update(DecimalSample, input.items)
 
 编译器要求直接取同一原项中对应字段的值。两列精度相同也不能互换。只更新一笔金额时允许省略币种，执行器须核对原币种。显式提交相同币种不强制补传另一笔金额。实际换币时，两笔非空金额都须显式提供，金额数值相同也要按字段是否出现分别判断。执行器须在同一事务中按目标集合核权、锁定并核对原值和版本，按每项实际字段写入。
 
-`diff` 的操作属性 `write` 只列出声明的赋值。`currencyChecks` 按金额字段 ID 指向币种字段 ID，供核对可能依赖的原值。实际换币、实际写入列和授权结果须查执行证据。小数与币种暂不支持创建赋值、筛选、排序、计算或聚合。命令不进入客户端候选。
+`diff` 的操作属性 `write` 只列出声明的赋值。`currencyChecks` 按金额字段 ID 指向币种字段 ID，供核对可能依赖的原值。实际换币、实际写入列和授权结果须查执行证据。小数与币种暂不支持创建赋值、筛选、排序、计算或聚合。
 
 ### 命令结果
 
@@ -244,7 +281,7 @@ return { list }
 
 计划 `result` 保留数组声明、实际返回位置、容量和公开投影。更新还保留 `orderBy` 和 `readBack` 的取键、筛选与读取位置。`diff` 在 `output` 中比较公开名、原字段身份、声明顺序、交付顺序和容量。只移动源码不改变结果合同。
 
-只确认的操作省略 `response` 和返回语句，成功时返回 HTTP 204。当前互斥分支、服务转调和声明回执的更新都不支持结果读回。所有命令仍不进入客户端候选。
+只确认的操作省略 `response` 和返回语句，成功时返回 HTTP 204。当前互斥分支、服务转调和声明回执的更新都不支持结果读回。
 
 ## 核对模型的唯一组合与普通索引
 
@@ -385,7 +422,7 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/services/tscon
 
 `operations` 中只有选中的根操作。每一跳的函数身份、模块、声明、调用、实参和形参位置保存在 `serviceCalls`，私有函数的 `serviceId` 为 `null`。版本比较按公开服务身份和实际读写语义关联受影响的操作。
 
-集合更新未声明回执时，计划中 `recovery` 明确为 `null`。直接更新的 `"receipt"` 只表示恢复要求。当前服务转调不接受该声明，客户端候选不交付命令。两类命令都需要运行时保护提交身份，提交未知时禁止重发。相同键和旧版本的并发更新只允许一次成功，部分命中须整批回滚，任一项缺少用途权限须零写入。这三项需要在授权的数据库环境中另行验证。
+集合更新未声明回执时，计划中 `recovery` 明确为 `null`。直接更新的 `"receipt"` 只表示恢复要求。当前服务转调和离线候选都不接受该声明。两类命令都需要运行时保护提交身份，提交未知时禁止重发。相同键和旧版本的并发更新只允许一次成功，部分命中须整批回滚，任一项缺少用途权限须零写入。这三项需要在授权的数据库环境中另行验证。
 
 ## 普通分页中的关联存在条件
 
@@ -457,7 +494,7 @@ target/debug/nowui-compiler ../nowui-test/apps/writes/tsconfig.json src/main.ts
 
 计划中的 `execute` 指向判别条件。`branches` 先列条件命中的分支，再列另一支，各自保留声明键、执行点和更新计划。`diff` 按分支名比较输入路径、有效约束和实际字段身份。调换等价分支不会产生合同变化。分支下标只对当前构建有效。
 
-命令不进入客户端候选。执行前的整批校验、所选分支的用途授权、提交身份和回滚由运行时另验。未知判别值不能落入 `else`。
+互斥命令不进入客户端候选。执行前的整批校验、所选分支的用途授权、提交身份和回滚由运行时另验。未知判别值不能落入 `else`。
 
 ## 按影响验证
 

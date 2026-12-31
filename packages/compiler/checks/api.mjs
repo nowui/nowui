@@ -505,6 +505,7 @@ test("互斥命令保留判别位置、每支来源与单次集合更新，不�
     assert.equal(command.recovery, null)
   }
   candidate(t, writes, approval(writes, [{ operationId: op.id, input: [], output: [] }]), /只支持有界读取/)
+  candidate(t, writes, approval(writes, [{ ...itemChange, operationId: op.id }]), /仅可用于普通集合更新/)
 })
 
 test("互斥命令按实际分支键比较，换序不改语义，局部限制只影响对应一支", t => {
@@ -791,6 +792,15 @@ const one = { operationId: "40eb8e1b-a7cb-46e9-9b43-f10c43d01aa2", input: ["item
 const keys = { operationId: "c2481b3b-533b-49e5-8898-113c770bc1c0", input: ["ids"], output: list }
 const top = { operationId: "f01d9421-b804-40b6-9104-1f38c2a14f93", input: [], output: list }
 const service = { operationId: "7fffbf0a-70f4-4a14-bc2c-80fc1e008f1a", input: ["ids"], output: list }
+const itemChange = {
+  operationId: "5e08e8ff-17fd-4cb1-a1aa-ea6147661c7d", kind: "command",
+  input: ["items.itemId", "items.version", "items.quantity", "items.memo"], output: [],
+}
+const decimalUpdate = {
+  operationId: "a1f398cb-f679-4012-a6af-76bbdffd6371", kind: "command",
+  input: ["items.sampleId", "items.version", "items.amount", "items.secondAmount", "items.currencyCode"],
+  output: ["list.sampleId", "list.version"],
+}
 
 function approval(plan, operations) {
   return {
@@ -849,6 +859,9 @@ test("候选拒绝错版本、未选操作、缺失或重复的批准路径及�
   candidate(t, { ...reads, maxRequestBytes: 1 }, scope, /buildId/)
   const writes = plan(join(sample, "apps/writes"))
   candidate(t, writes, approval(writes, [{ operationId: writes.operations[0].id, input: [], output: [] }]), /回执/)
+  for (const op of writes.operations.filter(o => ["create", "delete"].includes(o.action.kind))) {
+    candidate(t, writes, approval(writes, [{ ...itemChange, operationId: op.id }]), /仅可用于普通集合更新/)
+  }
 })
 
 function compareScopes(copy, before, after, scope, approved, rejection) {
@@ -902,6 +915,166 @@ test("交付差异区分公开类型、同形字段来源和批准范围，未�
   for (const change of replaced.changes) assert.deepEqual(change.operationIds, [keys.operationId])
 })
 
+test("离线命令候选区分空结果与按主键读回的列表，保留原项限制和提交未知", t => {
+  function project(app, selection) {
+    const source = plan(join(sample, "apps", app))
+    const value = candidate(t, source, approval(source, [selection]))
+    assert.equal(value.formatVersion, 1)
+    assert.deepEqual(value.operations.map(op => op.operationId), [selection.operationId])
+    assert.doesNotMatch(JSON.stringify(value), /serviceCalls|changeItems|fieldId|moduleId|\.ts"|\.js"|guard|readBack|grant/)
+    const [op] = value.operations
+    assert.equal(op.kind, "command")
+    assert.equal(op.recovery, null)
+    assert.deepEqual(op.errors, ["INVALID_INPUT", "LIMIT", "FORBIDDEN", "BUILD_MISMATCH", "DATABASE_UNVERIFIED",
+      "OVERLOADED", "EXECUTION_FAILED", "CONFLICT", "COMMIT_UNKNOWN"])
+    const { fields, ...batch } = op.input
+    assert.deepEqual(batch, { kind: "batchUpdate", name: "items", minItems: 1, maxItems: 100 })
+    return { fields, output: op.output }
+  }
+  const version = { name: "version", kind: "version", nullable: false }
+  const change = project("services", itemChange)
+  assert.deepEqual(change.fields, [
+    { name: "itemId", kind: "uuid", nullable: false, optional: false },
+    { ...version, optional: false },
+    { name: "quantity", kind: "integer", nullable: false, min: 0, optional: true },
+    { name: "memo", kind: "text", nullable: true, maxLength: 200, optional: true },
+  ])
+  assert.deepEqual(change.output, { kind: "void" })
+  const update = project("decimals", decimalUpdate)
+  const key = { name: "sampleId", kind: "uuid", nullable: false }
+  const money = { kind: "decimal", nullable: false, precision: 18, scale: 2, currency: "currencyCode", optional: true }
+  assert.deepEqual(update.fields, [
+    { ...key, optional: false }, { ...version, optional: false },
+    { name: "amount", ...money }, { name: "secondAmount", ...money },
+    { name: "currencyCode", kind: "currency", nullable: false, optional: true },
+  ])
+  assert.deepEqual(update.output, { kind: "list", name: "list", maxItems: 100, fields: [key, version] })
+})
+
+test("命令须明确获准，拒绝错误类型、冒用提供方、缺项和不完整的更新守卫", t => {
+  const source = plan(join(sample, "apps/services"))
+  for (const [selection, reason] of [
+    [{ ...itemChange, kind: undefined }, /显式指定/],
+    [{ ...itemChange, kind: { command: null } }, /批准范围无效/],
+    [{ ...service, kind: "command" }, /命令批准/],
+    [{ ...service, kind: "query" }, /批准范围无效/],
+    [{ ...itemChange, input: itemChange.input.slice(1) }, /items\.itemId/],
+    [{ ...itemChange, input: [...itemChange.input, "items.memo"] }, /重复/],
+    [{ ...itemChange, output: ["list.itemId"] }, /只确认/],
+  ]) candidate(t, source, approval(source, [selection]), reason)
+  for (const [edit, reason] of [
+    [(op, plan) => { plan.assembly.imports = [] }, /公开 API/],
+    [(op, plan) => {
+      plan.assembly.modules = plan.assembly.modules.filter(m => m.id !== op.serviceCalls[0].moduleId)
+    }, /服务提供方模块/],
+    [(op, plan) => {
+      plan.assembly.imports.find(i => i.span.file === op.span.file).specifier = "./local.js"
+    }, /直接导入/],
+    [op => { delete op.serviceCalls }, /模型与实际提供方/],
+    [op => { op.serviceCalls[0].moduleId = op.moduleId }, /直接导入/],
+    [op => { op.action.version.field = "quantity" }, /主键和旧版本/],
+    [op => { op.action.set[1].field = "quantity" }, /一一对应/],
+    [op => { op.action.recovery = "receipt" }, /回执/],
+  ]) {
+    const changed = structuredClone(source)
+    edit(changed.operations.find(o => o.id === itemChange.operationId), changed)
+    changed.buildId = createHash("sha256").update(JSON.stringify({ ...changed, buildId: "" })).digest("hex")
+    candidate(t, changed, approval(changed, [itemChange]), reason)
+  }
+  const update = plan(join(sample, "apps/decimals"))
+  const partial = { ...decimalUpdate, output: ["list.sampleId"] }
+  candidate(t, update, approval(update, [partial]), /list\.version/)
+  const op = update.operations.find(o => o.id === decimalUpdate.operationId)
+  op.action.result.orderBy.direction = "desc"
+  update.buildId = createHash("sha256").update(JSON.stringify({ ...update, buildId: "" })).digest("hex")
+  candidate(t, update, approval(update, [decimalUpdate]), /按主键升序/)
+})
+
+test("命令交付差异区分输入局部限制、主键守卫、写入来源与服务身份", t => {
+  const { copy, project } = serviceProject(t)
+  const baseline = plan(project)
+  const scope = approval(baseline, [itemChange])
+  const delivery = after => compareScopes(copy, baseline, after, scope, approval(after, [itemChange])).changes
+  const serviceFile = join(copy, "modules/inventory/service/changes.ts")
+  const original = readFileSync(serviceFile, "utf8")
+  writeFileSync(serviceFile, original.replace("quantity.optional()", "quantity.with({ min: 3, max: 8 }).optional()")
+    .replace("memo.optional()", "memo.with({ maxLength: 12, nullable: false }).optional()"))
+  const limits = delivery(plan(project))
+  assert.deepEqual(limits.map(c => c.aspect), ["contract", "inputConstraints"])
+  assert.deepEqual(limits[0].after.input.fields.slice(2), [
+    { name: "quantity", kind: "integer", nullable: false, optional: true, min: 3, max: 8 },
+    { name: "memo", kind: "text", nullable: false, optional: true, maxLength: 12 },
+  ])
+  const serviceId = baseline.operations.find(o => o.id === itemChange.operationId).serviceCalls[0].serviceId
+  writeFileSync(serviceFile, original.replace(serviceId, "50cf2841-0c3b-4a35-bc51-4dda63adf0d4"))
+  assert.deepEqual(delivery(plan(project)).map(c => c.aspect), ["serviceCalls"])
+  writeFileSync(serviceFile, original)
+  const model = baseline.models.find(m => m.name === "Item")
+  const file = resolve(project, model.span.file)
+  const id = name => model.fields.find(f => f.name === name).id
+  const source = readFileSync(file, "utf8")
+  writeFileSync(file, source
+    .replace(id("itemId"), "a4afded4-7117-4f1a-9522-e37537bb0a52")
+    .replace(id("memo"), "53104f1a-1c66-4a40-84b6-e6e7ff30bac2"))
+  const changed = delivery(plan(project))
+  assert.deepEqual(changed.map(c => c.aspect), ["guard", "inputConstraints", "write"])
+  assert.equal(changed[0].before[0].fieldId, id("itemId"))
+  assert.equal(changed[2].before[1].fieldId, id("memo"))
+})
+
+test("更新输入保留四种日期时间的原类型，缺项与可空分别判断", t => {
+  const { copy, project } = serviceProject(t)
+  const file = join(copy, "modules/inventory/model/item.ts")
+  const source = readFileSync(file, "utf8")
+  for (const kind of ["dateOnly", "timeOnly", "localDateTime", "instant"]) {
+    writeFileSync(file, source.replace("Field.text({ maxLength: 200, nullable: true, default: null })",
+      `Field.${kind}({ nullable: true })`))
+    const updated = plan(project)
+    const [op] = candidate(t, updated, approval(updated, [itemChange])).operations
+    assert.deepEqual(op.input.fields.at(-1), { name: "memo", kind, optional: true, nullable: true })
+  }
+})
+
+test("金额命令的币种别名取自本行输入，换绑与读回键变化留在构建侧", t => {
+  const copy = copyProject(t, ["apps/decimals"])
+  const project = join(copy, "apps/decimals")
+  const baseline = plan(project)
+  const scope = approval(baseline, [decimalUpdate])
+  const [model] = baseline.models
+  const file = resolve(project, model.span.file)
+  const source = readFileSync(file, "utf8")
+  const id = name => model.fields.find(f => f.name === name).id
+  const newKey = "4566cb78-a2ee-4386-84d6-ee6f848de106"
+  const newUnit = "6639c5a1-9654-4a28-808a-97d7216069dd"
+  writeFileSync(file, source.replace(id("sampleId"), newKey).replace(id("currencyCode"), newUnit))
+  const revised = plan(project)
+  const delta = compareScopes(copy, baseline, revised, scope, approval(revised, [decimalUpdate])).changes
+  assert.deepEqual(delta.map(c => c.aspect), ["currencyChecks", "guard", "output", "write"])
+  assert.deepEqual(delta[0].after, { [id("amount")]: newUnit, [id("secondAmount")]: newUnit })
+  assert.deepEqual(delta[2].after.readBack, { input: "items.sampleId", fieldId: newKey })
+  assert.equal(delta[2].after.order[0].source.fieldId, newKey)
+  assert.equal(delta[2].after.projection[0].source.fieldId, newKey)
+  writeFileSync(file, source)
+
+  const root = join(copy, "modules/inventory/api/web/decimal-sample")
+  const request = join(root, "request/update.ts")
+  const update = join(root, "update.ts")
+  const row = readFileSync(request, "utf8")
+  const statement = readFileSync(update, "utf8")
+  writeFileSync(request, row.replace("currencyCode:", "unit:"))
+  writeFileSync(update, statement.replace("item.currencyCode", "item.unit"))
+  const renamed = plan(project)
+  const input = decimalUpdate.input.map(path => path === "items.currencyCode" ? "items.unit" : path)
+  const [op] = candidate(t, renamed, approval(renamed, [{ ...decimalUpdate, input }])).operations
+  assert.deepEqual(op.input.fields.filter(f => f.kind === "decimal").map(f => f.currency), ["unit", "unit"])
+  assert.doesNotMatch(JSON.stringify(op), /currencyCode/)
+  writeFileSync(request, row.replace(/^ +currencyCode: .*$/m, ""))
+  writeFileSync(update, statement.replace(/^ +currencyCode: .*$/m, ""))
+  const partial = plan(project)
+  const amountOnly = { ...decimalUpdate, input: decimalUpdate.input.slice(0, -1) }
+  candidate(t, partial, approval(partial, [amountOnly]), /items\.amount.*原币种/)
+})
+
 test("同步更新只经一个根命令执行，原批次、主键与版本都须来自同一行", t => {
   const { copy, project, fragment } = serviceProject(t)
   const baseline = plan(project)
@@ -923,7 +1096,7 @@ test("同步更新只经一个根命令执行，原批次、主键与版本都�
     ["row.itemId === item.itemId", "row.version === item.version"])
   candidate(t, baseline, approval(baseline, [service, {
     operationId: change.id, input: ["items.itemId", "items.version", "items.quantity", "items.memo"], output: [],
-  }]), /只支持有界读取/)
+  }]), /显式指定/)
 
   const caller = join(copy, "modules/reader/api/web/item/change.ts")
   const provider = join(copy, "modules/inventory/service/changes.ts")
@@ -2474,7 +2647,7 @@ test("集合更新保留两笔金额和币种的原项来源，禁止错列、�
   candidate(t, baseline, approval(baseline, [{
     operationId: update.id, input: ["sampleId", "version", ...columns].map(k => "items." + k),
     output: ["list.sampleId", "list.version"],
-  }]), /只支持有界读取/)
+  }]), /显式指定/)
   for (const [replacement, code, marked] of [
     ["item.secondAmount", "NUI2001", "item.secondAmount"],
     ["input.items[0]!.amount", "NUI1001", "input.items[0]!"],

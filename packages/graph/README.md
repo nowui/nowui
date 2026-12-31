@@ -91,7 +91,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
   --query '{"revision":"输入版本","buildId":"构建标识","candidate":{"consumerProjectId":"消费工程身份","target":"web","candidateId":"候选标识"},"roots":[{"operationId":"根查询身份"}]}'
 ```
 
-- `candidate.contract` 是候选的公开输入和输出。分页上下限、缺省值、偏移限制和 total 的约束直接取自正式合同。筛选值为 false 仍是传入值。实际是否用于某条 SQL 另查该次执行的 conditionIndexes。
+- `candidate.contract` 按根操作保留种类、输入、输出和有序错误清单。查询只有七项通用错误，省略 `recovery`。普通命令明确给出 `recovery: null`，在七项之后追加 `CONFLICT` 和 `COMMIT_UNKNOWN`。同一候选的各项独立核对。
+- 分页上下限、缺省值、偏移限制和 total 的约束直接取自正式合同。筛选值为 false 仍是传入值。实际是否用于某条 SQL 另查该次执行的 conditionIndexes。
 - 输出别名沿 `candidate.output[].source` 查同版投影和原字段。整数和布尔值的类型、可空性必须一致。整数投影保留有效下限，只有上限低于安全整数上界时才带 `max`。漏掉限制或夹带创建默认值都会阻断关联。
 - 枚举按来源模型和字段身份核对全部键。候选用 UTF-8 字节序排列，保留大小写和 Unicode 原文。只改声明顺序时公开值域不变，新构建仍须重新核准。增删键后不能沿用旧候选，旧数据、任务和消费者的影响须另查。
 - 普通 `int64` 投影用十进制字符串 `"-9223372036854775808"` 标明下界。可空字段仍须存在，版本从 1 起，分页总数从 0 起。候选不包含模型原名或行值。
@@ -103,6 +104,15 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
 - 含条件唯一的模型仅在直接读单表、按真实主键升序限量时核对候选。条件唯一不参与筛选或排序，不能据此推断唯一命中、数据库已保护或采用了索引。
 - `candidate.input` 和 `candidate.output` 按批准路径给出来源。分页参数和总数都指向 action.page。其他 source 对应 `uses[].path`，可核对别名、关联两端、实际筛选和独立排序用途。内部模型、字段及原行只供获准的构建侧核查，不能交给客户端。
 - `candidate-only` 只说明该候选与指定范围一致。核对摘要不能证明批准方身份、实际发布、用户授权、调用或送达。请从可信来源取得检查文件。候选查询不接收执行记录或核验报告。
+
+### 普通更新的离线合同
+
+普通集合更新须单独批准根操作，在批准项中显式指定 `kind: "command"` 和每个输入、输出路径。读取批准不含写入权限。仅核对 `recovery: null` 的普通命令，创建、互斥分支、删除和声明回执的命令不能生成这份候选。
+
+- 沿 `candidate.input[].source` 找到 `uses`。主键和旧版本是必填的相等条件，各需 `filter`。其余项对应可选赋值，只有实际提交的列才需写入。跨包时由根操作承接授权和事务，沿 `serviceCalls` 查实际提供字段和执行点的模块。
+- 金额的 `currency` 指向同一输入行的币种公开名。沿 `currencyRead` 核实原币种的独立读取要求。客户端不能推算旧值。是否实际读取、更新和提交，须另查同版执行记录。
+- `void` 只约定确认完成。`list` 按原主键升序读回主键和新版本，条数受输入批次上限约束。结果投影、读回筛选和排序分别核权。读回再次使用的主键不增加输入路径。
+- `COMMIT_UNKNOWN` 表示提交结果仍待核实。候选不能证明已执行、未提交或可跨进程恢复，不能据此重发命令。
 
 ## 从一次操作反查原行
 

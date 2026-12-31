@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import type { CalendarKind } from "./calendar.js"
 import { errors, type Field, type Filter, type Input, type Output, type Page } from "./client.js"
 import { maxBytes, parseBody } from "./json.js"
+import { commandErrors, type Batch, type Result } from "./submit.js"
 import { integer, isText } from "./wire.js"
 
 export const calendarNames = {
@@ -145,20 +146,24 @@ function fieldOf(value: unknown): Field {
   return { name, kind, nullable }
 }
 
-function outputOf(value: unknown, input: Input): Output {
-  object(value)
-  const name = nameOf(value.name)
-  const { kind } = value
-  check(Array.isArray(value.fields) && value.fields.length > 0 && value.fields.length <= 64, "输出字段数无效")
-  const fields = value.fields.map(fieldOf)
+function checkFields(fields: Field[]) {
   const columns = new Map(fields.map(field => [field.name, field]))
-  check(columns.size === fields.length, "输出字段重复")
+  check(columns.size === fields.length, "合同字段重复")
   // 编译器已核实币种的持久字段身份。客户端只按同一行的公开别名绑定，允许币种后置。
   for (const field of fields) {
     if (field.kind !== "decimal" || field.currency === undefined) continue
     const unit = columns.get(field.currency)
     check(unit?.kind === "currency" && !unit.nullable, "金额需要同一行明确的币种列")
   }
+}
+
+function outputOf(value: unknown, input: Input): Output {
+  object(value)
+  const name = nameOf(value.name)
+  const { kind } = value
+  check(Array.isArray(value.fields) && value.fields.length > 0 && value.fields.length <= 64, "输出字段数无效")
+  const fields = value.fields.map(fieldOf)
+  checkFields(fields)
   if (input.kind === "page") {
     exact(value, "kind", "name", "maxItems", "fields", "total")
     check(kind === "page" && name === "list" && value.maxItems === input.maxPageSize, "分页结果形状或上限不符")
@@ -182,19 +187,68 @@ function outputOf(value: unknown, input: Input): Output {
   return { kind, name, maxItems, fields }
 }
 
+function batchOf(value: unknown): Batch {
+  object(value)
+  exact(value, "kind", "name", "minItems", "maxItems", "fields")
+  check(value.kind === "batchUpdate", "命令只支持集合更新")
+  const maxItems = integer(value.maxItems, "maxItems", 1, 100)
+  const minItems = integer(value.minItems, "minItems", 1, maxItems)
+  check(Array.isArray(value.fields) && value.fields.length >= 3 && value.fields.length <= 34,
+    "更新需要主键、版本和一至三十二个可选列")
+  const fields = value.fields.map((raw: unknown, index) => {
+    object(raw)
+    const { optional, ...rule } = raw
+    const field = fieldOf(rule)
+    check(optional === (index >= 2), "更新字段的可选性不符")
+    if (index < 2) {
+      check(field.kind === (index === 0 ? "uuid" : "version") && !field.nullable, "需要非空主键与旧版本")
+    } else {
+      check(field.kind !== "uuid" && field.kind !== "version", "不支持给主键、外键或版本赋值")
+      if (field.kind === "decimal" && field.currency !== undefined) check(!field.nullable, "不支持更新可空金额")
+    }
+    return { ...field, optional }
+  })
+  checkFields(fields)
+  return { kind: value.kind, name: nameOf(value.name), minItems, maxItems, fields }
+}
+
+function resultOf(value: unknown, batch: Batch): Result {
+  object(value)
+  if (value.kind === "void") {
+    exact(value, "kind")
+    return { kind: "void" }
+  }
+  exact(value, "kind", "name", "maxItems", "fields")
+  check(value.kind === "list" && value.maxItems === batch.maxItems, "命令结果容量须与原批次一致")
+  check(Array.isArray(value.fields) && value.fields.length === 2, "更新结果只能交付主键与新版本")
+  const fields = value.fields.map(fieldOf)
+  checkFields(fields)
+  check(fields.some(f => f.kind === "uuid" && !f.nullable) && fields.some(f => f.kind === "version"),
+    "更新结果需要非空主键与新版本")
+  return { kind: value.kind, name: nameOf(value.name), maxItems: value.maxItems, fields }
+}
+
 function operationOf(value: unknown) {
   object(value)
-  exact(value, "operationId", "name", "kind", "input", "output", "errors")
-  check(value.kind === "query", "只接受已支持的读取候选")
+  const properties = ["operationId", "name", "kind", "input", "output", "errors"]
+  const operationId = id(value.operationId)
   const name = nameOf(value.name)
   check(!["request", "InputOf", "OutputOf", "ErrorOf", "isApiError", "default", "then"].includes(name),
     "操作名称与公开入口冲突")
   const codes = value.errors
-  const known = Object.keys(errors)
-  check(Array.isArray(codes) && codes.length === known.length && known.every(code => codes.includes(code)),
+  const known = Object.keys(value.kind === "command" ? commandErrors : errors)
+  check(Array.isArray(codes) && codes.length === known.length && known.every((code, i) => codes[i] === code),
     "错误合同与当前客户端不符")
+  if (value.kind === "command") {
+    exact(value, ...properties, "recovery")
+    check(value.recovery === null, "不支持承诺恢复的命令")
+    const input = batchOf(value.input)
+    return { operationId, name, kind: "command" as const, input, output: resultOf(value.output, input), errors: known }
+  }
+  exact(value, ...properties)
+  check(value.kind === "query", "操作类型无效")
   const input = inputOf(value.input)
-  return { operationId: id(value.operationId), name, input, output: outputOf(value.output, input) }
+  return { operationId, name, kind: "query" as const, input, output: outputOf(value.output, input), errors: known }
 }
 
 export function candidate(source: string) {

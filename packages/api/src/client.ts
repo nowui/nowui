@@ -1,7 +1,7 @@
 import type { CalendarKind, calendarDecoder } from "./calendar.js"
 import type { decodeDecimal } from "./decimal.js"
 import { checkSize, readResponse } from "./json.js"
-import { booleanValue, currency, data, integer, invalid, key, plain, text } from "./wire.js"
+import { booleanValue, currency, data, enumValue, integer, invalid, key, plain, text } from "./wire.js"
 
 export type Filter = { name: string, optional: true, nullable: false } & (
   | { kind: "boolean" }
@@ -43,12 +43,7 @@ export const errors = {
   DATABASE_UNVERIFIED: 503, OVERLOADED: 503, EXECUTION_FAILED: 500
 }
 
-class RequestError extends Error {
-  constructor(readonly code: keyof typeof errors) {
-    super(code)
-    Object.freeze(this)
-  }
-}
+const offsetLimit = Symbol()
 
 type PageRange = { offset: bigint, size: bigint }
 type Encoded = { body: string, page?: PageRange }
@@ -71,7 +66,7 @@ function encodePage(input: Page, value: object): Encoded {
     fields.pageSize = size
   }
   const offset = BigInt(index - 1) * BigInt(size)
-  if (offset > BigInt(input.maxOffset)) throw new RequestError("LIMIT")
+  if (offset > BigInt(input.maxOffset)) throw offsetLimit
   for (const field of input.fields) {
     if (!Object.hasOwn(value, field.name)) continue
     const raw = data(value, field.name, "input")
@@ -113,9 +108,7 @@ function scalar(field: Field, value: unknown, decoders: Decoders) {
   if (value === null && field.nullable) return null
   switch (field.kind) {
     case "uuid": return key(value, field.name)
-    case "enum":
-      if (typeof value !== "string" || !field.values.includes(value)) invalid(field.name, "枚举键无效")
-      return value
+    case "enum": return enumValue(value, field.name, field.values)
     case "int64": return int64(value, field.name, BigInt(field.min))
     case "integer": return integer(value, field.name, field.min, field.max)
     case "boolean": return booleanValue(value, field.name)
@@ -134,7 +127,7 @@ function scalar(field: Field, value: unknown, decoders: Decoders) {
   }
 }
 
-function row(fields: Field[], value: unknown, decoders: Decoders) {
+export function row(fields: Field[], value: unknown, decoders: Decoders = {}) {
   plain(value, "row")
   if (Object.keys(value).length !== fields.length) invalid("row", "字段不符")
   const result: Record<string, unknown> = {}
@@ -162,47 +155,64 @@ function decode(output: Output, body: unknown, page: PageRange | undefined, deco
   return total === undefined ? Object.freeze({ [output.name]: list }) : Object.freeze({ list, total })
 }
 
-function rejected(status: number, body: unknown) {
+export function rejected<Code extends string>(codes: Record<Code, number>, status: number, body: unknown) {
   plain(body, "error")
   if (Object.keys(body).length !== 1) invalid("error", "字段不符")
   const code = data(body, "code", "error")
-  if (typeof code === "string" && isPublicCode(code) && errors[code] === status) return new RequestError(code)
-  return new RequestError("EXECUTION_FAILED")
+  if (typeof code !== "string" || !knownCode(codes, code) || codes[code] !== status) invalid("error", "错误合同不符")
+  return code
 }
 
-function isPublicCode(code: string): code is keyof typeof errors {
-  return Object.hasOwn(errors, code)
+function knownCode<Code extends string>(codes: Record<Code, number>, code: string): code is Code {
+  return Object.hasOwn(codes, code)
 }
 
-// 生成入口在模块初始化时绑定一次。操作只按本实例的对象身份查找。
-export function createClient(buildId: string, send: Send, decoders: Decoders = {}) {
-  if (typeof send !== "function") throw new RequestError("FORBIDDEN")
-  const queries = new WeakMap<object, Query>()
-  function operation(query: Query) {
-    const handle = Object.freeze({})
-    queries.set(handle, query)
-    return handle
-  }
-  async function request(handle: object, input: unknown) {
-    const query = queries.get(handle)
-    if (!query) throw new RequestError("FORBIDDEN")
+type Failure = (code: keyof typeof errors | "CONFLICT" | "COMMIT_UNKNOWN", outcome?: "committed") => Error
+export type Call = (input: unknown, failure: Failure) => Promise<unknown>
+
+export function queries(buildId: string, send: Send, decoders: Decoders = {}) {
+  if (typeof send !== "function") throw new TypeError("缺少可信查询宿主")
+  return (query: Query): Call => async (input, failure) => {
     let encoded: Encoded
     try {
       encoded = encode(query.input, input)
     } catch (error) {
-      if (error instanceof RequestError) throw error
-      throw new RequestError("INVALID_INPUT")
+      throw failure(error === offsetLimit ? "LIMIT" : "INVALID_INPUT")
     }
-    let error: RequestError
+    let code: keyof typeof errors
     try {
       const response = await send(query.operationId, buildId, encoded.body)
       const body = await readResponse(response)
       if (response.status === 200) return decode(query.output, body, encoded.page, decoders)
-      error = rejected(response.status, body)
+      code = rejected(errors, response.status, body)
     } catch {
-      throw new RequestError("EXECUTION_FAILED")
+      code = "EXECUTION_FAILED"
     }
-    throw error
+    throw failure(code)
   }
-  return { operation, request }
+}
+
+// 每个操作只在装配时决定传输和编解码方式，调用者不能替换宿主。
+export function createClient() {
+  const calls = new WeakMap<object, Call>()
+  const owners = new WeakMap<object, object>()
+  function isApiError(handle: object, value: unknown) {
+    return calls.has(handle) && value !== null && typeof value === "object" && owners.get(value) === handle
+  }
+  function operation(call: Call) {
+    const handle = Object.freeze({})
+    calls.set(handle, call)
+    return handle
+  }
+  async function request(handle: object, input: unknown) {
+    const failure: Failure = (code, outcome) => {
+      const error = Object.freeze(Object.assign(new Error(code), outcome ? { code, outcome } : { code }))
+      owners.set(error, handle)
+      return error
+    }
+    const call = calls.get(handle)
+    if (!call) throw failure("FORBIDDEN")
+    return call(input, failure)
+  }
+  return { operation, request, isApiError }
 }

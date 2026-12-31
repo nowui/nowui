@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 mod contract;
-use contract::Query;
+use contract::Contract;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,8 +31,30 @@ pub struct Scope {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Selection {
     operation_id: String,
+    #[serde(default)]
+    kind: SelectionKind,
     input: Vec<String>,
     output: Vec<String>,
+}
+
+// 读取范围沿用原格式。只接受明确写出的命令标记，不能从名称或路径升级权限。
+#[derive(Default, Deserialize, PartialEq)]
+#[serde(try_from = "String")]
+enum SelectionKind {
+    #[default]
+    Query,
+    Command,
+}
+
+impl TryFrom<String> for SelectionKind {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "command" => Ok(Self::Command),
+            _ => Err("只有命令批准可以指定 kind，且值必须是字符串 command"),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -46,7 +68,7 @@ pub struct Candidate<'a> {
     build_id: &'a str,
     pub(crate) max_request_bytes: u32,
     pub(crate) max_response_bytes: u32,
-    pub(crate) operations: Vec<Query<'a>>,
+    pub(crate) operations: Vec<Contract<'a>>,
 }
 
 // 先按永久身份、选用成员、实际公开导入确认根操作。目录只核对声明的目标端。
@@ -151,7 +173,10 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
         if !names.insert(&op.name) || !contract::public_name(&op.name) {
             return Err("公开操作名冲突或不能安全导出".into());
         }
-        let query = match &op.action {
+        if selection.kind == SelectionKind::Command && !matches!(op.action, Action::Command(_)) {
+            return Err("命令批准仅可用于普通集合更新".into());
+        }
+        let operation = match &op.action {
             Action::BoundedQuery(q) => contract::bounded(plan, op, q, selection)?,
             Action::Query(q) if op.service_calls.is_empty() => {
                 contract::page(plan, op, q, selection)?
@@ -165,9 +190,15 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
             | Action::Create(_) => {
                 return Err("回执命令缺少独立核对能力和授权，禁止交付".into());
             }
-            _ => return Err("当前候选只支持有界读取和普通分页查询".into()),
+            Action::Command(command) => {
+                if selection.kind != SelectionKind::Command {
+                    return Err("普通命令须在本次批准中显式指定 kind 为 command".into());
+                }
+                contract::update(plan, op, command, selection)?
+            }
+            _ => return Err("当前候选只支持有界读取、普通分页查询和明确批准的普通集合更新".into()),
         };
-        operations.push(query);
+        operations.push(operation);
     }
     if !selections.is_empty() {
         return Err("批准范围含未选用或不存在的操作".into());

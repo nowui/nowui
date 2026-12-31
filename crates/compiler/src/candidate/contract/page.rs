@@ -1,6 +1,7 @@
 //! 分页的字段来源留在正式计划。公开输入仅列出可省略的筛选与分页约束。
 use super::{
-    Field, Input, Output, Query, Selection, Value, fields, public_name, query_contract, text_length,
+    Contract, Field, Input, InputField, Kind, Output, Selection, Value, contract, fields,
+    public_name, text_length,
 };
 use nowui_ir::{ApiPlan, FieldKind, FieldRef, MAX_SAFE_INTEGER, Model, Operation, Operator};
 use serde::Serialize;
@@ -16,14 +17,7 @@ pub(super) struct PageInput<'a> {
     default_page_size: u32,
     max_page_size: u32,
     max_offset: u32,
-    fields: Vec<Filter<'a>>,
-}
-
-#[derive(Serialize)]
-struct Filter<'a> {
-    #[serde(flatten)]
-    field: Field<'a>,
-    optional: bool,
+    fields: Vec<InputField<'a>>,
 }
 
 fn source<'a>(
@@ -74,7 +68,7 @@ fn filters<'a>(
     base: &Model,
     query: &'a nowui_ir::Query,
     scope: &Selection,
-) -> Result<Vec<Filter<'a>>, String> {
+) -> Result<Vec<InputField<'a>>, String> {
     let mut paths: HashSet<_> = scope.input.iter().map(String::as_str).collect();
     if paths.len() != scope.input.len() || !paths.remove("pageIndex") || !paths.remove("pageSize") {
         return Err("分页批准范围须完整列出 pageIndex 和 pageSize，输入路径不能重复".into());
@@ -103,7 +97,7 @@ fn filters<'a>(
             },
             _ => return Err("分页筛选只支持布尔等值或非空文本条件".into()),
         };
-        filters.push(Filter {
+        filters.push(InputField {
             field: Field { name, value },
             optional: true,
         });
@@ -119,7 +113,7 @@ pub(in crate::candidate) fn page<'a>(
     op: &'a Operation,
     query: &'a nowui_ir::Query,
     scope: &Selection,
-) -> Result<Query<'a>, String> {
+) -> Result<Contract<'a>, String> {
     if !query.exists.is_empty() {
         return Err("尚未核准 whereExists 的客户端交付范围，不能省略存在条件".into());
     }
@@ -158,20 +152,19 @@ pub(in crate::candidate) fn page<'a>(
         max_offset: 100_000,
         fields: filters(plan, base, query, scope)?,
     });
-    let output = Output {
-        kind: "page",
+    let output = Output::Page {
         name: "list",
-        max_items: Some(page.max_page_size),
+        max_items: page.max_page_size,
         fields: fields(&query.projection, "list", scope, true, |r| {
             source(plan, base, r)
         })?,
-        total: Some(Field {
+        total: Field {
             name: "total",
             value: Value::Int64 {
                 nullable: false,
                 min: "0",
             },
-        }),
+        },
     };
-    Ok(query_contract(op, input, output))
+    Ok(contract(op, Kind::Query, input, output))
 }
