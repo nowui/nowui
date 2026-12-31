@@ -43,14 +43,18 @@ function filterOf(value: unknown): Filter {
   object(value)
   const name = nameOf(value.name)
   const { kind, nullable, optional } = value
-  check(optional === true && nullable === false, "当前分页筛选只接受可省略且不可空的字段")
-  if (kind === "boolean") {
-    exact(value, "name", "kind", "optional", "nullable")
-    return { name, kind, nullable, optional }
+  check(name !== "cursor", "分页筛选不得占用游标字段")
+  check(typeof optional === "boolean" && typeof nullable === "boolean", "筛选字段须声明可选性和可空性")
+  const common = ["name", "kind", "optional", "nullable"]
+  if (kind === "text") {
+    exact(value, ...common, "maxLength")
+    return { name, kind, nullable, optional, maxLength: integer(value.maxLength, "maxLength", 1) }
   }
-  check(kind === "text", "不支持此筛选类型")
-  exact(value, "name", "kind", "optional", "nullable", "maxLength")
-  return { name, kind, nullable, optional, maxLength: integer(value.maxLength, "maxLength", 1) }
+  exact(value, ...common)
+  if (kind === "boolean") return { name, kind, nullable, optional }
+  check(kind === "uuid", "不支持此筛选类型")
+  check(!nullable, "分页 UUID 筛选字段不可空")
+  return { name, kind, nullable, optional }
 }
 
 function pageOf(value: Record<string, unknown>): Page {

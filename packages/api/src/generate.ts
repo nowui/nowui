@@ -13,9 +13,12 @@ const types = {
   currency: "string", decimal: 'import("@nowui/core").Decimal'
 }
 
+function inputField(field: Field & { optional: boolean }) {
+  return `readonly ${field.name}${field.optional ? "?" : ""}: ${fieldType(field)}${field.nullable ? " | null" : ""}`
+}
+
 function batchType(input: Batch) {
-  const fields = input.fields.map(field =>
-    `readonly ${field.name}${field.optional ? "?" : ""}: ${fieldType(field)}${field.nullable ? " | null" : ""}`)
+  const fields = input.fields.map(inputField)
   const item = input.fields.some(field => field.optional)
     ? `{ ${fields.slice(0, 2).join("; ")} } & Changes<{ ${fields.slice(2).join("; ")} }>`
     : `{ ${fields.join("; ")} }`
@@ -32,8 +35,7 @@ function inputType(input: Input | CommandInput) {
   }
   if (input.kind === "batchUpdate" || input.kind === "batchDelete") return `{ ${batchType(input)} }`
   if (input.kind === "page") {
-    const filters = input.fields.map(field =>
-      `readonly ${field.name}?: ${field.kind === "boolean" ? "boolean" : "string"}`)
+    const filters = input.fields.map(inputField)
     return "{ " + ["readonly pageIndex?: number", "readonly pageSize?: number", ...filters].join("; ") + " }"
   }
   const type = input.kind === "uuid" ? "string" : "readonly string[]"
