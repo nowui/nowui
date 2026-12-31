@@ -1,11 +1,6 @@
 import { list, record } from "./evidence.js"
 import type { ApiUse, operation } from "./operation.js"
 
-const errors = [
-  "INVALID_INPUT", "LIMIT", "FORBIDDEN", "BUILD_MISMATCH", "DATABASE_UNVERIFIED", "OVERLOADED",
-  "EXECUTION_FAILED", "CONFLICT", "COMMIT_UNKNOWN",
-]
-
 function only(data: Record<string, unknown>, keys: string[]) {
   if (Object.keys(data).some(key => !keys.includes(key))) throw new Error("命令候选包含合同以外的字段")
 }
@@ -17,10 +12,6 @@ export function commandInputs(entry: ReturnType<typeof operation>, contract: Rec
     throw new Error("仅支持明确不声明回执的集合更新候选")
   }
   only(contract, ["operationId", "name", "kind", "recovery", "input", "output", "errors"])
-  const actual = list(contract.errors)
-  if (actual.length !== errors.length || errors.some((code, i) => actual[i] !== code)) {
-    throw new Error("命令候选须完整保留错误合同及提交未知状态")
-  }
   const input = record(contract.input)
   only(input, ["kind", "name", "minItems", "maxItems", "fields"])
   if (input.kind !== "batchUpdate" || input.name !== batch.items || input.minItems !== batch.minItems ||

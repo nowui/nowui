@@ -17,6 +17,11 @@ export type CandidateProjection = CandidateRoot & ReturnType<typeof link> & {
 
 type Models = ReadonlyMap<string, ReturnType<typeof model>>
 
+const queryErrors = [
+  "INVALID_INPUT", "LIMIT", "FORBIDDEN", "BUILD_MISMATCH", "DATABASE_UNVERIFIED", "OVERLOADED", "EXECUTION_FAILED",
+]
+const commandErrors = [...queryErrors, "CONFLICT", "COMMIT_UNKNOWN"]
+
 // 原声明允许换序，候选按 Rust 的 UTF-8 字节序严格递增。直接核对本字段已登记的键。
 function checkEnum(use: ApiUse, raw: unknown, models: Models) {
   const { modelId, id } = use.field
@@ -114,6 +119,11 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   models: Models) {
   const command = entry.origin.kind === "command"
   checkPartialRead(entry, models)
+  const expected = command ? commandErrors : queryErrors
+  const errors = contract.errors
+  if (!Array.isArray(errors) || errors.length !== expected.length || expected.some((code, i) => errors[i] !== code)) {
+    throw new Error(`候选操作 ${entry.origin.name} 的错误合同与操作种类不符`)
+  }
   const input = record(contract.input)
   const output = record(contract.output)
   const inputs = command ? commandInputs(entry, contract) :
@@ -173,9 +183,9 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
       throw new Error("候选的公开路径无法关联同版计划")
     })
   }
+  const kind = command ? { kind: "command" as const, recovery: null } : { kind: "query" as const }
   return {
-    contract: structuredClone(command ? { kind: "command" as const, recovery: null, input, output,
-      errors: list(contract.errors).map(text) } : { input, output }),
+    contract: structuredClone({ ...kind, input, output, errors: errors.map(text) }),
     input: paths(approved.input, inputs, entry.paging ? ["pageIndex", "pageSize"] : []),
     output: paths(approved.output, outputs, entry.paging ? [text(record(output.total).name)] : []),
   }

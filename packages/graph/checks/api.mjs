@@ -14,6 +14,9 @@ const sample = resolve(process.env.NOWUI_TEST ?? "../nowui-test")
 const target = resolve("packages/graph/dist")
 const entry = "src/main.ts"
 const read = file => readFileSync(file, "utf8")
+const queryErrors = [
+  "INVALID_INPUT", "LIMIT", "FORBIDDEN", "BUILD_MISMATCH", "DATABASE_UNVERIFIED", "OVERLOADED", "EXECUTION_FAILED",
+]
 
 function lintApi(tsconfig) {
   const args = ["lint", "--api", "--tsconfig", tsconfig, "--entry", entry]
@@ -231,7 +234,7 @@ test("含条件唯一的读取候选只交付本行外键和可空瞬时值，�
   const [op] = report.results
   assert.equal(report.authorization, "requirements-only")
   assert.equal(op.protection.reason, "static-only")
-  assert.deepEqual(op.candidate.contract, { input: { kind: "none" }, output: {
+  assert.deepEqual(op.candidate.contract, { kind: "query", errors: queryErrors, input: { kind: "none" }, output: {
     kind: "list", name: "list", maxItems: 10, fields: [
       { name: "runId", kind: "uuid", nullable: false }, { name: "groupId", kind: "uuid", nullable: false },
       { name: "endedAt", kind: "instant", nullable: true },
@@ -755,6 +758,52 @@ test("普通命令候选按根操作单独批准，区分守卫、可选写入�
   reject(c => c.input.fields[2].currency = "unit")
   reject(c => c.output.maxItems = 100)
   reject(c => c.output.fields[1].kind = "int64")
+})
+
+test("同一候选逐个核对查询与命令的错误清单和回执声明", async () => {
+  await using dir = await mkdtempDisposable(join(target, "joint-"))
+  const plan = compile(join(sample, "apps/services"))
+  const { buildId, revision } = plan
+  const operations = [
+    { operationId: "7fffbf0a-70f4-4a14-bc2c-80fc1e008f1a", input: ["ids"],
+      output: ["list.itemId", "list.name", "list.quantity", "list.version"] },
+    { operationId: "5e08e8ff-17fd-4cb1-a1aa-ea6147661c7d", kind: "command",
+      input: ["items.itemId", "items.version", "items.quantity", "items.memo"], output: [] },
+  ]
+  const scope = { providerApplicationId: "747c5cab-b576-4ad0-9c21-b6d1634b3303",
+    consumerProjectId: randomUUID(), target: "web", buildId, operations }
+  const [file, approved, actual] = ["plan", "scope", "candidate"].map(name => join(dir.path, name + ".json"))
+  writeFileSync(file, JSON.stringify(plan))
+  writeFileSync(approved, JSON.stringify(scope))
+  writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+  const check = lintCandidate(file, approved, actual, 0)
+  const { candidateId, consumerProjectId, target: client } = check.candidate
+  const roots = operations.map(({ operationId }) => ({ operationId })).reverse()
+  const [write, read] = new ApiGraph(plan, check).query({ revision, buildId, roots,
+    candidate: { candidateId, consumerProjectId, target: client } }).results.map(op => op.candidate.contract)
+  assert.equal(read.kind, "query")
+  assert.ok(!("recovery" in read))
+  assert.deepEqual(read.errors, queryErrors)
+  assert.equal(write.kind, "command")
+  assert.equal(write.recovery, null)
+  assert.deepEqual(write.errors, [...queryErrors, "CONFLICT", "COMMIT_UNKNOWN"])
+
+  for (const kind of ["query", "command"]) {
+    for (const change of [
+      op => delete op.errors,
+      op => op.errors.pop(),
+      op => op.errors.reverse(),
+      op => op.errors.push("CONFLICT"),
+      (op, other) => op.errors = other.errors,
+    ]) {
+      const altered = structuredClone(check)
+      const all = altered.candidate.operations
+      const op = all.find(item => item.kind === kind)
+      change(op, all.find(item => item.kind !== kind))
+      altered.evidenceId = digest([plan, altered.approval, altered.candidate])
+      assert.throws(() => new ApiGraph(plan, altered), new RegExp(op.name + ".*错误合同"))
+    }
+  }
 })
 
 test("独立写入应用从按原项展开和返回位置查到生成键，删除保留键与旧版本", () => {

@@ -91,7 +91,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
   --query '{"revision":"输入版本","buildId":"构建标识","candidate":{"consumerProjectId":"消费工程身份","target":"web","candidateId":"候选标识"},"roots":[{"operationId":"根查询身份"}]}'
 ```
 
-- `candidate.contract` 是候选的公开输入和输出。分页上下限、缺省值、偏移限制和 total 的约束直接取自正式合同。筛选值为 false 仍是传入值。实际是否用于某条 SQL 另查该次执行的 conditionIndexes。
+- `candidate.contract` 按根操作保留种类、输入、输出和有序错误清单。查询只有七项通用错误，省略 `recovery`。普通命令明确给出 `recovery: null`，在七项之后追加 `CONFLICT` 和 `COMMIT_UNKNOWN`。同一候选的各项独立核对。
+- 分页上下限、缺省值、偏移限制和 total 的约束直接取自正式合同。筛选值为 false 仍是传入值。实际是否用于某条 SQL 另查该次执行的 conditionIndexes。
 - 输出别名沿 `candidate.output[].source` 查同版投影和原字段。整数和布尔值的类型、可空性必须一致。整数投影保留有效下限，只有上限低于安全整数上界时才带 `max`。漏掉限制或夹带创建默认值都会阻断关联。
 - 枚举按来源模型和字段身份核对全部键。候选用 UTF-8 字节序排列，保留大小写和 Unicode 原文。只改声明顺序时公开值域不变，新构建仍须重新核准。增删键后不能沿用旧候选，旧数据、任务和消费者的影响须另查。
 - 普通 `int64` 投影用十进制字符串 `"-9223372036854775808"` 标明下界。可空字段仍须存在，版本从 1 起，分页总数从 0 起。候选不包含模型原名或行值。
