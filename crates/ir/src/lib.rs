@@ -21,8 +21,8 @@ pub use grouped::{
 };
 use serde::{Deserialize, Serialize};
 pub use writes::{
-    CommandResult, Create, CreateSites, Delete, Insert, InsertValue, KeyPrefix, ReadBackSites,
-    VariantBranch, VariantCommand,
+    CommandResult, Create, CreateSites, Delete, DeleteLock, Insert, InsertValue, KeyPrefix,
+    LockMode, ReadBackSites, VariantBranch, VariantCommand,
 };
 
 /// Field.integer 使用 PostgreSQL bigint 存储，取值仍受 JavaScript 安全整数范围约束。
