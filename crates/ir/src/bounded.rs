@@ -47,6 +47,7 @@ impl BoundedQuery {
         let Some(missing) = &self.on_missing else {
             return true;
         };
+        let response = &missing.response_span;
         let condition = match &self.bound {
             ReadBound::One { key } => {
                 if !contains(&key.span, &key.input_span) || key.span.start == key.input_span.start {
@@ -54,15 +55,22 @@ impl BoundedQuery {
                 }
                 &key.span
             }
-            ReadBound::UniqueOne { where_span, .. } => {
-                if self.bound.check_unique_spans(declaration, execute).is_err() {
+            ReadBound::UniqueOne {
+                keys,
+                group_span,
+                where_span,
+                ..
+            } => {
+                if self.bound.check_unique_spans(declaration, execute).is_err()
+                    || overlaps(response, group_span)
+                    || keys.iter().any(|key| overlaps(response, &key.source_span))
+                {
                     return false;
                 }
                 where_span
             }
             _ => return false,
         };
-        let response = &missing.response_span;
         if !calls.is_empty()
             || !self.order_by.is_empty()
             || self.result_max_items.is_some()
@@ -214,6 +222,7 @@ impl ReadBound {
                 || key.input_span.end != key.span.end
                 || key.field_span.end >= key.input_span.start
                 || !valid_source(&key.source_span)
+                || overlaps(group, &key.source_span)
             {
                 return Err((&key.span, "唯一键等值与输入来源位置不符"));
             }
