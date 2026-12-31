@@ -31,6 +31,11 @@ export function integer(value: unknown, path: string, min = Number.MIN_SAFE_INTE
   return value
 }
 
+export function booleanValue(value: unknown, path: string) {
+  if (typeof value !== "boolean") invalid(path, "需要布尔值")
+  return value
+}
+
 export function isText(value: unknown): value is string {
   return typeof value === "string" && value.isWellFormed() && !value.includes("\0")
 }

@@ -1,5 +1,5 @@
 import { checkSize, readResponse } from "./json.js"
-import { data, integer, invalid, key, plain, text } from "./wire.js"
+import { booleanValue, data, integer, invalid, key, plain, text } from "./wire.js"
 
 export type Filter = { name: string, optional: true, nullable: false } & (
   | { kind: "boolean" }
@@ -19,8 +19,8 @@ export type Input =
   | { kind: "uuidArray", name: string, minItems: number, maxItems: number }
 
 export type Field = { name: string, nullable: boolean } & (
-  | { kind: "uuid" | "version" }
-  | { kind: "integer", min: number }
+  | { kind: "uuid" | "version" | "boolean" }
+  | { kind: "integer", min: number, max?: number }
   | { kind: "text", maxLength: number }
 )
 
@@ -70,12 +70,9 @@ function encodePage(input: Page, value: object): Encoded {
   for (const field of input.fields) {
     if (!Object.hasOwn(value, field.name)) continue
     const raw = data(value, field.name, "input")
-    if (field.kind === "boolean") {
-      if (typeof raw !== "boolean") invalid(field.name, "需要布尔值")
-      fields[field.name] = raw
-    } else {
-      fields[field.name] = text(raw, field.name, field.maxLength)
-    }
+    fields[field.name] = field.kind === "boolean"
+      ? booleanValue(raw, field.name)
+      : text(raw, field.name, field.maxLength)
   }
   const body = JSON.stringify(fields)
   checkSize(body)
@@ -109,7 +106,8 @@ function scalar(field: Field, value: unknown) {
   if (value === null && field.nullable) return null
   switch (field.kind) {
     case "uuid": return key(value, field.name)
-    case "integer": return integer(value, field.name, field.min)
+    case "integer": return integer(value, field.name, field.min, field.max)
+    case "boolean": return booleanValue(value, field.name)
     case "text": return text(value, field.name, field.maxLength)
     case "version": return int64(value, field.name, 1n)
   }

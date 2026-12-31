@@ -1,6 +1,6 @@
 import { DateOnly, Decimal, Instant, Int64, LocalDateTime, TimeOnly } from "@nowui/core"
 import type { Scalar } from "./fields.js"
-import { integer, invalid, isText, key, text } from "./wire.js"
+import { booleanValue, integer, invalid, isText, key, text } from "./wire.js"
 
 const exact = { dateOnly: DateOnly, timeOnly: TimeOnly, localDateTime: LocalDateTime,
   instant: Instant, createdAt: Instant, updatedAt: Instant, decimal: Decimal }
@@ -26,8 +26,7 @@ export function encodeScalar(rule: Scalar, value: unknown, path: string): string
       if (rule.kind === "version" && value < 1n) invalid(path, "版本必须为正整数")
       return value.toString()
     case "boolean":
-      if (typeof value !== "boolean") invalid(path, "需要布尔值")
-      return value
+      return booleanValue(value, path)
     case "integer":
       return integer(value, path, rule.min, rule.max)
     case "text":

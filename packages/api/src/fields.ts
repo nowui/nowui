@@ -100,7 +100,9 @@ export type Values<F extends Fields> = {
   readonly [K in OptionalKeys<F>]?: F[K][typeof value]
 }
 
-function checkBounds({ min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER }: Bounds, base: Bounds = {}) {
+function checkBounds(bounds: Bounds, base: Bounds = {}) {
+  const min = "min" in bounds ? bounds.min : Number.MIN_SAFE_INTEGER
+  const max = "max" in bounds ? bounds.max : Number.MAX_SAFE_INTEGER
   if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min > max ||
       min < (base.min ?? Number.MIN_SAFE_INTEGER) || max > (base.max ?? Number.MAX_SAFE_INTEGER)) {
     throw new RangeError("整数范围必须有效且不能扩大")
@@ -108,6 +110,7 @@ function checkBounds({ min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTE
 }
 
 function scalar<T, K extends Scalar["kind"], O>(rule: Scalar & { kind: K }) {
+  if ("nullable" in rule && typeof rule.nullable !== "boolean") throw new TypeError("nullable 必须是布尔值")
   if (Object.hasOwn(rule, "default")) encodeScalar(rule, rule.default, "default")
   return new Column<Nullable<T, O>, K, false, Defaults<O>>(rule, false)
 }
@@ -146,8 +149,9 @@ export const Field = Object.freeze({
   },
 
   integer<const O extends Options<number> & Bounds = {}>(options?: O) {
-    checkBounds(options ?? {})
-    return scalar<number, "integer", O>({ ...options, kind: "integer" })
+    const rule: Scalar = { ...options, kind: "integer" }
+    checkBounds(rule)
+    return scalar<number, "integer", O>(rule)
   },
 
   boolean<const O extends Options<boolean> = {}>(options?: O) {

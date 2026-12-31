@@ -6,7 +6,7 @@ import { errors, type Field, type Input, type Output } from "./client.js"
 import { maxBytes } from "./json.js"
 
 type Candidate = ReturnType<typeof candidate>
-const types = { uuid: "string", text: "string", integer: "number", version: "bigint" }
+const types = { uuid: "string", text: "string", integer: "number", boolean: "boolean", version: "bigint" }
 
 function inputType(input: Input) {
   if (input.kind === "none") return "Readonly<Record<string, never>>"
