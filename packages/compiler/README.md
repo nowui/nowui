@@ -142,7 +142,26 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/decimals/tscon
 
 从 `price` 的投影回查 `amount`，再从 `decimal.currency.fieldId` 找到原币种字段。`span` 指向模型中的币种名字符串。同一行必须投影这个字段，可以另取别名 `unit`。沿外键读取时，金额和币种必须经过同一外键。服务端还须在查询前分别核准两个字段的读取权限。
 
-首批只支持小数和币种字段的读取投影。筛选、排序、金额计算、聚合、写入这些字段以及相应的客户端候选尚未开放。
+### 局部更新金额
+
+独立工程的 `decimalSampleWebList` 还返回 `secondPrice` 和 `version`。两笔金额分别来自 `amount` 和 `secondAmount`，共用同一 `currencyCode`。普通命令 `decimalSampleWebUpdate` 接收 1 至 100 项。每项必须带主键和旧版本，修改列按各自来源声明为可选输入。
+
+```ts
+db.update(DecimalSample, input.items)
+  .set(item => ({
+    amount: item.amount,
+    secondAmount: item.secondAmount,
+    currencyCode: item.currencyCode
+  }))
+  .where((item, row) =>
+    row.sampleId === item.sampleId && row.version === item.version
+  )
+  .execute()
+```
+
+编译器要求直接取同一原项中对应字段的值。两列精度相同也不能互换。只更新一笔金额时允许省略币种，执行器须核对原币种。显式提交相同币种不强制补传另一笔金额。实际换币时，两笔非空金额都须显式提供，金额数值相同也要按字段是否出现分别判断。执行器须在同一事务中按目标集合核权、锁定并核对原值和版本，按每项实际字段写入。
+
+`diff` 的操作属性 `write` 只列出声明的赋值。`currencyChecks` 按金额字段 ID 指向币种字段 ID，供核对可能依赖的原值。实际换币、实际写入列和授权结果须查执行证据。小数与币种暂不支持创建赋值、筛选、排序、计算、聚合或客户端候选。
 
 ## 核对模型的唯一组合与普通索引
 

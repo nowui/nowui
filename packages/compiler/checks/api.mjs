@@ -1475,6 +1475,81 @@ export class`).replace("  groupName,", "  groupName, price, unit,")
   assert.match(error.message, /关联角色/)
 })
 
+test("集合更新保留两笔金额和币种的原项来源，禁止错列、跨项和金额计算", t => {
+  const copy = copyProject(t, ["apps/decimals"])
+  const project = join(copy, "apps/decimals")
+  const baseline = plan(project)
+  const update = baseline.operations.find(op => op.name === "decimalSampleWebUpdate")
+  const command = update.action
+  const file = resolve(project, update.span.file)
+  const source = readFileSync(file, "utf8")
+  const fragment = span => source.slice(span.start, span.end)
+  assert.deepEqual([command.kind, command.items, command.minItems, command.maxItems, command.recovery],
+    ["command", "items", 1, 100, null])
+  assert.deepEqual([fragment(command.key.span), fragment(command.version.span)],
+    ["row.sampleId === item.sampleId", "row.version === item.version"])
+  const columns = ["amount", "secondAmount", "currencyCode"]
+  assert.deepEqual(command.set.map(a => [a.field, a.input, fragment(a.inputSpan)]),
+    columns.map(name => [name, name, "item." + name]))
+  candidate(t, baseline, approval(baseline, [{
+    operationId: update.id, input: ["sampleId", "version", ...columns].map(k => "items." + k), output: [],
+  }]), /只支持有界读取/)
+  for (const [replacement, code, marked] of [
+    ["item.secondAmount", "NUI2001", "item.secondAmount"],
+    ["input.items[0]!.amount", "NUI1001", "input.items[0]!"],
+    ["item.amount?.add(item.secondAmount!)", "NUI1001", "item.amount?.add(item.secondAmount!)"],
+  ]) {
+    const text = source.replace("amount: item.amount", "amount: " + replacement)
+    writeFileSync(file, text)
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(error.code, code, error.message)
+    assert.equal(resolve(project, error.span.file), file)
+    assert.equal(text.slice(error.span.start, error.span.end), marked)
+  }
+})
+
+test("金额或币种单列更新只声明该列写入，差异仍能追到关联字段", t => {
+  const copy = copyProject(t, ["apps/decimals"])
+  const project = join(copy, "apps/decimals")
+  const baseline = plan(project)
+  const [model] = baseline.models
+  const fieldId = name => model.fields.find(f => f.name === name).id
+  const amount = fieldId("amount")
+  const second = fieldId("secondAmount")
+  const unit = fieldId("currencyCode")
+  const update = baseline.operations.find(op => op.name === "decimalSampleWebUpdate")
+  const file = resolve(project, update.span.file)
+  const request = join(copy, "modules/inventory/api/web/decimal-sample/request/update.ts")
+  const originals = [file, request].map(path => [path, readFileSync(path, "utf8")])
+  const modelFile = resolve(project, model.span.file)
+  const source = readFileSync(modelFile, "utf8")
+  const tighter = source.replace("secondAmount: Field.decimal({ precision: 18", "secondAmount: Field.decimal({ precision: 17")
+  for (const name of ["amount", "currencyCode"]) {
+    for (const [path, text] of originals) {
+      const lines = text.split("\n").filter(line =>
+        !update.action.set.some(a => a.field !== name && line.trimStart().startsWith(a.field + ":")))
+      writeFileSync(path, lines.join("\n"))
+    }
+    writeFileSync(modelFile, source)
+    const single = plan(project)
+    const delta = changes(copy, baseline, single).filter(c => c.id === update.id)
+    assert.deepEqual(delta.find(c => c.aspect === "write").after, [{ fieldId: fieldId(name), input: name }])
+    if (name === "amount") {
+      const checks = delta.find(c => c.aspect === "currencyChecks")
+      assert.deepEqual(checks.before, { [amount]: unit, [second]: unit })
+      assert.deepEqual(checks.after, { [amount]: unit })
+      writeFileSync(modelFile, source.replace(unit, "78172648-6ca6-4f79-8caf-82a4c4d597f4"))
+      const removed = changes(copy, single, plan(project)).find(c => c.id === unit)
+      assert.ok(removed.operationIds.includes(update.id))
+    } else {
+      assert.ok(!delta.some(c => c.aspect === "currencyChecks"))
+    }
+    writeFileSync(modelFile, tighter)
+    const change = changes(copy, single, plan(project)).find(c => c.id === second)
+    assert.equal(change.operationIds.includes(update.id), name === "currencyCode")
+  }
+})
+
 test("小数精度按整数位和小数位分别核对，放宽也可能改变传输编码", t => {
   const copy = copyProject(t, ["apps/decimals"])
   const project = join(copy, "apps/decimals")
