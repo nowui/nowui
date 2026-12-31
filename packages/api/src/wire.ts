@@ -1,0 +1,41 @@
+// 仅依赖平台原生值，生成的客户端也使用这里的检查。
+export function invalid(path: string, reason: string): never {
+  throw new TypeError(path + " " + reason)
+}
+
+export function plain(value: unknown, path: string): asserts value is object {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) invalid(path, "需要对象")
+  const prototype = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) invalid(path, "需要普通对象")
+}
+
+export function data(value: object, key: string, path: string): unknown {
+  const property = Object.getOwnPropertyDescriptor(value, key)
+  if (!property?.enumerable || !("value" in property) || property.value === undefined) {
+    invalid(path, "需要明确的值，缺项请省略该属性")
+  }
+  return property.value
+}
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+export function key(value: unknown, path: string): string {
+  if (typeof value !== "string" || !uuid.test(value)) invalid(path, "需要小写 UUID")
+  return value
+}
+
+export function integer(value: unknown, path: string, min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+    invalid(path, "整数超出范围")
+  }
+  return value
+}
+
+export function text(value: unknown, path: string, maxLength: number) {
+  if (typeof value !== "string" || !value.isWellFormed() || value.includes("\0")) invalid(path, "需要合法文本")
+  if (value.length > maxLength) {
+    let length = 0
+    for (const _ of value) if (++length > maxLength) invalid(path, "文本过长")
+  }
+  return value
+}
