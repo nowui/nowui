@@ -89,20 +89,15 @@ impl input::Parameter {
         optional: bool,
         span: &SourceSpan,
     ) -> Result<()> {
-        if matches!(
-            field.kind,
-            nowui_ir::FieldKind::Decimal | nowui_ir::FieldKind::Currency
-        ) {
-            return Err(error(
-                span,
-                "小数和币种当前只支持读取投影，尚不支持筛选或写入",
-            ));
-        }
         let source = self
             .source
             .as_ref()
             .ok_or_else(|| error(span, "需要普通字段输入"))?;
-        if source.via.is_some() || source.model != model || source.field != field.name {
+        if source.via.is_some()
+            || source.via_model.is_some()
+            || source.model != model
+            || source.field != field.name
+        {
             return Err(error(
                 span,
                 format!("输入 {} 必须来自 {model}.{}", self.name, field.name),
