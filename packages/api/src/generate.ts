@@ -63,12 +63,14 @@ ${members.join("\n")}
 
 function examples({ operations }: Candidate) {
   const samples = operations.map(({ name, input }) => {
-    const lines = [`import { request, ${name}, type InputOf } from "@project/api"`]
+    const types = input.kind === "none" ? "" : ", type InputOf"
+    const lines = [`import { request, ${name}${types} } from "@project/api"`]
     if (input.kind !== "none") lines.push(`declare const values: InputOf<typeof ${name}>`)
     lines.push(`await request(${name}, ${input.kind === "none" ? "{}" : "values"})`)
     return ["```ts", ...lines, "```"].join("\n")
   })
-  return "# 查询调用示例\n\n" + samples.join("\n\n") + "\n"
+  return "# 查询调用示例\n\n未装配受信宿主时只能检查类型。运行需要与候选绑定的宿主。\n\n" +
+    samples.join("\n\n") + "\n"
 }
 
 async function generate(source: string, destination: string) {
