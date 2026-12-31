@@ -1,7 +1,7 @@
 use super::{
     Api, Error, Result,
     db::{Bindings, Lease},
-    input, keys, model, primary_key,
+    decimal, input, keys, model, primary_key,
 };
 use nowui_ir::{
     Action, AggregateOrderKind, AggregateQuery, ApiPlan, Assignment, BoundedQuery, Direction,
@@ -181,7 +181,9 @@ fn validate_values(field: &Field) -> Result<()> {
     }
     if matches!(
         field.kind,
-        FieldKind::DateOnly
+        FieldKind::Decimal
+            | FieldKind::Currency
+            | FieldKind::DateOnly
             | FieldKind::TimeOnly
             | FieldKind::LocalDateTime
             | FieldKind::Instant
@@ -238,10 +240,13 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
             return Err(Error::Plan);
         }
         let mut columns = HashSet::new();
+        let mut names = HashSet::new();
         for column in &table.fields {
             validate_values(column)?;
+            decimal::validate_field(table, column)?;
             if column.id.is_empty()
                 || !field_ids.insert(&column.id)
+                || !names.insert(&column.name)
                 || !columns.insert(&column.column)
                 || !valid_name(&column.column)
                 || column.max_length.is_some_and(|n| n > 4096)
@@ -262,7 +267,10 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         }
         match &op.action {
             Action::AggregateQuery(q) => validate_aggregate(plan, op, q)?,
-            Action::BoundedQuery(q) => validate_bound(action_model(plan, op, &q.model)?, q)?,
+            Action::BoundedQuery(q) => {
+                validate_bound(action_model(plan, op, &q.model)?, q)?;
+                decimal::projection(plan, &q.projection, &q.order_by)?;
+            }
             Action::Query(q) => {
                 let parent = action_model(plan, op, &q.model)?;
                 let last = &q.order_by.last().ok_or(Error::Plan)?.field;
@@ -275,6 +283,11 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                     || q.filters.len() > 64
                 {
                     return Err(Error::Plan);
+                }
+                decimal::projection(plan, &q.projection, &q.order_by)?;
+                for filter in &q.filters {
+                    let source = model(plan, &filter.field.model)?;
+                    decimal::reject_non_projection(super::field(source, &filter.field.field)?)?;
                 }
                 // 可选筛选和各次关联存在共用条件预算。每组至少需要一个条件。
                 let mut remaining = 64 - q.filters.len();
@@ -304,6 +317,10 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 {
                     return Err(Error::Plan);
                 }
+                decimal::projection(plan, &q.projection, &q.order_by)?;
+                decimal::projection(plan, &q.preview.projection, &q.preview.order_by)?;
+                let child = model(plan, &q.child_model)?;
+                decimal::reject_non_projection(super::field(child, &q.aggregate.sum.field)?)?;
             }
             Action::Create(c) => super::create::validate(plan, c)?,
             Action::Delete(c) => {
@@ -315,6 +332,9 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 validate_versioned_batch(target, c.min_items, c.max_items, &c.key, &c.version)?;
                 if !(1..=32).contains(&c.set.len()) {
                     return Err(Error::Plan);
+                }
+                for assignment in &c.set {
+                    decimal::reject_non_projection(super::field(target, &assignment.field)?)?;
                 }
             }
         }
@@ -354,6 +374,16 @@ fn definition(field: &Field) -> Result<String> {
             format!("bigint CHECK ({name} BETWEEN {min} AND {MAX_SAFE_INTEGER})")
         }
         FieldKind::Int64 => "bigint".to_owned(),
+        FieldKind::Currency => format!(r#"text COLLATE "C" CHECK ({name} ~ '^[A-Z]{{3}}$')"#),
+        FieldKind::Decimal => {
+            let spec = field.decimal.as_ref().ok_or(Error::Plan)?;
+            let integer_digits = spec.precision.checked_sub(spec.scale).ok_or(Error::Plan)?;
+            // numeric(p,s) 会先舍入。改由 CHECK 检查原值的小数位和有限范围。
+            let scale = spec.scale;
+            format!(
+                "numeric CHECK (scale({name}) = {scale} AND abs({name}) < '1e{integer_digits}'::numeric)"
+            )
+        }
         FieldKind::Enum => {
             let literals =
                 enum_literals(field.enum_values.iter().map(|v| v.key.as_str()).collect());

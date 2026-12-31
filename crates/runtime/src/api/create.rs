@@ -9,7 +9,7 @@ use super::{
     Error, Grant, Result, Trace,
     access::allow,
     db::{Bindings, BoundSql, json_value},
-    field,
+    decimal, field,
     input::{self, Object},
     model, primary_key,
     trace::Statement,
@@ -60,6 +60,7 @@ impl<'a> Target<'a> {
         let mut assigned = HashSet::from([&self.generated.name]);
         let mut inputs = HashSet::new();
         for (source, column) in self.spec.values.iter().zip(&self.columns) {
+            decimal::reject_non_projection(column)?;
             if !assigned.insert(&column.name)
                 || !inputs.insert(&source.input)
                 || matches!(

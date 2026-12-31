@@ -5,7 +5,7 @@ use nowui_ir::{Action, Field, FieldKind, MAX_SAFE_INTEGER};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
 
-use super::{Error, Result, calendar};
+use super::{Error, Result, calendar, decimal};
 
 pub const MAX_ITEMS: usize = 100;
 
@@ -182,6 +182,11 @@ pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
         FieldKind::Version => Ok(version(raw)?.into()),
         FieldKind::Reference | FieldKind::PrimaryKey => checked_string(raw, key),
         FieldKind::Int64 => checked_string(raw, int64),
+        FieldKind::Currency => checked_string(raw, decimal::currency),
+        FieldKind::Decimal => {
+            let spec = field.decimal.as_ref().ok_or(Error::Plan)?;
+            checked_string(raw, |s| decimal::check(spec, s))
+        }
         FieldKind::DateOnly => checked_string(raw, calendar::date),
         FieldKind::TimeOnly => checked_string(raw, calendar::clock),
         FieldKind::LocalDateTime => checked_string(raw, calendar::local),
