@@ -2,9 +2,11 @@
 //! 上版缺失不能证明首次创建，本版缺失不能证明可以删除物理数据。
 mod evidence;
 mod migration;
+mod projection;
 
 pub use evidence::Evidence;
 pub use migration::Migration;
+pub use projection::{Delivery, compare_candidates};
 
 use nowui_ir::{
     Action, ApiPlan, FieldKind, FieldRef, Model, OrderBy, Projection, ReadBound, SourceSpan,
@@ -419,6 +421,17 @@ pub fn compare<'a>(
 ) -> Result<Evolution<'a>, String> {
     let before = index(previous);
     let after = index(next);
+    let changes = changes(&before, &after);
+    let migration = migration::plan(previous, next, &before, &after, &changes, evidence)?;
+    Ok(Evolution {
+        previous_build_id: previous.build_id.clone(),
+        build_id: next.build_id.clone(),
+        changes,
+        migration,
+    })
+}
+
+fn changes(before: &Index, after: &Index) -> Vec<Change> {
     let mut changes = Vec::new();
     for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
         let old = before.get(key);
@@ -463,11 +476,5 @@ pub fn compare<'a>(
             }
         }
     }
-    let migration = migration::plan(previous, next, &before, &after, &changes, evidence)?;
-    Ok(Evolution {
-        previous_build_id: previous.build_id.clone(),
-        build_id: next.build_id.clone(),
-        changes,
-        migration,
-    })
+    changes
 }

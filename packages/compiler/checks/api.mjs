@@ -603,3 +603,46 @@ test("候选拒绝错版本、未选操作、缺失或重复的批准路径及�
   const writes = plan(join(sample, "apps/writes"))
   candidate(t, writes, approval(writes, [{ operationId: writes.operations[0].id, input: [], output: [] }]), /回执/)
 })
+
+test("交付差异区分公开类型、同形字段来源和批准范围，未交付的操作只影响构建版本", t => {
+  const copy = copyProject(t, ["apps/reads"])
+  const project = join(copy, "apps/reads")
+  const before = plan(project)
+  const scope = approval(before, [keys])
+  function delivery(after, approved = approval(after, [keys])) {
+    const args = ["diff"]
+    for (const [name, contents] of Object.entries({ before, after, scope, approved })) {
+      const path = join(copy, name + ".json")
+      writeFileSync(path, JSON.stringify(contents))
+      if (name === "scope") args.push("--scopes")
+      args.push(path)
+    }
+    const result = spawnSync(compiler, args, { encoding: "utf8", timeout: 30_000 })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  const expanded = delivery(before, approval(before, [keys, top]))
+  assert.equal(expanded.previousBuildId, expanded.buildId)
+  assert.notEqual(expanded.previousCandidateId, expanded.candidateId)
+  assert.deepEqual(expanded.changes.map(c => [c.id, c.aspect]), [[top.operationId, "presence"]])
+  const moved = delivery(before, { ...scope, consumerProjectId: before.assembly.project.id })
+  assert.deepEqual(moved.changes.map(c => c.aspect), ["consumerProjectId"])
+
+  const directory = join(copy, "modules/inventory")
+  const first = join(directory, "api/web/item/top.ts")
+  writeFileSync(first, readFileSync(first, "utf8").replace(".limit(10)", ".limit(9)"))
+  const other = delivery(plan(project))
+  assert.notEqual(other.previousBuildId, other.buildId)
+  assert.deepEqual(other.changes, [])
+
+  const model = join(directory, "model/item.ts")
+  const source = readFileSync(model, "utf8")
+  writeFileSync(model, source.replace("maxLength: 80", "maxLength: 40"))
+  const narrowed = delivery(plan(project))
+  assert.deepEqual(narrowed.changes.map(c => c.aspect), ["contract"])
+  assert.equal(narrowed.changes[0].after.output.fields[1].maxLength, 40)
+  writeFileSync(model, source.replace("7a90c4b7-f723-45c0-940c-f895a17741a2", "5e382c5c-95ac-442a-a14e-fe1df8ee21d8"))
+  const replaced = delivery(plan(project))
+  assert.deepEqual(replaced.changes.map(c => c.aspect), ["bound", "order", "output"])
+  for (const change of replaced.changes) assert.deepEqual(change.operationIds, [keys.operationId])
+})

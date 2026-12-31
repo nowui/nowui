@@ -47,6 +47,11 @@ fn read_plan(path: &OsStr) -> Result<nowui_ir::ApiPlan, Failure> {
     nowui_compiler::read_plan(&read_file(path)?).map_err(Failure::configuration)
 }
 
+fn read_scope(path: &OsStr) -> Result<nowui_compiler::candidate::Scope, Failure> {
+    serde_json::from_slice(&read_file(path)?)
+        .map_err(|e| Failure::configuration(format!("批准范围无效：{e}")))
+}
+
 fn write(value: &impl serde::Serialize) -> Result<(), Failure> {
     serde_json::to_writer(std::io::stdout().lock(), value).map_err(|e| Failure::tool(e.to_string()))
 }
@@ -59,14 +64,23 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
             ));
         };
         let plan = read_plan(plan)?;
-        let scope = serde_json::from_slice(&read_file(scope)?)
-            .map_err(|e| Failure::configuration(format!("批准范围无效：{e}")))?;
+        let scope = read_scope(scope)?;
         let candidate =
             nowui_compiler::candidate::project(&plan, &scope).map_err(Failure::configuration)?;
         return write(&candidate);
     }
     if args.first().is_some_and(|command| command == "diff") {
         let evidence = match args {
+            [_, before, after, flag, old, new] if flag == "--scopes" => {
+                let result = nowui_compiler::evolution::compare_candidates(
+                    &read_plan(before)?,
+                    &read_scope(old)?,
+                    &read_plan(after)?,
+                    &read_scope(new)?,
+                )
+                .map_err(Failure::configuration)?;
+                return write(&result);
+            }
             [_, _, _] => nowui_compiler::evolution::Evidence::default(),
             [_, _, _, flag, file] if flag == "--evidence" => {
                 serde_json::from_slice(&read_file(file)?)
@@ -74,7 +88,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
             }
             _ => {
                 return Err(Failure::configuration(
-                    "用法：nowui-compiler diff <上版计划> <目标计划> [--evidence <核对资料>]",
+                    "用法：nowui-compiler diff <上版计划> <目标计划> [--evidence <核对资料> | --scopes <上版批准范围> <目标批准范围>]",
                 ));
             }
         };

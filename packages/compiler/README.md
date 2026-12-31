@@ -58,6 +58,38 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/tsconfig.json src/m
 - `diff` 先核对两份计划与各自的标识。`changes` 按永久身份比较，保留变化项、前后值、源码位置和受影响的 `operationIds`。`presence` 只说明两版中是否可见。仅凭缺失不能决定删除数据、解除权限或迁移旧意图。需要结合提供方和消费方发布记录复核。
 - `Compiler.analyze()` 对 API 入口的内存草稿运行与正式编译共用的检查。`NUI1001` 定位不受支持的声明、绑定或表达式，`NUI2001` 定位 Rust 校验出的身份、装配或数据语义问题。
 
+## 生成获准范围内的客户端候选
+
+构建侧从可信来源取得正式编译计划和独立批准范围。例子只选取独立读取应用中的键集查询。将示例的消费工程身份和构建标识替换为本次获准的完整值。禁止从待签发的计划自动批准操作。
+
+```json
+{
+  "providerApplicationId": "f6748a02-b5d3-478c-8022-a843c9e1252e",
+  "consumerProjectId": "<消费工程的规范小写 UUIDv4>",
+  "target": "web",
+  "buildId": "<获准的完整构建标识>",
+  "operations": [{
+    "operationId": "c2481b3b-533b-49e5-8898-113c770bc1c0",
+    "input": ["ids"],
+    "output": ["list.itemId", "list.name", "list.quantity", "list.version"]
+  }]
+}
+```
+
+```sh
+target/debug/nowui-compiler ../nowui-test/apps/reads/tsconfig.json src/main.ts > target/reads.plan.json
+target/debug/nowui-compiler candidate target/reads.plan.json scope.json
+target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --scopes previous.scope.json scope.json
+```
+
+第二条命令向标准输出写一份供 SDK 生成器使用的候选 JSON。批准的输入和输出路径必须与该操作全部公开字段一致。无输入时声明 `input: []`。单行输出按 `item.itemId` 等路径列出，即使未命中时整个 `item` 为 `null`。路径指公开别名，不能用内部列名代替。核对模块、根操作和应用直接导入的公开集合后，再用 `api/web/` 或 `api/app/` 核对目标端。
+
+首版仅支持单键、主键集合和全局限量读取，包含经服务转调的主键集合。请求字段均必填，输出使用小写规范 UUID、限长文本、安全整数或正 64 位版本。版本在线上传递十进制字符串。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项、导出冲突及无独立恢复核对能力的回执命令。
+
+候选按计划顺序交付，`candidateId` 是将自身置空后按原字段顺序紧凑序列化的 UTF-8 JSON 的 SHA-256 小写十六进制摘要。摘要仅供核对内容。编译器无法从提供方计划证明实际消费工程、调用身份、行权限或线上准入。生成候选不会发布或签发凭据。
+
+最后一条命令独立核对两份计划及各自的批准范围，按操作永久身份比较提供方、消费工程、目标、公开合同和实际字段来源。构建版本、候选版本单独列出。只改未交付操作时，交付差异可为空。差异报告含内部来源，留在构建侧。
+
 ## 核对结构与迁移建议
 
 ```sh
