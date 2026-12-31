@@ -5,8 +5,8 @@ use super::{
 };
 use nowui_ir::{
     Action, AggregateOrderKind, AggregateQuery, ApiPlan, Assignment, BoundedQuery, Direction,
-    Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Operation, OrderBy, Page, Projection,
-    ReadBound, quote_identifier as quote,
+    Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Operation, Operator, OrderBy, Page,
+    Projection, ReadBound, quote_identifier as quote,
 };
 use serde_json::{Value, value::RawValue};
 use std::collections::HashSet;
@@ -74,6 +74,8 @@ fn validate_versioned_batch(
         || primary_key(table)?.name != key.field
         || super::field(table, &version.field)?.kind != FieldKind::Version
         || key.input == version.input
+        || key.input_constraint.is_some()
+        || version.input_constraint.is_some()
     {
         return Err(Error::Plan);
     }
@@ -111,6 +113,7 @@ fn validate_bound(table: &Model, query: &BoundedQuery) -> Result<()> {
     let valid = match &query.bound {
         ReadBound::One { key } => {
             key.field == pk.name
+                && key.input_constraint.is_none()
                 && valid_name(&key.input)
                 && last.is_none()
                 && query.result_max_items.is_none()
@@ -121,6 +124,7 @@ fn validate_bound(table: &Model, query: &BoundedQuery) -> Result<()> {
             max_items,
         } => {
             key.field == pk.name
+                && key.input_constraint.is_none()
                 && valid_name(&key.input)
                 && *max_items > 0
                 && min_items <= max_items
@@ -329,16 +333,24 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                     || last.via.is_some()
                     || last.model != parent.name
                     || last.field != primary_key(parent)?.name
-                    || q.filters.len() > 64
+                    || q.filters.len() > 62
+                // 请求对象的 64 个键中为页码和页长保留两个。
                 {
                     return Err(Error::Plan);
                 }
                 validate_read(plan, &q.projection, &q.order_by)?;
+                // 同一输入只消费一次，不能被分页或另一个筛选先取走而跳过限制。
+                let mut inputs = HashSet::from(["pageIndex", "pageSize", "cursor"]);
                 for filter in &q.filters {
                     let source = model(plan, &filter.field.model)?;
+                    super::read::relation(parent, source, filter.field.via.as_deref())?;
                     let column = super::field(source, &filter.field.field)?;
                     decimal::reject_non_projection(column)?;
-                    if column.nullable {
+                    input::validate_constraint(column, filter.input_constraint.as_deref())?;
+                    if column.nullable
+                        || !inputs.insert(filter.input.as_str())
+                        || filter.operator == Operator::Includes && column.kind != FieldKind::Text
+                    {
                         return Err(Error::Plan);
                     }
                 }
@@ -584,11 +596,10 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nowui_ir::SourceSpan;
+    use nowui_ir::{InputConstraint, SourceSpan};
 
-    #[test]
-    fn creation_defaults_match_the_field_type_and_range() {
-        let mut field = Field {
+    fn counter() -> Field {
+        Field {
             id: "counter".into(),
             name: "counter".into(),
             column: "counter".into(),
@@ -606,7 +617,60 @@ mod tests {
                 start: 0,
                 end: 1,
             },
+        }
+    }
+
+    #[test]
+    fn request_limits_apply_only_to_supplied_values() {
+        let field = counter();
+        let rule = InputConstraint {
+            field_id: field.id.clone(),
+            source_span: SourceSpan {
+                file: "request.ts".into(),
+                start: 0,
+                end: 7,
+            },
+            span: SourceSpan {
+                file: "request.ts".into(),
+                start: 13,
+                end: 43,
+            },
+            min: Some(-4),
+            max: Some(8),
+            max_length: None,
+            nullable: Some(false),
         };
+        input::validate_constraint(&field, Some(&rule)).unwrap();
+        for raw in ["-4", "0", "8", "-5", "9", "null"] {
+            let value = serde_json::from_str(raw).unwrap();
+            let original = input::value(&field, value).unwrap();
+            let actual = input::request_value(&field, value, Some(&rule));
+            if matches!(raw, "-4" | "0" | "8") {
+                assert_eq!(actual, Ok(original));
+            } else {
+                assert_eq!(actual, Err(Error::Input));
+            }
+        }
+        for (min, max) in [(-9, 0), (0, 13), (1, 0)] {
+            let mut invalid = rule.clone();
+            invalid.min = Some(min);
+            invalid.max = Some(max);
+            assert_eq!(
+                input::validate_constraint(&field, Some(&invalid)),
+                Err(Error::Plan)
+            );
+        }
+        let mut other = field.clone();
+        other.id = "other".into();
+        assert_eq!(
+            input::validate_constraint(&other, Some(&rule)),
+            Err(Error::Plan)
+        );
+    }
+
+    #[test]
+    fn creation_defaults_match_the_field_type_and_range() {
+        let mut field = counter();
         validate_values(&field).unwrap();
         assert_eq!(
             definition(&field).unwrap(),

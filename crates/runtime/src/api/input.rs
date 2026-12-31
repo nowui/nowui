@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::RangeInclusive;
 
-use nowui_ir::{Action, Field, FieldKind, MAX_SAFE_INTEGER};
+use nowui_ir::{Action, Field, FieldKind, InputConstraint, MAX_SAFE_INTEGER};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
 
@@ -140,6 +140,45 @@ pub(super) fn integer_range(field: &Field) -> RangeInclusive<i64> {
     min..=max
 }
 
+// 装入计划时按实际参与筛选或赋值的列核对。请求别名不能代替原字段身份。
+pub(super) fn validate_constraint(field: &Field, rule: Option<&InputConstraint>) -> Result<()> {
+    let Some(rule) = rule else { return Ok(()) };
+    let source = &rule.source_span;
+    if rule.field_id != field.id
+        || source.file.is_empty()
+        || source.file != rule.span.file
+        || source.start >= source.end
+        || source.end > rule.span.start
+        || rule.span.start >= rule.span.end
+    {
+        return Err(Error::Plan);
+    }
+    if rule.nullable == Some(true)
+        || !matches!(
+            field.kind,
+            FieldKind::Text | FieldKind::Integer | FieldKind::Boolean
+        )
+    {
+        return Err(Error::Plan);
+    }
+    if let Some(length) = rule.max_length
+        && (field.kind != FieldKind::Text || length == 0 || length > field.max_length.unwrap_or(0))
+    {
+        return Err(Error::Plan);
+    }
+    if rule.min.is_some() || rule.max.is_some() {
+        let (lower, upper) = integer_range(field).into_inner();
+        let min = rule.min.unwrap_or(lower);
+        let max = rule.max.unwrap_or(upper);
+        if field.kind != FieldKind::Integer || min < lower || max > upper || min > max {
+            return Err(Error::Plan);
+        }
+    } else if rule.max_length.is_none() && rule.nullable.is_none() {
+        return Err(Error::Plan);
+    }
+    Ok(())
+}
+
 // 十进制字符串必须能按原文往返，拒绝正号、前导零和负零。
 pub(super) fn int64(text: &str) -> Result<i64> {
     text.parse::<i64>()
@@ -176,13 +215,29 @@ fn checked_string<T>(raw: &RawValue, parse: impl FnOnce(&str) -> Result<T>) -> R
 }
 
 pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
-    if field.nullable && raw.get() == "null" {
-        return Ok(Value::Null);
+    request_value(field, raw, None)
+}
+
+// 缺项由各用途决定。只校验实际传入的值，不把局部限制写回模型。
+pub(super) fn request_value(
+    field: &Field,
+    raw: &RawValue,
+    rule: Option<&InputConstraint>,
+) -> Result<Value> {
+    if raw.get() == "null" {
+        return if field.nullable && rule.and_then(|r| r.nullable) != Some(false) {
+            Ok(Value::Null)
+        } else {
+            Err(Error::Input)
+        };
     }
     match field.kind {
         FieldKind::Integer => {
             let n = integer(raw)?;
-            if !integer_range(field).contains(&n) {
+            if !integer_range(field).contains(&n)
+                || rule.and_then(|r| r.min).is_some_and(|min| n < min)
+                || rule.and_then(|r| r.max).is_some_and(|max| n > max)
+            {
                 return Err(Error::Input);
             }
             Ok(n.into())
@@ -213,8 +268,11 @@ pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
         }
         FieldKind::Text => {
             let s = string(raw)?;
-            if s.contains('\0') || s.chars().count() > field.max_length.ok_or(Error::Plan)? as usize
-            {
+            let max = rule
+                .and_then(|r| r.max_length)
+                .or(field.max_length)
+                .ok_or(Error::Plan)?;
+            if s.contains('\0') || s.chars().count() > max as usize {
                 return Err(Error::Input);
             }
             Ok(s.into())

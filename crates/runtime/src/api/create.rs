@@ -61,6 +61,7 @@ impl<'a> Target<'a> {
         let mut inputs = HashSet::new();
         for (source, column) in self.spec.values.iter().zip(&self.columns) {
             decimal::reject_non_projection(column)?;
+            input::validate_constraint(column, source.input_constraint.as_deref())?;
             if !assigned.insert(&column.name)
                 || !inputs.insert(&source.input)
                 || column.kind.is_system()
@@ -103,7 +104,11 @@ impl<'a> Target<'a> {
             let column = self.columns[i];
             allow(&grant.write, self.table, column)?;
             mask.push(i);
-            values.push(input::value(column, raw)?);
+            values.push(input::request_value(
+                column,
+                raw,
+                source.input_constraint.as_deref(),
+            )?);
         }
         if !row.is_empty() {
             return Err(Error::Input);
