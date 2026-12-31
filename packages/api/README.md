@@ -54,4 +54,6 @@ nowui-generate-api candidate.json project-api
 
 可信宿主在装配时提供私有的 `@nowui/api-host@0.0.1`。可选 peer 只方便未装配宿主的工程做静态类型检查，防止包管理器自行获取宿主。运行时必须加载该依赖。模块装入时调用一次 `bind(context)`。宿主应按自身获准的提供方应用、消费工程、目标、构建和候选摘要核对上下文，在同一身份下返回接收 `(operationId, buildId, body)` 的传输函数。它负责向绑定的服务发送 JSON POST，交回未经解析的 `Response`。缺少宿主或绑定被拒绝时不能调用。宿主不能从公有标识推断授权，候选摘要只用于核对内容。
 
-业务只从 `@project/api` 导入获准操作、`request` 和类型 `InputOf`、`OutputOf`、`ErrorOf`。调用形如 `await request(operation, input)`，无输入时显式传 `{}`。结果只读，版本还原为 `bigint`，未声明的响应字段、错误及无效原文会被拒绝。当前只生成候选，尚未进入发布与会话管理。
+业务从 `@project/api` 导入获准操作、`request` 和类型 `InputOf`、`OutputOf`、`ErrorOf`。调用形如 `await request(operation, input)`，无输入时显式传 `{}`。结果只读，版本还原为 `bigint`，未声明的响应字段、错误及无效原文会被拒绝。当前只生成候选，尚未进入发布与会话管理。
+
+需要局部处理错误时，从同一包导入 `isApiError`。仅在 `isApiError(operation, error)` 返回真后读取 `error.code`，其余错误继续抛出。错误必须由当前客户端的这个操作产生，同形对象或其他操作的错误不能通过检查。

@@ -3,7 +3,7 @@ import { copyFile, lstat, mkdtemp, open, rename, rm, writeFile } from "node:fs/p
 import { dirname, join, resolve } from "node:path"
 import type { CalendarKind } from "./calendar.js"
 import { calendarNames, candidate, isCalendarKind } from "./candidate.js"
-import { errors, type Field, type Input, type Output } from "./client.js"
+import type { Field, Input, Output } from "./client.js"
 import { maxBytes } from "./json.js"
 
 type Candidate = ReturnType<typeof candidate>
@@ -45,13 +45,13 @@ function inputs(input: Input) {
 }
 
 function declarations({ operations }: Candidate) {
-  const contracts = operations.map(({ name, input, output }) => `  ${name}: {
+  const contracts = operations.map(({ name, input, output, errors }) => `  ${name}: {
     input: ${inputType(input)}
     output: ${outputType(output)}
+    error: { readonly code: ${errors.map(code => JSON.stringify(code)).join(" | ")} }
   }`)
   const members = operations.map(({ name }, index) =>
     `declare const op${index}: Operation<"${name}">\nexport { op${index} as ${name} }`)
-  const codes = Object.keys(errors).map(code => JSON.stringify(code)).join(" | ")
   return `declare const identity: unique symbol
 type Contracts = {
 ${contracts.join("\n")}
@@ -59,7 +59,8 @@ ${contracts.join("\n")}
 type Operation<K extends keyof Contracts = keyof Contracts> = { readonly [identity]: K }
 export type InputOf<O extends Operation> = Contracts[O[typeof identity]]["input"]
 export type OutputOf<O extends Operation> = Contracts[O[typeof identity]]["output"]
-export type ErrorOf<O extends Operation> = { readonly code: ${codes} }
+export type ErrorOf<O extends Operation> = Contracts[O[typeof identity]]["error"]
+export declare function isApiError<O extends Operation>(operation: O, error: unknown): error is ErrorOf<O>
 export declare function request<O extends Operation, const I extends InputOf<NoInfer<O>>>(
   operation: O, input: I & Record<Exclude<keyof I, keyof InputOf<NoInfer<O>>>, never>
 ): Promise<OutputOf<O>>
@@ -69,7 +70,7 @@ ${members.join("\n")}
 }
 
 function entry({ context, operations }: Candidate, calendar: CalendarKind[], decimal: boolean) {
-  const members = operations.map(({ name, ...query }, index) =>
+  const members = operations.map(({ name, errors, ...query }, index) =>
     `const op${index} = client.operation(${JSON.stringify(query)})\nexport { op${index} as ${name} }`)
   const imports = []
   const decoders = []
@@ -91,6 +92,7 @@ ${imports.join("\n")}
 const context = Object.freeze(${JSON.stringify(context)})
 const client = createClient(context.buildId, bind(context)${decoder})
 export const request = client.request
+export const isApiError = client.isApiError
 ${members.join("\n")}
 `
 }

@@ -191,10 +191,10 @@ function operationOf(value: unknown) {
     "操作名称与公开入口冲突")
   const codes = value.errors
   const known = Object.keys(errors)
-  check(Array.isArray(codes) && codes.length === known.length && known.every(code => codes.includes(code)),
+  check(Array.isArray(codes) && codes.length === known.length && known.every((code, i) => codes[i] === code),
     "错误合同与当前客户端不符")
   const input = inputOf(value.input)
-  return { operationId: id(value.operationId), name, input, output: outputOf(value.output, input) }
+  return { operationId: id(value.operationId), name, input, output: outputOf(value.output, input), errors: known }
 }
 
 export function candidate(source: string) {

@@ -43,12 +43,7 @@ export const errors = {
   DATABASE_UNVERIFIED: 503, OVERLOADED: 503, EXECUTION_FAILED: 500
 }
 
-class RequestError extends Error {
-  constructor(readonly code: keyof typeof errors) {
-    super(code)
-    Object.freeze(this)
-  }
-}
+const offsetLimit = Symbol()
 
 type PageRange = { offset: bigint, size: bigint }
 type Encoded = { body: string, page?: PageRange }
@@ -71,7 +66,7 @@ function encodePage(input: Page, value: object): Encoded {
     fields.pageSize = size
   }
   const offset = BigInt(index - 1) * BigInt(size)
-  if (offset > BigInt(input.maxOffset)) throw new RequestError("LIMIT")
+  if (offset > BigInt(input.maxOffset)) throw offsetLimit
   for (const field of input.fields) {
     if (!Object.hasOwn(value, field.name)) continue
     const raw = data(value, field.name, "input")
@@ -162,12 +157,12 @@ function decode(output: Output, body: unknown, page: PageRange | undefined, deco
   return total === undefined ? Object.freeze({ [output.name]: list }) : Object.freeze({ list, total })
 }
 
-function rejected(status: number, body: unknown) {
+function rejected(status: number, body: unknown): keyof typeof errors {
   plain(body, "error")
   if (Object.keys(body).length !== 1) invalid("error", "字段不符")
   const code = data(body, "code", "error")
-  if (typeof code === "string" && isPublicCode(code) && errors[code] === status) return new RequestError(code)
-  return new RequestError("EXECUTION_FAILED")
+  if (typeof code === "string" && isPublicCode(code) && errors[code] === status) return code
+  return "EXECUTION_FAILED"
 }
 
 function isPublicCode(code: string): code is keyof typeof errors {
@@ -176,8 +171,17 @@ function isPublicCode(code: string): code is keyof typeof errors {
 
 // 生成入口在模块初始化时绑定一次。操作只按本实例的对象身份查找。
 export function createClient(buildId: string, send: Send, decoders: Decoders = {}) {
-  if (typeof send !== "function") throw new RequestError("FORBIDDEN")
+  if (typeof send !== "function") throw new TypeError("缺少可信查询宿主")
   const queries = new WeakMap<object, Query>()
+  const owners = new WeakMap<object, object>()
+  function failure(handle: object, code: keyof typeof errors) {
+    const error = Object.freeze(Object.assign(new Error(code), { code }))
+    owners.set(error, handle)
+    return error
+  }
+  function isApiError(handle: object, value: unknown) {
+    return queries.has(handle) && value !== null && typeof value === "object" && owners.get(value) === handle
+  }
   function operation(query: Query) {
     const handle = Object.freeze({})
     queries.set(handle, query)
@@ -185,24 +189,23 @@ export function createClient(buildId: string, send: Send, decoders: Decoders = {
   }
   async function request(handle: object, input: unknown) {
     const query = queries.get(handle)
-    if (!query) throw new RequestError("FORBIDDEN")
+    if (!query) throw failure(handle, "FORBIDDEN")
     let encoded: Encoded
     try {
       encoded = encode(query.input, input)
     } catch (error) {
-      if (error instanceof RequestError) throw error
-      throw new RequestError("INVALID_INPUT")
+      throw failure(handle, error === offsetLimit ? "LIMIT" : "INVALID_INPUT")
     }
-    let error: RequestError
+    let code: keyof typeof errors
     try {
       const response = await send(query.operationId, buildId, encoded.body)
       const body = await readResponse(response)
       if (response.status === 200) return decode(query.output, body, encoded.page, decoders)
-      error = rejected(response.status, body)
+      code = rejected(response.status, body)
     } catch {
-      throw new RequestError("EXECUTION_FAILED")
+      code = "EXECUTION_FAILED"
     }
-    throw error
+    throw failure(handle, code)
   }
-  return { operation, request }
+  return { operation, request, isApiError }
 }
