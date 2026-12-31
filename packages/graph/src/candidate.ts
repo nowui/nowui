@@ -1,7 +1,7 @@
 import { list, record, text } from "./evidence.js"
 import { integerRange } from "./constraints.js"
 import { digest } from "./locations.js"
-import type { FieldOrigin, operation } from "./operation.js"
+import type { ApiUse, operation } from "./operation.js"
 
 export interface CandidateRoot {
   consumerProjectId: string
@@ -14,47 +14,66 @@ export type CandidateProjection = CandidateRoot & ReturnType<typeof link> & {
   status: "candidate-only"
 }
 
-// 只比对正式候选与同版投影的来源。模型创建默认值不能进入公开响应。
-function checkOutput(field: FieldOrigin, item: Record<string, unknown>) {
-  if ("default" in item || "createDefault" in item) throw new Error("候选输出不能携带创建默认值")
-  const constrained = (kind: unknown) => kind === "integer" || kind === "boolean"
+// 请求限制只影响这一处筛选。相同字段的返回投影仍按原声明核对。
+function checkField(use: ApiUse, item: Record<string, unknown>) {
+  const field = use.field
+  const local = use.inputConstraint
+  if ("default" in item || "createDefault" in item) throw new Error("候选字段不能携带创建默认值")
+  const constrained = (kind: unknown) => kind === "integer" || kind === "boolean" || kind === "text"
   if (!constrained(field.kind) && !constrained(item.kind)) return
-  if (item.kind !== field.kind || item.nullable !== field.nullable) throw new Error("候选与来源字段类型或可空性不符")
+  if (item.kind !== field.kind || item.nullable !== (local?.nullable ?? field.nullable)) {
+    throw new Error("候选与来源字段类型或可空性不符")
+  }
+  if (item.maxLength !== (local?.maxLength ?? field.maxLength)) throw new Error("候选与字段用途的长度上限不符")
   if (field.kind === "integer") {
-    const { min, max } = integerRange(field)
+    const range = integerRange(field)
+    const min = local?.min ?? range.min
+    const max = local?.max ?? range.max
     if (item.min !== min || item.max !== (max < Number.MAX_SAFE_INTEGER ? max : undefined)) {
       throw new Error("候选与来源字段的整数范围不符")
     }
-  } else if ("min" in item || "max" in item) throw new Error("布尔投影不能携带整数范围")
+  } else if ("min" in item || "max" in item) throw new Error("非整数候选字段不能携带整数范围")
 }
 
 function link(entry: ReturnType<typeof operation>, approved: Record<string, unknown>, contract: Record<string, unknown>) {
+  const input = record(contract.input)
   const output = record(contract.output)
   const inputs = new Map(entry.uses.filter(u => u.role === "filter" && u.input).map(u => [u.input!.name, u]))
   const outputs = new Map(entry.uses.filter(u => u.role === "read").map(u => [output.name + "." + u.output, u]))
-  const remaining = new Map(outputs)
-  for (const raw of list(output.fields)) {
-    const item = record(raw)
-    const path = output.name + "." + text(item.name)
-    const use = remaining.get(path)
-    if (!use) throw new Error("候选字段重复或没有同版投影")
-    checkOutput(use.field, item)
-    remaining.delete(path)
-  }
-  if (remaining.size) throw new Error("候选缺少同版投影字段")
-  const total = entry.paging && output.total ? record(output.total).name : undefined
-  function source(path: string, input: boolean) {
-    const use = input ? inputs.get(path) : outputs.get(path)
-    if (use) return { path, source: use.path, span: input ? use.input!.span : use.span }
-    if (entry.paging && (input ? path === "pageIndex" || path === "pageSize" : path === total)) {
-      return { path, source: "action.page", span: entry.paging.span }
+  function checkFields(fields: unknown, uses: Map<string, ApiUse>, prefix = "") {
+    const remaining = new Map(uses)
+    for (const raw of list(fields)) {
+      const item = record(raw)
+      const path = prefix + text(item.name)
+      const use = remaining.get(path)
+      if (!use) throw new Error("候选字段重复或没有同版用途")
+      if (use.role === "filter" && item.optional !== use.input?.optional) throw new Error("候选筛选的可省略性不符")
+      checkField(use, item)
+      remaining.delete(path)
     }
-    throw new Error("候选的公开路径无法关联同版计划")
+    if (remaining.size) throw new Error("候选缺少同版用途对应的字段")
+  }
+  if (entry.paging) {
+    if (input.kind !== "page") throw new Error("分页候选缺少对应的输入合同")
+    checkFields(input.fields, inputs)
+  }
+  checkFields(output.fields, outputs, text(output.name) + ".")
+  function paths(selection: unknown, uses: Map<string, ApiUse>, pageFields: string[]) {
+    const names = list(selection).map(text)
+    if (names.length !== uses.size + pageFields.length || new Set(names).size !== names.length) {
+      throw new Error("候选路径与显式批准的范围不符")
+    }
+    return names.map(path => {
+      const use = uses.get(path)
+      if (use) return { path, source: use.path, span: use.input?.span ?? use.span }
+      if (entry.paging && pageFields.includes(path)) return { path, source: "action.page", span: entry.paging.span }
+      throw new Error("候选的公开路径无法关联同版计划")
+    })
   }
   return {
-    contract: structuredClone({ input: record(contract.input), output }),
-    input: list(approved.input).map(path => source(text(path), true)),
-    output: list(approved.output).map(path => source(text(path), false)),
+    contract: structuredClone({ input, output }),
+    input: paths(approved.input, inputs, entry.paging ? ["pageIndex", "pageSize"] : []),
+    output: paths(approved.output, outputs, entry.paging ? [text(record(output.total).name)] : []),
   }
 }
 

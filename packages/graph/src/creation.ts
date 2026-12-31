@@ -1,4 +1,5 @@
 import { count, flag, list, location, record, text } from "./evidence.js"
+import { requestInput } from "./constraints.js"
 import type { ApiUse, model } from "./operation.js"
 
 type Model = ReturnType<typeof model>
@@ -43,7 +44,7 @@ export function creation(action: Record<string, unknown>, parent: Model, child: 
       uses.push({
         role: "write", insert, path: `action.${side}.values[${i}]`,
         field: column, span: location(value.span), permission: "write",
-        input: { name: text(value.input), optional, span: location(value.inputSpan) },
+        ...requestInput(column, value, optional),
       })
     })
     // 未映射到请求的列只能从模型取得默认值，直接指回该版 IR 的声明。

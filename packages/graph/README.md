@@ -149,6 +149,12 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 按原项定位到本次语句后，`paths` 标明实际写列，`defaulted` 标明创建时缺省的列。创建输入从未开放的列直接指向模型默认值。缺省列不计入用户提交的写列。更新的 `omitted` 列表标明本组省略的赋值，更新不会回填创建默认值。具体落库值须另核同版状态，不能从声明或列名推断。
 
+### 从字段反查请求里的局部限制
+
+按 `modelId` 和 `fieldId` 查询，`fields` 保留原声明，`inputSites` 列出入选操作中对该列使用 `.with()` 的位置。操作的 `uses[].inputConstraint` 只保留显式设置。用 `sourceSpan` 查请求里的原字段名，用 `span` 查限制对象，用 `input.span` 查执行表达式。三处都能回到同一字段身份和具体用途。
+
+例如同一文本列的筛选输入可限制为 40 个 Unicode 码点，返回投影仍允许 80 个。沿 `candidate.input[].source` 和 `candidate.output[].source` 分别核对。整数输入未指定的一端沿用模型边界。`nullable: false` 排除空值，是否允许缺项由 `input.optional` 决定。创建缺项的默认值仍来自模型，更新缺项不赋值。
+
 ### 从系统字段查维护和读取位置
 
 每个模型末尾的 `version`、`createdAt`、`updatedAt` 共用模型声明的源码位置。用 `modelId` 和计划里的 `fieldId` 查单列，沿 `systemSites` 回到投影、旧版本匹配或系统维护位置。`field.system` 标出只读属性和取值类型。两列时间均为非空 UTC 瞬时，传输保留六位微秒。读取每列分别需要 read 权限。

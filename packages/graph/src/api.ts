@@ -73,7 +73,8 @@ type ApiResult =
   | (Page & { kind: "module"; module: Membership["group"]["module"]; sites: AssemblySite[] })
   | (Page & { kind: "sites"; sites: Site[] })
   | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; keyGroups: KeyGroup[];
-      enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; systemSites?: FieldSite[]; protection: Verification })
+      enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; systemSites?: FieldSite[]
+      inputSites?: FieldSite[]; protection: Verification })
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
@@ -234,13 +235,14 @@ export class ApiGraph {
       for (const use of entry.uses) {
         if (use.role === "filter") use.conditionIndex = conditionIndex++
         const site: FieldSite = { role: "use", operation: op, use }
-        if (use.field.system) {
+        if (use.field.system || use.inputConstraint) {
           if (use.role === "read") use.permission = "read"
           const owner = required(this.#models.get(use.field.modelId))
           required(owner.details.get(use.field.id)).items.push(site)
         }
         this.#bind(site, use.span, use.field.span,
-          use.reference, use.input?.span, use.join?.from.span, use.join?.to.span, use.keySource?.span,
+          use.reference, use.input?.span, use.inputConstraint?.sourceSpan, use.inputConstraint?.span,
+          use.join?.from.span, use.join?.to.span, use.keySource?.span,
           use.exists?.span, use.exists && use.role === "join" ? models.get(use.field.model)?.origin.span : undefined,
           op.kind === "query" ? entry.paging?.span : undefined,
           execute, bounded?.resultSpan, entry.batch?.span,
@@ -352,13 +354,14 @@ export class ApiGraph {
         const part = verifiedPage(items, root.offset, basis, verified, events)
         if (!part) return stale
         const bindings = part.items.filter(item => "amount" in item)
-        const systemSites = part.items.filter(item => "role" in item)
+        const sites = part.items.filter(item => "role" in item)
+        const system = root.fieldId && entry.byId.get(root.fieldId)?.system
         return { kind: "model" as const, origin: entry.origin,
           fields: part.items.filter(item => "column" in item),
           keyGroups: part.items.filter(item => "fields" in item),
           ...(details?.enumValues && { enumValues: part.items.filter(item => "key" in item) }),
           ...(bindings.length && { currencyBindings: bindings }),
-          ...(systemSites.length && { systemSites }),
+          ...(sites.length && (system ? { systemSites: sites } : { inputSites: sites })),
           protection: part.protection, ...part.next }
       }
       if ("moduleId" in root) {

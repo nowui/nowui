@@ -2,7 +2,7 @@ import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { count, flag, list, location, record, text } from "./evidence.js"
 import { aggregateQuery, childScope, grouped } from "./grouped.js"
 import { creation } from "./creation.js"
-import { constraints } from "./constraints.js"
+import { constraints, requestInput, type InputConstraint } from "./constraints.js"
 import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
 import { keyGroups, type KeyGroup } from "./keys.js"
 import { systemFields, type SystemWrite } from "./system-fields.js"
@@ -18,6 +18,7 @@ export interface FieldOrigin extends Declaration {
   system?: { readOnly: true; valueKind: "instant" | "int64" }
   targetKey?: { modelId: string; fieldId: string }
   decimal?: DecimalSpec
+  maxLength?: number
   min?: number
   max?: number
   createDefault?: null | boolean | number
@@ -87,6 +88,7 @@ export interface ApiUse {
   exists?: { index: number; span: SourceSpan; rowModelIds: { parent: string; child: string } }
   conditionIndex?: number
   input?: { name: string; span: SourceSpan; optional?: boolean }
+  inputConstraint?: InputConstraint
   /** 计划所需的字段用途，不能证明某次请求已获准。 */
   permission?: "filter" | "write" | "read"
   insert?: "insertParent" | "insertChild"
@@ -101,10 +103,6 @@ export interface ApiUse {
 
 function declaration(value: Record<string, unknown>): Declaration {
   return { id: text(value.id), name: text(value.name), span: location(value.span) }
-}
-
-function input(value: Record<string, unknown>) {
-  return { name: text(value.input), span: location(value.inputSpan) }
 }
 
 function recovery(value: unknown): "receipt" | null {
@@ -132,7 +130,7 @@ function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[])
   if (field.name !== key.field) throw new Error("有界查询的条件未指向当前模型主键")
   const span = location(key.span)
   uses.push({
-    role: "filter", path: "action.bound.key", field, span, input: input(key),
+    role: "filter", path: "action.bound.key", field, span, ...requestInput(field, key),
     operator: bound.kind === "one" ? "equal" : "includes",
   })
   if (bound.kind === "one") return { kind: "one" as const, span }
@@ -212,7 +210,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
       }
       if (role === "write" && (field.system || field === base.key)) throw new Error("禁止给主键或系统字段赋值")
       uses.push({
-        role, path, span: location(item.span), input: { ...input(item), optional: role === "write" },
+        role, path, span: location(item.span), ...requestInput(field, item, role === "write"),
         permission: role === "write" ? "write" : "filter",
         field,
       })
@@ -247,9 +245,10 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
       use.join = { from: required(base.fields.get(text(ref.via))), to: required(target.key) }
       if (use.join.from.references !== target.origin.name) throw new Error("关联目标与外键引用不符")
     } else if (target !== base) throw new Error("跨模型读取缺少关联依据")
+    if (role !== "filter" && item.inputConstraint !== undefined) throw new Error("投影和排序不能携带请求限制")
     if (role === "read") use.output = text(item.name)
     if (role === "filter") {
-      use.input = { ...input(item), optional: true }
+      Object.assign(use, requestInput(use.field, item, true))
       use.operator = text(item.operator)
     }
     if (role === "order") use.direction = text(item.direction)

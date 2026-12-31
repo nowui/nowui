@@ -1,4 +1,5 @@
-import { flag, record } from "./evidence.js"
+import type { SourceSpan } from "@nowui/compiler"
+import { flag, location, record, text } from "./evidence.js"
 import type { FieldOrigin } from "./operation.js"
 
 function integer(value: unknown) {
@@ -12,6 +13,10 @@ export function integerRange(field: FieldOrigin) {
 }
 
 export function constraints(field: FieldOrigin, data: Record<string, unknown>) {
+  if (field.kind === "text") {
+    field.maxLength = integer(data.maxLength)
+    if (field.maxLength < 1) throw new Error("文本长度上限须为正整数")
+  } else if (data.maxLength != null) throw new Error("只有文本列可以声明长度上限")
   if (field.kind === "integer") {
     if (data.min !== null) field.min = integer(data.min)
     if (data.max !== undefined) field.max = integer(data.max)
@@ -38,4 +43,50 @@ export function constraints(field: FieldOrigin, data: Record<string, unknown>) {
     if (value < min || value > max) throw new Error("创建默认值超出整数范围")
     field.createDefault = value
   } else throw new Error("创建默认值与字段类型不符")
+}
+
+export interface InputConstraint {
+  fieldId: string
+  sourceSpan: SourceSpan
+  span: SourceSpan
+  maxLength?: number
+  min?: number
+  max?: number
+  nullable?: false
+}
+
+/** 只保留请求字段 .with 中显式写出的限制。缺项、空值和模型的创建默认各有独立来源。 */
+export function requestInput(field: FieldOrigin, data: Record<string, unknown>, optional?: boolean) {
+  const input = { name: text(data.input), span: location(data.inputSpan), ...(optional !== undefined && { optional }) }
+  if (data.inputConstraint === undefined) return { input }
+  if (field.kind !== "text" && field.kind !== "integer" && field.kind !== "boolean") {
+    throw new Error("只有文本、普通整数和布尔输入支持局部限制")
+  }
+  const { fieldId, sourceSpan: source, span: object, ...settings } = record(data.inputConstraint)
+  if (fieldId !== field.id) throw new Error("请求限制与实际用途的字段身份不符")
+  const sourceSpan = location(source)
+  const span = location(object)
+  if (sourceSpan.file !== span.file || sourceSpan.end > span.start) {
+    throw new Error("请求字段和局部限制须按声明顺序指向同一文件")
+  }
+  const constraint: InputConstraint = { fieldId, sourceSpan, span }
+  const keys = Object.keys(settings)
+  if (!keys.length) throw new Error("请求限制缺少显式设置")
+  for (const key of keys) {
+    if (key === "nullable" && settings.nullable === false) constraint.nullable = false
+    else if (key === "maxLength" && field.kind === "text") constraint.maxLength = integer(settings.maxLength)
+    else if ((key === "min" || key === "max") && field.kind === "integer") constraint[key] = integer(settings[key])
+    else throw new Error("请求限制与字段类型不符或包含不支持的设置")
+  }
+  if (constraint.maxLength !== undefined &&
+    (constraint.maxLength < 1 || field.maxLength === undefined || constraint.maxLength > field.maxLength)) {
+    throw new Error("请求文本长度须在模型范围内")
+  }
+  if (field.kind === "integer") {
+    const original = integerRange(field)
+    const min = constraint.min ?? original.min
+    const max = constraint.max ?? original.max
+    if (min < original.min || max > original.max || min > max) throw new Error("请求整数范围放宽或为空")
+  }
+  return { input, inputConstraint: constraint }
 }
