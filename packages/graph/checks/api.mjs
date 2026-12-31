@@ -2485,6 +2485,43 @@ test("同名模块改换身份后撤下旧绑定，重复选用的草稿精确�
   assert.deepEqual(failed.output.diagnostics, [error])
 })
 
+test("跨包草稿只覆盖已加载的源码，修正和删除都不写回磁盘", async () => {
+  await using copy = await mkdtempDisposable(join(target, "module-draft-"))
+  copyInventory(copy.path, "apps/totals")
+  const root = join(copy.path, "apps/totals")
+  const file = "../../modules/inventory/api/web/item/top-groups.ts"
+  const source = join(root, file)
+  const original = read(source)
+  const edits = join(copy.path, "edits.json")
+  function lint(revision, changes, status) {
+    writeFileSync(edits, JSON.stringify(changes))
+    const result = spawnSync(process.execPath, [join(target, "cli.js"), "lint", "--tsconfig", join(root, "tsconfig.json"),
+      "--entry", entry, "--revision", revision, "--edits", edits], { encoding: "utf8" })
+    assert.equal(result.status, status, result.stderr || result.stdout)
+    const output = JSON.parse(result.stdout)
+    if (status !== 2) assert.equal(output.revision, revision)
+    return output
+  }
+  const invalid = original.replace("Item.fields.quantity", "Item.fields.unknownAmount")
+  const error = lint("disk", [{ file, text: invalid }], 1)
+  assert.equal(error.kind, "source")
+  const { span } = error.diagnostics[0]
+  assert.equal(span.file, file)
+  assert.equal(invalid.slice(span.start, span.end), "unknownAmount")
+  const removed = lint("base", [{ file, text: null }], 1)
+  assert.equal(removed.diagnostics[0].code, "TS2307")
+  assert.equal(read(source), original)
+
+  const unused = "../../modules/inventory/api/web/group/list.ts"
+  const denied = lint("draft", [{ file, text: invalid }, { file: unused, text: null }], 2)
+  assert.equal(denied.kind, "tool")
+  assert.deepEqual(denied.diagnostics, [])
+  writeFileSync(source, invalid)
+  const fixed = lint("disk", [{ file, text: original }], 0)
+  assert.deepEqual(fixed.diagnostics, [])
+  assert.equal(read(source), invalid)
+})
+
 test("正式 Lint 逐条保留原诊断、UTF-16 位置和截断信息，独立报告配置错误", async () => {
   await using dir = await mkdtempDisposable(join(target, "diagnostics-"))
   const config = join(dir.path, "tsconfig.json")
