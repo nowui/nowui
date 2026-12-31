@@ -218,11 +218,13 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
       return { ...declaration, ...grouped(reader, input!, execute.body, request, response!, errors) }
     }
   }
-  check(!errors, errors ?? invocation, "当前操作尚不支持自定义错误")
+  if (errors) check(isQuery && response && ts.isIdentifier(response) && request && ts.isIdentifier(request),
+    errors, "当前操作尚不支持自定义错误")
   if (input && request && ts.isIdentifier(request) &&
     ((isQuery && response && ts.isIdentifier(response)) || (!isQuery && !response))) {
     const forwarded = service(reader, execute.body, input, request, response)
     if (forwarded) {
+      check(!errors, errors ?? invocation, "服务转调暂不支持声明未命中错误")
       const root = { ...declaration, request: forwarded.request, serviceCalls: forwarded.serviceCalls }
       if (forwarded.response) {
         return { ...root, ...bounded(reader, forwarded.body, forwarded.input, forwarded.response) }
@@ -233,7 +235,7 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   }
   const operation = { ...declaration, request: request && !inlinePage ? reader.bindings.local(request) : undefined }
   if (isQuery && response && ts.isIdentifier(response)) {
-    return { ...operation, ...bounded(reader, execute.body, input, response) }
+    return { ...operation, ...bounded(reader, execute.body, input, response, errors) }
   }
   check(input, invocation, "此操作需要声明 request 和对应的 execute 参数")
   if (!isQuery) {

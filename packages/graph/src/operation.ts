@@ -1,5 +1,6 @@
 import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { count, flag, list, location, publicName, record, text } from "./evidence.js"
+import { declaredError } from "./error-codes.js"
 import { aggregateQuery, childScope, grouped } from "./grouped.js"
 import { creation } from "./creation.js"
 import { batchCommand, variantCommand } from "./command.js"
@@ -216,6 +217,31 @@ function checkPage(origin: OperationOrigin, page: ReturnType<typeof paging>, use
   }
 }
 
+/** 编译器已核对同一绑定。这里只连接本次主键查询的静态位置，不推断错误已发生。 */
+function missingResult(raw: unknown, origin: OperationOrigin, where: SourceSpan, result: SourceSpan) {
+  const data = record(raw)
+  const branch = {
+    code: declaredError(data.code), declarationSpan: location(data.declarationSpan),
+    responseSpan: location(data.responseSpan), bindingSpan: location(data.bindingSpan),
+    testSpan: location(data.testSpan), failSpan: location(data.failSpan),
+  }
+  if (Object.keys(data).some(key => !Object.hasOwn(branch, key))) throw new Error("未命中分支含多余设置")
+  const positions = [origin.span, branch.declarationSpan, branch.bindingSpan, where, origin.execute,
+    branch.testSpan, branch.failSpan, result]
+  let end = 0
+  for (const span of positions) {
+    if (span.file !== origin.span.file || span.start < end || span.start >= span.end) {
+      throw new Error("未命中分支的错误声明、绑定、读取、判空、失败调用和返回位置须依次对应同一操作")
+    }
+    end = span.end
+  }
+  const response = branch.responseSpan
+  if (response.start >= response.end || response.file === origin.span.file && response.end > origin.span.start) {
+    throw new Error("同文件的非空响应字段须在读取操作之前声明")
+  }
+  return branch
+}
+
 // 主键等值与声明的唯一组合分别核对。即使 limit 为 1，返回的仍是列表。
 function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[]) {
   const bound = record(raw)
@@ -228,8 +254,20 @@ function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[])
   const field = required(base.key)
   if (field.name !== key.field) throw new Error("有界查询的条件未指向当前模型主键")
   const span = location(key.span)
+  const source = requestInput(field, key)
+  if (bound.kind === "one") {
+    publicName(source.input.name, "主键输入")
+    const input = source.input.span
+    if (Object.keys(bound).some(k => k !== "kind" && k !== "key") ||
+      Object.keys(key).some(k => !["field", "input", "span", "inputSpan"].includes(k))) {
+      throw new Error("主键单行读取只允许一个原键等值条件")
+    }
+    if (input.file !== span.file || input.start <= span.start || input.start >= input.end || input.end > span.end) {
+      throw new Error("单行查询的输入位置须在本次主键等值条件内")
+    }
+  }
   uses.push({
-    role: "filter", permission: "filter", path: "action.bound.key", field, span, ...requestInput(field, key),
+    role: "filter", permission: "filter", path: "action.bound.key", field, span, ...source,
     operator: bound.kind === "one" ? "equal" : "includes",
   })
   if (bound.kind === "one") return { kind: "one" as const, span }
@@ -292,6 +330,8 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     kind !== "command" && kind !== "variantCommand" && kind !== "create" && kind !== "delete") {
     throw new Error("无法解释此操作种类")
   }
+  if (action.onMissing !== undefined && kind !== "boundedQuery") throw new Error("未命中分支只支持根主键单行查询")
+  if (action.missingError !== undefined && kind !== "groupedQuery") throw new Error("分组缺失错误不能用于其他操作")
   const variant = kind === "variantCommand" ? variantCommand(action, models) : undefined
   const modelName = variant?.modelName ?? text(kind === "create" ? record(action.parent).model : action.model)
   const base = required(models.get(modelName))
@@ -398,36 +438,43 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   if (terms.length > 32) throw new Error("排序最多支持 32 项")
   const order = terms.map((item, i) => read(item, "order", `action.orderBy[${i}]`))
   if (kind === "boundedQuery") {
-    const bounded = {
-      bound: readBound(action.bound, base, uses),
-      result: text(action.result), resultSpan: location(action.resultSpan),
-      resultMaxItems: action.resultMaxItems === null ? null : count(action.resultMaxItems),
+    const bound = readBound(action.bound, base, uses)
+    const resultSpan = location(action.resultSpan)
+    let onMissing
+    if (action.onMissing !== undefined) {
+      if (bound.kind !== "one" || service) throw new Error("未命中分支只支持根主键单行查询")
+      onMissing = missingResult(action.onMissing, origin, bound.span, resultSpan)
     }
-    if ("group" in bounded.bound) {
-      publicName(bounded.result)
-      const keys = ["kind", "model", "projection", "orderBy", "bound", "result", "resultSpan", "resultMaxItems"]
-      const projection = uses.filter(use => use.role === "read")
-      if (Object.keys(action).some(key => !keys.includes(key)) ||
-        base.key.nullable || !projection.length || projection.length > 32 ||
-        new Set(projection.map(use => publicName(use.output))).size !== projection.length) {
-        throw new Error("唯一读取须按非空主键限定行范围，只支持同一模型的直接投影和完整键条件")
+    const bounded = {
+      bound, result: publicName(action.result), resultSpan,
+      resultMaxItems: action.resultMaxItems === null ? null : count(action.resultMaxItems),
+      ...(bound.kind === "one" && { resultNullable: !onMissing }),
+      ...(onMissing && { onMissing }),
+    }
+    if (bound.kind === "one" || "group" in bound) {
+      const keys = ["kind", "model", "projection", "orderBy", "bound", "result", "resultSpan", "resultMaxItems", "onMissing"]
+      if (Object.keys(action).some(key => !keys.includes(key)) || base.key.nullable ||
+        !projection.length || projection.length > 32 ||
+        new Set(uses.filter(use => use.role === "read").map(use => publicName(use.output))).size !== projection.length) {
+        throw new Error("按键读取须使用非空主键、同一模型的直接投影和完整键条件")
       }
-      const { whereSpan } = bounded.bound
-      if (whereSpan.file !== origin.execute.file || origin.span.file !== origin.execute.file ||
-        whereSpan.end > origin.execute.start) {
-        throw new Error("唯一读取的筛选条件与执行点不符")
+      if ("group" in bound) {
+        const { whereSpan } = bound
+        if (whereSpan.file !== origin.execute.file || origin.span.file !== origin.execute.file ||
+          whereSpan.end > origin.execute.start) {
+          throw new Error("唯一读取的筛选条件与执行点不符")
+        }
       }
-      if (bounded.bound.kind === "uniqueSet") {
+      if (bound.kind === "uniqueSet") {
         const capacity = bounded.resultMaxItems
-        if (capacity === null || capacity < bounded.bound.maxItems || capacity > 100 ||
+        if (capacity === null || capacity < bound.maxItems || capacity > 100 ||
           order.length !== 1 || order[0]?.field !== base.key || order[0].direction !== "asc") {
           throw new Error("复合键集合须能容纳输入上限并按本模型主键升序读取")
         }
       } else if (order.length || bounded.resultMaxItems !== null) {
-        throw new Error("唯一读取只返回单行或空值，不支持排序")
+        throw new Error("单行读取不支持数组容量或排序")
       }
-    } else if (bounded.bound.kind === "one" && order.length) throw new Error("主键单行读取不支持排序")
-    const { bound } = bounded
+    }
     if (bound.kind === "limit") {
       if (bound.span.file !== origin.execute.file || bound.span.end > origin.execute.start) {
         throw new Error("限量位置须在同一列表执行点之前")

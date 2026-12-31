@@ -119,6 +119,7 @@ function checkPartialRead(entry: ReturnType<typeof operation>, models: Models) {
 function link(entry: ReturnType<typeof operation>, approved: Record<string, unknown>, contract: Record<string, unknown>,
   models: Models) {
   const command = contract.kind === "command"
+  if (entry.bounded?.onMissing) throw new Error("必须命中的主键读取暂不支持客户端候选")
   if (entry.bounded && "group" in entry.bounded.bound) throw new Error("按唯一组合读取暂不支持候选")
   if (entry.uses.some(use => use.role === "order" && use.field.nullable)) {
     throw new Error("可空排序暂不支持客户端候选")
@@ -216,6 +217,13 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
     inputSites.set("pageIndex", page)
     inputSites.set("pageSize", page)
     outputs.set("total", page)
+  } else if (entry.bounded?.bound.kind === "one") {
+    only(input, ["kind", "name"])
+    only(output, ["kind", "name", "fields"])
+    if (input.kind !== "uuid" || filters.size !== 1 || !filters.has(text(input.name)) ||
+      output.kind !== "nullableObject" || output.name !== entry.bounded.result) {
+      throw new Error("主键单行候选须使用原主键输入和可空的单个结果")
+    }
   } else if (entry.bounded?.bound.kind === "limit") {
     if (input.kind !== "none" || output.kind !== "list" || output.name !== entry.bounded.result ||
       output.maxItems !== entry.bounded.bound.limit) throw new Error("限量读取候选与输入、结果或条数上限不符")

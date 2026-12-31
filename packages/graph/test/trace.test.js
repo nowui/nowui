@@ -460,6 +460,48 @@ test("独立失效观察只能关联同版原报告，不能取代核验或用�
   assert.equal(events.get("check").reason, "conflicting-invalidation")
 })
 
+test("单行查询须有同版错误码、准入和完整零行证据，拒权与普通失败不能冒充未命中", () => {
+  const query = {
+    origin: { id: "op", kind: "boundedQuery" },
+    bounded: { bound: { kind: "one" }, resultMaxItems: null, onMissing: { code: "ROW_MISSING" } },
+    uses: [
+      { role: "read", field: { name: "title" }, path: "action.projection[0]" },
+      { role: "filter", path: "action.bound.key" },
+    ],
+  }
+  const statement = { kind: "one", columns: ["title"], inputIndexes: [], matchedIndexes: [],
+    conditionIndexes: [0], rowCount: 0 }
+  const read = (trace, sql) => execution(query, "build", {
+    buildId: "build", operationId: "op", traceId: "read", outcome: "failed", declaredError: "ROW_MISSING",
+    verificationStatus: "checked", verificationId: "v", verificationAllowed: true, inputCount: 1,
+    sqlCount: 1, driverCallCount: 1, statements: [{ ...statement, ...sql }], ...trace,
+  })
+  assert.equal(read().declaredError, "ROW_MISSING")
+  assert.equal(read({ buildId: "other" }).reason, "trace-mismatch")
+  for (const trace of [{ declaredError: "OTHER" }, { outcome: "read" }, { resultCount: 0 },
+    { protectionFailure: "expired" }]) {
+    assert.equal(read(trace).reason, "declared-error-mismatch")
+  }
+  for (const sql of [{ rowCount: 1 }, { rowCount: 2 }, { conditionIndexes: [] }]) {
+    assert.equal(read({}, sql).reason, "declared-error-mismatch")
+  }
+  assert.equal(read({}, { rowCount: undefined }).reason, "declared-error-unverified")
+  assert.equal(read({}, { conditionIndexes: undefined }).reason, "declared-error-unverified")
+  assert.equal(read({ verificationStatus: undefined, verificationAllowed: undefined }).reason, "declared-error-unverified")
+  const failed = { declaredError: undefined }
+  assert.equal(read(failed).outcome, "failed")
+  assert.equal(read(failed).declaredError, undefined)
+  const denied = { outcome: "rejected", sqlCount: 0, driverCallCount: 0, statements: [] }
+  assert.equal(read(denied).reason, "declared-error-mismatch")
+  assert.equal(read({ ...denied, ...failed }).outcome, "rejected")
+  const success = { outcome: "read", declaredError: undefined, resultCount: 1 }
+  assert.equal(read(success, { rowCount: 1 }).resultCount, 1)
+  assert.equal(read({ ...success, resultCount: 0 }).reason, "result-count-mismatch")
+  delete query.bounded.onMissing
+  assert.equal(read().reason, "declared-error-mismatch")
+  assert.equal(read({ ...success, resultCount: 0 }).resultCount, 0)
+})
+
 test("键集按原始键数核对，空集零语句，实际语句须与读取边界和投影一致", () => {
   const query = {
     origin: { id: "op", kind: "boundedQuery" },

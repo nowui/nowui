@@ -8,6 +8,9 @@ pub struct Trace {
     pub operation_id: String,
     pub trace_id: String,
     pub outcome: Outcome,
+    /// 仅记录实际触发并允许公开的声明错误，不能从零行或 HTTP 状态推断。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub declared_error: Option<String>,
     #[serde(flatten)]
     pub(super) verification: Verification,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +156,7 @@ impl Trace {
             operation_id: operation_id.into(),
             trace_id: uuid::Uuid::new_v4().to_string(),
             outcome: Outcome::Rejected,
+            declared_error: None,
             verification: Verification::NotReached,
             protection_failure: None,
             input_count: 0,
@@ -268,5 +272,7 @@ mod tests {
         assert_eq!(pending["protectionCheckCount"], 0);
         trace.rows(0);
         assert_eq!(trace.statements[0].row_count, Some(0));
+        let empty = serde_json::to_value(&trace).unwrap();
+        assert!(empty.get("declaredError").is_none());
     }
 }

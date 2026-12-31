@@ -3,7 +3,7 @@ import { align, emptyPage, indexTotals } from "./alignment.js"
 import { existence } from "./predicate.js"
 import { constant, key, member, ordered, select, Statements, typedFunction } from "./group-syntax.js"
 import { check, location } from "./source.js"
-import { arrow, call, method, object, type Reader } from "./syntax.js"
+import { arrow, call, declaredError, method, object, type Reader } from "./syntax.js"
 
 function parentPage(reader: Reader, statement: ts.Statement, input: ts.Identifier) {
   const page = constant(statement)
@@ -53,11 +53,7 @@ export function grouped(reader: Reader, input: ts.Identifier, body: ts.Block, re
   const args = reader.sdkCall(request, "Request.cursorPage", 1)
   object(args[0]!, [])
   const output = reader.bindings.local(reader.sdkCall(response, "Response.cursorPage", 1)[0]!)
-  check(ts.isArrayLiteralExpression(errors) && errors.elements.length, errors, "须声明分组结果缺失时返回的错误")
-  const [declared, extra] = errors.elements
-  check(!extra, extra ?? errors, "分组查询只允许声明一个错误码，不能重复或追加")
-  check(declared && ts.isStringLiteral(declared) && declared.text.isWellFormed(), declared ?? errors,
-    "错误码须为有效的字符串字面量")
+  const declared = declaredError(errors)
   const missingError = declared.text
 
   // 按语句依赖检查。每次链式调用必须被消费，禁止在行映射或循环内读库。

@@ -12,7 +12,7 @@ pub use aggregate::{AggregateOrderBy, AggregateOrderKind, AggregateQuery};
 pub use assembly::{
     Application, Assembly, GroupMember, ImportSite, OperationGroup, Package, ServiceCall,
 };
-pub use bounded::{BoundedQuery, ReadBound, UniqueMatch};
+pub use bounded::{BoundedQuery, OnMissing, ReadBound, UniqueMatch};
 pub use digest::digest;
 pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,

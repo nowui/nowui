@@ -119,7 +119,7 @@ pub enum Computed {
     Boolean,
     Count,
     Sum { column: Column },
-    NullableObject { row: String },
+    Object { row: String, nullable: bool },
 }
 
 #[derive(Deserialize)]
@@ -184,6 +184,17 @@ pub struct BoundedQuery {
     pub response: String,
     pub result: String,
     pub result_span: SourceSpan,
+    pub on_missing: Option<Box<OnMissing>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OnMissing {
+    pub code: String,
+    pub declaration_span: SourceSpan,
+    pub binding_span: SourceSpan,
+    pub test_span: SourceSpan,
+    pub fail_span: SourceSpan,
 }
 
 #[derive(Deserialize)]

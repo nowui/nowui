@@ -158,13 +158,15 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 | `bounded.bound.kind` | 读取依据 | 同版执行记录 |
 | --- | --- | --- |
-| one | 完整主键等值，单行可空 | `inputCount` 为 1，交付 `resultCount` 为 0 或 1 |
+| one | 完整主键等值，`onMissing` 表示要求命中 | `inputCount` 为 1。成功时 `resultCount` 为 1，允许空结果且未命中时为 0。失败时省略 |
 | uniqueOne | `group` 指向完整唯一组，`whereSpan` 指向查询条件，`rowKey` 指向控制行范围的主键 | 条件按声明键序从 0 编号，判空条件排在最后。交付 `resultCount` 为 0 或 1 |
 | keySet | 主键集合，保留输入下限、上限和可选排序 | `inputCount` 按原始键数计。空集获准后零 SQL，非空集一条。重复键不增加结果行 |
 | uniqueSet | 从 `itemsSpan` 追到请求数组，从 `whereSpan` 追到同一次 `some` 中的所有比较 | `inputCount` 保留原始项数，`bindingElementCount` 统计实际绑定的全部元素。条件编号按唯一键声明顺序排列 |
 | limit | 稳定排序和数量上限。按常量位置可查排序来源 | `inputCount` 为 1，交付列表不超过上限。取一条也不表示唯一命中 |
 
 按键查询时，用语句的 `conditionIndexes` 核对实际采用的条件。单个主键、主键集合和单列无条件唯一键都对应 `[0]`。限量查询没有此条件。执行记录只提供本次计数，无法据此确认哪些键重复、缺失或受权限限制。响应数组容量 `resultMaxItems` 与实际交付条数分开，失败或缺少记录时不补零。
+
+要求命中的查询可以反查错误声明、非空响应字段、局部绑定、判空和失败调用。判断是否触发未命中错误时，须核对同版执行记录的 `declaredError`、执行结果和实际行数。只看查询失败或零行，无法认定执行了 `api.fail`。
 
 ## 从原项查创建和删除
 

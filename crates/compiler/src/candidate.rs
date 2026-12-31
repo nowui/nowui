@@ -95,17 +95,7 @@ fn check_target(plan: &ApiPlan, op: &Operation, target: &Target) -> Result<(), S
         .iter()
         .find(|m| m.id == op.module_id)
         .ok_or("没有操作所属模块")?;
-    let group = assembly
-        .groups
-        .iter()
-        .find(|g| {
-            g.module_id == op.module_id
-                && g.selected_at.is_some()
-                && g.members.iter().any(|member| {
-                    member.id == op.id && member.name == op.name && member.declaration == op.span
-                })
-        })
-        .ok_or("操作未由提供方应用选用")?;
+    let group = crate::assembly::selected_group(assembly, op).ok_or("操作未由提供方应用选用")?;
     let public = assembly.imports.iter().any(|site| {
         let Some(path) = site.specifier.strip_prefix(&module.name) else {
             return false;

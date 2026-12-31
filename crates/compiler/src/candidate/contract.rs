@@ -364,6 +364,9 @@ pub(super) fn bounded<'a>(
     query: &'a BoundedQuery,
     scope: &Selection,
 ) -> Result<Contract<'a>, String> {
+    if query.on_missing.is_some() {
+        return Err("暂不提供必须命中单行的客户端候选".into());
+    }
     let provider = op
         .service_calls
         .last()

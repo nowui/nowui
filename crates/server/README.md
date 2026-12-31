@@ -7,7 +7,7 @@
 - `POST /api/{operationId}`。路径参数为声明中 `@nowuiId` 的 UUID 字符串。请求头为 `Content-Type: application/json`、`Authorization: Bearer <token>`、`X-NowUI-Build: <编译产物标识>`。一次请求只调用一个操作。
 - 请求体直接采用操作输入对象。主外键为小写带连字符的规范 UUID 字符串，`version` 与 `total` 为十进制字符串。页码从 1 开始，页长默认 20，最多 100。请求体最多 256 KiB，更新最多 100 项。未提供的列保持不变，显式 `null` 只写入可空列。
 - 普通分页成功返回 200 和 `{"list":[...],"total":"3"}`，无输出的命令提交成功返回 204。服务端以 `X-NowUI-Trace` 响应头关联执行记录。
-- 失败返回 JSON 对象，唯一字段为字符串 `code`。400 `INVALID_INPUT`，403 `FORBIDDEN`，409 `CONFLICT` 或 `BUILD_MISMATCH`，413 `LIMIT`，503 `OVERLOADED` 或 `COMMIT_UNKNOWN`，500 `EXECUTION_FAILED`。提交未知时不得重发。
+- 失败返回 JSON 对象，唯一字段为字符串 `code`。400 `INVALID_INPUT`，403 `FORBIDDEN`，409 `CONFLICT`、`BUILD_MISMATCH` 或操作声明的错误码，413 `LIMIT`，503 `DATABASE_UNVERIFIED`、`OVERLOADED` 或 `COMMIT_UNKNOWN`，500 `EXECUTION_FAILED`。提交未知时不得重发。
 - 执行记录从服务进程标准输出按 JSON Lines 读取。每条包含 `buildId`、`operationId`、`traceId`、`outcome`、`inputCount`、`sqlCount`、`statements`。每条语句包含 `kind`（普通分页为 `page`，更新为 `update`，分组查询见下文）、`columns`（模型字段名数组）、`inputIndexes`（原项下标，从 0 开始）、`matchedIndexes`（已按键和版本核验的原项下标）。`outcome` 为 `read`、`committed`、`rolledBack`、`rejected`、`unknown` 或 `failed`。语句命中与事务提交分开判断。统计范围是已向驱动发起的顶层业务 SQL，不含事务控制，不推断库内访问和网络往返。
 - 读语句另记 `conditionIndexes`。按这次构建和操作，普通页从 0 开始给 `filters` 编号，再按调用顺序展开每组 `exists[].conditions` 接着编号。省略可选筛选时不改变后续编号。每组存在条件都必须执行。分组页和按合计限量的查询对应各自的 `conditions`，下标从 0 开始。只有生成 SQL 时实际采用的条件才记下标，传入 `false` 仍会记录。空数组表示本次未使用声明条件，缺失此字段表示无法确认。不记录条件值和游标。
 - 查询和命令结果均按最终 JSON 的 UTF-8 编码限制为 256 KiB，所有数组合计最多 1024 项。页长和每组预览声明上限分别为 100。父页、汇总和预览共用一个短只读事务，先用本页各组实际条数和预览上限计算展开量，超限时停止并返回 413 `LIMIT`。按行读取结果，编码超限也会失败，绝不截断。
@@ -163,13 +163,15 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 | 语句 `kind` | 输入和返回 | 记录 |
 | --- | --- | --- |
-| `one` | 传完整主键，行不存在或不可见时返回 `null`，多行按执行失败处理 | `inputCount` 为 1，`conditionIndexes` 为 `[0]`，`resultCount` 为 0 或 1 |
+| `one` | 传完整主键。记录不存在和超出行范围时处理相同。允许空结果时返回 `null`，要求命中时返回 409 和声明的错误码。多行按执行失败处理 | `inputCount` 为 1，实际查询的 `conditionIndexes` 为 `[0]`。成功时 `resultCount` 为 0 或 1 |
 | `uniqueOne` | 传唯一组的全部非空外键，服务按计划附加适用的判空条件。未命中或不可见时返回 `null`，多行按执行失败处理 | `inputCount` 为 1，`conditionIndexes` 按声明键序从 0 编号，判空条件排在最后，`resultCount` 为 0 或 1 |
 | `keySet` | 传主键数组，重复键不扩行。空集返回空数组，不发业务 SQL | `inputCount` 按去重前的键数统计，执行时 `conditionIndexes` 为 `[0]` |
 | `uniqueSet` | 按完整复合键去重，再按同一下标绑定各列。一次查询返回获准行，逐行核对主键和完整复合键。空集核权后不发业务 SQL | `inputCount` 按去重前的项数统计。语句按唯一键声明顺序记录条件编号 |
 | `limit` | 只接受 `{}`，按声明的稳定排序取前几行，数量上限由编译计划指定 | `inputCount` 为 1，`conditionIndexes` 为 `[]` |
 
 键集和限量读取最多返回 100 行，按交付条数记录 `resultCount`，不计算总数。超过全局 100 项输入预算返回 413 `LIMIT`，预算内违反更严的数组长度声明返回 400 `INVALID_INPUT`。拒绝或失败时省略 `resultCount`。
+
+要求命中的主键查询只有在完整读到零行并通过最后一次准入复核后，才会记录 `declaredError` 并返回该错误码。缺少字段用途权限时返回 403。数据库保护失效时返回 503。两者都不会触发未命中错误。
 
 ## 可空列的排序
 

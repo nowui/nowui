@@ -228,6 +228,18 @@ impl<'a> Read<'a> {
     }
 }
 
+// 只有读完且确实没有行才能走未命中分支。异常行不能降成空结果。
+fn one(mut rows: Vec<Value>, on_missing: Option<&str>) -> Result<Value> {
+    match rows.pop() {
+        Some(row @ Value::Object(_)) if rows.is_empty() => Ok(row),
+        Some(_) => Err(Error::Database),
+        None => match on_missing {
+            Some(code) => Err(Error::Declared(code.to_owned())),
+            None => Ok(Value::Null),
+        },
+    }
+}
+
 impl Api {
     pub(super) async fn bounded(
         &self,
@@ -266,10 +278,10 @@ impl Api {
         conn.release();
         output::check_scalars(&self.plan, &q.model, &q.projection, list.iter())?;
 
-        let value = if matches!(q.bound, ReadBound::One { .. } | ReadBound::UniqueOne { .. }) {
-            list.pop().unwrap_or(Value::Null)
-        } else {
-            Value::Array(list)
+        let value = match q.bound {
+            ReadBound::One { .. } => one(list, q.on_missing.as_ref().map(|m| m.code.as_str()))?,
+            ReadBound::UniqueOne { .. } => one(list, None)?,
+            _ => Value::Array(list),
         };
         let mut response = json!({});
         response[&q.result] = value;
@@ -280,6 +292,20 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_required_row_raises_the_declared_error() {
+        let error = Some("ROW_NOT_FOUND");
+        let row = json!({"name":"a"});
+        assert_eq!(one(vec![], None), Ok(Value::Null));
+        assert_eq!(
+            one(vec![], error),
+            Err(Error::Declared("ROW_NOT_FOUND".into()))
+        );
+        assert_eq!(one(vec![row.clone()], error), Ok(row.clone()));
+        assert_eq!(one(vec![row.clone(), row], error), Err(Error::Database));
+        assert_eq!(one(vec![Value::Null], error), Err(Error::Database));
+    }
 
     #[test]
     fn tuple_keys_preserve_pairing_and_require_every_member() {

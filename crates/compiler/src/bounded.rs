@@ -3,8 +3,8 @@ pub mod unique;
 
 use crate::{Catalog, Result, error, field, input, predicate, query, service};
 use nowui_ir::{
-    ApiPlan, Assignment, BoundedQuery, FieldKind, Model, Operation, ReadBound, ServiceCall,
-    SourceSpan,
+    ApiPlan, Assignment, BoundedQuery, FieldKind, Model, OnMissing, Operation, ReadBound,
+    ServiceCall, SourceSpan,
 };
 
 pub const MAX_ROWS: u32 = 100;
@@ -120,12 +120,27 @@ fn result_capacity(
     result: &input::Parameter,
     selected: &str,
     bound: &ReadBound,
+    required_row: bool,
 ) -> Result<Option<u32>> {
     let required = match bound {
         ReadBound::One { .. } | ReadBound::UniqueOne { .. } => {
-            if !matches!(&result.computed, Some(input::Computed::NullableObject { row }) if row == selected)
-            {
-                return Err(error(&result.span, "one 必须返回所选行类型的可空对象"));
+            let Some(input::Computed::Object { row, nullable }) = &result.computed else {
+                return Err(error(&result.span, "one 须用 Field.object 声明单行响应"));
+            };
+            if row != selected {
+                return Err(error(
+                    &result.span,
+                    "单行响应须引用 db.select 选择的同一份行声明",
+                ));
+            }
+            if required_row && *nullable {
+                return Err(error(
+                    &result.span,
+                    "必须命中时请用 Field.object 直接声明非空对象",
+                ));
+            }
+            if !required_row && !nullable {
+                return Err(error(&result.span, "允许未命中时须声明所选行的可空对象"));
             }
             return Ok(None);
         }
@@ -133,6 +148,28 @@ fn result_capacity(
         ReadBound::Limit { limit, .. } => *limit,
     };
     list_capacity(result, selected, required).map(Some)
+}
+
+fn check_missing(
+    query: &BoundedQuery,
+    declaration: &SourceSpan,
+    execute: &SourceSpan,
+    calls: &[ServiceCall],
+) -> Result<()> {
+    let Some(missing) = &query.on_missing else {
+        return Ok(());
+    };
+    if !query.valid_on_missing(declaration, execute, calls) {
+        crate::check_declared_error(&missing.code).map_err(|reason| {
+            error(&missing.declaration_span, reason)
+                .suggest("请在 errors 和 api.fail 中使用同一个未被框架保留的错误码。")
+        })?;
+        return Err(error(
+            &missing.declaration_span,
+            "仅根操作按主键直接读取时可要求命中，须依次声明错误、读取单行、判空、失败或返回原行",
+        ));
+    }
+    Ok(())
 }
 
 pub fn list_capacity(result: &input::Parameter, selected: &str, required: u32) -> Result<u32> {
@@ -209,6 +246,10 @@ fn check_order(
 }
 
 pub fn check_plan(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Result<()> {
+    check_missing(query, &op.span, &op.execute, &op.service_calls)?;
+    if query.on_missing.is_some() && crate::assembly::selected_group(&plan.assembly, op).is_none() {
+        return Err(error(&op.span, "未命中错误须归属于已选用的原操作声明"));
+    }
     let provider = service::provider(
         &plan.assembly,
         &op.module_id,
@@ -236,9 +277,22 @@ pub fn check_plan(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
         }
         ReadBound::Limit { .. } => {}
     }
-    for item in &query.projection {
-        let source = &item.field;
-        query::check_value_use(predicate::direct(model, source)?, &source.span)?;
+    if let ReadBound::One { key } = &query.bound {
+        check_result_name(&query.result, &query.result_span)?;
+        if !crate::valid_name(&key.input) || query.result_max_items.is_some() {
+            return Err(error(
+                &key.span,
+                "主键单行读取需要具名输入且不能声明数组容量",
+            ));
+        }
+        query::check_projection(&query.projection, &op.execute, |source| {
+            predicate::direct(model, source)
+        })?;
+    } else {
+        for item in &query.projection {
+            let source = &item.field;
+            query::check_value_use(predicate::direct(model, source)?, &source.span)?;
+        }
     }
     check_order(model, query, &op.span, &op.execute, &op.service_calls)
 }
@@ -251,7 +305,7 @@ pub fn compile(
     let model = catalog.model(&q.model, &op.execute)?;
     let bound = check_bound(catalog, op, model, &q.bound)?;
     let result = result_field(catalog, &q.response, &q.result, &q.result_span)?;
-    let result_max_items = result_capacity(result, &q.selected, &bound)?;
+    let result_max_items = result_capacity(result, &q.selected, &bound, q.on_missing.is_some())?;
     let row = catalog.contract(&q.selected, "Response", &op.execute)?;
     let projection = query::projection(catalog, model, row)?;
     for term in &projection {
@@ -267,7 +321,18 @@ pub fn compile(
         result: q.result.clone(),
         result_span: q.result_span.clone(),
         result_max_items,
+        on_missing: q.on_missing.as_ref().map(|missing| {
+            Box::new(OnMissing {
+                code: missing.code.clone(),
+                declaration_span: missing.declaration_span.clone(),
+                response_span: result.span.clone(),
+                binding_span: missing.binding_span.clone(),
+                test_span: missing.test_span.clone(),
+                fail_span: missing.fail_span.clone(),
+            })
+        }),
     };
+    check_missing(&query, &op.span, &op.execute, &op.service_calls)?;
     check_order(model, &query, &op.span, &op.execute, &op.service_calls)?;
     Ok(query)
 }

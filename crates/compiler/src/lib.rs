@@ -50,6 +50,15 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 63 && !name.contains('\0')
 }
 
+fn check_declared_error(code: &str) -> std::result::Result<(), &'static str> {
+    if !nowui_ir::valid_declared_error(code) {
+        return Err(
+            "错误码须以大写英文字母开头，仅含大写英文字母、数字或下划线，最多 63 字节且不能占用框架错误码",
+        );
+    }
+    Ok(())
+}
+
 fn field<'a>(model: &'a Model, name: &str, span: &SourceSpan) -> Result<&'a Field> {
     model
         .fields
@@ -188,7 +197,7 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
                 aggregate::check_sources(source, query).map_err(|diagnostic| diagnostic.message)?;
             }
             nowui_ir::Action::GroupedQuery(group) => {
-                grouped::check_error(&group.missing_error)?;
+                check_declared_error(&group.missing_error)?;
                 let parent = model(&group.model).ok_or("找不到分组查询的父模型")?;
                 let child = model(&group.child_model).ok_or("找不到分组查询的子模型")?;
                 grouped::check_sources(parent, child, group).map_err(|d| d.message)?;
