@@ -1,6 +1,7 @@
 import { relative, sep } from "node:path"
 import * as ts from "typescript/ast"
 import { check, location } from "./source.js"
+import { serviceLock, type LockBinding } from "./locks.js"
 import { call, identity, type Reader } from "./syntax.js"
 
 function checkSource(reader: Reader, node: ts.Node, reference = node) {
@@ -33,7 +34,7 @@ function contract(reader: Reader, type: ts.TypeNode | undefined, expected: ts.Id
   return name
 }
 
-function forward(body: ts.Block, query: boolean) {
+function forward(body: ts.Block, query: boolean, count = 1) {
   const [first, extra] = body.statements
   if (!first) return
   if (query) {
@@ -44,12 +45,13 @@ function forward(body: ts.Block, query: boolean) {
   if (!ts.isExpressionStatement(first) || !ts.isCallExpression(first.expression) ||
     !ts.isIdentifier(first.expression.expression)) return
   check(!extra, extra ?? body, "无输出命令只能同步调用一次服务")
-  return call(first.expression, 1)
+  return call(first.expression, count)
 }
 
 export function service(reader: Reader, body: ts.Block, input: ts.Identifier,
-  request: ts.Identifier, response?: ts.Identifier) {
-  let invocation = forward(body, !!response)
+  request: ts.Identifier, response?: ts.Identifier, lock?: LockBinding) {
+  const count = lock ? 2 : 1
+  let invocation = forward(body, !!response, count)
   if (!invocation) return
   const { bindings } = reader
   const { workspace } = bindings
@@ -70,6 +72,10 @@ export function service(reader: Reader, body: ts.Block, input: ts.Identifier,
       for (const ref of response ? [request, response] : [request]) {
         check(workspace.directImport(ref, fn), ref, "须从同一服务提供方直接导入合同")
       }
+      if (lock) {
+        check(workspace.owner(lock.declaration) === provider && workspace.directImport(lock.reference, fn),
+          lock.reference, "请从服务提供方的公开子路径直接导入同一把锁")
+      }
     } else {
       check(workspace.owner(target) === provider && !exported, target,
         "服务内仅支持调用本模块的私有函数")
@@ -77,10 +83,11 @@ export function service(reader: Reader, body: ts.Block, input: ts.Identifier,
     checkSource(reader, fn)
     const argument = invocation.arguments[0]!
     reader.parameter(argument, input)
-    const [parameter, extra] = fn.parameters
-    check(parameter && !extra && !fn.asteriskToken && !fn.typeParameters && !parameter.modifiers?.length &&
-      ts.isIdentifier(parameter.name) && !parameter.initializer && !parameter.questionToken &&
-      !parameter.dotDotDotToken, fn, "同步服务须声明一个具名必填参数")
+    const parameter = fn.parameters[0]
+    check(parameter && ts.isIdentifier(parameter.name) && fn.parameters.length === count &&
+      !fn.asteriskToken && !fn.typeParameters && fn.parameters.every(p =>
+        !p.modifiers?.length && ts.isIdentifier(p.name) && !p.initializer && !p.questionToken && !p.dotDotDotToken),
+      fn, `同步服务须声明 ${count} 个具名必填参数`)
     const source = contract(reader, parameter.type, request, parameter)
     if (!response) check(fn.type?.kind === ts.SyntaxKind.VoidKeyword, fn.type ?? fn,
       "无输出命令的服务须显式声明返回 void")
@@ -90,9 +97,11 @@ export function service(reader: Reader, body: ts.Block, input: ts.Identifier,
       serviceId: exported ? identity(fn) : null, moduleId: provider.identity.id, name: fn.name.text,
       declaration: location(fn.name), call: location(invocation), argument: location(argument),
       parameter: location(parameter.name),
+      lock: lock && serviceLock(reader, lock, invocation.arguments[1]!, fn.parameters[1]!),
     })
     input = parameter.name
-    invocation = forward(fn.body, !!response)
+    invocation = forward(fn.body, !!response, count)
+    if (lock && invocation) check(false, invocation, "带锁服务只支持一跳同步调用")
     if (!invocation) {
       return { request: bindings.local(source), serviceCalls, body: fn.body, input, response: result }
     }

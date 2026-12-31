@@ -131,7 +131,7 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
             }
             Action::VariantCommand(v) => {
                 crate::variant::check(v)?;
-                let model = command::direct_model(plan, op, &v.branches[0].command.model)?;
+                let model = command::write_model(plan, op, &v.branches[0].command.model)?;
                 for branch in &v.branches {
                     let c = &branch.command;
                     if branch.execute.file != op.execute.file || c.span.file != op.execute.file {
@@ -151,7 +151,7 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
                 }
             }
             Action::Delete(d) => {
-                let model = command::direct_model(plan, op, &d.model)?;
+                let model = command::write_model(plan, op, &d.model)?;
                 if d.items.is_empty() || !command::valid_batch(d.min_items, d.max_items) {
                     return Err(error(&d.span, "删除须使用具名集合，项数须在 1 至 100 内"));
                 }

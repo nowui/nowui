@@ -774,7 +774,7 @@ fn index(plan: &ApiPlan) -> Index {
                     entry.properties.insert(
                         "lock",
                         json!({
-                            "moduleId": operation.module_id,
+                            "moduleId": operation.provider_id(),
                             "id": lock.id,
                             "mode": lock.mode,
                             "slot": lock.slot,

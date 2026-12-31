@@ -98,7 +98,6 @@ export interface Column {
 
 export class Reader {
   readonly links = new Map<string, Column>()
-  readonly lockIds = new Map<string, string>()
   readonly constants = new Map<string, number>()
   constructor(readonly bindings: Bindings) {}
 

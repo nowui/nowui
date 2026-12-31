@@ -2,7 +2,7 @@
 use crate::{
     Catalog, Result, assembly, command, error, field, grouped, input, model, predicate, valid_name,
 };
-use nowui_ir::{Action, ApiPlan, Delete, DeleteLock, FieldKind, FieldRef, Model, SourceSpan};
+use nowui_ir::{Action, ApiPlan, Delete, DeleteLock, FieldKind, FieldRef, Model};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -60,16 +60,7 @@ pub fn compile(
     }))
 }
 
-pub fn check(
-    model: &Model,
-    deletion: &Delete,
-    lock: &DeleteLock,
-    declaration: &SourceSpan,
-    execute: &SourceSpan,
-) -> Result<()> {
-    if let Some(span) = deletion.invalid_lock_span(declaration, execute) {
-        return Err(error(span, "参数锁声明、映射与根删除的源码位置不一致"));
-    }
+pub fn check(model: &Model, deletion: &Delete, lock: &DeleteLock) -> Result<()> {
     if !valid_name(&lock.name) || !valid_name(&lock.slot) || !valid_name(&lock.key_name) {
         return Err(error(&lock.call_span, "参数锁、槽位和键须有有效名称"));
     }
@@ -96,6 +87,8 @@ pub fn check(
 }
 
 pub fn check_coverage(plan: &ApiPlan) -> Result<()> {
+    plan.check_service_locks()
+        .map_err(|(span, message)| error(span, message))?;
     let Some((writer, owner)) = plan.delete_lock_conflict() else {
         return Ok(());
     };
@@ -150,15 +143,15 @@ pub fn check_plan(plan: &ApiPlan, mut ids: HashSet<String>) -> Result<()> {
     let mut names = HashSet::new();
     for (op, delete, lock) in locks {
         if assembly::selected_group(&plan.assembly, op).is_none() {
-            return Err(error(&op.span, "带锁删除须由已选根操作直接执行"));
+            return Err(error(&op.span, "带锁删除须来自已选根操作"));
         }
         let module = plan
             .assembly
             .modules
             .iter()
             .chain([&plan.assembly.project])
-            .find(|m| m.id == op.module_id)
-            .ok_or_else(|| error(&op.span, "找不到锁声明所属的根操作模块"))?;
+            .find(|m| m.id == op.provider_id())
+            .ok_or_else(|| error(&op.span, "找不到锁声明所属的执行模块"))?;
         let manifest = Path::new(&module.manifest);
         if !manifest.ends_with("package.json")
             || manifest.with_file_name("locks.ts") != Path::new(&lock.declaration_span.file)
@@ -168,13 +161,13 @@ pub fn check_plan(plan: &ApiPlan, mut ids: HashSet<String>) -> Result<()> {
                 "锁声明须位于本模块的 locks.ts",
             ));
         }
-        let parent = command::direct_model(plan, op, &lock.key.model)?;
-        let model = command::direct_model(plan, op, &delete.model)?;
+        let parent = command::write_model(plan, op, &lock.key.model)?;
+        let model = command::write_model(plan, op, &delete.model)?;
         check_key(parent, &lock.key)?;
-        check(model, delete, lock, &op.span, &op.execute)?;
+        check(model, delete, lock)?;
 
         let definition = (
-            &op.module_id,
+            op.provider_id(),
             &lock.name,
             &lock.key_name,
             &lock.key,
@@ -188,7 +181,7 @@ pub fn check_plan(plan: &ApiPlan, mut ids: HashSet<String>) -> Result<()> {
                 ));
             }
         } else if model::register(&mut ids, &lock.id, &lock.declaration_span)? != lock.id
-            || !names.insert((&op.module_id, &lock.name))
+            || !names.insert((op.provider_id(), &lock.name))
         {
             return Err(error(
                 &lock.declaration_span,

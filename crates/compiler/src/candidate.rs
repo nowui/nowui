@@ -1,9 +1,6 @@
 //! 从同一份正式计划裁取候选。批准范围由构建侧提供，不能作为运行时授权。
-use crate::{
-    digest,
-    model::{has_current_system_fields, uuid_v4},
-};
-use nowui_ir::{Action, ApiPlan, Operation};
+use crate::{digest, model::has_current_system_fields};
+use nowui_ir::{Action, ApiPlan, Operation, uuid_v4};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
