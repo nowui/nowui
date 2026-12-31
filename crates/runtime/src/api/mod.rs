@@ -1,5 +1,6 @@
 //! 只执行编译器提供的 ApiPlan。所有输入值经校验后以参数传入 PostgreSQL。
 mod access;
+mod bounded;
 mod create;
 mod cursor;
 mod db;
@@ -130,15 +131,24 @@ impl Api {
             &operation.action,
             std::str::from_utf8(body).map_err(|_| Error::Input)?,
         )?;
-        // 创建数组在原项展开后才知道父子合计，提前被拦截时不能只记父项数。
-        if !matches!(operation.action, Action::Create(_)) {
+        // 创建和有界读取在展开原始输入时计数，不能把外层对象当作一项。
+        if !matches!(
+            operation.action,
+            Action::Create(_) | Action::BoundedQuery(_)
+        ) {
             trace.input_count = rows.len();
         }
         let work = self.budget.run(&rows, |rows| async {
             let _admission = self.authorize(operation, trace).await?;
-            let page = match &operation.action {
-                Action::GroupedQuery(query) => self.grouped(query, grant, rows[0], trace).await?,
-                Action::Query(query) => self.page(query, grant, rows[0], trace).await?,
+            let (page, result_field) = match &operation.action {
+                Action::BoundedQuery(query) => (
+                    self.bounded(query, grant, rows[0], trace).await?,
+                    query.result.as_str(),
+                ),
+                Action::GroupedQuery(query) => {
+                    (self.grouped(query, grant, rows[0], trace).await?, "list")
+                }
+                Action::Query(query) => (self.page(query, grant, rows[0], trace).await?, "list"),
                 Action::Command(command) => {
                     let groups = self.updates(command, grant, rows)?;
                     return self.write(groups, None, trace).await;
@@ -153,7 +163,12 @@ impl Api {
                 }
             };
             let bytes = output::encode(&page)?;
-            trace.result_count = page["list"].as_array().map(Vec::len);
+            trace.result_count = Some(match page.get(result_field) {
+                Some(serde_json::Value::Array(rows)) => rows.len(),
+                Some(serde_json::Value::Object(_)) => 1,
+                Some(serde_json::Value::Null) => 0,
+                _ => return Err(Error::Database),
+            });
             trace.outcome = Outcome::Read;
             Ok(Some(bytes))
         });

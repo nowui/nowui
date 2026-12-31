@@ -10,7 +10,7 @@
 - 失败返回 JSON 对象，唯一字段为字符串 `code`。400 `INVALID_INPUT`，403 `FORBIDDEN`，409 `CONFLICT` 或 `BUILD_MISMATCH`，413 `LIMIT`，503 `OVERLOADED` 或 `COMMIT_UNKNOWN`，500 `EXECUTION_FAILED`。提交未知时不得重发。
 - 执行记录从服务进程标准输出按 JSON Lines 读取。每条包含 `buildId`、`operationId`、`traceId`、`outcome`、`inputCount`、`sqlCount`、`statements`。每条语句包含 `kind`（普通分页为 `page`，更新为 `update`，分组查询见下文）、`columns`（模型字段名数组）、`inputIndexes`（原项下标，从 0 开始）、`matchedIndexes`（已按键和版本核验的原项下标）。`outcome` 为 `read`、`committed`、`rolledBack`、`rejected`、`unknown` 或 `failed`。语句命中与事务提交分开判断。统计范围是已向驱动发起的顶层业务 SQL，不含事务控制，不推断库内访问和网络往返。
 - 读语句另记 `conditionIndexes`。按这次构建和操作，普通页对应 `filters`，分组页对应 `conditions`，下标从 0 开始。只有生成 SQL 时实际采用的条件才记下标，传入 `false` 仍会记录。空数组表示本次未使用声明条件，缺失此字段表示无法确认。不记录条件值和游标。
-- 普通页和分组页均按最终 JSON 的 UTF-8 编码限制为 256 KiB，所有数组合计最多 1024 项。页长和每组预览声明上限分别为 100。父页、汇总和预览共用一个短只读事务，先用本页各组实际条数和预览上限计算展开量，超限时停止并返回 413 `LIMIT`。按行读取结果，编码超限也会失败，绝不截断。将来有返回值的命令须在事务提交前通过同一编码检查。
+- 查询结果均按最终 JSON 的 UTF-8 编码限制为 256 KiB，所有数组合计最多 1024 项。页长和每组预览声明上限分别为 100。父页、汇总和预览共用一个短只读事务，先用本页各组实际条数和预览上限计算展开量，超限时停止并返回 413 `LIMIT`。按行读取结果，编码超限也会失败，绝不截断。将来有返回值的命令须在事务提交前通过同一编码检查。
 
 ## 独立验收
 
@@ -48,6 +48,18 @@ target/debug/nowui-server serve plan.json private.json grants.json
 | `unavailable` | 已进入准入，但等待超时、没有报告、已过期或保护连接失效 | 不附编号和准入结论 |
 | `checked` | 已按有效报告核对本次操作 | 同时记录 `verificationId` 和布尔值 `verificationAllowed`。报告阻断操作时为 `false`。此处放行后仍可能因字段授权或输入错误拒绝 |
 
+## 单键、键集合与限量读取
+
+三类操作共用原有 HTTP 入口。服务先检查模型的行范围和每个投影源字段的 `read`。按主键查询另需主键的 `filter`，排序需要各排序字段的 `order`。权限不足统一返回 403，空集合也检查全部用途。响应只包含声明的结果字段，投影允许别名，执行记录的 `columns` 保留源字段名。
+
+| 语句 `kind` | 输入和返回 | 记录 |
+| --- | --- | --- |
+| `one` | 传完整主键，行不存在或不可见时返回 `null`，多行按执行失败处理 | `inputCount` 为 1，`conditionIndexes` 为 `[0]`，`resultCount` 为 0 或 1 |
+| `keySet` | 传主键数组，重复键不扩行。空集返回空数组，不发业务 SQL | `inputCount` 按去重前的键数统计，执行时 `conditionIndexes` 为 `[0]` |
+| `limit` | 只接受 `{}`，按声明的稳定排序取前几行，数量上限由编译计划指定 | `inputCount` 为 1，`conditionIndexes` 为 `[]` |
+
+键集和限量读取最多返回 100 行，按交付条数记录 `resultCount`，不计算总数。超过全局 100 项输入预算返回 413 `LIMIT`，预算内违反更严的数组长度声明返回 400 `INVALID_INPUT`。拒绝或失败时省略 `resultCount`。
+
 ## 分组游标查询
 
 沿用同一 HTTP 入口、编译版本和身份令牌。首屏可传 `{}` 或 `{"pageSize":1}`，后续请求把上一页非空的 `next` 原样作为 `cursor`。游标只在本次服务、同一构建、操作和授权下有效。跨身份、篡改或失效的游标按 400 `INVALID_INPUT` 拒绝。主列表通过 `next` 为 `null` 判断结束。每行的 `hasMore` 只反映本组预览是否完整。计数与整数合计按十进制字符串返回。各次翻页重新检查权限，每一页的读取共用一个只读快照。
@@ -73,7 +85,7 @@ target/debug/nowui-server serve plan.json private.json grants.json
 | --- | --- |
 | `driverCallCount` | 实际发起的业务查询或更新驱动调用次数。独立于顶层语句数 `sqlCount`。两者均不含连接管理、准入和事务控制 |
 | `groupCount` | 分组查询取本页父键数，排除翻页多读的一项。更新取授权后实际形成的列组合数，中途冲突时可能有尚未执行的组。普通分页省略 |
-| `resultCount` | 成功响应的主列表条数。无返回值的已提交命令为 0。失败省略 |
+| `resultCount` | 实际交付的主列表条数或单行命中数。无返回值的已提交命令为 0。失败省略 |
 | `responseBytes` | HTTP 层构造的响应体字节数，包含错误正文，204 为 0。不含头部，不证明送达 |
 | `statements[].parameterCount` | 传给本条语句的参数槽数。一个数组只占一槽，同一占位符重复引用只算一次 |
 | `statements[].bindingElementCount` | 标量各计一次，数组按实际长度计，空数组为 0，数组内的空值也计入。包括授权、投影名称、条件、分页和写入用到的所有绑定 |

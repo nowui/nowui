@@ -1,6 +1,6 @@
 use futures_util::TryStreamExt;
 use nowui_ir::{
-    ApiPlan, Direction, Field, FieldKind, FieldRef, Model, Operator, Page, Query,
+    ApiPlan, Direction, Field, FieldKind, FieldRef, Model, Operator, OrderBy, Page, Query,
     quote_identifier as quote,
 };
 use serde_json::{Value, json};
@@ -59,17 +59,21 @@ pub(super) struct ProjectionSql {
     pub fields: Vec<String>,
 }
 
+pub(super) fn json_entry(column: &str, field: &Field, name: &str, params: &mut Bindings) -> String {
+    let key = params.push(name.to_owned(), Type::TEXT);
+    let cast = if field.kind == FieldKind::Version {
+        "::text"
+    } else {
+        ""
+    };
+    format!("{key}, {column}{cast}")
+}
+
 impl ProjectionSql {
     pub fn push(&mut self, column: String, field: &Field, name: &str, params: &mut Bindings) {
         let alias = format!("v{}", self.values.len());
-        let key = params.push(name.to_owned(), Type::TEXT);
-        let cast = if field.kind == FieldKind::Version {
-            "::text"
-        } else {
-            ""
-        };
         self.values.push(format!("{column} AS {alias}"));
-        self.entries.push(format!("{key}, {alias}{cast}"));
+        self.entries.push(json_entry(&alias, field, name, params));
         self.fields.push(field.name.clone());
     }
 
@@ -86,6 +90,40 @@ pub(super) fn direction(dir: Direction) -> &'static str {
         Direction::Asc => "ASC",
         Direction::Desc => "DESC",
     }
+}
+
+pub(super) fn direct<'a>(
+    model: &'a Model,
+    source: &FieldRef,
+    usage: &BTreeSet<String>,
+) -> Result<&'a Field> {
+    if source.model != model.name || source.via.is_some() {
+        return Err(Error::Plan);
+    }
+    let column = field(model, &source.field)?;
+    allow(usage, model, column)?;
+    Ok(column)
+}
+
+pub(super) fn order(
+    model: &Model,
+    terms: &[OrderBy],
+    grant: &Grant,
+    alias: &str,
+) -> Result<String> {
+    if terms.last().ok_or(Error::Plan)?.field.field != primary_key(model)?.name {
+        return Err(Error::Plan);
+    }
+    let mut parts = Vec::new();
+    for term in terms {
+        let column = direct(model, &term.field, &grant.order)?;
+        let direction = direction(term.direction);
+        parts.push(format!(
+            "{alias}.{} {direction} NULLS LAST",
+            quote(&column.column)
+        ));
+    }
+    Ok(parts.join(", "))
 }
 
 struct Select<'a> {
