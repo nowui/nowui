@@ -1,6 +1,7 @@
 {
   "name": "@nowui/graph",
   "version": "0.0.1",
+  "license": "Apache-2.0",
   "type": "module",
   "files": ["dist/*.js", "dist/*.d.ts"],
   "bin": {
