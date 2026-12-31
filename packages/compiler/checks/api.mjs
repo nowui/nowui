@@ -1508,6 +1508,44 @@ test("集合更新保留两笔金额和币种的原项来源，禁止错列、�
   }
 })
 
+test("仅阻断直接更新可空金额或更新它绑定的币种，保留读取和无币种小数", t => {
+  const copy = copyProject(t, ["apps/decimals"])
+  const project = join(copy, "apps/decimals")
+  const baseline = plan(project)
+  const file = resolve(project, baseline.models[0].span.file)
+  const source = readFileSync(file, "utf8")
+  const nullable = source.replace("secondAmount: Field.decimal({", "secondAmount: Field.decimal({ nullable: true,")
+  const extra = '  /** @nowuiId 307e2359-1870-4957-8443-676366ae7f2b */\n' +
+    '  extra: Field.decimal({ nullable: true, precision: 8, scale: 2, currency: "currencyCode" }),\n'
+  for (const [model, assignment] of [
+    [nullable, "secondAmount: item.secondAmount"],
+    [source.replace("Model({\n", "Model({\n" + extra), "currencyCode: item.currencyCode"],
+  ]) {
+    writeFileSync(file, model)
+    const [error] = failure(project, "source").diagnostics
+    assert.match(error.message, /可空金额/)
+    const command = readFileSync(resolve(project, error.span.file), "utf8")
+    assert.equal(command.slice(error.span.start, error.span.end), assignment)
+  }
+  writeFileSync(file, nullable.replace('nullable: true, precision: 18, scale: 2, currency: "currencyCode"', 'nullable: true, precision: 18, scale: 2'))
+  const plain = plan(project).models[0].fields.find(f => f.name === "secondAmount")
+  assert.equal(plain.nullable, true)
+  assert.equal(plain.decimal.currency, undefined)
+
+  const other = '  /** @nowuiId 318d382a-8114-470d-91c1-cdbcc44f020a */\n  otherCode: Field.currency(),\n'
+  writeFileSync(file, source.replace("Model({\n", "Model({\n" + other + extra.replace("currencyCode", "otherCode")))
+  const unrelated = plan(project).operations.find(op => op.name === "decimalSampleWebUpdate")
+  assert.ok(unrelated.action.set.some(a => a.field === "currencyCode"))
+
+  writeFileSync(file, nullable)
+  const entry = join(copy, "modules/inventory/decimals.ts")
+  const group = readFileSync(entry, "utf8").replace(/import .*decimalSampleWebUpdate.*\n/, "")
+  writeFileSync(entry, group.replace(", decimalSampleWebUpdate]", "]"))
+  const read = plan(project)
+  assert.deepEqual(read.operations.map(op => op.name), ["decimalSampleWebList"])
+  assert.ok(read.operations[0].action.projection.some(p => p.field.field === "secondAmount"))
+})
+
 test("金额或币种单列更新只声明该列写入，差异仍能追到关联字段", t => {
   const copy = copyProject(t, ["apps/decimals"])
   const project = join(copy, "apps/decimals")
