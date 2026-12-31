@@ -149,4 +149,20 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --r
 
 普通源码查询使用 `graph --facts facts.json --query '{"revision":"输入版本","roots":[{"id":"快照内声明标识"}]}'`。facts.json 取自 `Compiler.analyze` 的 facts，也支持上面的 span 起点。快照内标识不能跨版本使用。
 
-一次提交 1 到 32 个起点，每项最多返回 32 个位置或使用点。原起点带上 `offset` 为返回的 `nextOffset` 即可继续，保持版本和证据不变。查询 JSON 上限 256 KiB，每个本地证据文件上限 16 MiB。未找到、版本不符及证据冲突分别返回缺口。空页只能说明已提供范围内的查询结果。
+### 核对文件里的引用
+
+声明起点可加 `file`，指定要检查的引用文件。例如 `{"id":"声明标识","file":"src/view.ts"}`。只有该文件的引用已查完、交付数量相符、目标都能定位并且零匹配时，`verifiedZero` 才是 true。其他文件和调用方不可见的范围没有这项结论。未限定文件时只列出已知引用。
+
+原生产方可在 facts 文件中附带 `coverage` 数组。下例是一份文件处理记录。独立检查应以获准的输入清单和实际分析结果为准。普通编译事实没有这份记录时保持 unrecorded，不能按引用数组自行补写。
+
+```json
+{"revision":"v10","producer":"source","file":"src/view.ts","version":1,"status":"checked","referenceCount":33}
+```
+
+同一源码下纠正漏报时，用 `graph.update("v10", { revision: "v10", declarations: [], references, coverage: [report] })`。每次只替换一份文件的全部引用。先由原生产方给出 `version: 2, replaces: 1, status: "pending"`，清空该文件的引用。核清后提交 `version: 3, replaces: 2, status: "checked"`、该文件的实测引用数与全部位置。迟到任务不能恢复旧证据。更正中返回 coverage-pending，数量不符或目标缺失时标为 incomplete。CLI 重新打开时应提供更新后的完整快照。
+
+### 重试和续页
+
+一次提交 1 到 32 个起点，每项最多返回 32 个位置或使用点。首页省略 `offset`。重试用原结果的 `offset`，继续用 `nextOffset`，均把返回的字符串原样填入同一起点的 `offset`。更正所依赖的记录或借用其他起点的游标会返回 stale-offset。无关文件和追加的其他追踪号不改变已固定的独立结果。
+
+游标只核对本地输入，不能证明文件仍是最新版或授予访问资格。宿主仍须隔离不同读者、草稿与授权范围。查询 JSON 上限 256 KiB，每个本地证据文件上限 16 MiB。
