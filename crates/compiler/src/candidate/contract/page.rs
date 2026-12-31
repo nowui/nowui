@@ -1,7 +1,7 @@
 //! 分页的字段来源留在正式计划。公开输入仅列出可省略的筛选与分页约束。
 use super::{
-    Contract, Field, Input, InputField, Kind, Output, Selection, Value, contract, fields,
-    public_name, text_length,
+    Contract, Field, Input, InputField, Kind, Output, Selection, Value, approved_output, contract,
+    fields, public_name, text_length,
 };
 use nowui_ir::{ApiPlan, FieldKind, FieldRef, MAX_SAFE_INTEGER, Model, Operation, Operator};
 use serde::Serialize;
@@ -155,8 +155,11 @@ pub(in crate::candidate) fn page<'a>(
     let output = Output::Page {
         name: "list",
         max_items: page.max_page_size,
-        fields: fields(&query.projection, "list", scope, true, |r| {
-            source(plan, base, r)
+        fields: approved_output(scope, |paths| {
+            if !paths.remove("total") {
+                return Err("分页批准范围缺少 total".into());
+            }
+            fields(&query.projection, "list", paths, |r| source(plan, base, r))
         })?,
         total: Field {
             name: "total",

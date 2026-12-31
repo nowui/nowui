@@ -23,11 +23,16 @@ fn column(model: &Model, source: &input::Column) -> Result<FieldRef> {
 
 pub fn sum_column(model: &Model, source: &input::Column) -> Result<FieldRef> {
     let reference = column(model, source)?;
-    let field = direct(model, &reference)?;
+    check_sum(model, &reference)?;
+    Ok(reference)
+}
+
+fn check_sum(model: &Model, source: &FieldRef) -> Result<()> {
+    let field = direct(model, source)?;
     if field.kind != FieldKind::Integer || field.nullable {
         return Err(error(&source.span, "合计仅支持当前模型的非空普通整数列"));
     }
-    Ok(reference)
+    Ok(())
 }
 
 fn binding(model: &Model, parameter: &input::Parameter) -> Result<FieldRef> {
@@ -54,7 +59,19 @@ fn order(model: &Model, terms: &[OrderBy], site: &SourceSpan) -> Result<()> {
     Ok(())
 }
 
-fn check_child(parent: &Model, child: &Model, q: &input::GroupedQuery) -> Result<()> {
+// 编译和候选交付共用同一份来源核对。入选、统计、预览必须沿同一外键。
+pub fn check_sources(parent: &Model, child: &Model, q: &GroupedQuery) -> Result<()> {
+    let key = direct(parent, &q.key)?;
+    if key.kind != FieldKind::PrimaryKey
+        || q.order_by.len() != 1
+        || !q.projection.iter().any(|p| p.field.field == key.name)
+    {
+        return Err(error(
+            &q.sites.collect_keys,
+            "父页必须直接投影原主键并只按该键排序",
+        ));
+    }
+    order(parent, &q.order_by, &q.page.span)?;
     let foreign = predicate::relation(
         parent,
         child,
@@ -62,12 +79,13 @@ fn check_child(parent: &Model, child: &Model, q: &input::GroupedQuery) -> Result
         &q.conditions,
         &q.sites.exists,
     )?;
-    for key in [&q.aggregate_key, &q.preview_key] {
+    for key in [&q.aggregate.key, &q.preview.key] {
         if direct(child, key)?.id != foreign.id {
             return Err(error(&key.span, "统计和预览必须按入选时的同一外键分组"));
         }
     }
-    order(child, &q.preview_order, &q.preview_span)
+    check_sum(child, &q.aggregate.sum)?;
+    order(child, &q.preview.order_by, &q.preview.span)
 }
 
 pub fn response<'a>(
@@ -110,16 +128,8 @@ pub fn compile(
     })?;
     let parent = catalog.model(&q.model, &op.execute)?;
     let child = catalog.model(&q.foreign_key.model, &q.foreign_key.span)?;
-    check_child(parent, child, q)?;
     let header = response(catalog, &q.header, &op.execute)?;
     let key = binding(parent, header.parameter(&q.key, &q.sites.collect_keys)?)?;
-    if direct(parent, &key)?.kind != FieldKind::PrimaryKey || q.order_by.len() != 1 {
-        return Err(error(
-            &q.sites.collect_keys,
-            "游标父页只支持按唯一主键排序和收集键",
-        ));
-    }
-    order(parent, &q.order_by, &op.execute)?;
 
     let totals = response(catalog, &q.aggregate, &q.aggregate_span)?;
     let index = binding(child, totals.parameter(&q.index_key, &q.sites.index)?)?;
@@ -173,7 +183,7 @@ pub fn compile(
                         count_name = Some(target.name.clone())
                     }
                     Some(Computed::Sum { column: col }) if sum.is_none() => {
-                        sum = Some((target.name.clone(), sum_column(child, col)?));
+                        sum = Some((target.name.clone(), column(child, col)?));
                     }
                     _ => return Err(error(&mapping.span, "计数与合计各需一处 Int64 输出")),
                 }
@@ -212,7 +222,7 @@ pub fn compile(
     }
     query::check_currencies(catalog, &projection)?;
     query::check_currencies(catalog, &preview_projection)?;
-    Ok(GroupedQuery {
+    let query = GroupedQuery {
         model: parent.name.clone(),
         key,
         projection,
@@ -243,5 +253,7 @@ pub fn compile(
         },
         missing_error: q.missing_error.clone(),
         sites: q.sites.clone(),
-    })
+    };
+    check_sources(parent, child, &query)?;
+    Ok(query)
 }

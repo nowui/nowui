@@ -1307,6 +1307,114 @@ test("编写时和正式编译都拒绝放宽、错源、错误顺序和不能�
   assert.match(failure(copy, "source").diagnostics[0].message, /响应必须直接投影/)
 })
 
+const groups = {
+  operationId: "b80dc843-59db-40b1-b014-f06ae8c4f14e",
+  input: ["cursor", "pageSize"],
+  output: ["list.groupId", "list.name", "list.itemCount", "list.totalQuantity",
+    "list.items.itemId", "list.items.name", "list.items.quantity", "list.hasMore", "next"],
+}
+
+test("游标候选分别批准父页和组内预览，只交付当前查询声明的额外错误", t => {
+  const source = plan(sample)
+  const value = candidate(t, source, approval(source, [groups]))
+  const [query] = value.operations
+  assert.deepEqual(query.input, { kind: "cursorPage", minPageSize: 1, defaultPageSize: 20, maxPageSize: 100 })
+  const name = { name: "name", kind: "text", nullable: false, maxLength: 80 }
+  assert.deepEqual(query.output, {
+    kind: "cursorPage", name: "list", maxItems: 100,
+    fields: [{ name: "groupId", kind: "uuid", nullable: false }, name],
+    count: { name: "itemCount", kind: "int64", nullable: false, min: "1" },
+    sum: { name: "totalQuantity", kind: "int64", nullable: false, min: "-9223372036854775808" },
+    preview: { name: "items", maxItems: 2, fields: [
+      { name: "itemId", kind: "uuid", nullable: false }, name,
+      { name: "quantity", kind: "integer", nullable: false, min: 0 },
+    ] },
+    hasMore: { name: "hasMore", kind: "boolean", nullable: false },
+    next: { name: "next", kind: "text", nullable: true, maxLength: 4096 },
+  })
+  assert.doesNotMatch(JSON.stringify(value), /enabled|groupName|itemName|fieldId|foreignKey|orderBy|conditions|span/)
+  const [ordinary, grouped] = candidate(t, source, approval(source, [groups, page])).operations
+  assert.equal(ordinary.errors.length, 7)
+  assert.deepEqual(grouped.errors, [...ordinary.errors, "INCOMPLETE_GROUP"])
+  assert.deepEqual(grouped, query)
+  const reversed = { ...groups, input: groups.input.toReversed(), output: groups.output.toReversed() }
+  assert.deepEqual(candidate(t, source, approval(source, [reversed])), value)
+  for (const [change, reason] of [
+    [{ input: ["pageIndex", "pageSize"] }, /cursor/],
+    [{ input: ["cursor", "cursor"] }, /pageSize/],
+    [{ output: groups.output.slice(0, -1) }, /next/],
+    [{ output: groups.output.filter(path => path !== "list.items.name") }, /list\.items\.name/],
+    [{ output: groups.output.filter(path => path !== "list.itemCount") }, /list\.itemCount/],
+    [{ output: [...groups.output, "total"] }, /未声明/],
+  ]) candidate(t, source, approval(source, [{ ...groups, ...change }]), reason)
+})
+
+test("重读游标计划时核对同一外键、合计、稳定排序和预览数组名称", t => {
+  const source = plan(sample)
+  for (const [edit, reason] of [
+    [q => { q.preview.key.field = "itemId" }, /同一外键/],
+    [q => { q.aggregate.sum.field = "adjustment" }, /非空普通整数/],
+    [q => { q.preview.orderBy.pop() }, /主键/],
+    [q => { q.preview.itemsName = q.aggregate.sumName }, /公开名称冲突/],
+    [q => { q.page.defaultPageSize = 101 }, /页长/],
+  ]) {
+    const changed = structuredClone(source)
+    edit(changed.operations.find(o => o.id === groups.operationId).action)
+    changed.buildId = createHash("sha256").update(JSON.stringify({ ...changed, buildId: "" })).digest("hex")
+    candidate(t, changed, approval(changed, [groups]), reason)
+  }
+})
+
+test("游标交付差异追溯主外键和合计来源，预览改名、限量和声明错误单独核准", t => {
+  const copy = copyProject(t)
+  const before = plan(copy)
+  const scope = approval(before, [groups])
+  const delivery = (after, selection = groups) =>
+    compareScopes(copy, before, after, scope, approval(after, [selection])).changes
+  const inventory = join(copy, "modules/inventory")
+  const groupFile = join(inventory, "api/web/group/list.ts")
+  const group = readFileSync(groupFile, "utf8")
+  writeFileSync(groupFile, "\n" + group)
+  assert.deepEqual(delivery(plan(copy)), [])
+  writeFileSync(groupFile, group.replace("item.quantity > 0", "item.quantity > 7")
+    .replace('item.quantity, "asc"', 'item.quantity, "desc"'))
+  const conditions = delivery(plan(copy))
+  assert.deepEqual(conditions.map(c => c.aspect), ["filter", "previewOrder"])
+  assert.equal(conditions[0].after[1].value, 7)
+  assert.equal(conditions[1].after[0].direction, "desc")
+
+  const row = join(inventory, "api/web/group/response/list-row.ts")
+  const response = readFileSync(row, "utf8")
+  writeFileSync(row, response.replace("previewSize = 2", "previewSize = 3").replace("items:", "recent:"))
+  writeFileSync(groupFile, group.replaceAll("INCOMPLETE_GROUP", "MISSING_PARTS").replace("items:", "recent:"))
+  const changed = plan(copy)
+  candidate(t, changed, approval(changed, [groups]), /list\.recent/)
+  const renamed = { ...groups, output: groups.output.map(p => p.replace(".items.", ".recent.")) }
+  const delta = delivery(changed, renamed)
+  assert.deepEqual(delta.map(c => c.aspect), ["contract", "error", "itemsName", "previewLimit"])
+  assert.equal(delta[0].after.output.preview.maxItems, 3)
+  assert.equal(delta[0].after.errors.at(-1), "MISSING_PARTS")
+
+  writeFileSync(row, response)
+  writeFileSync(groupFile, group)
+  const parent = join(inventory, "model/group.ts")
+  const child = join(inventory, "model/item.ts")
+  const parentFieldId = "794b8233-04bc-4cee-9bc2-65d6a5ad0089"
+  const foreignFieldId = "f87fdb7a-f15e-4098-b007-dcf3b95f6a4e"
+  const sumFieldId = "846ea858-17fc-420e-958a-cca9bc65fa22"
+  const id = (model, field) => before.models.find(m => m.name === model).fields.find(f => f.name === field).id
+  writeFileSync(parent, readFileSync(parent, "utf8").replace(id("Group", "groupId"), parentFieldId))
+  writeFileSync(child, readFileSync(child, "utf8").replace(id("Item", "groupId"), foreignFieldId)
+    .replace(id("Item", "quantity"), sumFieldId))
+  const sources = delivery(plan(copy))
+  assert.deepEqual(sources.map(c => c.aspect), [
+    "aggregate", "filter", "join", "order", "output", "previewKey", "previewOrder", "previewOutput",
+  ])
+  assert.equal(sources[0].after.sum.fieldId, sumFieldId)
+  assert.equal(sources[2].after.key.fieldId, parentFieldId)
+  assert.equal(sources[2].after.foreignKey.fieldId, foreignFieldId)
+})
+
 test("分页候选只交付完整公开路径、可空性、总数精度和实际页长限制", t => {
   const copy = copyProject(t)
   const before = plan(copy)

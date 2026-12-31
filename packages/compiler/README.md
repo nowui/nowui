@@ -94,7 +94,7 @@ target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --sco
 
 第二条命令向标准输出写一份供 SDK 生成器使用的候选 JSON。批准的输入和输出路径必须与该操作全部公开字段一致。无输入时声明 `input: []`。单行输出按 `item.itemId` 等路径列出，即使未命中时整个 `item` 为 `null`。路径指公开别名，不能用内部列名代替。核对模块、根操作和应用直接导入的公开集合后，再用 `api/web/` 或 `api/app/` 核对目标端。
 
-读取候选支持单键、主键集合、全局限量读取和普通分页查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数、正 64 位版本、日期、钟点、本地日期时间、瞬时、精确小数和币种。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项和导出冲突。
+读取候选支持单键、主键集合、全局限量读取、普通分页和分组游标查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数、正 64 位版本、日期、钟点、本地日期时间、瞬时、精确小数和币种。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项和导出冲突。
 
 候选按计划顺序交付，`candidateId` 是将自身置空后按原字段顺序紧凑序列化的 UTF-8 JSON 的 SHA-256 小写十六进制摘要。摘要仅供核对内容。编译器无法从提供方计划证明实际消费工程、调用身份、行权限或线上准入。生成候选不会发布或签发凭据。
 
@@ -446,6 +446,32 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/exists/tsconfi
 汇总包含按关联键分组的计数和非空整数合计。本地 `Map` 用于按原父键对齐，缺项必须返回声明的错误。编译器逐步检查实际绑定，拒绝丢弃的新查询、回调中的额外操作和逐组查库。计划中的 `sites` 可反查各处使用位置。授权范围、读取快照与实际 SQL 数量由运行时核验。
 
 每个分组查询只声明一个缺项错误，例如 `errors: ["INCOMPLETE_GROUP"]`。对应的 `api.fail("INCOMPLETE_GROUP")` 须逐字一致。错误码以大写英文字母开头，后续只允许大写英文字母、数字和下划线，总长 1 至 63 字节。禁止重复声明或占用 `FORBIDDEN`、`COMMIT_UNKNOWN` 等框架错误码。编译器在编辑、正式编译和重读计划时都核对错误码，其他查询的错误集合保持不变。
+
+### 分组游标查询的候选
+
+主应用中的 `groupWebList` 使用独立的批准项。父行和预览内的 `name` 须分别核准。
+
+```json
+{
+  "operationId": "b80dc843-59db-40b1-b014-f06ae8c4f14e",
+  "input": ["cursor", "pageSize"],
+  "output": [
+    "list.groupId", "list.name", "list.itemCount", "list.totalQuantity",
+    "list.items.itemId", "list.items.name", "list.items.quantity", "list.hasMore", "next"
+  ]
+}
+```
+
+```sh
+target/debug/nowui-compiler ../nowui-test/tsconfig.json src/main.ts > target/main.plan.json
+target/debug/nowui-compiler candidate target/main.plan.json groups-scope.json
+```
+
+输入和输出均为 `cursorPage`。首屏可传 `{}`，页长默认 20，范围 1 至 100。输入的 `cursor` 和 `pageSize` 均可省略，不能传 `null`。客户端按最多 4096 个码点原样传回游标，服务负责核准。输出必须带 `next`，没有下一页时为 `null`，空页也一样。
+
+本例每组的 `itemCount` 为正 Int64，`totalQuantity` 为有符号 Int64，两者均用十进制字符串传输。预览长度等于组内计数与 `preview.maxItems` 的较小值。仅当计数超过该上限时 `hasMore` 为真。主列表是否续读只看 `next`。本查询在通用错误之后追加 `INCOMPLETE_GROUP`，其他操作不会继承。
+
+`diff --scopes` 在构建侧保留父键与子项外键、筛选条件、合计来源、父页和组内排序、预览字段与数量、标志名称及声明错误。客户端候选只交付公开合同。
 
 ### 按合计取全局前几组
 
