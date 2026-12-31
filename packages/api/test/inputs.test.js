@@ -75,6 +75,42 @@ test("同一键与版本可以删除，不能替代更新赋值，重复目标�
   assert.throws(() => db.delete(RecordModel, [first]), /NowUI Server/)
 })
 
+test("判别值选择整批必填字段，分支内重复目标按原位置拒绝", () => {
+  const target = { recordId: fields.recordId, version: fields.version }
+  const amounts = Request({ ...target, count: fields.count })
+  const notes = Request({ ...target, note: fields.note })
+  const amountBatch = Request({ rows: Field.array(amounts, { minItems: 1 }) })
+  const noteBatch = Request({ rows: Field.array(notes, { minItems: 1 }) })
+  const edit = Field.variant("kind", { amount: amountBatch, text: noteBatch })
+  const request = Request({ edit })
+  const change = api.command({ request, execute: mustNotRun })
+  const encode = (kind, rows) => change.encodeInput({ edit: { kind, rows } })
+  const value = { ...first, count: 0 }
+  const clear = { ...second, note: null }
+  assert.deepEqual(JSON.parse(encode("text", [clear])), {
+    edit: { kind: "text", rows: [{ ...clear, version: "2" }] }
+  })
+  assert.equal(JSON.parse(encode("amount", [value])).edit.rows[0].count, 0)
+  assert.throws(() => encode("text", [clear, first]), /edit\.rows\[1\]\.note/)
+  assert.throws(() => encode("amount", [value, clear]), /edit\.rows\[1\]/)
+  assert.throws(() => encode("text", [{ ...clear, count: 0 }]), /合同外/)
+  assert.throws(() => encode("missing", [clear]), /未知分支/)
+  assert.throws(() => encode("text", [clear, , clear]), /空洞/)
+  assert.throws(() => encode("text", []), /数组项数/)
+  const repeated = [value, { ...value, version: 1n }]
+  assert.throws(() => encode("amount", repeated), /edit\.rows\[1\].*重复/)
+
+  const input = { edit: { kind: "amount", rows: repeated } }
+  const read = api.query({ request, response: Result, execute: mustNotRun })
+  assert.doesNotThrow(() => read.encodeInput(input))
+  const create = api.command({ request, response: Result, execute: mustNotRun })
+  assert.doesNotThrow(() => create.encodeInput(input))
+  const nested = api.command({ request: Request({ group: Field.object(request) }), execute: mustNotRun })
+  assert.doesNotThrow(() => nested.encodeInput({ group: input }))
+  const ordinary = api.command({ request: Request({ group: Field.object(amountBatch) }), execute: mustNotRun })
+  assert.doesNotThrow(() => ordinary.encodeInput({ group: { rows: repeated } }))
+})
+
 test("同名父项和子项保留原位置、缺省和显式值，累计项数封顶", () => {
   class Child extends Request({
     count: fields.count, active: fields.active.optional(), note: fields.note.optional()
