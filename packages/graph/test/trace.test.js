@@ -223,11 +223,14 @@ test("同次核对分别检查目标、物理映射、写入与存量，未执�
   assert.equal(inspect({ models: [{ ...item, fields: { another: "x" } }] }).reason, "column-mismatch")
   const blocked = {
     blockedOperations: ["op"],
-    models: [{ ...item, existingRowsValidated: false, differences: ["存量未验证"] }],
+    models: [{ ...item, existingRowsValidated: false, differences: ["存量未验证"], indexDifferences: ["普通索引缺失"] }],
   }
   assert.equal(inspect(blocked).admission, "blocked")
   assert.equal(inspect(blocked).models[0].newWritesProtected, true)
-  assert.equal(inspect(blocked, 1).reason, "admission-conflict")
+  const conflict = inspect(blocked, 1)
+  assert.equal(conflict.reason, "admission-conflict")
+  assert.deepEqual(conflict.models[0].differences, ["存量未验证"])
+  assert.deepEqual(conflict.models[0].indexDifferences, ["普通索引缺失"])
 })
 
 test("区分未进入准入、报告不可用与已核对，旧记录不推断原因", () => {

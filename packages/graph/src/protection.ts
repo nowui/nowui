@@ -84,6 +84,7 @@ export function protection(
     const newWritesProtected = flag(item.newWritesProtected)
     const existingRowsValidated = flag(item.existingRowsValidated)
     const differences = list(item.differences).map(text)
+    const indexDifferences = item.indexDifferences === undefined ? undefined : list(item.indexDifferences).map(text)
     const unique = keyEvidence(item.unique, "unique", model.keyGroups, model.byId)
     const indexes = keyEvidence(item.indexes, "index", model.keyGroups, model.byId)
     // 普通索引差异只用于核对访问成本。必要的唯一组合必须另有同序证据。
@@ -94,7 +95,7 @@ export function protection(
       inconsistent = true
     }
     models.push({ modelId, table: model.origin.table, newWritesProtected, existingRowsValidated, differences,
-      unique, indexes })
+      unique, indexes, ...(indexDifferences && { indexDifferences }) })
   }
   if (pending.size) return gap("model-not-verified")
   const snapshot = {
@@ -109,12 +110,12 @@ export function protection(
   const blocked = list(report.blockedOperations).includes(request.operationId)
   const unsafe = models.some(model => !model.newWritesProtected || !model.existingRowsValidated)
   if ("sample" in request) {
-    if (blocked || unsafe) return gap("admission-conflict")
+    if (blocked || unsafe) return { ...snapshot, ...gap("admission-conflict") }
     return { ...snapshot, admission: "snapshot-only" as const }
   }
   const contradictsReport = request.verificationAllowed !== undefined && request.verificationAllowed !== !blocked
   if (unsafe && !blocked || blocked && request.sqlCount > 0 || contradictsReport) {
-    return gap("admission-conflict")
+    return { ...snapshot, ...gap("admission-conflict") }
   }
   // 只有核对标识的历史记录不能单凭正常报告证明当时获准。
   const admission = blocked ? "blocked" : request.sqlCount > 0 ? "executed"

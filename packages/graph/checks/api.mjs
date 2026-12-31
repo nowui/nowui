@@ -85,11 +85,15 @@ test("只按本次核验的同类有序字段确认，整体保护不能补出�
   const verified = inspect({ unique: [[from, to]], indexes: [[to]] }).models[0]
   assert.deepEqual(verified.unique.matched, [[from, to]])
   assert.deepEqual(verified.indexes.matched, [[to]])
-  const costOnly = inspect({ unique: [[from, to]], indexes: [] })
+  assert.ok(!("indexDifferences" in verified))
+  const indexDifferences = ["普通索引缺失"]
+  const costOnly = inspect({ unique: [[from, to]], indexes: [], indexDifferences })
   assert.equal(costOnly.kind, "verification")
   assert.equal(costOnly.models[0].newWritesProtected, true)
   assert.equal(costOnly.models[0].existingRowsValidated, true)
   assert.deepEqual(costOnly.models[0].indexes.unconfirmed, [[to]])
+  assert.deepEqual(costOnly.models[0].indexDifferences, indexDifferences)
+  assert.deepEqual(costOnly.models[0].differences, [])
   assert.equal(inspect({ unique: [[from, to]] }).models[0].indexes.reason, "key-groups-unrecorded")
   const conflict = inspect({ unique: [], indexes: [[from, to]] })
   assert.equal(conflict.reason, "inconsistent-protection")
