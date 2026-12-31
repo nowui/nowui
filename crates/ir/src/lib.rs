@@ -16,7 +16,9 @@ pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
 };
 use serde::{Deserialize, Serialize};
-pub use writes::{Create, CreateSites, Delete, Insert, InsertValue, KeyPrefix};
+pub use writes::{
+    Create, CreateSites, Delete, Insert, InsertValue, KeyPrefix, VariantBranch, VariantCommand,
+};
 
 /// Field.integer 使用 PostgreSQL bigint 存储，取值仍受 JavaScript 安全整数范围约束。
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
@@ -208,7 +210,7 @@ pub struct Operation {
     /// 从根操作开始，按调用顺序记录。直接读取不产生此字段。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub service_calls: Vec<ServiceCall>,
-    /// 最终查询或写入的执行位置。
+    /// 普通操作指向执行点，互斥命令指向根判别条件。
     pub execute: SourceSpan,
     pub action: Action,
 }
@@ -221,6 +223,7 @@ pub enum Action {
     AggregateQuery(Box<AggregateQuery>),
     GroupedQuery(Box<GroupedQuery>),
     Command(Command),
+    VariantCommand(Box<VariantCommand>),
     Create(Box<Create>),
     Delete(Delete),
 }
