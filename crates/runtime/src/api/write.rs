@@ -1,6 +1,8 @@
 mod currency;
 
-use nowui_ir::{Command, Delete, Field, FieldKind, Model, quote_identifier as quote};
+use nowui_ir::{
+    Command, Comparison, Delete, Field, FieldKind, Model, PredicateValue, quote_identifier as quote,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tokio_postgres::{Transaction, types::Type};
@@ -60,10 +62,31 @@ struct Update<'a> {
     model: &'a Model,
     key: &'a Field,
     version: &'a Field,
+    precondition: Option<(&'a Field, bool)>,
     columns: Vec<&'a Field>,
 }
 
+fn precondition<'a>(table: &'a Model, cmd: &Command) -> Result<Option<(&'a Field, bool)>> {
+    let Some(state) = cmd.precondition.as_deref() else {
+        return Ok(None);
+    };
+    let PredicateValue::Boolean(value) = state.value else {
+        return Err(Error::Plan);
+    };
+    let column = field(table, &state.field.field)?;
+    if state.field.model != table.name
+        || state.field.via.is_some()
+        || column.kind != FieldKind::Boolean
+        || column.nullable
+        || state.comparison != Comparison::Equal
+    {
+        return Err(Error::Plan);
+    }
+    Ok(Some((column, value)))
+}
+
 pub(super) fn validate(table: &Model, cmd: &Command) -> Result<()> {
+    precondition(table, cmd)?;
     let mut inputs = HashSet::from([&cmd.key.input, &cmd.version.input]);
     let mut fields = HashSet::new();
     for assignment in &cmd.set {
@@ -106,6 +129,7 @@ impl<'a> Update<'a> {
             model,
             key,
             version,
+            precondition: precondition(model, cmd)?,
             columns,
         })
     }
@@ -120,6 +144,9 @@ impl<'a> Update<'a> {
         let allowed = grant.keys(self.model)?;
         allow(&grant.filter, self.model, self.key)?;
         allow(&grant.filter, self.model, self.version)?;
+        if let Some((column, _)) = self.precondition {
+            allow(&grant.filter, self.model, column)?;
+        }
         // 写入资格不能代替读回。读回只涉及同一组已核权的原主键。
         if cmd.result.is_some() {
             allow(&grant.read, self.model, self.key)?;
@@ -185,6 +212,19 @@ impl<'a> Update<'a> {
         Ok((groups, result))
     }
 
+    // 状态来自同一目标行。每条语句只绑定一次布尔常量，不把它加入输入数组或赋值列。
+    fn state_predicate(&self, bindings: &mut Bindings) -> (String, Option<Vec<usize>>) {
+        let Some((column, value)) = self.precondition else {
+            return (String::new(), None);
+        };
+        let param = bindings.push(value, Type::BOOL);
+        // 下标随实际采用的条件生成。未声明状态的语句不产生这项证据。
+        (
+            format!(" AND t.{} = {param}", quote(&column.column)),
+            Some(vec![0]),
+        )
+    }
+
     fn statement(&self, mask: &[usize], changes: &[Change]) -> Result<BoundSql> {
         let key = quote(&self.key.column);
         let version = quote(&self.version.column);
@@ -211,10 +251,11 @@ impl<'a> Update<'a> {
             assignments.push(format!("{name} = s.c{i}"));
             returning.push(json_value(&format!("t.{name}"), column));
         }
+        let (state, indexes) = self.state_predicate(&mut bindings);
         // 每个绑定数组都从同一组原项按相同顺序生成，缺省列不出现在 SET 中。
         let sql = format!(
             "UPDATE {} AS t SET {} FROM unnest({}) AS s({})
-                WHERE t.{key} = s.k AND t.{version} = s.v
+                WHERE t.{key} = s.k AND t.{version} = s.v{state}
                 RETURNING t.{key}, t.{version}, json_build_array({})",
             quote(&self.model.table),
             assignments.join(", "),
@@ -222,12 +263,13 @@ impl<'a> Update<'a> {
             names.join(", "),
             returning.join(", ")
         );
-        let statement = Statement::write(
+        let mut statement = Statement::write(
             "update",
             mask.iter().map(|&i| self.columns[i].name.clone()).collect(),
             changes.iter().map(|r| r.index).collect(),
             &bindings,
         );
+        statement.condition_indexes = indexes;
         Ok(BoundSql {
             sql,
             args: bindings,
