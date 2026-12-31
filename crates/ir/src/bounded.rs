@@ -53,6 +53,19 @@ pub enum ReadBound {
         min_items: u32,
         max_items: u32,
     },
+    /// 每个数组项独立匹配一组完整的无条件唯一键。重复元组不扩行。
+    UniqueSet {
+        items: String,
+        /// 指向查询中访问请求数组的表达式。
+        items_span: SourceSpan,
+        min_items: u32,
+        max_items: u32,
+        /// 按声明键序排列，input 和 input_span 指向同一项内的字段。
+        keys: Vec<UniqueMatch>,
+        group_span: SourceSpan,
+        /// 覆盖整个 some 调用。
+        where_span: SourceSpan,
+    },
     /// 对稳定排序后的全局列表取前几项。即使 limit 为 1 也不推断唯一。
     Limit { limit: u32, span: SourceSpan },
 }
