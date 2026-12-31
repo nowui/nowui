@@ -131,7 +131,7 @@ target/debug/nowui-compiler ../nowui-test/apps/decimals/tsconfig.json src/main.t
 target/debug/nowui-compiler candidate target/decimals.plan.json approved-writes/decimals-scope.json
 ```
 
-只支持 `recovery: null` 的普通集合更新。两例的 `batchUpdate` 均接收 1 至 100 项。主键和旧版本必填，直接赋值列可省略。每项至少提交一列，同批主键不能重复。`optional` 控制缺项，`nullable` 控制显式空值。金额的 `currency` 指同一输入行的币种公开名。合同必须声明该输入，提交时省略币种须由执行端核对原值。日期时间写入、创建、删除、互斥分支和声明回执的命令暂不生成候选。
+只支持 `recovery: null` 的普通集合更新。两例的 `batchUpdate` 均接收 1 至 100 项。主键和旧版本必填，直接赋值列可省略。每项至少提交一列，同批主键不能重复。`optional` 控制缺项，`nullable` 控制显式空值。日期时间输入沿用读取时的四种原类型。金额的 `currency` 指同一输入行的币种公开名。合同必须声明该输入，提交时省略币种须由执行端核对原值。创建、删除、互斥分支和声明回执的命令暂不生成候选。
 
 跨包调用只交付根操作。第一例的 `void` 只确认提交，第二例的 `list` 按原主键升序返回同批键和实际新版本。`diff --scopes` 会核对服务和模型归属、主键与旧版本、赋值列、有效输入限制、币种依赖、恢复声明和读回来源。
 

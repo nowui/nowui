@@ -1013,10 +1013,6 @@ test("命令交付差异区分输入局部限制、主键守卫、写入来源�
   const file = resolve(project, model.span.file)
   const id = name => model.fields.find(f => f.name === name).id
   const source = readFileSync(file, "utf8")
-  writeFileSync(file, source.replace("Field.text({ maxLength: 200, nullable: true, default: null })",
-    "Field.instant({ nullable: true })"))
-  const unsupported = plan(project)
-  candidate(t, unsupported, approval(unsupported, [itemChange]), /items\.memo.*日期时间/)
   writeFileSync(file, source
     .replace(id("itemId"), "a4afded4-7117-4f1a-9522-e37537bb0a52")
     .replace(id("memo"), "53104f1a-1c66-4a40-84b6-e6e7ff30bac2"))
@@ -1024,6 +1020,19 @@ test("命令交付差异区分输入局部限制、主键守卫、写入来源�
   assert.deepEqual(changed.map(c => c.aspect), ["guard", "inputConstraints", "write"])
   assert.equal(changed[0].before[0].fieldId, id("itemId"))
   assert.equal(changed[2].before[1].fieldId, id("memo"))
+})
+
+test("更新输入保留四种日期时间的原类型，缺项与可空分别判断", t => {
+  const { copy, project } = serviceProject(t)
+  const file = join(copy, "modules/inventory/model/item.ts")
+  const source = readFileSync(file, "utf8")
+  for (const kind of ["dateOnly", "timeOnly", "localDateTime", "instant"]) {
+    writeFileSync(file, source.replace("Field.text({ maxLength: 200, nullable: true, default: null })",
+      `Field.${kind}({ nullable: true })`))
+    const updated = plan(project)
+    const [op] = candidate(t, updated, approval(updated, [itemChange])).operations
+    assert.deepEqual(op.input.fields.at(-1), { name: "memo", kind, optional: true, nullable: true })
+  }
 })
 
 test("金额命令的币种别名取自本行输入，换绑与读回键变化留在构建侧", t => {

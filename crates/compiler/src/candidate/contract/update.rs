@@ -53,15 +53,6 @@ fn input<'a>(
             }
         } else {
             command::check_target(model, field, &mapping.span).map_err(|e| e.message)?;
-            if matches!(
-                field.kind,
-                FieldKind::DateOnly
-                    | FieldKind::TimeOnly
-                    | FieldKind::LocalDateTime
-                    | FieldKind::Instant
-            ) {
-                return Err(format!("输入 {path} 的日期时间类型尚未支持客户端更新"));
-            }
             if field.kind == FieldKind::Currency {
                 currencies.insert(field.id.as_str(), name);
             }
