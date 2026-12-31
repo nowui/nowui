@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import type { CalendarKind } from "./calendar.js"
-import type { CursorPage, CursorResult, Field, Filter, Input, Output, Page } from "./client.js"
+import type { Column, CursorPage, CursorResult, Field, Filter, Input, Output, Page } from "./client.js"
 import { commandErrors, isDeclaredError } from "./error-codes.js"
 import { maxBytes, parseBody } from "./json.js"
 import type { Batch, Result } from "./submit.js"
@@ -108,7 +108,7 @@ function enumValues(values: unknown): string[] {
   return values
 }
 
-function fieldOf(value: unknown): Field {
+function fieldOf(value: unknown): Column {
   object(value)
   const name = nameOf(value.name)
   const { kind, nullable } = value
@@ -165,17 +165,39 @@ function checkFields(fields: Field[]) {
   }
 }
 
+function totalsOf(count: unknown, total: unknown): Pick<CursorResult, "count" | "sum"> {
+  object(count)
+  exact(count, "name", "kind", "nullable", "min")
+  check(count.kind === "int64" && count.min === "1" && count.nullable === false, "分组计数需要正长整数")
+  const sum = fieldOf(total)
+  check(sum.kind === "int64" && !sum.nullable, "分组合计需要非空长整数")
+  return {
+    count: { name: nameOf(count.name), kind: "int64", nullable: false, min: "1" },
+    sum: { ...sum, nullable: false }
+  }
+}
+
+function outputFields(input: Input, kind: unknown, fields: unknown[]): Field[] {
+  // 只有无输入的分组键、计数、合计三列列表允许正计数。普通长整数列始终保留完整范围。
+  if (input.kind === "none" && kind === "list" && fields.length === 3) {
+    const [first, second, third] = fields
+    object(second)
+    if (second.min === "1") {
+      const key = fieldOf(first)
+      check(key.kind === "uuid" && !key.nullable, "分组键需要非空 UUID")
+      const { count, sum } = totalsOf(second, third)
+      return [key, count, sum]
+    }
+  }
+  return fields.map(fieldOf)
+}
+
 function cursorResult(value: Record<string, unknown>, input: CursorPage, fields: Field[]): CursorResult {
   exact(value, "kind", "name", "maxItems", "fields", "count", "sum", "preview", "hasMore", "next")
   check(value.kind === "cursorPage" && value.name === "list" && value.maxItems === input.maxPageSize,
     "游标结果形状或页长不符")
-  const { count, preview } = value
-  object(count)
-  exact(count, "name", "kind", "nullable", "min")
-  check(count.kind === "int64" && count.min === "1" && count.nullable === false, "分组计数需要正长整数")
-  const countName = nameOf(count.name)
-  const sum = fieldOf(value.sum)
-  check(sum.kind === "int64" && !sum.nullable, "分组合计需要非空长整数")
+  const { count, sum } = totalsOf(value.count, value.sum)
+  const { preview } = value
   const hasMore = fieldOf(value.hasMore)
   check(hasMore.kind === "boolean" && !hasMore.nullable, "预览标志需要非空布尔值")
   const next = fieldOf(value.next)
@@ -184,15 +206,14 @@ function cursorResult(value: Record<string, unknown>, input: CursorPage, fields:
   object(preview)
   exact(preview, "name", "maxItems", "fields")
   const previewName = nameOf(preview.name)
-  const names = [...fields.map(field => field.name), countName, sum.name, previewName, hasMore.name]
+  const names = [...fields.map(field => field.name), count.name, sum.name, previewName, hasMore.name]
   check(names.length <= 32 && new Set(names).size === names.length, "父行字段名重复或过多")
   check(Array.isArray(preview.fields) && preview.fields.length > 0 && preview.fields.length <= 32, "预览字段数无效")
   const items = preview.fields.map(fieldOf)
   checkFields(items)
   return {
     kind: "cursorPage", name: "list", maxItems: input.maxPageSize, fields,
-    count: { name: countName, kind: "int64", nullable: false, min: "1" },
-    sum: { ...sum, nullable: false },
+    count, sum,
     preview: { name: previewName, maxItems: integer(preview.maxItems, "maxItems", 1, 100), fields: items },
     hasMore: { name: hasMore.name, kind: "boolean", nullable: false },
     next: { name: "next", kind: "text", nullable: true, maxLength: 4096 }
@@ -204,7 +225,7 @@ function outputOf(value: unknown, input: Input): Output {
   const name = nameOf(value.name)
   const { kind } = value
   check(Array.isArray(value.fields) && value.fields.length > 0 && value.fields.length <= 64, "输出字段数无效")
-  const fields = value.fields.map(fieldOf)
+  const fields = outputFields(input, kind, value.fields)
   checkFields(fields)
   if (input.kind === "cursorPage") return cursorResult(value, input, fields)
   if (input.kind === "page") {
