@@ -1,7 +1,7 @@
 mod currency;
 
 use nowui_ir::{Command, Delete, Field, FieldKind, Model, quote_identifier as quote};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tokio_postgres::{Transaction, types::Type};
 
@@ -9,8 +9,9 @@ use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
     admission::Admission,
+    command_result::Pending,
     db::{Bindings, BoundSql, TRANSACTION_TIME, json_value},
-    decimal, field, input, model, output,
+    decimal, field, input, model,
     trace::Statement,
 };
 
@@ -30,16 +31,18 @@ pub(super) struct Write {
     pub expected: Vec<Change>,
 }
 
-pub(super) struct Batch {
+pub(super) struct Batch<'a> {
     currency: Option<currency::Read>,
     groups: Vec<Write>,
+    pub(super) result: Option<Pending<'a>>,
 }
 
-impl Batch {
-    pub(super) fn new(groups: Vec<Write>) -> Self {
+impl<'a> Batch<'a> {
+    pub(super) fn new(groups: Vec<Write>, result: Option<Pending<'a>>) -> Self {
         Self {
             currency: None,
             groups,
+            result,
         }
     }
 
@@ -51,12 +54,6 @@ impl Batch {
             .chain(self.groups.into_iter().map(|group| group.query))
             .collect()
     }
-}
-
-pub(super) struct Created<'a> {
-    pub result: &'a str,
-    pub key: &'a str,
-    pub ids: Vec<uuid::Uuid>,
 }
 
 struct Update<'a> {
@@ -113,16 +110,22 @@ impl<'a> Update<'a> {
         })
     }
 
-    fn groups(
+    fn groups<'c>(
         &self,
-        cmd: &Command,
+        cmd: &'c Command,
         grant: &Grant,
         items: &[&str],
         trace: &mut Trace,
-    ) -> Result<Groups> {
+    ) -> Result<(Groups, Option<Pending<'c>>)> {
         let allowed = grant.keys(self.model)?;
         allow(&grant.filter, self.model, self.key)?;
         allow(&grant.filter, self.model, self.version)?;
+        // 写入资格不能代替读回。读回只涉及同一组已核权的原主键。
+        if cmd.result.is_some() {
+            allow(&grant.read, self.model, self.key)?;
+            allow(&grant.read, self.model, self.version)?;
+            allow(&grant.order, self.model, self.key)?;
+        }
         let mut seen = HashSet::new();
         let mut prepare = |index, raw: &str| {
             let input::Object(mut row) = input::object(raw)?;
@@ -164,14 +167,22 @@ impl<'a> Update<'a> {
             Ok((mask, change))
         };
         let mut groups = Groups::new();
+        let mut keys = Vec::new();
         for (index, raw) in items.iter().enumerate() {
             let (mask, change) = prepare(index, raw).inspect_err(|e| trace.item_error(index, e))?;
+            if cmd.result.is_some() {
+                keys.push(change.key);
+            }
             groups.entry(mask).or_default().push(change);
             if groups.len() > MAX_GROUPS {
                 return Err(Error::Limit);
             }
         }
-        Ok(groups)
+        let result = cmd
+            .result
+            .as_deref()
+            .map(|spec| Pending::new(spec, keys, items.len()));
+        Ok((groups, result))
     }
 
     fn statement(&self, mask: &[usize], changes: &[Change]) -> Result<BoundSql> {
@@ -225,19 +236,13 @@ impl<'a> Update<'a> {
     }
 }
 
-impl Created<'_> {
-    fn encode(self) -> Result<Vec<u8>> {
-        let keys: Vec<_> = self
-            .ids
-            .into_iter()
-            .map(|id| json!({(self.key):id.to_string()}))
-            .collect();
-        output::encode(&json!({(self.result):keys}))
-    }
-}
-
 impl Write {
-    async fn apply(self, tx: &Transaction<'_>, trace: &mut Trace) -> Result<()> {
+    async fn apply(
+        self,
+        tx: &Transaction<'_>,
+        trace: &mut Trace,
+        mut result: Option<&mut Pending<'_>>,
+    ) -> Result<()> {
         let query = self.query;
         trace.record(query.statement);
         trace.driver_call_count += 1;
@@ -252,12 +257,16 @@ impl Write {
         for row in rows {
             let id: uuid::Uuid = row.try_get(0)?;
             let original = expected.remove(&id).ok_or(Error::Conflict)?;
-            if row.try_get::<_, i64>(1)? != original.version
+            let version: i64 = row.try_get(1)?;
+            if version != original.version
                 || row.try_get::<_, Value>(2)?.as_array() != Some(&original.values)
             {
                 return Err(Error::Conflict);
             }
             statement.matched_indexes.push(original.index);
+            if let Some(pending) = result.as_deref_mut() {
+                pending.record(original.index, id, version);
+            }
         }
         statement.matched_indexes.sort_unstable();
         if !expected.is_empty() {
@@ -268,15 +277,15 @@ impl Write {
 }
 
 impl Api {
-    pub(super) fn updates(
+    pub(super) fn updates<'a>(
         &self,
-        cmd: &Command,
+        cmd: &'a Command,
         grant: &Grant,
         items: &[&str],
         trace: &mut Trace,
-    ) -> Result<Batch> {
+    ) -> Result<Batch<'a>> {
         let update = Update::new(model(&self.plan, &cmd.model)?, cmd)?;
-        let groups = update.groups(cmd, grant, items, trace)?;
+        let (groups, result) = update.groups(cmd, grant, items, trace)?;
         let currency = update.currency_read(grant, &groups)?;
         let mut writes = Vec::new();
         for (mask, mut changes) in groups {
@@ -293,6 +302,7 @@ impl Api {
         Ok(Batch {
             currency,
             groups: writes,
+            result,
         })
     }
 
@@ -358,12 +368,15 @@ impl Api {
 
     pub(super) async fn write(
         &self,
-        batch: Batch,
-        result: Option<Created<'_>>,
+        batch: Batch<'_>,
         admission: &Admission,
         trace: &mut Trace,
     ) -> Result<Option<Vec<u8>>> {
-        let Batch { currency, groups } = batch;
+        let Batch {
+            currency,
+            groups,
+            mut result,
+        } = batch;
         if groups.is_empty() || groups.len() > MAX_GROUPS {
             return Err(Error::Limit);
         }
@@ -378,12 +391,12 @@ impl Api {
             }
             for group in groups {
                 admission.check(trace)?;
-                group.apply(&tx, trace).await?;
+                group.apply(&tx, trace, result.as_mut()).await?;
             }
             let response = match result {
-                Some(created) => {
-                    let count = created.ids.len();
-                    (Some(created.encode()?), count)
+                Some(pending) => {
+                    let (bytes, count) = pending.check(trace)?;
+                    (Some(bytes), count)
                 }
                 None => (None, 0),
             };

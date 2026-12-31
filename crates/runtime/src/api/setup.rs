@@ -5,8 +5,8 @@ use super::{
 };
 use nowui_ir::{
     Action, AggregateOrderKind, AggregateQuery, ApiPlan, Assignment, BoundedQuery, Command,
-    Direction, Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Operation, Operator,
-    OrderBy, Page, Projection, ReadBound, VariantCommand, quote_identifier as quote,
+    CommandResult, Direction, Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Operation,
+    Operator, OrderBy, Page, Projection, ReadBound, VariantCommand, quote_identifier as quote,
 };
 use serde_json::{Value, value::RawValue};
 use std::collections::HashSet;
@@ -138,11 +138,58 @@ fn validate_bound(table: &Model, query: &BoundedQuery) -> Result<()> {
     Ok(())
 }
 
+// 当前命令只交付直接取自目标行的主键，更新还须交付同一行的实际新版本。
+fn validate_result(
+    table: &Model,
+    result: &CommandResult,
+    required: u32,
+    version: Option<&str>,
+) -> Result<()> {
+    if !valid_name(&result.name)
+        || !(required..=input::MAX_ITEMS as u32).contains(&result.max_items)
+        || !valid_projection(&result.projection, &[])
+    {
+        return Err(Error::Plan);
+    }
+    let key = primary_key(table)?;
+    let direct =
+        |reference: &nowui_ir::FieldRef| reference.model == table.name && reference.via.is_none();
+    if key.nullable || result.projection.iter().any(|p| !direct(&p.field)) {
+        return Err(Error::Plan);
+    }
+    let fields = &result.projection;
+    let valid = match (version, &result.order_by, &result.read_back) {
+        (None, None, None) => {
+            matches!(fields.as_slice(), [id] if id.name == key.name && id.field.field == key.name)
+        }
+        (Some(version), Some(order), Some(_)) => {
+            fields.len() == 2
+                && fields.iter().any(|p| p.field.field == key.name)
+                && fields.iter().any(|p| p.field.field == version)
+                && !super::field(table, version)?.nullable
+                && direct(&order.field)
+                && order.field.field == key.name
+                && order.direction == Direction::Asc
+        }
+        _ => false,
+    };
+    if !valid {
+        return Err(Error::Plan);
+    }
+    Ok(())
+}
+
 fn validate_update(plan: &ApiPlan, op: &Operation, cmd: &Command) -> Result<()> {
     let target = action_model(plan, op, &cmd.model)?;
     validate_versioned_batch(target, cmd.min_items, cmd.max_items, &cmd.key, &cmd.version)?;
     if !(1..=32).contains(&cmd.set.len()) {
         return Err(Error::Plan);
+    }
+    if let Some(result) = &cmd.result {
+        if !op.service_calls.is_empty() || cmd.recovery.is_some() {
+            return Err(Error::Plan);
+        }
+        validate_result(target, result, cmd.max_items, Some(&cmd.version.field))?;
     }
     super::write::validate(target, cmd)
 }
@@ -166,6 +213,7 @@ fn validate_variant(plan: &ApiPlan, op: &Operation, spec: &VariantCommand) -> Re
             || branch.name == "__proto__"
             || cmd.items.is_empty()
             || cmd.recovery.is_some()
+            || cmd.result.is_some()
             || cmd.set.len() != 1
         {
             return Err(Error::Plan);
@@ -427,7 +475,15 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                     return Err(Error::Plan);
                 }
             }
-            Action::Create(c) => super::create::validate(plan, c)?,
+            Action::Create(c) => {
+                if !op.service_calls.is_empty() {
+                    return Err(Error::Plan);
+                }
+                let parent = action_model(plan, op, &c.parent.model)?;
+                action_model(plan, op, &c.child.model)?;
+                validate_result(parent, &c.result, c.parent.max_items, None)?;
+                super::create::validate(plan, c)?;
+            }
             Action::Delete(c) => {
                 let target = model(plan, &c.model)?;
                 validate_versioned_batch(target, c.min_items, c.max_items, &c.key, &c.version)?;
