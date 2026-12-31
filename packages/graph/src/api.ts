@@ -1,5 +1,6 @@
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
+import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { count, list, record, text } from "./evidence.js"
 import { consumers } from "./grouped.js"
 import { maxRoots, page, spanKey, type Page } from "./locations.js"
@@ -11,6 +12,7 @@ export interface ApiQuery {
   revision: string
   buildId: string
   targetDigest?: string
+  candidate?: CandidateRoot
   roots: readonly ((
     | { operationId: string; traceId?: string; inputPath?: readonly number[] }
     | { serviceId: string }
@@ -55,6 +57,7 @@ type ApiResult =
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
+      candidate?: CandidateProjection
       execution: ReturnType<typeof execution>
       protection: Verification
     })
@@ -65,12 +68,13 @@ export class ApiGraph {
   readonly #buildId: string
   readonly #maxRequestBytes: number
   readonly #assembly: ReturnType<typeof assembly>
+  readonly #candidate?: ReturnType<typeof candidateIndex>
   readonly #models = new Map<string, ReturnType<typeof model>>()
   readonly #dependencies = new Map<string, ReturnType<typeof model>[]>()
   readonly #operations = new Map<string, Operation>()
   readonly #positions = new Map<string, Site[]>()
 
-  constructor(plan: unknown) {
+  constructor(plan: unknown, candidateCheck?: unknown) {
     const data = record(plan)
     this.#revision = text(data.revision)
     this.#buildId = text(data.buildId)
@@ -165,6 +169,9 @@ export class ApiGraph {
     for (const { group, member } of this.#assembly.members.values()) {
       if (group.selectedAt && !this.#operations.has(member.id)) throw new Error("已选用的操作缺少执行计划")
     }
+    if (candidateCheck !== undefined) {
+      this.#candidate = candidateIndex(data, candidateCheck, application.id, this.#operations)
+    }
   }
 
   #bind(site: Site, ...spans: (SourceSpan | undefined)[]) {
@@ -178,7 +185,7 @@ export class ApiGraph {
     }
   }
 
-  query({ revision, buildId, targetDigest, roots }: ApiQuery, traces: Iterable<unknown> = [], reports: Iterable<unknown> = []) {
+  query({ revision, buildId, targetDigest, roots, candidate }: ApiQuery, traces: Iterable<unknown> = [], reports: Iterable<unknown> = []) {
     if (!Array.isArray(roots) || !roots.length || roots.length > maxRoots) {
       throw new RangeError(`一次查询需要 1 到 ${maxRoots} 个起点`)
     }
@@ -186,6 +193,9 @@ export class ApiGraph {
     const verifications = new Set<string>()
     if (text(revision) === this.#revision && text(buildId) === this.#buildId) {
       for (const root of roots) {
+        if ((this.#candidate || candidate !== undefined) && (!("operationId" in root) || "traceId" in root)) {
+          throw new Error("候选查询只按根操作追溯静态来源，执行记录请独立核对")
+        }
         const keys = ["operationId", "serviceId", "span", "moduleId", "modelId"]
         if (keys.filter(key => key in root).length !== 1) throw new Error("请指定一个操作、Service、模型、包或源码位置")
         if ("traceId" in root && !("operationId" in root)) throw new Error("核对追踪号需要根操作身份")
@@ -236,6 +246,17 @@ export class ApiGraph {
         if (!part) return stale
         return { kind: "sites" as const, sites: part.items, ...part.next }
       }
+      let projection: CandidateProjection | undefined
+      if (this.#candidate || candidate !== undefined) {
+        const checked = this.#candidate
+        if (!checked || !candidate || candidate.candidateId !== checked.identity.candidateId ||
+          candidate.consumerProjectId !== checked.identity.consumerProjectId || candidate.target !== checked.identity.target) {
+          return { kind: "gap", reason: "candidate-mismatch" }
+        }
+        const selected = checked.links.get(root.operationId)
+        if (!selected) return { kind: "gap", reason: "operation-not-in-candidate" }
+        projection = { status: "candidate-only", ...checked.identity, ...selected }
+      }
       const membership = this.#assembly.members.get(text(root.operationId))
       if (!membership) return { kind: "gap" as const, reason: "operation-not-found" }
       if (!membership.group.selectedAt) {
@@ -257,11 +278,12 @@ export class ApiGraph {
       }
       // 只固定该起点所依赖的观察。追加其他追踪号不会使此前的结果过期。
       const verified = verify()
-      const part = verifiedPage(entry.uses, root.offset, [revision, buildId, "operation", root.operationId,
-        root.traceId, root.inputPath, targetDigest, observed], verified, events)
+      const basis = [revision, buildId, "operation", root.operationId, root.traceId, root.inputPath, targetDigest, observed]
+      if (this.#candidate) basis.push(this.#candidate.evidenceId)
+      const part = verifiedPage(entry.uses, root.offset, basis, verified, events)
       if (!part) return stale
       return { kind: "operation" as const, membership, ...entry, uses: part.items,
-        execution: observed, protection: part.protection, ...part.next }
+        ...(projection && { candidate: projection }), execution: observed, protection: part.protection, ...part.next }
     })
     return structuredClone({
       revision: this.#revision, buildId: this.#buildId, maxRequestBytes: this.#maxRequestBytes,

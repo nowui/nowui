@@ -4,12 +4,15 @@ import { open } from "node:fs/promises"
 import { parseArgs } from "node:util"
 import { ApiGraph, SourceGraph } from "./index.js"
 import { count, flag, list, record, text } from "./evidence.js"
+import { digest } from "./locations.js"
 
 const usage = [
   "nowui lint --tsconfig <文件> --entry <入口> --revision <版本> [--edits <草稿 JSON>]",
   "nowui lint --api --tsconfig <文件> --entry <入口>",
+  "nowui lint --plan <编译计划> --scope <独立批准范围> --candidate <实际候选>",
   "nowui graph --facts <SourceFacts 文件> --query <JSON>",
   "nowui graph --plan <ApiPlan 文件> [--traces <服务端 JSONL>] [--reports <核对报告 JSONL>] --query <JSON>",
+  "nowui graph --plan <编译计划> --candidate-check <候选核对结果> --query <JSON>",
 ]
 
 function required(value: string | undefined, name: string): string {
@@ -63,6 +66,35 @@ function lintApi(tsconfig: string, entry: string) {
   return { scope: "api", complete: false, kind, diagnostics, truncated, omitted }
 }
 
+// 仅在构建侧调用正式的候选投影。Graph 离线复核这次核对的输入，不启动编译器。
+async function lintCandidate(planPath: string, scopePath: string, candidatePath: string) {
+  const plan = await readArtifact(planPath)
+  const scope = await readArtifact(scopePath)
+  const actual = await readArtifact(candidatePath)
+  const result = spawnSync("nowui-compiler", ["candidate", planPath, scopePath], {
+    encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000,
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0 || result.stderr) {
+    process.exitCode = 2
+    return { scope: "candidate", kind: result.status === 2 ? "configuration" : "tool",
+      complete: false, diagnostics: [], error: result.stderr.trim() || "正式候选检查未完成" }
+  }
+  if (await readArtifact(planPath) !== plan || await readArtifact(scopePath) !== scope ||
+    await readArtifact(candidatePath) !== actual) {
+    throw new Error("核对期间编译计划、批准范围或候选发生了变化")
+  }
+  if (result.stdout !== actual.trim()) {
+    process.exitCode = 1
+    return { scope: "candidate", kind: "mismatch", complete: false, diagnostics: [],
+      error: "实际候选与本次编译计划、批准范围生成的正式候选不一致" }
+  }
+  const approval = record(parseJson(scope))
+  const candidate = record(parseJson(result.stdout))
+  return { scope: "candidate", complete: true, diagnostics: [], approval, candidate,
+    evidenceId: digest([parseJson(plan), approval, candidate]) }
+}
+
 function failedCheck(scope: string, error: unknown) {
   process.exitCode = 2
   return {
@@ -77,8 +109,14 @@ async function lint(args: string[]) {
     options: {
       tsconfig: { type: "string" }, entry: { type: "string" },
       revision: { type: "string" }, api: { type: "boolean" }, edits: { type: "string" },
+      plan: { type: "string" }, scope: { type: "string" }, candidate: { type: "string" },
     },
   })
+  if (values.plan !== undefined || values.scope !== undefined || values.candidate !== undefined) {
+    if (values.api || values.tsconfig !== undefined || values.entry !== undefined ||
+      values.revision !== undefined || values.edits !== undefined) throw new Error("候选核对仅接收计划、批准范围和实际候选")
+    return lintCandidate(required(values.plan, "plan"), required(values.scope, "scope"), required(values.candidate, "candidate"))
+  }
   const tsconfig = required(values.tsconfig, "tsconfig")
   const entry = required(values.entry, "entry")
   if (values.api) {
@@ -109,6 +147,7 @@ async function graph(args: string[]) {
     args,
     options: {
       facts: { type: "string" }, plan: { type: "string" },
+      "candidate-check": { type: "string" },
       traces: { type: "string" }, reports: { type: "string" }, query: { type: "string" },
     },
   })
@@ -117,12 +156,15 @@ async function graph(args: string[]) {
   const query = parseJson(input)
   if (values.plan) {
     if (values.facts) throw new Error("请仅选用一种编译产物")
-    const index = new ApiGraph(parseJson(await readArtifact(values.plan)))
+    const checked = values["candidate-check"]
+    if (checked !== undefined && (values.traces || values.reports)) throw new Error("候选不能与执行记录或准入报告混用")
+    const index = new ApiGraph(parseJson(await readArtifact(values.plan)),
+      checked === undefined ? undefined : parseJson(await readArtifact(required(checked, "candidate-check"))))
     const logs = values.traces ? await readArtifact(values.traces) : ""
     const reports = values.reports ? await readArtifact(values.reports) : ""
     return index.query(query, records(logs), records(reports))
   }
-  if (values.traces || values.reports) throw new Error("查询执行记录或核对报告需要 --plan")
+  if (values.traces || values.reports || values["candidate-check"] !== undefined) throw new Error("查询候选、执行记录或核对报告需要 --plan")
   const facts = parseJson(await readArtifact(required(values.facts, "facts")))
   return new SourceGraph(facts).query(query)
 }
@@ -137,7 +179,8 @@ async function main() {
     try {
       return await lint(args)
     } catch (error) {
-      return failedCheck(args.includes("--api") ? "api" : "source", error)
+      const candidate = args.some(arg => /^--(plan|scope|candidate)(=|$)/.test(arg))
+      return failedCheck(candidate ? "candidate" : args.includes("--api") ? "api" : "source", error)
     }
   }
   if (command === "graph") return graph(args)
