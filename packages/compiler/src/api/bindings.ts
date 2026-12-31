@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { relative, sep } from "node:path"
+import { isAbsolute, relative, sep } from "node:path"
 import * as ts from "typescript/ast"
 import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
 import type { SourceSpan } from "../facts.js"
@@ -7,12 +7,23 @@ import { batches, projectFiles } from "../symbols.js"
 
 export function location(node: ts.Node): SourceSpan {
   const source = node.getSourceFile()
-  const root = roots.get(source)
-  if (!root) throw new Error("缺少当前程序的源码根目录")
-  return { file: relative(root, source.fileName).split(sep).join("/"), start: node.getStart(), end: node.end }
+  const file = paths.get(source)
+  if (!file) throw new Error("缺少当前程序的源码路径")
+  return { file, start: node.getStart(), end: node.end }
 }
 
-const roots = new WeakMap<ts.SourceFile, string>()
+const paths = new WeakMap<ts.SourceFile, string>()
+
+function checkComments(source: ts.SourceFile, file: string) {
+  if (!/@ts-/i.test(source.text)) return
+  const scanner = ts.createScanner(false, source.languageVariant, source.text)
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFile; token = scanner.scan()) {
+    if (token !== ts.SyntaxKind.SingleLineCommentTrivia && token !== ts.SyntaxKind.MultiLineCommentTrivia) continue
+    if (!/@ts-(?:nocheck|ignore|expect-error)\b/i.test(scanner.getTokenText())) continue
+    const { line, character } = source.getLineAndCharacterOfPosition(scanner.getTokenStart())
+    throw new Error(`${file}:${line + 1}:${character + 1} API 声明不能通过注释跳过类型检查`)
+  }
+}
 
 export function fail(node: ts.Node, message: string): never {
   const span = location(node)
@@ -66,7 +77,9 @@ export class Bindings {
     const { program, checker } = this.project
     const files = await projectFiles(root, this.project)
     const hash = createHash("sha256")
-    hash.update(JSON.stringify(program.getCompilerOptions()).replaceAll(root, "."))
+    // 相同源码在不同检出目录构建，不能因为绝对路径不同而改变版本。
+    hash.update(JSON.stringify(program.getCompilerOptions(), (_, value) =>
+      typeof value === "string" && isAbsolute(value) ? relative(root, value).split(sep).join("/") : value))
     const aliases = new Map<Binding, Promise<Binding>>()
     const original = (symbol: Binding) => {
       if (!(symbol.flags & SymbolFlags.Alias)) return symbol
@@ -82,7 +95,8 @@ export class Bindings {
     const declarations: (ts.ClassDeclaration | ts.VariableStatement)[] = []
     const names = new Set<string>()
     for (const { file, source } of files.values()) {
-      roots.set(source, root)
+      paths.set(source, file)
+      checkComments(source, file)
       hash.update(JSON.stringify([file, source.text]))
       check(!source.isDeclarationFile && file.endsWith(".ts") && !file.startsWith("../"), source, "API 只支持工程内的 .ts 源码")
       for (const nodes of batches(source)) {
@@ -98,6 +112,7 @@ export class Bindings {
 
       for (const statement of source.statements) {
         if (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) {
+          if (ts.isImportDeclaration(statement)) check(statement.importClause, statement, "不支持仅用于副作用的导入")
           const specifier = statement.moduleSpecifier
           if (!specifier) continue
           check(ts.isStringLiteral(specifier) && !statement.attributes, statement, "不支持动态模块或导入属性")

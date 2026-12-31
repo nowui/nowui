@@ -52,6 +52,9 @@ pub fn models(input: &[input::Model], ids: &mut HashSet<String>) -> Result<Vec<M
     let mut tables = HashSet::new();
     let mut result = Vec::new();
     for model in input {
+        if model.fields.len() >= 64 {
+            return Err(error(&model.span, "模型包含系统版本在内最多支持 64 列"));
+        }
         let id = register(ids, &model.id, &model.span)?;
         let table = physical_name(&model.name, &model.span)?;
         if !tables.insert(table.clone()) {
@@ -62,6 +65,12 @@ pub fn models(input: &[input::Model], ids: &mut HashSet<String>) -> Result<Vec<M
         let mut primary_keys = 0;
         for field in &model.fields {
             let column = physical_name(&field.name, &field.span)?;
+            if field.max_length.is_some_and(|max| max > 4096) {
+                return Err(error(
+                    &field.span,
+                    "当前执行目标最多支持 4096 字符的文本字段",
+                ));
+            }
             if !columns.insert(column.clone()) {
                 return Err(error(&field.span, "列名冲突或覆盖系统字段 version"));
             }
