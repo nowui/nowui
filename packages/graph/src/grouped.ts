@@ -82,8 +82,8 @@ export function aggregateQuery(action: Record<string, unknown>, owner: Model) {
   const projection = record(action.aggregate)
   const key = directField(projection.key, owner, "action.aggregate.key", "aggregate")
   const sum = directField(projection.sum, owner, "action.aggregate.sum", "aggregate")
-  if (key.field.kind !== "reference" || key.field.nullable || sum.field.kind !== "integer" || sum.field.nullable) {
-    throw new Error("当前合计需要同一模型的非空外键和非空整数")
+  if (key.field.kind !== "reference" || key.field.nullable || sum.field.kind !== "integer") {
+    throw new Error("当前合计需要同一模型的非空外键和普通整数")
   }
   sum.output = publicName(projection.sumName)
   const keyName = publicName(action.keyName)
@@ -97,18 +97,19 @@ export function aggregateQuery(action: Record<string, unknown>, owner: Model) {
     if (term.kind !== kind || term.direction !== direction) throw new Error("合计降序后须按原分组键升序排列")
     const source = kind === "sum" ? sum : key
     return {
-      role: "order", path: `action.orderBy[${index}]`, field: source.field, direction,
+      role: "order", permission: "order", path: `action.orderBy[${index}]`, field: source.field, direction,
+      ...(source.field.nullable && { nulls: "last" }),
       span: location(term.span), reference: source.span, orderSource: source.path,
     }
   }
   const limit = count(action.limit)
   const resultMaxItems = count(action.resultMaxItems)
   if (!limit || limit > resultMaxItems || resultMaxItems > 100) throw new Error("合计限量与列表容量不符")
-  // 计数来自获准且通过筛选的行集合，不能虚构一列作为计数来源。
-  const integer = { kind: "int64", nullable: false, encoding: "decimal-string" } as const
+  // 计数覆盖本组所有入选行。即使合计列全空，组内仍有行，只有合计会为空。
+  const integer = { kind: "int64", encoding: "decimal-string" } as const
   const keyOutput = { fieldId: key.field.id, name: keyName, span: read.span }
-  const countOutput = { ...integer, name: publicName(projection.countName), span: location(action.countSpan) }
-  const sumOutput = { ...integer, fieldId: sum.field.id, name: sum.output, span: sum.span }
+  const countOutput = { ...integer, nullable: false, name: publicName(projection.countName), span: location(action.countSpan) }
+  const sumOutput = { ...integer, nullable: sum.field.nullable, fieldId: sum.field.id, name: sum.output, span: sum.span }
   const extrema = extremumUses(action.extrema, owner, [keyOutput, countOutput, sumOutput])
   const aggregate = {
     rowModelId: owner.origin.id, whereSpan: location(action.whereSpan), groupSpan: location(projection.span),
@@ -180,6 +181,7 @@ export function grouped(action: Record<string, unknown>, parent: Model, child: M
   const preview = record(action.preview)
   const groupKey = direct(aggregate.key, child, "action.aggregate.key", "aggregate", ["groupTotals"])
   const sum = direct(aggregate.sum, child, "action.aggregate.sum", "aggregate", ["groupTotals"])
+  if (sum.field.kind !== "integer" || sum.field.nullable) throw new Error("组内预览的合计只支持非空普通整数")
   sum.output = text(aggregate.sumName)
   const previewKey = direct(preview.key, child, "action.preview.key", "join", ["groupPreview"])
   if (groupKey.field !== foreign.field || previewKey.field !== foreign.field) {

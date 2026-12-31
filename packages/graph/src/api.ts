@@ -292,7 +292,7 @@ export class ApiGraph {
         const site: FieldSite = { role: "use", operation: op, use }
         const branch = use.branchIndex === undefined ? undefined : entry.variant?.branches[use.branchIndex]
         const pageInput = op.kind === "query" && use.role === "filter" && use.input !== undefined
-        const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery")
+        const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery" || totals)
         const via = use.join?.projection ? use.join : undefined
         const aggregated = totals && use.role === "aggregate"
         if (via || aggregated || use.field.system || pageInput || sorted || use.inputConstraint ||

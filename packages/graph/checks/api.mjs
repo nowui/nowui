@@ -808,6 +808,8 @@ test("从分组结果和预览取值位置反查共享条件、分组键、汇�
   assert.deepEqual(op.uses.filter(use => use.role === "aggregate").map(use => use.reference),
     [aggregate.key.span, aggregate.sum.span])
   assert.equal(op.execution.reason, "no-trace-requested")
+  aggregate.sum.field = "adjustment"
+  assert.throws(() => new ApiGraph(plan), /组内预览的合计/)
 })
 
 test("分组缺失错误仅代表同版声明和失败位置，拒绝非法名称和框架保留码", () => {
@@ -951,6 +953,30 @@ test("全局前几组的排序复用同一合计与键，计数只追溯通过�
     [["itemCount", "int64", false, "decimal-string"], ["totalQuantity", "int64", false, "decimal-string"]])
 })
 
+test("可空整数合计沿用原列，排序空值在后，计数仍覆盖全部入选行", async () => {
+  await using dir = await mkdtempDisposable(join(target, "nullable-sum-"))
+  const inventory = copyInventory(dir.path, "apps/totals")
+  const source = join(inventory, "api/web/item/top-groups.ts")
+  writeFileSync(source, read(source).replaceAll("totalQuantity", "totalAdjustment")
+    .replace("Field.sum(Item.fields.quantity)", "Field.sum(Item.fields.adjustment)"))
+  const plan = compile(join(dir.path, "apps/totals"))
+  const { id: operationId, action } = plan.operations[0]
+  const [op, atSum, atCount] = query(plan, { operationId },
+    { span: action.aggregate.sum.span }, { span: action.countSpan }).results
+  const { count, sum, rowModelId: modelId } = op.aggregate
+  assert.deepEqual([sum.name, sum.kind, sum.nullable, sum.encoding], ["totalAdjustment", "int64", true, "decimal-string"])
+  assert.equal(count.nullable, false)
+  assert.deepEqual(atCount.sites.flatMap(s => s.use ? [s.use.field.name] : []), ["enabled", "quantity", "groupId"])
+  const [field] = query(plan, { modelId, fieldId: sum.fieldId }).results
+  const aggregate = field.aggregateSites[0].use
+  const order = field.orderSites[0].use
+  assert.deepEqual(atSum.sites.map(s => s.use), [aggregate, order])
+  assert.deepEqual([aggregate.field.name, aggregate.permission, order.permission], ["adjustment", "aggregate", "order"])
+  assert.deepEqual([order.orderSource, order.direction, order.nulls], [aggregate.path, "desc", "last"])
+  assert.deepEqual(order.span, action.orderBy[0].span)
+  assert.equal(op.execution.reason, "no-trace-requested")
+})
+
 test("合计候选按实际限量交付组键、正计数和有符号合计，只读取贡献行", async () => {
   await using dir = await mkdtempDisposable(join(target, "totals-"))
   const plan = compile(join(sample, "apps/totals"))
@@ -999,6 +1025,10 @@ test("合计候选按实际限量交付组键、正计数和有符号合计，�
     altered.evidenceId = digest([plan, altered.approval, altered.candidate])
     assert.throws(() => new ApiGraph(plan, altered), /候选/)
   }
+  // 即便公开名称不变，也不能把另一列的可空合计沿用为非空候选。
+  action.aggregate.sum.field = "adjustment"
+  check.evidenceId = digest([plan, check.approval, check.candidate])
+  assert.throws(() => new ApiGraph(plan, check), /可空合计/)
 })
 
 test("同一列的最小值和最大值各有来源和聚合用途，不能沿用只含计数与合计的候选", async () => {
