@@ -562,6 +562,7 @@ test("跨包更新按根命令查原项、匹配条件与可选赋值，普通�
     { serviceId: service.serviceId }, { operationId: service.serviceId }, ...positions.map(span => ({ span }))).results
   assert.equal(op.batch.recovery, null)
   assert.equal(op.batch.minItems, 1)
+  assert.ok(!("result" in op))
   assert.equal(op.membership.group.module.id, command.moduleId)
   assert.notEqual(service.moduleId, command.moduleId)
   assert.equal(callers.sites[0].operation.id, command.id)
@@ -587,14 +588,21 @@ test("独立写入应用从按原项展开和返回位置查到生成键，删�
   const plan = compile(root)
   const create = plan.operations.find(op => op.action.kind === "create")
   const remove = plan.operations.find(op => op.action.kind === "delete")
-  const [insert, foreign, result, deletion] = query(plan, { operationId: create.id },
-    { span: create.action.sites.parentKey }, { span: create.action.sites.result }, { operationId: remove.id }).results
+  const { span, returnSpan, projection } = create.action.result
+  const [insert, foreign, deletion, ...positions] = query(plan, { operationId: create.id },
+    { span: create.action.sites.parentKey }, { operationId: remove.id }, { span }, { span: returnSpan },
+    { span: projection[0].span }, { span: projection[0].field.span }).results
   assert.equal(insert.creation.maxTotalItems, 100)
   const key = insert.uses.find(use => use.path === "action.parent.key").field
   assert.equal(foreign.sites.find(site => site.use?.join).use.keySource.id, key.id)
-  assert.equal(result.sites.find(site => site.use?.role === "read").use.field.id, key.id)
+  assert.deepEqual(insert.result, { name: "groups", order: "parentInput", maxItems: 100, span, returnSpan })
+  assert.ok(!("result" in insert.creation.sites))
+  const [output] = insert.uses.filter(use => use.role === "read")
+  assert.deepEqual([output.output, output.field.id, output.permission], ["groupId", key.id, "read"])
+  for (const { sites } of positions) {
+    assert.deepEqual(sites.find(site => site.use?.role === "read").use, output)
+  }
   assert.ok(insert.uses.filter(use => use.role === "write").every(use => use.permission === "write"))
-  assert.equal(insert.uses.find(use => use.path === "action.result").permission, "read")
   const defaults = insert.uses.filter(use => use.input?.optional).map(({ field }) => [field.name, field.createDefault])
   assert.deepEqual(Object.fromEntries(defaults), { enabled: true, memo: null, adjustment: 0, reviewed: false })
   checkOptionalWrites(plan, insert, root, "entry.child.")
@@ -622,6 +630,8 @@ test("独立写入应用从按原项展开和返回位置查到生成键，删�
     assert.ok(read(join(root, file)).slice(start, end).trim())
   }
   assert.equal(insert.execution.reason, "no-trace-requested")
+  projection[0].name = "another"
+  assert.throws(() => new ApiGraph(plan), /公开名称/)
 })
 
 test("互斥更新从判别条件和声明键查到本支的整组赋值，必填与可空分开", () => {
@@ -662,6 +672,9 @@ test("互斥更新从判别条件和声明键查到本支的整组赋值，必�
       assert.deepEqual(result.sites.filter(s => s.role === "use").map(s => s.use), uses)
     }
   }
+  command.action.branches[1].command.result = plan.operations.find(op => op.action.kind === "create").action.result
+  assert.throws(() => new ApiGraph(plan), /不支持返回结果/)
+  delete command.action.branches[1].command.result
   command.action.branches[1].command.recovery = "receipt"
   assert.throws(() => new ApiGraph(plan), /回执/)
 })
@@ -851,7 +864,7 @@ test("普通小数保留位数，两笔金额按同一币种查投影别名、�
   assert.deepEqual([command.batch.minItems, command.batch.maxItems, command.batch.recovery], [1, 100, null])
   const [primary, old, firstWrite, secondWrite, codeWrite] = command.uses
   assert.deepEqual([primary.field.id, old.field.id], [key.field.id, version.field.id])
-  assert.deepEqual(command.uses.map(use => [use.permission, use.input.optional]), [
+  assert.deepEqual(command.uses.filter(use => !use.resultName).map(use => [use.permission, use.input.optional]), [
     ["filter", false], ["filter", false], ["write", true], ["write", true], ["write", true],
   ])
   assert.equal(snippet(codeWrite.input.span), "item.currencyCode")
@@ -912,6 +925,75 @@ test("普通小数保留位数，两笔金额按同一币种查投影别名、�
   reject(m => m.fields[0].column = "created_at", /系统字段/)
   reject((m, action) => action.version.field = "updatedAt", /旧版本/)
   reject((m, action) => action.set[0].field = "createdAt", /系统字段/)
+})
+
+test("更新结果从返回、主键收集、读回和排序位置反查同版键与新版本", () => {
+  const root = join(sample, "apps/decimals")
+  const plan = compile(root)
+  const { id, action } = plan.operations.find(op => op.action.kind === "command")
+  const [op] = query(plan, { operationId: id }).results
+  const { name, span, returnSpan, maxItems, order, readBack } = op.result
+  const source = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  assert.deepEqual([name, maxItems, order, source(span), source(returnSpan)],
+    ["list", 100, "keyAsc", "list: Field.array(UpdatedSample)", "list"])
+  assert.deepEqual([readBack.inputKeySpan, readBack.keySpan, readBack.execute].map(source),
+    ["item.sampleId", "row.sampleId", "list"])
+  const [key, version] = op.uses
+  assert.equal(readBack.modelId, key.field.modelId)
+  const uses = op.uses.filter(use => use.resultName === name)
+  assert.deepEqual(uses.map(use => [use.permission, use.field.id, use.output]), [
+    ["read", key.field.id, "sampleId"], ["read", version.field.id, "version"],
+    ["filter", key.field.id, undefined], ["order", key.field.id, undefined],
+  ])
+  const [keyRead, versionRead, filter, sort] = uses
+  assert.equal(filter.input.name, key.input.name)
+  assert.notDeepEqual(filter.input.span, key.input.span)
+  assert.equal(filter.conditionIndex, undefined)
+  assert.equal(sort.direction, "asc")
+  const [column, system, ...positions] = query(plan,
+    ...[key, version].map(use => ({ modelId: readBack.modelId, fieldId: use.field.id })),
+    ...[span, returnSpan, readBack.execute, readBack.inputKeySpan, readBack.keySpan, sort.reference]
+      .map(span => ({ span }))).results
+  assert.deepEqual(column.resultSites.map(s => s.use), [keyRead, filter, sort])
+  assert.equal(column.inputSites, undefined)
+  assert.deepEqual(system.resultSites.map(s => s.use), [versionRead])
+  for (const { sites } of positions.slice(0, 3)) {
+    assert.deepEqual(sites.filter(s => s.use).map(s => s.use), uses)
+  }
+  assert.deepEqual(positions.slice(3).map(({ sites }) => sites.find(s => s.use).use), [filter, filter, sort])
+  for (const change of [
+    result => delete result.readBack, result => delete result.orderBy, result => result.maxItems--,
+    result => result.orderBy.direction = "desc", result => result.projection[1].field.model = "Other",
+    result => result.projection[1].field.field = "updatedAt",
+  ]) {
+    const original = action.result
+    action.result = structuredClone(original)
+    change(action.result)
+    assert.throws(() => new ApiGraph(plan))
+    action.result = original
+  }
+})
+
+test("更新结果的公开别名沿原列定位，错误的读回键由正式 Lint 定位", async () => {
+  await using copy = await mkdtempDisposable(join(target, "result-"))
+  const inventory = copyInventory(copy.path, "apps/decimals")
+  const root = join(copy.path, "apps/decimals")
+  const file = join(inventory, "api/web/decimal-sample/update.ts")
+  const aliased = read(file).replace("version: DecimalSample.fields.version", "next: DecimalSample.fields.version")
+  writeFileSync(file, aliased)
+  const plan = compile(root)
+  const command = plan.operations.find(op => op.action.kind === "command")
+  const [op] = query(plan, { operationId: command.id }).results
+  const next = op.uses.find(use => use.output === "next")
+  assert.equal(next.field.id, op.origin.model.id + "/version")
+  assert.equal(aliased.slice(next.reference.start, next.reference.end), "version")
+  const invalid = aliased.replace("ids.includes(row.sampleId)", "ids.includes(row.version)")
+  writeFileSync(file, invalid)
+  const failed = lintApi(join(root, "tsconfig.json"))
+  assert.equal(failed.status, 1)
+  assert.equal(failed.output.kind, "source")
+  assert.ok(failed.output.diagnostics.some(({ span }) => span?.file.endsWith("decimal-sample/update.ts") &&
+    invalid.slice(span.start, span.end).includes("version")))
 })
 
 test("日期、钟点和本地日期时间沿读取投影各自回到原声明", () => {

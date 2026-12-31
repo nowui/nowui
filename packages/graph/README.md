@@ -138,10 +138,25 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 ```
 
 - 父项用 `[i]`，子项用 `[i,j]`，删除和更新用 `[i]`，下标从零开始。创建的 `execution.inputPaths` 来自本次记录。原项与语句通过 inputIndexes 关联，不能根据名称或数据库返回顺序配对。
-- 静态 `creation` 标明父子数组、合计上限、两处执行点和返回声明。`uses` 分开标出生成主键、派生路径、父键传递、子项外键、输入赋值和父键读取。删除按原键和旧版本过滤。创建、删除的模型授权仍需另查，声明恢复要求不证明回执能力已交付。
+- 静态 `creation` 标明父子数组、合计上限和两处执行点。`uses` 分开标出生成主键、派生路径、父键传递、子项外键、输入赋值和父键读取。删除按原键和旧版本过滤。创建、删除的模型授权仍需另查，声明恢复要求不证明回执能力已交付。
 - `execution.item` 给出原项下标、所属父项、实际语句、命中和事务效果。字段来源区分 input、create-default、generated-key 和 derived-key。显式 false、零和 null 都是已提供的输入。只追踪是否赋值，不记录实际键或输入值。
 - 派生值的 `keySource` 指向父项下标和生成主键的字段身份。路径已核实且没有对应语句时为 not-executed。没有路径依据时报告缺口。
 - `matched` 为 true 表示该项已核对。只有完整返回的行都已核对，才能把其余项标为 false。驱动未读完或核对中断时，未确认的项为 null。命中后可能整批回滚，提交未知时不重发。
+
+### 从命令结果查来源和提交前核验
+
+有输出的根命令用 `result` 给出数组名、容量、声明位置 `span` 和返回位置 `returnSpan`。沿 `uses[].resultName` 找到对应数组，`output` 标明行内公开字段名。用模型和字段身份查 `resultSites` 可从原列反查这些用途。
+
+- 创建按原父项顺序交付生成键，`order` 为 `parentInput`。子项参与整批核验，不单独占用结果行。
+- 更新按主键升序交付原键和新版本，`order` 为 `keyAsc`。`readBack` 的 `inputKeySpan`、`keySpan`、`execute` 分别指向收集原项键、筛选主键和读取列表的位置。读回要核对行范围、投影的 read、主键的 filter 和 order。复用已核对的写入返回值不会增加一条读取语句。
+
+按同版操作和追踪号核对 `execution`。无输出的命令以 `resultDelivery: "noOutput"` 标明。有输出时分别看三项。
+
+1. `resultCheck` 只在记录明确给出时标为 `passed` 或 `failed`。可以证明未进入检查时为 `notReached`，证据不足时为 `unrecorded`。检查与原项命中或事务终态矛盾时报告缺口。
+2. `outcome` 标明事务终态。核验通过后仍可能回滚或提交未知，不能据此重发。
+3. `resultDelivery` 在提交确认且服务记录了相符的条数和响应字节时为 `responseRecorded`，缺少观察时为 `unrecorded`，未确认提交时为 `notReturned`。条数和字节不能证明核验通过、客户端已收到结果或已提供持久回执。
+
+核验通过且有已提交的响应记录时，按原项查 `execution.item.result`。创建的 `index` 是原父项下标。更新结果按实际主键排序，记录不含键值，`index` 为 `null`。
 
 ### 从原字段核对取值范围和创建默认值
 

@@ -116,6 +116,9 @@ test("独立估算允许同一项先核对再更新，不得混入命中和币�
   const lock = estimate.nodes[0].metrics
   assert.deepEqual([lock["Node Type"], lock["Plan Rows"], lock["Actual Rows"]], ["LockRows", 3, null])
   assert.equal(estimate.nodes.find(n => n.parentIndex === 0).metrics["Node Type"], "Other")
+  sample.resultCheck = "passed"
+  assert.equal(inspect().reason, "sample-result-conflict")
+  delete sample.resultCheck
   plans[0].statement.currencyChecks = currencyChecks
   assert.equal(inspect().reason, "sample-result-conflict")
   plans.shift()

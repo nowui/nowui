@@ -1,5 +1,6 @@
 import { count, flag, list, location, record, text } from "./evidence.js"
 import { requestInput } from "./constraints.js"
+import { commandResult } from "./command-result.js"
 import type { ApiUse, model } from "./operation.js"
 
 type Model = ReturnType<typeof model>
@@ -14,6 +15,7 @@ function field(owner: Model, name: unknown) {
 /** 生成键、派生值、请求赋值各自保留来源。输入可选只表示允许省略，实际采用情况由语句证明。 */
 export function creation(action: Record<string, unknown>, parent: Model, child: Model) {
   const sites = record(action.sites)
+  if (sites.result !== undefined) throw new Error("创建结果只能由同一份结果合同声明")
   const path = record(action.path)
   const link = record(action.foreignKey)
   const parentKey = parent.key
@@ -69,17 +71,15 @@ export function creation(action: Record<string, unknown>, parent: Model, child: 
     role: "write", path: "action.foreignKey", span: location(link.span), reference: location(sites.parentKey),
     field: foreign, keySource: parentKey, join: { from: foreign, to: parentKey },
   })
-  const result = text(action.result)
-  const output = location(sites.result)
-  uses.push({ role: "read", path: "action.result", span: output, field: parentKey, output: result, permission: "read" })
+  const result = commandResult(action.result, parent, "create", parents.maxItems, uses)
   return {
-    uses,
+    uses, result,
     creation: {
       parent: parents, child: children, maxTotalItems: count(action.maxTotalItems),
-      prefix: path.prefix, result, recovery: text(action.recovery),
+      prefix: path.prefix, recovery: text(action.recovery),
       sites: {
         flatten: location(sites.flatten), parentKey: location(sites.parentKey),
-        childGuard: location(sites.childGuard), result: output,
+        childGuard: location(sites.childGuard),
       },
     },
   }

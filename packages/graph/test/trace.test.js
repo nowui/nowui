@@ -181,6 +181,64 @@ test("按分组的原项核对命中和赋值，不把命中或提交未知当�
   assert.equal(execution(target, "build", unknown).reason, "invalid-match")
 })
 
+test("命令核验、事务和响应分别举证，按主键排序的更新不能从原下标猜测结果次序", () => {
+  const command = { ...target, result: { name: "rows", order: "keyAsc" } }
+  const trace = structuredClone(rollback)
+  trace.statements[1].matchedIndexes = [1]
+  const inspect = changes => execution(command, "build", { ...trace, ...changes }, [2])
+  const committed = { outcome: "committed", resultCount: 3, responseBytes: 138 }
+  const passed = inspect({ ...committed, resultCheck: "passed" })
+  assert.deepEqual(passed.item.result, { name: "rows", index: null })
+  assert.equal(passed.resultDelivery, "responseRecorded")
+  assert.equal(inspect(committed).resultCheck, "unrecorded")
+  assert.equal(inspect(committed).item.result, undefined)
+  assert.equal(inspect({ outcome: "committed", resultCheck: "passed" }).resultDelivery, "unrecorded")
+  for (const outcome of ["rolledBack", "unknown"]) {
+    const result = inspect({ outcome, resultCheck: "passed", responseBytes: 20 })
+    assert.equal(result.resultCheck, "passed")
+    assert.equal(result.resultDelivery, "notReturned")
+    assert.equal(result.item.result, undefined)
+  }
+  assert.equal(inspect({ resultCheck: "failed" }).resultCheck, "failed")
+  assert.equal(inspect({ ...committed, resultCheck: "failed" }).reason, "result-check-conflict")
+  assert.equal(inspect({ resultCheck: "failed", protectionCheckCount: 1 }).reason, "result-check-conflict")
+  assert.equal(inspect({ resultCheck: "other" }).reason, "result-check-conflict")
+  assert.equal(inspect({ resultCheck: "failed", resultCount: 0 }).reason, "result-count-mismatch")
+  assert.equal(inspect({ ...committed, responseBytes: 0 }).reason, "response-size-mismatch")
+  assert.equal(inspect({ outcome: "rejected", sqlCount: 0, statements: [] }).resultCheck, "notReached")
+  assert.equal(execution(target, "build", trace).resultDelivery, "noOutput")
+  assert.equal(execution(target, "build", { ...trace, resultCheck: "passed" }).reason, "unexpected-result-check")
+  trace.statements[1].matchedIndexes = []
+  assert.equal(inspect({}).resultCheck, "unrecorded")
+  trace.statements[1].rowCount = 0
+  assert.equal(inspect({}).resultCheck, "notReached")
+  assert.equal(inspect({ resultCheck: "passed" }).reason, "result-check-conflict")
+})
+
+test("创建结果按原父项归属，子项只参与整批命中与提交检查", () => {
+  const bounds = { minItems: 0, maxItems: 3 }
+  const create = {
+    origin: { id: "op", kind: "create" }, result: { name: "parents", order: "parentInput" },
+    creation: { parent: bounds, child: bounds, maxTotalItems: 3 },
+    uses: ["insertParent", "insertChild"].map(insert => ({ insert, path: insert, field: { name: "id" } })),
+  }
+  const trace = {
+    ...rollback, outcome: "committed", resultCheck: "passed", resultCount: 2, responseBytes: 110,
+    inputPaths: [[0], [1], [0, 0]], statements: [
+      { kind: "insertParent", columns: ["id"], inputIndexes: [0, 1], matchedIndexes: [1, 0] },
+      { kind: "insertChild", columns: ["id"], inputIndexes: [2], matchedIndexes: [2] },
+    ],
+  }
+  const inspect = path => execution(create, "build", trace, path)
+  assert.deepEqual(inspect([1]).item.result, { name: "parents", index: 1 })
+  assert.equal(inspect([0, 0]).item.result, undefined)
+  trace.resultCount = 3
+  assert.equal(inspect([1]).reason, "result-count-mismatch")
+  delete trace.resultCount
+  trace.statements[1].matchedIndexes = []
+  assert.equal(inspect([1]).reason, "incomplete-commit")
+})
+
 test("记录缺失、版本错配、次数不符和同一追踪号冲突都不能据此归因", () => {
   assert.equal(execution(target, "build", undefined).reason, "trace-not-found")
   assert.equal(execution(target, "new", rollback).reason, "trace-mismatch")

@@ -104,6 +104,7 @@ export function explain(target: Target, buildId: string, sampleId: string, verif
 }
 
 function link(target: Target, sample: Record<string, unknown>, sampleId: string, verificationId: string) {
+  if (sample.resultCheck !== undefined) return gap("sample-result-conflict")
   const analyzed = flag(sample.analyzed)
   const inputCount = count(sample.inputCount)
   const before = list(sample.preparation)

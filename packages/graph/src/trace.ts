@@ -121,6 +121,29 @@ function checkBoundedRead(
   }
 }
 
+// 核验发生在所有写入命中之后、确认提交之前。响应字节可能来自错误页，不能单独证明交付。
+function commandEvidence(check: unknown, outcome: string, expected: number | undefined,
+  matches: "complete" | "incomplete" | "unrecorded",
+  counts: { resultCount: number | null; responseBytes: number | null; protectionCheckCount: number | null }) {
+  const committed = outcome === "committed"
+  const { resultCount, responseBytes, protectionCheckCount } = counts
+  if (resultCount !== null && (!committed || resultCount !== (expected ?? 0))) return "result-count-mismatch"
+  if (expected === undefined) {
+    if (check !== undefined) return "unexpected-result-check"
+    if (committed && responseBytes) return "response-size-mismatch"
+    return { resultDelivery: "noOutput" as const }
+  }
+  if (committed && responseBytes === 0) return "response-size-mismatch"
+  if (check !== undefined) {
+    if (matches !== "complete" || check !== "passed" && check !== "failed") return "result-check-conflict"
+    if (check === "failed" && (committed || outcome === "unknown" || protectionCheckCount)) return "result-check-conflict"
+  }
+  const resultCheck = check ?? (matches === "incomplete" ? "notReached" : "unrecorded")
+  const resultDelivery = !committed ? "notReturned"
+    : resultCount !== null && responseBytes !== null ? "responseRecorded" : "unrecorded"
+  return { resultCheck, resultDelivery } as const
+}
+
 /** SQL 次数仅取自运行时记录。命中项按原下标关联，事务终态单独返回。 */
 export function execution(target: ReturnType<typeof operation>, buildId: string,
   trace: Record<string, unknown> | null | undefined, inputPath?: readonly number[]) {
@@ -137,6 +160,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const protectionCheckCount = measured(trace.protectionCheckCount)
   const groupCount = measured(trace.groupCount)
   const resultCount = measured(trace.resultCount)
+  const responseBytes = measured(trace.responseBytes)
   const check = verification(trace, outcome === "read" || sqlCount > 0 ||
     (driverCallCount ?? 0) > 0 || (protectionCheckCount ?? 0) > 0)
   if (!check) return gap("verification-conflict")
@@ -149,6 +173,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const query = target.origin.kind === "query" || target.origin.kind === "groupedQuery" || !!bounded || !!aggregate
   const grouped = "grouped" in target ? target.grouped : undefined
   const create = "creation" in target ? target.creation : undefined
+  if (query && trace.resultCheck !== undefined) return gap("unexpected-result-check")
   if (inputPath && query) return gap("not-a-write")
   const outcomes = query ? ["read", "rejected", "failed"] : ["committed", "rolledBack", "unknown", "rejected", "failed"]
   if (!outcomes.includes(outcome)) return gap("outcome-mismatch")
@@ -200,6 +225,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (create && !originals && sqlCount) return gap("input-paths-unrecorded")
   const seen = new Set<number>()
   const matched = new Set<number>()
+  let missed = false
   const linked = []
   for (const [index, raw] of statements.entries()) {
     if (preRead && index === 0) continue
@@ -220,7 +246,10 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       if (!assignments || !inputIndexes.length) return gap("assignment-not-found")
       if (branch && inputIndexes.length !== inputCount) return gap("branch-input-mismatch")
       if (observed.rowCount !== null && (observed.rowCount < matchedIndexes.length ||
-        outcome === "committed" && observed.rowCount !== matchedIndexes.length)) return gap("row-count-mismatch")
+        (outcome === "committed" || trace.resultCheck !== undefined) && observed.rowCount !== matchedIndexes.length)) {
+        return gap("row-count-mismatch")
+      }
+      if (observed.rowCount === matchedIndexes.length && matchedIndexes.length < inputIndexes.length) missed = true
       const group = new Set(inputIndexes)
       for (const index of inputIndexes) {
         if (index >= inputCount || seen.has(index)) return gap("invalid-input-index")
@@ -241,25 +270,29 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       linked.push({ ...observed, ...assignments })
     }
   }
-  if (outcome === "committed" && (!inputCount || matched.size !== inputCount)) {
-    return gap("incomplete-commit")
-  }
-  if (outcome === "committed" && resultCount !== null) {
-    const expected = originals?.filter(path => path.length === 1).length ?? 0
-    if (resultCount !== expected) return gap("result-count-mismatch")
-  }
+  const incomplete = !writes || seen.size < inputCount || missed || groupCount !== null && writes < groupCount
+  const matches = incomplete ? "incomplete" : matched.size === inputCount ? "complete" : "unrecorded"
+  if (outcome === "committed" && matches !== "complete") return gap("incomplete-commit")
+  const expected = target.result ? originals?.filter(path => path.length === 1).length ?? inputCount : undefined
+  const evidence = query ? undefined : commandEvidence(trace.resultCheck, outcome, expected, matches,
+    { resultCount, responseBytes, protectionCheckCount })
+  if (typeof evidence === "string") return gap(evidence)
   const item = inputPath && (target.variant && !branch ? gap("branch-unrecorded")
     : create && !originals ? gap("input-paths-unrecorded")
     : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses, preRead))
+  // 更新按真实主键排序，脱敏记录没有键值，不能由输入或语句顺序推算结果行号。
+  const row = item?.kind === "write" && inputPath?.length === 1 && target.result &&
+    evidence?.resultCheck === "passed" && evidence.resultDelivery === "responseRecorded"
+    ? { name: target.result.name, index: create ? item.inputIndex : null } : undefined
   return {
     kind: "execution" as const, traceId: text(trace.traceId), outcome, inputCount,
     ...check, ...(protectionFailure && { protectionFailure }), driverCallCount, protectionCheckCount, groupCount,
-    resultCount, responseBytes: measured(trace.responseBytes),
+    resultCount, responseBytes, ...evidence,
     ...(target.variant && { branchIndex: branch?.index ?? null }),
     ...(target.variant && branch && invalidInputIndex !== undefined && {
       invalidInputIndex, invalidInputPath: `${target.variant.source}.${branch.batch.items}[${invalidInputIndex}]`,
     }),
-    ...(originals && { inputPaths: originals }), ...(item && { item }),
+    ...(originals && { inputPaths: originals }), ...(item && { item: row ? { ...item, result: row } : item }),
     sqlCount, sqlScope: "top-level-business-statements", statements: preRead ? [preRead.statement, ...linked] : linked,
   }
 }
