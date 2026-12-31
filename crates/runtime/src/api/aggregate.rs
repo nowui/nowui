@@ -25,6 +25,15 @@ pub(super) fn totals(row: &Row) -> Result<(Uuid, i64, i64)> {
     Ok((row.try_get(0)?, row.try_get(1)?, sum))
 }
 
+// 组里有行也可能没有非空贡献。只有原列可空时才能交付 null。
+fn sum_value(decimal: Option<&str>, nullable: bool) -> Result<Value> {
+    match decimal {
+        Some(n) => Ok(Value::String(integer_sum(n)?.to_string())),
+        None if nullable => Ok(Value::Null),
+        None => Err(Error::Database),
+    }
+}
+
 // 极值沿用原整数的可空性和范围。没有非空贡献时不能用创建默认值代替 NULL。
 fn extremum(field: &Field, value: Option<i64>) -> Result<Value> {
     match value {
@@ -34,13 +43,18 @@ fn extremum(field: &Field, value: Option<i64>) -> Result<Value> {
     }
 }
 
+pub(super) struct AggregateFields<'a> {
+    sum: &'a Field,
+    extrema: Vec<&'a Field>,
+}
+
 impl Api {
     pub(super) fn aggregate_sql(
         &self,
         q: &AggregateQuery,
         grant: &Grant,
         raw: &str,
-    ) -> Result<(BoundSql, Vec<&Field>)> {
+    ) -> Result<(BoundSql, AggregateFields<'_>)> {
         if !input::object(raw)?.0.is_empty() {
             return Err(Error::Input);
         }
@@ -53,7 +67,7 @@ impl Api {
 
         // 内外两层按同一投影序号取值。公开别名不进入 SQL，同源的两次运算分别保留。
         let mut columns = vec![key.name.clone(), sum.name.clone()];
-        let mut fields = Vec::with_capacity(q.extrema.len());
+        let mut extrema = Vec::with_capacity(q.extrema.len());
         let mut aggregates = String::new();
         let mut outputs = String::new();
         for (index, item) in q.extrema.iter().enumerate() {
@@ -66,7 +80,7 @@ impl Api {
             aggregates.push_str(&format!(", {function}(c.{column}) AS v{index}"));
             outputs.push_str(&format!(", g.v{index}"));
             columns.push(field.name.clone());
-            fields.push(field);
+            extrema.push(field);
         }
 
         let mut args = Bindings::default();
@@ -82,7 +96,7 @@ impl Api {
                 SELECT c.{group_key} AS group_key, count(*) AS row_count, sum(c.{value}) AS total{aggregates}
                 {source} GROUP BY c.{group_key}
              ) g
-             ORDER BY g.total DESC, g.group_key ASC LIMIT {limit}"
+             ORDER BY g.total DESC NULLS LAST, g.group_key ASC LIMIT {limit}"
         );
         let statement = Statement::read("aggregate", columns, indexes, &args);
         let query = BoundSql {
@@ -90,7 +104,7 @@ impl Api {
             args,
             statement,
         };
-        Ok((query, fields))
+        Ok((query, AggregateFields { sum, extrema }))
     }
 
     pub(super) async fn aggregate(
@@ -118,16 +132,18 @@ impl Api {
         }
         let mut list = Vec::with_capacity(rows.len());
         for row in rows {
-            let (key, count, sum) = totals(&row)?;
+            let key: Uuid = row.try_get(0)?;
+            let count: i64 = row.try_get(1)?;
+            let sum = sum_value(row.try_get(2)?, fields.sum.nullable)?;
             if count < 1 {
                 return Err(Error::Database);
             }
             let mut group = json!({
                 (q.key_name.as_str()): key.to_string(),
                 (q.aggregate.count_name.as_str()): count.to_string(),
-                (q.aggregate.sum_name.as_str()): sum.to_string(),
+                (q.aggregate.sum_name.as_str()): sum,
             });
-            for (index, (item, field)) in q.extrema.iter().zip(&fields).enumerate() {
+            for (index, (item, field)) in q.extrema.iter().zip(&fields.extrema).enumerate() {
                 group[&item.name] = extremum(field, row.try_get(3 + index)?)?;
             }
             list.push(group);
@@ -139,6 +155,14 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sum_distinguishes_zero_from_no_contribution() {
+        assert_eq!(sum_value(Some("0"), true), Ok(json!("0")));
+        assert_eq!(sum_value(Some("-16"), true), Ok(json!("-16")));
+        assert_eq!(sum_value(None, true), Ok(Value::Null));
+        assert_eq!(sum_value(None, false), Err(Error::Database));
+    }
 
     #[test]
     fn sums_are_exact_beyond_safe_javascript_integers_and_reject_overflow() {

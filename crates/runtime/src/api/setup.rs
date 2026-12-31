@@ -40,7 +40,7 @@ fn value_field<'a>(table: &'a Model, name: &str) -> Result<&'a Field> {
     Ok(column)
 }
 
-// 存在条件、分组键和合计只用本表非空列。极值单独核对，允许可空整数。
+// 存在条件、分组键和预览合计只用本表非空列。全局分组的合计和极值单独核对。
 fn validate_direct(
     table: &Model,
     columns: &[&FieldRef],
@@ -392,16 +392,15 @@ fn validate_aggregate(plan: &ApiPlan, op: &Operation, q: &AggregateQuery) -> Res
         return Err(Error::Plan);
     }
 
-    validate_direct(table, &[&aggregate.key, &aggregate.sum], &q.conditions)?;
+    validate_direct(table, &[&aggregate.key], &q.conditions)?;
     let key = super::field(table, &aggregate.key.field)?;
-    let sum = super::field(table, &aggregate.sum.field)?;
-    if key.kind != FieldKind::Reference || sum.kind != FieldKind::Integer {
+    if key.kind != FieldKind::Reference {
         return Err(Error::Plan);
     }
     action_model(plan, op, key.references.as_deref().ok_or(Error::Plan)?)?;
 
-    for item in &q.extrema {
-        let source = &item.field;
+    let extrema = q.extrema.iter().map(|item| &item.field);
+    for source in std::iter::once(&aggregate.sum).chain(extrema) {
         if source.model != table.name
             || source.via.is_some()
             || super::field(table, &source.field)?.kind != FieldKind::Integer

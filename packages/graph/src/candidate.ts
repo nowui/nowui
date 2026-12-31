@@ -120,6 +120,7 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   models: Models) {
   const command = contract.kind === "command"
   if (entry.bounded && "group" in entry.bounded.bound) throw new Error("按唯一组合读取暂不支持候选")
+  if ("aggregate" in entry && entry.aggregate?.sum.nullable) throw new Error("可空合计暂不支持客户端候选")
   if (entry.uses.some(use => use.role === "order" && use.field.nullable)) {
     throw new Error("可空排序暂不支持客户端候选")
   }

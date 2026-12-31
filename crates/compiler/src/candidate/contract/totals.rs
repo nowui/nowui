@@ -42,6 +42,10 @@ pub(in crate::candidate) fn totals<'a>(
         .find(|m| m.module_id == op.module_id && m.name == q.model)
         .ok_or("找不到分组限量的来源模型")?;
     reject_conditional_keys(model)?;
+    let source = crate::grouped::sum_source(model, &q.aggregate.sum).map_err(|e| e.message)?;
+    if source.nullable {
+        return Err("当前不提供含可空合计的客户端候选".into());
+    }
     // read_plan 已核对外键及其目标主键。这里仅交付原行外键值，不读取关联表。
     let [count, sum] = count_and_sum(&q.aggregate);
     let fields = vec![

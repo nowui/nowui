@@ -633,7 +633,9 @@ fn index(plan: &ApiPlan) -> Index {
                 let base = query.model.as_str();
                 let aggregate = &query.aggregate;
                 let key = usage.projected_source(op, base, &aggregate.key);
-                let sum = usage.reference(op, base, &aggregate.sum);
+                // 输出与排序共用这一项合计。原列改为可空后，空合计排在最后。
+                let mut sum = usage.reference(op, base, &aggregate.sum);
+                sum["nullable"] = json!(usage.column(base, &aggregate.sum.field).nullable);
                 let mut output = json!({
                     "keyName": query.key_name,
                     "key": key,
@@ -643,10 +645,18 @@ fn index(plan: &ApiPlan) -> Index {
                 });
                 if !query.extrema.is_empty() {
                     let extrema = query.extrema.iter().map(|item| {
+                        // 每个极值都来自某一行，继承原列值域。多行合计仍按 Int64 核对。
+                        let field = usage.column(base, &item.field.field);
+                        let (min, max) = crate::model::integer_bounds(field)
+                            .expect("已校验分组极值原列的整数范围");
+                        let mut source = usage.reference(op, base, &item.field);
+                        source["nullable"] = json!(field.nullable);
+                        source["min"] = json!(min);
+                        source["max"] = json!(max);
                         json!({
                             "kind": item.kind,
                             "name": item.name,
-                            "source": usage.reference(op, base, &item.field),
+                            "source": source,
                         })
                     });
                     output["extrema"] = Value::Array(extrema.collect());
