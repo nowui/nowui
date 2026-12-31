@@ -59,11 +59,11 @@ fn approved(plan: &ApiPlan, candidate: &Candidate) -> Result<Index, String> {
         let totals = kind == Some("aggregateQuery");
         entry.properties.retain(|aspect, _| match *aspect {
             "provider" | "serviceCalls" | "model" | "bound" | "output" | "order" | "filter"
-            | "exists" | "defaultPageSize" | "maxPageSize" => true,
+            | "exists" | "defaultPageSize" | "maxPageSize" | "resultNullable" | "error" => true,
             "aggregate" => grouped || totals,
             "limit" | "result" | "resultMaxItems" => totals,
             "childModel" | "join" | "previewKey" | "previewOutput" | "previewOrder"
-            | "previewLimit" | "itemsName" | "hasMoreName" | "error" => grouped,
+            | "previewLimit" | "itemsName" | "hasMoreName" => grouped,
             "guard" => command || delete,
             "source" | "tag" | "branches" => variant,
             "write" | "inputConstraints" | "currencyChecks" | "recovery" | "modelProvider" => {

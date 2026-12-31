@@ -90,7 +90,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
   --query '{"revision":"输入版本","buildId":"构建标识","candidate":{"consumerProjectId":"消费工程身份","target":"web","candidateId":"候选标识"},"roots":[{"operationId":"根查询身份"}]}'
 ```
 
-- `candidate.contract` 按根操作保留种类、输入、输出和有序错误清单。查询省略 `recovery`，沿用七项通用错误，分组游标查询另追加本操作声明的缺组错误。普通命令明确给出 `recovery: null`，在七项之后追加 `CONFLICT` 和 `COMMIT_UNKNOWN`。同一候选的各项独立核对。
+- `candidate.contract` 按根操作保留种类、输入、输出和有序错误清单。查询省略 `recovery`，沿用七项通用错误。分组游标查询和要求命中的主键查询分别追加本操作声明的错误。普通命令明确给出 `recovery: null`，在七项之后追加 `CONFLICT` 和 `COMMIT_UNKNOWN`。
+- 主键单行查询的返回类型和错误码须一起核对。`bounded.resultNullable` 为真时，候选返回 `nullableObject`。要求命中时，候选返回 `object`，额外错误来自 `bounded.onMissing.code`。只有执行记录能证明某次请求触发了该错误。
 - 分页上下限、缺省值、偏移限制和 `total` 的约束取自正式合同。筛选字段按原条件顺序核对能否省略、能否为空和实际长度上限。直接比较本行外键时，目标主键只用于核对字段来源。实际采用了哪些条件可查执行记录的 `conditionIndexes`。
 - 输出别名沿 `candidate.output[].source` 查同版投影和原字段。整数和布尔值的类型、可空性必须一致。整数投影保留有效下限，只有上限低于安全整数上界时才带 `max`。漏掉限制或夹带创建默认值都会阻断关联。
 - 枚举按来源模型和字段身份核对全部键。候选用 UTF-8 字节序排列，保留大小写和 Unicode 原文。只改声明顺序时公开值域不变，新构建仍须重新核准。增删键后不能沿用旧候选，旧数据、任务和消费者的影响须另查。

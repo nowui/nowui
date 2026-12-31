@@ -119,7 +119,6 @@ function checkPartialRead(entry: ReturnType<typeof operation>, models: Models) {
 function link(entry: ReturnType<typeof operation>, approved: Record<string, unknown>, contract: Record<string, unknown>,
   models: Models) {
   const command = contract.kind === "command"
-  if (entry.bounded?.onMissing) throw new Error("必须命中的主键读取暂不支持客户端候选")
   if (entry.bounded && "group" in entry.bounded.bound) throw new Error("按唯一组合读取暂不支持候选")
   if (entry.uses.some(use => use.role === "order" && use.field.nullable)) {
     throw new Error("可空排序暂不支持客户端候选")
@@ -129,7 +128,9 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   }
   checkPartialRead(entry, models)
   const grouped = "grouped" in entry ? entry.grouped : undefined
-  const expected = grouped ? [...queryErrors, grouped.missingError] : command ? commandErrors : queryErrors
+  // 只接受这个根操作声明的错误。可空和非空单行查询可以有完全相同的公开路径。
+  const declared = grouped?.missingError ?? entry.bounded?.onMissing?.code
+  const expected = declared ? [...queryErrors, declared] : command ? commandErrors : queryErrors
   const errors = contract.errors
   if (!Array.isArray(errors) || errors.length !== expected.length || expected.some((code, i) => errors[i] !== code)) {
     throw new Error(`候选操作 ${entry.origin.name} 的错误合同与操作种类不符`)
@@ -218,11 +219,13 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
     inputSites.set("pageSize", page)
     outputs.set("total", page)
   } else if (entry.bounded?.bound.kind === "one") {
+    only(contract, ["operationId", "name", "kind", "input", "output", "errors"])
     only(input, ["kind", "name"])
     only(output, ["kind", "name", "fields"])
+    const resultKind = entry.bounded.resultNullable ? "nullableObject" : "object"
     if (input.kind !== "uuid" || filters.size !== 1 || !filters.has(text(input.name)) ||
-      output.kind !== "nullableObject" || output.name !== entry.bounded.result) {
-      throw new Error("主键单行候选须使用原主键输入和可空的单个结果")
+      output.kind !== resultKind || output.name !== entry.bounded.result) {
+      throw new Error("主键单行候选的输入、结果名或可空性与本操作不符")
     }
   } else if (entry.bounded?.bound.kind === "limit") {
     if (input.kind !== "none" || output.kind !== "list" || output.name !== entry.bounded.result ||

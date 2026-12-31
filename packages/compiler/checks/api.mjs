@@ -385,23 +385,46 @@ test("必须命中的单行查询保留原绑定和错误来源，只有非空�
     "item: Field.object(ItemWebReadRow)", '"ITEM_NOT_FOUND"', "item", "one",
     "item === null", 'api.fail("ITEM_NOT_FOUND")', "item",
   ])
-  candidate(t, baseline, approval(baseline, [{ ...one, operationId: op.id }]), /必须命中/)
+  const required = { ...one, operationId: op.id }
+  const scope = approval(baseline, [required])
+  const previous = candidate(t, baseline, approval(baseline, [one]))
+  assert.deepEqual(previous.operations.map(o => o.operationId), [get.id])
+  const [optional] = previous.operations
+  assert.equal(optional.output.kind, "nullableObject")
+  assert.equal(optional.errors.length, 7)
+  assert.deepEqual(candidate(t, baseline, scope).operations, [{
+    ...optional, operationId: op.id, name: op.name,
+    output: { ...optional.output, kind: "object" }, errors: [...optional.errors, missing.code],
+  }])
+  candidate(t, baseline, approval(baseline, [{ ...required, output: one.output.slice(1) }]), /item\.itemId/)
+  const delivery = after => compareScopes(copy, baseline, after, scope, approval(after, [required])).changes
 
   const alias = source.replace("api, db", "api as sdk, db").replaceAll("api.", "sdk.")
     .replace("const item =", "const found =").replace("item === null", "found === null")
     .replace("return { item }", "return { item: found }")
   writeFileSync(file, alias)
-  assert.deepEqual(changes(copy, baseline, plan(project)), [])
+  const moved = plan(project)
+  assert.deepEqual(changes(copy, baseline, moved), [])
+  assert.deepEqual(delivery(moved), [])
+  candidate(t, moved, scope, /构建版本/)
   writeFileSync(file, source.replaceAll("ITEM_NOT_FOUND", "NO_MATCH"))
-  const changed = changes(copy, baseline, plan(project))
+  const renamed = plan(project)
+  const changed = changes(copy, baseline, renamed)
   assert.deepEqual(changed.map(c => [c.aspect, c.after, c.operationIds]), [["error", "NO_MATCH", [op.id]]])
+  const changedError = delivery(renamed)
+  assert.deepEqual(changedError.map(c => c.aspect), ["contract", "error"])
+  assert.deepEqual(changedError[0].after.errors, [...optional.errors, "NO_MATCH"])
   const nullable = source.replace("Field.object(ItemWebReadRow)", "Field.object(ItemWebReadRow, { nullable: true })")
     .replace('  errors: ["ITEM_NOT_FOUND"],', "").replace('    if (item === null) return api.fail("ITEM_NOT_FOUND")', "")
   writeFileSync(file, nullable)
-  const delta = compare(copy, baseline, plan(project))
+  const allowed = plan(project)
+  const delta = compare(copy, baseline, allowed)
   assert.equal(delta.migration.structureChanged, false)
   assert.deepEqual(delta.changes.map(c => [c.aspect, c.before, c.after]),
     [["error", "ITEM_NOT_FOUND", null], ["resultNullable", false, true]])
+  const relaxed = delivery(allowed)
+  assert.deepEqual(relaxed.map(c => c.aspect), ["contract", "error", "resultNullable"])
+  assert.deepEqual(relaxed[0].after, { ...optional, operationId: op.id, name: op.name })
 })
 
 test("单行查询严格判空，声明、失败和成功返回的错误均指向实际表达式", async t => {
