@@ -53,7 +53,8 @@ function gap(reason: string) {
 /** 报告只说明核对快照。即使同一构建、同一个库，也不能借另一次核对为本次请求背书。 */
 export function protection(
   buildId: string, targetDigest: string | undefined, verificationId: string,
-  report: Record<string, unknown> | null | undefined, dependencies: readonly Model[], request?: Request,
+  report: Record<string, unknown> | null | undefined, dependencies: readonly Model[],
+  request?: Request | { operationId: string; sample: true },
 ) {
   if (report === undefined) return gap("report-not-found")
   if (report === null) return gap("conflicting-report")
@@ -94,6 +95,10 @@ export function protection(
 
   const blocked = list(report.blockedOperations).includes(request.operationId)
   const unsafe = models.some(model => !model.newWritesProtected || !model.existingRowsValidated)
+  if ("sample" in request) {
+    if (blocked || unsafe) return gap("admission-conflict")
+    return { ...snapshot, admission: "snapshot-only" as const }
+  }
   const contradictsReport = request.verificationAllowed !== undefined && request.verificationAllowed !== !blocked
   if (unsafe && !blocked || blocked && request.sqlCount > 0 || contradictsReport) {
     return gap("admission-conflict")

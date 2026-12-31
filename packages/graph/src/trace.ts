@@ -4,7 +4,7 @@ import { failureReason } from "./protection.js"
 import { inputPaths, writeColumns, writeItem } from "./write-trace.js"
 
 /** 只保留本次要查的记录。重复投递只取一次，同一身份内容冲突则停止归因。 */
-export function collectRecords(key: "traceId" | "verificationId", ids: Set<string>, records: Iterable<unknown>) {
+export function collectRecords(key: "traceId" | "verificationId" | "sampleId", ids: Set<string>, records: Iterable<unknown>) {
   const found = new Map<string, Record<string, unknown> | null>()
   if (!ids.size) return found
   for (const raw of records) {
@@ -23,7 +23,7 @@ function gap(reason: string) {
 }
 
 // 只有实测的零才是零。流未读完时不能从命中下标或最终交付条数倒推返回行数。
-function measured(value: unknown) {
+export function measured(value: unknown) {
   return value == null ? null : count(value)
 }
 
@@ -67,6 +67,36 @@ function conditions(filters: ApiUse[], indexes: unknown) {
   return { kind: "observed" as const, applied, skipped, missing, missingRequired: missing.length > 0 }
 }
 
+export function statement(raw: Record<string, unknown>) {
+  return {
+    kind: text(raw.kind), columns: list(raw.columns).map(text),
+    inputIndexes: list(raw.inputIndexes).map(count), matchedIndexes: list(raw.matchedIndexes).map(count),
+    parameterCount: measured(raw.parameterCount), bindingElementCount: measured(raw.bindingElementCount),
+    rowCount: measured(raw.rowCount),
+  }
+}
+
+/** HTTP 执行、独立采样及其准备读取都按同一份投影、阶段顺序与条件来源核对。 */
+export function readSource(target: ReturnType<typeof operation>, index: number,
+  observed: ReturnType<typeof statement>, indexes: unknown) {
+  const grouped = "grouped" in target ? target.grouped : undefined
+  const stage = grouped ? (["parentPage", "groupTotals", "groupPreview"] as const)[index] : undefined
+  const expected = grouped ? stage : target.bounded?.bound.kind ?? "page"
+  if (observed.kind !== expected || observed.inputIndexes.length || observed.matchedIndexes.length) {
+    return gap("read-stage-mismatch")
+  }
+  const role = stage === "groupTotals" ? "aggregate" : "read"
+  const selected = target.uses.filter(use => use.role === role && (!stage || use.stages?.includes(stage)))
+  const { columns } = observed
+  if (columns.length !== selected.length || columns.some((name, i) => name !== selected[i]?.field.name)) {
+    return gap("projection-mismatch")
+  }
+  const execute = grouped && stage === "groupTotals" ? grouped.aggregate.span
+    : grouped && stage === "groupPreview" ? grouped.preview.span : target.origin.execute
+  const filters = target.uses.filter(use => use.role === "filter")
+  return { paths: selected.map(use => use.path), execute, conditions: conditions(filters, indexes) }
+}
+
 // 键集按原始键数计输入，缺失和重复都可能减少交付行数。不能据此反推哪些键命中。
 function checkBoundedRead(
   { bound, resultMaxItems }: NonNullable<ReturnType<typeof operation>["bounded"]>,
@@ -91,7 +121,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   trace: Record<string, unknown> | null | undefined, inputPath?: readonly number[]) {
   if (trace === undefined) return gap("trace-not-found")
   if (trace === null) return gap("conflicting-trace")
-  if (trace.buildId !== buildId || trace.operationId !== target.origin.id) return gap("trace-mismatch")
+  if (trace.kind === "explain" || trace.sampleId !== undefined ||
+    trace.buildId !== buildId || trace.operationId !== target.origin.id) return gap("trace-mismatch")
   const outcome = text(trace.outcome)
   const inputCount = count(trace.inputCount)
   const sqlCount = count(trace.sqlCount)
@@ -133,42 +164,21 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const originals = create && trace.inputPaths !== undefined ? inputPaths(create, inputCount, trace.inputPaths) : undefined
   if (originals === null) return gap("invalid-input-paths")
   if (create && !originals && sqlCount) return gap("input-paths-unrecorded")
-  const filters = target.uses.filter(use => use.role === "filter")
   const seen = new Set<number>()
   const matched = new Set<number>()
   const linked = []
   for (const [index, raw] of statements.entries()) {
-    const statement = record(raw)
-    const kind = text(statement.kind)
-    const columns = list(statement.columns).map(text)
-    const inputIndexes = list(statement.inputIndexes).map(count)
-    const matchedIndexes = list(statement.matchedIndexes).map(count)
-    const observed = {
-      kind, columns, inputIndexes, matchedIndexes,
-      parameterCount: measured(statement.parameterCount),
-      bindingElementCount: measured(statement.bindingElementCount),
-      rowCount: measured(statement.rowCount),
-    }
+    const item = record(raw)
+    const observed = statement(item)
     if (query) {
-      const stage = grouped ? (["parentPage", "groupTotals", "groupPreview"] as const)[index] : undefined
-      if (kind !== (stage ?? bounded?.bound.kind ?? "page") || inputIndexes.length || matchedIndexes.length) {
-        return gap("read-stage-mismatch")
-      }
-      const role = stage === "groupTotals" ? "aggregate" : "read"
-      const selected = target.uses.filter(use => use.role === role && (!stage || use.stages?.includes(stage)))
-      if (columns.length !== selected.length || columns.some((name, i) => name !== selected[i]?.field.name)) {
-        return gap("projection-mismatch")
-      }
+      const source = readSource(target, index, observed, item.conditionIndexes)
+      if ("kind" in source) return source
       // 有界读取不含游标预读行和汇总行。只在两项都有实测值时比对。
       if (bounded && outcome === "read" && resultCount !== null && observed.rowCount !== null &&
         resultCount !== observed.rowCount) return gap("result-count-mismatch")
-      const execute = grouped && stage === "groupTotals" ? grouped.aggregate.span
-        : grouped && stage === "groupPreview" ? grouped.preview.span : target.origin.execute
-      linked.push({
-        ...observed, paths: selected.map(use => use.path), execute,
-        conditions: conditions(filters, statement.conditionIndexes),
-      })
+      linked.push({ ...observed, ...source })
     } else {
+      const { kind, columns, inputIndexes, matchedIndexes } = observed
       const assignments = writeColumns(target, kind, columns)
       if (!assignments || !inputIndexes.length) return gap("assignment-not-found")
       if (observed.rowCount !== null && (observed.rowCount < matchedIndexes.length ||

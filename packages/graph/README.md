@@ -161,6 +161,22 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 | `statements[].parameterCount`、`bindingElementCount` | 参数槽和实际绑定元素。数组占一个槽，按长度计入元素 |
 | `statements[].rowCount` | 驱动完整返回的行数，可能包含翻页预读、总数或更新回读。流中断时不补算 |
 
+## 从独立计划采样查回源码
+
+使用 [Server 的脱敏采样](../../crates/server/README.md#独立采样)和配套核验报告，每行一份 JSON。采样与 HTTP 请求可在同一批查询中分别指定起点。每个采样起点都须提供自己的操作、样本和核验编号，不能附加追踪号。
+
+```sh
+node packages/graph/dist/cli.js graph --plan plan.json --samples samples.jsonl \
+  --reports reports.jsonl --traces traces.jsonl \
+  --query '{"revision":"输入版本","buildId":"构建标识","targetDigest":"预期目标摘要","roots":[{"operationId":"操作身份","sampleId":"样本编号","verificationId":"采样核验编号"},{"operationId":"操作身份","traceId":"追踪号"}]}'
+```
+
+- `kind: "explain"` 只描述独立样本。核对 `protection` 确认报告与目标。缺报告、错目标或核验冲突时只保留样本自身的记录，不能证明来自预期数据库。样本换版、操作或核验编号不符及同号内容冲突会返回缺口。
+- `preparation` 是为采样先执行的读取，`plans` 是目标语句。按各项 `execute` 回查原行，`paths` 对应计划字段用途。采样预览时先取父页和汇总。准备和目标的语句数与驱动调用数分别取各自记录，不计入 HTTP 请求。
+- `nodes` 以 `planIndex` 对应目标语句，`parentIndex` 指向同一样本中的父节点。每份样本最多 256 个节点，每页至多 32 个。续查时把 `nextOffset` 作为起点的 `offset`。
+- `metrics` 保留 PostgreSQL 的节点类型和计量名称。估算行数看 `Plan Rows`。只有 `analyzed` 为真时才查 `Actual Rows` 与 `Actual Loops`。更新仅估算，不代表命中、写入或提交。排序空间单位为 kB，临时块读写另列。父子节点的累计值不能直接相加。缺测值保留未知。
+- 对照固定页长和每组预览上限的不同基数时，按各自样本分查父页、汇总和预览。响应字节只取对应 HTTP 请求的完整记录。独立样本不能证明该请求的库内行为、物理往返或额外开销。
+
 ## 核对数据库保护
 
 从获准核对的目标部署记录取 `targetDigest`，提供同版执行记录和运行时输出的核对报告。每行一份 JSON，不混入普通服务日志。
