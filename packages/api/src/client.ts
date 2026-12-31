@@ -1,4 +1,4 @@
-import type { CalendarKind, decodeCalendar } from "./calendar.js"
+import type { CalendarKind, calendarDecoder } from "./calendar.js"
 import { checkSize, readResponse } from "./json.js"
 import { booleanValue, data, integer, invalid, key, plain, text } from "./wire.js"
 
@@ -105,7 +105,7 @@ function int64(value: unknown, name: string, min: bigint) {
   return number
 }
 
-type CalendarDecoder = typeof decodeCalendar
+type CalendarDecoder = ReturnType<typeof calendarDecoder>
 
 function scalar(field: Field, value: unknown, calendar?: CalendarDecoder) {
   if (value === null && field.nullable) return null
@@ -122,6 +122,7 @@ function scalar(field: Field, value: unknown, calendar?: CalendarDecoder) {
     case "dateOnly":
     case "timeOnly":
     case "localDateTime":
+    case "instant":
       if (!calendar) invalid(field.name, "缺少日期时间解码器")
       return calendar(field.kind, value, field.name)
   }

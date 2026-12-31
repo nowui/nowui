@@ -94,7 +94,7 @@ target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --sco
 
 第二条命令向标准输出写一份供 SDK 生成器使用的候选 JSON。批准的输入和输出路径必须与该操作全部公开字段一致。无输入时声明 `input: []`。单行输出按 `item.itemId` 等路径列出，即使未命中时整个 `item` 为 `null`。路径指公开别名，不能用内部列名代替。核对模块、根操作和应用直接导入的公开集合后，再用 `api/web/` 或 `api/app/` 核对目标端。
 
-候选支持单键、主键集合、全局限量读取和普通分页查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数、正 64 位版本、日期、钟点和本地日期时间。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项、导出冲突及命令。
+候选支持单键、主键集合、全局限量读取和普通分页查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数、正 64 位版本、日期、钟点、本地日期时间和瞬时。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项、导出冲突及命令。
 
 候选按计划顺序交付，`candidateId` 是将自身置空后按原字段顺序紧凑序列化的 UTF-8 JSON 的 SHA-256 小写十六进制摘要。摘要仅供核对内容。编译器无法从提供方计划证明实际消费工程、调用身份、行权限或线上准入。生成候选不会发布或签发凭据。
 
@@ -261,7 +261,8 @@ fields => ({
 ### 条件唯一与瞬时字段
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/runs/tsconfig.json src/main.ts
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/runs/tsconfig.json src/main.ts > target/runs.plan.json
+target/debug/nowui-compiler candidate target/runs.plan.json runs-scope.json
 ```
 
 `GroupRun` 将 `endedAt` 声明为 `Field.instant({ nullable: true })`。以下约束只要求同一组最多有一条未结束的记录。已结束的记录可以有相同的时间。
@@ -273,6 +274,12 @@ fields => ({
 ```
 
 当前条件只支持本行可空字段严格等于 `null`。组的 `span` 指向整个对象，`predicate` 记录条件字段的永久身份、比较和字段访问的源码位置。条件唯一不能证明全表唯一，不能用作外键目标或 `.one()` 的依据，也不保证查询会选用该索引。
+
+`runs-scope.json` 只批准本次构建的 `groupRunWebList`，输入为 `[]`，输出为 `list.runId`、`list.groupId` 和 `list.endedAt`。前两列为非空 `uuid`。第三列为可空 `instant`，必须出现。非空值用同版 `@nowui/core.Instant` 解析并核对 UTC 六位微秒的规范原文。
+
+含条件唯一的模型当前只允许直接读取本表，按唯一的主键列升序排列并用 `limit` 限量。这里按 `runId` 取前十项，允许同组出现多条历史记录。服务仍须核实数据库约束、可见行、三列读取和主键排序权限。
+
+`groupId` 只返回本行的外键值。编译器核对同模块内的目标模型和非空主键。构建侧 `diff --scopes` 用 `output` 中的 `source.fieldId` 区分外键角色，用 `source.reference` 记录目标模型与目标主键身份。直接投影时 `join` 为 `null`，不读取目标表，也不向客户端交付这些身份或条件谓词。
 
 ### 日期、钟点、本地日期时间与瞬时
 
@@ -296,7 +303,7 @@ target/debug/nowui-compiler candidate target/calendar.plan.json calendar-scope.j
 
 本次构建的 `calendar-scope.json` 只批准 `calendarSampleWebList`，输入为 `[]`，输出须列全 `list.calendarId`、`list.day`、`list.clock` 和 `list.local`。候选的 `maxItems` 取查询上限 10。每列保留公开名、类型和可空性。客户端用同版 `@nowui/core` 的 `DateOnly`、`TimeOnly`、`LocalDateTime` 解析并核对规范回编码与原文完全一致，防止自动补位掩盖精度缺失。
 
-`diff --scopes` 将类型和可空性变化记入 `contract`，将同类型字段换源记入 `output`。瞬时和系统时间投影仍不生成候选。查询使用的主模型或分页关联模型含条件唯一约束时，也会拒绝生成。
+`diff --scopes` 将类型和可空性变化记入 `contract`，将同类型字段换源记入 `output`。外键值和瞬时只支持本表直接投影。系统时间投影仍不生成候选。分页查询的主模型或关联模型含条件唯一约束时，也会拒绝生成。
 
 ### 只读的版本和系统时间
 

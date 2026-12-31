@@ -1798,13 +1798,8 @@ test("四类时间字段沿用普通投影和集合写入，创建缺项须有�
     writeFileSync(requestFile, optional ? request : request.replace("memo.optional()", "memo"))
     const create = plan(project).operations.find(op => op.action.kind === "create").action
     assert.equal(create.child.values.find(v => v.field === field.name).optional, optional)
-    const scope = approval(main, [page])
-    if (kind === "instant") {
-      candidate(t, main, scope, /list\.memo.*瞬时字段/)
-    } else {
-      const [read] = candidate(t, main, scope).operations
-      assert.deepEqual(read.output.fields.find(f => f.name === "memo"), { name: "memo", kind, nullable })
-    }
+    const [read] = candidate(t, main, approval(main, [page])).operations
+    assert.deepEqual(read.output.fields.find(f => f.name === "memo"), { name: "memo", kind, nullable })
   }
   setType("Field.instant({ nullable: true })")
   const [missing] = failure(project, "source").diagnostics
@@ -1812,6 +1807,101 @@ test("四类时间字段沿用普通投影和集合写入，创建缺项须有�
   setType('Field.instant({ default: "2026-01-01T00:00:00.000000Z" })')
   const [unsupported] = failure(copy, "source").diagnostics
   assert.equal(resolve(copy, unsupported.span.file), modelFile)
+})
+
+const runs = [{
+  operationId: "4175c880-208f-429a-b091-5d255ac5a63f", input: [],
+  output: ["list.runId", "list.groupId", "list.endedAt"],
+}]
+
+test("条件唯一模型按本表主键限量读取，候选仅交付外键值和可空瞬时", t => {
+  const copy = copyProject(t, ["apps/runs"])
+  const project = join(copy, "apps/runs")
+  const baseline = plan(project)
+  const approved = approval(baseline, runs)
+  const value = candidate(t, baseline, approved)
+  assert.equal(value.formatVersion, 1)
+  const [query] = value.operations
+  assert.deepEqual(query.input, { kind: "none" })
+  assert.deepEqual(query.output, {
+    name: "list", kind: "list", maxItems: 10,
+    fields: [
+      { name: "runId", kind: "uuid", nullable: false },
+      { name: "groupId", kind: "uuid", nullable: false },
+      { name: "endedAt", kind: "instant", nullable: true },
+    ],
+  })
+  const json = JSON.stringify(value)
+  assert.doesNotMatch(json, /GroupRun|reference|predicate|unique|isNull|fieldId|\.ts"/)
+  for (const model of baseline.models) {
+    assert.ok(!json.includes(model.id))
+    for (const field of model.fields) assert.ok(!json.includes(field.id))
+  }
+  const [scope] = runs
+  candidate(t, baseline, approval(baseline, [{ ...scope, output: scope.output.slice(0, -1) }]), /list\.endedAt/)
+  const file = resolve(project, baseline.operations[0].span.file)
+  const source = readFileSync(file, "utf8")
+  writeFileSync(file, source.replace('"asc"', '"desc"'))
+  const descending = plan(project)
+  candidate(t, descending, approval(descending, runs), /条件唯一.*主键升序/)
+})
+
+test("外键来源与目标主键分别追溯，返回 UUID 不表示读取了目标表", t => {
+  const copy = copyProject(t, ["apps/runs"])
+  const project = join(copy, "apps/runs")
+  const baseline = plan(project)
+  const owner = baseline.models.find(m => m.name === "GroupRun")
+  const target = baseline.models.find(m => m.name === "Group")
+  const foreign = owner.fields.find(f => f.name === "groupId")
+  const key = target.fields.find(f => f.kind === "primaryKey")
+  const source = {
+    modelId: owner.id, fieldId: foreign.id, join: null,
+    reference: { modelId: target.id, fieldId: key.id },
+  }
+  const other = "fd5a3a33-93b2-4eb2-9dfa-0085d9e55a78"
+  for (const [declaration, expected] of [
+    [foreign, { ...source, fieldId: other }],
+    [target, { ...source, reference: { ...source.reference, modelId: other } }],
+    [key, { ...source, reference: { ...source.reference, fieldId: other } }],
+  ]) {
+    const file = resolve(project, declaration.span.file)
+    const text = readFileSync(file, "utf8")
+    writeFileSync(file, text.replace(declaration.id, other))
+    const revised = plan(project)
+    const result = compareScopes(copy, baseline, revised, approval(baseline, runs), approval(revised, runs))
+    assert.deepEqual(result.changes.map(c => c.aspect), ["output"])
+    const [change] = result.changes
+    assert.deepEqual(change.before.find(p => p.name === "groupId").source, source)
+    assert.deepEqual(change.after.find(p => p.name === "groupId").source, expected)
+    writeFileSync(file, text)
+  }
+})
+
+test("重新计算计划摘要也不能把跨模块字段、缺失或重复的主键当作外键目标", t => {
+  const baseline = plan(join(sample, "apps/runs"))
+  for (const [change, reason] of [
+    [target => { target.moduleId = baseline.assembly.project.id }, /同一模块/],
+    [(target, key) => { key.kind = "boolean" }, /必须声明一个主键/],
+    [target => { target.fields.find(f => f.name === "groupName").kind = "primaryKey" }, /非空主键/],
+    [(target, key) => { key.nullable = true }, /非空主键/],
+    [(target, key) => { key.id = target.id }, /其他声明/],
+  ]) {
+    const after = structuredClone(baseline)
+    const target = after.models.find(m => m.name === "Group")
+    change(target, target.fields.find(f => f.kind === "primaryKey"))
+    after.buildId = createHash("sha256").update(JSON.stringify({ ...after, buildId: "" })).digest("hex")
+    candidate(t, after, approval(after, runs), reason)
+  }
+})
+
+test("条件唯一不放行单键、键集和按其他列排序的读取", t => {
+  const copy = copyProject(t, ["apps/reads"])
+  const file = join(copy, "modules/inventory/model/item.ts")
+  writeFileSync(file, readFileSync(file, "utf8").replace("}) {}", `}, fields => ({
+  unique: [{ fields: [fields.groupId], where: row => row.memo === null }]
+})) {}`))
+  const reads = plan(join(copy, "apps/reads"))
+  for (const op of [one, keys, top]) candidate(t, reads, approval(reads, [op]), /条件唯一/)
 })
 
 test("条件唯一只覆盖实际空值行，条件字段与有序键独立进入差异和核验资料", t => {
@@ -1833,10 +1923,6 @@ test("条件唯一只覆盖实际空值行，条件字段与有序键独立进�
   assert.equal(text(group.predicate.span), "row.endedAt === null")
   assert.equal(text(group.predicate.fieldSpan), "row.endedAt")
   assert.match(text(group.span), /^\{\s*fields: .*\s+where: .*\s*\}$/)
-  candidate(t, baseline, approval(baseline, [{
-    operationId: baseline.operations[0].id, input: [], output: ["list.runId", "list.groupId", "list.endedAt"],
-  }]), /条件唯一/)
-
   const evidence = testEvidence(copy, baseline)
   const reported = evidence.verification.models.find(m => m.modelId === model.id)
   reported.unique = []
@@ -2052,6 +2138,10 @@ test("分页投影沿关联键读取日期时，同样核对来源模型的条�
   const [query] = candidate(t, before, approval(before, [page])).operations
   assert.deepEqual(query.output.fields.find(f => f.name === "memo"), { name: "memo", kind: "dateOnly", nullable: true })
 
+  writeFileSync(group, source.replace("Field.dateOnly", "Field.instant"))
+  const joined = plan(copy)
+  candidate(t, joined, approval(joined, [page]), /list\.memo.*仅支持本表直接投影/)
+
   writeFileSync(group, source.replace("}) {}", `}, fields => ({
   unique: [{ fields: [fields.groupName], where: row => row.endedOn === null }]
 })) {}`))
@@ -2105,7 +2195,9 @@ test("日期候选只交付获准的四列，本地时间改成瞬时必须明�
   const source = readFileSync(file, "utf8")
   writeFileSync(file, source.replace("Field.localDateTime()", "Field.instant()"))
   const instant = plan(project)
-  candidate(t, instant, approval(instant, calendar), /list\.local.*瞬时字段/)
+  const delivery = compareScopes(copy, baseline, instant, approved, approval(instant, calendar))
+  assert.deepEqual(delivery.changes.map(c => c.aspect), ["contract"])
+  assert.deepEqual(delivery.changes[0].after.output.fields.at(-1), { name: "local", kind: "instant", nullable: false })
   const change = compare(copy, baseline, instant)
   assert.deepEqual(change.changes.map(c => [c.id, c.aspect, c.before, c.after, c.operationIds]), [
     [local.id, "kind", "localDateTime", "instant", [operation.id]],

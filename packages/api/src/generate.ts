@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 import { copyFile, lstat, mkdtemp, open, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
-import { calendarDeclarations, candidate, isCalendarKind } from "./candidate.js"
+import type { CalendarKind } from "./calendar.js"
+import { calendarNames, candidate, isCalendarKind } from "./candidate.js"
 import { errors, type Field, type Input, type Output } from "./client.js"
 import { maxBytes } from "./json.js"
 
 type Candidate = ReturnType<typeof candidate>
 const types = {
-  uuid: "string", text: "string", integer: "number", boolean: "boolean", version: "bigint", int64: "bigint",
-  ...calendarDeclarations
+  uuid: "string", text: "string", integer: "number", boolean: "boolean", version: "bigint", int64: "bigint"
 }
 
 function inputType(input: Input) {
@@ -23,14 +23,15 @@ function inputType(input: Input) {
 }
 
 function fieldType(field: Field) {
-  const type = field.kind === "enum"
-    ? field.values.map(value => JSON.stringify(value)).join(" | ")
-    : types[field.kind]
-  return `readonly ${field.name}: ${type}${field.nullable ? " | null" : ""}`
+  if (field.kind === "enum") return field.values.map(value => JSON.stringify(value)).join(" | ")
+  if (isCalendarKind(field.kind)) return 'import("@nowui/core").' + calendarNames[field.kind]
+  return types[field.kind]
 }
 
 function outputType(output: Output) {
-  const row = `{ ${output.fields.map(fieldType).join("; ")} }`
+  const columns = output.fields.map(field =>
+    `readonly ${field.name}: ${fieldType(field)}${field.nullable ? " | null" : ""}`)
+  const row = `{ ${columns.join("; ")} }`
   const type = output.kind === "nullableObject" ? `${row} | null` : `readonly ${row}[]`
   const total = output.kind === "page" ? "; readonly total: bigint" : ""
   return `{ readonly ${output.name}: ${type}${total} }`
@@ -66,15 +67,20 @@ ${members.join("\n")}
 `
 }
 
-function entry({ context, operations }: Candidate, needsCalendar: boolean) {
+function entry({ context, operations }: Candidate, calendar: CalendarKind[]) {
   const members = operations.map(({ name, ...query }, index) =>
     `const op${index} = client.operation(${JSON.stringify(query)})\nexport { op${index} as ${name} }`)
-  const calendarImport = needsCalendar ? 'import { decodeCalendar } from "./calendar.js"\n' : ""
+  const imports = calendar.map(kind => calendarNames[kind])
+  const bindings = calendar.map(kind => kind + ": " + calendarNames[kind])
+  const calendarImport = calendar.length ? `import { ${imports.join(", ")} } from "@nowui/core"
+import { calendarDecoder } from "./calendar.js"
+` : ""
+  const decoder = calendar.length ? `, calendarDecoder({ ${bindings.join(", ")} })` : ""
   return `${calendarImport}import { bind } from "@nowui/api-host"
 import { createClient } from "./client.js"
 
 const context = Object.freeze(${JSON.stringify(context)})
-const client = createClient(context.buildId, bind(context)${needsCalendar ? ", decodeCalendar" : ""})
+const client = createClient(context.buildId, bind(context)${decoder})
 export const request = client.request
 ${members.join("\n")}
 `
@@ -107,10 +113,13 @@ async function generate(source: string, destination: string) {
     if (error.code !== "ENOENT") throw error
   })) throw new Error("目标已存在，请为新候选使用独立目录")
 
-  const needsCalendar = projection.operations.some(op => op.output.fields.some(field => isCalendarKind(field.kind)))
+  const calendar = new Set<CalendarKind>()
+  for (const { output } of projection.operations) {
+    for (const { kind } of output.fields) if (isCalendarKind(kind)) calendar.add(kind)
+  }
   const peers: Record<string, string> = { "@nowui/api-host": "0.0.1" }
   const files = ["client.js", "wire.js", "json.js"]
-  if (needsCalendar) {
+  if (calendar.size) {
     peers["@nowui/core"] = "0.0.1"
     files.push("calendar.js")
   }
@@ -129,7 +138,7 @@ async function generate(source: string, destination: string) {
   const temp = await mkdtemp(join(dirname(output), ".nowui-api-"))
   try {
     await writeFile(join(temp, "package.json"), JSON.stringify(manifest, null, 2) + "\n")
-    await writeFile(join(temp, "index.js"), entry(projection, needsCalendar))
+    await writeFile(join(temp, "index.js"), entry(projection, [...calendar]))
     await writeFile(join(temp, "index.d.ts"), declarations(projection))
     await writeFile(join(temp, "api-map.json"), JSON.stringify(mapping, null, 2) + "\n")
     await writeFile(join(temp, "README.md"), examples(projection))

@@ -48,7 +48,7 @@ fn source<'a>(
             .iter()
             .find(|m| m.module_id == base.module_id && m.name == reference.model)
             .ok_or("找不到分页关联目标")?;
-        super::check_model(model)?;
+        super::reject_conditional_keys(model)?;
         if !model
             .fields
             .iter()
@@ -128,7 +128,7 @@ pub(in crate::candidate) fn page<'a>(
         .iter()
         .find(|m| m.name == query.model && m.module_id == op.module_id)
         .ok_or("找不到分页所属模型")?;
-    super::check_model(base)?;
+    super::reject_conditional_keys(base)?;
     let page = &query.page;
     if !(1..=100).contains(&page.max_page_size)
         || !(1..=page.max_page_size).contains(&page.default_page_size)

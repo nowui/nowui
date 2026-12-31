@@ -298,9 +298,17 @@ impl<'a> Usage<'a> {
             fields
                 .iter()
                 .map(|item| {
-                    json!({
-                        "name": item.name, "source": self.reference(op, model, &item.field)
-                    })
+                    let field = &item.field;
+                    let mut source = self.reference(op, model, field);
+                    // 返回本行的外键也依赖其目标身份，但没有读取目标行。
+                    let column = self.column(&field.model, &field.field);
+                    if let Some(target) = column.references.as_deref() {
+                        source["reference"] = json!({
+                            "modelId": self.models[target].id,
+                            "fieldId": self.primary(op, target)
+                        });
+                    }
+                    json!({ "name": item.name, "source": source })
                 })
                 .collect(),
         )

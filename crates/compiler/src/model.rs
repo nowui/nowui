@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use nowui_ir::{Field, FieldDefault, FieldKind, KeyPredicate, MAX_SAFE_INTEGER, Model, SourceSpan};
+use nowui_ir::{
+    ApiPlan, Field, FieldDefault, FieldKind, KeyPredicate, MAX_SAFE_INTEGER, Model, SourceSpan,
+};
 
 use crate::{Result, error, input};
 
@@ -167,7 +169,53 @@ fn check_values(model: &Model, field: &Field) -> Result<()> {
     Ok(())
 }
 
-pub fn check_model(model: &Model) -> Result<()> {
+// 读取已保存计划时也要核实声明身份和外键闭包。摘要一致不能证明目标主键存在。
+pub fn check_plan(plan: &ApiPlan) -> Result<()> {
+    let mut ids = HashSet::new();
+    let mut tables = HashSet::new();
+    let models: HashSet<_> = plan
+        .models
+        .iter()
+        .map(|m| (&m.module_id, &m.name))
+        .collect();
+    for model in &plan.models {
+        register(&mut ids, &model.id, &model.span)?;
+        if physical_name(&model.name, &model.span)? != model.table || !tables.insert(&model.table) {
+            return Err(error(&model.span, "已选模型的物理表映射不一致或重复"));
+        }
+        let mut names = HashSet::new();
+        for field in &model.fields {
+            if !field.kind.is_system() {
+                register(&mut ids, &field.id, &field.span)?;
+            }
+            if !names.insert(&field.name) {
+                return Err(error(&field.span, "同一模型的字段名重复"));
+            }
+            if field.kind == FieldKind::Reference
+                && !field
+                    .references
+                    .as_ref()
+                    .is_some_and(|target| models.contains(&(&model.module_id, target)))
+            {
+                return Err(error(&field.span, "外键须指向同一模块内的实际模型主键"));
+            }
+        }
+        check_model(model)?;
+    }
+    Ok(())
+}
+
+fn check_model(model: &Model) -> Result<()> {
+    let mut keys = model
+        .fields
+        .iter()
+        .filter(|f| f.kind == FieldKind::PrimaryKey);
+    let Some(primary) = keys.next() else {
+        return Err(error(&model.span, "每个模型必须声明一个主键"));
+    };
+    if keys.next().is_some() || primary.nullable {
+        return Err(error(&model.span, "每个模型只能有一个非空主键"));
+    }
     for field in &model.fields {
         check_values(model, field)?;
     }
@@ -184,14 +232,7 @@ pub fn check_model(model: &Model) -> Result<()> {
         return Err(error(&group.span, "普通索引不支持条件声明"));
     }
     // 主键和无条件唯一组合已经提供相同键序的索引。
-    let mut seen = HashSet::new();
-    if let Some(primary) = model
-        .fields
-        .iter()
-        .find(|f| f.kind == FieldKind::PrimaryKey)
-    {
-        seen.insert((vec![primary.id.as_str()], None));
-    }
+    let mut seen = HashSet::from([(vec![primary.id.as_str()], None)]);
     for group in model.unique.iter().chain(&model.indexes) {
         if group.fields.is_empty() {
             return Err(error(&group.span, "字段组合不能为空"));
@@ -265,7 +306,6 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
         }
         let mut columns = HashSet::from(SYSTEM_FIELDS.map(|(_, column, _)| column.to_owned()));
         let mut fields = Vec::with_capacity(model.fields.len() + SYSTEM_FIELDS.len());
-        let mut primary_keys = 0;
         for field in &model.fields {
             let column = physical_name(&field.name, &field.span)?;
             if field.max_length.is_some_and(|max| max > 4096) {
@@ -281,11 +321,8 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                 ));
             }
             match field.kind {
-                FieldKind::PrimaryKey => {
-                    primary_keys += 1;
-                    if !column.ends_with("_id") {
-                        return Err(error(&field.span, "主键须使用以 Id 结尾的具名字段"));
-                    }
+                FieldKind::PrimaryKey if !column.ends_with("_id") => {
+                    return Err(error(&field.span, "主键须使用以 Id 结尾的具名字段"));
                 }
                 FieldKind::Reference
                     if !field
@@ -315,9 +352,6 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                 default: field.default,
                 span: field.span.clone(),
             });
-        }
-        if primary_keys != 1 {
-            return Err(error(&model.span, "每个模型必须声明一个主键"));
         }
         fields.extend(SYSTEM_FIELDS.map(|(name, column, kind)| Field {
             id: format!("{id}/{name}"),

@@ -36,15 +36,19 @@ function checkField(use: ApiUse, item: Record<string, unknown>, models: Models) 
   const field = use.field
   const local = use.inputConstraint
   if ("default" in item || "createDefault" in item) throw new Error("候选字段不能携带创建默认值")
-  const kind = field.kind === "primaryKey" ? "uuid" : field.kind
+  // targetKey 已按所属模块绑定真实主键。返回本行的键值不授予目标表读取权。
+  if (field.kind === "reference" && (!field.targetKey || use.join || use.role !== "read")) {
+    throw new Error("候选外键须直接读取原行并能定位目标主键")
+  }
+  const kind = field.kind === "primaryKey" || field.kind === "reference" ? "uuid" : field.kind
   if (item.kind !== kind || item.nullable !== (local?.nullable ?? field.nullable)) {
     throw new Error("候选与来源字段类型或可空性不符")
   }
   if (use.role === "read" && "optional" in item) throw new Error("候选输出字段不能省略")
-  if (kind === "dateOnly" || kind === "timeOnly" || kind === "localDateTime") {
-    // 三种本地值只沿读取投影交付。时间精度与编码由基础值合同决定。
+  if (kind === "instant" && use.join) throw new Error("瞬时值候选须直接读取原行")
+  if (kind === "uuid" || kind === "instant" || kind === "dateOnly" || kind === "timeOnly" || kind === "localDateTime") {
     if (use.role !== "read" || Object.keys(item).some(key => !["name", "kind", "nullable"].includes(key))) {
-      throw new Error("本地时间候选只能包含输出名称、原类型和可空性")
+      throw new Error("键与时间候选只能包含输出名称、类型和可空性")
     }
     return
   }
@@ -63,8 +67,25 @@ function checkField(use: ApiUse, item: Record<string, unknown>, models: Models) 
   } else if ("min" in item || "max" in item) throw new Error("非整数候选字段不能携带整数范围")
 }
 
+// 条件唯一只约束部分行。这里的限量和稳定排序只能由直接读取和真实主键证明。
+function checkPartialRead(entry: ReturnType<typeof operation>, models: Models) {
+  const sources = new Set([entry.origin.model.id, ...entry.uses.map(use => use.field.modelId)])
+  const partial = [...sources].some(id => models.get(id)?.keyGroups.some(group => group.kind === "partialUnique"))
+  if (!partial) return
+  const key = models.get(entry.origin.model.id)?.key
+  const order = entry.uses.filter(use => use.role === "order")
+  const read = entry.bounded
+  if ("serviceCalls" in entry || read?.bound.kind !== "limit" || read.bound.limit < 1 ||
+    read.bound.limit > 100 || read.bound.limit > (read.resultMaxItems ?? 0) ||
+    sources.size !== 1 || entry.uses.some(use => use.join) ||
+    !key || key.nullable || order.length !== 1 || order[0]?.field !== key || order[0].direction !== "asc") {
+    throw new Error("含条件唯一的候选须直接读取单一模型并按真实主键升序限量")
+  }
+}
+
 function link(entry: ReturnType<typeof operation>, approved: Record<string, unknown>, contract: Record<string, unknown>,
   models: Models) {
+  checkPartialRead(entry, models)
   const input = record(contract.input)
   const output = record(contract.output)
   const inputs = new Map(entry.uses.filter(u => u.role === "filter" && u.input).map(u => [u.input!.name, u]))

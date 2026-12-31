@@ -4,14 +4,12 @@ import { errors, type Field, type Filter, type Input, type Output, type Page } f
 import { maxBytes, parseBody } from "./json.js"
 import { integer, isText } from "./wire.js"
 
-export const calendarDeclarations = {
-  dateOnly: 'import("@nowui/core").DateOnly',
-  timeOnly: 'import("@nowui/core").TimeOnly',
-  localDateTime: 'import("@nowui/core").LocalDateTime'
+export const calendarNames = {
+  dateOnly: "DateOnly", timeOnly: "TimeOnly", localDateTime: "LocalDateTime", instant: "Instant"
 } satisfies Record<CalendarKind, string>
 
 export function isCalendarKind(kind: unknown): kind is CalendarKind {
-  return typeof kind === "string" && Object.hasOwn(calendarDeclarations, kind)
+  return typeof kind === "string" && Object.hasOwn(calendarNames, kind)
 }
 
 function check(ok: unknown, message: string): asserts ok {

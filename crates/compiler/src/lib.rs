@@ -163,9 +163,7 @@ pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, Failure> {
 pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
     let mut plan: ApiPlan = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     plan.verify_build_id()?;
-    for model in &plan.models {
-        model::check_model(model).map_err(|diagnostic| diagnostic.message)?;
-    }
+    model::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     constraint::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     command_result::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     Ok(plan)
