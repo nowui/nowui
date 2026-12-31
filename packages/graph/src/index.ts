@@ -5,6 +5,7 @@ export type SourceRoot = ({ id: string } | { span: SourceSpan }) & { offset?: nu
 
 export interface SourceQuery {
   revision: string
+  /** 每次 1 到 32 个起点，每个起点最多返回 32 项。用 nextOffset 续查该起点。 */
   roots: readonly SourceRoot[]
 }
 
@@ -94,7 +95,17 @@ function page<T>(items: readonly T[], offset: number) {
   return { items: items.slice(offset, end), next }
 }
 
-/** 一个实例只接收同一授权范围的编译事实。查询不会调用编译器。 */
+/**
+ * 一个实例只接收同一授权范围的编译事实。查询不会调用编译器。
+ * 用本版的声明 id 查引用，用文件和 UTF-16 区间 span 反查绑定。
+ *
+ * @example
+ * const { facts } = await compiler.analyze({ revision })
+ * const graph = new SourceGraph(facts)
+ * const answer = graph.query({ revision, roots: [{ id }, { span }] })
+ * const [references, bindings] = answer.results
+ * // 分别检查两项的 kind，gap 表示该起点缺少证据。
+ */
 export class SourceGraph {
   #index: ReturnType<typeof buildIndex>
 
