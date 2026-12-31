@@ -107,12 +107,24 @@ pub struct Field {
     pub name: String,
     pub column: String,
     pub kind: FieldKind,
+    /// 仅枚举字段声明合法键，按当前源码顺序记录。跨版本按键集合比较。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_values: Vec<EnumValue>,
     /// reference 指向的模型名。
     pub references: Option<String>,
     pub nullable: bool,
     pub max_length: Option<u32>,
     pub min: Option<i64>,
     pub default: Option<FieldDefault>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnumValue {
+    /// 解码后的稳定键，身份限定在所属字段内。区分大小写，不做 Unicode 归一化。
+    pub key: String,
+    /// 整个字符串字面量的位置，包括引号。
     pub span: SourceSpan,
 }
 
@@ -124,6 +136,9 @@ pub enum FieldKind {
     Text,
     Integer,
     Boolean,
+    Enum,
+    /// 有符号 64 位整数，传输使用十进制字符串。
+    Int64,
     /// UTC 瞬时，保留六位微秒。只有声明可空时才允许真实空值。
     Instant,
     Version,
