@@ -156,10 +156,14 @@ export class ApiGraph {
       }
       // 原样传参时，每次调用都能反查输入最终用于筛选、版本匹配还是赋值。
       const inputs = calls.flatMap(service => [service.call, service.argument, service.parameter])
+      let conditionIndex = 0
       for (const use of entry.uses) {
+        if (use.role === "filter") use.conditionIndex = conditionIndex++
         this.#bind({ role: "use", operation: op, use }, use.span, use.field.span,
           use.reference, use.input?.span, use.join?.from.span, use.join?.to.span, use.keySource?.span,
-          bounded?.resultSpan, (bounded || entry.batch) && op.execute, entry.batch?.span,
+          use.exists?.span, use.exists && use.role === "join" ? models.get(use.field.model)?.origin.span : undefined,
+          op.kind === "query" ? entry.paging?.span : undefined,
+          bounded?.resultSpan, (bounded || entry.batch || op.kind === "query") ? op.execute : undefined, entry.batch?.span,
           bounded?.bound.kind === "limit" && use.role === "order" ? bounded.bound.span : undefined,
           ...(use.input ? inputs : []),
           use.insert === "insertParent" ? create?.parent.execute : use.insert === "insertChild" ? create?.child.execute : undefined,

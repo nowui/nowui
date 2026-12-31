@@ -4,18 +4,45 @@ import type { ApiUse, model } from "./operation.js"
 type Model = ReturnType<typeof model>
 const allStages = ["parentPage", "groupTotals", "groupPreview"] as const
 
+function directField(raw: unknown, owner: Model, path: string, role: ApiUse["role"]): ApiUse {
+  const ref = record(raw)
+  const field = owner.fields.get(text(ref.field))
+  if (ref.model !== owner.origin.name || ref.via !== null || !field) {
+    throw new Error("无法定位当前模型中的直接字段")
+  }
+  const span = location(ref.span)
+  return { path, role, field, span, reference: span }
+}
+
+/** 普通分页的每次存在判断和分组读取都要求同一条可见子项满足一组条件。 */
+export function childScope(source: Record<string, unknown>, parent: Model, child: Model, path: string) {
+  const foreign = directField(source.foreignKey, child, path + ".foreignKey", "join")
+  if (!parent.key || foreign.field.references !== parent.origin.name || foreign.field.kind !== "reference" ||
+    foreign.field.nullable) throw new Error("子项外键与父键不一致")
+  foreign.join = { from: foreign.field, to: parent.key }
+  const conditions = list(source.conditions).map((raw, i) => {
+    const item = record(raw)
+    const use = directField(item.field, child, `${path}.conditions[${i}]`, "filter")
+    use.span = location(item.span)
+    use.operator = text(item.comparison)
+    const value = item.value
+    if (typeof value !== "boolean" && !(typeof value === "number" && Number.isSafeInteger(value))) {
+      throw new Error("条件常量不能精确表示")
+    }
+    use.value = value
+    return use
+  })
+  if (!conditions.length) throw new Error("存在判断缺少子项条件")
+  return { foreign, conditions }
+}
+
 /** 条件只声明一次，分别参与父页入选、页内汇总和预览。按实际投影保留顺序与别名。 */
 export function grouped(action: Record<string, unknown>, parent: Model, child: Model) {
   const uses: ApiUse[] = []
   function direct(raw: unknown, owner: Model, path: string, role: ApiUse["role"],
     stages: NonNullable<ApiUse["stages"]>) {
-    const ref = record(raw)
-    const field = owner.fields.get(text(ref.field))
-    if (ref.model !== owner.origin.name || ref.via !== null || !field) {
-      throw new Error("无法定位分组查询中的直接字段")
-    }
-    const span = location(ref.span)
-    const use: ApiUse = { path, role, field, span, reference: span, stages }
+    const use = directField(raw, owner, path, role)
+    use.stages = stages
     uses.push(use)
     return use
   }
@@ -36,23 +63,15 @@ export function grouped(action: Record<string, unknown>, parent: Model, child: M
   }
 
   const key = direct(action.key, parent, "action.key", "join", ["parentPage"])
-  const foreign = direct(action.foreignKey, child, "action.foreignKey", "join", allStages)
-  if (key.field !== parent.key || foreign.field.references !== parent.origin.name) {
-    throw new Error("分组外键与父键不一致")
-  }
-  foreign.join = { from: foreign.field, to: key.field }
+  const { foreign, conditions } = childScope(action, parent, child, "action")
+  if (key.field !== parent.key) throw new Error("分组键与父键不一致")
+  foreign.stages = allStages
+  uses.push(foreign)
   project(action, parent, "action", "parentPage")
-  list(action.conditions).forEach((raw, i) => {
-    const item = record(raw)
-    const use = direct(item.field, child, `action.conditions[${i}]`, "filter", allStages)
-    use.span = location(item.span)
-    use.operator = text(item.comparison)
-    const value = item.value
-    if (typeof value !== "boolean" && !(typeof value === "number" && Number.isSafeInteger(value))) {
-      throw new Error("条件常量不能精确表示")
-    }
-    use.value = value
-  })
+  for (const use of conditions) {
+    use.stages = allStages
+    uses.push(use)
+  }
 
   const aggregate = record(action.aggregate)
   const preview = record(action.preview)

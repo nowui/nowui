@@ -108,6 +108,14 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - `execution` 按构建、操作和追踪号核对。statements 的 paths 对应 uses 的 path。inputIndexes 是本次请求的原项下标，matchedIndexes 是核对成功的原项。回滚时即使命中也不能算提交。unknown 仍需核对。sqlCount 只计交给驱动的顶层业务 SQL，库内工作、事务控制和网络往返不在此范围。
 - 反查源码时，把起点换成 `{"span":{"file":"src/main.ts","start":20,"end":24}}`。用同版原文和项目相对路径，按 UTF-16 码元左闭右开定位。没有对应源码时只交付位置，不能借当前文件还原旧代码。
 
+## 从普通分页查关联存在条件
+
+用 `../nowui-test/apps/exists/tsconfig.json` 和 `src/main.ts` 生成计划。按根操作查 `uses`，或用 `paging.span` 反查该页的投影、筛选、关联和排序。沿每处 `exists.span` 可单查这次 `whereExists` 使用的外键和谓词。比较式和字段各有原行，分别保存在 `span` 和 `reference`。
+
+- 同一操作内，`exists.index` 相同的条件必须由同一条可见子项满足。两次调用的下标不同，即使用相同外键，也允许由不同子项满足。每组至少一项，连同普通筛选合计最多 64 项。
+- `exists.rowModelIds` 标明需要行权限的父、子模型。两端关联键见 `join.from` 和 `join.to`。谓词需要 filter 用途。仅参与关联或筛选的子项字段不会变成 read 投影。Graph 不据此判定某次请求已经获权。
+- `conditionIndex` 从零开始，先排普通 filters，再按调用顺序展开各组 conditions。可选输入缺省仍保留下标。两个操作即使都记录了 `[0,1]`，也须按各自同版计划核实分组。下标不能证明实际命中了哪条子项。
+
 ## 从返回字段查单行、键集和限量读取
 
 独立读取应用使用 `../nowui-test/apps/reads/tsconfig.json` 和入口 `src/main.ts`。按操作查询后，取 `bounded.resultSpan` 或 `origin.execute` 作为源码起点，可反查投影别名、原模型字段、条件与排序。授权按原字段检查。三个读取方式都不计算总数。
@@ -140,7 +148,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 执行记录按顺序核对父页 parentPage、页内汇总 groupTotals 和每组预览 groupPreview。一次成功读取只允许父页一条或完整三条。各语句的 execute 指向执行位置。仅据这些记录不能证明驱动往返、实际扫描行数或多个语句使用的数据库快照。
 
-每条读语句的 `conditions` 只按记录中的 conditionIndexes 反查本次采用和跳过的条件。普通页下标对应 filters，分组读取下标对应共享 conditions，均从零开始。缺记录返回 conditions-unrecorded，越界或重复返回 invalid-condition-index。分组语句遗漏必需条件时 missingRequired 为 true。静态条件的常量取自计划，运行记录不需要请求字段值。
+每条读语句只按实际记录的 `conditionIndexes` 反查条件。分组读取按共享 conditions 从零编号。结果中 `conditions.applied` 列出已采用项，`skipped` 只列可选筛选。遗漏必需条件时 `missingRequired` 为 true，`missing` 列出缺失项及其原行。缺记录返回 conditions-unrecorded，越界或重复返回 invalid-condition-index。静态条件的常量取自计划，运行记录不需要请求字段值。
 
 按[服务端记录口径](../../crates/server/README.md)核对工作量。未观测或未完整取得的计数为 `null`。实际记录的零保留为 `0`。
 

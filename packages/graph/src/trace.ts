@@ -45,7 +45,7 @@ function verification(trace: Record<string, unknown>, requiresAdmission: boolean
   return null
 }
 
-function conditions(filters: ApiUse[], indexes: unknown, required: boolean) {
+function conditions(filters: ApiUse[], indexes: unknown) {
   if (indexes === undefined) return gap("conditions-unrecorded")
   if (!Array.isArray(indexes)) return gap("invalid-condition-index")
   const used = new Set<number>()
@@ -57,11 +57,14 @@ function conditions(filters: ApiUse[], indexes: unknown, required: boolean) {
   }
   const applied = []
   const skipped = []
-  for (const [index, { path, span }] of filters.entries()) {
-    if (used.has(index)) applied.push({ index, path, span })
-    else skipped.push({ index, path, span })
+  const missing = []
+  for (const [index, { path, span, input, exists }] of filters.entries()) {
+    const item = { index, path, span, ...(exists && { exists }) }
+    if (used.has(index)) applied.push(item)
+    else if (input?.optional) skipped.push(item)
+    else missing.push(item)
   }
-  return { kind: "observed" as const, applied, skipped, missingRequired: required && skipped.length > 0 }
+  return { kind: "observed" as const, applied, skipped, missing, missingRequired: missing.length > 0 }
 }
 
 // 键集按原始键数计输入，缺失和重复都可能减少交付行数。不能据此反推哪些键命中。
@@ -163,7 +166,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
         : grouped && stage === "groupPreview" ? grouped.preview.span : target.origin.execute
       linked.push({
         ...observed, paths: selected.map(use => use.path), execute,
-        conditions: conditions(filters, statement.conditionIndexes, !!grouped || !!bounded),
+        conditions: conditions(filters, statement.conditionIndexes),
       })
     } else {
       const assignments = writeColumns(target, kind, columns)
