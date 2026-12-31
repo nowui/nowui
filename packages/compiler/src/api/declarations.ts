@@ -226,11 +226,12 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
         return { ...field, computed: { kind: "sum", column } }
       }
       if (factory === "Field.object") {
-        const args = call(value, 2).arguments
+        const args = invocation.arguments
+        check(args.length === 1 || args.length === 2, value, "对象需要行声明和可选的可空性声明")
         const row = reader.bindings.local(args[0]!)
-        const nullable = object(args[1]!, ["nullable"]).get("nullable")
-        check(nullable && literal(nullable.value) === true, args[1]!, "单行查询未命中时返回 null，请声明 nullable: true")
-        return { ...field, computed: { kind: "nullableObject", row } }
+        const nullable = allowsNull(options(args[1], ["nullable"]))
+        if (args[1]) check(nullable, args[1], "可空对象请声明 nullable: true，必须命中时省略第二个参数")
+        return { ...field, computed: { kind: "object", row, nullable } }
       }
       check(["Field.int64", "Field.count", "Field.boolean"].includes(factory), value, "当前不支持此投影工厂")
       call(value, 0)

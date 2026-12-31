@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use nowui_ir::{Action, ApiPlan, Assembly, Operation, SourceSpan};
+use nowui_ir::{Action, ApiPlan, Assembly, Operation, OperationGroup, SourceSpan};
 
 use crate::{
     Catalog, Result, aggregate, bounded, command, create, error, grouped, input, model, query,
@@ -22,6 +22,16 @@ fn check_packages(assembly: &Assembly, ids: &mut HashSet<String>) -> Result<()> 
         }
     }
     Ok(())
+}
+
+pub fn selected_group<'a>(assembly: &'a Assembly, op: &Operation) -> Option<&'a OperationGroup> {
+    assembly.groups.iter().find(|group| {
+        group.module_id == op.module_id
+            && group.selected_at.is_some()
+            && group.members.iter().any(|member| {
+                member.id == op.id && member.name == op.name && member.declaration == op.span
+            })
+    })
 }
 
 struct Scope<'a> {

@@ -617,6 +617,14 @@ fn index(plan: &ApiPlan) -> Index {
                     ("result", json!(query.result)),
                     ("resultMaxItems", json!(query.result_max_items)),
                 ]);
+                if matches!(query.bound, ReadBound::One { .. }) {
+                    entry
+                        .properties
+                        .insert("resultNullable", json!(query.on_missing.is_none()));
+                    if let Some(missing) = &query.on_missing {
+                        entry.properties.insert("error", json!(missing.code));
+                    }
+                }
             }
             Action::AggregateQuery(query) => {
                 let base = query.model.as_str();

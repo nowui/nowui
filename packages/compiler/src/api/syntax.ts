@@ -24,6 +24,15 @@ export function method(node: ts.Node, name: string, count: number) {
   return { receiver: target.expression, args: invocation.arguments, span: location(target.name) }
 }
 
+export function declaredError(errors: ts.Node) {
+  check(ts.isArrayLiteralExpression(errors) && errors.elements.length, errors, "须声明结果缺失时返回的错误")
+  const [declared, extra] = errors.elements
+  check(!extra, extra ?? errors, "只允许声明一个错误码，不能重复或追加")
+  check(declared && ts.isStringLiteral(declared) && declared.text.isWellFormed(), declared ?? errors,
+    "错误码须为有效的字符串字面量")
+  return declared
+}
+
 export function object(node: ts.Node, allowed?: string[]) {
   check(ts.isObjectLiteralExpression(node), node, "需要直接声明对象字面量")
   const values = new Map<string, { node: ts.ObjectLiteralElementLike, value: ts.Node }>()
