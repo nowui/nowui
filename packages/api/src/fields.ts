@@ -1,6 +1,7 @@
 import type { DateOnly, Decimal, Instant, LocalDateTime, TimeOnly } from "@nowui/core"
 import type { Contract } from "./contracts.js"
 import { encodeScalar } from "./scalar.js"
+import { data, isText } from "./wire.js"
 
 type Bounds = { min?: number, max?: number }
 type Options<T> = { nullable?: false, default?: T } | { nullable: true, default?: T | null }
@@ -156,9 +157,14 @@ export const Field = Object.freeze({
   enum<const V extends readonly [string, ...string[]], const O extends Options<NoInfer<V[number]>> = {}>(
     values: V, options?: O
   ) {
-    if (values.length === 0 || !values.every(key => typeof key === "string" && key.length > 0) ||
-        new Set(values).size !== values.length) throw new TypeError("枚举键必须非空且不能重复")
-    return scalar<V[number], "enum", O>({ ...options, kind: "enum", values: Object.freeze([...values]) })
+    if (!Array.isArray(values) || !values.length) throw new TypeError("枚举至少需要一个键")
+    const keys = new Set<string>()
+    for (let i = 0; i < values.length; i++) {
+      const key = data(values, String(i), "枚举键")
+      if (!isText(key) || !key.length || keys.has(key)) throw new TypeError("枚举键必须是非空合法文本且不能重复")
+      keys.add(key)
+    }
+    return scalar<V[number], "enum", O>({ ...options, kind: "enum", values: Object.freeze([...keys]) })
   },
 
   int64<const O extends Options<bigint> = {}>(options?: O) {

@@ -31,8 +31,12 @@ export function integer(value: unknown, path: string, min = Number.MIN_SAFE_INTE
   return value
 }
 
+export function isText(value: unknown): value is string {
+  return typeof value === "string" && value.isWellFormed() && !value.includes("\0")
+}
+
 export function text(value: unknown, path: string, maxLength: number) {
-  if (typeof value !== "string" || !value.isWellFormed() || value.includes("\0")) invalid(path, "需要合法文本")
+  if (!isText(value)) invalid(path, "需要合法文本")
   if (value.length > maxLength) {
     let length = 0
     for (const _ of value) if (++length > maxLength) invalid(path, "文本过长")
