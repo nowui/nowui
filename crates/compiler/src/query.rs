@@ -115,7 +115,7 @@ pub fn stable_order(
     let mut order_by = Vec::new();
     for order in terms {
         let (definition, field) = resolve(catalog, model, &order.field)?;
-        check_order_field(definition, &order.span)?;
+        check_order_field(definition, &field.span)?;
         order_by.push(OrderBy {
             field,
             direction: order.direction,

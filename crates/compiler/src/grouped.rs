@@ -42,7 +42,7 @@ fn order(model: &Model, terms: &[OrderBy], site: &SourceSpan) -> Result<()> {
     let mut stable = false;
     for term in terms {
         let field = direct(model, &term.field)?;
-        query::check_order_field(field, &term.span)?;
+        query::check_order_field(field, &term.field.span)?;
         stable = field.kind == FieldKind::PrimaryKey;
     }
     if !stable {

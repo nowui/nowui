@@ -1391,3 +1391,132 @@ test("独立日期工程保留四列来源，本地时间改成瞬时必须明�
   assert.equal(missing.span.file, "src/main.ts")
   assert.match(missing.message, /入口与应用配置须属于同一工程/)
 })
+
+test("小数按原字段身份配对币种，公开别名不改变来源，错投和漏投都阻断", t => {
+  const copy = copyProject(t, ["apps/decimals"])
+  const project = join(copy, "apps/decimals")
+  const baseline = plan(project)
+  assert.deepEqual(baseline, plan(join(sample, "apps/decimals")))
+  const [model] = baseline.models
+  const [op] = baseline.operations
+  const amount = model.fields.find(f => f.name === "amount")
+  const unit = model.fields.find(f => f.kind === "currency")
+  const modelFile = resolve(project, model.span.file)
+  const rowFile = resolve(project, op.span.file)
+  const source = readFileSync(modelFile, "utf8")
+  const row = readFileSync(rowFile, "utf8")
+  const link = amount.decimal.currency
+  assert.equal(link.fieldId, unit.id)
+  assert.equal(source.slice(link.span.start, link.span.end), '"currencyCode"')
+  assert.deepEqual(model.fields.find(f => f.name === "fraction").decimal, { precision: 6, scale: 6 })
+  assert.deepEqual(op.action.projection.map(p => [p.name, p.field.field]), [
+    ["sampleId", "sampleId"], ["fraction", "fraction"], ["price", "amount"], ["unit", "currencyCode"],
+  ])
+  candidate(t, baseline, approval(baseline, [{
+    operationId: op.id, input: [], output: ["list.sampleId", "list.fraction", "list.price", "list.unit"],
+  }]), /小数和币种/)
+
+  const second = "e2831565-2045-4cf6-b827-c21c8df2f97e"
+  const two = source.replace("Model({\n", "Model({\n  /** @nowuiId " + second + " */\n  otherCode: Field.currency(),\n")
+  writeFileSync(modelFile, two)
+  const original = plan(project)
+  const alternate = row.replace("fields.currencyCode", "fields.otherCode")
+  for (const text of [row.replace("unit: DecimalSample.fields.currencyCode", ""), alternate]) {
+    writeFileSync(rowFile, text)
+    const [error] = failure(project, "source").diagnostics
+    assert.match(error.message, /原币种字段/)
+    assert.equal(text.slice(error.span.start, error.span.end), "amount")
+  }
+  writeFileSync(modelFile, two.replace('"currencyCode"', '"otherCode"'))
+  const result = compare(copy, original, plan(project))
+  const binding = result.changes.find(c => c.aspect === "currencyFieldId")
+  assert.deepEqual([binding.id, binding.before, binding.after, binding.operationIds], [amount.id, unit.id, second, [op.id]])
+  assert.equal(result.migration.structureChanged, true)
+  assert.equal(result.migration.proposals[0].kind, "currencyBindingChanged")
+  assert.ok(result.migration.blockers.includes("manualResolutionRequired"))
+})
+
+test("同一模型经两个外键关联时，金额不能借用另一行的币种", t => {
+  const copy = copyProject(t)
+  const root = join(copy, "modules/inventory")
+  function add(file, fields) {
+    const path = join(root, "model", file)
+    const source = readFileSync(path, "utf8")
+    writeFileSync(path, source.replace("Model({", "Model({" + fields))
+  }
+  add("group.ts", `
+  /** @nowuiId c7d61b3a-c48f-4165-8bc1-1fbb5a62b473 */
+  unit: Field.currency(),
+  /** @nowuiId a634cf64-3375-4027-8fed-abaa121beffa */
+  amount: Field.decimal({ precision: 18, scale: 2, currency: "unit" }),`)
+  add("item.ts", `
+  /** @nowuiId 2251d2e7-cf89-4640-8a8b-3900d92f6690 */
+  otherGroupId: Field.reference(() => Group),`)
+  const file = join(root, "api/web/item/response/list-row.ts")
+  const row = readFileSync(file, "utf8").replace("export class", `
+export const price = Field.via(Item.fields.groupId, Group.fields.amount)
+export const unit = Field.via(Item.fields.groupId, Group.fields.unit)
+export class`).replace("  groupName,", "  groupName, price, unit,")
+  writeFileSync(file, row)
+  const list = plan(copy).operations.find(op => op.name === "itemWebList")
+  const pair = list.action.projection.filter(p => ["price", "unit"].includes(p.name))
+  assert.deepEqual(pair.map(p => p.field.via), ["groupId", "groupId"])
+  writeFileSync(file, row.replace("groupId, Group.fields.unit", "otherGroupId, Group.fields.unit"))
+  const [error] = failure(copy, "source").diagnostics
+  assert.equal(resolve(copy, error.span.file), file)
+  assert.match(error.message, /关联角色/)
+})
+
+test("小数精度按整数位和小数位分别核对，放宽也可能改变传输编码", t => {
+  const copy = copyProject(t, ["apps/decimals"])
+  const project = join(copy, "apps/decimals")
+  const baseline = plan(project)
+  const file = resolve(project, baseline.models[0].span.file)
+  const source = readFileSync(file, "utf8")
+  const evidence = testEvidence(copy, baseline)
+  for (const [precision, scale, tightened, encodingChanged] of [
+    [19, 4, true, true], [18, 1, true, true], [17, 2, true, false],
+    [19, 3, false, true], [19, 2, false, false],
+  ]) {
+    writeFileSync(file, source.replace("precision: 18, scale: 2", `precision: ${precision}, scale: ${scale}`))
+    const result = compare(copy, baseline, plan(project), evidence)
+    const [change] = result.changes
+    const [proposal] = result.migration.proposals
+    assert.equal(change.aspect, "decimal")
+    assert.deepEqual(change.before, { precision: 18, scale: 2 })
+    assert.deepEqual(change.after, { precision, scale })
+    assert.equal(proposal.kind, tightened ? "constraintTightened" : "constraintRelaxed")
+    assert.equal(proposal.encodingChanged, encodingChanged)
+    assert.equal(proposal.requiresRule, tightened)
+    assert.equal(result.migration.blockers.includes("manualResolutionRequired"), tightened)
+    assert.ok(result.migration.unsupported.includes("decimalDataPreflight"))
+  }
+})
+
+test("小数声明的非法位数、币种和排序在编辑时指向原表达式", async () => {
+  const project = join(sample, "apps/decimals")
+  await using session = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  const base = await session.analyze({ revision: "base" })
+  assert.deepEqual(base.diagnostics, [])
+  const path = name => base.facts.declarations.find(d => d.name === name).span.file
+  const model = path("DecimalSample")
+  const operation = path("decimalSampleWebList")
+  for (const [file, original, replacement, fragment, reason] of [
+    [model, "precision: 18", "precision: 1001", "1001", /precision/],
+    [model, "scale: 2", "scale: 19", "19", /scale/],
+    [model, "scale: 2", "scale: 2.0000000000000001", "2.0000000000000001", /scale/],
+    [model, '"currencyCode"', '"fraction"', '"fraction"', /Field.currency/],
+    [model, '"currencyCode"', '"missing"', '"missing"', /币种字段/],
+    [operation, "row.sampleId", "row.amount", "row.amount", /排序/],
+  ]) {
+    const text = readFileSync(resolve(project, file), "utf8").replace(original, replacement)
+    const edits = [{ file, text }]
+    if (file === operation) edits.push({ file: model, text: readFileSync(resolve(project, model), "utf8") })
+    const { diagnostics } = await session.analyze({ revision: replacement, edits })
+    assert.equal(diagnostics.length, 1, replacement)
+    const [error] = diagnostics
+    assert.equal(error.span.file, file)
+    assert.match(error.message, reason)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment, replacement)
+  }
+})

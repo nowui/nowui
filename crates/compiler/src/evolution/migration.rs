@@ -33,6 +33,9 @@ struct Proposal {
     after: Option<Location>,
     conflicting_id: Option<String>,
     requires_rule: bool,
+    /// 固定小数位改变时，即使原数值全部可表示，也须更换传输编码。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encoding_changed: Option<bool>,
     prerequisite: &'static str,
 }
 
@@ -299,6 +302,8 @@ pub(super) fn plan<'a>(
             after: after.cloned(),
             conflicting_id: conflict.map(|id| id.to_string()),
             requires_rule,
+            encoding_changed: (change.aspect == "decimal")
+                .then(|| change.before["scale"] != change.after["scale"]),
             prerequisite,
         });
     }
