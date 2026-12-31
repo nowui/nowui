@@ -11,6 +11,8 @@ pub struct Trace {
     #[serde(flatten)]
     pub(super) verification: Verification,
     pub input_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_paths: Option<Vec<Vec<usize>>>,
     pub sql_count: usize,
     pub driver_call_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,6 +95,7 @@ impl Trace {
             outcome: Outcome::Rejected,
             verification: Verification::NotReached,
             input_count: 0,
+            input_paths: None,
             sql_count: 0,
             driver_call_count: 0,
             group_count: None,
