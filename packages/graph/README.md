@@ -4,18 +4,51 @@
 
 ## 检查 API
 
-先构建同版的 `@nowui/compiler` 和 `nowui-compiler`，把后者所在目录放入 PATH。指定实际工程配置和相对该配置的入口。
+先在框架根目录构建同版[编译器](../compiler/README.md)和 Graph。以下示例假定相邻的独立工程已安装同版 SDK。入口和源码位置均相对应用配置目录。
 
 ```sh
+pnpm install --frozen-lockfile
+pnpm --filter @nowui/compiler run build
+pnpm --filter @nowui/graph run build
+cargo build --locked -p nowui-compiler
 export PATH="$PWD/target/debug:$PATH"
 config=../nowui-test/tsconfig.json
 node packages/graph/dist/cli.js lint --api --tsconfig "$config" --entry src/main.ts
 nowui-compiler "$config" src/main.ts > plan.json
 ```
 
-API Lint 调用正式编译器，成功时给出 revision 和 buildId，失败时保留原诊断。检查工作区源码用 `lint --tsconfig "$config" --entry src/main.ts --revision "$revision"`，版本由工作区提供。加 `--edits edits.json` 可检查未保存的修改。文件是编译器的编辑数组，每项提供相对配置目录的 file 及全文 text，删除用 null。诊断中的 span 对应本轮草稿。草稿不写回，也不产生正式构建标识。
+API Lint 调用正式编译器的 `--diagnostics=json`，在标准输出交付一份 JSON。成功时给出 revision 和 buildId。失败时 `complete` 为 false，不交付构建标识。每项诊断保留 code、severity、message、suggestion、span 和已有的 related。无法定位时 span 为 null。若 truncated 为 true，omitted 说明还有多少条未交付。修复后重查，不能用本轮结果撤下未检查部分的错误。
 
-退出码 0 表示命令正常完成，1 表示编译器报错，2 表示调用失败。查询命令正常完成时仍要逐项检查缺口。
+退出码 0 表示检查通过，1 表示源码错误（source），2 表示配置（configuration）或工具（tool）问题。若工具未启动、超时或未返回有效报告，Lint 给出 error，保留空诊断数组。不能把空数组当作检查通过。
+
+检查工作区源码用 `lint --tsconfig "$config" --entry src/main.ts --revision "$revision"`，版本由工作区提供。加 `--edits edits.json` 可检查未保存的修改。文件是编译器的编辑数组，每项提供相对配置目录的 file 及全文 text，删除用 null。诊断中的 span 对应本轮草稿。草稿不写回，也不产生正式构建标识。
+
+用以下命令在本地复核。独立工程检查使用临时副本，覆盖选用与停用、身份变化、分组来源、正式编译与草稿的位置、多个错误及截断。无需数据库。
+
+```sh
+pnpm --filter @nowui/graph run test
+NOWUI_TEST=../nowui-test node --test packages/graph/checks/api.mjs
+```
+
+### 独立安装 Compiler 与 Graph
+
+下面沿用[编译器的独立工具目录](../compiler/README.md#安装到独立工具目录)。两个包都从本地安装。工具目录自己的 pnpm 配置让 Graph 也使用这份编译器包。保留 `bin`、`node_modules` 和内部链接，同平台换目录后更新 PATH。
+
+```sh
+tool="$(mktemp -d)"
+mkdir "$tool/bin"
+cp target/debug/nowui-compiler "$tool/bin/"
+pnpm --filter @nowui/compiler pack --pack-destination "$tool"
+pnpm --filter @nowui/graph pack --pack-destination "$tool"
+(
+  cd "$tool"
+  printf '%s\n' '{"private":true,"dependencies":{"@nowui/compiler":"file:./nowui-compiler-0.0.1.tgz","@nowui/graph":"file:./nowui-graph-0.0.1.tgz"}}' > package.json
+  printf '%s\n' 'overrides:' '  "@nowui/compiler": "file:./nowui-compiler-0.0.1.tgz"' > pnpm-workspace.yaml
+  pnpm install --ignore-scripts
+)
+export PATH="$tool/bin:$tool/node_modules/.bin:$PATH"
+nowui lint --api --tsconfig "$config" --entry src/main.ts
+```
 
 ## 从应用选用查到操作集合
 
@@ -51,6 +84,16 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 每条读语句的 `conditions` 只按记录中的 conditionIndexes 反查本次采用和跳过的条件。普通页下标对应 filters，分组读取下标对应共享 conditions，均从零开始。缺记录返回 conditions-unrecorded，越界或重复返回 invalid-condition-index。分组语句遗漏必需条件时 missingRequired 为 true。静态条件的常量取自计划，运行记录不需要请求字段值。
 
+按[服务端记录口径](../../crates/server/README.md)核对工作量。未观测或未完整取得的计数为 `null`。实际记录的零保留为 `0`。
+
+| 查询结果 | 核对内容 |
+| --- | --- |
+| `execution.sqlCount`、`driverCallCount` | 顶层业务语句和实际驱动调用分别计数。不能由其中一项推出另一项 |
+| `execution.groupCount` | 分组查询按页内父键计，更新按实际列组合计。遇到冲突时可能有尚未执行的组 |
+| `execution.resultCount`、`responseBytes` | 顶层列表长度和 HTTP 响应正文的字节数。204 两项均为零，错误响应也可能有正文。不能推断实际送达 |
+| `statements[].parameterCount`、`bindingElementCount` | 参数槽和实际绑定元素。数组占一个槽，按长度计入元素 |
+| `statements[].rowCount` | 驱动完整返回的行数，可能包含翻页预读、总数或更新回读。流中断时不补算 |
+
 ## 核对数据库保护
 
 从获准核对的目标部署记录取 `targetDigest`，提供同版执行记录和运行时输出的核对报告。每行一份 JSON，不混入普通服务日志。
@@ -63,7 +106,9 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --r
 操作只采用对应追踪号携带的 verificationId，再核对目标、构建、模型、表和每列身份。模型起点可单独查该次快照，不推断请求执行。省略核对标识时仅给出静态模型及字段声明。
 
 - `protection` 分开列出新写入保护、存量验证和差异。报告的 snapshot 和 checkedAt 属于数据库准入核对，不能当作业务查询快照或当前保护状态。
-- `admission` 取值为 executed 时有同次业务 SQL 证据。blocked 表示报告已阻断该操作。报告未阻断但请求未发出 SQL 时为 unconfirmed，不能排除复核连接失效或过期。单查报告时为 snapshot-only。
+- `execution.verificationStatus` 为 notReached 时尚未进入准入，unavailable 表示已进入但未取得有效报告。checked 同时给出 verificationId 和 verificationAllowed。数据库准入后仍可能因输入或权限被拒绝。
+- `protection.admission` 为 executed 时有同次业务 SQL 证据。blocked 表示报告阻断操作，allowed 表示明确放行但未发出业务 SQL。单查报告为 snapshot-only。
+- 旧记录缺少状态时不补写。只有编号、报告未阻断且没有业务 SQL 时为 unconfirmed。状态与编号都缺失时为 verification-unrecorded。证据互相矛盾时返回 verification-conflict 或 admission-conflict，不从 HTTP 状态码推断。
 - 未提供目标、构建不符、列映射不符、报告冲突或缺失均返回缺口。不按时间邻近或相同表名补证。
 
 ## 普通源码与查询限额

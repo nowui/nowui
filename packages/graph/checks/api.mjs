@@ -4,14 +4,23 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { mkdtempDisposable } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { delimiter, join, resolve } from "node:path"
 import { test } from "node:test"
 import { ApiGraph } from "@nowui/graph"
 
 const sample = resolve(process.env.NOWUI_TEST ?? "../nowui-test")
 const target = resolve(process.env.CARGO_TARGET_DIR ?? "target")
+const env = { ...process.env, PATH: join(target, "debug") + delimiter + process.env.PATH }
 const entry = "src/main.ts"
 const read = file => readFileSync(file, "utf8")
+
+function lintApi(tsconfig) {
+  const args = ["lint", "--api", "--tsconfig", tsconfig, "--entry", entry]
+  const result = spawnSync(process.execPath, [resolve("packages/graph/dist/cli.js"), ...args], { env, encoding: "utf8" })
+  if (result.error) throw result.error
+  assert.equal(result.stderr, "")
+  return { status: result.status, output: JSON.parse(result.stdout) }
+}
 
 function compile(root) {
   const json = execFileSync(join(target, "debug/nowui-compiler"), [join(root, "tsconfig.json"), entry])
@@ -24,6 +33,10 @@ function query(plan, ...roots) {
 
 test("从操作查到应用、集合和跨包导入，停用只留下声明", () => {
   const enabled = compile(sample)
+  const lint = lintApi(join(sample, "tsconfig.json"))
+  assert.equal(lint.status, 0)
+  assert.equal(lint.output.complete, true)
+  assert.equal(lint.output.buildId, enabled.buildId)
   const disabled = compile(join(sample, "apps/disabled"))
   const group = enabled.assembly.groups.find(group => group.selectedAt)
   const { moduleId, selectedAt } = group
@@ -100,10 +113,46 @@ test("同名模块改换身份后撤下旧绑定，重复选用的草稿精确�
   const edits = join(copy.path, "edits.json")
   writeFileSync(edits, JSON.stringify([{ file: entry, text }]))
   const lint = spawnSync(process.execPath, [resolve("packages/graph/dist/cli.js"), "lint",
-    "--tsconfig", join(copy.path, "tsconfig.json"), "--entry", entry, "--revision", "draft", "--edits", edits])
+    "--tsconfig", join(copy.path, "tsconfig.json"), "--entry", entry, "--revision", "draft", "--edits", edits], { env })
   assert.equal(lint.status, 1, lint.stderr.toString())
   const [error] = JSON.parse(lint.stdout).diagnostics
   assert.equal(error.code, "NUI1001")
   assert.deepEqual(error.span, { file: entry, start: span.end + 2, end: span.end + 2 + name.length })
   assert.equal(read(join(copy.path, entry)), original)
+  writeFileSync(join(copy.path, entry), text)
+  const failed = lintApi(join(copy.path, "tsconfig.json"))
+  assert.equal(failed.status, 1)
+  assert.deepEqual(failed.output.diagnostics, [error])
+})
+
+test("正式 Lint 逐条保留原诊断、UTF-16 位置和截断信息，独立报告配置错误", async () => {
+  await using dir = await mkdtempDisposable(join(target, "diagnostics-"))
+  const config = join(dir.path, "tsconfig.json")
+  const missing = lintApi(config)
+  assert.equal(missing.status, 2)
+  assert.equal(missing.output.kind, "configuration")
+  assert.equal(missing.output.complete, false)
+
+  mkdirSync(join(dir.path, "src"))
+  writeFileSync(config, JSON.stringify({ compilerOptions: { types: [], target: "ES2024" } }))
+  const lines = Array.from({ length: 35 }, (_, index) => `/* 🚀 */ const name${index}: number = "x"`)
+  const source = lines.join("\n")
+  writeFileSync(join(dir.path, entry), source)
+  const compiler = spawnSync(join(target, "debug/nowui-compiler"), ["--diagnostics=json", config, entry],
+    { encoding: "utf8" })
+  assert.equal(compiler.status, 1, compiler.stderr)
+  assert.equal(compiler.stdout, "")
+  const report = JSON.parse(compiler.stderr)
+  const { status, output } = lintApi(config)
+  assert.equal(status, 1)
+  assert.deepEqual(output, { scope: "api", complete: false, ...report })
+  assert.equal(output.truncated, true)
+  assert.equal(output.omitted + output.diagnostics.length, lines.length)
+  for (const [i, diagnostic] of output.diagnostics.entries()) {
+    assert.equal(diagnostic.code, "TS2322")
+    assert.ok(diagnostic.suggestion)
+    const { file, start, end } = diagnostic.span
+    assert.equal(file, entry)
+    assert.equal(source.slice(start, end), "name" + i)
+  }
 })

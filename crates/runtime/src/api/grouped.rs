@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
-    db::{Bindings, Lease},
+    db::{Bindings, BoundSql, Lease},
     field, input, model,
     output::{self, ReadBudget},
     primary_key,
@@ -67,11 +67,10 @@ fn project(
 }
 
 struct PageSql {
-    parent: String,
-    parent_args: Bindings,
+    parent: BoundSql,
     child: String,
     child_args: Bindings,
-    parent_fields: Vec<String>,
+
     group_key: String,
     sum: String,
     preview_order: String,
@@ -113,7 +112,7 @@ impl PageSql {
         let preview_order = order(child, &q.preview.order_by, grant, "c")?;
         let mut child_args = Bindings::default();
         let child_ids: Vec<Uuid> = grant.keys(child)?.iter().copied().collect();
-        let ids = child_args.push(child_ids, Type::UUID_ARRAY);
+        let ids = child_args.push_array(child_ids, Type::UUID_ARRAY);
         let mut predicates = vec![format!(
             "c.{} = ANY({ids})",
             quote(&primary_key(child)?.column)
@@ -141,7 +140,7 @@ impl PageSql {
         );
         let mut parent_args = child_args.clone();
         let parent_ids: Vec<Uuid> = grant.keys(parent)?.iter().copied().collect();
-        let ids = parent_args.push(parent_ids, Type::UUID_ARRAY);
+        let ids = parent_args.push_array(parent_ids, Type::UUID_ARRAY);
         let key = format!("p.{}", quote(&pk.column));
         let group_key = format!("c.{}", quote(&fk.column));
         let boundary = if let Some(last) = after {
@@ -170,12 +169,20 @@ impl PageSql {
 
         let mut preview_args = child_args.clone();
         let preview = project(child, &q.preview.projection, grant, "c", &mut preview_args)?;
+        let statement = Statement::read(
+            "parentPage",
+            header.fields,
+            condition_indexes.clone(),
+            &parent_args,
+        );
         Ok(Self {
-            parent,
-            parent_args,
+            parent: BoundSql {
+                sql: parent,
+                args: parent_args,
+                statement,
+            },
             child: child_scope,
             child_args,
-            parent_fields: header.fields,
             group_key,
             sum: format!("c.{}", quote(&sum.column)),
             preview_order,
@@ -192,48 +199,64 @@ impl PageSql {
         trace: &mut Trace,
         budget: &mut ReadBudget,
     ) -> Result<(Vec<(Uuid, Value)>, bool)> {
-        trace.record(Statement::read(
-            "parentPage",
-            self.parent_fields.clone(),
-            self.condition_indexes.clone(),
-        ));
+        trace.record(self.parent.statement.clone());
+        trace.driver_call_count += 1;
         let mut stream = pin!(
-            tx.query_typed_raw(&self.parent, self.parent_args.params())
+            tx.query_typed_raw(&self.parent.sql, self.parent.args.params())
                 .await?
         );
         let mut page = Vec::new();
         let mut more = false;
+        let mut returned = 0;
         while let Some(row) = stream.try_next().await? {
+            returned += 1;
             if page.len() == size {
                 more = true;
             } else {
                 page.push((row.try_get(0)?, budget.row(&row, 1)?));
             }
         }
+        trace.rows(returned);
+        trace.group_count = Some(page.len());
         Ok((page, more))
     }
 
-    async fn totals(
-        &mut self,
-        tx: &Transaction<'_>,
-        q: &GroupedQuery,
-        ids: &[Uuid],
-        trace: &mut Trace,
-    ) -> Result<HashMap<Uuid, Group>> {
-        let keys = self.child_args.push(ids.to_vec(), Type::UUID_ARRAY);
+    fn totals_sql(&self, q: &GroupedQuery, ids: Vec<Uuid>) -> BoundSql {
+        let mut args = self.child_args.clone();
+        let keys = args.push_array(ids, Type::UUID_ARRAY);
         let key = &self.group_key;
         let sql = format!(
             "SELECT {key}, count(*), sum({})::text
                          {} AND {key} = ANY({keys}) GROUP BY {key}",
             self.sum, self.child
         );
-        trace.record(Statement::read(
+        let statement = Statement::read(
             "groupTotals",
             vec![q.aggregate.key.field.clone(), q.aggregate.sum.field.clone()],
             self.condition_indexes.clone(),
-        ));
+            &args,
+        );
+        BoundSql {
+            sql,
+            args,
+            statement,
+        }
+    }
+
+    async fn totals(
+        &self,
+        tx: &Transaction<'_>,
+        q: &GroupedQuery,
+        ids: &[Uuid],
+        trace: &mut Trace,
+    ) -> Result<HashMap<Uuid, Group>> {
+        let query = self.totals_sql(q, ids.to_vec());
+        trace.record(query.statement);
         let mut groups = HashMap::new();
-        for row in tx.query_typed(&sql, &self.child_args.params()).await? {
+        trace.driver_call_count += 1;
+        let rows = tx.query_typed(&query.sql, &query.args.params()).await?;
+        trace.rows(rows.len());
+        for row in rows {
             let id = row.try_get(0)?;
             let count: i64 = row.try_get(1)?;
             // PostgreSQL 对 bigint 求和得到 numeric，先按十进制检查 Int64 范围。
@@ -261,19 +284,10 @@ impl PageSql {
         Ok(groups)
     }
 
-    async fn previews(
-        &mut self,
-        tx: &Transaction<'_>,
-        q: &GroupedQuery,
-        ids: Vec<Uuid>,
-        groups: &mut HashMap<Uuid, Group>,
-        trace: &mut Trace,
-        budget: &mut ReadBudget,
-    ) -> Result<()> {
-        let keys = self.preview_args.push(ids, Type::UUID_ARRAY);
-        let limit = self
-            .preview_args
-            .push(i64::from(q.preview.limit), Type::INT8);
+    fn previews_sql(&self, q: &GroupedQuery, ids: Vec<Uuid>) -> BoundSql {
+        let mut args = self.preview_args.clone();
+        let keys = args.push_array(ids, Type::UUID_ARRAY);
+        let limit = args.push(i64::from(q.preview.limit), Type::INT8);
         let key = &self.group_key;
         let sql = format!(
             "SELECT parent_key, {} FROM (
@@ -286,13 +300,35 @@ impl PageSql {
             self.preview_order,
             self.child
         );
-        trace.record(Statement::read(
+        let statement = Statement::read(
             "groupPreview",
             self.preview.fields.clone(),
             self.condition_indexes.clone(),
-        ));
-        let mut stream = pin!(tx.query_typed_raw(&sql, self.preview_args.params()).await?);
+            &args,
+        );
+        BoundSql {
+            sql,
+            args,
+            statement,
+        }
+    }
+
+    async fn previews(
+        &self,
+        tx: &Transaction<'_>,
+        q: &GroupedQuery,
+        ids: Vec<Uuid>,
+        groups: &mut HashMap<Uuid, Group>,
+        trace: &mut Trace,
+        budget: &mut ReadBudget,
+    ) -> Result<()> {
+        let query = self.previews_sql(q, ids);
+        trace.record(query.statement);
+        trace.driver_call_count += 1;
+        let mut stream = pin!(tx.query_typed_raw(&query.sql, query.args.params()).await?);
+        let mut returned = 0;
         while let Some(row) = stream.try_next().await? {
+            returned += 1;
             let id: Uuid = row.try_get(0)?;
             let group = groups.get_mut(&id).ok_or_else(|| missing(q))?;
             if group.items.len() >= group.expected(q.preview.limit) {
@@ -300,6 +336,7 @@ impl PageSql {
             }
             group.items.push(budget.row(&row, 1)?);
         }
+        trace.rows(returned);
         Ok(())
     }
 }
@@ -342,6 +379,39 @@ impl Group {
 }
 
 impl Api {
+    // 一次只采样一个阶段。后续语句的页内键来自同一只读快照，不能由调用方伪造。
+    pub(super) async fn group_sql(
+        &self,
+        q: &GroupedQuery,
+        grant: &Grant,
+        raw: &str,
+        stage: &str,
+        tx: &Transaction<'_>,
+        trace: &mut Trace,
+    ) -> Result<BoundSql> {
+        let mut input = input::object(raw)?;
+        let size = page_size(&q.page, &mut input)?;
+        if !input.0.is_empty() || !matches!(stage, "parentPage" | "groupTotals" | "groupPreview") {
+            return Err(Error::Input);
+        }
+        let sql = PageSql::prepare(&self.plan, q, grant, size, None)?;
+        if stage == "parentPage" {
+            return Ok(sql.parent);
+        }
+        let (parents, _) = sql
+            .parents(tx, size as usize, trace, &mut ReadBudget::default())
+            .await?;
+        let ids: Vec<_> = parents.into_iter().map(|(id, _)| id).collect();
+        if ids.is_empty() {
+            return Err(Error::Input);
+        }
+        if stage == "groupTotals" {
+            return Ok(sql.totals_sql(q, ids));
+        }
+        sql.totals(tx, q, &ids, trace).await?;
+        Ok(sql.previews_sql(q, ids))
+    }
+
     pub(super) async fn grouped(
         &self,
         q: &GroupedQuery,
@@ -363,7 +433,7 @@ impl Api {
         if !input.0.is_empty() {
             return Err(Error::Input);
         }
-        let mut sql = PageSql::prepare(&self.plan, q, grant, size, after)?;
+        let sql = PageSql::prepare(&self.plan, q, grant, size, after)?;
         let mut budget = ReadBudget::default();
         let mut conn = Lease::acquire(&self.pool).await?;
         let tx = conn

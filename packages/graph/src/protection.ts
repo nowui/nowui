@@ -8,6 +8,7 @@ interface Model {
 interface Request {
   operationId: string
   sqlCount: number
+  verificationAllowed?: boolean | undefined
 }
 
 function gap(reason: string) {
@@ -58,8 +59,12 @@ export function protection(
 
   const blocked = list(report.blockedOperations).includes(request.operationId)
   const unsafe = models.some(model => !model.newWritesProtected || !model.existingRowsValidated)
-  if (unsafe && !blocked || blocked && request.sqlCount > 0) return gap("admission-conflict")
-  // 复核连接或有效期可能在检查后失效。没有发出 SQL 时，不能用一份正常报告推断已放行。
-  const admission = blocked ? "blocked" : request.sqlCount > 0 ? "executed" : "unconfirmed"
+  const contradictsReport = request.verificationAllowed !== undefined && request.verificationAllowed !== !blocked
+  if (unsafe && !blocked || blocked && request.sqlCount > 0 || contradictsReport) {
+    return gap("admission-conflict")
+  }
+  // 只有核对标识的历史记录不能单凭正常报告证明当时获准。
+  const admission = blocked ? "blocked" : request.sqlCount > 0 ? "executed"
+    : request.verificationAllowed ? "allowed" : "unconfirmed"
   return { ...snapshot, admission }
 }

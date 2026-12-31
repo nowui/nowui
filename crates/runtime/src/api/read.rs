@@ -11,7 +11,7 @@ use tokio_postgres::types::Type;
 use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
-    db::{Bindings, Lease},
+    db::{Bindings, BoundSql, Lease},
     field,
     input::{self, Object},
     model,
@@ -101,7 +101,7 @@ impl<'a> Select<'a> {
     // 先限制参与关联、统计、分页的记录。重复引用同一外键只连接一次。
     fn scope(&mut self, alias: &str, model: &Model) -> Result<()> {
         let keys: Vec<_> = self.grant.keys(model)?.iter().cloned().collect();
-        let list = self.bindings.push(keys, Type::UUID_ARRAY);
+        let list = self.bindings.push_array(keys, Type::UUID_ARRAY);
         let pk = quote(&primary_key(model)?.column);
         self.conditions.push(format!("{alias}.{pk} = ANY({list})"));
         Ok(())
@@ -147,13 +147,7 @@ impl<'a> Select<'a> {
 }
 
 impl Api {
-    pub(super) async fn page(
-        &self,
-        query: &Query,
-        grant: &Grant,
-        raw: &str,
-        trace: &mut Trace,
-    ) -> Result<Value> {
+    pub(super) fn page_sql(&self, query: &Query, grant: &Grant, raw: &str) -> Result<BoundSql> {
         let mut input = input::object(raw)?;
         let (size, offset) = pagination(&query.page, &mut input)?;
         let base = model(&self.plan, &query.model)?;
@@ -237,28 +231,49 @@ impl Api {
             page_order.join(", ")
         );
 
-        let mut conn = Lease::acquire(&self.pool).await?;
-        trace.outcome = Outcome::Failed;
-        trace.record(Statement::read(
+        let statement = Statement::read(
             "page",
             projection.fields,
             condition_indexes,
-        ));
+            &select.bindings,
+        );
+        Ok(BoundSql {
+            sql,
+            args: select.bindings,
+            statement,
+        })
+    }
+
+    pub(super) async fn page(
+        &self,
+        query: &Query,
+        grant: &Grant,
+        raw: &str,
+        trace: &mut Trace,
+    ) -> Result<Value> {
+        let page = self.page_sql(query, grant, raw)?;
+        let mut conn = Lease::acquire(&self.pool).await?;
+        trace.outcome = Outcome::Failed;
+        trace.record(page.statement);
+        trace.driver_call_count += 1;
         let mut rows = pin!(
             conn.client()
-                .query_typed_raw(&sql, select.bindings.params())
+                .query_typed_raw(&page.sql, page.args.params())
                 .await?
         );
         let mut budget = ReadBudget::default();
         let mut list = Vec::new();
         let mut total = None;
+        let mut returned = 0;
         while let Some(row) = rows.try_next().await? {
+            returned += 1;
             total = Some(row.try_get::<_, i64>(0)?);
             let item = budget.row(&row, 1)?;
             if !item.is_null() {
                 list.push(item);
             }
         }
+        trace.rows(returned);
         conn.release();
         let total = total.ok_or(Error::Database)?;
         Ok(json!({"list":list,"total":total.to_string()}))

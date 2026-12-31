@@ -59,6 +59,48 @@ test("逐项编码缺项、0、null 与大版本，保持原输入", () => {
   assert.equal("note" in input.changes[0], false)
 })
 
+test("同一键与版本可以删除，不能替代更新赋值，重复目标按键拒绝", () => {
+  class Target extends Request({ recordId: fields.recordId, version: fields.version }) {}
+  class Removal extends Request({ targets: Field.array(Target, { minItems: 1 }) }) {}
+  const remove = api.command({ request: Removal, execute: mustNotRun })
+  assert.deepEqual(JSON.parse(remove.encodeInput({ targets: [first, second] })), { targets: [
+    { recordId: first.recordId, version: "9007199254740993" },
+    { recordId: second.recordId, version: "2" }
+  ] })
+  assert.throws(() => save.encodeInput({ changes: [{ ...second, count: 0 }, first] }), /changes\[1\].*待修改/)
+  assert.throws(() => remove.encodeInput({ targets: [first, { ...first, version: 1n }] }), /targets\[1\].*重复/)
+  for (const target of [{ recordId: first.recordId }, { ...first, note: null }, { version: 1n }]) {
+    assert.throws(() => remove.encodeInput({ targets: [target] }), /targets\[0\]/)
+  }
+  assert.throws(() => db.delete(RecordModel, [first]), /NowUI Server/)
+})
+
+test("同名父项和子项保留原位置、缺省和显式值，累计项数封顶", () => {
+  class Child extends Request({
+    count: fields.count, active: fields.active.optional(), note: fields.note.optional()
+  }) {}
+  class Parent extends Request({ name: Field.text({ maxLength: 10 }), items: Field.array(Child) }) {}
+  const create = api.command({
+    request: Request({ groups: Field.array(Parent, { minItems: 1 }) }),
+    response: Response({ groups: Field.array(Result) }),
+    recovery: "receipt",
+    execute: mustNotRun
+  })
+  const left = { name: "同名", items: [{ count: 0 }, { count: 3, active: false }] }
+  const right = { name: "同名", items: [{ count: 5, note: null }] }
+  const empty = { name: "空组", items: [] }
+  assert.equal(create.recovery, "receipt")
+  for (const groups of [[left, right, empty], [right, left]]) {
+    assert.deepEqual(JSON.parse(create.encodeInput({ groups })), { groups })
+  }
+  for (const invalid of [{ name: "空组" }, { ...left, items: [{ count: 0, active: undefined }] }]) {
+    assert.throws(() => create.encodeInput({ groups: [right, invalid] }), /groups\[1\]\.items/)
+  }
+  const batch = size => ({ groups: [{ name: "组", items: Array(size).fill({ count: 0 }) }] })
+  assert.doesNotThrow(() => create.encodeInput(batch(99)))
+  assert.throws(() => create.encodeInput(batch(100)), /数组项数/)
+})
+
 test("拒绝额外键、非数据属性、稀疏数组、越界和非法标量，错误保留原项位置", () => {
   for (const invalid of [
     { count: undefined }, { count: null }, { count: -1 }, { count: 2 ** 53 },

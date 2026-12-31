@@ -9,7 +9,7 @@ use super::Server;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Method, Request, Response, StatusCode,
-    body::{Bytes, Incoming},
+    body::{Body, Bytes, Incoming},
     server::conn::http1,
     service::service_fn,
 };
@@ -129,6 +129,7 @@ async fn handle(server: Arc<Server>, request: Request<Incoming>) -> Result<Reply
         "x-nowui-trace",
         trace.trace_id.parse().expect("UUID 可用于响应头"),
     );
+    trace.response_bytes = response.body().size_hint().exact();
     if server.traces.try_send(trace).is_err() {
         static DROPPED: AtomicU64 = AtomicU64::new(0);
         let count = DROPPED.fetch_add(1, Ordering::Relaxed) + 1;

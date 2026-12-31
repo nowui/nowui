@@ -119,14 +119,47 @@ impl Drop for Lease {
     }
 }
 
+// 仅在进程内保留 SQL 和绑定。执行记录与独立采样共用这一份生成结果。
+pub(super) struct BoundSql {
+    pub sql: String,
+    pub args: Bindings,
+    pub statement: super::trace::Statement,
+}
+
 type Parameter = dyn ToSql + Send + Sync;
 #[derive(Default, Clone)]
-pub struct Bindings(Vec<(Arc<Parameter>, Type)>);
+pub struct Bindings {
+    values: Vec<(Arc<Parameter>, Type)>,
+    elements: usize,
+}
 
 impl Bindings {
     pub fn push(&mut self, value: impl ToSql + Send + Sync + 'static, kind: Type) -> String {
-        self.0.push((Arc::new(value), kind));
-        format!("${}", self.0.len())
+        debug_assert!(!matches!(
+            kind.kind(),
+            tokio_postgres::types::Kind::Array(_)
+        ));
+        self.elements += 1;
+        self.values.push((Arc::new(value), kind));
+        format!("${}", self.values.len())
+    }
+
+    // 在抹去 Rust 值类型前按实际长度计数。数组里的 NULL 也占一个绑定元素。
+    pub fn push_array<T>(&mut self, values: Vec<T>, kind: Type) -> String
+    where
+        Vec<T>: ToSql + Send + Sync + 'static,
+    {
+        debug_assert!(matches!(kind.kind(), tokio_postgres::types::Kind::Array(_)));
+        self.elements += values.len();
+        self.values.push((Arc::new(values), kind));
+        format!("${}", self.values.len())
+    }
+
+    pub fn parameter_count(&self) -> usize {
+        self.values.len()
+    }
+    pub fn element_count(&self) -> usize {
+        self.elements
     }
 
     pub fn array(&mut self, field: &Field, values: &[&Value]) -> Result<String> {
@@ -136,17 +169,17 @@ impl Bindings {
                     .iter()
                     .map(|v| super::input::key(v.as_str().ok_or(Error::Input)?))
                     .collect::<Result<Vec<_>>>()?;
-                self.push(ids, Type::UUID_ARRAY)
+                self.push_array(ids, Type::UUID_ARRAY)
             }
-            FieldKind::Integer | FieldKind::Version => self.push(
+            FieldKind::Integer | FieldKind::Version => self.push_array(
                 values.iter().map(|v| v.as_i64()).collect::<Vec<_>>(),
                 Type::INT8_ARRAY,
             ),
-            FieldKind::Boolean => self.push(
+            FieldKind::Boolean => self.push_array(
                 values.iter().map(|v| v.as_bool()).collect::<Vec<_>>(),
                 Type::BOOL_ARRAY,
             ),
-            _ => self.push(
+            _ => self.push_array(
                 values
                     .iter()
                     .map(|v| v.as_str().map(str::to_owned))
@@ -157,7 +190,7 @@ impl Bindings {
     }
 
     pub fn params(&self) -> Vec<(&(dyn ToSql + Sync), Type)> {
-        self.0
+        self.values
             .iter()
             .map(|(v, t)| (v.as_ref() as &(dyn ToSql + Sync), t.clone()))
             .collect()
