@@ -1084,16 +1084,16 @@ test("金额命令的币种别名取自本行输入，换绑与读回键变化�
   const file = resolve(project, model.span.file)
   const source = readFileSync(file, "utf8")
   const id = name => model.fields.find(f => f.name === name).id
-  const newKey = "4566cb78-a2ee-4386-84d6-ee6f848de106"
+  const replacementFieldId = "4566cb78-a2ee-4386-84d6-ee6f848de106"
   const newUnit = "6639c5a1-9654-4a28-808a-97d7216069dd"
-  writeFileSync(file, source.replace(id("sampleId"), newKey).replace(id("currencyCode"), newUnit))
+  writeFileSync(file, source.replace(id("sampleId"), replacementFieldId).replace(id("currencyCode"), newUnit))
   const revised = plan(project)
   const delta = compareScopes(copy, baseline, revised, scope, approval(revised, [decimalUpdate])).changes
   assert.deepEqual(delta.map(c => c.aspect), ["currencyChecks", "guard", "output", "write"])
   assert.deepEqual(delta[0].after, { [id("amount")]: newUnit, [id("secondAmount")]: newUnit })
-  assert.deepEqual(delta[2].after.readBack, { input: "items.sampleId", fieldId: newKey })
-  assert.equal(delta[2].after.order[0].source.fieldId, newKey)
-  assert.equal(delta[2].after.projection[0].source.fieldId, newKey)
+  assert.deepEqual(delta[2].after.readBack, { input: "items.sampleId", fieldId: replacementFieldId })
+  assert.equal(delta[2].after.order[0].source.fieldId, replacementFieldId)
+  assert.equal(delta[2].after.projection[0].source.fieldId, replacementFieldId)
   writeFileSync(file, source)
 
   const root = join(copy, "modules/inventory/api/web/decimal-sample")
