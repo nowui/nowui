@@ -8,10 +8,27 @@
 
 ```sh
 export PATH="$PWD/target/debug:$PATH"
-node packages/graph/dist/cli.js lint --api --tsconfig "$config" --entry index.ts
+config=../nowui-test/tsconfig.json
+node packages/graph/dist/cli.js lint --api --tsconfig "$config" --entry src/main.ts
+nowui-compiler "$config" src/main.ts > plan.json
 ```
 
-API Lint 调用正式编译器，成功时给出 revision 和 buildId，失败时保留原诊断。仅检查普通 TypeScript 时，用 `lint --tsconfig "$config" --entry index.ts --revision "$revision"`，版本由工作区提供。退出码 0 表示命令正常完成，1 表示编译器报错，2 表示调用失败。查询命令正常完成时仍要逐项检查缺口。
+API Lint 调用正式编译器，成功时给出 revision 和 buildId，失败时保留原诊断。检查工作区源码用 `lint --tsconfig "$config" --entry src/main.ts --revision "$revision"`，版本由工作区提供。加 `--edits edits.json` 可检查未保存的修改。文件是编译器的编辑数组，每项提供相对配置目录的 file 及全文 text，删除用 null。诊断中的 span 对应本轮草稿。草稿不写回，也不产生正式构建标识。
+
+退出码 0 表示命令正常完成，1 表示编译器报错，2 表示调用失败。查询命令正常完成时仍要逐项检查缺口。
+
+## 从应用选用查到操作集合
+
+每份计划单独建立索引。将下面的占位值替换为该计划的版本、构建标识和包的永久身份。
+
+```sh
+node packages/graph/dist/cli.js graph --plan plan.json \
+  --query '{"revision":"输入版本","buildId":"构建标识","roots":[{"moduleId":"模块身份"}]}'
+```
+
+响应的 `assembly` 标明工程、应用入口、SDK 版本和公开类型摘要。用工程或模块的 `moduleId` 查包清单、逐次导入与重导出、集合和成员。导入只证明文件依赖。用 `application.span` 查应用及其可见集合，再用集合的 `span` 查成员。已选集合的 `selectedAt` 指向 `application({ operations: [...] })` 中的引用。用操作身份反查时，`membership` 保留模块、集合、成员引用和声明位置。未选用时返回声明和 `not-selected`，不提供可执行操作。选用本身不授予权限。
+
+换版时从新计划建立新索引，同时更新请求中的 revision 和 buildId。重新查永久身份，不能按同名包、路径或旧位置沿用结论。缺少旧版证据时无法判断是否改名。
 
 ## 从一次操作反查原行
 

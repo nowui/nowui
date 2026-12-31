@@ -3,10 +3,10 @@ import { spawnSync } from "node:child_process"
 import { open } from "node:fs/promises"
 import { parseArgs } from "node:util"
 import { ApiGraph, SourceGraph } from "./index.js"
-import { record, text } from "./evidence.js"
+import { list, record, text } from "./evidence.js"
 
 const usage = [
-  "nowui lint --tsconfig <文件> --entry <入口> --revision <版本>",
+  "nowui lint --tsconfig <文件> --entry <入口> --revision <版本> [--edits <草稿 JSON>]",
   "nowui lint --api --tsconfig <文件> --entry <入口>",
   "nowui graph --facts <SourceFacts 文件> --query <JSON>",
   "nowui graph --plan <ApiPlan 文件> [--traces <服务端 JSONL>] --query <JSON>",
@@ -54,21 +54,28 @@ async function lint(args: string[]) {
     args,
     options: {
       tsconfig: { type: "string" }, entry: { type: "string" },
-      revision: { type: "string" }, api: { type: "boolean" },
+      revision: { type: "string" }, api: { type: "boolean" }, edits: { type: "string" },
     },
   })
   const tsconfig = required(values.tsconfig, "tsconfig")
   const entry = required(values.entry, "entry")
   if (values.api) {
-    if (values.revision !== undefined) throw new Error("API 版本由编译器按实际输入确定")
+    if (values.revision !== undefined || values.edits !== undefined) {
+      throw new Error("正式 API 版本由编译器按磁盘输入确定，检查草稿请用 --revision 和 --edits")
+    }
     return lintApi(tsconfig, entry)
   }
   const revision = required(values.revision, "revision")
+  const edits = values.edits === undefined ? [] : list(parseJson(await readArtifact(values.edits))).map(raw => {
+    const edit = record(raw)
+    if (edit.text !== null && typeof edit.text !== "string") throw new TypeError("草稿须提供文件全文或 null")
+    return { file: text(edit.file), text: edit.text }
+  })
   const { Compiler } = await import("@nowui/compiler")
   await using compiler = new Compiler({ tsconfig, entry })
-  const { diagnostics } = await compiler.analyze({ revision })
+  const { diagnostics } = await compiler.analyze({ revision, edits })
   if (diagnostics.some(item => item.severity === "error")) process.exitCode = 1
-  return { revision, scope: "typescript", diagnostics }
+  return { revision, scope: "source", diagnostics }
 }
 
 async function graph(args: string[]) {

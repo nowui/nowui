@@ -1,22 +1,33 @@
 import type { Declaration, SourceSpan } from "@nowui/compiler"
-import { count, list, record, text } from "./evidence.js"
+import { assembly, checkSelection, type AssemblySite } from "./assembly.js"
+import { count, flag, list, location, record, text } from "./evidence.js"
 import { maxRoots, page, spanKey } from "./locations.js"
 import { collectTraces, execution } from "./trace.js"
 
 export interface ApiQuery {
   revision: string
   buildId: string
-  roots: readonly (({ operationId: string; traceId?: string } | { span: SourceSpan }) & { offset?: number })[]
+  roots: readonly ((
+    | { operationId: string; traceId?: string }
+    | { moduleId: string }
+    | { span: SourceSpan }
+  ) & { offset?: number })[]
 }
 
 interface FieldOrigin extends Declaration {
+  moduleId: string
+  modelId: string
   model: string
   column: string
+  kind: string
+  nullable: boolean
+  references: string | null
 }
 
 interface OperationOrigin extends Declaration {
+  moduleId: string
   kind: "query" | "command"
-  model: Declaration
+  model: Declaration & { moduleId: string; table: string }
   execute: SourceSpan
 }
 
@@ -35,14 +46,12 @@ export interface ApiUse {
 }
 
 type Site =
-  | { role: "model" | "field"; declaration: Declaration }
+  | AssemblySite
+  | { role: "application"; id: string; span: SourceSpan }
+  | { role: "model"; declaration: OperationOrigin["model"] }
+  | { role: "field"; declaration: FieldOrigin }
   | { role: "operation" | "execute" | "source" | "page" | "batch"; operation: OperationOrigin }
   | { role: "use"; operation: OperationOrigin; use: ApiUse }
-
-function location(raw: unknown): SourceSpan {
-  const value = record(raw)
-  return { file: text(value.file), start: count(value.start), end: count(value.end) }
-}
 
 function declaration(value: Record<string, unknown>): Declaration {
   return { id: text(value.id), name: text(value.name), span: location(value.span) }
@@ -53,12 +62,16 @@ function input(value: Record<string, unknown>) {
 }
 
 function model(value: Record<string, unknown>) {
-  const origin = declaration(value)
+  const origin = { ...declaration(value), moduleId: text(value.moduleId), table: text(value.table) }
   const fields = new Map<string, FieldOrigin>()
   let key: FieldOrigin | undefined
   for (const item of list(value.fields)) {
     const data = record(item)
-    const field = { ...declaration(data), model: origin.name, column: text(data.column) }
+    const field = {
+      ...declaration(data), moduleId: origin.moduleId, modelId: origin.id, model: origin.name,
+      column: text(data.column), kind: text(data.kind), nullable: flag(data.nullable),
+      references: data.references === null ? null : text(data.references),
+    }
     if (fields.has(field.name)) throw new Error("模型中的字段名重复")
     fields.set(field.name, field)
     if (data.kind === "primaryKey") key = field
@@ -77,7 +90,7 @@ function operation(value: Record<string, unknown>, models: Map<string, ReturnTyp
   const kind = action.kind
   if (kind !== "query" && kind !== "command") throw new Error("无法解释此操作种类")
   const origin: OperationOrigin = {
-    ...declaration(value), kind, model: base.origin, execute: location(value.execute),
+    ...declaration(value), moduleId: text(value.moduleId), kind, model: base.origin, execute: location(value.execute),
   }
   const uses: ApiUse[] = []
   if (kind === "command") {
@@ -109,6 +122,7 @@ function operation(value: Record<string, unknown>, models: Map<string, ReturnTyp
     }
     if (ref.via != null) {
       use.join = { from: required(base.fields.get(text(ref.via))), to: required(target.key) }
+      if (use.join.from.references !== target.origin.name) throw new Error("关联目标与外键引用不符")
     } else if (target !== base) throw new Error("跨模型读取缺少关联依据")
     if (role === "read") use.output = text(item.name)
     if (role === "filter") {
@@ -134,6 +148,7 @@ export class ApiGraph {
   readonly #revision: string
   readonly #buildId: string
   readonly #maxRequestBytes: number
+  readonly #assembly: ReturnType<typeof assembly>
   readonly #operations = new Map<string, ReturnType<typeof operation>>()
   readonly #positions = new Map<string, Site[]>()
 
@@ -142,9 +157,16 @@ export class ApiGraph {
     this.#revision = text(data.revision)
     this.#buildId = text(data.buildId)
     this.#maxRequestBytes = count(data.maxRequestBytes)
-    const models = new Map<string, ReturnType<typeof model>>()
+    this.#assembly = assembly(data.assembly, (site, ...spans) => this.#bind(site, ...spans))
+    const { application } = this.#assembly.context
+    this.#bind({ role: "application", ...application }, application.span)
+    const byModule = new Map<string, Map<string, ReturnType<typeof model>>>()
     for (const raw of list(data.models)) {
       const entry = model(record(raw))
+      const { moduleId } = entry.origin
+      if (!this.#assembly.modules.has(moduleId)) throw new Error("模型所属的包未出现在计划中")
+      const models = byModule.get(moduleId) ?? new Map<string, ReturnType<typeof model>>()
+      byModule.set(moduleId, models)
       if (models.has(entry.origin.name)) throw new Error("计划中的模型名称重复")
       models.set(entry.origin.name, entry)
       this.#bind({ role: "model", declaration: entry.origin }, entry.origin.span)
@@ -154,8 +176,10 @@ export class ApiGraph {
     }
 
     for (const raw of list(data.operations)) {
-      const entry = operation(record(raw), models)
+      const data = record(raw)
+      const entry = operation(data, required(byModule.get(text(data.moduleId))))
       const op = entry.origin
+      checkSelection(this.#assembly.members.get(op.id), op)
       if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
       this.#operations.set(op.id, entry)
       this.#bind({ role: "operation", operation: op }, op.span)
@@ -167,6 +191,9 @@ export class ApiGraph {
         this.#bind({ role: "use", operation: op, use }, use.span, use.field.span,
           use.reference, use.input?.span, use.join?.from.span, use.join?.to.span)
       }
+    }
+    for (const { group, member } of this.#assembly.members.values()) {
+      if (group.selectedAt && !this.#operations.has(member.id)) throw new Error("已选用的操作缺少执行计划")
     }
   }
 
@@ -195,25 +222,36 @@ export class ApiGraph {
     const results = roots.map((root: ApiQuery["roots"][number]) => {
       if (revision !== this.#revision) return { kind: "gap" as const, reason: "revision-mismatch" }
       if (buildId !== this.#buildId) return { kind: "gap" as const, reason: "build-mismatch" }
-      if (("operationId" in root) === ("span" in root)) throw new Error("起点应指定 operationId 或 span")
+      if (["operationId", "span", "moduleId"].filter(key => key in root).length !== 1 ||
+        "traceId" in root && !("operationId" in root)) throw new Error("请指定一个操作、包或源码位置")
       const offset = root.offset ?? 0
+      if ("moduleId" in root) {
+        const entry = this.#assembly.modules.get(text(root.moduleId))
+        if (!entry) return { kind: "gap" as const, reason: "module-not-found" }
+        const { items, next } = page(entry.sites, offset)
+        return { kind: "module" as const, module: entry.owner, sites: items, ...next }
+      }
       if ("span" in root) {
         const sites = this.#positions.get(spanKey(root.span))
         if (!sites) return { kind: "gap" as const, reason: "span-not-found" }
         const { items, next } = page(sites, offset)
         return { kind: "sites" as const, sites: items, ...next }
       }
-      const entry = this.#operations.get(text(root.operationId))
-      if (!entry) return { kind: "gap" as const, reason: "operation-not-found" }
+      const membership = this.#assembly.members.get(text(root.operationId))
+      if (!membership) return { kind: "gap" as const, reason: "operation-not-found" }
+      if (!membership.group.selectedAt) {
+        return { kind: "declaration" as const, membership, execution: { kind: "gap" as const, reason: "not-selected" } }
+      }
+      const entry = required(this.#operations.get(root.operationId))
       const { items, next } = page(entry.uses, offset)
       const observed = root.traceId
         ? execution(entry, buildId, records.get(root.traceId))
         : { kind: "gap" as const, reason: "no-trace-requested" }
-      return { kind: "operation" as const, ...entry, uses: items, execution: observed, ...next }
+      return { kind: "operation" as const, membership, ...entry, uses: items, execution: observed, ...next }
     })
     return structuredClone({
       revision: this.#revision, buildId: this.#buildId, maxRequestBytes: this.#maxRequestBytes,
-      coverage: "provided-plan", authorization: "requirements-only", results,
+      assembly: this.#assembly.context, coverage: "provided-plan", authorization: "requirements-only", results,
     })
   }
 }
