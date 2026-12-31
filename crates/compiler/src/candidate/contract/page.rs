@@ -48,6 +48,7 @@ fn source<'a>(
             .iter()
             .find(|m| m.module_id == base.module_id && m.name == reference.model)
             .ok_or("找不到分页关联目标")?;
+        super::check_model(model)?;
         if !model
             .fields
             .iter()
