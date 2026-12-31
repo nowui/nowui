@@ -74,7 +74,7 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 条件唯一仅支持本模型可空字段的 `=== null`。数据库生成 `CREATE UNIQUE INDEX … WHERE … IS NULL`。核验按[索引对表和列的依赖](https://www.postgresql.org/docs/19/catalog-pg-depend.html)锁定实际条件列，并逐字核对 [PostgreSQL 反解的完整谓词](https://www.postgresql.org/docs/19/functions-info.html)。取反、附加条件和列身份不符都不能证明原条件仍生效。
 
-`models[].partialUnique` 单独记录条件唯一组。每项的 `fields` 按键序列出永久字段 ID，`predicate.kind` 为 `isNull`，`predicate.fieldId` 是条件字段的永久 ID。缺失表示证据不足，`[]` 表示查过且没有相符类型的组。此处只能证明写入保护的覆盖范围。外键仍只引用主键，单行查询仍按完整主键匹配，优化器是否采用索引需另验。
+`models[].partialUnique` 单独记录条件唯一组。每项的 `fields` 按键序列出永久字段 ID，`predicate.kind` 为 `isNull`，`predicate.fieldId` 是条件字段的永久 ID。缺失表示证据不足，`[]` 表示查过且没有相符类型的组。此处只能证明写入保护的覆盖范围。外键仍只引用主键，优化器是否采用索引需另验。
 
 瞬时值使用 [`timestamptz(6)`](https://www.postgresql.org/docs/19/datatype-datetime.html)。输入只接受 `YYYY-MM-DDTHH:mm:ss.ffffffZ`，年份限 0001 到 9999。驱动以带时区的时间类型绑定，查询和写入回读统一按 UTC [输出六位微秒](https://www.postgresql.org/docs/19/functions-formatting.html)。可空字段才允许显式 `null`。创建时省略带空值默认的字段才使用默认值，更新时省略字段保留原值。
 
@@ -153,11 +153,12 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 ## 单键、键集合与限量读取
 
-三类操作共用原有 HTTP 入口。服务先检查模型的行范围和每个投影源字段的 `read`。按主键查询另需主键的 `filter`，排序需要各排序字段的 `order`。权限不足统一返回 403，空集合也检查全部用途。响应只包含声明的结果字段，投影允许别名，执行记录的 `columns` 保留源字段名。
+以下操作共用原有 HTTP 入口。服务按本表主键检查行范围，逐列核对投影的 `read`、筛选的 `filter` 和排序的 `order`。按唯一组查询时，参与等值和判空的每个字段都要有筛选权限。权限不足返回 403，不执行业务 SQL。空集合也检查全部用途。响应只包含声明的结果字段，投影允许别名，执行记录的 `columns` 保留源字段名。
 
 | 语句 `kind` | 输入和返回 | 记录 |
 | --- | --- | --- |
 | `one` | 传完整主键，行不存在或不可见时返回 `null`，多行按执行失败处理 | `inputCount` 为 1，`conditionIndexes` 为 `[0]`，`resultCount` 为 0 或 1 |
+| `uniqueOne` | 传唯一组的全部非空外键，服务按计划附加适用的判空条件。未命中或不可见时返回 `null`，多行按执行失败处理 | `inputCount` 为 1，`conditionIndexes` 按声明键序从 0 编号，判空条件排在最后，`resultCount` 为 0 或 1 |
 | `keySet` | 传主键数组，重复键不扩行。空集返回空数组，不发业务 SQL | `inputCount` 按去重前的键数统计，执行时 `conditionIndexes` 为 `[0]` |
 | `limit` | 只接受 `{}`，按声明的稳定排序取前几行，数量上限由编译计划指定 | `inputCount` 为 1，`conditionIndexes` 为 `[]` |
 

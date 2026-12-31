@@ -146,15 +146,16 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 ## 从返回字段查单行、键集和限量读取
 
-独立读取应用使用 对应应用的 `tsconfig.json` 和入口 `src/main.ts`。按操作查询后，取 `bounded.resultSpan` 或 `origin.execute` 作为源码起点，可反查投影别名、原模型字段、条件与排序。授权按原字段检查。三个读取方式都不计算总数。
+独立读取应用使用对应应用的 `tsconfig.json` 和入口 `src/main.ts`。按操作查询后，取 `bounded.resultSpan` 或 `origin.execute` 作为源码起点，可反查投影别名、原模型字段、条件与排序。授权按原字段检查。以下读取方式都不计算总数。
 
 | `bounded.bound.kind` | 读取依据 | 同版执行记录 |
 | --- | --- | --- |
 | one | 完整主键等值，单行可空 | `inputCount` 为 1，交付 `resultCount` 为 0 或 1 |
+| uniqueOne | `group` 指向完整唯一组，`whereSpan` 指向查询条件，`rowKey` 指向控制行范围的主键 | 条件按声明键序从 0 编号，判空条件排在最后。交付 `resultCount` 为 0 或 1 |
 | keySet | 主键集合，保留输入下限、上限和可选排序 | `inputCount` 按原始键数计。空集获准后零 SQL，非空集一条。重复键不增加结果行 |
 | limit | 稳定排序和数量上限。按常量位置可查排序来源 | `inputCount` 为 1，交付列表不超过上限。取一条也不表示唯一命中 |
 
-按键查询只有语句实际记录 `conditionIndexes: [0]` 才能证明采用条件。限量查询没有此条件。执行记录只提供本次计数，无法据此确认哪些键重复、缺失或受权限限制。响应数组容量 `resultMaxItems` 与实际交付条数分开，失败或缺少记录时不补零。
+按键查询时，用语句的 `conditionIndexes` 核对实际采用的条件。单个主键、主键集合和单列无条件唯一键都对应 `[0]`。限量查询没有此条件。执行记录只提供本次计数，无法据此确认哪些键重复、缺失或受权限限制。响应数组容量 `resultMaxItems` 与实际交付条数分开，失败或缺少记录时不补零。
 
 ## 从原项查创建和删除
 
@@ -283,7 +284,7 @@ node packages/graph/dist/cli.js graph --plan links.plan.json --reports reports.j
 
 用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按 `GroupRun` 的 `groupId` 或 `endedAt` 字段身份都能查到同一条件唯一组。`predicate.span` 指向 `row.endedAt === null`，`predicate.fieldSpan` 指向 `row.endedAt`。这两个位置和 `endedAt` 声明都可反查 `keyPredicate`。投影保留 `instant` 和可空性，Graph 不采集实际时间值。
 
-仅在 `endedAt` 为空的行中核对 `groupId` 唯一。核验按 `isNull` 与本模型的可空字段身份匹配。若同列改为全表唯一，查 `unique.additional` 和 `partialUnique.unconfirmed`。条件唯一不能证明全表唯一、充当外键目标或作为 `.one()` 的依据。
+仅在 `endedAt` 为空的行中核对 `groupId` 唯一。核验按 `isNull` 与本模型的可空字段身份匹配。若同列改为全表唯一，查 `unique.additional` 和 `partialUnique.unconfirmed`。用 `.one()` 查未结束的记录时，按 `[0, 1]` 依次核对组键等值与结束时间判空。实际约束是否生效须另查同版核验报告。
 
 ### 从枚举键查到投影和语句
 
