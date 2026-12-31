@@ -135,6 +135,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - `execution` 按构建、操作和追踪号核对。statements 的 paths 对应 uses 的 path。inputIndexes 是本次请求的原项下标，matchedIndexes 是核对成功的原项。回滚时即使命中也不能算提交。unknown 仍需核对。sqlCount 只计交给驱动的顶层业务 SQL，库内工作、事务控制和网络往返不在此范围。
 - 反查源码时，把起点换成 `{"span":{"file":"src/main.ts","start":20,"end":24}}`。用同版原文和项目相对路径，按 UTF-16 码元左闭右开定位。没有对应源码时只交付位置，不能借当前文件还原旧代码。
 
+按模型和字段身份查 `orderSites`，可以找到普通分页和有界列表中使用该列排序的位置。`direction` 表示排序方向，可空排序键的 `nulls` 为 `last`。执行记录不保存行值，核对某次请求的实际顺序还需要同次响应。
+
 ## 从普通分页查关联存在条件
 
 用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按根操作查 `uses`，或用 `paging.span` 反查该页的投影、筛选、关联和排序。沿每处 `exists.span` 可单查这次 `whereExists` 使用的外键和谓词。比较式和字段各有原行，分别保存在 `span` 和 `reference`。
