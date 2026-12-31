@@ -616,6 +616,44 @@ test("合计按实际来源列和交付组数核对，不用别名替代原列�
   assert.equal(read({ outcome: "rejected", statements: [], sqlCount: 0, resultCount: undefined }).resultCount, null)
 })
 
+test("无分组总计只关联一条语句的一行结果，缺证不能补成零计数", () => {
+  const query = {
+    origin: { id: "op", kind: "totalQuery" }, total: { result: "list", resultMinItems: 1, resultMaxItems: 1 },
+    uses: [
+      { role: "filter", path: "action.conditions[0]" },
+      { role: "aggregate", path: "action.sum", field: { name: "quantity" } },
+    ],
+  }
+  const statement = { kind: "total", columns: ["quantity"], conditionIndexes: [0],
+    inputIndexes: [], matchedIndexes: [], rowCount: 1 }
+  const read = (changes, fields) => execution(query, "build", {
+    buildId: "build", traceId: "read", operationId: "op", outcome: "read", inputCount: 1, resultCount: 1,
+    sqlCount: 1, driverCallCount: 1, statements: [{ ...statement, ...fields }], ...changes,
+  })
+  assert.deepEqual(read().statements[0].paths, ["action.sum"])
+  assert.equal(read().groupCount, null)
+  assert.equal(read({ buildId: "other" }).reason, "trace-mismatch")
+  assert.equal(read({ resultCount: 0 }).reason, "result-count-mismatch")
+  assert.equal(read({}, { rowCount: 0 }).reason, "row-count-mismatch")
+  assert.equal(read({ driverCallCount: 2 }).reason, "driver-count-mismatch")
+  assert.equal(read({}, { kind: "aggregate" }).reason, "read-stage-mismatch")
+  assert.equal(read({}, { columns: ["itemCount", "quantity"] }).reason, "projection-mismatch")
+  const missing = read({ resultCount: undefined }, { rowCount: undefined, conditionIndexes: undefined })
+  assert.equal(missing.resultCount, null)
+  assert.equal(missing.statements[0].rowCount, null)
+  assert.equal(missing.statements[0].conditions.reason, "conditions-unrecorded")
+  const denied = read({ outcome: "rejected", sqlCount: 0, driverCallCount: 0, statements: [], resultCount: undefined })
+  assert.equal(denied.outcome, "rejected")
+  assert.equal(denied.resultCount, null)
+  const sample = explain(query, "build", "s", "v", {
+    kind: "explain", buildId: "build", operationId: "op", verificationId: "v", sampleId: "s",
+    analyzed: true, inputCount: 1, preparation: [],
+    plans: [{ statement: { ...statement, rowCount: undefined }, root: { "Node Type": "Aggregate" } }],
+  })
+  assert.deepEqual(sample.plans[0].aggregateSource, query.total)
+  assert.ok(!("execution" in sample))
+})
+
 test("逐条读取只采用记录的条件，缺失、越界和重复都不能证明已筛选", () => {
   const query = {
     origin: { id: "op", kind: "query" },

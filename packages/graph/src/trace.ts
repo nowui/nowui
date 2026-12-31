@@ -85,12 +85,13 @@ export function readSource(target: ReturnType<typeof operation>, index: number,
   observed: ReturnType<typeof statement>, indexes: unknown) {
   const grouped = "grouped" in target ? target.grouped : undefined
   const stage = grouped ? (["parentPage", "groupTotals", "groupPreview"] as const)[index] : undefined
-  const single = target.origin.kind === "aggregateQuery" ? "aggregate" : target.bounded?.bound.kind ?? "page"
+  const single = target.origin.kind === "aggregateQuery" ? "aggregate"
+    : target.origin.kind === "totalQuery" ? "total" : target.bounded?.bound.kind ?? "page"
   const expected = grouped ? stage : single
   if (observed.kind !== expected || observed.inputIndexes.length || observed.matchedIndexes.length) {
     return gap("read-stage-mismatch")
   }
-  const role = stage === "groupTotals" || expected === "aggregate" ? "aggregate" : "read"
+  const role = stage === "groupTotals" || expected === "aggregate" || expected === "total" ? "aggregate" : "read"
   const selected = target.uses.filter(use => use.role === role && (!stage || use.stages?.includes(stage)))
   const { columns } = observed
   if (columns.length !== selected.length || columns.some((name, i) => name !== selected[i]?.field.name)) {
@@ -170,7 +171,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
 
   const bounded = target.bounded
   const aggregate = "aggregate" in target ? target.aggregate : undefined
-  const query = target.origin.kind === "query" || target.origin.kind === "groupedQuery" || !!bounded || !!aggregate
+  const total = target.origin.kind === "totalQuery"
+  const query = target.origin.kind === "query" || target.origin.kind === "groupedQuery" || !!bounded || !!aggregate || total
   const grouped = "grouped" in target ? target.grouped : undefined
   const create = "creation" in target ? target.creation : undefined
   const declaredError = trace.declaredError
@@ -222,6 +224,10 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (aggregate && resultCount !== null && (outcome !== "read" || resultCount > aggregate.limit)) {
     return gap("result-count-mismatch")
   }
+  if (total) {
+    if (driverCallCount !== null && driverCallCount !== sqlCount) return gap("driver-count-mismatch")
+    if (resultCount !== null && (outcome !== "read" || resultCount !== 1)) return gap("result-count-mismatch")
+  }
   if (bounded) {
     const error = checkBoundedRead(bounded, outcome, inputCount, sqlCount, resultCount)
     if (error) return error
@@ -261,7 +267,11 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       if (bounded?.onMissing && outcome === "read" && (observed.rowCount === 0 || resultCount === 0)) {
         return gap("result-count-mismatch")
       }
-      // 有界列表和全局合计没有额外预读行。只在两项都有实测值时比对。
+      // 总计没有贡献行也返回一行。语句行数不能当作该行中计数的值。
+      if (total && outcome === "read" && observed.rowCount !== null && observed.rowCount !== 1) {
+        return gap("row-count-mismatch")
+      }
+      // 有界列表和分组合计没有额外预读行。只在两项都有实测值时比对。
       if (aggregate && observed.rowCount !== null && observed.rowCount > aggregate.limit) return gap("row-count-mismatch")
       // 每个原始键至多匹配一行。即使交付条数缺失，驱动返回的行数也不能超过输入上限。
       const kind = bounded?.bound.kind

@@ -289,6 +289,7 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
     const entry = operations.get(id)
     const selection = approved.get(id)
     if (!selection || !entry || entry.origin.name !== contract.name) throw new Error("候选无法关联获准的根操作")
+    if (entry.origin.kind === "totalQuery") throw new Error("无分组总计暂不支持客户端候选")
     if (!entry.variant && "branches" in selection) throw new Error("只有互斥命令可按分支批准")
     if (["command", "delete", "variantCommand"].includes(entry.origin.kind)) {
       if (selection.kind !== "command" || contract.kind !== "command") throw new Error("根命令须有明确的写入批准")

@@ -117,10 +117,11 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
 
   const { kind } = target.origin
   if (analyzed) {
-    const supported = kind === "query" || kind === "groupedQuery" || kind === "aggregateQuery"
+    const summary = kind === "aggregateQuery" || kind === "totalQuery"
+    const supported = kind === "query" || kind === "groupedQuery" || summary
     if (!supported || targets.length !== 1 || inputCount !== 1 ||
       before.length > (kind === "groupedQuery" ? 2 : 0)) return gap("sample-stage-mismatch")
-    if (kind === "aggregateQuery" && preparationDriverCallCount) return gap("sample-count-mismatch")
+    if (summary && preparationDriverCallCount) return gap("sample-count-mismatch")
   } else if (kind !== "command" || !target.batch || inputCount < target.batch.minItems ||
     inputCount > target.batch.maxItems || before.length || !targets.length || targets.length > inputCount + 1) {
     return gap("estimate-mismatch")
@@ -156,7 +157,7 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
       // 排序表达式和上限来自同版声明，排序方法和实际行数只读样本节点。
       const aggregateSource = "aggregate" in target && target.aggregate
         ? { ...target.aggregate, orderBy: target.uses.filter(use => use.role === "order") }
-        : undefined
+        : "total" in target ? target.total : undefined
       plans.push({ ...observed, ...source, ...(aggregateSource && { aggregateSource }) })
     } else {
       const source = writeColumns(target, observed.kind, observed.columns)
