@@ -1528,6 +1528,116 @@ test("普通更新与回执声明分开比较，计划缺失恢复字段时不�
   assert.match(result.stderr, /missing field .*recovery/)
 })
 
+function lockedDelete(t) {
+  const copy = copyProject(t)
+  cpSync(join(sample, "apps/links/src/main.ts"), join(copy, "src/main.ts"))
+  const file = "modules/inventory/api/web/group-link/delete.ts"
+  const path = join(copy, file)
+  writeFileSync(join(copy, "modules/inventory/links.ts"), `import { api } from "@nowui/api"
+import { removeLinks } from "./api/web/group-link/delete.js"
+export const inventoryLinks = api.operations([removeLinks])`)
+  const definition = join(copy, "modules/inventory/locks.ts")
+  writeFileSync(definition, `import { lock } from "@nowui/api"
+import { Group } from "./model/group.js"
+/** @nowuiId 3c788c27-09e3-4201-86fd-78ba456c5dae */
+export const groupLock = lock({ groupId: Group.fields.groupId })`)
+  const source = `import { api, db, Field, Request } from "@nowui/api"
+import { GroupLink } from "../../../model/group-link.js"
+import { groupLock as guard } from "../../../locks.js"
+class Row extends Request({
+  linkId: GroupLink.fields.linkId, version: GroupLink.fields.version,
+  sourceId: GroupLink.fields.sourceId
+}) {}
+class Batch extends Request({ items: Field.array(Row, { minItems: 1 }) }) {}
+/** @nowuiId 08f4f090-a69e-4ed3-8d0a-abe7deaa36ec */
+export const removeLinks = api.command({
+  request: Batch,
+  locks: { groups: input => guard.exclusive(input.items.map(item => ({ groupId: item.sourceId }))) },
+  execute(input, locked) {
+    db.delete(GroupLink, input.items)
+      .where((item, row) => row.linkId === item.linkId && row.version === item.version).execute()
+  }
+})`
+  writeFileSync(path, source)
+  return { copy, file, path, source, baseline: plan(copy) }
+}
+
+test("参数锁保留声明和原项，区分同一目标的两种外键角色，不交付删除候选", t => {
+  const { copy, path, source, baseline } = lockedDelete(t)
+  const [{ id, action }] = baseline.operations
+  const { lock } = action
+  assert.deepEqual([lock.name, lock.slot, lock.keyName, lock.mode, lock.input],
+    ["groupLock", "groups", "groupId", "exclusive", "sourceId"])
+  const fragment = s => readFileSync(resolve(copy, s.file), "utf8").slice(s.start, s.end)
+  assert.deepEqual([lock.declarationSpan, lock.key.span, lock.foreignKey.span, lock.callSpan,
+    lock.itemsSpan, lock.inputSpan, lock.lockedSpan, action.span].map(fragment), [
+    "groupLock", "groupId", "sourceId", "guard.exclusive(input.items.map(item => ({ groupId: item.sourceId })))",
+    "input.items", "item.sourceId", "locked", "input.items",
+  ])
+  const compileSource = text => {
+    writeFileSync(path, text)
+    return plan(copy)
+  }
+  assert.deepEqual(changes(copy, baseline, compileSource(source.replaceAll("guard", "beforeDelete"))), [])
+  const other = compileSource(source.replaceAll("sourceId", "targetId"))
+  const delta = changes(copy, baseline, other)
+  const link = baseline.models.find(m => m.name === action.model)
+  const parent = baseline.models.find(m => m.name === lock.key.model)
+  const role = delta.find(c => c.id === id && c.aspect === "lock")
+  assert.deepEqual([role.before.foreignKey.fieldId, role.after.foreignKey.fieldId],
+    ["sourceId", "targetId"].map(name => link.fields.find(f => f.name === name).id))
+  assert.equal(role.after.key.fieldId, parent.fields.find(f => f.name === "groupId").id)
+  const plain = compileSource(source.replace(/^import .*locks\.js"\n|^  sourceId: .*\n|^  locks: .*\n/gm, "").replace(", locked", ""))
+  assert.equal(plain.assembly.sdkAbi, baseline.assembly.sdkAbi)
+  assert.ok(!("lock" in plain.operations[0].action))
+  assert.deepEqual(changes(copy, plain, baseline).map(c => [c.id, c.aspect]), [[id, "input"], [id, "lock"]])
+  const selection = { operationId: id, kind: "command", input: ["items.linkId", "items.version"], output: [] }
+  const approved = approval(baseline, [{ ...selection, input: [...selection.input, "items.sourceId"] }])
+  candidate(t, baseline, approved, /参数锁/)
+  compareScopes(copy, plain, baseline, approval(plain, [selection]), approved, /参数锁/)
+  const definition = resolve(copy, lock.declarationSpan.file)
+  const replacement = "83e3982c-3e97-478d-b715-842123823236"
+  writeFileSync(definition, readFileSync(definition, "utf8").replace(lock.id, replacement))
+  const rebound = changes(copy, baseline, compileSource(source))
+  assert.deepEqual(rebound.map(c => [c.aspect, c.before.id, c.after.id]), [["lock", lock.id, replacement]])
+})
+
+test("带锁删除拒绝错源、借用其他原项和重读时的声明或位置冒用", async t => {
+  const { copy, file, path, source, baseline } = lockedDelete(t)
+  await using editor = new Compiler({ tsconfig: join(copy, "tsconfig.json"), entry: "src/main.ts" })
+  for (const [revision, text, fragment] of [
+    ["role", source.replace("fields.sourceId", "fields.targetId"), "targetId"],
+    ["capture", source.replace("item.sourceId", "input.items[0]!.sourceId"), "input.items[0]!"],
+    ["primary", source.replace("item.sourceId", "item.linkId"), "item.linkId"],
+  ]) {
+    const { diagnostics } = await editor.analyze({ revision, edits: [{ file, text }] })
+    assert.equal(diagnostics.length, 1, revision)
+    const [{ span, message }] = diagnostics
+    assert.equal(span.file, file)
+    assert.equal(text.slice(span.start, span.end), fragment, message)
+    writeFileSync(path, text)
+    assert.deepEqual(failure(copy, "source").diagnostics, diagnostics)
+  }
+  for (const [edit, reason] of [
+    [(lock, op) => { lock.id = op.id }, /已用于其他声明/],
+    [lock => { lock.key.field = "groupName" }, /非空主键/],
+    [lock => { lock.key.model = "GroupLink"; lock.key.field = "linkId" }, /指向锁声明主键/],
+    [lock => { lock.foreignKey.field = "targetId" }, /外键同名/],
+    [lock => { lock.foreignKey.via = "sourceId" }, /直接字段/],
+    [(lock, op) => { lock.itemsSpan = op.action.span }, /源码位置/],
+    [lock => { lock.lockedSpan = lock.inputSpan }, /源码位置/],
+    [lock => { lock.declarationSpan.file = lock.key.span.file = "../locks.ts" }, /本模块/],
+  ]) {
+    const next = structuredClone(baseline)
+    const [op] = next.operations
+    edit(op.action.lock, op)
+    next.buildId = createHash("sha256").update(JSON.stringify({ ...next, buildId: "" })).digest("hex")
+    const rejected = diff(copy, baseline, next)
+    assert.equal(rejected.status, 2)
+    assert.match(rejected.stderr, reason)
+  }
+})
+
 function guardedUpdate(t) {
   const copy = copyProject(t)
   const file = "modules/inventory/api/web/item/update.ts"

@@ -7,7 +7,7 @@ use crate::{
     service, total,
 };
 
-fn check_packages(assembly: &Assembly, ids: &mut HashSet<String>) -> Result<()> {
+pub fn check_packages(assembly: &Assembly, ids: &mut HashSet<String>) -> Result<()> {
     model::register(ids, &assembly.application.id, &assembly.application.span)?;
     let mut names = HashSet::new();
     for package in std::iter::once(&assembly.project).chain(&assembly.modules) {
@@ -175,14 +175,21 @@ pub fn validate(input: &input::Input) -> Result<ApiPlan> {
     }
     let mut scopes = HashMap::new();
     for (module, models) in input.modules.iter().zip(&models) {
-        let catalog = Catalog {
+        let mut catalog = Catalog {
             models: models.iter().map(|m| (m.name.as_str(), m)).collect(),
+            locks: HashMap::new(),
             contracts: module
                 .contracts
                 .iter()
                 .map(|c| (c.name.as_str(), c))
                 .collect(),
         };
+        for lock in &module.locks {
+            model::register(&mut ids, &lock.id, &lock.declaration_span)?;
+            let parent = catalog.model(&lock.key.model, &lock.key.span)?;
+            crate::delete_lock::check_key(parent, &lock.key)?;
+            catalog.locks.insert(&lock.id, lock);
+        }
         scopes.insert(
             module.module_id.as_str(),
             Scope {

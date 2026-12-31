@@ -10,6 +10,7 @@ import { pageOptions } from "./declarations.js"
 import { PageInputs } from "./page-inputs.js"
 import { checkReadOnly } from "./effects.js"
 import { service } from "./service.js"
+import { deleteLock } from "./locks.js"
 import { arrow, call, identity, literal, method, object, parameters, type Reader } from "./syntax.js"
 
 function filter(reader: Reader, model: string, inputs: PageInputs, step: ReturnType<typeof method>, required: boolean) {
@@ -209,7 +210,7 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   const factory = reader.bindings.sdk(invocation.expression)
   check(factory === "api.query" || factory === "api.command", invocation, "仅支持 api.query 或 api.command")
   const isQuery = factory === "api.query"
-  const config = object(call(invocation, 1).arguments[0]!, ["request", "response", "recovery", "execute", "errors"])
+  const config = object(call(invocation, 1).arguments[0]!, ["request", "response", "recovery", "execute", "errors", "locks"])
   const request = config.get("request")?.value
   const execute = config.get("execute")?.value
   const response = config.get("response")?.value
@@ -217,9 +218,19 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   check(execute && ts.isMethodDeclaration(execute) && execute.body && ts.isBlock(execute.body),
     invocation, "请声明 execute 方法")
   if (isQuery) check(response && !recovery, invocation, "查询须声明 response 且不允许 recovery")
-  const [input] = parameters(execute, request ? 1 : 0)
   const errors = config.get("errors")?.value
   const declaration = { id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name) }
+  const locks = config.get("locks")?.value
+  if (locks) {
+    check(!isQuery && request && ts.isIdentifier(request) && !response && !recovery && !errors,
+      locks, "参数锁仅支持无回执、无结果的根删除命令")
+    const [input, locked] = parameters(execute, 2)
+    const lock = deleteLock(reader, locks, locked!)
+    const result = write(reader, input!, execute.body)
+    check(result.action.kind === "delete", execute.body, "带锁命令须直接执行一次集合删除")
+    return { ...declaration, request: reader.bindings.local(request), execute: result.execute, action: { ...result.action, lock } }
+  }
+  const [input] = parameters(execute, request ? 1 : 0)
   if (isQuery) checkReadOnly(reader.bindings, execute.body)
   let inlinePage
   if (isQuery && request && ts.isCallExpression(request)) {

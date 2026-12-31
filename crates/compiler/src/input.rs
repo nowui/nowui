@@ -19,7 +19,18 @@ pub struct Module {
     pub module_id: String,
     pub models: Vec<Model>,
     pub contracts: Vec<Contract>,
+    pub locks: Vec<LockDefinition>,
     pub operations: Vec<Operation>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LockDefinition {
+    pub id: String,
+    pub name: String,
+    pub key_name: String,
+    pub key: nowui_ir::FieldRef,
+    pub declaration_span: SourceSpan,
 }
 
 #[derive(Deserialize)]
@@ -419,7 +430,23 @@ pub struct Delete {
     pub model: String,
     pub items: String,
     pub guards: Vec<Assignment>,
+    pub lock: Option<Box<LockCall>>,
     pub span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LockCall {
+    pub id: String,
+    pub slot: String,
+    pub mode: nowui_ir::LockMode,
+    pub key_name: String,
+    pub items: String,
+    pub input: String,
+    pub call_span: SourceSpan,
+    pub items_span: SourceSpan,
+    pub input_span: SourceSpan,
+    pub locked_span: SourceSpan,
 }
 
 #[derive(Deserialize)]
