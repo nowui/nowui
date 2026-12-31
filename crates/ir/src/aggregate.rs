@@ -21,6 +21,68 @@ pub struct TotalQuery {
     pub result_max_items: u32,
 }
 
+impl TotalQuery {
+    /// 操作、投影与具名筛选函数可以分文件。各自的来源必须完整且不能互相冒用。
+    pub fn invalid_span<'a>(
+        &'a self,
+        declaration: &'a SourceSpan,
+        execute: &'a SourceSpan,
+    ) -> Option<&'a SourceSpan> {
+        let mut end = 0;
+        for span in [declaration, &self.where_span, execute, &self.result_span] {
+            if span.file.is_empty()
+                || span.file != declaration.file
+                || span.start < end
+                || span.start >= span.end
+            {
+                return Some(span);
+            }
+            end = span.end;
+        }
+        let in_operation = |site: &SourceSpan| {
+            site.file == declaration.file
+                && site.start < self.result_span.end
+                && declaration.start < site.end
+        };
+        let count = &self.count_span;
+        let sum = &self.sum_span;
+        let field = &self.sum.span;
+        if count.file.is_empty() || count.start >= count.end || in_operation(count) {
+            return Some(count);
+        }
+        if sum.file != count.file
+            || in_operation(sum)
+            || count.start < sum.end && sum.start < count.end
+            || field.file != sum.file
+            || sum.start >= field.start
+            || field.start >= field.end
+            || field.end >= sum.end
+        {
+            return Some(sum);
+        }
+        let mut previous: Option<&SourceSpan> = None;
+        for condition in &self.conditions {
+            let site = &condition.span;
+            let column = &condition.field.span;
+            if site.file.is_empty()
+                || in_operation(site)
+                || previous.is_some_and(|last| last.file != site.file || last.end > site.start)
+                || [count, sum]
+                    .iter()
+                    .any(|s| s.file == site.file && site.start < s.end && s.start < site.end)
+                || column.file != site.file
+                || column.start < site.start
+                || column.start >= column.end
+                || column.end > site.end
+            {
+                return Some(site);
+            }
+            previous = Some(site);
+        }
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AggregateQuery {
