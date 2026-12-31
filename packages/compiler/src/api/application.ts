@@ -5,7 +5,7 @@ import { Bindings, type Declaration } from "./bindings.js"
 import { readClass, readLink } from "./declarations.js"
 import { readOperation } from "./operations.js"
 import { check, location } from "./source.js"
-import { call, identity, object, Reader } from "./syntax.js"
+import { call, identity, literal, object, Reader } from "./syntax.js"
 
 function members(node: ts.Node) {
   check(ts.isArrayLiteralExpression(node), node, "请直接列出操作或操作集合，不使用中间数组")
@@ -40,10 +40,21 @@ function moduleInput(bindings: Bindings, declarations: Declaration[], selected: 
       classes.push(statement)
       continue
     }
+    if (ts.isFunctionDeclaration(statement)) {
+      check(statement.name, statement, "条件函数必须具名")
+      reader.predicates.set(statement.name.text, statement)
+      continue
+    }
     const variable = statement.declarationList.declarations[0]!
     check(variable.initializer && !variable.type && ts.isIdentifier(variable.name), variable, "需要直接声明具名常量")
-    const invocation = call(variable.initializer)
     const name = variable.name.text
+    if (ts.isNumericLiteral(variable.initializer)) {
+      const value = literal(variable.initializer)
+      check(typeof value === "number", variable, "需要整数常量")
+      reader.constants.set(name, value)
+      continue
+    }
+    const invocation = call(variable.initializer)
     switch (bindings.sdk(invocation.expression)) {
       case "Field.via":
         readLink(reader, name, invocation)

@@ -62,8 +62,19 @@ pub struct Parameter {
     pub span: SourceSpan,
     pub array: Option<Array>,
     pub source: Option<Column>,
+    pub computed: Option<Computed>,
     #[serde(default)]
     pub optional: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Computed {
+    Int64,
+    Boolean,
+    Count,
+    Sum { column: Column },
+    Preview { row: String, limit: u32 },
 }
 
 #[derive(Deserialize)]
@@ -89,7 +100,7 @@ pub struct Column {
 pub struct Operation {
     pub id: String,
     pub name: String,
-    pub request: String,
+    pub request: Option<String>,
     pub span: SourceSpan,
     pub execute: SourceSpan,
     pub action: Action,
@@ -99,7 +110,41 @@ pub struct Operation {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
     Query(Query),
+    GroupedQuery(Box<GroupedQuery>),
     Command(Command),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GroupedQuery {
+    pub model: String,
+    pub header: String,
+    pub output: String,
+    pub key: String,
+    pub order_by: Vec<nowui_ir::OrderBy>,
+    pub foreign_key: nowui_ir::FieldRef,
+    pub conditions: Vec<nowui_ir::Condition>,
+    pub aggregate: String,
+    pub aggregate_key: nowui_ir::FieldRef,
+    pub aggregate_span: SourceSpan,
+    pub index_key: String,
+    pub preview: String,
+    pub preview_key: nowui_ir::FieldRef,
+    pub preview_order: Vec<nowui_ir::OrderBy>,
+    pub preview_span: SourceSpan,
+    pub limit: u32,
+    pub missing_error: String,
+    pub mapping: Vec<Mapping>,
+    pub sites: nowui_ir::GroupSites,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mapping {
+    pub name: String,
+    pub role: String,
+    pub field: String,
+    pub span: SourceSpan,
 }
 
 #[derive(Deserialize)]

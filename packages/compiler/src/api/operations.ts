@@ -1,5 +1,6 @@
 import * as ts from "typescript/ast"
 import { check, location } from "./source.js"
+import { grouped } from "./grouped.js"
 import { arrow, call, identity, literal, method, object, parameters, type Reader } from "./syntax.js"
 
 function filter(reader: Reader, model: string, input: ts.Identifier, step: ReturnType<typeof method>) {
@@ -97,13 +98,22 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   check(factory === "api.query" || factory === "api.command", invocation, "仅支持 api.query 或 api.command")
   const isQuery = factory === "api.query"
   const option = isQuery ? "response" : "recovery"
-  const config = object(call(invocation, 1).arguments[0]!, ["request", option, "execute"])
+  const config = object(call(invocation, 1).arguments[0]!, ["request", option, "execute", "errors"])
   const request = config.get("request")?.value
   const execute = config.get("execute")?.value
   const extra = config.get(option)?.value
   check(request && extra && execute && ts.isMethodDeclaration(execute) && execute.body && ts.isBlock(execute.body),
     invocation, `请声明 request、${option} 和 execute 方法`)
   const [input] = parameters(execute, 1)
+  const errors = config.get("errors")?.value
+  if (isQuery && ts.isCallExpression(request)) {
+    check(errors, invocation, "分组查询必须声明结果缺失的错误")
+    return {
+      id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name),
+      ...grouped(reader, input!, execute.body, request, extra, errors),
+    }
+  }
+  check(!errors, errors ?? invocation, "当前操作尚不支持自定义错误")
   const step = execute.body.statements[0]
   check(step && execute.body.statements.length === 1, execute.body, "execute 只支持一条查询或更新链")
   const operation = {

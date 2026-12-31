@@ -36,7 +36,7 @@ fn resolve<'a>(
 
 pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -> Result<Query> {
     let model = catalog.model(&query.model, &op.execute)?;
-    let request = catalog.contract(&op.request, "Request.page", &op.span)?;
+    let request = catalog.contract(op.request()?, "Request.page", &op.span)?;
     if query.selected != query.response {
         return Err(error(
             &op.execute,

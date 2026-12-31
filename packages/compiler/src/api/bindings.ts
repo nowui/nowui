@@ -12,7 +12,7 @@ function key(symbol: Binding): string {
   return `${handle.sourceFileId}:${handle.index}`
 }
 
-export type Declaration = ts.ClassDeclaration | ts.VariableStatement
+export type Declaration = ts.ClassDeclaration | ts.VariableStatement | ts.FunctionDeclaration
 
 // 比较官方前端给出的真实声明。临时符号编号只在当前程序中有效。
 export class Bindings {
@@ -20,6 +20,7 @@ export class Bindings {
   readonly #sdk = new Map<string, string>()
   readonly #local = new Map<string, ts.Identifier>()
   readonly #aliases = new Map<Binding, Promise<Binding>>()
+  readonly #builtinMaps = new Set<string>()
   readonly workspace: Workspace
 
   constructor(readonly project: Project, root: string) {
@@ -30,6 +31,10 @@ export class Bindings {
     const symbol = this.#nodes.get(node)
     check(symbol, node, "无法确认引用的声明")
     return key(symbol)
+  }
+
+  isBuiltinMap(node: ts.Node) {
+    return ts.isIdentifier(node) && this.#builtinMaps.has(this.symbol(node))
   }
 
   local(node: ts.Node): string {
@@ -68,7 +73,15 @@ export class Bindings {
         const symbol = ts.isShorthandPropertyAssignment(parent)
           ? await checker.getShorthandAssignmentValueSymbol(parent)
           : symbols[index]
-        if (symbol) this.#nodes.set(node, await this.#original(symbol))
+          if (!symbol) return
+          const original = await this.#original(symbol)
+          this.#nodes.set(node, original)
+          if (original.name === "Map" && original.valueDeclaration) {
+            const declaration = await original.valueDeclaration.resolve()
+            if (declaration && await this.project.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
+              this.#builtinMaps.add(key(original))
+            }
+          }
       }))
     }
   }
@@ -127,7 +140,7 @@ export class Bindings {
         }
         check(source.fileName !== entry, statement, "应用入口仅导入操作集合并默认导出 application()")
         let name: ts.Node | undefined
-        if (ts.isClassDeclaration(statement)) {
+        if (ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement)) {
           name = statement.name
         } else if (ts.isVariableStatement(statement)) {
           const list = statement.declarationList

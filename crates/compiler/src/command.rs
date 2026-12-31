@@ -11,7 +11,7 @@ pub fn compile(
     command: &input::Command,
 ) -> Result<Command> {
     let model = catalog.model(&command.model, &command.span)?;
-    let request = catalog.contract(&op.request, "Request", &op.span)?;
+    let request = catalog.contract(op.request()?, "Request", &op.span)?;
     let parameter = request.parameter(&command.items, &command.span)?;
     let array = parameter
         .array
