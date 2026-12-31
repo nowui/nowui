@@ -1,7 +1,9 @@
+import type { SourceSpan } from "@nowui/compiler"
 import { requestInput } from "./constraints.js"
 import { count, list, location, record, text } from "./evidence.js"
+import { constantCondition } from "./grouped.js"
 import { spanKey } from "./locations.js"
-import type { ApiUse, model } from "./operation.js"
+import type { ApiUse, model, OperationOrigin } from "./operation.js"
 
 type Model = ReturnType<typeof model>
 
@@ -59,6 +61,47 @@ export function batchCommand(action: Record<string, unknown>, base: Model, kind:
   return { uses, batch }
 }
 
+const statePath = "action.precondition"
+
+export function isPrecondition(use: ApiUse) {
+  return use.path === statePath
+}
+
+/** 状态与键、旧版本一起参与 where。三项可换序，不能指向赋值或彼此的位置。 */
+export function updatePrecondition(raw: unknown, base: Model, origin: OperationOrigin,
+  batch: ReturnType<typeof batchCommand>["batch"], uses: ApiUse[]) {
+  const state = constantCondition(raw, base, statePath)
+  if (state.field.kind !== "boolean") throw new Error("更新前置条件只能比较本模型的非空布尔列和布尔常量")
+  state.permission = "filter"
+  const set: SourceSpan[] = []
+  const guards = [state.span]
+  for (const { role, span, input } of uses) {
+    if (!input || input.span.file !== span.file || input.span.start <= span.start ||
+      input.span.start >= input.span.end || input.span.end !== span.end) {
+      throw new Error("更新的赋值和键版本比较须分别定位到原输入")
+    }
+    if (role === "write") set.push(span)
+    else guards.push(span)
+  }
+  if (batch.minItems < 1 || batch.maxItems > 100 || batch.minItems > batch.maxItems || set.length > 32) {
+    throw new Error("带前置条件的更新只支持 1 至 100 项、最多 32 个赋值")
+  }
+  guards.sort((a, b) => a.start - b.start)
+  let end = 0
+  for (const span of [origin.span, batch.span, ...set, ...guards, origin.execute]) {
+    if (span.file !== origin.span.file || span.start < end || span.start >= span.end) {
+      throw new Error("前置条件与主键、旧版本须分别位于本次赋值之后和执行之前")
+    }
+    end = span.end
+  }
+  const field = state.reference
+  if (!field || field.file !== state.span.file || field.start !== state.span.start ||
+    field.start >= field.end || field.end >= state.span.end) {
+    throw new Error("前置条件的原列须位于比较左侧")
+  }
+  return state
+}
+
 /** 下标只在当前计划内有效。分支名称来自声明，条件与两个执行点分别定位。 */
 export function variantCommand(action: Record<string, unknown>, models: ReadonlyMap<string, Model>) {
   if (action.result !== undefined) throw new Error("互斥命令不支持返回结果")
@@ -75,6 +118,7 @@ export function variantCommand(action: Record<string, unknown>, models: Readonly
   const uses: ApiUse[] = []
   const branches = declared.map((raw, index) => {
     const command = record(raw.command)
+    if (command.precondition !== undefined) throw new Error("互斥分支不支持更新前置条件")
     if (command.model !== base.origin.name || command.recovery !== null) {
       throw new Error("两支须更新同一模型且不能声明回执")
     }

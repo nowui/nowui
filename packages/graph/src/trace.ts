@@ -1,5 +1,5 @@
 import type { ApiUse, operation } from "./operation.js"
-import type { VariantBranch } from "./command.js"
+import { isPrecondition, type VariantBranch } from "./command.js"
 import { currencyCheck } from "./currency-trace.js"
 import { count, list, record, text } from "./evidence.js"
 import { groupSet } from "./keys.js"
@@ -69,6 +69,24 @@ function conditions(filters: ApiUse[], indexes: unknown) {
     else missing.push(item)
   }
   return { kind: "observed" as const, applied, skipped, missing, missingRequired: missing.length > 0 }
+}
+
+// 原币种核对和每个更新组各自绑定一次前置状态。槽数只用于核对，不能补作条件证据。
+export function writeConditions(target: ReturnType<typeof operation>, observed: ReturnType<typeof statement>, indexes: unknown) {
+  const state = target.uses.find(isPrecondition)
+  if (!state) return indexes === undefined ? {} : gap("unexpected-condition-index")
+  if (observed.kind === "update") {
+    const arrays = 2 + observed.columns.length
+    const { parameterCount, bindingElementCount, inputIndexes } = observed
+    if (parameterCount !== null && parameterCount !== arrays + 1 ||
+      bindingElementCount !== null && bindingElementCount !== arrays * inputIndexes.length + 1) {
+      return gap("update-binding-mismatch")
+    }
+  }
+  const check = conditions([state], indexes)
+  if (check.kind === "gap" && indexes !== undefined) return check
+  if (check.kind === "observed" && check.missingRequired) return gap("precondition-mismatch")
+  return { conditions: check }
 }
 
 export function statement(raw: Record<string, unknown>) {
@@ -216,7 +234,11 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const preRead = first?.kind === "currencyCheck" ? currencyCheck(target, statement(first), first.currencyChecks,
     inputCount, sqlCount > 1 ? "beforeUpdate" : "checkOnly") : undefined
   if (first?.kind === "currencyCheck" && !preRead) return gap("currency-check-mismatch")
-  if (preRead && driverCallCount !== null && driverCallCount !== sqlCount) return gap("driver-count-mismatch")
+  const preReadConditions = preRead ? writeConditions(target, preRead.statement, first?.conditionIndexes) : {}
+  if ("kind" in preReadConditions) return preReadConditions
+  if (driverCallCount !== null && driverCallCount !== sqlCount && (preRead || target.uses.some(isPrecondition))) {
+    return gap("driver-count-mismatch")
+  }
   const writes = preRead ? sqlCount - 1 : sqlCount
   if (!query && groupCount !== null && (groupCount < writes || groupCount > inputCount ||
     outcome === "committed" && groupCount !== writes)) return gap("group-count-mismatch")
@@ -286,6 +308,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       const { kind, columns, inputIndexes, matchedIndexes } = observed
       const assignments = writeColumns(target, kind, columns, branch)
       if (!assignments || !inputIndexes.length) return gap("assignment-not-found")
+      const guards = writeConditions(target, observed, item.conditionIndexes)
+      if ("kind" in guards) return guards
       if (branch && inputIndexes.length !== inputCount) return gap("branch-input-mismatch")
       if (observed.rowCount !== null && (observed.rowCount < matchedIndexes.length ||
         (outcome === "committed" || trace.resultCheck !== undefined) && observed.rowCount !== matchedIndexes.length)) {
@@ -309,7 +333,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
         if (!group.has(index) || matched.has(index)) return gap("invalid-match")
         matched.add(index)
       }
-      linked.push({ ...observed, ...assignments })
+      linked.push({ ...observed, ...assignments, ...guards })
     }
   }
   const incomplete = !writes || seen.size < inputCount || missed || groupCount !== null && writes < groupCount
@@ -336,6 +360,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       invalidInputIndex, invalidInputPath: `${target.variant.source}.${branch.batch.items}[${invalidInputIndex}]`,
     }),
     ...(originals && { inputPaths: originals }), ...(item && { item: row ? { ...item, result: row } : item }),
-    sqlCount, sqlScope: "top-level-business-statements", statements: preRead ? [preRead.statement, ...linked] : linked,
+    sqlCount, sqlScope: "top-level-business-statements",
+    statements: preRead ? [{ ...preRead.statement, ...preReadConditions }, ...linked] : linked,
   }
 }

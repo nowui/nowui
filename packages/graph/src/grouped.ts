@@ -20,25 +20,29 @@ function directField(raw: unknown, owner: Model, path: string, role: ApiUse["rol
   return { path, role, field, span, reference: span }
 }
 
+export function constantCondition(raw: unknown, owner: Model, path: string) {
+  const item = record(raw)
+  if (Object.keys(item).some(k => !["field", "span", "comparison", "value"].includes(k))) {
+    throw new Error("常量筛选不能携带输入别名或其他条件")
+  }
+  const use = directField(item.field, owner, path, "filter")
+  use.span = location(item.span)
+  use.operator = text(item.comparison)
+  const value = item.value
+  const supported = use.field.kind === "boolean" && typeof value === "boolean" && use.operator === "equal" ||
+    use.field.kind === "integer" && typeof value === "number" && Number.isSafeInteger(value) &&
+    (use.operator === "equal" || use.operator === "greaterThan")
+  if (use.field.nullable || !supported) {
+    throw new Error("条件只支持非空布尔值相等、整数相等和整数大于比较")
+  }
+  use.value = value
+  return use
+}
+
 function predicates(source: Record<string, unknown>, owner: Model, path: string) {
   const terms = list(source.conditions)
   if (!terms.length || terms.length > 64) throw new Error("筛选函数需要 1 至 64 项条件")
-  return terms.map((raw, i) => {
-    const item = record(raw)
-    if (item.inputAlias !== undefined) throw new Error("常量筛选不能携带输入别名")
-    const use = directField(item.field, owner, `${path}.conditions[${i}]`, "filter")
-    use.span = location(item.span)
-    use.operator = text(item.comparison)
-    const value = item.value
-    const supported = use.field.kind === "boolean" && typeof value === "boolean" && use.operator === "equal" ||
-      use.field.kind === "integer" && typeof value === "number" && Number.isSafeInteger(value) &&
-      (use.operator === "equal" || use.operator === "greaterThan")
-    if (use.field.nullable || !supported) {
-      throw new Error("条件只支持非空布尔值相等、整数相等和整数大于比较")
-    }
-    use.value = value
-    return use
-  })
+  return terms.map((raw, i) => constantCondition(raw, owner, `${path}.conditions[${i}]`))
 }
 
 /** 普通分页的每次存在判断和分组读取都要求同一条可见子项满足一组条件。 */

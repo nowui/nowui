@@ -1577,6 +1577,47 @@ test("跨包更新按根命令查原项、匹配条件与可选赋值，普通�
   assert.throws(() => new ApiGraph(plan), /recovery/)
 })
 
+test("集合更新按原列反查前置状态，状态只用于筛选，三项比较可换序", async () => {
+  await using copy = await mkdtempDisposable(join(target, "update-state-"))
+  const inventory = copyInventory(copy.path, "src")
+  const file = join(inventory, "api/web/item/update.ts")
+  const original = read(file).replace('  recovery: "receipt",\n', "")
+  const version = "row.version === item.version"
+  for (const value of [false, true]) {
+    const guard = "row.enabled === " + value
+    const source = original.replace(version, value ? guard + " && " + version : version + " && " + guard)
+    writeFileSync(file, source)
+    const plan = compile(copy.path)
+    const { id: operationId, action, execute } = plan.operations.find(op => op.action.precondition)
+    const { span, field } = action.precondition
+    const [op, ...positions] = query(plan, { operationId }, ...[span, field.span, execute].map(span => ({ span }))).results
+    const state = op.uses.find(use => use.path === "action.precondition")
+    assert.deepEqual([state.role, state.permission, state.operator, state.value, state.conditionIndex],
+      ["filter", "filter", "equal", value, 0])
+    assert.equal(state.input, undefined)
+    assert.equal(source.slice(state.span.start, state.span.end), guard)
+    assert.equal(source.slice(state.reference.start, state.reference.end), "row.enabled")
+    assert.ok(positions.every(p => p.sites.some(s => s.operation?.id === operationId && s.use?.path === state.path)))
+    const [column] = query(plan, { modelId: state.field.modelId, fieldId: state.field.id }).results
+    assert.deepEqual(column.preconditionSites.map(s => s.use), [state])
+    assert.ok(!column.inputSites?.some(s => s.operation.id === operationId))
+    assert.equal(op.execution.reason, "no-trace-requested")
+    if (value) continue
+    for (const edit of [
+      a => a.precondition.span = a.key.span,
+      a => a.precondition.field.span = a.version.inputSpan,
+      a => a.precondition.field.field = "reviewed",
+      a => a.precondition.value = 0,
+      a => a.recovery = "receipt",
+      a => a.result = {},
+    ]) {
+      const bad = structuredClone(plan)
+      edit(bad.operations.find(op => op.id === operationId).action)
+      assert.throws(() => new ApiGraph(bad), /前置条件|布尔/)
+    }
+  }
+})
+
 test("普通命令候选按根操作单独批准，区分守卫、可选写入、隐含读取和结果", async () => {
   await using dir = await mkdtempDisposable(join(target, "commands-"))
   const [file, approved, actual] = ["plan", "scope", "candidate"].map(name => join(dir.path, name + ".json"))
