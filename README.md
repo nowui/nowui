@@ -41,6 +41,16 @@ cargo test --workspace --locked
 
 编译器和服务分别位于 `target/debug/nowui-compiler` 和 `target/debug/nowui-server`。工作区测试无需数据库。真实读写验收使用独立的 PostgreSQL 环境、合成数据和仅服务端可读的授权配置。当前服务仅供回环地址联调。
 
+## 从独立应用核对一个 API
+
+先按相邻仓库 `nowui-test` 的 README 安装它锁定的两个公开包。以条目查询 `itemWebList` 为例，依次检查以下问题。
+
+1. **谁选用了查询？** 从应用的 `src/main.ts` 找到操作集合，再从模块的公开入口找到查询声明。停用示例导入了同一个集合，但选用列表为空。
+2. **哪些字段会被读取？** 按[编译器说明](packages/compiler/README.md)编译两个应用。检查计划中的 `assembly.groups` 和 `operations`。选用后才能从操作查到返回字段、筛选条件和排序。两版计划的差异可以用 `nowui-compiler diff` 查看。
+3. **这次请求实际做了什么？** 按[服务说明](crates/server/README.md)在隔离环境运行，用[Graph](packages/graph/README.md)核对同一构建的操作、追踪号和数据库执行记录。缺少记录时只能确认声明和计划。
+
+服务当前用于开发验收。命令的 `recovery: "receipt"` 声明保留在计划中，跨进程核对原提交的能力尚未交付。提交结果未知时停止重发。数据库结构保护目前只验证了单实例。
+
 ## 使用编译器分析源码
 
 在工作区根目录构建后，以下命令分析包内示例，并提交一次仅在内存生效的编辑。
