@@ -44,8 +44,20 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
         ));
     }
     let response = catalog.contract(&query.response, "Response", &op.span)?;
+    if response.fields.len() > 32 {
+        return Err(error(&response.span, "当前执行目标最多支持 32 个投影字段"));
+    }
+    if request.fields.len() > 62 {
+        return Err(error(
+            &request.span,
+            "分页请求包含页码和页长在内最多支持 64 个字段",
+        ));
+    }
     let mut projection = Vec::new();
     for output in &response.fields {
+        if output.name.len() > 63 {
+            return Err(error(&output.span, "投影名称不能超过 63 字节"));
+        }
         let column = output
             .source
             .as_ref()

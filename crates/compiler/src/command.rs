@@ -45,8 +45,11 @@ pub fn compile(
     }
     let key = key.ok_or_else(|| error(&op.execute, "缺少主键条件"))?;
     let version = version.ok_or_else(|| error(&op.execute, "缺少旧版本条件"))?;
-    if command.set.is_empty() {
-        return Err(error(&op.execute, "set 至少需要一个可写列"));
+    if !(1..=32).contains(&command.set.len()) {
+        return Err(error(
+            &op.execute,
+            "当前执行目标的 set 需要 1 至 32 个可写列",
+        ));
     }
     let mut columns = HashSet::new();
     for assignment in &command.set {
