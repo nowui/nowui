@@ -195,6 +195,37 @@ test("全局前几组的排序复用同一合计与键，计数只追溯通过�
     [["itemCount", "int64", false, "decimal-string"], ["totalQuantity", "int64", false, "decimal-string"]])
 })
 
+test("合计独立采样只接受同版单语句，排序与限量声明不补作实测", () => {
+  const plan = compile(join(sample, "apps/totals"))
+  const graph = new ApiGraph(plan)
+  const { id: operationId, action } = plan.operations[0]
+  const { revision, buildId } = plan
+  // 仅构造核对规则的测试输入，不作为数据库观测。
+  const root = { operationId, verificationId: "verification", sampleId: "sample" }
+  const statement = { kind: "aggregate", columns: ["groupId", "quantity"], inputIndexes: [], matchedIndexes: [] }
+  const evidence = {
+    ...root, buildId, kind: "explain", analyzed: true, inputCount: 1, preparation: [],
+    plans: [{ statement, root: { "Node Type": "Limit", Plans: [{ "Node Type": "Sort" }] } }],
+  }
+  const check = changes => graph.query({ revision, buildId, roots: [root] }, [], [], [{ ...evidence, ...changes }]).results[0]
+  const result = check()
+  assert.equal(result.kind, "explain")
+  const [target] = result.plans
+  assert.deepEqual(target.paths, ["action.aggregate.key", "action.aggregate.sum"])
+  assert.deepEqual(target.aggregateSource.orderBy.map(u => u.span), action.orderBy.map(term => term.span))
+  assert.deepEqual(target.aggregateSource.limitSpan, action.limitSpan)
+  assert.equal(target.conditions.reason, "conditions-unrecorded")
+  assert.equal(result.nodes[0].metrics["Actual Rows"], null)
+  assert.equal(result.nodes[1].metrics["Sort Method"], null)
+  assert.equal(result.preparationDriverCallCount, null)
+  assert.ok(!("execution" in result))
+  assert.equal(check({ buildId: "other" }).reason, "sample-mismatch")
+  assert.equal(check({ preparation: [statement] }).reason, "sample-stage-mismatch")
+  assert.equal(check({ preparationDriverCallCount: 1 }).reason, "sample-count-mismatch")
+  statement.kind = "groupTotals"
+  assert.equal(check().reason, "read-stage-mismatch")
+})
+
 test("从有界读取的交付和执行位置查回别名、必要条件、排序与上限", () => {
   const root = join(sample, "apps/reads")
   const plan = compile(root)
