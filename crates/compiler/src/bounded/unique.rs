@@ -20,6 +20,27 @@ fn match_group<'a>(
     if keys.is_empty() || keys.len() > 32 || (keys.len() == 1 && predicate.is_none()) {
         return Err(error(span, "one 须匹配完整组合唯一键或带适用条件的唯一键"));
     }
+    if let Some(KeyPredicate::IsNull {
+        field_id,
+        span,
+        field_span,
+    }) = predicate
+    {
+        let column = model
+            .fields
+            .iter()
+            .find(|field| field.id == *field_id)
+            .ok_or_else(|| error(field_span, "条件唯一的空值判断须引用本模型字段"))?;
+        if matches!(column.kind, FieldKind::Decimal | FieldKind::Currency) {
+            return Err(error(
+                span,
+                "当前不支持在唯一组读取中判断小数或币种是否为 null",
+            ));
+        }
+        if !column.nullable {
+            return Err(error(field_span, "条件唯一须判断本模型可空字段是否为 null"));
+        }
+    }
     let mut ids = HashSet::new();
     for key in keys {
         let column = field(model, &key.input, &key.input_span)?;
@@ -84,12 +105,6 @@ pub fn compile(
     }
     let predicate = if let Some(test) = &query.predicate {
         let column = field(model, &test.field, &test.field_span)?;
-        if !column.nullable {
-            return Err(error(
-                &test.field_span,
-                "条件唯一须判断本模型可空字段是否为 null",
-            ));
-        }
         Some(KeyPredicate::IsNull {
             field_id: column.id.clone(),
             span: test.span.clone(),
