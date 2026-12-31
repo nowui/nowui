@@ -109,9 +109,7 @@ export function uniqueOne(bound: Record<string, unknown>, base: ReturnType<typeo
     throw new Error("唯一读取包含未核准的条件")
   }
   const keys = list(bound.keys)
-  if (!keys.length || keys.length > maxKeyColumns || keys.length === 1 && bound.predicate === undefined) {
-    throw new Error("唯一读取须覆盖完整组合键或带适用条件的键")
-  }
+  if (!keys.length || keys.length > maxKeyColumns) throw new Error("唯一读取须覆盖完整唯一键")
   const ids = keyIds(keys.map(key => record(key).fieldId), base.byId)
   if (!ids) throw new Error("唯一读取的键须为本模型不重复的非空字段")
   const predicate = bound.predicate === undefined ? undefined : record(bound.predicate)
