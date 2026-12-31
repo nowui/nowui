@@ -139,6 +139,12 @@ pub enum FieldKind {
     Enum,
     /// 有符号 64 位整数，传输使用十进制字符串。
     Int64,
+    /// 日历日期 YYYY-MM-DD，年份 0001 至 9999。
+    DateOnly,
+    /// 当日钟点 HH:mm:ss.ffffff，不含日期和时区。
+    TimeOnly,
+    /// 本地日期时间 YYYY-MM-DDTHH:mm:ss.ffffff，不推断时区。
+    LocalDateTime,
     /// UTC 瞬时，保留六位微秒。只有声明可空时才允许真实空值。
     Instant,
     Version,
