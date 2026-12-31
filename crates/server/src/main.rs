@@ -97,7 +97,10 @@ async fn main() -> Result<(), &'static str> {
     let [mode, plan, config, extra @ ..] = args.as_slice() else {
         return Err("需要 init、verify、explain 或 serve，随后指定计划与受限配置");
     };
-    let plan: ApiPlan = serde_json::from_str(&load(plan, false)?).map_err(|_| "ApiPlan 无效")?;
+    let mut plan: ApiPlan =
+        serde_json::from_str(&load(plan, false)?).map_err(|_| "ApiPlan 无效")?;
+    plan.verify_build_id()
+        .map_err(|_| "计划内容与构建标识不一致")?;
     let settings: Settings = serde_json::from_str(&load(config, true)?).map_err(|_| "配置无效")?;
     if settings.build_id != plan.build_id {
         return Err("计划与配置版本不一致");

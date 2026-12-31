@@ -193,6 +193,18 @@ impl<'a> Usage<'a> {
         )
     }
 
+    fn command_result(&mut self, op: &str, model: &str, result: &nowui_ir::CommandResult) -> Value {
+        let order = match &result.order_by {
+            Some(order) => self.order(op, model, std::slice::from_ref(order)),
+            None => json!("input"),
+        };
+        json!({
+            "name": result.name, "maxItems": result.max_items,
+            "projection": self.projection(op, model, &result.projection),
+            "order": order
+        })
+    }
+
     fn update(
         &mut self,
         op: &str,
@@ -230,6 +242,9 @@ impl<'a> Usage<'a> {
             ("recovery", json!(command.recovery)),
         ]);
         let checks = self.currency_checks(op, model, &targets);
+        if let Some(result) = &command.result {
+            properties.insert("output", self.command_result(op, model, result));
+        }
         if !checks.is_empty() {
             properties.insert("currencyChecks", json!(checks));
         }
@@ -596,7 +611,7 @@ fn index(plan: &ApiPlan) -> Index {
                     ("foreignKey", link),
                     (
                         "output",
-                        json!({"items":create.result,"key":create.parent.key}),
+                        usage.command_result(op, &create.parent.model, &create.result),
                     ),
                     ("recovery", json!(create.recovery)),
                 ]);

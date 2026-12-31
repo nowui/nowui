@@ -90,7 +90,7 @@ pub fn result_field<'a>(
     let response = catalog.contract(response, "Response", span)?;
     let result = response.parameter(name, span)?;
     if response.fields.len() != 1 || result.optional {
-        return Err(error(&response.span, "有界查询只交付一个必填的结果字段"));
+        return Err(error(&response.span, "只交付一个必填的结果字段"));
     }
     Ok(result)
 }

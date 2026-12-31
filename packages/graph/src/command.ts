@@ -13,6 +13,9 @@ function recovery(value: unknown): "receipt" | null {
 /** 普通更新按实际提交列赋值。互斥分支中的每项须提供该支的全部列。 */
 export function batchCommand(action: Record<string, unknown>, base: Model, kind: "command" | "delete",
   branchIndex?: number) {
+  if ((branchIndex !== undefined || kind === "delete") && action.result !== undefined) {
+    throw new Error("互斥分支和删除不支持返回结果")
+  }
   const uses: ApiUse[] = []
   const prefix = branchIndex === undefined ? "action" : `action.branches[${branchIndex}].command`
   const columns = new Set<string>()
@@ -54,6 +57,7 @@ export function batchCommand(action: Record<string, unknown>, base: Model, kind:
 
 /** 下标只在当前计划内有效。分支名称来自声明，条件与两个执行点分别定位。 */
 export function variantCommand(action: Record<string, unknown>, models: ReadonlyMap<string, Model>) {
+  if (action.result !== undefined) throw new Error("互斥命令不支持返回结果")
   const source = text(action.source)
   const tag = text(action.tag)
   const span = location(action.span)

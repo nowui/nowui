@@ -1,6 +1,8 @@
 import * as ts from "typescript/ast"
 import { check, location } from "./source.js"
 import { create } from "./create.js"
+import { readBack } from "./read-back.js"
+import { Statements } from "./group-syntax.js"
 import { bounded } from "./bounded.js"
 import { grouped } from "./grouped.js"
 import { existence } from "./predicate.js"
@@ -165,6 +167,18 @@ function write(reader: Reader, input: ts.Identifier, body: ts.Block, recovery?: 
   return command(reader, input, step.expression, recovery)
 }
 
+function writeWithResult(reader: Reader, input: ts.Identifier, body: ts.Block, response: ts.Node, recovery?: ts.Node) {
+  const steps = new Statements(body)
+  const first = steps.next()
+  if (ts.isVariableStatement(first)) return create(reader, input, body, response, recovery)
+  check(ts.isExpressionStatement(first), first, "带结果的命令须从父项插入或一次直接更新开始")
+  check(!recovery, recovery ?? first, "当前带结果的更新不支持回执")
+  const { execute, action } = command(reader, input, first.expression, undefined)
+  check(action.kind === "command", first, "删除只确认提交，不能声明结果")
+  const result = readBack(reader, input, action.items, response, steps)
+  return { execute, action: { ...action, result } }
+}
+
 export function readOperation(reader: Reader, statement: ts.VariableStatement, name: string, invocation: ts.CallExpression) {
   const factory = reader.bindings.sdk(invocation.expression)
   check(factory === "api.query" || factory === "api.command", invocation, "仅支持 api.query 或 api.command")
@@ -211,7 +225,7 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   }
   check(input, invocation, "此操作需要声明 request 和对应的 execute 参数")
   if (!isQuery) {
-    if (response) return { ...operation, ...create(reader, input, execute.body, response, recovery) }
+    if (response) return { ...operation, ...writeWithResult(reader, input, execute.body, response, recovery) }
     return { ...operation, ...write(reader, input, execute.body, recovery) }
   }
   const [step, extra] = execute.body.statements

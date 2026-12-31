@@ -88,10 +88,10 @@ pub fn check(variant: &VariantCommand) -> Result<()> {
             return Err(error(&branch.span, "无效的互斥分支键"));
         }
         let update = &branch.command;
-        if update.recovery.is_some() || update.set.len() != 1 {
+        if update.recovery.is_some() || update.result.is_some() || update.set.len() != 1 {
             return Err(error(
                 &branch.execute,
-                "互斥分支只支持单列集合更新，不支持回执",
+                "互斥分支只支持单列集合更新，不支持结果或回执",
             ));
         }
         if !command::valid_batch(update.min_items, update.max_items) {

@@ -364,6 +364,125 @@ test("独立写入入口按原项绑定父键、子项和可选列，删除同�
   assert.equal(error.span.start, repeated.lastIndexOf("row.itemId"))
 })
 
+test("创建按原父项交付生成键，更新保留原键筛选、排序与读回终点，只确认的操作没有结果", () => {
+  const writes = join(sample, "apps/writes")
+  const [create, remove, adjust] = plan(writes).operations.map(op => op.action)
+  const fragment = (root, span) => readFileSync(resolve(root, span.file), "utf8").slice(span.start, span.end)
+  const groups = create.result
+  assert.deepEqual([groups.name, groups.maxItems], ["groups", 100])
+  assert.equal(fragment(writes, groups.span), "groups: Field.array(CreatedGroup)")
+  assert.equal(fragment(writes, groups.returnSpan), "parents.map(({ key }) => key)")
+  assert.deepEqual(groups.projection.map(p => [p.name, p.field.model, p.field.field, fragment(writes, p.field.span)]),
+    [["groupId", "Group", "groupId", "groupId"]])
+  assert.ok(!("result" in create.sites) && !("orderBy" in groups) && !("readBack" in groups))
+  assert.ok(!("result" in remove) && adjust.branches.every(b => !("result" in b.command)))
+  assert.ok(!("result" in plan(sample).operations.find(op => op.name === "itemWebUpdate").action))
+
+  const decimals = join(sample, "apps/decimals")
+  const update = plan(decimals).operations.find(op => op.name === "decimalSampleWebUpdate")
+  const { result, key } = update.action
+  const text = span => fragment(decimals, span)
+  assert.deepEqual([result.name, result.maxItems], ["list", 100])
+  assert.equal(text(result.span), "list: Field.array(UpdatedSample)")
+  assert.equal(text(result.returnSpan), "list")
+  assert.deepEqual(result.projection.map(p => [p.name, p.field.model, text(p.field.span), text(p.span)]), [
+    ["sampleId", "DecimalSample", "sampleId", "sampleId: DecimalSample.fields.sampleId"],
+    ["version", "DecimalSample", "version", "version: DecimalSample.fields.version"],
+  ])
+  assert.deepEqual([result.orderBy.field.field, result.orderBy.direction], [key.field, "asc"])
+  const { inputKeySpan, keySpan, execute } = result.readBack
+  assert.deepEqual([inputKeySpan, keySpan, execute].map(text), ["item.sampleId", "row.sampleId", "list"])
+  assert.ok(update.execute.end < inputKeySpan.start && keySpan.end < result.orderBy.field.span.start)
+})
+
+test("创建结果只接受同名生成键，输出容量须覆盖全部父项", t => {
+  const copy = copyProject(t, ["apps/writes"])
+  const project = join(copy, "apps/writes")
+  const before = plan(project)
+  const result = before.operations.find(op => op.name === "groupWebCreate").action.result
+  const file = resolve(project, result.span.file)
+  const text = readFileSync(file, "utf8").replace("Field.array(CreatedGroup)", "Field.array(CreatedGroup, { maxItems: 1 })")
+  writeFileSync(file, text)
+  const [error] = failure(project, "source").diagnostics
+  assert.equal(error.code, "NUI2001")
+  assert.equal(text.slice(error.span.start, error.span.end), "groups: Field.array(CreatedGroup, { maxItems: 1 })")
+  result.projection[0].name = "otherId"
+  before.buildId = createHash("sha256").update(JSON.stringify({ ...before, buildId: "" })).digest("hex")
+  const rejected = diff(copy, before, before)
+  assert.equal(rejected.status, 2)
+  assert.match(rejected.stderr, /保留原主键名/)
+})
+
+test("命令结果比较按公开名、实际投影和容量核对，位置变化不影响合同或数据库", t => {
+  const copy = copyProject(t, ["apps/decimals"])
+  const project = join(copy, "apps/decimals")
+  const file = join(copy, "modules/inventory/api/web/decimal-sample/update.ts")
+  const request = join(copy, "modules/inventory/api/web/decimal-sample/request/update.ts")
+  const source = readFileSync(file, "utf8")
+  writeFileSync(request, readFileSync(request, "utf8").replace("maxItems: 100", "maxItems: 10"))
+  const baseline = plan(project)
+  const op = baseline.operations.find(o => o.action.kind === "command")
+  const query = text => {
+    writeFileSync(file, text)
+    const report = compare(copy, baseline, plan(project))
+    assert.equal(report.migration.structureChanged, false)
+    return report.changes
+  }
+  assert.deepEqual(query(source.replace("const ids", "/* 🚩 */ const ids")), [])
+  const [alias] = query(source.replace("sampleId: DecimalSample.fields", "id: DecimalSample.fields")
+    .replace("list: Field.array", "rows: Field.array").replace("return { list }", "return { rows: list }"))
+  assert.deepEqual([alias.id, alias.aspect, alias.operationIds], [op.id, "output", [op.id]])
+  assert.deepEqual(alias.after.projection.map(p => p.name), ["id", "version"])
+  assert.deepEqual(alias.after.projection[0].source, alias.before.projection[0].source)
+  assert.equal(alias.after.name, "rows")
+  assert.deepEqual(alias.after.order, [{ direction: "asc", source: alias.after.projection[0].source }])
+  const [capacity] = query(source.replace("Field.array(UpdatedSample)", "Field.array(UpdatedSample, { maxItems: 10 })"))
+  assert.deepEqual([capacity.aspect, capacity.before.maxItems, capacity.after.maxItems], ["output", 100, 10])
+  const confirm = source.slice(0, source.indexOf("    const ids")).replace("  response: DecimalSampleWebUpdateResponse,\n", "")
+  const [removed] = query(confirm + "  }\n})\n")
+  assert.deepEqual([removed.aspect, removed.after], ["output", null])
+
+  // 即便重新计算摘要，写入守卫的位置也不能冒充实际读回。
+  op.action.result.readBack.inputKeySpan = op.action.key.inputSpan
+  baseline.buildId = createHash("sha256").update(JSON.stringify({ ...baseline, buildId: "" })).digest("hex")
+  const rejected = diff(copy, baseline, baseline)
+  assert.equal(rejected.status, 2)
+  assert.match(rejected.stderr, /依次定位/)
+})
+
+test("命令结果在错列、额外筛选、替换原项、丢失版本和容量不足时定位到原行", async t => {
+  const project = join(sample, "apps/decimals")
+  const file = "../../modules/inventory/api/web/decimal-sample/update.ts"
+  const source = readFileSync(resolve(project, file), "utf8")
+  await using editor = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  assert.deepEqual((await editor.analyze({ revision: "initial" })).diagnostics, [])
+  for (const [from, to, code, fragment] of [
+    ["input.items.map", "input.items.slice(1).map", "NUI1001", "input.items.slice(1)"],
+    ["ids.includes(row.sampleId)", "ids.includes(row.sampleId) && row.version > 0n",
+      "NUI1001", "ids.includes(row.sampleId) && row.version > 0n"],
+    ["row => row.sampleId", "row => row.version", "NUI2001", "row.version"],
+    ['"asc"', '"desc"', "NUI2001", "orderBy"],
+    ["version: DecimalSample.fields.version", "version: DecimalSample.fields.sampleId", "NUI2001", "sampleId"],
+    [",\n  version: DecimalSample.fields.version", "", "NUI2001", "list: Field.array(UpdatedSample)"],
+    ["Field.array(UpdatedSample)", "Field.array(UpdatedSample, { maxItems: 99 })",
+      "NUI2001", "list: Field.array(UpdatedSample, { maxItems: 99 })"],
+    ["return { list }", "return { list, extra: true }", "NUI1001", "{ list, extra: true }"],
+    ["execute(input)", 'recovery: "receipt", execute(input)', "NUI1001", '"receipt"'],
+  ]) {
+    const text = source.replace(from, to)
+    const { diagnostics } = await editor.analyze({ revision: from, edits: [{ file, text }] })
+    const [error] = diagnostics
+    assert.equal(error?.code, code, JSON.stringify(diagnostics))
+    assert.equal(error.span.file, file)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment, error.message)
+  }
+  const wrong = 'import { Group } from "../../../model/group.js"\n' + source.replace("DecimalSample.fields.version", "Group.fields.version")
+  const [wrongField] = (await editor.analyze({ revision: "other-model", edits: [{ file, text: wrong }] })).diagnostics
+  assert.equal(wrongField.code, "NUI2001", wrongField.message)
+  assert.equal(wrong.slice(wrongField.span.start, wrongField.span.end), "version")
+  assert.deepEqual((await editor.analyze({ revision: "fixed", edits: [{ file, text: source }] })).diagnostics, [])
+})
+
 test("互斥命令保留判别位置、每支来源与单次集合更新，不能单独交付分支", t => {
   const project = join(sample, "apps/writes")
   const writes = plan(project)
@@ -2015,7 +2134,8 @@ test("集合更新保留两笔金额和币种的原项来源，禁止错列、�
   assert.deepEqual(command.set.map(a => [a.field, a.input, fragment(a.inputSpan)]),
     columns.map(name => [name, name, "item." + name]))
   candidate(t, baseline, approval(baseline, [{
-    operationId: update.id, input: ["sampleId", "version", ...columns].map(k => "items." + k), output: [],
+    operationId: update.id, input: ["sampleId", "version", ...columns].map(k => "items." + k),
+    output: ["list.sampleId", "list.version"],
   }]), /只支持有界读取/)
   for (const [replacement, code, marked] of [
     ["item.secondAmount", "NUI2001", "item.secondAmount"],

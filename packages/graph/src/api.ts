@@ -47,6 +47,7 @@ type Site =
   | { role: "keyGroup"; group: KeyGroup; memberIndex?: number }
   | { role: "keyPredicate"; group: Extract<KeyGroup, { kind: "partialUnique" }> }
   | { role: "operation" | "execute" | "source" | "page" | "batch" | "bound" | "result"; operation: OperationOrigin }
+  | { role: "commandResult"; operation: OperationOrigin; result: NonNullable<Operation["result"]> }
   | FieldSite
   | { role: "groupStep"; operation: OperationOrigin; step: string }
   | { role: "createStep"; operation: OperationOrigin; step: string }
@@ -76,7 +77,7 @@ type ApiResult =
   | (Page & { kind: "sites"; sites: Site[] })
   | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; keyGroups: KeyGroup[];
       enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; systemSites?: FieldSite[]
-      inputSites?: FieldSite[]; protection: Verification })
+      inputSites?: FieldSite[]; resultSites?: FieldSite[]; protection: Verification })
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
@@ -164,6 +165,7 @@ export class ApiGraph {
       if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
       if (calls.length) {
         if (entry.variant) throw new Error("互斥命令不支持服务转调")
+        if (entry.result) throw new Error("服务转调的命令不支持返回结果")
         entry.serviceCalls = calls
         this.#assembly.registerCalls(op, calls)
       }
@@ -184,6 +186,12 @@ export class ApiGraph {
       this.#bind({ role: "source", operation: op }, op.model.span)
       if (entry.paging) this.#bind({ role: "page", operation: op }, entry.paging.span)
       if (entry.batch) this.#bind({ role: "batch", operation: op }, entry.batch.span)
+      const readBack = entry.result?.order === "keyAsc" ? entry.result.readBack : undefined
+      if (entry.result) {
+        const { result } = entry
+        this.#bind({ role: "commandResult", operation: op, result }, result.span, result.returnSpan,
+          readBack?.inputKeySpan, readBack?.keySpan, readBack?.execute)
+      }
       const bounded = entry.bounded
       if (bounded) {
         this.#bind({ role: "bound", operation: op }, bounded.bound.span)
@@ -246,10 +254,11 @@ export class ApiGraph {
       const execute = bounded || entry.batch || totals || op.kind === "query" ? op.execute : undefined
       let conditionIndex = 0
       for (const use of entry.uses) {
-        if (use.role === "filter") use.conditionIndex = conditionIndex++
+        const result = use.resultName ? entry.result : undefined
+        if (use.role === "filter" && !result) use.conditionIndex = conditionIndex++
         const site: FieldSite = { role: "use", operation: op, use }
         const branch = use.branchIndex === undefined ? undefined : entry.variant?.branches[use.branchIndex]
-        if (use.field.system || use.inputConstraint || branch) {
+        if (use.field.system || use.inputConstraint || branch || result) {
           if (use.role === "read") use.permission = "read"
           const owner = required(this.#models.get(use.field.modelId))
           required(owner.details.get(use.field.id)).items.push(site)
@@ -259,7 +268,8 @@ export class ApiGraph {
           use.join?.from.span, use.join?.to.span, use.keySource?.span,
           use.exists?.span, use.exists && use.role === "join" ? models.get(use.field.model)?.origin.span : undefined,
           op.kind === "query" ? entry.paging?.span : undefined,
-          execute, bounded?.resultSpan, entry.batch?.span,
+          execute, bounded?.resultSpan, entry.batch?.span, result?.span, result?.returnSpan,
+          result && readBack?.execute, result && create?.parent.execute,
           branch?.span, branch?.execute, branch?.batch.span,
           bounded?.bound.kind === "limit" && use.role === "order" ? bounded.bound.span : undefined,
           ...(use.input ? inputs : []),
@@ -371,12 +381,16 @@ export class ApiGraph {
         const bindings = part.items.filter(item => "amount" in item)
         const sites = part.items.filter(item => "role" in item)
         const system = root.fieldId && entry.byId.get(root.fieldId)?.system
+        const resultSites = sites.filter(site => site.role === "use" && site.use.resultName)
+        const inputSites = system ? [] : sites.filter(site => site.role === "use" && !site.use.resultName)
         return { kind: "model" as const, origin: entry.origin,
           fields: part.items.filter(item => "column" in item),
           keyGroups: part.items.filter(item => "fields" in item),
           ...(details?.enumValues && { enumValues: part.items.filter(item => "key" in item) }),
           ...(bindings.length && { currencyBindings: bindings }),
-          ...(sites.length && (system ? { systemSites: sites } : { inputSites: sites })),
+          ...(system && sites.length && { systemSites: sites }),
+          ...(inputSites.length && { inputSites }),
+          ...(resultSites.length && { resultSites }),
           protection: part.protection, ...part.next }
       }
       if ("moduleId" in root) {

@@ -8,12 +8,13 @@ use uuid::Uuid;
 use super::{
     Error, Grant, Result, Trace,
     access::allow,
+    command_result::Pending,
     db::{Bindings, BoundSql, json_value},
     decimal, field,
     input::{self, Object},
     model, primary_key,
     trace::Statement,
-    write::{Change, Created, Groups, MAX_GROUPS, Write},
+    write::{Batch, Change, Groups, MAX_GROUPS, Write},
 };
 
 struct Target<'a> {
@@ -192,9 +193,6 @@ pub(super) fn validate(plan: &ApiPlan, c: &Create) -> Result<()> {
     if c.parent.min_items == 0
         || !(1..=input::MAX_ITEMS as u32).contains(&c.max_total_items)
         || c.parent.min_items * (1 + c.child.min_items) > c.max_total_items
-        || c.result.is_empty()
-        || c.result.len() > 63
-        || c.result.contains('\0')
         || c.parent.values.iter().any(|v| v.input == c.child.items)
         || path.kind != FieldKind::Text
         || c.path.prefix.contains('\0')
@@ -217,7 +215,7 @@ pub(super) fn prepare<'a>(
     grant: &Grant,
     rows: &[&str],
     trace: &mut Trace,
-) -> Result<(Vec<Write>, Created<'a>)> {
+) -> Result<Batch<'a>> {
     let (parent, child) = targets(plan, c)?;
     let mut parents = Vec::new();
     let mut children = Vec::new();
@@ -249,11 +247,11 @@ pub(super) fn prepare<'a>(
     allow(&grant.join, child.table, child.generated)?;
 
     // 每个原项仅分配一次。生成键冲突时在任何写入之前终止。
-    let mut ids: Vec<_> = (0..trace.input_count).map(|_| Uuid::new_v4()).collect();
+    let ids: Vec<_> = (0..trace.input_count).map(|_| Uuid::new_v4()).collect();
     if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
         return Err(Error::Database);
     }
-    let child_ids = ids.split_off(parents.len());
+    let parent_count = parents.len();
     let mut parent_groups = Groups::new();
     let mut child_groups = Groups::new();
     for (i, item) in parents.into_iter().enumerate() {
@@ -265,8 +263,8 @@ pub(super) fn prepare<'a>(
         child.row(
             grant,
             &mut child_groups,
-            ids.len() + j,
-            child_ids[j],
+            parent_count + j,
+            ids[parent_count + j],
             ids[i].to_string(),
             input::object(raw)?,
         )?;
@@ -280,10 +278,6 @@ pub(super) fn prepare<'a>(
             batches.push(target.batch(mask, items)?);
         }
     }
-    let result = Created {
-        result: &c.result,
-        key: &c.parent.key,
-        ids,
-    };
-    Ok((batches, result))
+    let result = Pending::new(&c.result, ids, parent_count);
+    Ok(Batch::new(batches, Some(result)))
 }

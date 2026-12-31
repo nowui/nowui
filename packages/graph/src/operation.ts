@@ -3,6 +3,7 @@ import { count, flag, list, location, record, text } from "./evidence.js"
 import { aggregateQuery, childScope, grouped } from "./grouped.js"
 import { creation } from "./creation.js"
 import { batchCommand, variantCommand } from "./command.js"
+import { commandResult } from "./command-result.js"
 import { constraints, requestInput, type InputConstraint } from "./constraints.js"
 import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
 import { keyGroups, type KeyGroup } from "./keys.js"
@@ -92,9 +93,11 @@ export interface ApiUse {
   inputConstraint?: InputConstraint
   branchIndex?: number
   /** 计划所需的字段用途，不能证明某次请求已获准。 */
-  permission?: "filter" | "write" | "read"
+  permission?: "filter" | "write" | "read" | "order"
   insert?: "insertParent" | "insertChild"
   keySource?: FieldOrigin
+  /** 命令结果的公开数组名。output 是数组内每一行的公开字段名。 */
+  resultName?: string
   output?: string
   operator?: string
   value?: number | boolean
@@ -202,6 +205,11 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   if (variant) return { origin, uses: variant.uses, variant: variant.variant }
   if (kind === "command" || kind === "delete") {
     const { batch, uses } = batchCommand(action, base, kind)
+    if (kind === "command" && action.result !== undefined) {
+      if (batch.recovery !== null) throw new Error("带结果的集合更新不能声明回执")
+      const result = commandResult(action.result, base, kind, batch.maxItems, uses)
+      return { origin, uses, batch, result }
+    }
     return { origin, uses, batch }
   }
   const uses: ApiUse[] = []

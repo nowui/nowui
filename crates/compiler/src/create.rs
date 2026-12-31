@@ -87,32 +87,6 @@ fn insert(
     })
 }
 
-fn output(catalog: &Catalog, create: &input::Create, parent: &Model) -> Result<()> {
-    let result = catalog.contract(&create.output, "Response", &create.sites.result)?;
-    let list = result.parameter(&create.result, &create.sites.result)?;
-    let array = list
-        .array
-        .as_ref()
-        .ok_or_else(|| error(&list.span, "返回值须声明生成键数组"))?;
-    let row = catalog.contract(&array.row, "Response", &list.span)?;
-    if array.min_items != 0 || array.max_items.is_some() {
-        return Err(error(
-            &list.span,
-            "创建结果须直接声明生成键数组，数量由原父项决定",
-        ));
-    }
-    let primary = key(parent);
-    let item = row.parameter(&primary.name, &create.sites.result)?;
-    if result.fields.len() != 1 || row.fields.len() != 1 {
-        return Err(error(
-            &create.sites.result,
-            "只允许返回每个原父项的生成主键",
-        ));
-    }
-    item.check_source(primary, &parent.name, false, &item.span)?;
-    Ok(())
-}
-
 pub fn compile(catalog: &Catalog, op: &input::Operation, create: &input::Create) -> Result<Create> {
     let parent = catalog.model(&create.parent.model, &create.parent.span)?;
     let child = catalog.model(&create.child.model, &create.child.span)?;
@@ -165,9 +139,10 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, create: &input::Create)
     {
         return Err(error(&link.span, "子项外键必须直接指向当前父模型"));
     }
-    output(catalog, create, parent)?;
+    let insert_parent = insert(&create.parent, parent, &parents, target, Some(nested))?;
+    let result = crate::command_result::created(catalog, parent, &insert_parent, &create.result)?;
     Ok(Create {
-        parent: insert(&create.parent, parent, &parents, target, Some(nested))?,
+        parent: insert_parent,
         child: insert(&create.child, child, &children, foreign, None)?,
         max_total_items: MAX_BATCH_ITEMS,
         path: KeyPrefix {
@@ -177,7 +152,7 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, create: &input::Create)
             span: path.span.clone(),
         },
         foreign_key: link.clone(),
-        result: create.result.clone(),
+        result,
         recovery: create.recovery,
         sites: create.sites.clone(),
     })

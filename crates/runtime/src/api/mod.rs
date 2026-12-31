@@ -4,6 +4,7 @@ mod admission;
 mod aggregate;
 mod bounded;
 mod calendar;
+mod command_result;
 mod create;
 mod cursor;
 mod db;
@@ -26,7 +27,7 @@ pub use db::Database;
 pub use protection::Report;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-pub use trace::{Outcome, Trace};
+pub use trace::{Outcome, ResultCheck, Trace};
 
 use crate::{BatchExecutor, BatchLimits, Rejection};
 use deadpool_postgres::Pool;
@@ -164,19 +165,17 @@ impl Api {
                 Action::Command(_) | Action::VariantCommand(_) => {
                     let command = request.update.ok_or(Error::Plan)?;
                     let batch = self.updates(command, grant, rows, trace)?;
-                    return self.write(batch, None, &admission, trace).await;
+                    return self.write(batch, &admission, trace).await;
                 }
                 Action::Delete(command) => {
                     let group = self.delete(command, grant, rows)?;
                     return self
-                        .write(write::Batch::new(vec![group]), None, &admission, trace)
+                        .write(write::Batch::new(vec![group], None), &admission, trace)
                         .await;
                 }
                 Action::Create(command) => {
-                    let (groups, keys) = create::prepare(&self.plan, command, grant, rows, trace)?;
-                    return self
-                        .write(write::Batch::new(groups), Some(keys), &admission, trace)
-                        .await;
+                    let batch = create::prepare(&self.plan, command, grant, rows, trace)?;
+                    return self.write(batch, &admission, trace).await;
                 }
             };
             let bytes = output::encode(&page)?;

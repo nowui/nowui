@@ -26,11 +26,21 @@ pub struct Trace {
     pub protection_check_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_count: Option<usize>,
+    /// 只报告提交前完成的结果核验。之后的保护确认和提交仍可能失败。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result_check: Option<ResultCheck>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_bytes: Option<u64>,
     pub statements: Vec<Statement>,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ResultCheck {
+    Passed,
+    Failed,
 }
 
 // 有效报告与本次准入结论一同出现，不能由后面的 HTTP 结果反推。
@@ -153,6 +163,7 @@ impl Trace {
             driver_call_count: 0,
             protection_check_count: 0,
             group_count: None,
+            result_check: None,
             result_count: None,
             response_bytes: None,
             statements: Vec::new(),

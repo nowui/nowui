@@ -193,6 +193,41 @@ db.update(DecimalSample, input.items)
 
 `diff` 的操作属性 `write` 只列出声明的赋值。`currencyChecks` 按金额字段 ID 指向币种字段 ID，供核对可能依赖的原值。实际换币、实际写入列和授权结果须查执行证据。小数与币种暂不支持创建赋值、筛选、排序、计算、聚合或客户端候选。
 
+### 命令结果
+
+需要继续编辑时，`decimalSampleWebUpdate` 在操作上声明 `response: DecimalSampleWebUpdateResponse`。只选择原键和本次写入后的版本。
+
+```ts
+class UpdatedSample extends Response({
+  sampleId: DecimalSample.fields.sampleId,
+  version: DecimalSample.fields.version
+}) {}
+
+class DecimalSampleWebUpdateResponse extends Response({
+  list: Field.array(UpdatedSample)
+}) {}
+```
+
+在同一个 `execute(input)` 内，紧接上面的更新链写下读回和返回语句。`db.update(...).execute()` 仍返回 `void`。
+
+```ts
+const ids = input.items.map(item => item.sampleId)
+const list = db.select(UpdatedSample)
+  .from(DecimalSample)
+  .where(row => ids.includes(row.sampleId))
+  .orderBy(row => row.sampleId, "asc")
+  .list()
+return { list }
+```
+
+编译器核对完整原项集合、同一模型主键、升序和两列来源。行字段可以取公开别名。截取部分键、追加条件、计算新版本或借用其他模型的同名列都会被拒绝。服务端须独立核准行范围、读回、筛选和排序权限，用已按键核实的 `RETURNING` 实值按主键升序交付。版本用正 Int64 十进制字符串传输。
+
+创建命令 `groupWebCreate` 按原父项交付 `groups[].groupId`。直接返回的生成键保留原主键名。两种结果数组的容量都须覆盖输入上限，默认和最大容量为 100。服务须在提交前逐项核对归属、列、顺序、数量和编码，失败时整批回滚。只有确认提交后才交付结果。
+
+计划 `result` 保留数组声明、实际返回位置、容量和公开投影。更新还保留 `orderBy` 和 `readBack` 的取键、筛选与读取位置。`diff` 在 `output` 中比较公开名、原字段身份、声明顺序、交付顺序和容量。只移动源码不改变结果合同。
+
+只确认的操作省略 `response` 和返回语句，成功时返回 HTTP 204。当前互斥分支、服务转调和声明回执的更新都不支持结果读回。所有命令仍不进入客户端候选。
+
 ## 核对模型的唯一组合与普通索引
 
 ```sh

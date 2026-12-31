@@ -294,6 +294,27 @@ pub struct Command {
     pub span: SourceSpan,
     #[serde(deserialize_with = "Option::deserialize")]
     pub recovery: Option<Recovery>,
+    pub result: Option<Box<ReadBack>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommandOutput {
+    pub response: String,
+    pub name: String,
+    pub return_span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadBack {
+    pub output: CommandOutput,
+    pub input_key: String,
+    pub input_key_span: SourceSpan,
+    pub key: nowui_ir::FieldRef,
+    pub selected: String,
+    pub order_by: nowui_ir::OrderBy,
+    pub execute: SourceSpan,
 }
 
 #[derive(Deserialize)]
@@ -329,8 +350,7 @@ pub struct Create {
     pub child: Insert,
     pub path: KeyPrefix,
     pub foreign_key: nowui_ir::FieldRef,
-    pub output: String,
-    pub result: String,
+    pub result: CommandOutput,
     pub recovery: Recovery,
     pub sites: nowui_ir::CreateSites,
 }

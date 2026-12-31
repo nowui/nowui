@@ -177,7 +177,7 @@ pub fn update(
         }
     }
     row.check_used(&used)?;
-    Ok(Command {
+    let mut compiled = Command {
         model: model.name.clone(),
         items: command.items.clone(),
         min_items: input.min,
@@ -186,6 +186,15 @@ pub fn update(
         key,
         version,
         recovery: command.recovery,
+        result: None,
         span: command.span.clone(),
-    })
+    };
+    if let Some(read) = &command.result {
+        if !optional {
+            return Err(error(&read.output.return_span, "互斥分支不能交付更新结果"));
+        }
+        let result = crate::command_result::updated(catalog, model, &compiled, execute, read)?;
+        compiled.result = Some(Box::new(result));
+    }
+    Ok(compiled)
 }
