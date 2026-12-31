@@ -168,16 +168,20 @@ impl Api {
                     "list",
                 ),
                 Action::Command(command) => {
-                    let groups = self.updates(command, grant, rows)?;
-                    return self.write(groups, None, &admission, trace).await;
+                    let batch = self.updates(command, grant, rows)?;
+                    return self.write(batch, None, &admission, trace).await;
                 }
                 Action::Delete(command) => {
                     let group = self.delete(command, grant, rows)?;
-                    return self.write(vec![group], None, &admission, trace).await;
+                    return self
+                        .write(write::Batch::new(vec![group]), None, &admission, trace)
+                        .await;
                 }
                 Action::Create(command) => {
                     let (groups, keys) = create::prepare(&self.plan, command, grant, rows, trace)?;
-                    return self.write(groups, Some(keys), &admission, trace).await;
+                    return self
+                        .write(write::Batch::new(groups), Some(keys), &admission, trace)
+                        .await;
                 }
             };
             let bytes = output::encode(&page)?;

@@ -92,6 +92,31 @@ pub fn delete(
     })
 }
 
+// 只检查当前赋值涉及的币种关系。另一个币种下的可空金额不会阻止本列更新。
+fn check_nullable_amount(model: &Model, target: &nowui_ir::Field, span: &SourceSpan) -> Result<()> {
+    if !matches!(target.kind, FieldKind::Decimal | FieldKind::Currency) {
+        return Ok(());
+    }
+    for amount in model.fields.iter().filter(|f| f.nullable) {
+        let Some(currency) = amount.decimal.as_ref().and_then(|s| s.currency.as_ref()) else {
+            continue;
+        };
+        if target.id == amount.id {
+            return Err(error(span, "集合更新暂不支持写入绑定币种的可空金额"));
+        }
+        if target.id == currency.field_id {
+            return Err(error(
+                span,
+                format!(
+                    "币种 {} 关联可空金额 {}，当前不能更新该币种",
+                    target.name, amount.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn compile(
     catalog: &Catalog,
     op: &input::Operation,
@@ -122,6 +147,7 @@ pub fn compile(
         }
         let input = row.parameter(&assignment.input, &assignment.input_span)?;
         input.check_source(column, &model.name, true, &assignment.input_span)?;
+        check_nullable_amount(model, column, &assignment.span)?;
         if !columns.insert(&column.id) || !used.insert(&input.name) {
             return Err(error(&assignment.span, "写入列和输入须一一对应"));
         }

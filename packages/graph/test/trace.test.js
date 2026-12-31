@@ -5,7 +5,7 @@ import { inputPaths, writeColumns, writeItem } from "../dist/write-trace.js"
 import { collectRecords, execution } from "../dist/trace.js"
 import { explain } from "../dist/explain.js"
 import { keyEvidence, keyGroups, partialEvidence } from "../dist/keys.js"
-import { currencyProjections } from "../dist/decimal.js"
+import { currencyProjections, currencyUpdates } from "../dist/decimal.js"
 
 // 仅验证记录核对规则。合成反例不能作为数据库执行或性能证据。
 const target = {
@@ -210,6 +210,18 @@ test("币种只匹配同一外键角色和读取阶段，同源的多个别名�
   const alias = { ...unit, path: "anotherName" }
   const [pair] = [...currencyProjections([unit, ...wrong, amount, alias])]
   assert.deepEqual(pair.currencies, [unit, alias])
+})
+
+test("赋值只涉及一侧时，核对依赖仍按模型中的币种身份查，不增加赋值列", () => {
+  const currency = { id: "unit" }
+  const amount = { id: "price" }
+  const bindings = [{ amount, currency }, { amount: { id: "second" }, currency },
+    { amount: { id: "other" }, currency: { id: "other-unit" } }]
+  const amountWrite = { role: "write", field: amount }
+  const currencyWrite = { role: "write", field: currency }
+  assert.deepEqual(currencyUpdates(bindings, [amountWrite]), [{ binding: bindings[0], amountWrite }])
+  assert.deepEqual(amountWrite.currencyRead, { field: currency, permission: "read", amountCount: 2 })
+  assert.deepEqual(currencyUpdates(bindings, [currencyWrite]), bindings.slice(0, 2).map(binding => ({ binding, currencyWrite })))
 })
 
 test("主键和两类组合共用同序去重，每组最多 32 列", () => {

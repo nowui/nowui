@@ -87,6 +87,31 @@ impl<'a> Usage<'a> {
         self.field(op, model, &key.name)
     }
 
+    /// 只改金额时要核对其原币种。若允许改币种，还要核对共用它的每个金额。
+    /// 这些是可能的核对依赖，绝不向实际赋值列补项。
+    fn currency_checks(
+        &mut self,
+        op: &str,
+        model: &str,
+        targets: &BTreeSet<&str>,
+    ) -> BTreeMap<&'a str, &'a str> {
+        let mut checks = BTreeMap::new();
+        for amount in &self.models[model].fields {
+            let Some(currency) = amount.decimal.as_ref().and_then(|s| s.currency.as_ref()) else {
+                continue;
+            };
+            let amount_id = amount.id.as_str();
+            let currency_id = currency.field_id.as_str();
+            if targets.contains(amount_id) || targets.contains(currency_id) {
+                checks.insert(amount_id, currency_id);
+                for id in [amount_id, currency_id] {
+                    self.affected.entry(id).or_default().insert(op.to_owned());
+                }
+            }
+        }
+        checks
+    }
+
     fn reference(&mut self, op: &str, base: &str, source: &FieldRef) -> Value {
         let key = source.via.as_ref().map(|via| {
             let foreign = self.field(op, base, via);
@@ -473,7 +498,17 @@ fn index(plan: &ApiPlan) -> Index {
                 let base = &command.model;
                 let mut assignment = |a: &nowui_ir::Assignment| json!({"input":a.input, "fieldId":usage.field(op, base, &a.field)});
                 let guard = json!([assignment(&command.key), assignment(&command.version)]);
-                let write: Vec<_> = command.set.iter().map(assignment).collect();
+                let mut targets = BTreeSet::new();
+                let mut write = Vec::new();
+                for assignment in &command.set {
+                    let id = usage.field(op, base, &assignment.field);
+                    targets.insert(id);
+                    write.push(json!({"input": assignment.input, "fieldId": id}));
+                }
+                let checks = usage.currency_checks(op, base, &targets);
+                if !checks.is_empty() {
+                    entry.properties.insert("currencyChecks", json!(checks));
+                }
                 entry.properties.extend([
                     ("kind", json!("command")), ("model", json!(usage.models[base.as_str()].id)),
                     ("input", json!({"items":command.items,"required":[command.key.input,command.version.input],

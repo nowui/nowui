@@ -63,10 +63,31 @@ pub struct Statement {
     pub condition_indexes: Option<Vec<usize>>,
     pub input_indexes: Vec<usize>,
     pub matched_indexes: Vec<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency_checks: Option<Vec<CurrencyCheck>>,
     pub parameter_count: usize,
     pub binding_element_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub row_count: Option<usize>,
+}
+
+// 只保留原项、字段来源和比较结论。币种原值和提交值都不进入执行记录。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrencyCheck {
+    pub input_index: usize,
+    pub currency_field_id: String,
+    pub columns: Vec<String>,
+    pub state: CurrencyState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CurrencyState {
+    Retained,
+    Same,
+    Changed,
+    Incomplete,
 }
 
 impl Statement {
@@ -82,6 +103,7 @@ impl Statement {
             condition_indexes: None,
             input_indexes,
             matched_indexes: Vec::new(),
+            currency_checks: None,
             parameter_count: args.parameter_count(),
             binding_element_count: args.element_count(),
             row_count: None,
@@ -100,6 +122,7 @@ impl Statement {
             condition_indexes: Some(condition_indexes),
             input_indexes: vec![],
             matched_indexes: vec![],
+            currency_checks: None,
             parameter_count: args.parameter_count(),
             binding_element_count: args.element_count(),
             row_count: None,

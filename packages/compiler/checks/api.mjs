@@ -1398,7 +1398,10 @@ test("小数按原字段身份配对币种，公开别名不改变来源，错�
   const baseline = plan(project)
   assert.deepEqual(baseline, plan(join(sample, "apps/decimals")))
   const [model] = baseline.models
-  const [op] = baseline.operations
+  const op = baseline.operations.find(o => o.name === "decimalSampleWebList")
+  const update = baseline.operations.find(o => o.name === "decimalSampleWebUpdate")
+  assert.equal(op.action.kind, "boundedQuery")
+  assert.equal(update.action.kind, "command")
   const amount = model.fields.find(f => f.name === "amount")
   const unit = model.fields.find(f => f.kind === "currency")
   const modelFile = resolve(project, model.span.file)
@@ -1407,13 +1410,15 @@ test("小数按原字段身份配对币种，公开别名不改变来源，错�
   const row = readFileSync(rowFile, "utf8")
   const link = amount.decimal.currency
   assert.equal(link.fieldId, unit.id)
+  assert.equal(model.fields.find(f => f.name === "secondAmount").decimal.currency.fieldId, unit.id)
   assert.equal(source.slice(link.span.start, link.span.end), '"currencyCode"')
   assert.deepEqual(model.fields.find(f => f.name === "fraction").decimal, { precision: 6, scale: 6 })
   assert.deepEqual(op.action.projection.map(p => [p.name, p.field.field]), [
     ["sampleId", "sampleId"], ["fraction", "fraction"], ["price", "amount"], ["unit", "currencyCode"],
+    ["secondPrice", "secondAmount"], ["version", "version"],
   ])
   candidate(t, baseline, approval(baseline, [{
-    operationId: op.id, input: [], output: ["list.sampleId", "list.fraction", "list.price", "list.unit"],
+    operationId: op.id, input: [], output: op.action.projection.map(p => "list." + p.name),
   }]), /小数和币种/)
 
   const second = "e2831565-2045-4cf6-b827-c21c8df2f97e"
@@ -1421,16 +1426,19 @@ test("小数按原字段身份配对币种，公开别名不改变来源，错�
   writeFileSync(modelFile, two)
   const original = plan(project)
   const alternate = row.replace("fields.currencyCode", "fields.otherCode")
-  for (const text of [row.replace("unit: DecimalSample.fields.currencyCode", ""), alternate]) {
+  for (const text of [row.replace("unit: DecimalSample.fields.currencyCode,", ""), alternate]) {
     writeFileSync(rowFile, text)
     const [error] = failure(project, "source").diagnostics
     assert.match(error.message, /原币种字段/)
     assert.equal(text.slice(error.span.start, error.span.end), "amount")
   }
   writeFileSync(modelFile, two.replace('"currencyCode"', '"otherCode"'))
+  // 只改第一笔金额的绑定，第二笔仍须保留原币种。
+  writeFileSync(rowFile, alternate.replace("  secondPrice:", "  secondUnit: DecimalSample.fields.currencyCode,\n  secondPrice:"))
   const result = compare(copy, original, plan(project))
   const binding = result.changes.find(c => c.aspect === "currencyFieldId")
-  assert.deepEqual([binding.id, binding.before, binding.after, binding.operationIds], [amount.id, unit.id, second, [op.id]])
+  assert.deepEqual([binding.id, binding.before, binding.after], [amount.id, unit.id, second])
+  assert.deepEqual(binding.operationIds, [op.id, update.id].sort())
   assert.equal(result.migration.structureChanged, true)
   assert.equal(result.migration.proposals[0].kind, "currencyBindingChanged")
   assert.ok(result.migration.blockers.includes("manualResolutionRequired"))
@@ -1465,6 +1473,119 @@ export class`).replace("  groupName,", "  groupName, price, unit,")
   const [error] = failure(copy, "source").diagnostics
   assert.equal(resolve(copy, error.span.file), file)
   assert.match(error.message, /关联角色/)
+})
+
+test("集合更新保留两笔金额和币种的原项来源，禁止错列、跨项和金额计算", t => {
+  const copy = copyProject(t, ["apps/decimals"])
+  const project = join(copy, "apps/decimals")
+  const baseline = plan(project)
+  const update = baseline.operations.find(op => op.name === "decimalSampleWebUpdate")
+  const command = update.action
+  const file = resolve(project, update.span.file)
+  const source = readFileSync(file, "utf8")
+  const fragment = span => source.slice(span.start, span.end)
+  assert.deepEqual([command.kind, command.items, command.minItems, command.maxItems, command.recovery],
+    ["command", "items", 1, 100, null])
+  assert.deepEqual([fragment(command.key.span), fragment(command.version.span)],
+    ["row.sampleId === item.sampleId", "row.version === item.version"])
+  const columns = ["amount", "secondAmount", "currencyCode"]
+  assert.deepEqual(command.set.map(a => [a.field, a.input, fragment(a.inputSpan)]),
+    columns.map(name => [name, name, "item." + name]))
+  candidate(t, baseline, approval(baseline, [{
+    operationId: update.id, input: ["sampleId", "version", ...columns].map(k => "items." + k), output: [],
+  }]), /只支持有界读取/)
+  for (const [replacement, code, marked] of [
+    ["item.secondAmount", "NUI2001", "item.secondAmount"],
+    ["input.items[0]!.amount", "NUI1001", "input.items[0]!"],
+    ["item.amount?.add(item.secondAmount!)", "NUI1001", "item.amount?.add(item.secondAmount!)"],
+  ]) {
+    const text = source.replace("amount: item.amount", "amount: " + replacement)
+    writeFileSync(file, text)
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(error.code, code, error.message)
+    assert.equal(resolve(project, error.span.file), file)
+    assert.equal(text.slice(error.span.start, error.span.end), marked)
+  }
+})
+
+test("仅阻断直接更新可空金额或更新它绑定的币种，保留读取和无币种小数", t => {
+  const copy = copyProject(t, ["apps/decimals"])
+  const project = join(copy, "apps/decimals")
+  const baseline = plan(project)
+  const file = resolve(project, baseline.models[0].span.file)
+  const source = readFileSync(file, "utf8")
+  const nullable = source.replace("secondAmount: Field.decimal({", "secondAmount: Field.decimal({ nullable: true,")
+  const extra = '  /** @nowuiId 307e2359-1870-4957-8443-676366ae7f2b */\n' +
+    '  extra: Field.decimal({ nullable: true, precision: 8, scale: 2, currency: "currencyCode" }),\n'
+  for (const [model, assignment] of [
+    [nullable, "secondAmount: item.secondAmount"],
+    [source.replace("Model({\n", "Model({\n" + extra), "currencyCode: item.currencyCode"],
+  ]) {
+    writeFileSync(file, model)
+    const [error] = failure(project, "source").diagnostics
+    assert.match(error.message, /可空金额/)
+    const command = readFileSync(resolve(project, error.span.file), "utf8")
+    assert.equal(command.slice(error.span.start, error.span.end), assignment)
+  }
+  writeFileSync(file, nullable.replace('nullable: true, precision: 18, scale: 2, currency: "currencyCode"', 'nullable: true, precision: 18, scale: 2'))
+  const plain = plan(project).models[0].fields.find(f => f.name === "secondAmount")
+  assert.equal(plain.nullable, true)
+  assert.equal(plain.decimal.currency, undefined)
+
+  const other = '  /** @nowuiId 318d382a-8114-470d-91c1-cdbcc44f020a */\n  otherCode: Field.currency(),\n'
+  writeFileSync(file, source.replace("Model({\n", "Model({\n" + other + extra.replace("currencyCode", "otherCode")))
+  const unrelated = plan(project).operations.find(op => op.name === "decimalSampleWebUpdate")
+  assert.ok(unrelated.action.set.some(a => a.field === "currencyCode"))
+
+  writeFileSync(file, nullable)
+  const entry = join(copy, "modules/inventory/decimals.ts")
+  const group = readFileSync(entry, "utf8").replace(/import .*decimalSampleWebUpdate.*\n/, "")
+  writeFileSync(entry, group.replace(", decimalSampleWebUpdate]", "]"))
+  const read = plan(project)
+  assert.deepEqual(read.operations.map(op => op.name), ["decimalSampleWebList"])
+  assert.ok(read.operations[0].action.projection.some(p => p.field.field === "secondAmount"))
+})
+
+test("金额或币种单列更新只声明该列写入，差异仍能追到关联字段", t => {
+  const copy = copyProject(t, ["apps/decimals"])
+  const project = join(copy, "apps/decimals")
+  const baseline = plan(project)
+  const [model] = baseline.models
+  const fieldId = name => model.fields.find(f => f.name === name).id
+  const amount = fieldId("amount")
+  const second = fieldId("secondAmount")
+  const unit = fieldId("currencyCode")
+  const update = baseline.operations.find(op => op.name === "decimalSampleWebUpdate")
+  const file = resolve(project, update.span.file)
+  const request = join(copy, "modules/inventory/api/web/decimal-sample/request/update.ts")
+  const originals = [file, request].map(path => [path, readFileSync(path, "utf8")])
+  const modelFile = resolve(project, model.span.file)
+  const source = readFileSync(modelFile, "utf8")
+  const tighter = source.replace("secondAmount: Field.decimal({ precision: 18", "secondAmount: Field.decimal({ precision: 17")
+  for (const name of ["amount", "currencyCode"]) {
+    for (const [path, text] of originals) {
+      const lines = text.split("\n").filter(line =>
+        !update.action.set.some(a => a.field !== name && line.trimStart().startsWith(a.field + ":")))
+      writeFileSync(path, lines.join("\n"))
+    }
+    writeFileSync(modelFile, source)
+    const single = plan(project)
+    const delta = changes(copy, baseline, single).filter(c => c.id === update.id)
+    assert.deepEqual(delta.find(c => c.aspect === "write").after, [{ fieldId: fieldId(name), input: name }])
+    if (name === "amount") {
+      const checks = delta.find(c => c.aspect === "currencyChecks")
+      assert.deepEqual(checks.before, { [amount]: unit, [second]: unit })
+      assert.deepEqual(checks.after, { [amount]: unit })
+      writeFileSync(modelFile, source.replace(unit, "78172648-6ca6-4f79-8caf-82a4c4d597f4"))
+      const removed = changes(copy, single, plan(project)).find(c => c.id === unit)
+      assert.ok(removed.operationIds.includes(update.id))
+    } else {
+      assert.ok(!delta.some(c => c.aspect === "currencyChecks"))
+    }
+    writeFileSync(modelFile, tighter)
+    const change = changes(copy, single, plan(project)).find(c => c.id === second)
+    assert.equal(change.operationIds.includes(update.id), name === "currencyCode")
+  }
 })
 
 test("小数精度按整数位和小数位分别核对，放宽也可能改变传输编码", t => {

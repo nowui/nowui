@@ -30,6 +30,9 @@ fn insert(
     let mut values = Vec::new();
     for value in &source.values {
         let target = field(model, &value.field, &value.span)?;
+        if matches!(target.kind, FieldKind::Decimal | FieldKind::Currency) {
+            return Err(error(&value.input_span, "创建暂不支持写入小数或币种字段"));
+        }
         if matches!(
             target.kind,
             FieldKind::PrimaryKey | FieldKind::Version | FieldKind::Reference

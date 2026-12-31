@@ -1,4 +1,4 @@
-//! 小数只用于直接投影。按固定小数位校验原文，保留精度和币种来源。
+//! 小数投影与更新共用固定小数位校验，金额按模型内的永久身份关联币种。
 use super::{Error, Result, field, model};
 use nowui_ir::{ApiPlan, DecimalSpec, Field, FieldKind, FieldRef, Model, OrderBy, Projection};
 use std::collections::HashSet;
@@ -27,6 +27,10 @@ pub(super) fn validate_field(table: &Model, column: &Field) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn currency_id(column: &Field) -> Option<&str> {
+    Some(&column.decimal.as_ref()?.currency.as_ref()?.field_id)
+}
+
 fn source<'a>(plan: &'a ApiPlan, reference: &FieldRef) -> Result<&'a Field> {
     field(model(plan, &reference.model)?, &reference.field)
 }
@@ -39,10 +43,10 @@ pub(super) fn projection(plan: &ApiPlan, fields: &[Projection], order: &[OrderBy
         let reference = &output.field;
         let column = source(plan, reference)?;
         if column.kind == FieldKind::Currency {
-            available.insert((&reference.model, &reference.via, &column.id));
+            available.insert((&reference.model, &reference.via, column.id.as_str()));
         }
-        if let Some(currency) = column.decimal.as_ref().and_then(|s| s.currency.as_ref()) {
-            required.push((&reference.model, &reference.via, &currency.field_id));
+        if let Some(id) = currency_id(column) {
+            required.push((&reference.model, &reference.via, id));
         }
     }
     if required.iter().any(|key| !available.contains(key)) {
