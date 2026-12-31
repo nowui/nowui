@@ -48,6 +48,7 @@ export type CursorResult = {
 }
 
 export type Output = CursorResult | ({ name: string, fields: Field[] } & (
+  | { kind: "object" }
   | { kind: "nullableObject" }
   | { kind: "list", maxItems: number }
   | { kind: "page", maxItems: number, total: { name: "total", kind: "int64", nullable: false, min: "0" } }
@@ -189,8 +190,9 @@ function decode(output: Output, body: unknown, encoded: Encoded, decoders: Decod
   const paged = output.kind === "page" || output.kind === "cursorPage"
   if (Object.keys(body).length !== (paged ? 2 : 1)) invalid("output", "字段不符")
   const value = data(body, output.name, "output")
-  if (output.kind === "nullableObject") {
-    return Object.freeze({ [output.name]: value === null ? null : row(output.fields, value, decoders) })
+  if (output.kind === "object" || output.kind === "nullableObject") {
+    const item = output.kind === "nullableObject" && value === null ? null : row(output.fields, value, decoders)
+    return Object.freeze({ [output.name]: item })
   }
   if (!Array.isArray(value) || value.length > output.maxItems) invalid(output.name, "结果条数越界")
   if (output.kind === "cursorPage") {

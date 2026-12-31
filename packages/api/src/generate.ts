@@ -64,9 +64,12 @@ function outputType(output: Output | Result) {
     return `{ readonly list: readonly { ${columns.join("; ")} }[]; readonly next: string | null }`
   }
   const row = `{ ${columns.join("; ")} }`
-  const type = output.kind === "nullableObject" ? `${row} | null` : `readonly ${row}[]`
+  if (output.kind === "object" || output.kind === "nullableObject") {
+    const nullable = output.kind === "nullableObject" ? " | null" : ""
+    return `{ readonly ${output.name}: ${row}${nullable} }`
+  }
   const total = output.kind === "page" ? "; readonly total: bigint" : ""
-  return `{ readonly ${output.name}: ${type}${total} }`
+  return `{ readonly ${output.name}: readonly ${row}[]${total} }`
 }
 
 function inputs(input: Input | CommandInput) {

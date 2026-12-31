@@ -245,7 +245,7 @@ function outputOf(value: unknown, input: Input): Output {
   }
   if (input.kind === "uuid") {
     exact(value, "kind", "name", "fields")
-    check(kind === "nullableObject", "单键读取需要可空对象")
+    check(kind === "object" || kind === "nullableObject", "单键读取需要单行对象")
     return { kind, name, fields }
   }
   exact(value, "kind", "name", "maxItems", "fields")
@@ -341,9 +341,9 @@ function operationOf(value: unknown) {
   check(value.kind === "query", "操作类型无效")
   const input = inputOf(value.input)
   const query = { operationId, name, kind: "query" as const, input, output: outputOf(value.output, input) }
-  if (input.kind === "cursorPage") {
+  if (query.output.kind === "cursorPage" || query.output.kind === "object") {
     const declaredError = codes[known.length]
-    check(codes.length === known.length + 1 && isDeclaredError(declaredError), "分组查询需要声明一个合法的额外错误")
+    check(codes.length === known.length + 1 && isDeclaredError(declaredError), "该查询须声明一个合法的额外错误")
     return { ...query, errors: [...known, declaredError], declaredError }
   }
   check(codes.length === known.length, "查询错误合同不符")
