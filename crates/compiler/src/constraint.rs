@@ -132,10 +132,22 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
                 parameters.extend(update_inputs(c, None));
             }
             Action::VariantCommand(v) => {
+                crate::variant::check(v)?;
+                if let Some(call) = op.service_calls.first() {
+                    return Err(error(&call.call, "互斥命令不支持服务转调"));
+                }
                 for branch in &v.branches {
                     let c = &branch.command;
-                    check_key(&c.key)?;
-                    check_key(&c.version)?;
+                    for (key, kind) in [
+                        (&c.key, FieldKind::PrimaryKey),
+                        (&c.version, FieldKind::Version),
+                    ] {
+                        check_key(key)?;
+                        let source = fields.get(&(c.model.as_str(), key.field.as_str()));
+                        if !source.is_some_and(|f| f.kind == kind) {
+                            return Err(error(&key.span, "互斥分支必须按原模型主键和旧版本更新"));
+                        }
+                    }
                     parameters.extend(update_inputs(c, Some(&v.source)));
                 }
             }
@@ -150,11 +162,13 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
             _ => {}
         }
         for input in parameters {
-            let Some(rule) = input.rule else { continue };
-            let field = fields
-                .get(&(input.model, input.field))
-                .ok_or_else(|| error(&rule.source_span, "找不到请求限制的原字段"))?;
-            check(field, rule)?;
+            let field = fields.get(&(input.model, input.field)).ok_or_else(|| {
+                let span = input.rule.map_or(&op.span, |rule| &rule.source_span);
+                error(span, "找不到请求输入的原字段")
+            })?;
+            if let Some(rule) = input.rule {
+                check(field, rule)?;
+            }
         }
     }
     Ok(())

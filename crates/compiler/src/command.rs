@@ -5,6 +5,10 @@ use crate::{Catalog, Result, error, field, input};
 
 pub const MAX_BATCH_ITEMS: u32 = 100;
 
+pub fn valid_batch(min: u32, max: u32) -> bool {
+    min > 0 && min <= max && max <= MAX_BATCH_ITEMS
+}
+
 pub struct Batch<'a> {
     pub row: &'a input::Contract,
     pub min: u32,
@@ -33,11 +37,7 @@ pub fn request_batch<'a>(
         .as_ref()
         .ok_or_else(|| error(&parameter.span, "批量命令需要数组输入"))?;
     let max_items = array.max_items.unwrap_or(MAX_BATCH_ITEMS);
-    if request.fields.len() != 1
-        || array.min_items == 0
-        || array.min_items > max_items
-        || max_items > MAX_BATCH_ITEMS
-    {
+    if request.fields.len() != 1 || !valid_batch(array.min_items, max_items) {
         return Err(error(
             &parameter.span,
             "只支持一个数组输入，项数须在 1 至 100 内",

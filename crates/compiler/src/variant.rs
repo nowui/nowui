@@ -10,12 +10,6 @@ fn branch(
     let request = catalog.contract(&declaration.request, "Request", &declaration.span)?;
     let update = &arm.command;
     let batch = command::request_batch(catalog, request, &update.items, &update.span)?;
-    if update.recovery.is_some() || update.set.len() != 1 {
-        return Err(error(
-            &arm.execute,
-            "互斥分支只支持单列集合更新，不支持回执",
-        ));
-    }
     let command = command::update(catalog, update, batch, &arm.execute, false)?;
     Ok(VariantBranch {
         name: declaration.name.clone(),
@@ -54,6 +48,29 @@ pub fn compile(
         ));
     };
     let [yes, no] = &test.arms;
+    let result = VariantCommand {
+        source: source.name.clone(),
+        tag: variant.tag.clone(),
+        span: variant.span.clone(),
+        tag_span: variant.tag_span.clone(),
+        branches: [branch(catalog, matched, yes)?, branch(catalog, other, no)?],
+    };
+    check(&result)?;
+    Ok(result)
+}
+
+/// 读取已保存的计划时也要检查，否则按名称比较会把两个同名分支合成一个。
+pub fn check(variant: &VariantCommand) -> Result<()> {
+    let [yes, no] = &variant.branches;
+    if variant.source.is_empty() || variant.tag.is_empty() || yes.command.items.is_empty() {
+        return Err(error(
+            &variant.span,
+            "互斥输入、判别字段和集合字段名不能为空",
+        ));
+    }
+    if yes.name == no.name || yes.span == no.span || yes.execute == no.execute {
+        return Err(error(&no.span, "互斥分支须有不同的声明键和独立的执行点"));
+    }
     if yes.command.items != no.command.items || yes.command.model != no.command.model {
         return Err(error(
             &no.command.span,
@@ -66,12 +83,20 @@ pub fn compile(
             "判别字段与分支内的集合字段不能同名",
         ));
     }
-    let branches = [branch(catalog, matched, yes)?, branch(catalog, other, no)?];
-    Ok(VariantCommand {
-        source: source.name.clone(),
-        tag: variant.tag.clone(),
-        span: variant.span.clone(),
-        tag_span: variant.tag_span.clone(),
-        branches,
-    })
+    for branch in &variant.branches {
+        if branch.name.is_empty() || branch.name == "__proto__" {
+            return Err(error(&branch.span, "无效的互斥分支键"));
+        }
+        let update = &branch.command;
+        if update.recovery.is_some() || update.set.len() != 1 {
+            return Err(error(
+                &branch.execute,
+                "互斥分支只支持单列集合更新，不支持回执",
+            ));
+        }
+        if !command::valid_batch(update.min_items, update.max_items) {
+            return Err(error(&update.span, "互斥分支的集合项数须在 1 至 100 内"));
+        }
+    }
+    Ok(())
 }

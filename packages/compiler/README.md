@@ -366,17 +366,33 @@ const top = db.select(ItemTotals)
 
 计划 `aggregateQuery` 记录条件、分组键、计数、合计、排序与上限的源码位置。计数与合计按非空 Int64 核对，传输使用十进制字符串。执行端须先核权，在数据库内分组、排序和限量，按原精度检查合计范围。编译器只核对声明和来源，未开放此类查询的客户端候选。
 
-## 单独核对批量创建和删除
+## 单独核对批量创建、删除和互斥更新
 
 ```sh
 target/debug/nowui-compiler ../nowui-test/apps/writes/tsconfig.json src/main.ts
 ```
 
-这个应用选用 `@sample/inventory/api/writes` 的两个操作。原应用仍只选用列表、更新和分组查询。
+这个应用选用 `@sample/inventory/api/writes` 的三个操作。原应用仍只选用列表、更新和分组查询。
 
 - `create` 支持一层父项和一层子项。父项插入时可把固定文本前缀与本项生成键拼接。`flatMap` 保留原子项和它所属的父键。子项集合非空时执行一次集合插入，结果只交付按原父项绑定的键。禁止按同名字段、数组返回位置或重建对象推断归属。
 - 输入路径由 `parent.items` 和 `child.items` 指明。两层数组共用 `maxTotalItems` 的 100 项预算。可选列仅在输入缺项时使用模型创建默认值。显式的 `false`、`0` 和 `null` 仍需按原值检查。
 - `delete` 只接受同时包含主键与旧版本等值条件的删除链，不返回数据。跨项重复目标、权限、实际列组合、数据库回滚和恢复能力由运行时另验。创建计划中的 `recovery` 表示声明的要求。
+- `variantCommand` 在根命令中按一个判别字段为整批选择一次集合更新。分支没有独立入口、回执或返回值。
+
+### 按请求选择整批的更新列
+
+`itemWebAdjust` 的请求只含 `source`。用 `Field.variant("sourceType", { quantity: QuantitySource, memo: MemoSource })` 声明两个具名请求类。每个类只接收一个 `items` 数组，项数为 1 至 100。行字段直接引用 `Item.fields` 中的原字段。
+
+| `source.sourceType` | 每个 `source.items[i]` 的必填字段 | 更新列 |
+| --- | --- | --- |
+| `"quantity"` | `itemId`、`version`、`quantity` | `quantity` |
+| `"memo"` | `itemId`、`version`、`memo` | `memo` 允许显式传入 `null` |
+
+在 `execute(input)` 里直接用 `if (input.source.sourceType === "quantity")` 和 `else`。每支只允许一条 `db.update(Item, input.source.items)` 链，按同一项的主键和旧版本匹配，直接赋值一列。编译器会拒绝漏支、错源、额外语句、可省略的赋值和服务转调。普通增量更新仍按实际传入的列赋值。
+
+计划中的 `execute` 指向判别条件。`branches` 先列条件命中的分支，再列另一支，各自保留声明键、执行点和更新计划。`diff` 按分支名比较输入路径、有效约束和实际字段身份。调换等价分支不会产生合同变化。分支下标只对当前构建有效。
+
+命令不进入客户端候选。执行前的整批校验、所选分支的用途授权、提交身份和回滚由运行时另验。未知判别值不能落入 `else`。
 
 ## 按影响验证
 
