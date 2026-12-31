@@ -6,7 +6,7 @@ use tokio_postgres::{Transaction, types::Type};
 use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
-    db::{Bindings, Lease},
+    db::{Bindings, BoundSql, Lease},
     field, input, model,
     trace::Statement,
 };
@@ -101,52 +101,62 @@ impl<'a> Update<'a> {
         Ok(groups)
     }
 
-    async fn apply(&self, tx: &Transaction<'_>, groups: Groups, trace: &mut Trace) -> Result<()> {
+    fn statement(&self, mask: &[usize], changes: &[Change]) -> Result<BoundSql> {
         let key = quote(&self.key.column);
         let version = quote(&self.version.column);
-        for (mask, changes) in groups {
-            let mut bindings = Bindings::default();
-            let keys: Vec<_> = changes.iter().map(|r| r.key).collect();
-            let versions: Vec<_> = changes.iter().map(|r| r.version).collect();
-            let mut args = vec![
-                bindings.push_array(keys, Type::UUID_ARRAY),
-                bindings.push_array(versions, Type::INT8_ARRAY),
-            ];
-            let mut names = vec!["k".to_owned(), "v".to_owned()];
-            let mut assignments = vec![format!("{version} = t.{version} + 1")];
-            let mut returning = Vec::new();
-            for (i, &column_index) in mask.iter().enumerate() {
-                let column = self.columns[column_index];
-                let values: Vec<_> = changes.iter().map(|r| &r.values[i]).collect();
-                args.push(bindings.array(column, &values)?);
-                names.push(format!("c{i}"));
-                let name = quote(&column.column);
-                assignments.push(format!("{name} = s.c{i}"));
-                returning.push(format!("t.{name}"));
-            }
-            // 每个绑定数组都从同一组原项按相同顺序生成，缺省列不出现在 SET 中。
-            let sql = format!(
-                "UPDATE {} AS t SET {} FROM unnest({}) AS s({})
+        let mut bindings = Bindings::default();
+        let keys: Vec<_> = changes.iter().map(|r| r.key).collect();
+        let versions: Vec<_> = changes.iter().map(|r| r.version).collect();
+        let mut args = vec![
+            bindings.push_array(keys, Type::UUID_ARRAY),
+            bindings.push_array(versions, Type::INT8_ARRAY),
+        ];
+        let mut names = vec!["k".to_owned(), "v".to_owned()];
+        let mut assignments = vec![format!("{version} = t.{version} + 1")];
+        let mut returning = Vec::new();
+        for (i, &column_index) in mask.iter().enumerate() {
+            let column = self.columns[column_index];
+            let values: Vec<_> = changes.iter().map(|r| &r.values[i]).collect();
+            args.push(bindings.array(column, &values)?);
+            names.push(format!("c{i}"));
+            let name = quote(&column.column);
+            assignments.push(format!("{name} = s.c{i}"));
+            returning.push(format!("t.{name}"));
+        }
+        // 每个绑定数组都从同一组原项按相同顺序生成，缺省列不出现在 SET 中。
+        let sql = format!(
+            "UPDATE {} AS t SET {} FROM unnest({}) AS s({})
                 WHERE t.{key} = s.k AND t.{version} = s.v
                 RETURNING t.{key}, t.{version}, json_build_array({})",
-                quote(&self.model.table),
-                assignments.join(", "),
-                args.join(", "),
-                names.join(", "),
-                returning.join(", ")
-            );
-            trace.record(Statement {
-                kind: "update",
-                condition_indexes: None,
-                columns: mask.iter().map(|&i| self.columns[i].name.clone()).collect(),
-                input_indexes: changes.iter().map(|r| r.index).collect(),
-                matched_indexes: Vec::new(),
-                parameter_count: bindings.parameter_count(),
-                binding_element_count: bindings.element_count(),
-                row_count: None,
-            });
+            quote(&self.model.table),
+            assignments.join(", "),
+            args.join(", "),
+            names.join(", "),
+            returning.join(", ")
+        );
+        let statement = Statement {
+            kind: "update",
+            condition_indexes: None,
+            columns: mask.iter().map(|&i| self.columns[i].name.clone()).collect(),
+            input_indexes: changes.iter().map(|r| r.index).collect(),
+            matched_indexes: Vec::new(),
+            parameter_count: bindings.parameter_count(),
+            binding_element_count: bindings.element_count(),
+            row_count: None,
+        };
+        Ok(BoundSql {
+            sql,
+            args: bindings,
+            statement,
+        })
+    }
+
+    async fn apply(&self, tx: &Transaction<'_>, groups: Groups, trace: &mut Trace) -> Result<()> {
+        for (mask, changes) in groups {
+            let batch = self.statement(&mask, &changes)?;
+            trace.record(batch.statement);
             trace.driver_call_count += 1;
-            let rows = tx.query_typed(&sql, &bindings.params()).await?;
+            let rows = tx.query_typed(&batch.sql, &batch.args.params()).await?;
             trace.rows(rows.len());
             let mut expected: HashMap<_, _> = changes.iter().map(|r| (r.key, r)).collect();
             let statement = trace.statements.last_mut().ok_or(Error::Plan)?;
@@ -170,6 +180,20 @@ impl<'a> Update<'a> {
 }
 
 impl Api {
+    pub(super) fn update_sql(
+        &self,
+        cmd: &Command,
+        grant: &Grant,
+        items: &[&str],
+    ) -> Result<Vec<BoundSql>> {
+        let update = Update::new(model(&self.plan, &cmd.model)?, cmd)?;
+        update
+            .groups(cmd, grant, items)?
+            .into_iter()
+            .map(|(mask, changes)| update.statement(&mask, &changes))
+            .collect()
+    }
+
     pub(super) async fn update(
         &self,
         cmd: &Command,
