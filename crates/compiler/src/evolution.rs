@@ -307,15 +307,8 @@ impl<'a> Usage<'a> {
         json!({"modelId": self.models[target].id, "fieldId": self.primary(op, target)})
     }
 
-    fn unique_bound(
-        &mut self,
-        op: &str,
-        model: &str,
-        keys: &[UniqueMatch],
-        predicate: Option<&KeyPredicate>,
-    ) -> Value {
-        let keys: Vec<_> = keys
-            .iter()
+    fn unique_keys(&mut self, op: &str, model: &str, keys: &[UniqueMatch]) -> Vec<Value> {
+        keys.iter()
             .map(|key| {
                 let target = self
                     .column(model, &key.input)
@@ -327,7 +320,17 @@ impl<'a> Usage<'a> {
                     "reference": self.reference_target(op, target),
                 })
             })
-            .collect();
+            .collect()
+    }
+
+    fn unique_bound(
+        &mut self,
+        op: &str,
+        model: &str,
+        keys: &[UniqueMatch],
+        predicate: Option<&KeyPredicate>,
+    ) -> Value {
+        let keys = self.unique_keys(op, model, keys);
         let predicate = predicate.map(|KeyPredicate::IsNull { field_id, .. }| {
             let column = self.models[model]
                 .fields
@@ -574,6 +577,17 @@ fn index(plan: &ApiPlan) -> Index {
                     ReadBound::UniqueOne {
                         keys, predicate, ..
                     } => usage.unique_bound(op, base, keys, predicate.as_ref()),
+                    ReadBound::UniqueSet {
+                        items,
+                        min_items,
+                        max_items,
+                        keys,
+                        ..
+                    } => json!({
+                        "kind": "uniqueSet", "items": items,
+                        "minItems": min_items, "maxItems": max_items,
+                        "keys": usage.unique_keys(op, base, keys)
+                    }),
                     ReadBound::KeySet {
                         key,
                         min_items,

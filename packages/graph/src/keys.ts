@@ -1,5 +1,5 @@
 import type { SourceSpan } from "@nowui/compiler"
-import { list, location, record, text } from "./evidence.js"
+import { count, list, location, publicName, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 import type { ApiUse, FieldOrigin, model } from "./operation.js"
 import { isSystem } from "./system-fields.js"
@@ -103,13 +103,35 @@ function inside(raw: unknown, parent: SourceSpan) {
   return span
 }
 
+// 声明键序与源码先后无关。只比较同一层的区间，字段访问本就位于等值表达式内。
+function addDistinctSpan(seen: SourceSpan[], span: SourceSpan) {
+  if (seen.some(other => other.file === span.file && span.start < other.end && other.start < span.end)) {
+    throw new Error("唯一读取的不同条件或请求字段不能共用或重叠源码位置")
+  }
+  seen.push(span)
+}
+
+// 一次 some 的所有等值比较均属于同一数组项，不拆成各列独立的键集。
+function tupleInput(bound: Record<string, unknown>, whereSpan: SourceSpan) {
+  const items = publicName(bound.items)
+  const itemsSpan = inside(bound.itemsSpan, whereSpan)
+  const minItems = count(bound.minItems)
+  const maxItems = count(bound.maxItems)
+  if (itemsSpan.start !== whereSpan.start || minItems > maxItems || !maxItems || maxItems > 100) {
+    throw new Error("复合键集合的输入位置或项数边界不符")
+  }
+  return { items, itemsSpan, minItems, maxItems }
+}
+
 /** 先以本模型的完整键和适用条件证明唯一，再核对声明列序和原行。普通索引不能作为依据。 */
-export function uniqueOne(bound: Record<string, unknown>, base: ReturnType<typeof model>, uses: ApiUse[]) {
-  if (!hasOnly(bound, ["kind", "keys", "predicate", "groupSpan", "whereSpan"])) {
+export function uniqueBound(bound: Record<string, unknown>, base: ReturnType<typeof model>, uses: ApiUse[]) {
+  const set = bound.kind === "uniqueSet"
+  const allowed = set ? ["items", "itemsSpan", "minItems", "maxItems"] : ["predicate"]
+  if (!hasOnly(bound, ["kind", "keys", "groupSpan", "whereSpan", ...allowed])) {
     throw new Error("唯一读取包含未核准的条件")
   }
   const keys = list(bound.keys)
-  if (!keys.length || keys.length > maxKeyColumns) throw new Error("唯一读取须覆盖完整唯一键")
+  if (keys.length < (set ? 2 : 1) || keys.length > maxKeyColumns) throw new Error("唯一读取须覆盖完整唯一键")
   const ids = keyIds(keys.map(key => record(key).fieldId), base.byId)
   if (!ids) throw new Error("唯一读取的键须为本模型不重复的非空字段")
   const predicate = bound.predicate === undefined ? undefined : record(bound.predicate)
@@ -129,6 +151,9 @@ export function uniqueOne(bound: Record<string, unknown>, base: ReturnType<typeo
     throw new Error("唯一读取无法定位唯一适用的模型声明")
   }
   const whereSpan = location(bound.whereSpan)
+  const tuple = set ? tupleInput(bound, whereSpan) : undefined
+  const comparisons: SourceSpan[] = []
+  const sources: SourceSpan[] = []
   for (const [index, { field }] of group.fields.entries()) {
     const key = record(keys[index])
     if (!hasOnly(key, ["fieldId", "input", "span", "fieldSpan", "inputSpan", "sourceSpan"]) ||
@@ -140,17 +165,27 @@ export function uniqueOne(bound: Record<string, unknown>, base: ReturnType<typeo
       throw new Error("单列唯一读取的等值比较须覆盖整段筛选条件")
     }
     const reference = inside(key.fieldSpan, span)
-    const input = { name: field.name, optional: false, span: inside(key.inputSpan, span), sourceSpan: location(key.sourceSpan) }
-    if (reference.end >= input.span.start) throw new Error("唯一读取的字段与输入位置不符")
+    const input = { name: field.name, optional: false, span: inside(key.inputSpan, span),
+      sourceSpan: location(key.sourceSpan), ...(tuple && { items: tuple.items }) }
+    if (reference.start !== span.start || input.span.end !== span.end || reference.end >= input.span.start ||
+      tuple && (tuple.itemsSpan.end >= span.start || span.end >= whereSpan.end)) {
+      throw new Error("唯一读取的字段与输入位置不符")
+    }
+    addDistinctSpan(comparisons, span)
+    addDistinctSpan(sources, input.sourceSpan)
     uses.push({ role: "filter", permission: "filter", operator: "equal",
       path: `action.bound.keys[${index}]`, field, span, reference, input })
   }
   if (predicate && condition) {
     const span = inside(predicate.span, whereSpan)
+    const reference = inside(predicate.fieldSpan, span)
+    if (reference.start !== span.start) throw new Error("唯一读取的判空字段位置不符")
+    addDistinctSpan(comparisons, span)
     uses.push({ role: "filter", permission: "filter", operator: "isNull", path: "action.bound.predicate",
-      field: condition, span, reference: inside(predicate.fieldSpan, span) })
+      field: condition, span, reference })
   }
-  return { kind: "uniqueOne" as const, group, whereSpan, rowKey: base.key }
+  const source = { group, whereSpan, rowKey: base.key }
+  return tuple ? { kind: "uniqueSet" as const, ...source, ...tuple } : { kind: "uniqueOne" as const, ...source }
 }
 
 /** 仅比较同一类核验结果。未采集与查过但没有符合条件的组合分别返回。 */

@@ -374,7 +374,9 @@ pub(super) fn bounded<'a>(
         .find(|m| &m.module_id == provider && m.name == query.model)
         .ok_or("查询模型来源与实际提供方不符")?;
     let (input, max_items) = match &query.bound {
-        ReadBound::UniqueOne { .. } => return Err("暂不提供按唯一组合读取的客户端候选".into()),
+        ReadBound::UniqueOne { .. } | ReadBound::UniqueSet { .. } => {
+            return Err("暂不提供按唯一组合读取的客户端候选".into());
+        }
         ReadBound::One { key } => (
             Input::Uuid {
                 name: key_name(model, key)?,

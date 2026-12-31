@@ -22,6 +22,12 @@ export function text(value: unknown): string {
   return value
 }
 
+export function publicName(value: unknown, label = "公开字段") {
+  const name = text(value)
+  if (!name.isWellFormed() || name.includes("\0") || Buffer.byteLength(name) > 63) throw new Error(label + "名称无效")
+  return name
+}
+
 export function count(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
     throw new TypeError("证据中的数量或下标无效")

@@ -1975,12 +1975,12 @@ function linksProject(t) {
   return { copy, project, file, source, baseline, links, sourceId, targetId }
 }
 
-// 移除唯一保护的结构对照只保留列表，避免继续编译依赖该保护的单行查询。
-function keepList(copy, file, operation) {
+// 隔离依赖原唯一组的操作，让结构变更和其它读取分别接受检查。
+function removeOperation(copy, file, operation) {
   const path = join(copy, "modules/inventory", file)
   const source = readFileSync(path, "utf8")
   const lines = source.split("\n").filter(line => !line.startsWith(`import { ${operation} }`))
-  writeFileSync(path, lines.join("\n").replace(`, ${operation}]`, "]"))
+  writeFileSync(path, lines.join("\n").replace(`, ${operation}`, ""))
 }
 
 test("唯一组单行读取按声明键序关联请求与原字段，交换条件顺序不改变语义，也不产生候选", t => {
@@ -2060,9 +2060,9 @@ test("唯一组读取拒绝不完整、同形错源、重复、歧义和额外�
   assert.match(failure(project, "source").diagnostics[0].message, /多个唯一组/)
 })
 
-function rejectUniqueEdit(copy, baseline, edit, reason) {
+function rejectUniqueEdit(copy, baseline, edit, reason, kind = "uniqueOne") {
   const changed = structuredClone(baseline)
-  const { action } = changed.operations[1]
+  const { action } = changed.operations.find(op => op.action.bound.kind === kind)
   const model = changed.models.find(m => m.name === action.model)
   edit(action.bound, model, action)
   changed.buildId = createHash("sha256").update(JSON.stringify({ ...changed, buildId: "" })).digest("hex")
@@ -2072,8 +2072,110 @@ function rejectUniqueEdit(copy, baseline, edit, reason) {
   assert.match(result.stderr, reason)
 }
 
+test("复合键集合按同一请求项匹配，交换比较顺序不改变绑定，项数限制进入差异", t => {
+  const { copy, project, baseline, links, sourceId, targetId } = linksProject(t)
+  const { action, id } = baseline.operations[2]
+  const { bound } = action
+  const path = span => resolve(project, span.file)
+  const text = span => readFileSync(path(span), "utf8").slice(span.start, span.end)
+  assert.equal(bound.kind, "uniqueSet")
+  assert.deepEqual([bound.items, bound.minItems, bound.maxItems, action.resultMaxItems], ["items", 0, 100, 100])
+  assert.deepEqual(bound.groupSpan, links.unique[0].span)
+  assert.deepEqual(bound.keys.map(k => k.fieldId), [sourceId, targetId])
+  assert.equal(text(bound.itemsSpan), "input.items")
+  const comparisons = bound.keys.map(k => text(k.span))
+  assert.equal(text(bound.whereSpan), "input.items.some(item => " + comparisons.join(" && ") + ")")
+  for (const key of bound.keys) {
+    const name = key.input
+    assert.deepEqual([text(key.fieldSpan), text(key.inputSpan), text(key.sourceSpan)],
+      ["row." + name, "item." + name, name])
+  }
+  assert.deepEqual(action.orderBy.map(o => [o.field.field, o.direction]), [["linkId", "asc"]])
+  candidate(t, baseline, approval(baseline, [{
+    operationId: id, input: ["items.sourceId", "items.targetId"], output: action.projection.map(p => "list." + p.name),
+  }]), /唯一组合读取/)
+  const query = path(bound.whereSpan)
+  const source = readFileSync(query, "utf8")
+  writeFileSync(query, source.replace(comparisons.join(" && "), comparisons.toReversed().join(" && ")))
+  const reversed = plan(project)
+  assert.deepEqual(changes(copy, baseline, reversed), [])
+  assert.deepEqual(reversed.operations[2].action.bound.keys.map(k => text(k.span)), comparisons)
+  const request = path(bound.keys[0].sourceSpan)
+  writeFileSync(request, readFileSync(request, "utf8").replace("maxItems: 100", "minItems: 1, maxItems: 7"))
+  const delta = changes(copy, baseline, plan(project))
+  assert.deepEqual(delta.map(c => [c.id, c.aspect, c.after.minItems, c.after.maxItems]), [[id, "bound", 1, 7]])
+  assert.deepEqual(delta[0].after.keys.map(k => k.fieldId), [sourceId, targetId])
+})
+
+test("复合键集合拒绝拆列、错项、缺键、错源及不受支持的排序", t => {
+  const { project, baseline } = linksProject(t)
+  const { bound } = baseline.operations[2].action
+  const path = resolve(project, bound.whereSpan.file)
+  const source = readFileSync(path, "utf8")
+  const some = source.slice(bound.whereSpan.start, bound.whereSpan.end)
+  const split = "input.items.map(i => i.sourceId).includes(row.sourceId) && input.items.map(i => i.targetId).includes(row.targetId)"
+  const partial = "input.items.some(item => row.sourceId === item.sourceId)"
+  for (const [from, to, fragment] of [
+    [some, split, split],
+    [some, partial, partial],
+    ["item.targetId", "item.sourceId", "item.sourceId"],
+    ["item.targetId", "row.targetId", "row"],
+    ["item.targetId", "item.targetId && row.linkId === null", "row.linkId === null"],
+    ['"asc"', '"desc"', "orderBy"],
+  ]) {
+    const text = source.replace(from, to)
+    writeFileSync(path, text)
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(resolve(project, error.span.file), path)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment, error.message)
+  }
+  writeFileSync(path, source)
+  const request = resolve(project, bound.keys[0].sourceSpan.file)
+  const original = readFileSync(request, "utf8")
+  writeFileSync(request, original.replace("GroupLink.fields.sourceId", "GroupLink.fields.targetId"))
+  assert.deepEqual(failure(project, "source").diagnostics[0].span, bound.keys[0].sourceSpan)
+  writeFileSync(request, original.replace("maxItems: 100", "maxItems: 101"))
+  assert.match(failure(project, "source").diagnostics[0].message, /100/)
+  writeFileSync(request, original.replace("targetId: GroupLink.fields.targetId", "targetId: GroupLink.fields.targetId.optional()"))
+  assert.match(failure(project, "source").diagnostics[0].message, /必填/)
+})
+
+test("重读复合键集合须重新核对同项来源、唯一组、结果容量和主键顺序", t => {
+  const { copy, baseline } = linksProject(t)
+  for (const [edit, reason] of [
+    [bound => { bound.keys.pop() }, /2 至 32/],
+    [bound => { bound.keys.reverse() }, /成员顺序/],
+    [bound => { bound.itemsSpan.start++ }, /同一次 some/],
+    [bound => { bound.keys[1].input = "sourceId" }, /同名/],
+    [bound => { bound.maxItems = 101 }, /100/],
+    [(bound, model, action) => { action.resultMaxItems = 99 }, /结果容量/],
+    [(bound, model, action) => { action.orderBy[0].direction = "desc" }, /主键升序/],
+    [(bound, model, action) => { action.orderBy[0].field.field = "sourceId" }, /主键升序/],
+  ]) rejectUniqueEdit(copy, baseline, edit, reason, "uniqueSet")
+})
+
+test("唯一键各项的比较和请求声明不能重叠，判空也不能借用等值位置", t => {
+  const copy = copyProject(t, ["apps/links", "apps/runs"])
+  const links = plan(join(copy, "apps/links"))
+  for (const kind of ["uniqueOne", "uniqueSet"]) {
+    rejectUniqueEdit(copy, links, ({ keys: [first, second] }) => {
+      const { span, fieldSpan, inputSpan } = first
+      Object.assign(second, { span, fieldSpan, inputSpan })
+    }, /等值的源码范围不能重叠/, kind)
+    rejectUniqueEdit(copy, links, ({ keys: [first, second] }) => {
+      second.sourceSpan.start = first.sourceSpan.end - 1
+    }, /声明来源不能重叠/, kind)
+  }
+  const runs = plan(join(copy, "apps/runs"))
+  rejectUniqueEdit(copy, runs, ({ predicate, keys: [key] }) => {
+    predicate.span.start = predicate.fieldSpan.start = key.span.end - 1
+  }, /空值比较.*重叠/)
+})
+
 test("单字段唯一组按实际外键判定，普通索引、错源和可空列不能代替", t => {
-  const { copy, project, file, source, baseline, sourceId } = linksProject(t)
+  const { copy, project, file, source, sourceId } = linksProject(t)
+  removeOperation(copy, "links.ts", "groupLinkWebByKeys")
+  const baseline = plan(project)
   const model = source.replace("[[fields.sourceId, fields.targetId]]", "[[fields.sourceId]]")
   const path = resolve(project, baseline.operations[1].span.file)
   const get = readFileSync(path, "utf8").replace(",\n  targetId: GroupLink.fields.targetId", "")
@@ -2192,13 +2294,14 @@ test("同一目标的两个外键按本模型字段身份和声明键序区分�
   const reverse = source.replace("fields.sourceId, fields.targetId", "fields.targetId, fields.sourceId")
   const reversed = compare(copy, baseline, compileChange(reverse))
   assert.equal(reversed.migration.structureChanged, true)
-  assert.deepEqual(reversed.changes.map(c => c.aspect).sort(), ["bound", "unique"])
+  assert.deepEqual(reversed.changes.map(c => c.aspect).sort(), ["bound", "bound", "unique"])
   const structure = reversed.changes.find(c => c.aspect === "unique")
   assert.deepEqual(structure.after, [[targetId, sourceId]])
   assert.deepEqual(structure.operationIds, baseline.operations.map(op => op.id).sort())
-  const binding = reversed.changes.find(c => c.aspect === "bound")
-  assert.equal(binding.id, baseline.operations[1].id)
-  assert.deepEqual(binding.after.keys.map(k => k.fieldId), [targetId, sourceId])
+  for (const operation of baseline.operations.slice(1)) {
+    const binding = reversed.changes.find(c => c.id === operation.id)
+    assert.deepEqual(binding.after.keys.map(k => k.fieldId), [targetId, sourceId])
+  }
   assert.deepEqual(reversed.migration.proposals.map(p => [p.kind, p.requiresRule]), [["uniqueChanged", true]])
 
   const first = compileChange(source.replace("[[fields.targetId]]", "[[fields.sourceId], [fields.targetId]]"))
@@ -2216,7 +2319,8 @@ test("同一目标的两个外键按本模型字段身份和声明键序区分�
   const swap = source.replace(/unique:|indexes:/g, label => label === "unique:" ? "indexes:" : "unique:")
   writeFileSync(file, swap)
   assert.match(failure(project, "source").diagnostics[0].message, /唯一组/)
-  keepList(copy, "links.ts", "groupLinkWebGet")
+  removeOperation(copy, "links.ts", "groupLinkWebGet")
+  removeOperation(copy, "links.ts", "groupLinkWebByKeys")
   const listOnly = compileChange(source)
   assert.deepEqual(changes(copy, listOnly, compileChange(swap)).map(c => c.aspect), ["indexes", "unique"])
 
@@ -2788,7 +2892,7 @@ test("条件唯一只覆盖实际空值行，条件字段与有序键独立进�
   assert.deepEqual(lookup.before.predicate, predicate)
   assert.equal(lookup.after.predicate.fieldId, second)
   assert.deepEqual(comparison.migration.proposals.map(p => [p.kind, p.requiresRule]), [["partialUniqueChanged", true]])
-  keepList(copy, "runs.ts", "groupRunWebActive")
+  removeOperation(copy, "runs.ts", "groupRunWebActive")
   assert.deepEqual(changes(copy, edit(source), edit(ordinary)).map(c => c.aspect), ["partialUnique", "unique"])
 })
 

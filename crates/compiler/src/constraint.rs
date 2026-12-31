@@ -169,7 +169,7 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
                         return Err(error(&key.span, "主键读取必须匹配本模型的完整主键"));
                     }
                 }
-                ReadBound::UniqueOne { .. } => {
+                ReadBound::UniqueOne { .. } | ReadBound::UniqueSet { .. } => {
                     let model = plan
                         .models
                         .iter()

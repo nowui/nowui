@@ -83,7 +83,7 @@ fn validate_versioned_batch(
     Ok(())
 }
 
-fn validate_unique_one(
+fn validate_unique_group(
     table: &Model,
     matches: &[UniqueMatch],
     predicate: Option<&KeyPredicate>,
@@ -170,7 +170,7 @@ fn validate_bound(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
             group_span,
             ..
         } => {
-            validate_unique_one(table, keys, predicate.as_ref(), group_span)?;
+            validate_unique_group(table, keys, predicate.as_ref(), group_span)?;
             op.service_calls.is_empty() && last.is_none() && query.result_max_items.is_none()
         }
         ReadBound::KeySet {
@@ -184,6 +184,23 @@ fn validate_bound(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
                 && *max_items > 0
                 && min_items <= max_items
                 && capacity(*max_items)
+        }
+        ReadBound::UniqueSet {
+            items,
+            min_items,
+            max_items,
+            keys,
+            group_span,
+            ..
+        } => {
+            validate_unique_group(table, keys, None, group_span)?;
+            op.service_calls.is_empty()
+                && keys.len() >= 2
+                && valid_name(items)
+                && *max_items > 0
+                && min_items <= max_items
+                && capacity(*max_items)
+                && matches!(query.order_by.as_slice(), [term] if term.direction == Direction::Asc)
         }
         ReadBound::Limit { limit, .. } => last.is_some() && *limit > 0 && capacity(*limit),
     };

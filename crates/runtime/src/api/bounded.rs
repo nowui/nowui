@@ -1,6 +1,6 @@
-//! 唯一命中、有限主键集合和稳定排序后的前几项。一次读取不查总数。
+//! 唯一命中、按完整键取集合和稳定排序后的前几项。一次读取不查总数。
 use futures_util::TryStreamExt;
-use nowui_ir::{ApiPlan, BoundedQuery, ReadBound, quote_identifier as quote};
+use nowui_ir::{ApiPlan, BoundedQuery, ReadBound, UniqueMatch, quote_identifier as quote};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, pin::pin};
 use tokio_postgres::types::Type;
@@ -23,9 +23,28 @@ fn parse_key(raw: &str) -> Result<Uuid> {
     input::key(&value)
 }
 
+// 先校验每个原项，再按完整元组去重。不能把各列的值分别收集成集合。
+fn parse_tuples(rows: Vec<&str>, keys: &[UniqueMatch]) -> Result<BTreeSet<Vec<Uuid>>> {
+    let mut tuples = BTreeSet::new();
+    for row in rows {
+        let input::Object(mut fields) = input::object(row)?;
+        let mut tuple = Vec::with_capacity(keys.len());
+        for key in keys {
+            let raw = fields.remove(&key.input).ok_or(Error::Input)?;
+            tuple.push(parse_key(raw.get())?);
+        }
+        if !fields.is_empty() {
+            return Err(Error::Input);
+        }
+        tuples.insert(tuple);
+    }
+    Ok(tuples)
+}
+
 struct Read<'a> {
     query: BoundSql,
     scope: RowScope<'a>,
+    requested_tuples: Option<BTreeSet<Vec<Uuid>>>,
 }
 
 // 行范围始终按本表主键核对。仅直接按主键查找时，输入值也是允许返回的主键。
@@ -68,6 +87,8 @@ impl<'a> Read<'a> {
         let mut condition_indexes = Vec::new();
         let mut predicate = String::new();
         let mut limit_sql = String::new();
+        let mut returned_keys = String::new();
+        let mut requested_tuples = None;
         let (kind, requested_primary_keys, max_rows) = match &q.bound {
             ReadBound::One { key } => {
                 trace.input_count = 1;
@@ -121,6 +142,38 @@ impl<'a> Read<'a> {
                 condition_indexes.push(0);
                 ("keySet", Some(ids), count)
             }
+            ReadBound::UniqueSet {
+                items,
+                min_items,
+                max_items,
+                keys: matches,
+                ..
+            } => {
+                let raw = input.remove(items).ok_or(Error::Input)?;
+                let rows = input::Items::parse(raw)?;
+                trace.input_count = rows.count;
+                let tuples = parse_tuples(rows.checked(*min_items, *max_items)?, matches)?;
+                let mut columns = Vec::new();
+                let mut arrays = Vec::new();
+                for (index, key) in matches.iter().enumerate() {
+                    let field = keys::by_id(table, &key.field_id)?;
+                    allow(&grant.filter, table, field)?;
+                    columns.push(format!("m.{}", quote(&field.column)));
+                    // 每个数组按同一组元组的顺序生成，unnest 按下标将各列还原成行。
+                    let values = tuples.iter().map(|tuple| tuple[index]).collect();
+                    arrays.push(args.push_array(values, Type::UUID_ARRAY));
+                    condition_indexes.push(index);
+                }
+                let columns = columns.join(", ");
+                predicate = format!(
+                    " AND ({columns}) IN (SELECT * FROM unnest({}))",
+                    arrays.join(", ")
+                );
+                returned_keys = format!(", ARRAY[{columns}]");
+                let count = tuples.len();
+                requested_tuples = Some(tuples);
+                ("uniqueSet", None, count)
+            }
             ReadBound::Limit { limit, .. } => {
                 trace.input_count = 1;
                 let n = args.push(i64::from(*limit), Type::INT8);
@@ -152,7 +205,7 @@ impl<'a> Read<'a> {
         }
         let scope = args.push_array(allowed.iter().copied().collect(), Type::UUID_ARRAY);
         let sql = format!(
-            "SELECT {column}, json_build_object({})::text FROM {} m
+            "SELECT {column}, json_build_object({})::text{returned_keys} FROM {} m
              WHERE {column} = ANY({scope}){predicate}{sort}{limit_sql}",
             entries.join(", "),
             quote(&table.table)
@@ -170,6 +223,7 @@ impl<'a> Read<'a> {
                 max_rows,
                 seen: BTreeSet::new(),
             },
+            requested_tuples,
         }))
     }
 }
@@ -200,6 +254,12 @@ impl Api {
         let mut list = Vec::new();
         while let Some(row) = rows.try_next().await? {
             read.scope.check(row.try_get(0)?)?;
+            // 独立核对表中实际返回的键。未请求的组合或同一组合的第二行都不能交付。
+            if let Some(tuples) = &mut read.requested_tuples
+                && !tuples.remove(&row.try_get::<_, Vec<Uuid>>(2)?)
+            {
+                return Err(Error::Database);
+            }
             list.push(budget.row(&row, 1)?);
         }
         trace.rows(list.len());
@@ -220,6 +280,40 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tuple_keys_preserve_pairing_and_require_every_member() {
+        let span = nowui_ir::SourceSpan {
+            file: "query.ts".into(),
+            start: 0,
+            end: 1,
+        };
+        let keys = ["leftId", "rightId"].map(|name| UniqueMatch {
+            field_id: name.into(),
+            input: name.into(),
+            span: span.clone(),
+            field_span: span.clone(),
+            input_span: span.clone(),
+            source_span: span.clone(),
+        });
+        let ids = [1, 2].map(Uuid::from_u128);
+        let [a, b] = ids.map(|id| id.to_string());
+        let first = json!({"leftId": a, "rightId": b}).to_string();
+        let second = json!({"leftId": b, "rightId": a}).to_string();
+        let pairs = parse_tuples(vec![&second, &first, &second], &keys).unwrap();
+        assert_eq!(pairs, BTreeSet::from([ids.to_vec(), vec![ids[1], ids[0]]]));
+
+        for invalid in [
+            json!({"leftId": a}),
+            json!({"leftId": a, "rightId": null}),
+            json!({"leftId": a, "rightId": b, "extra": 0}),
+        ] {
+            assert_eq!(
+                parse_tuples(vec![&first, &invalid.to_string()], &keys),
+                Err(Error::Input)
+            );
+        }
+    }
 
     #[test]
     fn unique_lookup_rejects_an_invisible_row_or_a_second_visible_row() {

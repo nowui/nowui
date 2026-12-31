@@ -1,12 +1,12 @@
 import type { Declaration, SourceSpan } from "@nowui/compiler"
-import { count, flag, list, location, record, text } from "./evidence.js"
+import { count, flag, list, location, publicName, record, text } from "./evidence.js"
 import { aggregateQuery, childScope, grouped } from "./grouped.js"
 import { creation } from "./creation.js"
 import { batchCommand, variantCommand } from "./command.js"
 import { commandResult } from "./command-result.js"
 import { constraints, requestInput, type InputConstraint } from "./constraints.js"
 import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
-import { keyGroups, uniqueOne, type KeyGroup } from "./keys.js"
+import { keyGroups, uniqueBound, type KeyGroup } from "./keys.js"
 import { systemFields, type SystemWrite } from "./system-fields.js"
 
 export interface FieldOrigin extends Declaration {
@@ -89,7 +89,7 @@ export interface ApiUse {
   /** 一次 whereExists 内共用同一子项，另一次调用可以命中不同子项。 */
   exists?: { index: number; span: SourceSpan; rowModelIds: { parent: string; child: string } }
   conditionIndex?: number
-  input?: { name: string; span: SourceSpan; sourceSpan?: SourceSpan; optional?: boolean }
+  input?: { name: string; span: SourceSpan; sourceSpan?: SourceSpan; optional?: boolean; items?: string }
   inputConstraint?: InputConstraint
   branchIndex?: number
   /** 计划所需的字段用途，不能证明某次请求已获准。 */
@@ -121,7 +121,7 @@ function paging(raw: unknown) {
 // 主键等值与声明的唯一组合分别核对。即使 limit 为 1，返回的仍是列表。
 function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[]) {
   const bound = record(raw)
-  if (bound.kind === "uniqueOne") return uniqueOne(bound, base, uses)
+  if (bound.kind === "uniqueOne" || bound.kind === "uniqueSet") return uniqueBound(bound, base, uses)
   if (bound.kind === "limit") {
     return { kind: "limit" as const, limit: count(bound.limit), span: location(bound.span) }
   }
@@ -274,17 +274,29 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
       result: text(action.result), resultSpan: location(action.resultSpan),
       resultMaxItems: action.resultMaxItems === null ? null : count(action.resultMaxItems),
     }
-    if (bounded.bound.kind === "uniqueOne") {
+    if ("group" in bounded.bound) {
+      publicName(bounded.result)
       const keys = ["kind", "model", "projection", "orderBy", "bound", "result", "resultSpan", "resultMaxItems"]
       const projection = uses.filter(use => use.role === "read")
-      if (Object.keys(action).some(key => !keys.includes(key)) || bounded.resultMaxItems !== null ||
-        list(action.orderBy).length || base.key.nullable || !projection.length || projection.length > 32 ||
-        new Set(projection.map(use => use.output)).size !== projection.length) {
-        throw new Error("唯一读取须按非空主键限定行范围，只返回单行或空值，不支持额外条件和排序")
+      if (Object.keys(action).some(key => !keys.includes(key)) ||
+        base.key.nullable || !projection.length || projection.length > 32 ||
+        new Set(projection.map(use => publicName(use.output))).size !== projection.length) {
+        throw new Error("唯一读取须按非空主键限定行范围，只支持同一模型的直接投影和完整键条件")
       }
       const { whereSpan } = bounded.bound
-      if (whereSpan.file !== origin.execute.file || whereSpan.end > origin.execute.start) {
+      if (whereSpan.file !== origin.execute.file || origin.span.file !== origin.execute.file ||
+        whereSpan.end > origin.execute.start) {
         throw new Error("唯一读取的筛选条件与执行点不符")
+      }
+      const order = uses.filter(use => use.role === "order")
+      if (bounded.bound.kind === "uniqueSet") {
+        const capacity = bounded.resultMaxItems
+        if (capacity === null || capacity < bounded.bound.maxItems || capacity > 100 ||
+          order.length !== 1 || order[0]?.field !== base.key || order[0].direction !== "asc") {
+          throw new Error("复合键集合须能容纳输入上限并按本模型主键升序读取")
+        }
+      } else if (order.length || bounded.resultMaxItems !== null) {
+        throw new Error("唯一读取只返回单行或空值，不支持排序")
       }
     }
     return { origin, uses, bounded }

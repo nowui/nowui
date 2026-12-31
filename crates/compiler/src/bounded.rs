@@ -42,6 +42,10 @@ fn check_bound(
             }
             unique::compile(model, request, query)
         }
+        input::ReadBound::UniqueSet(set) => {
+            let request = catalog.contract(op.request()?, "Request", &op.span)?;
+            unique::compile_set(catalog, model, request, set)
+        }
         input::ReadBound::KeySet { key } => {
             if field(model, &key.field, &key.span)?.kind != FieldKind::PrimaryKey {
                 return Err(error(&key.span, "有界键集合须按查询模型的完整主键匹配"));
@@ -122,7 +126,7 @@ fn result_capacity(
             }
             return Ok(None);
         }
-        ReadBound::KeySet { max_items, .. } => *max_items,
+        ReadBound::KeySet { max_items, .. } | ReadBound::UniqueSet { max_items, .. } => *max_items,
         ReadBound::Limit { limit, .. } => *limit,
     };
     list_capacity(result, selected, required).map(Some)
@@ -160,6 +164,9 @@ pub fn compile(
         ReadBound::KeySet { .. } if q.order_by.is_empty() => vec![],
         _ => query::stable_order(catalog, model, &q.order_by, &op.execute)?,
     };
+    if matches!(bound, ReadBound::UniqueSet { .. }) {
+        unique::check_set_order(model, &order_by, &op.execute)?;
+    }
     let result = result_field(catalog, &q.response, &q.result, &q.result_span)?;
     let result_max_items = result_capacity(result, &q.selected, &bound)?;
     let row = catalog.contract(&q.selected, "Response", &op.execute)?;
