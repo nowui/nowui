@@ -1,7 +1,7 @@
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
-import { currencyProjections, type CurrencyBinding } from "./decimal.js"
+import { currencyProjections, currencyUpdates, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
 import { count, list, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
@@ -36,6 +36,7 @@ type Site =
   | { role: "enumValue"; declaration: EnumValue }
   | { role: "currencyBinding"; binding: CurrencyBinding }
   | { role: "currencyProjection"; operation: OperationOrigin; amount: ApiUse; currency: ApiUse }
+  | ({ role: "currencyUpdate"; operation: OperationOrigin } & CurrencyUpdate)
   | { role: "foreignKey"; from: FieldOrigin; to: FieldOrigin }
   | { role: "keyGroup"; group: KeyGroup; memberIndex?: number }
   | { role: "keyPredicate"; group: Extract<KeyGroup, { kind: "partialUnique" }> }
@@ -222,6 +223,15 @@ export class ApiGraph {
           ...(use.input ? inputs : []),
           use.insert === "insertParent" ? create?.parent.execute : use.insert === "insertChild" ? create?.child.execute : undefined,
           ...(group ? consumers(group, use) : []), ...(totals ? aggregateConsumers(totals, use) : []))
+      }
+      if (op.kind === "command") {
+        for (const update of currencyUpdates(base.currencyBindings, entry.uses)) {
+          const { binding, amountWrite, currencyWrite } = update
+          this.#bind({ role: "currencyUpdate", operation: op, ...update }, binding.span,
+            binding.amount.span, binding.currency.span, amountWrite?.span, amountWrite?.input?.span,
+            currencyWrite?.span, currencyWrite?.input?.span, entry.batch?.span, op.execute)
+        }
+        continue
       }
       for (const { amount, currencies, span } of currencyProjections(entry.uses)) {
         amount.currencyPaths = currencies.map(currency => currency.path)

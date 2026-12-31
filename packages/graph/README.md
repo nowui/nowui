@@ -225,7 +225,8 @@ node packages/graph/dist/cli.js graph --plan links.plan.json --reports reports.j
 用 `../nowui-test/apps/decimals/tsconfig.json` 和 `src/main.ts` 生成计划。按 `modelId` 和 `fieldId` 查原字段。小数的 `decimal.precision` 和 `decimal.scale` 分别表示总位数和固定小数位数。普通小数 `fraction` 没有币种绑定。
 
 - 从金额或币种字段都可查 `currencyBindings`。每项给出金额字段、币种字段和原字符串字面量的 `span`。按该位置或任一字段声明查 `currencyBinding`，可区分共用同一币种的多个金额。
-- 从上述位置或两侧投影反查 `currencyProjection`。本例 `price` 来源于 `amount`，对应的 `unit` 来源于 `currencyCode`。金额用途的 `currencyPaths` 指向同一读取阶段、同一关联角色下的币种用途，保留各处别名。两列都须单独取得读取权限。
+- 从上述位置或两侧投影反查 `currencyProjection`。本例 `price` 和 `secondPrice` 分别来源于 `amount` 和 `secondAmount`，共用的 `unit` 来源于 `currencyCode`。金额用途的 `currencyPaths` 指向同一读取阶段、同一关联角色下的币种用途。各列都须单独取得读取权限。
+- 从任一声明、币种引用、赋值或原项取值位置查 `currencyUpdate`。`binding` 说明字段关系，`amountWrite` 和 `currencyWrite` 仅在命令允许赋值时出现。只改金额也要读取原币种。币种可变时，按模型查所有共用金额，包括未列入 `set` 的金额。赋值用途上的 `currencyRead` 给出原币种字段、所需的 read 权限及共用金额数。
 - 用同版操作和追踪号核对语句中的源字段名、列序和 `paths`。声明和语句无法证明实际金额、币种、编码或是否发生舍入。零条业务 SQL 不能定位缺少哪项权限。
 
 对照编译器 `diff` 的前后构建，按字段身份及各自的 `beforeSpan`、`afterSpan` 查询。`decimal` 变化要分别看小数位和可用整数位，两者任一减少都可能损失存量精度。放宽时仍需核对旧读者、固定小数位编码和回退。`currencyFieldId` 变化要核实存量组合、在途写入及消费者。迁移提议不能证明已完成存量检查或执行。

@@ -72,6 +72,8 @@ export interface ApiUse {
   join?: { from: FieldOrigin; to: FieldOrigin }
   /** 金额投影对应的币种投影路径，不能证明实际取值或授权。 */
   currencyPaths?: readonly string[]
+  /** 提交此列时需要读原币种。共用金额按模型统计，包含不在 set 中的金额。 */
+  currencyRead?: { field: FieldOrigin; permission: "read"; amountCount: number }
   /** 一次 whereExists 内共用同一子项，另一次调用可以命中不同子项。 */
   exists?: { index: number; span: SourceSpan; rowModelIds: { parent: string; child: string } }
   conditionIndex?: number
