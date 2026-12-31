@@ -2518,6 +2518,52 @@ test("唯一组单行读取按声明键序关联请求与原字段，交换条�
   }
 })
 
+test("完整唯一组与条件唯一组可要求命中，未命中错误只属于本次单行查询", t => {
+  const copy = copyProject(t, ["apps/links", "apps/runs"])
+  for (const [app, code] of [["links", "LINK_NOT_FOUND"], ["runs", "ACTIVE_RUN_NOT_FOUND"]]) {
+    const project = join(copy, "apps", app)
+    const before = plan(project)
+    const op = before.operations.find(o => o.action.bound?.kind === "uniqueOne")
+    const path = resolve(project, op.span.file)
+    const original = readFileSync(path, "utf8")
+    const where = op.action.bound.whereSpan
+    const condition = original.slice(where.start, where.end)
+    const source = original.replace(", { nullable: true }", "")
+      .replace("  execute(input)", `  errors: ["${code}"],\n  execute(input)`)
+      .replace("    return { item }", `    if (item === null) return api.fail("${code}")\n    return { item }`)
+    writeFileSync(path, source)
+    const required = plan(project)
+    const query = required.operations.find(o => o.id === op.id).action
+    assert.equal(query.onMissing.code, code)
+    assert.equal(query.resultMaxItems, null)
+    const delta = compare(copy, before, required)
+    assert.equal(delta.migration.structureChanged, false)
+    assert.deepEqual(delta.changes.map(c => [c.id, c.aspect, c.before, c.after]), [
+      [op.id, "error", null, code], [op.id, "resultNullable", true, false],
+    ])
+    const input = query.bound.keys.map(k => k.input)
+    const output = query.projection.map(p => query.result + "." + p.name)
+    candidate(t, required, approval(required, [{ operationId: op.id, input, output }]), /唯一组合读取/)
+
+    const terms = condition.split(" && ")
+    const incomplete = source.replace(condition, terms[0])
+    writeFileSync(path, incomplete)
+    const [error] = failure(project, "source").diagnostics
+    assert.match(error.message, /唯一组/)
+    assert.equal(incomplete.slice(error.span.start, error.span.end), terms[0])
+    writeFileSync(path, source.replace(condition, terms.toReversed().join(" && ")))
+    assert.deepEqual(changes(copy, required, plan(project)), [])
+
+    rejectUniqueEdit(copy, required, bound => { bound.whereSpan.start-- }, /唯一键条件/)
+    rejectUniqueEdit(copy, required, (bound, model, action) => {
+      bound.keys[0].sourceSpan = action.onMissing.responseSpan
+    }, /唯一组.*声明位置/)
+    rejectUniqueEdit(copy, required, (bound, model, action) => {
+      action.onMissing.responseSpan = bound.groupSpan
+    }, /唯一组.*声明位置/)
+  }
+})
+
 test("唯一组读取拒绝不完整、同形错源、重复、歧义和额外条件，诊断指回原行", t => {
   const { project, file, source, baseline } = linksProject(t)
   const path = resolve(project, baseline.operations[1].span.file)
