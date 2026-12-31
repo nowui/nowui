@@ -152,6 +152,10 @@ impl Api {
                         .await,
                     query.result.as_str(),
                 ),
+                Action::TotalQuery(query) => (
+                    self.total(query, grant, rows[0], &admission, trace).await,
+                    query.result.as_str(),
+                ),
                 Action::GroupedQuery(query) => (
                     self.grouped(query, grant, rows[0], &admission, trace).await,
                     "list",

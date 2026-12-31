@@ -131,6 +131,7 @@ pub(super) fn split<'a, 'p>(
         Action::Query(_)
         | Action::GroupedQuery(_)
         | Action::BoundedQuery(_)
+        | Action::TotalQuery(_)
         | Action::AggregateQuery(_) => vec![body],
     };
     // 创建和有界读取在展开原始输入时计数，不能把外层对象当作一项。
