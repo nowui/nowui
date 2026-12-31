@@ -30,7 +30,7 @@ function* names(node: Node): Generator<Node> {
   }
 }
 
-function* batches(file: SourceFile): Generator<Node[]> {
+export function* batches(file: SourceFile): Generator<Node[]> {
   let nodes: Node[] = []
   for (const node of names(file)) {
     nodes.push(node)
@@ -55,8 +55,7 @@ function byLocation(a: Declaration, b: Declaration): number {
   return a.span.start - b.span.start || a.span.end - b.span.end
 }
 
-export async function readFacts(root: string, project: Project, revision: string): Promise<SourceFacts> {
-  const { checker, program } = project
+export async function projectFiles(root: string, { program }: Project) {
   const files = new Map<string, { file: string, source: SourceFile }>()
   for (const name of [...await program.getSourceFileNames()].sort()) {
     if (name.includes("/node_modules/")) continue
@@ -67,7 +66,12 @@ export async function readFacts(root: string, project: Project, revision: string
     const file = relative(root, source.fileName).split(sep).join("/")
     files.set(source.path, { file, source })
   }
+  return files
+}
 
+export async function readFacts(root: string, project: Project, revision: string): Promise<SourceFacts> {
+  const { checker } = project
+  const files = await projectFiles(root, project)
   const declarations = new Map<string, Declaration>()
   const references: Reference[] = []
   // 官方 Symbol 和 NodeHandle 只能在本次程序里复用。并发查询共享同一次解析。

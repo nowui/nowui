@@ -1,0 +1,130 @@
+use nowui_ir::{
+    Field, FieldKind, FieldRef, Filter, Model, Operator, OrderBy, Page, Projection, Query,
+};
+use std::collections::HashSet;
+
+use crate::{Catalog, Result, error, field, input};
+
+/// 投影、筛选和排序逐次校验。同名外键不能跨模型借用。
+fn resolve<'a>(
+    catalog: &'a Catalog,
+    base: &Model,
+    source: &input::Column,
+) -> Result<(&'a Field, FieldRef)> {
+    let target = catalog.model(&source.model, &source.span)?;
+    match (&source.via_model, &source.via) {
+        (None, None) if base.id == target.id => {}
+        (Some(owner), Some(key)) if owner == &base.name => {
+            let reference = field(base, key, &source.span)?;
+            if reference.kind != FieldKind::Reference
+                || reference.references.as_ref() != Some(&target.name)
+            {
+                return Err(error(&source.span, "关联键未指向目标字段所属的模型"));
+            }
+        }
+        _ => return Err(error(&source.span, "跨模型读取必须沿当前查询模型的外键")),
+    }
+    let definition = field(target, &source.field, &source.span)?;
+    let reference = FieldRef {
+        model: target.name.clone(),
+        field: definition.name.clone(),
+        via: source.via.clone(),
+        span: source.span.clone(),
+    };
+    Ok((definition, reference))
+}
+
+pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -> Result<Query> {
+    let model = catalog.model(&query.model, &op.execute)?;
+    let request = catalog.contract(&op.request, "Request.page", &op.span)?;
+    if query.selected != query.response {
+        return Err(error(
+            &op.execute,
+            "db.select 与 Response.page 必须引用同一份行声明",
+        ));
+    }
+    let response = catalog.contract(&query.response, "Response", &op.span)?;
+    let mut projection = Vec::new();
+    for output in &response.fields {
+        let column = output
+            .source
+            .as_ref()
+            .ok_or_else(|| error(&output.span, "投影必须直接来自已声明字段"))?;
+        if output.optional {
+            return Err(error(&output.span, "投影不能省略字段"));
+        }
+        let (_, field) = resolve(catalog, model, column)?;
+        projection.push(Projection {
+            name: output.name.clone(),
+            field,
+            span: output.span.clone(),
+        });
+    }
+    if projection.is_empty() {
+        return Err(error(&response.span, "分页投影不能为空"));
+    }
+
+    let mut filters = Vec::new();
+    let mut used = HashSet::new();
+    for condition in &query.filters {
+        let (definition, field) = resolve(catalog, model, &condition.field)?;
+        let parameter = request.parameter(&condition.input, &condition.input_span)?;
+        parameter.check_source(definition, &field.model, true, &condition.input_span)?;
+        if !used.insert(&parameter.name)
+            || matches!(parameter.name.as_str(), "pageIndex" | "pageSize")
+        {
+            return Err(error(
+                &condition.input_span,
+                "筛选参数重复或占用了公共分页字段",
+            ));
+        }
+        if definition.nullable
+            || (condition.operator == Operator::Includes && definition.kind != FieldKind::Text)
+        {
+            return Err(error(
+                &condition.field.span,
+                "当前筛选需要非空字段，includes 只支持文本",
+            ));
+        }
+        filters.push(Filter {
+            input: parameter.name.clone(),
+            input_span: condition.input_span.clone(),
+            field,
+            operator: condition.operator,
+            span: condition.span.clone(),
+        });
+    }
+    request.check_used(&used)?;
+
+    let mut order_by = Vec::new();
+    for order in &query.order_by {
+        let (definition, field) = resolve(catalog, model, &order.field)?;
+        if definition.nullable || definition.kind == FieldKind::Boolean {
+            return Err(error(&order.span, "当前排序仅支持非空文本、键或数值"));
+        }
+        order_by.push(OrderBy {
+            field,
+            direction: order.direction,
+            span: order.span.clone(),
+        });
+    }
+    let last = order_by
+        .last()
+        .ok_or_else(|| error(&op.execute, "分页需要稳定排序"))?;
+    if last.field.via.is_some()
+        || field(model, &last.field.field, &last.span)?.kind != FieldKind::PrimaryKey
+    {
+        return Err(error(&last.span, "分页排序的最后一项必须是当前模型主键"));
+    }
+    Ok(Query {
+        model: model.name.clone(),
+        projection,
+        filters,
+        order_by,
+        page: Page {
+            default_page_size: 20,
+            max_page_size: 100,
+            span: op.execute.clone(),
+        },
+    })
+}

@@ -1,8 +1,9 @@
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
-import { API, type RawCompilerOptions, type Snapshot, type SyntheticProjectId } from "typescript/async"
+import { dirname, resolve } from "node:path"
+import { API, type Snapshot, type SyntheticProjectId } from "typescript/async"
 import { createFileSystemLayer } from "typescript/fs"
 import { readDiagnostics, type Diagnostic } from "./diagnostics.js"
 import type { SourceFacts } from "./facts.js"
+import { createProject, sourcePath } from "./project.js"
 import { readFacts } from "./symbols.js"
 
 export interface CompilerOptions {
@@ -26,35 +27,6 @@ export interface Analysis {
 interface State {
   snapshot: Snapshot
   id: SyntheticProjectId
-}
-
-// TypeScript 允许单独的子选项覆盖 strict，需一并固定。
-const requiredChecks = {
-  strict: true,
-  alwaysStrict: true,
-  noImplicitAny: true,
-  noImplicitThis: true,
-  strictBindCallApply: true,
-  strictBuiltinIteratorReturn: true,
-  strictFunctionTypes: true,
-  strictNullChecks: true,
-  strictPropertyInitialization: true,
-  useUnknownInCatchVariables: true,
-  exactOptionalPropertyTypes: true,
-  noUncheckedIndexedAccess: true,
-  noCheck: false,
-} satisfies RawCompilerOptions
-
-function sourcePath(root: string, file: string): string {
-  const path = resolve(root, file)
-  const local = relative(root, path)
-  if (!local || local === ".." || local.startsWith(".." + sep) || isAbsolute(local)) {
-    throw new Error(`源码路径超出项目范围：${file}`)
-  }
-  if (!/\.(?:[cm]?ts|tsx)$/i.test(local)) {
-    throw new Error(`需要 TypeScript 源文件：${file}`)
-  }
-  return path
 }
 
 function editLayer(root: string, edits: AnalysisInput["edits"]) {
@@ -126,20 +98,7 @@ export class Compiler {
       return { snapshot: await snapshot.update({ fileSystem, ensurePrograms: true }), id }
     }
 
-    const config = await this.#api.parseConfigFile(this.#config)
-    // 继承工程的模块解析和类型环境，消费时仅沿选定入口的实际依赖加载。
-    const snapshot = await this.#api.createSnapshot({
-      fileSystem,
-      createPrograms: [{
-        rootFiles: [this.#entry],
-        compilerOptions: { ...config.options, ...requiredChecks },
-        options: {
-          projectReferences: config.projectReferences,
-          configFileParsingDiagnostics: config.errors,
-        },
-      }],
-    })
-    return { snapshot, id: snapshot.operation.createdPrograms[0].id }
+    return createProject(this.#api, this.#config, this.#entry, fileSystem)
   }
 
   async close(): Promise<void> {
