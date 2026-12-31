@@ -109,7 +109,7 @@ function checkBoundedRead(
 ) {
   if (outcome !== "read" && resultCount !== null) return gap("result-count-mismatch")
   if (outcome !== "read" && !sqlCount) return
-  const keys = bound.kind === "keySet"
+  const keys = bound.kind === "keySet" || bound.kind === "uniqueSet"
   if (keys ? inputCount < bound.minItems || inputCount > bound.maxItems : inputCount !== 1) {
     return gap("input-count-mismatch")
   }
@@ -216,6 +216,9 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (bounded) {
     const error = checkBoundedRead(bounded, outcome, inputCount, sqlCount, resultCount)
     if (error) return error
+    if (bounded.bound.kind === "uniqueSet" && driverCallCount !== null && driverCallCount !== sqlCount) {
+      return gap("driver-count-mismatch")
+    }
   } else if (query && outcome === "read" && (inputCount !== 1 || sqlCount !== 1 && !(grouped && sqlCount === 3))) {
     return { ...gap("incomplete-read"), sqlCount }
   }
@@ -237,9 +240,10 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       if ("kind" in source) return source
       // 有界列表和全局合计没有额外预读行。只在两项都有实测值时比对。
       if (aggregate && observed.rowCount !== null && observed.rowCount > aggregate.limit) return gap("row-count-mismatch")
-      // 即使交付条数缺失，实际读出多行也不能作为 one 成功返回的证据。
-      if ((bounded?.bound.kind === "one" || bounded?.bound.kind === "uniqueOne") &&
-        outcome === "read" && observed.rowCount !== null && observed.rowCount > 1) {
+      // 每个原始键至多匹配一行。即使交付条数缺失，驱动返回的行数也不能超过输入上限。
+      const kind = bounded?.bound.kind
+      if ((kind === "one" || kind === "uniqueOne" || kind === "uniqueSet") &&
+        outcome === "read" && observed.rowCount !== null && observed.rowCount > inputCount) {
         return gap("row-count-mismatch")
       }
       if ((bounded || aggregate) && outcome === "read" && resultCount !== null && observed.rowCount !== null &&

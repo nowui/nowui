@@ -486,6 +486,39 @@ test("键集按原始键数核对，空集零语句，实际语句须与读取�
   assert.equal(read({ statements: [{ ...statement, columns: ["label"] }] }).reason, "projection-mismatch")
 })
 
+test("复合键集合保留原项数与实际绑定成本，空集和筛选缺证分开", () => {
+  const target = {
+    origin: { id: "op", kind: "boundedQuery" },
+    bounded: { bound: { kind: "uniqueSet", minItems: 0, maxItems: 100 }, resultMaxItems: 100 },
+    uses: [
+      { role: "read", field: { name: "id" }, path: "action.projection[0]" },
+      { role: "read", field: { name: "left" }, path: "action.projection[1]" },
+      { role: "read", field: { name: "right" }, path: "action.projection[2]" },
+      { role: "filter", path: "action.bound.keys[0]", input: { name: "left", optional: false } },
+      { role: "filter", path: "action.bound.keys[1]", input: { name: "right", optional: false } },
+    ],
+  }
+  const statement = { kind: "uniqueSet", columns: ["id", "left", "right"], inputIndexes: [], matchedIndexes: [],
+    parameterCount: 6, bindingElementCount: 11, rowCount: 1, conditionIndexes: [0, 1] }
+  const read = (change, sql) => execution(target, "build", {
+    buildId: "build", operationId: "op", traceId: "read", outcome: "read",
+    inputCount: 3, resultCount: 1, sqlCount: 1, driverCallCount: 1, statements: [{ ...statement, ...sql }], ...change,
+  })
+  const observed = read({})
+  const [sql] = observed.statements
+  assert.deepEqual([observed.inputCount, observed.resultCount, sql.parameterCount, sql.bindingElementCount], [3, 1, 6, 11])
+  assert.deepEqual(sql.conditions.applied.map(c => c.index), [0, 1])
+  assert.equal(read({}, { conditionIndexes: [0] }).statements[0].conditions.missingRequired, true)
+  assert.equal(read({}, { conditionIndexes: undefined }).statements[0].conditions.reason, "conditions-unrecorded")
+  assert.equal(read({}, { kind: "keySet" }).reason, "read-stage-mismatch")
+  assert.equal(read({ resultCount: undefined }, { rowCount: 4 }).reason, "row-count-mismatch")
+  const empty = { inputCount: 0, resultCount: 0, sqlCount: 0, driverCallCount: 0, statements: [] }
+  assert.deepEqual(read(empty).statements, [])
+  assert.equal(read({ ...empty, driverCallCount: 1 }).reason, "driver-count-mismatch")
+  assert.equal(read({ inputCount: 0 }).reason, "unexpected-read-count")
+  assert.equal(read({ inputCount: 101 }).reason, "input-count-mismatch")
+})
+
 test("唯一读取逐项核对必需条件，缺证时不补条件或交付数，多行不能证明成功", () => {
   const target = {
     origin: { id: "op", kind: "boundedQuery" },

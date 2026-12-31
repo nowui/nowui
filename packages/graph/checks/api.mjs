@@ -178,7 +178,65 @@ test("唯一读取从比较、输入和模型声明双向追到同一组条件�
       reject(b => delete b.predicate)
       reject(b => b.predicate.fieldId = rowKey.id)
       reject(b => b.predicate.kind = "isNotNull")
+      reject(b => {
+        b.predicate.span.start = b.keys[0].span.end - 1
+        b.predicate.fieldSpan.start = b.predicate.span.start
+      })
     }
+  }
+})
+
+test("复合键集合从同一数组项反查有序键、字段来源和主键行范围", () => {
+  const root = join(sample, "apps/links")
+  const plan = compile(root)
+  const source = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  const { id: operationId, action } = plan.operations.find(op => op.action.bound.kind === "uniqueSet")
+  const { itemsSpan, whereSpan, groupSpan } = action.bound
+  const [op, ...sites] = query(plan, { operationId }, ...[itemsSpan, whereSpan, groupSpan].map(span => ({ span }))).results
+  const { bound, resultMaxItems } = op.bounded
+  assert.deepEqual([bound.items, bound.minItems, bound.maxItems, resultMaxItems], ["items", 0, 100, 100])
+  assert.equal(source(bound.itemsSpan), "input.items")
+  assert.equal(bound.group.kind, "unique")
+  assert.equal(bound.rowKey.name, "linkId")
+  assert.deepEqual(op.uses.map(u => [u.field.name, u.permission]), [
+    ["linkId", "read"], ["sourceId", "read"], ["targetId", "read"], ["linkId", "order"],
+    ["sourceId", "filter"], ["targetId", "filter"],
+  ])
+  const filters = op.uses.filter(use => use.role === "filter")
+  assert.deepEqual(filters.map(use => use.field.id), bound.group.fields.map(member => member.field.id))
+  assert.deepEqual(filters.map(use => use.conditionIndex), [0, 1])
+  assert.equal(source(bound.whereSpan), "input.items.some(item => " + filters.map(u => source(u.span)).join(" && ") + ")")
+  for (const use of filters) {
+    assert.equal(use.input.items, bound.items)
+    assert.equal(use.input.optional, false)
+    assert.equal(source(use.input.sourceSpan), use.field.name)
+    assert.equal(source(use.input.span), "item." + use.field.name)
+    assert.equal(source(use.reference), "row." + use.field.name)
+  }
+  for (const site of sites) {
+    const linked = site.sites.filter(s => s.operation?.id === operationId && s.role === "use")
+    assert.deepEqual(linked.map(s => s.use), filters)
+  }
+  for (const change of [
+    b => b.keys.pop(),
+    b => b.keys.reverse(),
+    b => b.keys[1].input = b.keys[0].input,
+    b => b.keys[1].inputSpan = b.keys[0].inputSpan,
+    b => {
+      const { span, fieldSpan, inputSpan } = b.keys[0]
+      Object.assign(b.keys[1], { span, fieldSpan, inputSpan })
+    },
+    b => b.keys[1].sourceSpan.start = b.keys[0].sourceSpan.end - 1,
+    b => b.itemsSpan.start++,
+    b => b.predicate = {},
+    b => b.maxItems = 101,
+    (_, a) => a.orderBy[0].direction = "desc",
+    (_, a) => a.resultMaxItems = 99,
+  ]) {
+    const copy = structuredClone(plan)
+    const next = copy.operations.find(o => o.id === operationId).action
+    change(next.bound, next)
+    assert.throws(() => new ApiGraph(copy), /唯一读取|复合键集合/)
   }
 })
 
@@ -186,6 +244,9 @@ test("单列外键按完整唯一声明读取，行范围仍用主键，观察�
   await using copy = await mkdtempDisposable(join(target, "single-unique-"))
   const inventory = copyInventory(copy.path, "apps/links")
   const root = join(copy.path, "apps/links")
+  // 单列实验只选原有操作。按完整复合键取集合的操作单独核对原模型。
+  const entry = join(inventory, "links.ts")
+  writeFileSync(entry, read(entry).replace(/^import .*groupLinkWebByKeys.*\n/m, "").replace(", groupLinkWebByKeys", ""))
   const declaration = join(inventory, "model/group-link.ts")
   const get = join(inventory, "api/web/group-link/get.ts")
   writeFileSync(declaration, read(declaration).replace("[fields.sourceId, fields.targetId]", "[fields.sourceId]"))

@@ -1,17 +1,11 @@
-import { count, list, location, record, text } from "./evidence.js"
+import { count, list, location, publicName, record, text } from "./evidence.js"
 import type { ApiUse, model } from "./operation.js"
-
-function publicName(value: unknown) {
-  const name = text(value)
-  if (!name.isWellFormed() || name.includes("\0") || Buffer.byteLength(name) > 63) throw new Error("命令结果名称无效")
-  return name
-}
 
 /** 只描述同一根命令的结果合同。投影与排序保留原字段，不用公开别名反推来源。 */
 export function commandResult(raw: unknown, base: ReturnType<typeof model>, kind: "create" | "command",
   batchMax: number, uses: ApiUse[]) {
   const result = record(raw)
-  const resultName = publicName(result.name)
+  const resultName = publicName(result.name, "命令结果")
   const maxItems = count(result.maxItems)
   if (batchMax < 1 || maxItems < batchMax || maxItems > 100) throw new Error("命令结果容量与原项范围不符")
   const update = kind === "command"
@@ -32,7 +26,7 @@ export function commandResult(raw: unknown, base: ReturnType<typeof model>, kind
   for (const [index, raw] of projection.entries()) {
     const item = record(raw)
     const source = direct(item)
-    const output = publicName(item.name)
+    const output = publicName(item.name, "命令结果")
     if (!expected.delete(source.field.kind) || outputs.has(output) || !update && output !== base.key.name) {
       throw new Error("命令结果的原列或公开名称不符")
     }
