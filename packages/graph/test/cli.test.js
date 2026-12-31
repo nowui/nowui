@@ -25,6 +25,7 @@ test("Lint 与同版编译的诊断一致，Graph 离线从 UTF-16 位置反查�
     'const label = "🚀"',
     "export const pair = [label, label]",
     "const invalid: string = 1",
+    "export const unknown = unresolved",
     'throw new Error("分析时不能执行入口")',
   ].join("\n"))
 
@@ -44,6 +45,21 @@ test("Lint 与同版编译的诊断一致，Graph 离线从 UTF-16 位置反查�
   const binding = answer.output.results[0].bindings[0]
   assert.equal(binding.kind, "reference")
   assert.deepEqual(binding.declaration.span, { file: entry, start: 6, end: 11 })
+  assert.ok(diagnostics.some(d => d.code === "TS2304"))
+  const pair = facts.declarations.find(item => item.name === "pair")
+  const graph = new SourceGraph(facts)
+  const roots = [{ id: pair.id, file: entry }, { id: binding.declaration.id, file: entry }]
+  const [partial, known] = graph.query({ revision, roots }).results
+  assert.equal(partial.scope.status, "incomplete")
+  assert.equal(partial.verifiedZero, false)
+  assert.equal(known.references.length, 2)
+  const report = facts.coverage.find(item => item.file === entry)
+  assert.equal(report.referenceCount, facts.references.length)
+  const revised = { ...report, replaces: report.version, version: report.version + 1 }
+  assert.equal(graph.update(revision, { ...facts, declarations: [], coverage: [revised] }), true)
+  const [old] = graph.query({ revision, roots: [{ ...roots[1], offset: known.offset }] }).results
+  assert.equal(old.reason, "stale-offset")
+  assert.deepEqual(graph.query({ revision, roots }).results[1].references, known.references)
 })
 
 test("同一源码纠正文件漏报，只撤下相关零结果、反查和续页，重新打开后仍一致", async () => {
@@ -71,6 +87,10 @@ test("同一源码纠正文件漏报，只撤下相关零结果、反查和续�
   const refs = facts.references.filter(ref => ref.span.file === "a.ts")
   assert.equal(refs.length, 34)
   assert.deepEqual(refs.find(ref => ref.target === lost.id).span, span)
+  const empty = new SourceGraph(facts).query({ revision, roots: [{ id: lost.id, file: entry }] }).results[0]
+  assert.equal(empty.scope.producer, "@nowui/compiler")
+  assert.equal(empty.scope.status, "checked")
+  assert.equal(empty.verifiedZero, true)
   // 外部校对的固定样本。先故意移除最后一处引用，模拟生产方在首版漏报。
   const report = { producer: "fixture", revision, file: "a.ts", version: 1, status: "checked", referenceCount: 33 }
   const other = { ...report, file: "b.ts" }
@@ -95,7 +115,13 @@ test("同一源码纠正文件漏报，只撤下相关零结果、反查和续�
   assert.deepEqual(query(...resume).map(item => item.reason ?? item), ["stale-offset", last, "stale-offset", "stale-offset"])
   assert.equal(query(lost)[0].reason, "coverage-pending")
   assert.equal(query({ span: oldUse })[0].reason, "coverage-pending")
-  const corrected = { ...report, version: 3, replaces: 2, referenceCount: 34 }
+  const [unscoped] = query({ id: lost.id })
+  assert.equal(unscoped.pending, true)
+  assert.equal(unscoped.verifiedZero, false)
+  const partial = { ...report, version: 3, replaces: 2, status: "incomplete" }
+  assert.equal(update(partial, refs.filter(ref => ref.target !== lost.id)), true)
+  assert.equal(query(lost)[0].verifiedZero, false)
+  const corrected = { ...report, version: 4, replaces: 3, referenceCount: 34 }
   assert.equal(update(corrected, refs), true)
   assert.equal(update(change, []), false)
   const [fixed, binding] = query(lost, { span })

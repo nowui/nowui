@@ -87,7 +87,7 @@ export class Compiler {
         if (!diagnostics.some(item => item.severity === "error")) {
           diagnostics.push(...await checkApplication(project, this.#root, this.#entry))
         }
-        const facts = await readFacts(this.#root, project, revision)
+        const facts = await readFacts(this.#root, project, revision, diagnostics)
         this.#current = next
         this.#published.add(revision)
         return { facts, diagnostics }

@@ -2,6 +2,7 @@ import { relative, sep } from "node:path"
 import {
   getNameOfDeclaration,
   isElementAccessExpression,
+  isExportDeclaration,
   isExportSpecifier,
   isIdentifier,
   isImportSpecifier,
@@ -12,27 +13,32 @@ import {
   type Node,
   type SourceFile,
 } from "typescript/ast"
-import { SymbolFlags, type Project, type Symbol as TypeScriptSymbol } from "typescript/async"
-import type { Declaration, Reference, SourceFacts, SourceSpan } from "./facts.js"
+import { SymbolFlags, type Program, type Project, type Symbol as TypeScriptSymbol } from "typescript/async"
+import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
+import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "./facts.js"
 
 const batchSize = 128
 
-function* names(node: Node): Generator<Node> {
+function* names(node: Node, gap?: () => void): Generator<Node> {
   const parent = node.parent
   if (isIdentifier(node) || isPrivateIdentifier(node)) {
     // 导入和重导出中的 “a as b” 只在别名 b 处记录一次。
     if ((isImportSpecifier(parent) || isExportSpecifier(parent)) && parent.propertyName === node) return
     yield node
-  } else if (isStringLiteral(node) && isElementAccessExpression(parent) && parent.argumentExpression === node) {
+  } else if (isStringLiteral(node) && ((isElementAccessExpression(parent) && parent.argumentExpression === node) ||
+    (isExportSpecifier(parent) && parent.name === node))) {
     yield node
   } else {
-    for (const child of node.childrenIter()) yield* names(child)
+    // 动态下标和批量重导出没有逐项的具名使用位置，仍继续收集已知绑定。
+    if (isElementAccessExpression(node) && !isStringLiteral(node.argumentExpression)) gap?.()
+    if (isExportDeclaration(node) && !node.exportClause) gap?.()
+    for (const child of node.childrenIter()) yield* names(child, gap)
   }
 }
 
-export function* batches(file: SourceFile): Generator<Node[]> {
+export function* batches(file: SourceFile, gap?: () => void): Generator<Node[]> {
   let nodes: Node[] = []
-  for (const node of names(file)) {
+  for (const node of names(file, gap)) {
     nodes.push(node)
     if (nodes.length === batchSize) {
       yield nodes
@@ -55,13 +61,17 @@ function byLocation(a: Declaration, b: Declaration): number {
   return a.span.start - b.span.start || a.span.end - b.span.end
 }
 
+async function excluded(program: Program, name: string) {
+  if (name.includes("/node_modules/")) return true
+  const metadata = await program.getSourceFileMetadata(name)
+  // 官方前端也会把通过 workspace 链接导入的真实模块源码标记为 external。
+  return metadata?.isDefaultLibrary || (metadata?.isFromExternalLibrary && name.endsWith(".d.ts"))
+}
+
 export async function projectFiles(root: string, { program }: Project) {
   const files = new Map<string, { file: string, source: SourceFile }>()
   for (const name of [...await program.getSourceFileNames()].sort()) {
-    if (name.includes("/node_modules/")) continue
-    const metadata = await program.getSourceFileMetadata(name)
-    // 官方前端也会把通过 workspace 链接导入的真实模块源码标记为 external。
-    if (metadata?.isDefaultLibrary || (metadata?.isFromExternalLibrary && name.endsWith(".d.ts"))) continue
+    if (await excluded(program, name)) continue
     const source = await program.getSourceFile(name)
     if (!source) throw new Error(`无法读取本次编译的源码：${name}`)
     const file = relative(root, source.fileName).split(sep).join("/")
@@ -70,15 +80,25 @@ export async function projectFiles(root: string, { program }: Project) {
   return files
 }
 
-export async function readFacts(root: string, project: Project, revision: string): Promise<SourceFacts> {
+interface Targets {
+  declarations: Declaration[]
+  complete: boolean
+}
+
+export async function readFacts(root: string, project: Project, revision: string,
+  diagnostics: readonly Diagnostic[]): Promise<SourceFacts> {
   const { checker } = project
   const files = await projectFiles(root, project)
   const declarations = new Map<string, Declaration>()
   const references: Reference[] = []
+  const coverage: ReferenceCoverage[] = []
+  const errors = new Set(diagnostics.filter(d => d.severity === "error").map(d => d.span?.file))
+  const sources = new Set([...files.values()].map(item => item.file))
+  const globalError = [...errors].some(file => !file || !sources.has(file))
   // 官方 Symbol 和 NodeHandle 只能在本次程序里复用。并发查询共享同一次解析。
-  const cache = new Map<TypeScriptSymbol, Promise<Declaration[]>>()
+  const cache = new Map<TypeScriptSymbol, Promise<Targets>>()
 
-  function targets(symbol: TypeScriptSymbol): Promise<Declaration[]> {
+  function targets(symbol: TypeScriptSymbol): Promise<Targets> {
     let result = cache.get(symbol)
     if (!result) {
       result = resolveSymbol(symbol)
@@ -87,51 +107,73 @@ export async function readFacts(root: string, project: Project, revision: string
     return result
   }
 
-  async function resolveSymbol(symbol: TypeScriptSymbol): Promise<Declaration[]> {
+  async function resolveSymbol(symbol: TypeScriptSymbol): Promise<Targets> {
     if (symbol.flags & SymbolFlags.Alias) {
       const original = await checker.getAliasedSymbol(symbol)
       // 命名空间本身指向整个文件，保留本地名称。访问成员时再定位原声明。
+      if (original === symbol) return { declarations: [], complete: false }
       if (!original.declarations.some(handle => handle.kind === SyntaxKind.SourceFile)) {
         return targets(original)
       }
     }
 
     const result: Declaration[] = []
+    let complete = symbol.declarations.length > 0
     for (const handle of symbol.declarations) {
       const owner = files.get(handle.path)
-      if (!owner) continue
+      // 能确定来自标准库或外部包的声明不属于本次源码索引。
+      if (!owner) {
+        if (!await excluded(project.program, handle.path)) complete = false
+        continue
+      }
       const declaration = await handle.resolve()
       const name = getNameOfDeclaration(declaration)
-      if (!name) continue
+      if (!name) {
+        complete = false
+        continue
+      }
       const location = span(owner.file, name)
       const id = position(location)
       const target = { id, name: name.getText(), span: location }
       declarations.set(id, target)
       result.push(target)
     }
-    return result.sort(byLocation)
+    return { declarations: result.sort(byLocation), complete }
   }
 
   for (const { file, source } of files.values()) {
-    for (const nodes of batches(source)) {
+    let complete = !globalError && !errors.has(file) && !suppressedCheck(source, file)
+    let referenceCount = 0
+    for (const nodes of batches(source, () => { complete = false })) {
       const symbols = await checker.getSymbolAtLocation(nodes)
+      if (symbols.length !== nodes.length) complete = false
       const bindings = await Promise.all(nodes.map(async (node, index) => {
         const symbol = symbols[index]
-        let resolved = symbol ? await targets(symbol) : []
+        const property = symbol && await targets(symbol)
+        let resolved = property
         // { value } 同时定义对象属性并读取外层变量。
         if (isShorthandPropertyAssignment(node.parent)) {
           const value = await checker.getShorthandAssignmentValueSymbol(node.parent)
-          resolved = value ? await targets(value) : []
+          resolved = value && await targets(value)
         }
-        return { location: span(file, node), resolved }
+        if (!property?.complete || !resolved?.complete) complete = false
+        return { location: span(file, node), resolved: resolved?.declarations ?? [] }
       }))
       for (const { location, resolved } of bindings) {
         const id = position(location)
         if (resolved.some(item => item.id === id)) continue
-        for (const item of resolved) references.push({ target: item.id, span: location })
+        for (const item of resolved) {
+          references.push({ target: item.id, span: location })
+          referenceCount++
+        }
       }
     }
+    // 完成遍历不等于已查全。即使有缺口，也保留可定位的引用和本次修订。
+    coverage.push({
+      revision, producer: "@nowui/compiler", file, version: 1, referenceCount,
+      status: complete ? "checked" : "incomplete",
+    })
   }
 
-  return { revision, declarations: [...declarations.values()].sort(byLocation), references }
+  return { revision, declarations: [...declarations.values()].sort(byLocation), references, coverage }
 }
