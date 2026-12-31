@@ -70,3 +70,25 @@ test("同次核对分别检查目标、物理映射、写入与存量，未执�
   assert.equal(inspect(blocked).models[0].newWritesProtected, true)
   assert.equal(inspect(blocked, 1).reason, "admission-conflict")
 })
+
+test("逐条读取只采用记录的条件，缺失、越界和重复都不能证明已筛选", () => {
+  const query = {
+    origin: { id: "op", kind: "query" },
+    uses: [
+      { role: "filter", path: "action.filters[0]" },
+      { role: "filter", path: "action.filters[1]" },
+    ],
+  }
+  const statement = { kind: "page", columns: [], inputIndexes: [], matchedIndexes: [] }
+  const read = indexes => execution(query, "build", {
+    buildId: "build", traceId: "read", operationId: "op", outcome: "read", inputCount: 1,
+    sqlCount: 1, statements: [{ ...statement, conditionIndexes: indexes }],
+  }).statements[0].conditions
+  assert.equal(read([1]).applied[0].path, "action.filters[1]")
+  assert.equal(read([1]).skipped[0].path, "action.filters[0]")
+  assert.equal(read([]).skipped.length, 2)
+  assert.equal(read(undefined).reason, "conditions-unrecorded")
+  for (const invalid of [[1, 1], [2], [-1], ["0"], [0.5]]) {
+    assert.equal(read(invalid).reason, "invalid-condition-index")
+  }
+})

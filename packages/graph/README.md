@@ -43,6 +43,14 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - `execution` 按构建、操作和追踪号核对。statements 的 paths 对应 uses 的 path。inputIndexes 是本次请求的原项下标，matchedIndexes 是核对成功的原项。回滚时即使命中也不能算提交。unknown 仍需核对。sqlCount 只计交给驱动的顶层业务 SQL，库内工作、事务控制和网络往返不在此范围。
 - 反查源码时，把起点换成 `{"span":{"file":"src/main.ts","start":20,"end":24}}`。用同版原文和项目相对路径，按 UTF-16 码元左闭右开定位。没有对应源码时只交付位置，不能借当前文件还原旧代码。
 
+## 从分组结果核对查询工作量
+
+用分组操作的永久身份查询。沿 `grouped.sites.result` 查结果映射，沿 `lookupTotal` 与 `lookupPreview` 查按键取值。用这些 span 反查时，`use` 标出条件、投影、关联键、汇总与排序的源码位置，stages 标出每次使用所属的读取阶段。计数来自合格行集合，求和另有列来源。每组的 limit、itemsName 和 hasMoreName 来自预览声明，独立于父页游标。
+
+执行记录按顺序核对父页 parentPage、页内汇总 groupTotals 和每组预览 groupPreview。一次成功读取只允许父页一条或完整三条。各语句的 execute 指向执行位置。仅据这些记录不能证明驱动往返、实际扫描行数或多个语句使用的数据库快照。
+
+每条读语句的 `conditions` 只按记录中的 conditionIndexes 反查本次采用和跳过的条件。普通页下标对应 filters，分组读取下标对应共享 conditions，均从零开始。缺记录返回 conditions-unrecorded，越界或重复返回 invalid-condition-index。分组语句遗漏必需条件时 missingRequired 为 true。静态条件的常量取自计划，运行记录不需要请求字段值。
+
 ## 核对数据库保护
 
 从获准核对的目标部署记录取 `targetDigest`，提供同版执行记录和运行时输出的核对报告。每行一份 JSON，不混入普通服务日志。
