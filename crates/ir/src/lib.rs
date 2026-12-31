@@ -320,6 +320,9 @@ pub struct InputConstraint {
 pub struct Filter {
     pub input: String,
     pub input_span: SourceSpan,
+    /// where 必填，wherePresent 只在原输入缺项时跳过。能否为 null 由列和输入限制决定。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_constraint: Option<Box<InputConstraint>>,
     pub field: FieldRef,
