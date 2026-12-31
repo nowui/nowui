@@ -1,0 +1,76 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { SourceGraph } from "@nowui/graph"
+
+const field = { id: "field", name: "id", span: { file: "model.ts", start: 6, end: 8 } }
+const local = { id: "local", name: "id", span: { file: "view.ts", start: 8, end: 10 } }
+const read = { file: "view.ts", start: 16, end: 18 }
+
+test("同名声明按身份区分，解构位置同时声明局部变量和读取字段", () => {
+  const facts = {
+    revision: "v1",
+    declarations: [field, local],
+    references: [
+      { target: field.id, span: read },
+      { target: field.id, span: local.span },
+    ],
+  }
+  const graph = new SourceGraph(facts)
+  const answer = graph.query({ revision: "v1", roots: [{ id: field.id }, { span: local.span }, { id: local.id }] })
+  assert.deepEqual(answer, {
+    revision: "v1",
+    coverage: "provided-facts",
+    results: [
+      { kind: "references", declaration: field, references: [local.span, read] },
+      { kind: "bindings", bindings: [
+        { kind: "declaration", declaration: local },
+        { kind: "reference", declaration: field },
+      ] },
+      { kind: "references", declaration: local, references: [] },
+    ],
+  })
+})
+
+test("缺少目标、缺少起点和版本不符分别报告，不猜测同名绑定", () => {
+  const graph = new SourceGraph({
+    revision: "v1", declarations: [local], references: [{ target: field.id, span: read }],
+  })
+  const roots = [{ span: read }, { id: field.id }, { span: field.span }]
+  assert.deepEqual(graph.query({ revision: "v1", roots }).results, [
+    { kind: "bindings", bindings: [{ kind: "missing-declaration", target: field.id }] },
+    { kind: "gap", reason: "declaration-not-found" },
+    { kind: "gap", reason: "span-not-found" },
+  ])
+  assert.deepEqual(graph.query({ revision: "v2", roots }).results,
+    roots.map(() => ({ kind: "gap", reason: "revision-mismatch" })))
+})
+
+test("切换版本同时撤下旧引用和旧绑定，失败或迟到的更新不能覆盖有效版", () => {
+  const v1 = { revision: "v1", declarations: [field], references: [{ target: field.id, span: read }] }
+  const v2 = { revision: "v2", declarations: [field], references: [] }
+  const graph = new SourceGraph(v1)
+  assert.throws(() => graph.update("v1", { ...v2, declarations: [field, field] }), /重复/)
+  assert.equal(graph.update("v1", v2), true)
+  assert.equal(graph.update("v1", { ...v1, revision: "late" }), false)
+  assert.equal(graph.update("v2", { ...v1, revision: "v2" }), false)
+  assert.deepEqual(graph.query({ revision: "v2", roots: [{ id: field.id }, { span: read }] }).results, [
+    { kind: "references", declaration: field, references: [] },
+    { kind: "gap", reason: "span-not-found" },
+  ])
+})
+
+test("限制每批起点和每页结果，按原位置继续读取", () => {
+  const roots = Array.from({ length: 33 }, () => ({ id: field.id }))
+  const references = roots.map((root, i) => ({
+    target: root.id, span: { file: "view.ts", start: i * 3, end: i * 3 + 2 },
+  }))
+  const graph = new SourceGraph({ revision: "v1", declarations: [field], references })
+  assert.throws(() => graph.query({ revision: "v1", roots }), RangeError)
+  const query = (offset) => graph.query({ revision: "v1", roots: [{ id: field.id, offset }] }).results[0]
+  const first = query(0)
+  assert.equal(first.nextOffset, 32)
+  const last = query(first.nextOffset)
+  assert.equal(last.nextOffset, undefined)
+  assert.deepEqual([...first.references, ...last.references], references.map(ref => ref.span))
+  assert.throws(() => query(-1), RangeError)
+})
