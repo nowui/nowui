@@ -90,11 +90,24 @@ pub fn response<'a>(
     Ok(row)
 }
 
+pub fn check_error(code: &str) -> std::result::Result<(), &'static str> {
+    if !nowui_ir::valid_declared_error(code) {
+        return Err(
+            "错误码须以大写英文字母开头，仅含大写英文字母、数字或下划线，最多 63 字节且不能占用框架错误码",
+        );
+    }
+    Ok(())
+}
+
 pub fn compile(
     catalog: &Catalog,
     op: &input::Operation,
     q: &input::GroupedQuery,
 ) -> Result<GroupedQuery> {
+    check_error(&q.missing_error).map_err(|reason| {
+        error(&q.missing_error_span, reason)
+            .suggest("请在 errors 和 api.fail 中使用同一个未被框架保留的错误码。")
+    })?;
     let parent = catalog.model(&q.model, &op.execute)?;
     let child = catalog.model(&q.foreign_key.model, &q.foreign_key.span)?;
     check_child(parent, child, q)?;

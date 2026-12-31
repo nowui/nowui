@@ -166,5 +166,10 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
     model::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     constraint::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     command_result::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
+    for op in &plan.operations {
+        if let nowui_ir::Action::GroupedQuery(group) = &op.action {
+            grouped::check_error(&group.missing_error)?;
+        }
+    }
     Ok(plan)
 }
