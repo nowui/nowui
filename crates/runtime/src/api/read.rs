@@ -17,7 +17,7 @@ use super::{
     filter::RowFilters,
     input::{self, Object},
     model,
-    output::ReadBudget,
+    output::{self, ReadBudget},
     primary_key,
     trace::Statement,
 };
@@ -316,6 +316,7 @@ impl Api {
         }
         trace.rows(returned);
         conn.release();
+        output::check_scalars(&self.plan, &query.projection, list.iter())?;
         let total = total.ok_or(Error::Database)?;
         Ok(json!({"list":list,"total":total.to_string()}))
     }

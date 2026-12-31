@@ -173,19 +173,37 @@ pub struct Bindings {
 }
 
 // 只把显式的可空值绑定为 SQL NULL，错误类型或解析失败不能丢成空值。
-fn parse_strings<T>(
+fn parse_values<T>(
     field: &Field,
     values: &[&Value],
-    parse: impl Fn(&str) -> Result<T>,
+    parse: impl Fn(&Value) -> Result<T>,
 ) -> Result<Vec<Option<T>>> {
     values
         .iter()
         .map(|value| match value {
             Value::Null if field.nullable => Ok(None),
-            Value::String(text) => parse(text).map(Some),
-            _ => Err(Error::Input),
+            _ => parse(value).map(Some),
         })
         .collect()
+}
+
+fn parse_strings<T>(
+    field: &Field,
+    values: &[&Value],
+    parse: impl Fn(&str) -> Result<T>,
+) -> Result<Vec<Option<T>>> {
+    parse_values(field, values, |value| {
+        parse(value.as_str().ok_or(Error::Input)?)
+    })
+}
+
+fn integer_parameter(field: &Field, value: &Value) -> Result<i64> {
+    let n = value.as_i64().ok_or(Error::Input)?;
+    match field.kind {
+        FieldKind::Integer if input::integer_range(field).contains(&n) => Ok(n),
+        FieldKind::Version if n > 0 => Ok(n),
+        _ => Err(Error::Input),
+    }
 }
 
 impl Bindings {
@@ -224,8 +242,8 @@ impl Bindings {
             (FieldKind::PrimaryKey | FieldKind::Reference, String(s)) => {
                 self.push(input::key(&s)?, Type::UUID)
             }
-            (FieldKind::Integer | FieldKind::Version, Number(n)) => {
-                self.push(n.as_i64().ok_or(Error::Input)?, Type::INT8)
+            (FieldKind::Integer | FieldKind::Version, n @ Number(_)) => {
+                self.push(integer_parameter(field, &n)?, Type::INT8)
             }
             (FieldKind::Int64, String(s)) => self.push(input::int64(&s)?, Type::INT8),
             (FieldKind::Boolean, Bool(b)) => self.push(b, Type::BOOL),
@@ -253,11 +271,11 @@ impl Bindings {
                 self.push_array(ids, Type::UUID_ARRAY)
             }
             FieldKind::Integer | FieldKind::Version => self.push_array(
-                values.iter().map(|v| v.as_i64()).collect::<Vec<_>>(),
+                parse_values(field, values, |value| integer_parameter(field, value))?,
                 Type::INT8_ARRAY,
             ),
             FieldKind::Boolean => self.push_array(
-                values.iter().map(|v| v.as_bool()).collect::<Vec<_>>(),
+                parse_values(field, values, |value| value.as_bool().ok_or(Error::Input))?,
                 Type::BOOL_ARRAY,
             ),
             FieldKind::DateOnly => self.push_array(

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use nowui_ir::{Action, Field, FieldKind, MAX_SAFE_INTEGER};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -129,6 +130,16 @@ pub fn integer(raw: &RawValue) -> Result<i64> {
         .ok_or(Error::Input)
 }
 
+// 计划装入时拒绝空交集。建表、输入、驱动绑定和投影回读都使用同一范围。
+pub(super) fn integer_range(field: &Field) -> RangeInclusive<i64> {
+    let min = field
+        .min
+        .unwrap_or(-MAX_SAFE_INTEGER)
+        .max(-MAX_SAFE_INTEGER);
+    let max = field.max.unwrap_or(MAX_SAFE_INTEGER).min(MAX_SAFE_INTEGER);
+    min..=max
+}
+
 // 十进制字符串必须能按原文往返，拒绝正号、前导零和负零。
 pub(super) fn int64(text: &str) -> Result<i64> {
     text.parse::<i64>()
@@ -171,7 +182,7 @@ pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
     match field.kind {
         FieldKind::Integer => {
             let n = integer(raw)?;
-            if field.min.is_some_and(|m| n < m) {
+            if !integer_range(field).contains(&n) {
                 return Err(Error::Input);
             }
             Ok(n.into())
@@ -274,7 +285,10 @@ mod tests {
         assert!(object(r#"{"name":1,"\u006eame":2}"#).is_err());
         for raw in [
             "1.0000000000000001",
+            "9007199254740990.1",
+            "1e-400",
             "9007199254740992",
+            "-9007199254740992",
             "1e999",
             "null",
             "true",

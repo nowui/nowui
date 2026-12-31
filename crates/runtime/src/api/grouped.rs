@@ -398,6 +398,16 @@ impl Api {
             admission.check(trace)?;
             sql.previews(&tx, q, ids, &mut groups, trace, &mut budget)
                 .await?;
+            output::check_scalars(
+                &self.plan,
+                &q.projection,
+                parents.iter().map(|(_, row)| row),
+            )?;
+            output::check_scalars(
+                &self.plan,
+                &q.preview.projection,
+                groups.values().flat_map(|group| group.items.iter()),
+            )?;
             for (id, parent) in parents {
                 let group = groups.remove(&id).ok_or_else(|| missing(q))?;
                 list.push(group.assemble(q, parent)?);
