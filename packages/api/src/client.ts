@@ -1,6 +1,7 @@
 import type { CalendarKind, calendarDecoder } from "./calendar.js"
+import type { decodeDecimal } from "./decimal.js"
 import { checkSize, readResponse } from "./json.js"
-import { booleanValue, data, integer, invalid, key, plain, text } from "./wire.js"
+import { booleanValue, currency, data, integer, invalid, key, plain, text } from "./wire.js"
 
 export type Filter = { name: string, optional: true, nullable: false } & (
   | { kind: "boolean" }
@@ -20,7 +21,8 @@ export type Input =
   | { kind: "uuidArray", name: string, minItems: number, maxItems: number }
 
 export type Field = { name: string, nullable: boolean } & (
-  | { kind: "uuid" | "version" | "boolean" | CalendarKind }
+  | { kind: "uuid" | "version" | "boolean" | "currency" | CalendarKind }
+  | { kind: "decimal", precision: number, scale: number, currency?: string }
   | { kind: "enum", values: string[] }
   | { kind: "int64", min: "-9223372036854775808" }
   | { kind: "integer", min: number, max?: number }
@@ -105,9 +107,9 @@ function int64(value: unknown, name: string, min: bigint) {
   return number
 }
 
-type CalendarDecoder = ReturnType<typeof calendarDecoder>
+type Decoders = { calendar?: ReturnType<typeof calendarDecoder>, decimal?: typeof decodeDecimal }
 
-function scalar(field: Field, value: unknown, calendar?: CalendarDecoder) {
+function scalar(field: Field, value: unknown, decoders: Decoders) {
   if (value === null && field.nullable) return null
   switch (field.kind) {
     case "uuid": return key(value, field.name)
@@ -117,31 +119,35 @@ function scalar(field: Field, value: unknown, calendar?: CalendarDecoder) {
     case "int64": return int64(value, field.name, BigInt(field.min))
     case "integer": return integer(value, field.name, field.min, field.max)
     case "boolean": return booleanValue(value, field.name)
+    case "currency": return currency(value, field.name)
+    case "decimal":
+      if (!decoders.decimal) invalid(field.name, "缺少小数解码器")
+      return decoders.decimal(field, value, field.name)
     case "text": return text(value, field.name, field.maxLength)
     case "version": return int64(value, field.name, 1n)
     case "dateOnly":
     case "timeOnly":
     case "localDateTime":
     case "instant":
-      if (!calendar) invalid(field.name, "缺少日期时间解码器")
-      return calendar(field.kind, value, field.name)
+      if (!decoders.calendar) invalid(field.name, "缺少日期时间解码器")
+      return decoders.calendar(field.kind, value, field.name)
   }
 }
 
-function row(fields: Field[], value: unknown, calendar?: CalendarDecoder) {
+function row(fields: Field[], value: unknown, decoders: Decoders) {
   plain(value, "row")
   if (Object.keys(value).length !== fields.length) invalid("row", "字段不符")
   const result: Record<string, unknown> = {}
-  for (const field of fields) result[field.name] = scalar(field, data(value, field.name, field.name), calendar)
+  for (const field of fields) result[field.name] = scalar(field, data(value, field.name, field.name), decoders)
   return Object.freeze(result)
 }
 
-function decode(output: Output, body: unknown, page: PageRange | undefined, calendar?: CalendarDecoder) {
+function decode(output: Output, body: unknown, page: PageRange | undefined, decoders: Decoders) {
   plain(body, "output")
   if (Object.keys(body).length !== (output.kind === "page" ? 2 : 1)) invalid("output", "字段不符")
   const value = data(body, output.name, "output")
   if (output.kind === "nullableObject") {
-    return Object.freeze({ [output.name]: value === null ? null : row(output.fields, value, calendar) })
+    return Object.freeze({ [output.name]: value === null ? null : row(output.fields, value, decoders) })
   }
   if (!Array.isArray(value) || value.length > output.maxItems) invalid(output.name, "结果条数越界")
   let total: bigint | undefined
@@ -152,7 +158,7 @@ function decode(output: Output, body: unknown, page: PageRange | undefined, cale
     const count = remaining < page.size ? remaining : page.size
     if (BigInt(value.length) !== count) invalid(output.name, "本页行数与总数不符")
   }
-  const list = Object.freeze(value.map(item => row(output.fields, item, calendar)))
+  const list = Object.freeze(value.map(item => row(output.fields, item, decoders)))
   return total === undefined ? Object.freeze({ [output.name]: list }) : Object.freeze({ list, total })
 }
 
@@ -169,7 +175,7 @@ function isPublicCode(code: string): code is keyof typeof errors {
 }
 
 // 生成入口在模块初始化时绑定一次。操作只按本实例的对象身份查找。
-export function createClient(buildId: string, send: Send, calendar?: CalendarDecoder) {
+export function createClient(buildId: string, send: Send, decoders: Decoders = {}) {
   if (typeof send !== "function") throw new RequestError("FORBIDDEN")
   const queries = new WeakMap<object, Query>()
   function operation(query: Query) {
@@ -191,7 +197,7 @@ export function createClient(buildId: string, send: Send, calendar?: CalendarDec
     try {
       const response = await send(query.operationId, buildId, encoded.body)
       const body = await readResponse(response)
-      if (response.status === 200) return decode(query.output, body, encoded.page, calendar)
+      if (response.status === 200) return decode(query.output, body, encoded.page, decoders)
       error = rejected(response.status, body)
     } catch {
       throw new RequestError("EXECUTION_FAILED")

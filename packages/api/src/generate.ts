@@ -8,7 +8,8 @@ import { maxBytes } from "./json.js"
 
 type Candidate = ReturnType<typeof candidate>
 const types = {
-  uuid: "string", text: "string", integer: "number", boolean: "boolean", version: "bigint", int64: "bigint"
+  uuid: "string", text: "string", integer: "number", boolean: "boolean", version: "bigint", int64: "bigint",
+  currency: "string", decimal: 'import("@nowui/core").Decimal'
 }
 
 function inputType(input: Input) {
@@ -67,17 +68,25 @@ ${members.join("\n")}
 `
 }
 
-function entry({ context, operations }: Candidate, calendar: CalendarKind[]) {
+function entry({ context, operations }: Candidate, calendar: CalendarKind[], decimal: boolean) {
   const members = operations.map(({ name, ...query }, index) =>
     `const op${index} = client.operation(${JSON.stringify(query)})\nexport { op${index} as ${name} }`)
-  const imports = calendar.map(kind => calendarNames[kind])
-  const bindings = calendar.map(kind => kind + ": " + calendarNames[kind])
-  const calendarImport = calendar.length ? `import { ${imports.join(", ")} } from "@nowui/core"
-import { calendarDecoder } from "./calendar.js"
-` : ""
-  const decoder = calendar.length ? `, calendarDecoder({ ${bindings.join(", ")} })` : ""
-  return `${calendarImport}import { bind } from "@nowui/api-host"
+  const imports = []
+  const decoders = []
+  if (calendar.length) {
+    const names = calendar.map(kind => calendarNames[kind])
+    const bindings = calendar.map(kind => kind + ": " + calendarNames[kind])
+    imports.push(`import { ${names.join(", ")} } from "@nowui/core"`, 'import { calendarDecoder } from "./calendar.js"')
+    decoders.push(`calendar: calendarDecoder({ ${bindings.join(", ")} })`)
+  }
+  if (decimal) {
+    imports.push('import { decodeDecimal } from "./decimal.js"')
+    decoders.push("decimal: decodeDecimal")
+  }
+  const decoder = decoders.length ? `, { ${decoders.join(", ")} }` : ""
+  return `import { bind } from "@nowui/api-host"
 import { createClient } from "./client.js"
+${imports.join("\n")}
 
 const context = Object.freeze(${JSON.stringify(context)})
 const client = createClient(context.buildId, bind(context)${decoder})
@@ -114,15 +123,18 @@ async function generate(source: string, destination: string) {
   })) throw new Error("目标已存在，请为新候选使用独立目录")
 
   const calendar = new Set<CalendarKind>()
+  let decimal = false
   for (const { output } of projection.operations) {
-    for (const { kind } of output.fields) if (isCalendarKind(kind)) calendar.add(kind)
+    for (const { kind } of output.fields) {
+      if (isCalendarKind(kind)) calendar.add(kind)
+      if (kind === "decimal") decimal = true
+    }
   }
   const peers: Record<string, string> = { "@nowui/api-host": "0.0.1" }
   const files = ["client.js", "wire.js", "json.js"]
-  if (calendar.size) {
-    peers["@nowui/core"] = "0.0.1"
-    files.push("calendar.js")
-  }
+  if (calendar.size || decimal) peers["@nowui/core"] = "0.0.1"
+  if (calendar.size) files.push("calendar.js")
+  if (decimal) files.push("decimal.js")
   const manifest = {
     name: "@project/api", version: "0.0.1", private: true, type: "module",
     exports: { ".": { types: "./index.d.ts", import: "./index.js" } },
@@ -138,7 +150,7 @@ async function generate(source: string, destination: string) {
   const temp = await mkdtemp(join(dirname(output), ".nowui-api-"))
   try {
     await writeFile(join(temp, "package.json"), JSON.stringify(manifest, null, 2) + "\n")
-    await writeFile(join(temp, "index.js"), entry(projection, [...calendar]))
+    await writeFile(join(temp, "index.js"), entry(projection, [...calendar], decimal))
     await writeFile(join(temp, "index.d.ts"), declarations(projection))
     await writeFile(join(temp, "api-map.json"), JSON.stringify(mapping, null, 2) + "\n")
     await writeFile(join(temp, "README.md"), examples(projection))
