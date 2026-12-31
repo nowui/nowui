@@ -113,13 +113,18 @@ impl<'a> Update<'a> {
         })
     }
 
-    fn groups(&self, cmd: &Command, grant: &Grant, items: &[&str]) -> Result<Groups> {
+    fn groups(
+        &self,
+        cmd: &Command,
+        grant: &Grant,
+        items: &[&str],
+        trace: &mut Trace,
+    ) -> Result<Groups> {
         let allowed = grant.keys(self.model)?;
         allow(&grant.filter, self.model, self.key)?;
         allow(&grant.filter, self.model, self.version)?;
         let mut seen = HashSet::new();
-        let mut groups = Groups::new();
-        for (index, raw) in items.iter().enumerate() {
+        let mut prepare = |index, raw: &str| {
             let input::Object(mut row) = input::object(raw)?;
             let key = input::value(self.key, row.remove(&cmd.key.input).ok_or(Error::Input)?)?;
             let key = input::key(key.as_str().ok_or(Error::Input)?)?;
@@ -150,12 +155,18 @@ impl<'a> Update<'a> {
             if mask.is_empty() || !row.is_empty() {
                 return Err(Error::Input);
             }
-            groups.entry(mask).or_default().push(Change {
+            let change = Change {
                 index,
                 key,
                 version,
                 values,
-            });
+            };
+            Ok((mask, change))
+        };
+        let mut groups = Groups::new();
+        for (index, raw) in items.iter().enumerate() {
+            let (mask, change) = prepare(index, raw).inspect_err(|e| trace.item_error(index, e))?;
+            groups.entry(mask).or_default().push(change);
             if groups.len() > MAX_GROUPS {
                 return Err(Error::Limit);
             }
@@ -257,9 +268,15 @@ impl Write {
 }
 
 impl Api {
-    pub(super) fn updates(&self, cmd: &Command, grant: &Grant, items: &[&str]) -> Result<Batch> {
+    pub(super) fn updates(
+        &self,
+        cmd: &Command,
+        grant: &Grant,
+        items: &[&str],
+        trace: &mut Trace,
+    ) -> Result<Batch> {
         let update = Update::new(model(&self.plan, &cmd.model)?, cmd)?;
-        let groups = update.groups(cmd, grant, items)?;
+        let groups = update.groups(cmd, grant, items, trace)?;
         let currency = update.currency_read(grant, &groups)?;
         let mut writes = Vec::new();
         for (mask, mut changes) in groups {

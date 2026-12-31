@@ -134,18 +134,12 @@ impl Api {
         if body.len() > self.plan.max_request_bytes as usize || body.len() > MAX_REQUEST_BYTES {
             return Err(Error::Limit);
         }
-        let rows = input::split(
+        let request = input::split(
             &operation.action,
             std::str::from_utf8(body).map_err(|_| Error::Input)?,
+            trace,
         )?;
-        // 创建和有界读取在展开原始输入时计数，不能把外层对象当作一项。
-        if !matches!(
-            operation.action,
-            Action::Create(_) | Action::BoundedQuery(_)
-        ) {
-            trace.input_count = rows.len();
-        }
-        let work = self.budget.run(&rows, |rows| async {
+        let work = self.budget.run(&request.rows, |rows| async {
             let admission = self.authorize(operation, trace).await?;
             let (page, result_field) = match &operation.action {
                 Action::BoundedQuery(query) => (
@@ -167,8 +161,9 @@ impl Api {
                     self.page(query, grant, rows[0], &admission, trace).await?,
                     "list",
                 ),
-                Action::Command(command) => {
-                    let batch = self.updates(command, grant, rows)?;
+                Action::Command(_) | Action::VariantCommand(_) => {
+                    let command = request.update.ok_or(Error::Plan)?;
+                    let batch = self.updates(command, grant, rows, trace)?;
                     return self.write(batch, None, &admission, trace).await;
                 }
                 Action::Delete(command) => {

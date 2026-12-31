@@ -333,6 +333,10 @@ impl Api {
                         || self.write_blocked(&blocked, &c.child.model)
                 }
                 Action::Command(c) => self.write_blocked(&blocked, &c.model),
+                Action::VariantCommand(v) => v
+                    .branches
+                    .iter()
+                    .any(|branch| self.write_blocked(&blocked, &branch.command.model)),
                 Action::Delete(c) => self.write_blocked(&blocked, &c.model),
             })
             .map(|o| o.id.clone())

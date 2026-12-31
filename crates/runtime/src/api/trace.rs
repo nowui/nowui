@@ -1,4 +1,4 @@
-use super::{admission::Failure, db::Bindings};
+use super::{Error, admission::Failure, db::Bindings};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -13,6 +13,12 @@ pub struct Trace {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) protection_failure: Option<Failure>,
     pub input_count: usize,
+    /// 同版互斥命令的分支下标。未知或缺失的判别值不能推断为 else。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_index: Option<usize>,
+    /// 仅在已定位分支内的原项输入错误时记录，不能由未命中或权限拒绝反推。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invalid_input_index: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_paths: Option<Vec<Vec<usize>>>,
     pub sql_count: usize,
@@ -140,6 +146,8 @@ impl Trace {
             verification: Verification::NotReached,
             protection_failure: None,
             input_count: 0,
+            branch_index: None,
+            invalid_input_index: None,
             input_paths: None,
             sql_count: 0,
             driver_call_count: 0,
@@ -154,6 +162,12 @@ impl Trace {
     pub(super) fn record(&mut self, statement: Statement) {
         self.statements.push(statement);
         self.sql_count = self.statements.len();
+    }
+
+    pub(super) fn item_error(&mut self, index: usize, error: &Error) {
+        if self.branch_index.is_some() && *error == Error::Input {
+            self.invalid_input_index = Some(index);
+        }
     }
 
     // 流须正常读完才有完整行数。中断时缺失，不能当作返回零行。
@@ -206,6 +220,24 @@ mod tests {
         assert_eq!(record["protectionFailure"], "guardUnconfirmed");
         assert_eq!(record["outcome"], "failed");
         assert!(record.get("resultCount").is_none());
+    }
+
+    #[test]
+    fn only_invalid_items_in_a_known_branch_get_an_index() {
+        let mut trace = Trace::start("build", "operation");
+        trace.item_error(0, &Error::Input);
+        let unknown = serde_json::to_value(&trace).unwrap();
+        assert!(unknown.get("branchIndex").is_none());
+        assert!(unknown.get("invalidInputIndex").is_none());
+
+        trace.branch_index = Some(0);
+        trace.item_error(0, &Error::Forbidden);
+        trace.item_error(1, &Error::Conflict);
+        assert!(trace.invalid_input_index.is_none());
+        trace.item_error(1, &Error::Input);
+        let rejected = serde_json::to_value(&trace).unwrap();
+        assert_eq!(rejected["branchIndex"], 0);
+        assert_eq!(rejected["invalidInputIndex"], 1);
     }
 
     #[test]

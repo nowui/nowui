@@ -2,11 +2,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::RangeInclusive;
 
-use nowui_ir::{Action, Field, FieldKind, InputConstraint, MAX_SAFE_INTEGER};
+use nowui_ir::{
+    Action, Command, Field, FieldKind, InputConstraint, MAX_SAFE_INTEGER, VariantCommand,
+};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
 
-use super::{Error, Result, calendar, decimal};
+use super::{Error, Result, Trace, calendar, decimal};
 
 pub const MAX_ITEMS: usize = 100;
 
@@ -73,18 +75,72 @@ impl<'de> Deserialize<'de> for Items<'de> {
     }
 }
 
-pub fn split<'a>(action: &Action, body: &'a str) -> Result<Vec<&'a str>> {
-    let (name, min, max) = match action {
-        Action::Command(c) => (&c.items, c.min_items, c.max_items),
-        Action::Create(c) => (&c.parent.items, c.parent.min_items, c.parent.max_items),
-        Action::Delete(c) => (&c.items, c.min_items, c.max_items),
+pub(super) struct Request<'a, 'p> {
+    pub rows: Vec<&'a str>,
+    pub update: Option<&'p Command>,
+}
+
+// 按判别值只选择一次。先留存已确认的分支位置，再检查该支的整个数组。
+fn variant<'a, 'p>(
+    spec: &'p VariantCommand,
+    body: &'a str,
+    trace: &mut Trace,
+) -> Result<Request<'a, 'p>> {
+    let Object(root) = object(body)?;
+    let source = root.get(&spec.source).ok_or(Error::Input)?;
+    let Object(fields) = object(source.get())?;
+    let tag = string(fields.get(&spec.tag).ok_or(Error::Input)?)?;
+    let (index, branch) = spec
+        .branches
+        .iter()
+        .enumerate()
+        .find(|(_, branch)| branch.name == tag)
+        .ok_or(Error::Input)?;
+    trace.branch_index = Some(index);
+    if root.len() != 1 || fields.len() != 2 {
+        return Err(Error::Input);
+    }
+    let cmd = &branch.command;
+    let items = Items::parse(fields.get(&cmd.items).ok_or(Error::Input)?)?;
+    trace.input_count = items.count;
+    Ok(Request {
+        rows: items.checked(cmd.min_items, cmd.max_items)?,
+        update: Some(cmd),
+    })
+}
+
+pub(super) fn split<'a, 'p>(
+    action: &'p Action,
+    body: &'a str,
+    trace: &mut Trace,
+) -> Result<Request<'a, 'p>> {
+    let mut update = None;
+    let rows = match action {
+        Action::VariantCommand(spec) => return variant(spec, body, trace),
+        Action::Command(c) => {
+            update = Some(c);
+            direct(body, &c.items, c.min_items, c.max_items)?
+        }
+        Action::Create(c) => direct(
+            body,
+            &c.parent.items,
+            c.parent.min_items,
+            c.parent.max_items,
+        )?,
+        Action::Delete(c) => direct(body, &c.items, c.min_items, c.max_items)?,
         Action::Query(_)
         | Action::GroupedQuery(_)
         | Action::BoundedQuery(_)
-        | Action::AggregateQuery(_) => {
-            return Ok(vec![body]);
-        }
+        | Action::AggregateQuery(_) => vec![body],
     };
+    // 创建和有界读取在展开原始输入时计数，不能把外层对象当作一项。
+    if !matches!(action, Action::Create(_) | Action::BoundedQuery(_)) {
+        trace.input_count = rows.len();
+    }
+    Ok(Request { rows, update })
+}
+
+fn direct<'a>(body: &'a str, name: &str, min: u32, max: u32) -> Result<Vec<&'a str>> {
     let Object(fields) = object(body)?;
     let raw = fields
         .get(name)
