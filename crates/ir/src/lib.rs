@@ -110,6 +110,9 @@ pub struct Field {
     /// 仅枚举字段声明合法键，按当前源码顺序记录。跨版本按键集合比较。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enum_values: Vec<EnumValue>,
+    /// 仅精确小数声明总位数、小数位数及可选的币种来源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal: Option<DecimalSpec>,
     /// reference 指向的模型名。
     pub references: Option<String>,
     pub nullable: bool,
@@ -128,6 +131,26 @@ pub struct EnumValue {
     pub span: SourceSpan,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecimalSpec {
+    /// 总位数 1 至 1000，整数部分最多占 precision - scale 位。
+    pub precision: u16,
+    /// 固定小数位数，范围为 0 至 precision。
+    pub scale: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<CurrencyRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CurrencyRef {
+    /// 同一模型的币种字段永久身份。
+    pub field_id: String,
+    /// 声明中 currency 对应的完整字符串字面量。
+    pub span: SourceSpan,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FieldKind {
@@ -139,6 +162,8 @@ pub enum FieldKind {
     Enum,
     /// 有符号 64 位整数，传输使用十进制字符串。
     Int64,
+    Decimal,
+    Currency,
     /// 日历日期 YYYY-MM-DD，年份 0001 至 9999。
     DateOnly,
     /// 当日钟点 HH:mm:ss.ffffff，不含日期和时区。
