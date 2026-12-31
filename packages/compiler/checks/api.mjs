@@ -1539,8 +1539,8 @@ test("普通更新与回执声明分开比较，计划缺失恢复字段时不�
   assert.match(result.stderr, /missing field .*recovery/)
 })
 
-function lockedDelete(t) {
-  const copy = copyProject(t)
+function lockedDelete(t, extra = []) {
+  const copy = copyProject(t, extra)
   cpSync(join(sample, "apps/links/src/main.ts"), join(copy, "src/main.ts"))
   const file = "modules/inventory/api/web/group-link/delete.ts"
   const path = join(copy, file)
@@ -1576,6 +1576,142 @@ export const removeLinks = api.command({
 function withoutDeleteLock(source) {
   return source.replace(/^import .*locks\.js"\n|^  sourceId: .*\n|^  locks: .*\n/gm, "").replace(", locked", "")
 }
+
+function lockedService(t) {
+  const direct = lockedDelete(t, ["modules/reader"])
+  const { copy } = direct
+  symlinkSync(join(copy, "modules/reader"), join(copy, "node_modules/@sample/reader"), "junction")
+  const manifest = join(copy, "modules/inventory/package.json")
+  const inventory = JSON.parse(readFileSync(manifest))
+  inventory.exports["./locks"] = "./locks.ts"
+  inventory.exports["./service/links"] = "./service/links.ts"
+  writeFileSync(manifest, JSON.stringify(inventory))
+  const app = JSON.parse(readFileSync(join(copy, "package.json")))
+  app.dependencies["@sample/reader"] = "workspace:0.0.1"
+  writeFileSync(join(copy, "package.json"), JSON.stringify(app))
+  const main = join(copy, "src/main.ts")
+  writeFileSync(main, 'import { readerLinks } from "@sample/reader/api"\n' +
+    readFileSync(main, "utf8").replace("[inventoryLinks]", "[inventoryLinks, readerLinks]"))
+  const provider = "modules/inventory/service/links.ts"
+  const caller = "modules/reader/api/web/remove.ts"
+  writeFileSync(join(copy, provider), `import { db, Field, type Locked, Request } from "@nowui/api"
+import { groupLock } from "../locks.js"
+import { GroupLink } from "../model/group-link.js"
+class LinkRow extends Request({
+  linkId: GroupLink.fields.linkId, version: GroupLink.fields.version, sourceId: GroupLink.fields.sourceId
+}) {}
+export class LinkInput extends Request({ items: Field.array(LinkRow, { minItems: 1 }) }) {}
+/** @nowuiId 7b423db3-741c-468f-87d8-8112d5e92ded */
+export function erase(input: LinkInput, held: Locked<typeof groupLock>): void {
+  db.delete(GroupLink, input.items)
+    .where((item, row) => row.linkId === item.linkId && row.version === item.version).execute()
+}`)
+  writeFileSync(join(copy, caller), `import { api } from "@nowui/api"
+import { groupLock as resource } from "@sample/inventory/locks"
+import { erase as remove, LinkInput } from "@sample/inventory/service/links"
+/** @nowuiId 214037b3-d3e6-4805-8bf3-452a328d4e7f */
+export const removeByService = api.command({
+  request: LinkInput,
+  locks: { groups: input => resource.exclusive(input.items.map(item => ({ groupId: item.sourceId }))) },
+  execute(input, locked) { remove(input, locked.groups) }
+})`)
+  writeFileSync(join(copy, "modules/reader/api.ts"), `import { api } from "@nowui/api"
+import { removeByService } from "./api/web/remove.js"
+export const readerLinks = api.operations([removeByService])`)
+  return { copy, direct, caller, provider, baseline: plan(copy) }
+}
+
+test("跨包带锁删除保留两个根与同一提供方，普通删除不能绕过服务要求的保护", t => {
+  const { copy, direct, provider, caller, baseline } = lockedService(t)
+  const [local, remote] = baseline.operations
+  const [hop] = remote.serviceCalls
+  const fragment = s => readFileSync(resolve(copy, s.file), "utf8").slice(s.start, s.end)
+  assert.equal(remote.serviceCalls.length, 1)
+  assert.notEqual(remote.moduleId, local.moduleId)
+  assert.equal(hop.moduleId, local.moduleId)
+  assert.equal(hop.lock.lockId, local.action.lock.id)
+  assert.equal(hop.lock.slot, remote.action.lock.slot)
+  assert.deepEqual([hop.call, hop.argument, hop.lock.argument, hop.declaration, hop.parameter,
+    hop.lock.parameter, hop.lock.typeSpan, remote.action.lock.foreignKey.span, remote.execute].map(fragment),
+    ["remove(input, locked.groups)", "input", "locked.groups", "erase", "input", "held", "groupLock", "sourceId", "execute"])
+  const selection = { operationId: remote.id, kind: "command", input: ["items.linkId", "items.version", "items.sourceId"], output: [] }
+  candidate(t, baseline, approval(baseline, [selection]), /参数锁/)
+  const file = join(copy, provider)
+  const original = readFileSync(file, "utf8")
+  writeFileSync(file, original.replace("held:", "protectedGroups:"))
+  assert.deepEqual(changes(copy, baseline, plan(copy)), [])
+  writeFileSync(file, original.replace(hop.serviceId, "663b235e-dc2d-4a94-94f2-9d063c45230b"))
+  const delta = changes(copy, baseline, plan(copy)).filter(c => c.id === remote.id)
+  assert.deepEqual(delta.map(c => c.aspect), ["serviceCalls"])
+  writeFileSync(direct.path, withoutDeleteLock(direct.source))
+  const [conflict] = failure(copy, "source").diagnostics
+  assert.equal(conflict.span.file, direct.file)
+  assert.deepEqual(conflict.related[0].span, remote.span)
+
+  // 两个独立入口可以引用同一真实服务声明。
+  writeFileSync(direct.path, direct.source)
+  writeFileSync(file, original)
+  const root = readFileSync(join(copy, caller), "utf8")
+  const second = root.slice(root.indexOf("/** @nowuiId"))
+    .replace(remote.id, "8de6cf7c-1aca-494b-89e8-33ec0197170b").replace("removeByService", "removeAgain")
+  writeFileSync(join(copy, caller), root + "\n" + second)
+  const entry = join(copy, "modules/reader/api.ts")
+  writeFileSync(entry, readFileSync(entry, "utf8").replaceAll("removeByService", "removeByService, removeAgain"))
+  const repeated = plan(copy)
+  assert.deepEqual(repeated.operations.slice(1).map(op => op.serviceCalls[0].serviceId), [hop.serviceId, hop.serviceId])
+  assert.deepEqual(changes(copy, repeated, repeated), [])
+})
+
+test("删除服务只接受原输入和根操作已锁槽位，重读核对两处来源和身份", async t => {
+  const { copy, caller, provider, baseline } = lockedService(t)
+  const root = readFileSync(join(copy, caller), "utf8")
+  const service = readFileSync(join(copy, provider), "utf8")
+  const locks = "modules/inventory/locks.ts"
+  const declaration = readFileSync(join(copy, locks), "utf8")
+  const sameShape = declaration + '\n/** @nowuiId fe8d0663-e9f6-44be-a85b-f335a16a365b */\nexport const other = lock({ groupId: Group.fields.groupId })'
+  const nested = service.replace("  db.delete", `  forward(input, held)
+}
+function forward(input: LinkInput, held: Locked<typeof groupLock>): void {
+  db.delete`)
+  await using editor = new Compiler({ tsconfig: join(copy, "tsconfig.json"), entry: "src/main.ts" })
+  for (const [revision, input, body, expected] of [
+    ["copy", root.replace("remove(input,", "remove({ ...input },"), service, "{ ...input }"],
+    ["fake", root.replace("locked.groups", "locked.groups as never"), service, "locked.groups as never"],
+    ["typed", root, service.replace("{ groupLock }", "{ other }").replace("typeof groupLock", "typeof other"), "other"],
+    ["nested", root, nested, "forward(input, held)"],
+    ["role", root.replaceAll("sourceId", "targetId"), service.replaceAll("sourceId", "targetId"), "removeByService"],
+  ]) {
+    const edits = [{ file: caller, text: input }, { file: provider, text: body }, { file: locks, text: sameShape }]
+    const { diagnostics } = await editor.analyze({ revision, edits })
+    for (const edit of edits) writeFileSync(join(copy, edit.file), edit.text)
+    assert.deepEqual(failure(copy, "source").diagnostics, diagnostics)
+    const [{ span, message }] = diagnostics
+    const actual = readFileSync(resolve(copy, span.file), "utf8").slice(span.start, span.end)
+    assert.equal(actual, expected, message)
+  }
+  for (const [edit, reason] of [
+    [hop => { hop.lock.argument = hop.argument }, /源码位置/],
+    [hop => { hop.lock.parameter = hop.parameter }, /源码位置/],
+    [hop => { hop.lock.slot = "other" }, /绑定/],
+    [hop => { hop.serviceId = baseline.operations[0].id }, /身份/],
+    [hop => { delete hop.lock }, /绑定/],
+    [(_hop, assembly) => { assembly.imports.find(s => s.specifier.endsWith("/locks")).specifier = "@sample/inventory/../locks" }, /子路径/],
+    [(_hop, assembly) => { assembly.imports = assembly.imports.filter(s => !s.specifier.endsWith("/locks")) }, /直接公开导入/],
+  ]) {
+    const next = structuredClone(baseline)
+    edit(next.operations[1].serviceCalls[0], next.assembly)
+    next.buildId = createHash("sha256").update(JSON.stringify({ ...next, buildId: "" })).digest("hex")
+    const rejected = diff(copy, baseline, next)
+    assert.equal(rejected.status, 2)
+    assert.match(rejected.stderr, reason)
+  }
+  // 同时移动根操作和两处导入，文件仍须属于调用方。
+  const wrongRoot = JSON.parse(JSON.stringify(baseline).replaceAll(caller, caller.replace("/reader/", "/inventory/")))
+  wrongRoot.buildId = createHash("sha256").update(JSON.stringify({ ...wrongRoot, buildId: "" })).digest("hex")
+  const moved = diff(copy, baseline, wrongRoot)
+  assert.equal(moved.status, 2)
+  assert.match(moved.stderr, /源码位置不属于声明的模块/)
+})
 
 test("参数锁保留声明和原项，区分同一目标的两种外键角色，不交付删除候选", t => {
   const { copy, path, source, baseline } = lockedDelete(t)
