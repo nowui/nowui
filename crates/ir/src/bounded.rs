@@ -1,5 +1,5 @@
 //! 单模型的有界读取。先授权和筛选，再按声明排序和取值，不计算总数。
-use super::{Assignment, KeyPredicate, OrderBy, Projection, SourceSpan};
+use super::{Assignment, KeyPredicate, OrderBy, Projection, ServiceCall, SourceSpan};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +34,54 @@ pub struct OnMissing {
     pub test_span: SourceSpan,
     /// 终止执行的 api.fail 调用。
     pub fail_span: SourceSpan,
+}
+
+impl BoundedQuery {
+    /// 只核对本操作的声明与分支位置。主键身份、实际授权和命中行数各自独立核验。
+    pub fn valid_on_missing(
+        &self,
+        declaration: &SourceSpan,
+        execute: &SourceSpan,
+        calls: &[ServiceCall],
+    ) -> bool {
+        let Some(missing) = &self.on_missing else {
+            return true;
+        };
+        let ReadBound::One { key } = &self.bound else {
+            return false;
+        };
+        let response = &missing.response_span;
+        if !calls.is_empty()
+            || !self.order_by.is_empty()
+            || self.result_max_items.is_some()
+            || !super::valid_declared_error(&missing.code)
+            || response.file.is_empty()
+            || response.start >= response.end
+            || response.file == declaration.file && response.end > declaration.start
+        {
+            return false;
+        }
+        let sites = [
+            declaration,
+            &missing.declaration_span,
+            &missing.binding_span,
+            &key.span,
+            execute,
+            &missing.test_span,
+            &missing.fail_span,
+            &self.result_span,
+        ];
+        let input = &key.input_span;
+        !declaration.file.is_empty()
+            && sites
+                .iter()
+                .all(|s| s.file == declaration.file && s.start < s.end)
+            && sites.windows(2).all(|pair| pair[0].end <= pair[1].start)
+            && input.file == key.span.file
+            && key.span.start < input.start
+            && input.start < input.end
+            && input.end <= key.span.end
+    }
 }
 
 /// 本模型唯一键成员与必填请求字段的严格等值。
