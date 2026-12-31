@@ -233,35 +233,6 @@ fn check_page(page: &Page, span: &SourceSpan) -> Result<()> {
     Ok(())
 }
 
-// where 先读行字段再读请求，wherePresent 先取请求输入。位置也要与这两种语义一致。
-fn check_positions(query: &Query) -> Result<()> {
-    let page = &query.page.span;
-    let mut end = 0;
-    for filter in &query.filters {
-        let site = &filter.span;
-        let (first, second) = if filter.required {
-            (&filter.field.span, &filter.input_span)
-        } else {
-            (&filter.input_span, &filter.field.span)
-        };
-        if [site, first, second]
-            .iter()
-            .any(|s| s.file != page.file || s.start >= s.end)
-            || end > site.start
-            || site.end > first.start
-            || first.end > second.start
-            || second.end > page.start
-        {
-            return Err(error(
-                site,
-                "分页筛选的调用、输入和原列位置与 where 或 wherePresent 不符",
-            ));
-        }
-        end = second.end;
-    }
-    Ok(())
-}
-
 pub fn check_plan<'a>(
     op: &Operation,
     query: &Query,
@@ -289,7 +260,12 @@ pub fn check_plan<'a>(
             .ok_or_else(|| error(&source.span, "分页筛选目标须属于当前模块"))?;
         check_filter(base, filter, resolve_field(base, target, source)?)?;
     }
-    check_positions(query)?;
+    if let Some(site) = query.invalid_filter_span() {
+        return Err(error(
+            site,
+            "分页筛选的调用、输入和原列位置与 where 或 wherePresent 不符",
+        ));
+    }
     predicate::check_exists(base, query.filters.len(), &query.exists, |key| {
         model(&key.model).ok_or_else(|| error(&key.span, "找不到同一模块内的子模型"))
     })
