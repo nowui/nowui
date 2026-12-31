@@ -160,7 +160,7 @@ mod tests {
         };
         case.plan.verify_build_id().unwrap();
         assert_eq!(case.plan.build_id, case.build_id);
-        let api = Api::new(case.plan, case.database).unwrap();
+        let api = Api::new(case.plan, case.database, Vec::new()).unwrap();
         let op = api
             .plan
             .operations

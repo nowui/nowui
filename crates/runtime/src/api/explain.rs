@@ -160,7 +160,7 @@ impl Api {
                 let cmd = request.update.ok_or(Error::Plan)?;
                 (
                     false,
-                    self.updates(cmd, grant, rows, &mut trace)?.estimates(),
+                    self.updates(cmd, grant, rows, &mut trace)?.estimates()?,
                 )
             }
             _ => return Err(Error::Input),

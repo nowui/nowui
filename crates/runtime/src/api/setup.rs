@@ -12,7 +12,7 @@ use nowui_ir::{
 use serde_json::{Value, value::RawValue};
 use std::collections::{HashMap, HashSet};
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 63 && !name.contains('\0')
 }
 
@@ -712,7 +712,16 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 super::create::validate(plan, c)?;
             }
             Action::Delete(c) => {
-                let target = model(plan, &c.model)?;
+                // 锁覆盖按操作所属模块核对，普通删除也不能冒用其他模块的模型。
+                if !op.service_calls.is_empty()
+                    || op.span.file != op.execute.file
+                    || c.items.is_empty()
+                    || c.key.input.is_empty()
+                    || c.version.input.is_empty()
+                {
+                    return Err(Error::Plan);
+                }
+                let target = action_model(plan, op, &c.model)?;
                 validate_versioned_batch(target, c.min_items, c.max_items, &c.key, &c.version)?;
             }
             Action::Command(c) => validate_update(plan, op, c)?,

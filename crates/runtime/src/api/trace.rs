@@ -82,6 +82,11 @@ pub struct Statement {
     pub condition_indexes: Option<Vec<usize>>,
     pub input_indexes: Vec<usize>,
     pub matched_indexes: Vec<usize>,
+    // 仅父行锁语句记录。资源按原项首次出现编号，观察完成后才有获锁下标。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_input_indexes: Option<Vec<Vec<usize>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acquired_resource_indexes: Option<Vec<usize>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub currency_checks: Option<Vec<CurrencyCheck>>,
     pub parameter_count: usize,
@@ -110,6 +115,22 @@ pub enum CurrencyState {
 }
 
 impl Statement {
+    fn new(kind: &'static str, columns: Vec<String>, args: &Bindings) -> Self {
+        Self {
+            kind,
+            columns,
+            condition_indexes: None,
+            input_indexes: Vec::new(),
+            matched_indexes: Vec::new(),
+            resource_input_indexes: None,
+            acquired_resource_indexes: None,
+            currency_checks: None,
+            parameter_count: args.parameter_count(),
+            binding_element_count: args.element_count(),
+            row_count: None,
+        }
+    }
+
     pub(super) fn write(
         kind: &'static str,
         columns: Vec<String>,
@@ -117,15 +138,8 @@ impl Statement {
         args: &Bindings,
     ) -> Self {
         Self {
-            kind,
-            columns,
-            condition_indexes: None,
             input_indexes,
-            matched_indexes: Vec::new(),
-            currency_checks: None,
-            parameter_count: args.parameter_count(),
-            binding_element_count: args.element_count(),
-            row_count: None,
+            ..Self::new(kind, columns, args)
         }
     }
 
@@ -136,15 +150,8 @@ impl Statement {
         args: &Bindings,
     ) -> Self {
         Self {
-            kind,
-            columns,
             condition_indexes: Some(condition_indexes),
-            input_indexes: vec![],
-            matched_indexes: vec![],
-            currency_checks: None,
-            parameter_count: args.parameter_count(),
-            binding_element_count: args.element_count(),
-            row_count: None,
+            ..Self::new(kind, columns, args)
         }
     }
 }

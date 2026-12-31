@@ -26,6 +26,9 @@ pub struct Report {
     #[serde(skip)]
     trigger_revisions: BTreeMap<String, Value>,
     pub blocked_operations: BTreeSet<String>,
+    // 仅指本构建、目标库和已装配写入口的批准范围，实际获锁由执行记录证明。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    delete_locks: Vec<super::DeleteLockApproval>,
     models: Vec<Protection>,
 }
 
@@ -350,6 +353,7 @@ impl Api {
             snapshot: row.try_get(4)?,
             trigger_revisions,
             blocked_operations,
+            delete_locks: self.delete_locks.clone(),
             models,
         })
     }
