@@ -123,6 +123,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 | 查询结果 | 核对内容 |
 | --- | --- |
 | `execution.sqlCount`、`driverCallCount` | 顶层业务语句和实际驱动调用分别计数。不能由其中一项推出另一项 |
+| `execution.protectionCheckCount` | 根操作提交前实发的保护确认次数。已发出后超时仍计一次。与业务驱动调用、后台复核分开，未记录时为 null |
 | `execution.groupCount` | 分组查询按页内父键计，更新按实际列组合计。遇到冲突时可能有尚未执行的组 |
 | `execution.resultCount`、`responseBytes` | 顶层列表长度和 HTTP 响应正文的字节数。204 两项均为零，错误响应也可能有正文。不能推断实际送达 |
 | `statements[].parameterCount`、`bindingElementCount` | 参数槽和实际绑定元素。数组占一个槽，按长度计入元素 |
@@ -141,6 +142,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --r
 
 - `protection` 分开列出新写入保护、存量验证和差异。报告的 snapshot 和 checkedAt 属于数据库准入核对，不能当作业务查询快照或当前保护状态。
 - `execution.verificationStatus` 为 notReached 时尚未进入准入，unavailable 表示已进入但未取得有效报告。checked 同时给出 verificationId 和 verificationAllowed。数据库准入后仍可能因输入或权限被拒绝。
+- 本次请求观察到失效时，`execution.protectionFailure` 给出 guardClosed、guardUnconfirmed、expired、targetChanged、refreshTimeout 或 refreshFailed。入口放行后再失效仍保留原报告和放行决定。以 `outcome` 核对效果，不能据失效推断已回滚。
+- `--reports` 可同时提供独立的 protectionInvalidated 记录。只有 buildId 和 previousVerificationId 匹配核对报告时才附在 `protection.invalidation`。observedAtUnixMs 仅是观察时刻。新查询可看到追加事件，旧页仍按原依据重试，不改写此前任何请求的结果。
 - `protection.admission` 为 executed 时有同次业务 SQL 证据。blocked 表示报告阻断操作，allowed 表示明确放行但未发出业务 SQL。单查报告为 snapshot-only。
 - 旧记录缺少状态时不补写。只有编号、报告未阻断且没有业务 SQL 时为 unconfirmed。状态与编号都缺失时为 verification-unrecorded。证据互相矛盾时返回 verification-conflict 或 admission-conflict，不从 HTTP 状态码推断。
 - 未提供目标、构建不符、列映射不符、报告冲突或缺失均返回缺口。不按时间邻近或相同表名补证。
