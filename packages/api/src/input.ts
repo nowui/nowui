@@ -111,7 +111,7 @@ class Codec {
   }
 }
 
-// 只有根命令的两个分支都直接承载同一主键的更新行时，才对这些数组检查重复目标。
+// 只对根命令两支同一数组路径、同一主键的单列更新检查重复目标。
 // 实际赋值由编译器核对。普通嵌套数组即使带键和版本，也可能允许重复引用。
 export function branchArrays(request: Input): Rule[] {
   const [source, ...others] = Object.values(request.fields)
@@ -120,21 +120,23 @@ export function branchArrays(request: Input): Rule[] {
   if (!first || !second || more.length) return []
   const left = branchBatch(first)
   const right = branchBatch(second)
-  if (!left || !right || left.key !== right.key) return []
+  if (!left || !right || left.name !== right.name || left.key !== right.key) return []
   return [left.array, right.array]
 }
 
 function branchBatch(branch: Contract<"request">) {
-  const [batch, ...extra] = Object.values(branch.fields)
-  if (!batch || extra.length || batch.isOptional || batch.rule.kind !== "array") return
+  const [entry, ...extra] = Object.entries(branch.fields)
+  if (!entry || extra.length) return
+  const [name, batch] = entry
+  if (batch.isOptional || batch.rule.kind !== "array") return
   const { item, minItems } = batch.rule
   if (!minItems || !("fields" in item) || item.role !== "request") return
   const fields = Object.values(item.fields)
-  if (fields.length < 3 || fields.some(f => f.isOptional || !isScalar(f.rule) ||
+  if (fields.length !== 3 || fields.some(f => f.isOptional || !isScalar(f.rule) ||
       f.kind === "reference" || f.kind === "createdAt" || f.kind === "updatedAt")) return
   const [key, ...others] = fields.filter(f => f.kind === "primaryKey")
   if (!key || others.length || fields.filter(f => f.kind === "version").length !== 1) return
-  return { key, array: batch.rule }
+  return { name, key, array: batch.rule }
 }
 
 // 当前直接映射由编译器保证：主键和版本必填，增量输入与 set 一一对应。

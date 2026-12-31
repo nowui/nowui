@@ -109,6 +109,15 @@ test("判别值选择整批必填字段，分支内重复目标按原位置拒�
   assert.doesNotThrow(() => nested.encodeInput({ group: input }))
   const ordinary = api.command({ request: Request({ group: Field.object(amountBatch) }), execute: mustNotRun })
   assert.doesNotThrow(() => ordinary.encodeInput({ group: { rows: repeated } }))
+  const wider = Request({ ...target, count: fields.count, note: fields.note })
+  for (const other of [
+    Request({ otherRows: Field.array(notes, { minItems: 1 }) }),
+    Request({ rows: Field.array(wider, { minItems: 1 }) })
+  ]) {
+    const edit = Field.variant("kind", { amount: amountBatch, other })
+    const command = api.command({ request: Request({ edit }), execute: mustNotRun })
+    assert.doesNotThrow(() => command.encodeInput(input))
+  }
 })
 
 test("同名父项和子项保留原位置、缺省和显式值，累计项数封顶", () => {
