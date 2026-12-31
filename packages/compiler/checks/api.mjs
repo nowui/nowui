@@ -5,6 +5,7 @@ import { createHash } from "node:crypto"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import test from "node:test"
+import { Compiler } from "@nowui/compiler"
 
 const sample = resolve(process.env.NOWUI_TEST ?? "../nowui-test")
 const target = resolve(process.env.CARGO_TARGET_DIR ?? "target")
@@ -82,4 +83,25 @@ test("两个应用导入同一集合，未选用的应用只保留声明", () =>
   assert.equal(enabled.operations.length, 2)
   assert.deepEqual(disabled.operations, [])
   assert.deepEqual(disabled.models, [])
+})
+
+test("编写时对内存草稿执行与正式编译一致的语义检查，修复后撤下诊断", async () => {
+  await using session = new Compiler({ tsconfig: join(sample, "tsconfig.json"), entry: "src/main.ts" })
+  const file = "modules/inventory/api/web/item/update.ts"
+  const original = readFileSync(join(sample, file), "utf8")
+  const guard = "row.version === item.version"
+  for (const [revision, replacement, code, fragment] of [
+    ["capture", "row.version === row.version", "NUI1001", "row"],
+    ["duplicate", "row.itemId === item.itemId", "NUI2001", "row.itemId === item.itemId"],
+  ]) {
+    const text = original.replace(guard, replacement)
+    const { diagnostics } = await session.analyze({ revision, edits: [{ file, text }] })
+    assert.equal(diagnostics.length, 1)
+    const [error] = diagnostics
+    assert.equal(error.code, code)
+    assert.equal(error.span.file, file)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment)
+  }
+  const repaired = await session.analyze({ revision: "repaired", edits: [{ file, text: original }] })
+  assert.deepEqual(repaired.diagnostics, [])
 })

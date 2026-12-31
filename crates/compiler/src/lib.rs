@@ -8,7 +8,10 @@ use nowui_ir::{ApiPlan, Field, Model, SourceSpan};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
-struct Diagnostic {
+#[derive(serde::Serialize)]
+pub struct Diagnostic {
+    code: &'static str,
+    severity: &'static str,
     span: SourceSpan,
     message: String,
 }
@@ -17,6 +20,8 @@ type Result<T> = std::result::Result<T, Diagnostic>;
 
 fn error(span: &SourceSpan, message: impl Into<String>) -> Diagnostic {
     Diagnostic {
+        code: "NUI2001",
+        severity: "error",
         span: span.clone(),
         message: message.into(),
     }
@@ -101,6 +106,13 @@ impl input::Parameter {
     }
 }
 
+/// 编辑器交付的草稿也沿用正式编译的语义检查，只返回诊断。
+pub fn check(source: &[u8]) -> std::result::Result<Vec<Diagnostic>, String> {
+    let input: input::Input =
+        serde_json::from_slice(source).map_err(|e| format!("前端数据无效：{e}"))?;
+    Ok(assembly::validate(&input).err().into_iter().collect())
+}
+
 /// 接收同版 TypeScript 前端的声明事实。校验失败不产生可执行计划。
 pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, String> {
     let input: input::Input =
@@ -120,8 +132,8 @@ pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, String> {
                 .unwrap_or(0)
             + 1;
         format!(
-            "{file}:{line}:{column} [{start},{end}) {}",
-            diagnostic.message
+            "{file}:{line}:{column} [{start},{end}) {} {}",
+            diagnostic.code, diagnostic.message
         )
     })?;
     // 以空 buildId 序列化一次，避免标识符参与自身计算。数组顺序即源码顺序。
