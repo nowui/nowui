@@ -127,7 +127,19 @@ target/debug/nowui-server explain plan.json private.json grants.json "$identity"
 
 - `page`、`parentPage`、`groupTotals`、`groupPreview` 分别采样普通页、首屏父页、汇总和预览。每次只分析目标阶段。汇总和预览在同一只读快照先取得真实页内键，预览还先核对实际展开量。空页没有后续阶段。
 - `update` 复用批量更新的校验、分组和绑定，逐组只取估算计划，不执行更新。所有采样在只读事务中进行，最后回滚。正常请求不触发采样。
-- 标准错误流给出本次准入报告。标准输出为独立的 `kind: "explain"` 样本，含 `sampleId`、构建、操作和核验编号、`inputCount`、`analyzed`、准备读取 `preparation` 和 `plans`。每个计划含语句元数据 `statement` 和提取后的节点树 `root`。只保留已知节点类型和必要数值，不保留条件正文或原计划。估算行数和实际行数区分读取，不能拿采样替代某次用户调用的执行记录。
+- 标准错误流给出本次准入报告。标准输出为独立的 `kind: "explain"` 样本，含 `sampleId`、构建、操作和核验编号、`inputCount`、`analyzed`、准备读取 `preparation` 和 `plans`。每个计划含语句元数据 `statement` 和提取后的节点树 `root`。节点只保留已知枚举和必要数值，省略对象名、排序键、条件正文和原计划。
+
+独立采样按 `sampleId` 核对。准备读取的顶层语句数和驱动调用数分别为 `preparationSqlCount` 和 `preparationDriverCallCount`，目标采样的两项分别为 `explainSqlCount` 和 `explainDriverCallCount`。采样只返回计划，目标语句的实际输出行数看已执行计划的 `Actual Rows`，同时核对 `Actual Loops`。没有实际执行时保留未知。以下是非空分组首屏的三次独立采样。
+
+| 目标 | `preparation` 中的读取顺序 | `EXPLAIN ANALYZE` 目标数 |
+| --- | --- | ---: |
+| `parentPage` | 无 | 1 |
+| `groupTotals` | `parentPage` | 1 |
+| `groupPreview` | `parentPage`、`groupTotals` | 1 |
+
+真实请求按 `traceId` 单独核对，以上准备和采样成本不并入请求。响应字节只按 HTTP 层构造的完整响应体统计，不分摊到各阶段。采样和请求均不能据此确定网络往返次数。
+
+普通排序节点保留 `Sort Method`、`Sort Space Type`（`Memory` 或 `Disk`）和 `Sort Space Used`。增量排序按 `Full-sort Groups` 和 `Pre-sorted Groups` 分列组数、方法和各自的内存或磁盘平均、峰值用量。空间单位沿用 [PostgreSQL 的 kB](https://github.com/postgres/postgres/blob/REL_19_STABLE/src/backend/commands/explain.c#L2955-L3122)。未识别的排序方法标为 `Other`，没有观测的统计项不补零。临时块读写另看 `Temp Read Blocks` 和 `Temp Written Blocks`，不能把父子节点的累计值相加。
 
 ## 跨模块同步调用
 
