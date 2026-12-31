@@ -369,7 +369,7 @@ pub(super) fn bounded<'a>(
     scope: &Selection,
 ) -> Result<Contract<'a>, String> {
     if !query.valid_on_missing(&op.span, &op.execute, &op.service_calls) {
-        return Err("未命中错误须来自本次按主键读取单行的根操作".into());
+        return Err("未命中错误的声明、判空和返回位置须属于本次单行读取".into());
     }
     let provider = op
         .service_calls
