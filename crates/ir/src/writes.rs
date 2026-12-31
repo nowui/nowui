@@ -1,8 +1,10 @@
 //! 写入计划按原项绑定输入。根操作持有授权和事务，分支没有独立入口。
 use super::{
-    Assignment, Command, FieldRef, InputConstraint, OrderBy, Projection, Recovery, SourceSpan,
+    Action, ApiPlan, Assignment, Command, FieldRef, InputConstraint, Operation, OrderBy,
+    Projection, Recovery, SourceSpan,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 fn invalid_sequence<'a>(sites: impl IntoIterator<Item = &'a SourceSpan>) -> Option<&'a SourceSpan> {
     let mut sites = sites.into_iter();
@@ -223,6 +225,57 @@ pub struct DeleteLock {
     pub items_span: SourceSpan,
     pub input_span: SourceSpan,
     pub locked_span: SourceSpan,
+}
+
+impl ApiPlan {
+    /// 仅核对本次选中的写入口。先收齐保护范围，再按选用顺序返回冲突入口及带锁删除。
+    pub fn delete_lock_conflict(&self) -> Option<(&Operation, &Operation)> {
+        let mut protected = HashMap::new();
+        for op in &self.operations {
+            if let Action::Delete(delete) = &op.action
+                && let Some(lock) = delete.lock.as_deref()
+            {
+                protected
+                    .entry((&op.module_id, &delete.model))
+                    .or_insert((op, lock));
+            }
+        }
+        if protected.is_empty() {
+            return None;
+        }
+        for op in &self.operations {
+            let provider = op
+                .service_calls
+                .last()
+                .map_or(&op.module_id, |call| &call.module_id);
+            let lookup = |model: &String| protected.get(&(provider, model)).copied();
+            let conflict = match &op.action {
+                Action::Delete(delete) => lookup(&delete.model).filter(|(_, expected)| {
+                    delete.lock.as_deref().is_none_or(|lock| {
+                        lock.id != expected.id
+                            || lock.foreign_key.field != expected.foreign_key.field
+                    })
+                }),
+                Action::Command(update) => lookup(&update.model),
+                Action::Create(create) => {
+                    lookup(&create.parent.model).or_else(|| lookup(&create.child.model))
+                }
+                Action::VariantCommand(variant) => variant
+                    .branches
+                    .iter()
+                    .find_map(|branch| lookup(&branch.command.model)),
+                Action::Query(_)
+                | Action::BoundedQuery(_)
+                | Action::AggregateQuery(_)
+                | Action::TotalQuery(_)
+                | Action::GroupedQuery(_) => None,
+            };
+            if let Some((owner, _)) = conflict {
+                return Some((op, owner));
+            }
+        }
+        None
+    }
 }
 
 impl Delete {
