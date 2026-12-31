@@ -4,9 +4,9 @@ use super::{
     decimal, input, keys, model, primary_key,
 };
 use nowui_ir::{
-    Action, AggregateOrderKind, AggregateQuery, ApiPlan, Assignment, BoundedQuery, Direction,
-    Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Operation, Operator, OrderBy, Page,
-    Projection, ReadBound, quote_identifier as quote,
+    Action, AggregateOrderKind, AggregateQuery, ApiPlan, Assignment, BoundedQuery, Command,
+    Direction, Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Operation, Operator,
+    OrderBy, Page, Projection, ReadBound, VariantCommand, quote_identifier as quote,
 };
 use serde_json::{Value, value::RawValue};
 use std::collections::HashSet;
@@ -134,6 +134,43 @@ fn validate_bound(table: &Model, query: &BoundedQuery) -> Result<()> {
     };
     if !valid {
         return Err(Error::Plan);
+    }
+    Ok(())
+}
+
+fn validate_update(plan: &ApiPlan, op: &Operation, cmd: &Command) -> Result<()> {
+    let target = action_model(plan, op, &cmd.model)?;
+    validate_versioned_batch(target, cmd.min_items, cmd.max_items, &cmd.key, &cmd.version)?;
+    if !(1..=32).contains(&cmd.set.len()) {
+        return Err(Error::Plan);
+    }
+    super::write::validate(target, cmd)
+}
+
+fn validate_variant(plan: &ApiPlan, op: &Operation, spec: &VariantCommand) -> Result<()> {
+    let [matched, other] = &spec.branches;
+    if !op.service_calls.is_empty()
+        || spec.source.is_empty()
+        || spec.tag.is_empty()
+        || matched.name == other.name
+        || matched.command.model != other.command.model
+        || matched.command.items != other.command.items
+        || matched.command.items == spec.tag
+    {
+        return Err(Error::Plan);
+    }
+    for branch in &spec.branches {
+        let cmd = &branch.command;
+        // 单列赋值配合每项至少写一列的检查，使本支赋值必填。其他命令仍可增量更新。
+        if branch.name.is_empty()
+            || branch.name == "__proto__"
+            || cmd.items.is_empty()
+            || cmd.recovery.is_some()
+            || cmd.set.len() != 1
+        {
+            return Err(Error::Plan);
+        }
+        validate_update(plan, op, cmd)?;
     }
     Ok(())
 }
@@ -395,14 +432,8 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 let target = model(plan, &c.model)?;
                 validate_versioned_batch(target, c.min_items, c.max_items, &c.key, &c.version)?;
             }
-            Action::Command(c) => {
-                let target = action_model(plan, op, &c.model)?;
-                validate_versioned_batch(target, c.min_items, c.max_items, &c.key, &c.version)?;
-                if !(1..=32).contains(&c.set.len()) {
-                    return Err(Error::Plan);
-                }
-                super::write::validate(target, c)?;
-            }
+            Action::Command(c) => validate_update(plan, op, c)?,
+            Action::VariantCommand(v) => validate_variant(plan, op, v)?,
         }
     }
     Ok(())

@@ -612,7 +612,7 @@ test("独立写入应用从按原项展开和返回位置查到生成键，删�
     for (const [i, write] of writes.entries()) {
       assert.deepEqual(write.execute, part.execute)
       assert.equal(write.field.id, part.model.id + "/" + write.field.kind)
-      const maintenance = sites[i].systemSites.filter(site => site.role === "systemWrite")
+      const maintenance = sites[i].systemSites.filter(site => site.role === "systemWrite" && site.operation.id === create.id)
       assert.deepEqual(maintenance.map(site => site.write), [write])
     }
   }
@@ -622,6 +622,105 @@ test("独立写入应用从按原项展开和返回位置查到生成键，删�
     assert.ok(read(join(root, file)).slice(start, end).trim())
   }
   assert.equal(insert.execution.reason, "no-trace-requested")
+})
+
+test("互斥更新从判别条件和声明键查到本支的整组赋值，必填与可空分开", () => {
+  const root = join(sample, "apps/writes")
+  const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  const plan = compile(root)
+  const command = plan.operations.find(op => op.action.kind === "variantCommand")
+  const { source, tag, span, tagSpan } = command.action
+  const [op, selector, declaration, tagSite] = query(plan, { operationId: command.id },
+    { span: command.execute }, { span }, { span: tagSpan }).results
+  assert.equal(snippet(command.execute), 'input.source.sourceType === "quantity"')
+  assert.equal(snippet(tagSpan), '"sourceType"')
+  assert.equal(source, "source")
+  assert.equal(tag, "sourceType")
+  for (const result of [selector, declaration, tagSite]) {
+    assert.deepEqual(result.sites.filter(s => s.role === "branch").map(s => s.branch.name), ["quantity", "memo"])
+  }
+  for (const branch of op.variant.branches) {
+    const { index, name, batch } = branch
+    assert.equal(snippet(branch.span), name)
+    assert.equal(snippet(batch.span), "input.source.items")
+    assert.match(snippet(branch.execute), /execute/)
+    assert.deepEqual([batch.minItems, batch.maxItems, batch.recovery], [1, 100, null])
+    const uses = op.uses.filter(u => u.branchIndex === index)
+    assert.deepEqual(uses.map(u => [u.field.name, u.permission, u.input.optional]), [
+      ["itemId", "filter", false], ["version", "filter", false], [name, "write", false],
+    ])
+    assert.equal(uses[2].field.nullable, name === "memo")
+    const writes = op.systemWrites.filter(w => w.branchIndex === index)
+    assert.deepEqual(writes.map(w => w.field.name), ["version", "updatedAt"])
+    for (const write of writes) assert.deepEqual(write.execute, branch.execute)
+    const [column, version] = query(plan, { modelId: op.origin.model.id, fieldId: uses[2].field.id },
+      { modelId: op.origin.model.id, fieldId: uses[1].field.id }).results
+    assert.deepEqual(column.inputSites.filter(site => site.operation.id === command.id).map(s => s.use), [uses[2]])
+    assert.deepEqual(version.systemSites.filter(s => s.operation.id === command.id && s.role === "systemWrite")
+      .map(s => s.write.branchIndex), [0, 1])
+    for (const result of query(plan, { span: branch.span }, { span: branch.execute }, { span: batch.span }).results) {
+      assert.deepEqual(result.sites.filter(s => s.role === "use").map(s => s.use), uses)
+    }
+  }
+  command.action.branches[1].command.recovery = "receipt"
+  assert.throws(() => new ApiGraph(plan), /回执/)
+})
+
+test("交换声明次序仍按条件选支，未声明的判别值由正式 Lint 拒绝", async () => {
+  await using copy = await mkdtempDisposable(join(target, "variant-"))
+  const inventory = copyInventory(copy.path, "apps/writes")
+  const root = join(copy.path, "apps/writes")
+  const field = join(inventory, "api/web/item/request/adjust.ts")
+  writeFileSync(field, read(field).replace("quantity: QuantitySource,\n    memo: MemoSource",
+    "memo: MemoSource,\n    quantity: QuantitySource"))
+  const plan = compile(root)
+  const command = plan.operations.find(op => op.action.kind === "variantCommand")
+  const [op] = query(plan, { operationId: command.id }).results
+  const [first, second] = op.variant.branches
+  assert.ok(first.span.start > second.span.start)
+  assert.deepEqual([first.name, second.name], ["quantity", "memo"])
+  const code = join(inventory, "api/web/item/adjust.ts")
+  writeFileSync(code, read(code).replace('=== "quantity"', '=== "other"'))
+  const failed = lintApi(join(root, "tsconfig.json"))
+  assert.equal(failed.status, 1)
+  assert.equal(failed.output.kind, "source")
+  assert.ok(failed.output.diagnostics.some(d => d.span?.file.endsWith("/item/adjust.ts")))
+})
+
+test("按同版分支记录核对原项和事务，缺证、错支与未执行分开", () => {
+  const plan = compile(join(sample, "apps/writes"))
+  const operationId = plan.operations.find(op => op.action.kind === "variantCommand").id
+  const { revision, buildId } = plan
+  const graph = new ApiGraph(plan)
+  const traceId = "local"
+  // 仅用合成记录检查归因，不能作为实库执行证据。
+  const request = { revision, buildId, roots: [{ operationId, traceId, inputPath: [1] }] }
+  const trace = { buildId, operationId, traceId, inputCount: 2, outcome: "rejected", sqlCount: 0, statements: [] }
+  const check = changes => graph.query(request, [{ ...trace, ...changes }]).results[0].execution
+  const update = { kind: "update", columns: ["memo"], inputIndexes: [0, 1], matchedIndexes: [1, 0], rowCount: 2 }
+  const commit = { branchIndex: 1, outcome: "committed", sqlCount: 1, driverCallCount: 1, statements: [update] }
+  const result = check(commit)
+  assert.equal(result.branchIndex, 1)
+  assert.equal(result.item.effect, "committed")
+  assert.deepEqual(result.item.fields.map(f => [f.path, f.permission]), [["action.branches[1].command.set[0]", "write"]])
+  const partial = { ...update, columns: ["quantity"], matchedIndexes: [0], rowCount: 1 }
+  const conflict = check({ ...commit, branchIndex: 0, outcome: "rolledBack", statements: [partial] })
+  assert.equal(conflict.item.matched, false)
+  assert.equal(conflict.item.effect, "rolledBack")
+  const invalid = check({ branchIndex: 0, invalidInputIndex: 1 })
+  assert.equal(invalid.invalidInputPath, "source.items[1]")
+  assert.equal(invalid.item.kind, "not-executed")
+  assert.equal(check({ branchIndex: 1 }).invalidInputIndex, undefined)
+  assert.equal(check({}).branchIndex, null)
+  assert.equal(check({}).item.reason, "branch-unrecorded")
+  assert.equal(check({ ...commit, branchIndex: undefined }).reason, "branch-unrecorded")
+  assert.equal(check({ ...commit, branchIndex: 0 }).reason, "assignment-not-found")
+  assert.equal(check({ ...commit, branchIndex: 2 }).reason, "invalid-branch-index")
+  assert.equal(check({ ...commit, driverCallCount: 0 }).reason, "driver-count-mismatch")
+  assert.equal(check({ ...commit, invalidInputIndex: 1 }).reason, "invalid-rejection-index")
+  assert.equal(check({ branchIndex: 1, invalidInputIndex: 2 }).reason, "invalid-rejection-index")
+  assert.equal(check({ ...commit, statements: [{ ...update, inputIndexes: [0] }] }).reason, "branch-input-mismatch")
+  assert.equal(check({ ...commit, buildId: "other" }).reason, "trace-mismatch")
 })
 
 function copyInventory(destination, app) {

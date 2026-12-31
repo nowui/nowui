@@ -77,11 +77,29 @@ pub struct Parameter {
     pub span: SourceSpan,
     pub array: Option<Array>,
     pub keys: Option<KeyArray>,
+    pub variant: Option<Box<Variant>>,
     pub source: Option<Column>,
     pub constraint: Option<Constraint>,
     pub computed: Option<Computed>,
     #[serde(default)]
     pub optional: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Variant {
+    pub tag: String,
+    pub tag_span: SourceSpan,
+    pub span: SourceSpan,
+    pub branches: [Branch; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Branch {
+    pub name: String,
+    pub span: SourceSpan,
+    pub request: String,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +169,7 @@ pub enum Action {
     AggregateQuery(Box<AggregateQuery>),
     GroupedQuery(Box<GroupedQuery>),
     Command(Command),
+    VariantCommand(Box<VariantCommand>),
     Create(Box<Create>),
     Delete(Delete),
 }
@@ -275,6 +294,23 @@ pub struct Command {
     pub span: SourceSpan,
     #[serde(deserialize_with = "Option::deserialize")]
     pub recovery: Option<Recovery>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VariantCommand {
+    pub source: String,
+    pub tag: String,
+    pub selected: String,
+    pub selected_span: SourceSpan,
+    pub arms: [Arm; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Arm {
+    pub execute: SourceSpan,
+    pub command: Command,
 }
 
 #[derive(Deserialize)]

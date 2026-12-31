@@ -87,12 +87,13 @@ function guards(reader: Reader, callback: ts.Node) {
   })
 }
 
-function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: ts.Node | undefined) {
+function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: ts.Node | undefined, source?: string) {
   const execute = method(body, "execute", 0)
   const where = method(execute.receiver, "where", 1)
   const matches = guards(reader, where.args[0]!)
   if (ts.isCallExpression(where.receiver) && ts.isPropertyAccessExpression(where.receiver.expression) &&
     where.receiver.expression.name.text === "delete") {
+    check(!source, where.receiver, "互斥分支只能直接执行集合更新")
     const args = reader.sdkCall(where.receiver, "db.delete", 2)
     check(!recovery, recovery ?? body, "当前删除操作未提供回执恢复")
     return {
@@ -106,7 +107,13 @@ function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: 
   const set = method(where.receiver, "set", 1)
   const update = reader.sdkCall(set.receiver, "db.update", 2)
   const model = reader.bindings.local(update[0]!)
-  const items = reader.member(update[1]!, input)
+  const collection = update[1]!
+  let items
+  if (source) {
+    check(ts.isPropertyAccessExpression(collection) && !collection.questionDotToken &&
+      reader.member(collection.expression, input) === source, collection, "更新集合须直接来自当前判别字段所在的输入对象")
+    items = collection.name.text
+  } else items = reader.member(collection, input)
 
   const mapping = arrow(set.args[0]!, 1)
   const assignments = [...object(mapping.body)].map(([field, { node, value }]) => ({
@@ -123,8 +130,36 @@ function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: 
   }
 }
 
+function variantCommand(reader: Reader, input: ts.Identifier, statement: ts.IfStatement) {
+  const test = statement.expression
+  check(ts.isBinaryExpression(test) && test.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+    ts.isPropertyAccessExpression(test.left) && !test.left.questionDotToken && ts.isStringLiteral(test.right),
+    test, "须用原输入的判别字段与分支字符串字面量严格比较")
+  const source = reader.member(test.left.expression, input)
+  function arm(block: ts.Statement) {
+    check(ts.isBlock(block), block, "每个互斥分支需要一个代码块")
+    const [step, extra] = block.statements
+    check(step && !extra && ts.isExpressionStatement(step), extra ?? step ?? block, "每个互斥分支只能执行一次集合更新")
+    const result = command(reader, input, step.expression, undefined, source)
+    const { kind, ...update } = result.action
+    return { execute: result.execute, command: update }
+  }
+  check(statement.elseStatement, test, "互斥命令必须明确处理其余分支")
+  return {
+    execute: location(test),
+    action: {
+      kind: "variantCommand", source, tag: test.left.name.text, selected: test.right.text,
+      selectedSpan: location(test.right), arms: [arm(statement.thenStatement), arm(statement.elseStatement)],
+    },
+  }
+}
+
 function write(reader: Reader, input: ts.Identifier, body: ts.Block, recovery?: ts.Node) {
   const [step, extra] = body.statements
+  if (step && ts.isIfStatement(step)) {
+    check(!extra && !recovery, extra ?? recovery ?? step, "互斥命令只允许一次判别，不支持附加语句或回执")
+    return variantCommand(reader, input, step)
+  }
   check(step && !extra && ts.isExpressionStatement(step), extra ?? step ?? body,
     "无输出命令须直接执行一条更新或删除链")
   return command(reader, input, step.expression, recovery)

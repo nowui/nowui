@@ -8,6 +8,7 @@ pub use evidence::Evidence;
 pub use migration::Migration;
 pub use projection::{Delivery, compare_candidates};
 
+use crate::constraint;
 use nowui_ir::{
     Action, ApiPlan, Condition, FieldKind, FieldRef, KeyGroup, KeyPredicate, MAX_SAFE_INTEGER,
     Model, OrderBy, Projection, ReadBound, SourceSpan,
@@ -96,9 +97,9 @@ impl<'a> Usage<'a> {
     }
 
     /// 按公开输入路径比较实际生效的限制。省略一侧边界时仍须继承原字段。
-    fn input_constraints(&self, action: &Action) -> BTreeMap<String, Value> {
+    fn input_constraints(&self, parameters: Vec<constraint::Input<'_>>) -> BTreeMap<String, Value> {
         let mut inputs = BTreeMap::new();
-        for input in crate::constraint::inputs(action) {
+        for input in parameters {
             let field = self.column(input.model, input.field);
             let rule = input.rule;
             let nullable = rule.and_then(|r| r.nullable).unwrap_or(field.nullable);
@@ -190,6 +191,53 @@ impl<'a> Usage<'a> {
                 })
                 .collect(),
         )
+    }
+
+    fn update(
+        &mut self,
+        op: &str,
+        command: &nowui_ir::Command,
+        source: Option<&str>,
+    ) -> BTreeMap<&'static str, Value> {
+        let model = &command.model;
+        self.system_writes(op, model, false);
+        let guard = [&command.key, &command.version]
+            .map(|a| json!({"input": a.input, "fieldId": self.field(op, model, &a.field)}));
+        let mut required = vec![&command.key.input, &command.version.input];
+        let mut optional = Vec::new();
+        let mut targets = BTreeSet::new();
+        let mut write = Vec::new();
+        for assignment in &command.set {
+            let id = self.field(op, model, &assignment.field);
+            targets.insert(id);
+            write.push(json!({"input": assignment.input, "fieldId": id}));
+            if source.is_some() {
+                required.push(&assignment.input);
+            } else {
+                optional.push(&assignment.input);
+            }
+        }
+        let mut properties = BTreeMap::from([
+            ("kind", json!("command")),
+            ("model", json!(self.models[model.as_str()].id)),
+            (
+                "input",
+                json!({"items":command.items,"required":required,"optional":optional}),
+            ),
+            ("limits", json!([command.min_items, command.max_items])),
+            ("guard", json!(guard)),
+            ("write", json!(write)),
+            ("recovery", json!(command.recovery)),
+        ]);
+        let checks = self.currency_checks(op, model, &targets);
+        if !checks.is_empty() {
+            properties.insert("currencyChecks", json!(checks));
+        }
+        let limits = self.input_constraints(constraint::update_inputs(command, source));
+        if !limits.is_empty() {
+            properties.insert("inputConstraints", json!(limits));
+        }
+        properties
     }
 
     fn insert(&mut self, op: &str, insert: &nowui_ir::Insert) -> Value {
@@ -391,7 +439,8 @@ fn index(plan: &ApiPlan) -> Index {
         if !services.is_empty() {
             entry.properties.insert("serviceCalls", json!(services));
         }
-        let limits = usage.input_constraints(&operation.action);
+        let limits =
+            usage.input_constraints(constraint::filter_and_create_inputs(&operation.action));
         if !limits.is_empty() {
             entry.properties.insert("inputConstraints", json!(limits));
         }
@@ -568,27 +617,25 @@ fn index(plan: &ApiPlan) -> Index {
                 ]);
             }
             Action::Command(command) => {
-                let base = &command.model;
-                usage.system_writes(op, base, false);
-                let mut assignment = |a: &nowui_ir::Assignment| json!({"input":a.input, "fieldId":usage.field(op, base, &a.field)});
-                let guard = json!([assignment(&command.key), assignment(&command.version)]);
-                let mut targets = BTreeSet::new();
-                let mut write = Vec::new();
-                for assignment in &command.set {
-                    let id = usage.field(op, base, &assignment.field);
-                    targets.insert(id);
-                    write.push(json!({"input": assignment.input, "fieldId": id}));
-                }
-                let checks = usage.currency_checks(op, base, &targets);
-                if !checks.is_empty() {
-                    entry.properties.insert("currencyChecks", json!(checks));
-                }
+                entry.properties.extend(usage.update(op, command, None));
+            }
+            Action::VariantCommand(variant) => {
+                // 分支名决定输入和用途。调换声明顺序或对调等价的 if 与 else 不改变合同。
+                let branches: BTreeMap<_, _> = variant
+                    .branches
+                    .iter()
+                    .map(|branch| {
+                        (
+                            &branch.name,
+                            usage.update(op, &branch.command, Some(&variant.source)),
+                        )
+                    })
+                    .collect();
                 entry.properties.extend([
-                    ("kind", json!("command")), ("model", json!(usage.models[base.as_str()].id)),
-                    ("input", json!({"items":command.items,"required":[command.key.input,command.version.input],
-                        "optional":command.set.iter().map(|a| &a.input).collect::<Vec<_>>()})),
-                    ("limits", json!([command.min_items, command.max_items])),
-                    ("guard", guard), ("write", json!(write)), ("recovery", json!(command.recovery)),
+                    ("kind", json!("variantCommand")),
+                    ("source", json!(variant.source)),
+                    ("tag", json!(variant.tag)),
+                    ("branches", json!(branches)),
                 ]);
             }
         }

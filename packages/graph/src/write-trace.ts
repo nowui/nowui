@@ -1,4 +1,5 @@
 import type { creation } from "./creation.js"
+import type { VariantBranch } from "./command.js"
 import type { currencyCheck } from "./currency-trace.js"
 import type { ApiUse, operation } from "./operation.js"
 
@@ -30,14 +31,16 @@ export function inputPaths(plan: Creation, total: number, raw: unknown) {
 }
 
 /** 语句中的列是本组实际赋值的列。创建缺项采用模型默认值，更新缺项保持原值。 */
-export function writeColumns(target: ReturnType<typeof operation>, kind: string, columns: string[]) {
+export function writeColumns(target: ReturnType<typeof operation>, kind: string, columns: string[], branch?: VariantBranch) {
   const provided = new Set(columns)
   if (!columns.length || provided.size !== columns.length) return null
-  if (kind === "update" && target.origin.kind === "command") {
-    const fields = target.uses.filter(u => u.role === "write" && provided.has(u.field.name))
+  if (kind === "update" && (target.origin.kind === "command" || branch)) {
+    const writes = target.uses.filter(u => u.role === "write" && u.branchIndex === branch?.index)
+    const fields = writes.filter(u => provided.has(u.field.name))
     if (fields.length !== columns.length || fields.some((u, i) => u.field.name !== columns[i])) return null
-    const omitted = target.uses.filter(u => u.role === "write" && !provided.has(u.field.name)).map(u => u.path)
-    return { paths: fields.map(u => u.path), omitted, execute: target.origin.execute }
+    const omitted = writes.filter(u => !provided.has(u.field.name)).map(u => u.path)
+    if (branch && omitted.length) return null
+    return { paths: fields.map(u => u.path), omitted, execute: branch?.execute ?? target.origin.execute }
   }
   if (kind === "delete" && target.origin.kind === "delete") {
     if (columns.length !== target.uses.length || target.uses.some((u, i) => u.field.name !== columns[i])) return null

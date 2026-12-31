@@ -1,6 +1,29 @@
-//! 一次调用内先为各原项分配主键，按原项绑定父子，全部写入共享一个事务。
-use super::{Assignment, FieldRef, InputConstraint, Recovery, SourceSpan};
+//! 写入计划按原项绑定输入。根操作持有授权和事务，分支没有独立入口。
+use super::{Assignment, Command, FieldRef, InputConstraint, Recovery, SourceSpan};
 use serde::{Deserialize, Serialize};
+
+/// 同一批按 source 下的 tag 选择一支，顺序为 if 命中、else 余支。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VariantCommand {
+    pub source: String,
+    pub tag: String,
+    /// Field.variant 调用及判别字段名的原文位置。
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub branches: [VariantBranch; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariantBranch {
+    pub name: String,
+    /// 分支声明键与本支的实际执行点。
+    pub span: SourceSpan,
+    pub execute: SourceSpan,
+    /// source.items[i] 内主键、旧版本及本支全部赋值均必传。可空性按字段合同核对。
+    pub command: Command,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

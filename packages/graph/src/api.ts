@@ -1,6 +1,7 @@
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
+import type { VariantBranch } from "./command.js"
 import { currencyProjections, currencyUpdates, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
 import { count, list, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
@@ -49,6 +50,7 @@ type Site =
   | FieldSite
   | { role: "groupStep"; operation: OperationOrigin; step: string }
   | { role: "createStep"; operation: OperationOrigin; step: string }
+  | { role: "branch"; operation: OperationOrigin; source: string; tag: string; branch: VariantBranch }
 
 type Verification = (ReturnType<typeof protection> & { invalidation?: Invalidation }) | { kind: "notReached" | "unavailable" }
 
@@ -161,6 +163,7 @@ export class ApiGraph {
       checkSelection(this.#assembly.members.get(op.id), op)
       if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
       if (calls.length) {
+        if (entry.variant) throw new Error("互斥命令不支持服务转调")
         entry.serviceCalls = calls
         this.#assembly.registerCalls(op, calls)
       }
@@ -168,7 +171,7 @@ export class ApiGraph {
       const base = required(models.get(op.model.name))
       const dependencies = new Set([base])
       for (const use of entry.uses) dependencies.add(required(models.get(use.field.model)))
-      if (op.kind === "command" || op.kind === "create" || op.kind === "delete") {
+      if (entry.batch || entry.variant || op.kind === "create") {
         for (const owner of [...dependencies]) {
           for (const field of owner.fields.values()) {
             if (field.references) dependencies.add(required(models.get(field.references)))
@@ -198,6 +201,16 @@ export class ApiGraph {
         this.#bind({ role: "createStep", operation: op, step: "child" }, create.child.span, create.child.execute)
         for (const [step, span] of Object.entries(create.sites)) {
           this.#bind({ role: "createStep", operation: op, step }, span)
+        }
+      } else if (entry.variant) {
+        const { source, tag, span, tagSpan, branches } = entry.variant
+        entry.systemWrites = []
+        for (const branch of branches) {
+          this.#bind({ role: "branch", operation: op, source, tag, branch },
+            span, tagSpan, op.execute, branch.span, branch.execute, branch.batch.span)
+          for (const write of systemWrites(base.system, "update", branch.execute)) {
+            entry.systemWrites.push({ ...write, branchIndex: branch.index })
+          }
         }
       } else if (op.kind === "command") {
         entry.systemWrites = systemWrites(base.system, "update", op.execute)
@@ -235,7 +248,8 @@ export class ApiGraph {
       for (const use of entry.uses) {
         if (use.role === "filter") use.conditionIndex = conditionIndex++
         const site: FieldSite = { role: "use", operation: op, use }
-        if (use.field.system || use.inputConstraint) {
+        const branch = use.branchIndex === undefined ? undefined : entry.variant?.branches[use.branchIndex]
+        if (use.field.system || use.inputConstraint || branch) {
           if (use.role === "read") use.permission = "read"
           const owner = required(this.#models.get(use.field.modelId))
           required(owner.details.get(use.field.id)).items.push(site)
@@ -246,6 +260,7 @@ export class ApiGraph {
           use.exists?.span, use.exists && use.role === "join" ? models.get(use.field.model)?.origin.span : undefined,
           op.kind === "query" ? entry.paging?.span : undefined,
           execute, bounded?.resultSpan, entry.batch?.span,
+          branch?.span, branch?.execute, branch?.batch.span,
           bounded?.bound.kind === "limit" && use.role === "order" ? bounded.bound.span : undefined,
           ...(use.input ? inputs : []),
           use.insert === "insertParent" ? create?.parent.execute : use.insert === "insertChild" ? create?.child.execute : undefined,

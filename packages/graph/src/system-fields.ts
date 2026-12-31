@@ -37,6 +37,7 @@ export interface SystemWrite {
   field: FieldOrigin
   stage: "insertParent" | "insertChild" | "update"
   execute: SourceSpan
+  branchIndex?: number
 }
 
 /** 这里只列出系统维护职责，不能据此判定本次写入或提交。 */

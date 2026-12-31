@@ -122,11 +122,13 @@ impl Api {
         if body.len() > MAX_REQUEST_BYTES || body.len() > self.plan.max_request_bytes as usize {
             return Err(Error::Limit);
         }
-        let rows = input::split(
+        let mut trace = Trace::start(&self.plan.build_id, &op.id);
+        let request = input::split(
             &op.action,
             std::str::from_utf8(body).map_err(|_| Error::Input)?,
+            &mut trace,
         )?;
-        let mut trace = Trace::start(&self.plan.build_id, &op.id);
+        let rows = &request.rows;
         let admission = self.authorize(op, &mut trace).await?;
         let mut conn = admission.acquire(&self.pool, &mut trace).await?;
         let tx = conn
@@ -150,8 +152,12 @@ impl Api {
                         .await?,
                 ],
             ),
-            Action::Command(cmd) if stage == "update" => {
-                (false, self.updates(cmd, grant, &rows)?.estimates())
+            Action::Command(_) | Action::VariantCommand(_) if stage == "update" => {
+                let cmd = request.update.ok_or(Error::Plan)?;
+                (
+                    false,
+                    self.updates(cmd, grant, rows, &mut trace)?.estimates(),
+                )
             }
             _ => return Err(Error::Input),
         };
@@ -181,7 +187,7 @@ impl Api {
         else {
             return Err(Error::Protection);
         };
-        Ok(json!({
+        let mut sample = json!({
             "kind": "explain",
             "sampleId": trace.trace_id,
             "buildId": trace.build_id,
@@ -195,7 +201,11 @@ impl Api {
             "explainSqlCount": plans.len(),
             "explainDriverCallCount": explain_calls,
             "plans": plans,
-        }))
+        });
+        if let Some(index) = trace.branch_index {
+            sample["branchIndex"] = json!(index);
+        }
+        Ok(sample)
     }
 }
 
