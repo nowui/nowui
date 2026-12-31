@@ -57,6 +57,28 @@ pub struct Model {
     pub name: String,
     pub table: String,
     pub fields: Vec<Field>,
+    /// 声明的无条件唯一组合。目标库是否已保护写入由运行时另验。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unique: Vec<KeyGroup>,
+    /// 普通索引只描述访问路径，不提供唯一性证明。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<KeyGroup>,
+    pub span: SourceSpan,
+}
+
+/// 每个内层数组对应一组，成员顺序按声明保留。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyGroup {
+    pub fields: Vec<KeyMember>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyMember {
+    /// 本模型中该字段的永久身份。span 指向对回调参数字段的完整访问。
+    pub field_id: String,
     pub span: SourceSpan,
 }
 

@@ -140,6 +140,8 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
             name: model.name.clone(),
             table,
             fields,
+            unique: Vec::new(),
+            indexes: Vec::new(),
             span: model.span.clone(),
         });
     }
