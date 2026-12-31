@@ -1699,6 +1699,109 @@ test("分页编写时和正式编译都拒绝跳过必填项、捕获及错源",
   }
 })
 
+test("可选筛选按原请求字段取值，别名声明顺序和同名回调参数不改变合同", t => {
+  const { copy, project, op, file, request } = filteredPage(t)
+  writeFileSync(request, readFileSync(request, "utf8").replace("fields.enabled,", "fields.enabled.optional(),"))
+  const direct = readFileSync(file, "utf8").replace("where(row => row.enabled === input.enabled)",
+    "wherePresent(input.enabled, (row, enabled) => row.enabled === enabled)")
+  writeFileSync(file, direct)
+  const before = plan(project)
+  const alias = direct.replace("    return db.select",
+    "    const memo = input.memo\n    const active = input.enabled\n    return db.select")
+    .replace("wherePresent(input.enabled,", "wherePresent(active,").replace("wherePresent(input.memo,", "wherePresent(memo,")
+  writeFileSync(file, alias)
+  const after = plan(project)
+  const filters = plan => plan.operations.find(o => o.id === op.id).action.filters
+  const text = span => alias.slice(span.start, span.end)
+  assert.ok(filters(before).every(f => !("inputAlias" in f)))
+  assert.deepEqual(filters(after).slice(1).map(f =>
+    [f.input, text(f.inputAlias.span), text(f.inputAlias.sourceSpan), text(f.inputSpan), text(f.field.span)]), [
+    ["enabled", "active", "input.enabled", "active", "row.enabled"],
+    ["memo", "memo", "input.memo", "memo", "row.memo"],
+  ])
+  assert.notEqual(before.buildId, after.buildId)
+  assert.deepEqual(changes(copy, before, after), [])
+  const scope = approval(before, [filtered])
+  const next = approval(after, [filtered])
+  candidate(t, after, scope, /构建版本/)
+  assert.deepEqual(candidate(t, before, scope).operations, candidate(t, after, next).operations)
+  assert.deepEqual(compareScopes(copy, before, after, scope, next).changes, [])
+
+  for (const edit of [
+    fields => {
+      const { input, inputSpan, ...condition } = fields[0]
+      fields[0] = { input, inputSpan, inputAlias: fields[1].inputAlias, ...condition }
+    },
+    ([, enabled, memo]) => { memo.inputAlias.sourceSpan.end = enabled.inputAlias.span.start + 1 },
+    ([key, enabled]) => { enabled.inputAlias.sourceSpan.end = key.span.end },
+    ([, enabled]) => { enabled.inputAlias.sourceSpan.file = "other.ts" },
+    ([, enabled]) => { enabled.inputAlias.span = op.span },
+  ]) {
+    const changed = structuredClone(after)
+    edit(filters(changed))
+    changed.buildId = createHash("sha256").update(JSON.stringify({ ...changed, buildId: "" })).digest("hex")
+    candidate(t, changed, approval(changed, [filtered]), /别名须在筛选之前/)
+  }
+  const lossy = alias.replace("wherePresent(active,", "wherePresent(active || undefined,")
+  writeFileSync(file, lossy)
+  const [error] = failure(project, "source").diagnostics
+  assert.equal(lossy.slice(error.span.start, error.span.end), "active || undefined")
+  assert.match(error.suggestion, /直接传入 input\.enabled/)
+})
+
+test("可选筛选诊断指向改值、错源或捕获的原处，编写时与正式编译一致", async t => {
+  const { project, op, file } = filteredPage(t)
+  const source = readFileSync(file, "utf8")
+  const alias = source.replace("    return db.select", "    const memo = input.memo\n    return db.select")
+    .replace("wherePresent(input.memo,", "wherePresent(memo,")
+  await using compiler = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  assert.deepEqual((await compiler.analyze({ revision: "direct" })).diagnostics, [])
+  const analyze = (revision, text) => compiler.analyze({ revision, edits: [{ file: op.span.file, text }] })
+  assert.deepEqual((await analyze("alias", alias)).diagnostics, [])
+  for (const [name, text, fragment, reason] of [
+    ["null", alias.replace("input.memo", "input.memo ?? undefined"), "input.memo ?? undefined", /缺项/],
+    ["empty", source.replace("input.memo,", "input.memo || undefined,"), "input.memo || undefined", /缺项/],
+    ["wrong", alias.replace("input.memo", "input.groupId"), "input.groupId", /可选请求字段/],
+    ["mutable", alias.replace("const memo", "let memo"), "let memo = input.memo", /const/],
+    ["unused", alias.replace("wherePresent(memo,", "wherePresent(input.memo,"), "memo", /没有用于/],
+    ["capture", alias.replace("(row, memo)", "(row, value)"), "memo", /捕获/],
+    ["undefined", source.replace("input.memo,", "undefined,"), "undefined", /声明/],
+  ]) {
+    const { diagnostics } = await analyze(name, text)
+    const [error] = diagnostics
+    assert.equal(error.span.file, op.span.file)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment)
+    assert.match(error.message, reason)
+    if (name === "wrong") {
+      const [use] = error.related
+      assert.equal(use.span.start, text.indexOf("wherePresent(memo,") + "wherePresent(".length)
+    }
+    if (name === "empty" || name === "null") assert.match(error.suggestion, /直接传入 input\.memo/)
+    writeFileSync(file, text)
+    assert.deepEqual(failure(project, "source").diagnostics, diagnostics)
+    writeFileSync(file, source)
+  }
+})
+
+test("丢弃查询条件时标记实际调用，普通同名方法不能冒充 SDK", t => {
+  const { project, file } = filteredPage(t)
+  const source = readFileSync(file, "utf8").replace("api, db,", "api, db as store,").replace("db.select", "store.select")
+  const query = "const query = store.select(ItemWebReadRow).from(Item)"
+  const where = "query.where(row => row.enabled === input.enabled)"
+  const present = "query.wherePresent(input.memo, (row, memo) => row.memo === memo)"
+  for (const [statement, call] of [[where, where], [present, present], ["const unused = " + where, where]]) {
+    const text = source.replace("return store.select", query + "\n    " + statement + "\n    return store.select")
+    writeFileSync(file, text)
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(text.slice(error.span.start, error.span.end), call)
+    assert.match(error.suggestion, /从 db.select 连续写到查询终点/)
+  }
+  writeFileSync(file, source.replace("return store.select",
+    "const query = { where() { return 1 } }\n    query.where()\n    return store.select"))
+  const [ordinary] = failure(project, "source").diagnostics
+  assert.doesNotMatch(ordinary.message, /丢弃/)
+})
+
 test("重读分页计划不接受删改必填性、重复输入、可空包含或超限", t => {
   const { copy, baseline, op } = filteredPage(t)
   for (const [edit, reason] of [
