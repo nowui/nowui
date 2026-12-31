@@ -7,11 +7,12 @@ fn check_chain(op: &input::Operation, first: &ServiceCall) -> Result<()> {
     match &op.action {
         input::Action::BoundedQuery(query)
             if matches!(query.bound, input::ReadBound::KeySet { .. }) => {}
-        input::Action::Command(command) if command.recovery.is_none() => {}
+        input::Action::Command(command)
+            if command.recovery.is_none() && command.result.is_none() => {}
         _ => {
             return Err(error(
                 &first.call,
-                "当前服务仅支持按主键集合读取或执行一次无回执的集合更新",
+                "当前服务仅支持按主键集合读取或执行一次无结果、无回执的集合更新",
             ));
         }
     }

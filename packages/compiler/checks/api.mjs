@@ -364,6 +364,37 @@ test("独立写入入口按原项绑定父键、子项和可选列，删除同�
   assert.equal(error.span.start, repeated.lastIndexOf("row.itemId"))
 })
 
+test("创建按原父项交付生成键，更新保留原键筛选、排序与读回终点，只确认的操作没有结果", () => {
+  const writes = join(sample, "apps/writes")
+  const [create, remove, adjust] = plan(writes).operations.map(op => op.action)
+  const fragment = (root, span) => readFileSync(resolve(root, span.file), "utf8").slice(span.start, span.end)
+  const groups = create.result
+  assert.deepEqual([groups.name, groups.maxItems], ["groups", 100])
+  assert.equal(fragment(writes, groups.span), "groups: Field.array(CreatedGroup)")
+  assert.equal(fragment(writes, groups.returnSpan), "parents.map(({ key }) => key)")
+  assert.deepEqual(groups.projection.map(p => [p.name, p.field.model, p.field.field, fragment(writes, p.field.span)]),
+    [["groupId", "Group", "groupId", "groupId"]])
+  assert.ok(!("result" in create.sites) && !("orderBy" in groups) && !("readBack" in groups))
+  assert.ok(!("result" in remove) && adjust.branches.every(b => !("result" in b.command)))
+  assert.ok(!("result" in plan(sample).operations.find(op => op.name === "itemWebUpdate").action))
+
+  const decimals = join(sample, "apps/decimals")
+  const update = plan(decimals).operations.find(op => op.name === "decimalSampleWebUpdate")
+  const { result, key } = update.action
+  const text = span => fragment(decimals, span)
+  assert.deepEqual([result.name, result.maxItems], ["list", 100])
+  assert.equal(text(result.span), "list: Field.array(UpdatedSample)")
+  assert.equal(text(result.returnSpan), "list")
+  assert.deepEqual(result.projection.map(p => [p.name, p.field.model, text(p.field.span), text(p.span)]), [
+    ["sampleId", "DecimalSample", "sampleId", "sampleId: DecimalSample.fields.sampleId"],
+    ["version", "DecimalSample", "version", "version: DecimalSample.fields.version"],
+  ])
+  assert.deepEqual([result.orderBy.field.field, result.orderBy.direction], [key.field, "asc"])
+  const { inputKeySpan, keySpan, execute } = result.readBack
+  assert.deepEqual([inputKeySpan, keySpan, execute].map(text), ["item.sampleId", "row.sampleId", "list"])
+  assert.ok(update.execute.end < inputKeySpan.start && keySpan.end < result.orderBy.field.span.start)
+})
+
 test("互斥命令保留判别位置、每支来源与单次集合更新，不能单独交付分支", t => {
   const project = join(sample, "apps/writes")
   const writes = plan(project)
@@ -2015,7 +2046,8 @@ test("集合更新保留两笔金额和币种的原项来源，禁止错列、�
   assert.deepEqual(command.set.map(a => [a.field, a.input, fragment(a.inputSpan)]),
     columns.map(name => [name, name, "item." + name]))
   candidate(t, baseline, approval(baseline, [{
-    operationId: update.id, input: ["sampleId", "version", ...columns].map(k => "items." + k), output: [],
+    operationId: update.id, input: ["sampleId", "version", ...columns].map(k => "items." + k),
+    output: ["list.sampleId", "list.version"],
   }]), /只支持有界读取/)
   for (const [replacement, code, marked] of [
     ["item.secondAmount", "NUI2001", "item.secondAmount"],

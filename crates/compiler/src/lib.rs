@@ -3,6 +3,7 @@ mod assembly;
 mod bounded;
 pub mod candidate;
 mod command;
+mod command_result;
 mod constraint;
 mod create;
 pub mod diagnostic;
@@ -166,5 +167,6 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
         model::check_model(model).map_err(|diagnostic| diagnostic.message)?;
     }
     constraint::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
+    command_result::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     Ok(plan)
 }
