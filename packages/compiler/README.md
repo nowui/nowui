@@ -94,7 +94,7 @@ target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --sco
 
 第二条命令向标准输出写一份供 SDK 生成器使用的候选 JSON。批准的输入和输出路径必须与该操作全部公开字段一致。无输入时声明 `input: []`。单行输出按 `item.itemId` 等路径列出，即使未命中时整个 `item` 为 `null`。路径指公开别名，不能用内部列名代替。核对模块、根操作和应用直接导入的公开集合后，再用 `api/web/` 或 `api/app/` 核对目标端。
 
-候选支持单键、主键集合、全局限量读取和普通分页查询，包含经服务转调的主键集合。单键和键集均必填。输出使用小写规范 UUID、限长文本、安全整数或正 64 位版本。版本在线上传递十进制字符串。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项、导出冲突及命令。
+候选支持单键、主键集合、全局限量读取和普通分页查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数和正 64 位版本。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项、导出冲突及命令。
 
 候选按计划顺序交付，`candidateId` 是将自身置空后按原字段顺序紧凑序列化的 UTF-8 JSON 的 SHA-256 小写十六进制摘要。摘要仅供核对内容。编译器无法从提供方计划证明实际消费工程、调用身份、行权限或线上准入。生成候选不会发布或签发凭据。
 
@@ -158,7 +158,16 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/values/tsconfi
 
 枚举键使用非空字符串字面量。解码后区分大小写，保留 Unicode 原形，拒绝重复键、孤立代理码元和 U+0000。仅换序或等价转义不会改变结构摘要。`diff` 用 `enumValuesAdded` 提醒核实旧消费者。删除或替换键产生 `enumValuesRemoved`，须先核对存量、在途任务、旧写入者及所有消费者，明确处置规则。
 
-`delta: Field.int64({ nullable: true })` 的非空值为 −2⁶³ 至 2⁶³−1 的整数，TypeScript 使用 `bigint`，JSON 使用规范十进制字符串。零传 `"0"`，空值传 `null`。声明不指定 `nullable` 时要求非空。枚举和长整数当前仅支持可空时默认 `null`，含这两类模型字段的投影暂不生成客户端候选。实际数据的范围和编码由运行时另验。
+`delta: Field.int64({ nullable: true })` 的非空值为 −2⁶³ 至 2⁶³−1 的整数，TypeScript 使用 `bigint`，JSON 使用规范十进制字符串。零传 `"0"`，空值传 `null`。可空的输出字段仍须出现。版本至少为 1，分页总数至少为 0。实际数据的取值和编码由运行时与客户端分别核验。
+
+按本次构建的独立批准范围生成候选。范围须完整列出 `list.valueId`、`list.status`、`list.delta`。
+
+```sh
+target/debug/nowui-compiler ../nowui-test/apps/values/tsconfig.json src/main.ts > target/values.plan.json
+target/debug/nowui-compiler candidate target/values.plan.json values-scope.json
+```
+
+公开的 `status.values` 按 UTF-8 字节升序交付，保留大小写、组合字符和补充平面字符。构建侧的 `diff --scopes` 会比较公开值域和实际字段身份。只调整枚举顺序仍须按新构建核准，公开合同不变。增删键会改变公开合同。候选不携带原列名、源码位置或数据行。
 
 ## 核对精确小数和金额
 
