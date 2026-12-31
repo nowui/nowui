@@ -4,7 +4,66 @@ use nowui_ir::Action;
 use serde_json::{Value, json};
 use tokio_postgres::IsolationLevel;
 
-// 原始计划的条件、输出表达式、对象名和错误都可能含参数，只取节点类型和必要数值。
+const SORT_METHODS: [&str; 4] = [
+    "top-N heapsort",
+    "quicksort",
+    "external sort",
+    "external merge",
+];
+
+fn sort_method(raw: &Value) -> Result<&str> {
+    let method = raw.as_str().ok_or(Error::Database)?;
+    Ok(if SORT_METHODS.contains(&method) {
+        method
+    } else {
+        "Other"
+    })
+}
+
+fn sort_stats(raw: &Value, out: &mut Value) -> Result<()> {
+    // 未执行的节点可能没有统计，不能补零。空间沿用 PostgreSQL 的 kB 单位。
+    if let Some(method) = raw.get("Sort Method") {
+        out["Sort Method"] = json!(sort_method(method)?);
+        out["Sort Space Type"] = json!(match raw["Sort Space Type"].as_str() {
+            Some(kind @ ("Memory" | "Disk")) => kind,
+            _ => return Err(Error::Database),
+        });
+        out["Sort Space Used"] = json!(raw["Sort Space Used"].as_u64().ok_or(Error::Database)?);
+    }
+    Ok(())
+}
+
+fn incremental_sort_stats(raw: &Value, out: &mut Value) -> Result<()> {
+    for group in ["Full-sort Groups", "Pre-sorted Groups"] {
+        let Some(stats) = raw.get(group) else {
+            continue;
+        };
+        let methods = stats["Sort Methods Used"]
+            .as_array()
+            .ok_or(Error::Database)?;
+        if methods.len() > SORT_METHODS.len() {
+            return Err(Error::Limit);
+        }
+        let methods = methods
+            .iter()
+            .map(sort_method)
+            .collect::<Result<Vec<_>>>()?;
+        out[group] = json!({
+            "Group Count": stats["Group Count"].as_u64().ok_or(Error::Database)?,
+            "Sort Methods Used": methods,
+        });
+        for kind in ["Sort Space Memory", "Sort Space Disk"] {
+            if let Some(space) = stats.get(kind) {
+                for key in ["Average Sort Space Used", "Peak Sort Space Used"] {
+                    out[group][kind][key] = json!(space[key].as_u64().ok_or(Error::Database)?);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// 原始计划的条件、输出表达式、对象名和错误都可能含参数，只取白名单内的枚举和必要数值。
 fn node(raw: &Value, remaining: &mut usize) -> Result<Value> {
     *remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
     let kind = match raw["Node Type"].as_str().ok_or(Error::Database)? {
@@ -34,6 +93,11 @@ fn node(raw: &Value, remaining: &mut usize) -> Result<Value> {
             }
             out[key] = value.clone();
         }
+    }
+    match kind {
+        "Sort" => sort_stats(raw, &mut out)?,
+        "Incremental Sort" => incremental_sort_stats(raw, &mut out)?,
+        _ => {}
     }
     if let Some(plans) = raw.get("Plans") {
         let children = plans.as_array().ok_or(Error::Database)?;
@@ -99,9 +163,11 @@ impl Api {
         };
         let mut plans = Vec::new();
         let mut remaining = 256;
+        let mut explain_calls = 0usize;
         for target in targets {
             admission.check(&mut trace)?;
             let sql = format!("EXPLAIN ({options}) {}", target.sql);
+            explain_calls += 1;
             let row = tx.query_typed_one(&sql, &target.args.params()).await?;
             let plan: Value = row.try_get(0)?;
             let root = node(&plan[0]["Plan"], &mut remaining)?;
@@ -116,11 +182,21 @@ impl Api {
         else {
             return Err(Error::Protection);
         };
-        Ok(
-            json!({"kind":"explain","sampleId":trace.trace_id,"buildId":trace.build_id,
-            "operationId":trace.operation_id,"verificationId":verification_id,
-            "inputCount":rows.len(),"analyzed":analyzed,"preparation":trace.statements,"plans":plans}),
-        )
+        Ok(json!({
+            "kind": "explain",
+            "sampleId": trace.trace_id,
+            "buildId": trace.build_id,
+            "operationId": trace.operation_id,
+            "verificationId": verification_id,
+            "inputCount": rows.len(),
+            "analyzed": analyzed,
+            "preparationSqlCount": trace.sql_count,
+            "preparationDriverCallCount": trace.driver_call_count,
+            "preparation": trace.statements,
+            "explainSqlCount": plans.len(),
+            "explainDriverCallCount": explain_calls,
+            "plans": plans,
+        }))
     }
 }
 
@@ -138,5 +214,32 @@ mod tests {
         assert!(!safe.to_string().contains("private"));
         assert_eq!(remaining, 0);
         assert_eq!(node(&raw, &mut remaining), Err(Error::Limit));
+    }
+
+    #[test]
+    fn sort_statistics_include_only_known_methods_and_measured_sizes() {
+        let raw = json!({
+            "Node Type": "Incremental Sort", "Sort Key": ["private"],
+            "Full-sort Groups": {
+                "Group Count": 3, "Sort Methods Used": ["quicksort","private"],
+                "Sort Space Memory": {
+                    "Average Sort Space Used": 25, "Peak Sort Space Used": 26, "extra": "private"
+                }
+            },
+            "Plans": [
+                {"Node Type":"Sort", "Sort Method":"external merge", "Sort Space Type":"Disk", "Sort Space Used":48},
+                {"Node Type":"Sort", "Actual Loops":0}
+            ]
+        });
+        let safe = node(&raw, &mut 3).unwrap();
+        let group = &safe["Full-sort Groups"];
+        assert_eq!(group["Sort Methods Used"], json!(["quicksort", "Other"]));
+        assert_eq!(group["Sort Space Memory"]["Peak Sort Space Used"], 26);
+        assert_eq!(safe["Plans"][0]["Sort Space Type"], "Disk");
+        assert_eq!(safe["Plans"][0]["Sort Space Used"], 48);
+        assert!(safe["Plans"][1].get("Sort Space Used").is_none());
+        assert!(!safe.to_string().contains("private"));
+        let invalid = json!({"Node Type":"Sort", "Sort Method":"quicksort", "Sort Space Type":"Memory", "Sort Space Used":"private"});
+        assert_eq!(node(&invalid, &mut 1), Err(Error::Database));
     }
 }
