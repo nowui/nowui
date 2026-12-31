@@ -26,11 +26,8 @@ function oneBound(reader: Reader, body: ts.Expression, row: ts.Identifier, input
       keys.push({ ...comparison, input: reader.member(term.right, input), inputSpan: location(term.right) })
     }
   }
-  if (keys.length === 1 && !predicate) {
-    const { field, input, inputSpan, span } = keys[0]!
-    return { kind: "one", key: { field, input, inputSpan, span } }
-  }
-  return { kind: "uniqueOne", keys, predicate, whereSpan: location(body) }
+  // 单项等值也可能命中声明的唯一组。保留原位置，交给模型校验判定。
+  return { kind: "one", keys, predicate, whereSpan: location(body) }
 }
 
 function readChain(reader: Reader, expression: ts.Expression, input: ts.Identifier | undefined) {

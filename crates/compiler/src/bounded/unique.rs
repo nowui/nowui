@@ -17,8 +17,8 @@ fn match_group<'a>(
     predicate: Option<&KeyPredicate>,
     span: &SourceSpan,
 ) -> Result<&'a KeyGroup> {
-    if keys.is_empty() || keys.len() > 32 || (keys.len() == 1 && predicate.is_none()) {
-        return Err(error(span, "one 须匹配完整组合唯一键或带适用条件的唯一键"));
+    if !(1..=32).contains(&keys.len()) {
+        return Err(error(span, "one 须匹配唯一组的全部 1 至 32 个键字段"));
     }
     if let Some(KeyPredicate::IsNull {
         field_id,
@@ -67,7 +67,7 @@ fn match_group<'a>(
             && null_field(group.predicate.as_ref()) == null_field(predicate)
     });
     let group = matching.next().ok_or_else(|| {
-        error(span, "没有匹配全部等值和空值条件的唯一组")
+        error(span, "没有匹配全部等值和适用条件的唯一组")
             .suggest("请核对本模型 unique 的所有成员和适用条件。普通索引不能证明唯一性。")
     })?;
     if matching.next().is_some() {
@@ -76,11 +76,13 @@ fn match_group<'a>(
     Ok(group)
 }
 
-pub fn compile(
-    model: &Model,
-    request: &input::Contract,
-    query: &input::UniqueOne,
-) -> Result<ReadBound> {
+pub fn compile(model: &Model, request: &input::Contract, query: &input::One) -> Result<ReadBound> {
+    if model.unique.is_empty() {
+        return Err(error(
+            &query.where_span,
+            "当前模型没有声明可用于 one 的唯一组，请按完整主键读取",
+        ));
+    }
     let mut keys = Vec::new();
     let mut used = HashSet::new();
     for term in &query.keys {
@@ -190,6 +192,7 @@ pub fn check_plan(model: &Model, op: &Operation, query: &BoundedQuery) -> Result
     if where_span.file != op.execute.file
         || op.span.file != op.execute.file
         || where_span.end > op.execute.start
+        || (keys.len() == 1 && predicate.is_none() && keys[0].span != *where_span)
     {
         return Err(error(where_span, "唯一键条件须属于本次 one 读取"));
     }

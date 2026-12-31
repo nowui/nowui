@@ -89,8 +89,7 @@ fn validate_unique_one(
     predicate: Option<&KeyPredicate>,
     group_span: &SourceSpan,
 ) -> Result<()> {
-    let minimum = if predicate.is_some() { 1 } else { 2 };
-    if !(minimum..=32).contains(&matches.len()) {
+    if !(1..=32).contains(&matches.len()) {
         return Err(Error::Plan);
     }
     if let Some(column) = keys::null_field(table, predicate)? {

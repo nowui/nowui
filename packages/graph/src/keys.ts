@@ -109,9 +109,7 @@ export function uniqueOne(bound: Record<string, unknown>, base: ReturnType<typeo
     throw new Error("唯一读取包含未核准的条件")
   }
   const keys = list(bound.keys)
-  if (!keys.length || keys.length > maxKeyColumns || keys.length === 1 && bound.predicate === undefined) {
-    throw new Error("唯一读取须覆盖完整组合键或带适用条件的键")
-  }
+  if (!keys.length || keys.length > maxKeyColumns) throw new Error("唯一读取须覆盖完整唯一键")
   const ids = keyIds(keys.map(key => record(key).fieldId), base.byId)
   if (!ids) throw new Error("唯一读取的键须为本模型不重复的非空字段")
   const predicate = bound.predicate === undefined ? undefined : record(bound.predicate)
@@ -138,6 +136,9 @@ export function uniqueOne(bound: Record<string, unknown>, base: ReturnType<typeo
       throw new Error("唯一读取须按声明顺序逐项匹配同名必填外键")
     }
     const span = inside(key.span, whereSpan)
+    if (keys.length === 1 && !predicate && spanKey(span) !== spanKey(whereSpan)) {
+      throw new Error("单列唯一读取的等值比较须覆盖整段筛选条件")
+    }
     const reference = inside(key.fieldSpan, span)
     const input = { name: field.name, optional: false, span: inside(key.inputSpan, span), sourceSpan: location(key.sourceSpan) }
     if (reference.end >= input.span.start) throw new Error("唯一读取的字段与输入位置不符")

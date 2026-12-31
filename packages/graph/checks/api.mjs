@@ -190,6 +190,49 @@ test("唯一读取从比较、输入和模型声明双向追到同一组条件�
   }
 })
 
+test("单列外键按完整唯一声明读取，行范围仍用主键，观察到筛选不证明库中已保护", async () => {
+  await using copy = await mkdtempDisposable(join(target, "single-unique-"))
+  const inventory = copyInventory(copy.path, "apps/links")
+  const root = join(copy.path, "apps/links")
+  const declaration = join(inventory, "model/group-link.ts")
+  const get = join(inventory, "api/web/group-link/get.ts")
+  writeFileSync(declaration, read(declaration).replace("[fields.sourceId, fields.targetId]", "[fields.sourceId]"))
+  writeFileSync(get, read(get).replace(",\n  targetId: GroupLink.fields.targetId", "")
+    .replace(" && row.targetId === input.targetId", ""))
+  const plan = compile(root)
+  const { buildId, revision } = plan
+  const model = plan.models.find(m => m.name === "GroupLink")
+  const { id: operationId, action } = plan.operations.find(op => op.action.bound.kind === "uniqueOne")
+  const [key] = action.bound.keys
+  const [op] = query(plan, { operationId }).results
+  const { group, rowKey } = op.bounded.bound
+  assert.equal(rowKey.name, "linkId")
+  assert.equal(group.kind, "unique")
+  assert.deepEqual(group.fields.map(m => m.field.id), [key.fieldId])
+  assert.deepEqual(group.span, model.unique[0].span)
+  const filters = op.uses.filter(u => u.role === "filter")
+  assert.deepEqual(filters.map(u => [u.conditionIndex, u.field.name, u.input.name, u.permission]),
+    [[0, "sourceId", "sourceId", "filter"]])
+  const shifted = structuredClone(plan)
+  shifted.operations.find(op => op.id === operationId).action.bound.whereSpan.start--
+  assert.throws(() => new ApiGraph(shifted), /等值比较须覆盖整段筛选条件/)
+
+  // 本地合成语句只核对观察与保护证据的边界。
+  const statement = { kind: "uniqueOne", columns: action.projection.map(p => p.field.field),
+    inputIndexes: [], matchedIndexes: [], conditionIndexes: [0], rowCount: 1 }
+  const trace = { buildId, operationId, traceId: "read", outcome: "read", inputCount: 1, resultCount: 1,
+    verificationId: "check", verificationStatus: "checked", verificationAllowed: true, sqlCount: 1, statements: [statement] }
+  const [observed] = new ApiGraph(plan).query({ revision, buildId, roots: [{ operationId, traceId: "read" }] }, [trace]).results
+  assert.deepEqual(observed.execution.statements[0].conditions.applied.map(c => c.path), ["action.bound.keys[0]"])
+  assert.equal(observed.protection.reason, "report-not-found")
+  const inspect = inspectProtection(plan, model)
+  const unprotected = inspect({ unique: [], newWritesProtected: false, existingRowsValidated: false })
+  assert.deepEqual(unprotected.models[0].unique.unconfirmed, [[key.fieldId]])
+  model.indexes.push(...model.unique)
+  delete model.unique
+  assert.throws(() => new ApiGraph(plan), /唯一读取/)
+})
+
 // 合成报告只核对证据判定，不代表目标库执行或准入。
 function inspectProtection(plan, model) {
   const { revision, buildId } = plan

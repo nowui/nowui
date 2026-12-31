@@ -2072,6 +2072,59 @@ function rejectUniqueEdit(copy, baseline, edit, reason) {
   assert.match(result.stderr, reason)
 }
 
+test("单字段唯一组按实际外键判定，普通索引、错源和可空列不能代替", t => {
+  const { copy, project, file, source, baseline, sourceId } = linksProject(t)
+  const model = source.replace("[[fields.sourceId, fields.targetId]]", "[[fields.sourceId]]")
+  const path = resolve(project, baseline.operations[1].span.file)
+  const get = readFileSync(path, "utf8").replace(",\n  targetId: GroupLink.fields.targetId", "")
+    .replace(" && row.targetId === input.targetId", "")
+  writeFileSync(file, model)
+  writeFileSync(path, get)
+  const single = plan(project)
+  const { id, action } = single.operations[1]
+  const { bound } = action
+  assert.equal(bound.kind, "uniqueOne")
+  assert.ok(!("predicate" in bound))
+  assert.equal(model.slice(bound.groupSpan.start, bound.groupSpan.end), "[fields.sourceId]")
+  const [key] = bound.keys
+  const text = span => get.slice(span.start, span.end)
+  assert.deepEqual(key.span, bound.whereSpan)
+  assert.deepEqual([key.fieldId, key.input, text(key.sourceSpan), text(key.fieldSpan), text(key.inputSpan), text(key.span)],
+    [sourceId, "sourceId", "sourceId", "row.sourceId", "input.sourceId", "row.sourceId === input.sourceId"])
+  const delta = changes(copy, baseline, single)
+  assert.deepEqual(delta.map(c => c.aspect).sort(), ["bound", "unique"])
+  const change = delta.find(c => c.id === id)
+  assert.deepEqual(change.after.keys, change.before.keys.slice(0, 1))
+  const output = action.projection.map(p => "item." + p.name)
+  candidate(t, single, approval(single, [{ operationId: id, input: ["sourceId"], output }]), /唯一组合读取/)
+  rejectUniqueEdit(copy, single, (bound, model) => {
+    model.indexes.push(...model.unique)
+    delete model.unique
+  }, /唯一组/)
+  rejectUniqueEdit(copy, single, bound => { bound.whereSpan.start-- }, /唯一键条件/)
+  rejectUniqueEdit(copy, single, (bound, model) => {
+    model.fields.find(f => f.id === sourceId).nullable = true
+  }, /可空字段/)
+  rejectUniqueEdit(copy, single, (bound, model, action) => {
+    const { input, inputSpan, span } = bound.keys[0]
+    action.bound = { kind: "one", key: { field: input, input, inputSpan, span } }
+  }, /完整主键/)
+  writeFileSync(path, get.replace("GroupLink.fields.sourceId", "GroupLink.fields.targetId"))
+  const [wrong] = failure(project, "source").diagnostics
+  assert.deepEqual(wrong.span, key.sourceSpan)
+  writeFileSync(path, get)
+  writeFileSync(file, model.replace("unique: [[fields.sourceId]],\n  indexes: [[fields.targetId]]",
+    "indexes: [[fields.sourceId], [fields.targetId]]"))
+  const [index] = failure(project, "source").diagnostics
+  assert.deepEqual(index.span, bound.whereSpan)
+  assert.match(index.message, /唯一组/)
+  const optional = model.replace("Field.reference(() => Group)", "Field.reference(() => Group, { nullable: true })")
+  writeFileSync(file, optional)
+  const [nullable] = failure(project, "source").diagnostics
+  assert.match(nullable.message, /非空外键/)
+  assert.equal(optional.slice(nullable.span.start, nullable.span.end), "{ nullable: true }")
+})
+
 test("重读唯一组计划时重新核对外键目标、键序、适用条件和直接投影", t => {
   const copy = copyProject(t, ["apps/links", "apps/runs"])
   const pair = plan(join(copy, "apps/links"))
