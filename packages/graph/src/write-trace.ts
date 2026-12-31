@@ -36,7 +36,8 @@ export function writeColumns(target: ReturnType<typeof operation>, kind: string,
   if (kind === "update" && target.origin.kind === "command") {
     const fields = target.uses.filter(u => u.role === "write" && provided.has(u.field.name))
     if (fields.length !== columns.length || fields.some((u, i) => u.field.name !== columns[i])) return null
-    return { paths: fields.map(u => u.path), execute: target.origin.execute }
+    const omitted = target.uses.filter(u => u.role === "write" && !provided.has(u.field.name)).map(u => u.path)
+    return { paths: fields.map(u => u.path), omitted, execute: target.origin.execute }
   }
   if (kind === "delete" && target.origin.kind === "delete") {
     if (columns.length !== target.uses.length || target.uses.some((u, i) => u.field.name !== columns[i])) return null
@@ -48,7 +49,8 @@ export function writeColumns(target: ReturnType<typeof operation>, kind: string,
   const defaulted: string[] = []
   for (const use of target.uses) {
     if (use.insert !== kind) continue
-    if (columns[paths.length] === use.field.name) paths.push(use.path)
+    if (use.role === "createDefault") defaulted.push(use.path)
+    else if (columns[paths.length] === use.field.name) paths.push(use.path)
     else if (use.input?.optional && "createDefault" in use.field) defaulted.push(use.path)
     else return null
   }
@@ -88,7 +90,7 @@ export function writeItem(
   const fields = uses.filter(use => statement.paths.includes(use.path) || statement.defaulted?.includes(use.path))
     .map(use => ({
       path: use.path, fieldId: use.field.id,
-      ...(use.permission && { permission: use.permission }),
+      ...(use.permission && !statement.defaulted?.includes(use.path) && { permission: use.permission }),
       ...(use.keySource && { keySource: { fieldId: use.keySource.id, inputIndex: path[0]! } }),
       source: statement.defaulted?.includes(use.path) ? "create-default" : use.input ? "input"
         : use.keySource ? "derived-key" : "generated-key",

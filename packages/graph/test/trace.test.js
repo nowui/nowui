@@ -6,6 +6,7 @@ import { collectRecords, execution } from "../dist/trace.js"
 import { explain } from "../dist/explain.js"
 import { keyEvidence, keyGroups, partialEvidence } from "../dist/keys.js"
 import { currencyProjections, currencyUpdates } from "../dist/decimal.js"
+import { constraints } from "../dist/constraints.js"
 
 // 仅验证记录核对规则。合成反例不能作为数据库执行或性能证据。
 const target = {
@@ -124,11 +125,45 @@ test("拒绝串用父子下标、错列及漏项，未发出的组与已命中�
   assert.equal(writeItem([0, 0], 5, paths, statements, "rolledBack", uses).kind, "not-executed")
 })
 
+test("整数边界和创建默认值按类型核对，缺省创建和显式提供使用不同来源", () => {
+  function column(kind, initial, limits = {}, nullable = true) {
+    const field = { kind, nullable, name: kind, id: kind }
+    constraints(field, { min: null, ...limits, default: initial })
+    return field
+  }
+  const range = { min: -8, max: 12 }
+  assert.ok(!("createDefault" in column("integer", null)))
+  assert.equal(column("integer", "null").createDefault, null)
+  for (const value of [-8, 12]) assert.equal(column("integer", { integer: value }, range).createDefault, value)
+  for (const value of [-9, 13, 1.2, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => column("integer", { integer: value }, range))
+  }
+  assert.throws(() => column("integer", null, { min: 1, max: 0 }))
+  assert.throws(() => column("integer", { boolean: false }))
+  assert.throws(() => column("boolean", { integer: 0 }))
+  assert.throws(() => column("boolean", "null", {}, false))
+  const fields = [column("integer", { integer: 0 }, range), column("boolean", { boolean: false })]
+  assert.deepEqual(fields.map(f => f.createDefault), [0, false])
+  const uses = [
+    { insert: "insertChild", field: { name: "id" }, path: "key" },
+    ...fields.map(field => ({ field, insert: "insertChild", path: field.name, input: { optional: true }, permission: "write" })),
+  ]
+  const create = { origin: { kind: "create" }, creation: { child: {} }, uses }
+  function sources(columns) {
+    const statement = { ...writeColumns(create, "insertChild", columns), inputIndexes: [1], matchedIndexes: [1] }
+    return writeItem([0, 0], 2, [[0], [0, 0]], [statement], "committed", uses).fields.slice(1)
+      .map(field => [field.source, field.permission])
+  }
+  assert.deepEqual(sources(["id"]), [["create-default", undefined], ["create-default", undefined]])
+  assert.deepEqual(sources(["id", "integer", "boolean"]), [["input", "write"], ["input", "write"]])
+})
+
 test("按分组的原项核对命中和赋值，不把命中或提交未知当成已提交", () => {
   const result = execution(target, "build", rollback)
   assert.equal(result.outcome, "rolledBack")
   assert.equal(result.sqlCount, 2)
   assert.deepEqual(result.statements[0].paths, ["action.set[1]"])
+  assert.deepEqual(result.statements[0].omitted, ["action.set[0]"])
   assert.deepEqual(result.statements[0].matchedIndexes, [0, 2])
   const first = execution(target, "build", rollback, [0]).item
   assert.equal(first.matched, true)

@@ -29,10 +29,19 @@ async function readArtifact(path: string) {
   return file.readFile("utf8")
 }
 
-function parseJson(text: string) {
+// 编译计划和候选中的 JSON 数字均为安全整数。核对原文，避免小数或指数被舍入后冒充整数。
+function exactNumber(_key: string, value: unknown, context?: { source?: string }) {
+  if (typeof value === "number" && (!Number.isSafeInteger(value) || context?.source !== String(value))) {
+    throw new RangeError("编译计划与候选中的数字须为规范的安全整数")
+  }
+  return value
+}
+
+function parseJson(text: string, exact = false) {
   try {
-    return JSON.parse(text)
-  } catch {
+    return JSON.parse(text, exact ? exactNumber : undefined)
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
     throw new Error("无法解析 JSON，请检查输入是否完整")
   }
 }
@@ -44,7 +53,7 @@ function lintApi(tsconfig: string, entry: string) {
   })
   if (result.error) throw result.error
   if (result.status === 0) {
-    const plan = record(parseJson(result.stdout))
+    const plan = record(parseJson(result.stdout, true))
     return {
       scope: "api", complete: true, revision: text(plan.revision), buildId: text(plan.buildId),
       diagnostics: [], truncated: false, omitted: 0,
@@ -89,10 +98,10 @@ async function lintCandidate(planPath: string, scopePath: string, candidatePath:
     return { scope: "candidate", kind: "mismatch", complete: false, diagnostics: [],
       error: "实际候选与本次编译计划、批准范围生成的正式候选不一致" }
   }
-  const approval = record(parseJson(scope))
-  const candidate = record(parseJson(result.stdout))
+  const approval = record(parseJson(scope, true))
+  const candidate = record(parseJson(result.stdout, true))
   return { scope: "candidate", complete: true, diagnostics: [], approval, candidate,
-    evidenceId: digest([parseJson(plan), approval, candidate]) }
+    evidenceId: digest([parseJson(plan, true), approval, candidate]) }
 }
 
 function failedCheck(scope: string, error: unknown) {
@@ -161,8 +170,8 @@ async function graph(args: string[]) {
     if (checked !== undefined && (values.traces || values.reports || values.samples)) {
       throw new Error("候选不能与执行记录、独立采样或准入报告混用")
     }
-    const index = new ApiGraph(parseJson(await readArtifact(values.plan)),
-      checked === undefined ? undefined : parseJson(await readArtifact(required(checked, "candidate-check"))))
+    const index = new ApiGraph(parseJson(await readArtifact(values.plan), true),
+      checked === undefined ? undefined : parseJson(await readArtifact(required(checked, "candidate-check")), true))
     const logs = values.traces ? await readArtifact(values.traces) : ""
     const reports = values.reports ? await readArtifact(values.reports) : ""
     const samples = values.samples ? await readArtifact(values.samples) : ""

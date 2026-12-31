@@ -104,8 +104,8 @@ export class ApiGraph {
     this.#bind({ role: "application", ...application }, application.span)
     const byModule = new Map<string, Map<string, ReturnType<typeof model>>>()
     const fieldIds = new Set<string>()
-    for (const raw of list(data.models)) {
-      const entry = model(record(raw))
+    for (const [index, raw] of list(data.models).entries()) {
+      const entry = model(record(raw), index)
       if (this.#models.has(entry.origin.id)) throw new Error("模型身份重复")
       this.#models.set(entry.origin.id, entry)
       const { moduleId } = entry.origin

@@ -1,6 +1,7 @@
 import { list, record, text } from "./evidence.js"
+import { integerRange } from "./constraints.js"
 import { digest } from "./locations.js"
-import type { operation } from "./operation.js"
+import type { FieldOrigin, operation } from "./operation.js"
 
 export interface CandidateRoot {
   consumerProjectId: string
@@ -13,11 +14,34 @@ export type CandidateProjection = CandidateRoot & ReturnType<typeof link> & {
   status: "candidate-only"
 }
 
-// 只连接已核对的公开路径与计划用途。字段约束、关联和分页边界由编译器决定。
+// 只比对正式候选与同版投影的来源。模型创建默认值不能进入公开响应。
+function checkOutput(field: FieldOrigin, item: Record<string, unknown>) {
+  if ("default" in item || "createDefault" in item) throw new Error("候选输出不能携带创建默认值")
+  const constrained = (kind: unknown) => kind === "integer" || kind === "boolean"
+  if (!constrained(field.kind) && !constrained(item.kind)) return
+  if (item.kind !== field.kind || item.nullable !== field.nullable) throw new Error("候选与来源字段类型或可空性不符")
+  if (field.kind === "integer") {
+    const { min, max } = integerRange(field)
+    if (item.min !== min || item.max !== (max < Number.MAX_SAFE_INTEGER ? max : undefined)) {
+      throw new Error("候选与来源字段的整数范围不符")
+    }
+  } else if ("min" in item || "max" in item) throw new Error("布尔投影不能携带整数范围")
+}
+
 function link(entry: ReturnType<typeof operation>, approved: Record<string, unknown>, contract: Record<string, unknown>) {
   const output = record(contract.output)
   const inputs = new Map(entry.uses.filter(u => u.role === "filter" && u.input).map(u => [u.input!.name, u]))
   const outputs = new Map(entry.uses.filter(u => u.role === "read").map(u => [output.name + "." + u.output, u]))
+  const remaining = new Map(outputs)
+  for (const raw of list(output.fields)) {
+    const item = record(raw)
+    const path = output.name + "." + text(item.name)
+    const use = remaining.get(path)
+    if (!use) throw new Error("候选字段重复或没有同版投影")
+    checkOutput(use.field, item)
+    remaining.delete(path)
+  }
+  if (remaining.size) throw new Error("候选缺少同版投影字段")
   const total = entry.paging && output.total ? record(output.total).name : undefined
   function source(path: string, input: boolean) {
     const use = input ? inputs.get(path) : outputs.get(path)
