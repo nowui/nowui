@@ -87,7 +87,7 @@ pub fn filter_and_create_inputs(action: &Action) -> Vec<Input<'_>> {
                     path: f.input.clone(),
                     model: &f.field.model,
                     field: &f.field.field,
-                    optional: true,
+                    optional: !f.required,
                     rule: f.input_constraint.as_deref(),
                 });
             }

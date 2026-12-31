@@ -84,6 +84,9 @@ fn filters<'a>(
             return Err("分页筛选输入未获准或名称冲突".into());
         }
         let field = source(plan, base, &condition.field)?;
+        if condition.required {
+            return Err("尚不支持含必填筛选输入的分页候选".into());
+        }
         let constraint = condition.input_constraint.as_deref();
         if let Some(rule) = constraint {
             crate::constraint::check(field, rule).map_err(|e| e.message)?;
