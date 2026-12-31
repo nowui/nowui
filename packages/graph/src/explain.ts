@@ -6,7 +6,7 @@ import { writeColumns } from "./write-trace.js"
 
 const nodeTypes = new Set([
   "Aggregate", "Bitmap Heap Scan", "Bitmap Index Scan", "Function Scan", "Gather", "Gather Merge",
-  "Hash", "Hash Join", "Incremental Sort", "Index Only Scan", "Index Scan", "Limit", "Materialize",
+  "Hash", "Hash Join", "Incremental Sort", "Index Only Scan", "Index Scan", "Limit", "LockRows", "Materialize",
   "Memoize", "Merge Join", "ModifyTable", "Nested Loop", "Result", "Seq Scan", "Sort", "Subquery Scan", "WindowAgg",
 ])
 const methods = new Set(["top-N heapsort", "quicksort", "external sort", "external merge"])

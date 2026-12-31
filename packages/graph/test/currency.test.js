@@ -104,13 +104,18 @@ test("独立估算允许同一项先核对再更新，不得混入命中和币�
   const plans = trace.statements.map(({ kind, columns, inputIndexes }) => ({
     statement: { kind, columns, inputIndexes, matchedIndexes: [] }, root: { "Node Type": "Result" },
   }))
+  plans[0].root = { "Node Type": "LockRows", "Plan Rows": 3, Plans: [{ "Node Type": "unrecognized" }] }
   const sample = {
     kind: "explain", buildId: "build", operationId: "op", verificationId: "v", sampleId: "s",
     analyzed: false, inputCount: 3, preparation: [], plans,
   }
   const inspect = () => explain(command, "build", "s", "v", sample)
-  assert.deepEqual(inspect().plans.map(p => p.kind), ["currencyCheck", "update", "update", "update"])
-  assert.ok(!("currencyChecks" in inspect().plans[0]))
+  const estimate = inspect()
+  assert.deepEqual(estimate.plans.map(p => p.kind), ["currencyCheck", "update", "update", "update"])
+  assert.ok(!("currencyChecks" in estimate.plans[0]))
+  const lock = estimate.nodes[0].metrics
+  assert.deepEqual([lock["Node Type"], lock["Plan Rows"], lock["Actual Rows"]], ["LockRows", 3, null])
+  assert.equal(estimate.nodes.find(n => n.parentIndex === 0).metrics["Node Type"], "Other")
   plans[0].statement.currencyChecks = currencyChecks
   assert.equal(inspect().reason, "sample-result-conflict")
   plans.shift()
