@@ -30,13 +30,19 @@ interface State {
   id: SyntheticProjectId
 }
 
-function editLayer(root: string, edits: AnalysisInput["edits"]) {
+async function editLayer(root: string, edits: AnalysisInput["edits"], previous?: State) {
   if (!edits?.length) return undefined
   const files: [string, string][] = []
   const removedPaths: string[] = []
   const seen = new Set<string>()
   for (const { file, text } of edits) {
-    const path = sourcePath(root, file)
+    // 只接受上一版实际加载过的跨包源码，不能借相对路径覆盖任意文件。
+    const candidate = resolve(root, file)
+    const external = previous && file.startsWith("../") && file.endsWith(".ts") &&
+      !file.endsWith(".d.ts") && !candidate.includes("/node_modules/") &&
+      await previous.snapshot.getProject(previous.id)?.program.getSourceFileMetadata(candidate)
+    const path = external && external.isFromExternalLibrary && external.packageJsonDirectory
+      ? candidate : sourcePath(root, file)
     if (seen.has(path)) throw new Error(`同一轮不能重复编辑：${file}`)
     seen.add(path)
     if (text === null) removedPaths.push(path)
@@ -96,7 +102,7 @@ export class Compiler {
   }
 
   async #update(edits: AnalysisInput["edits"]): Promise<State> {
-    const fileSystem = editLayer(this.#root, edits)
+    const fileSystem = await editLayer(this.#root, edits, this.#current)
     if (this.#current) {
       const { snapshot, id } = this.#current
       return { snapshot: await snapshot.update({ fileSystem, ensurePrograms: true }), id }

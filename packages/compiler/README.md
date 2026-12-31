@@ -97,6 +97,18 @@ target/debug/nowui-compiler ../nowui-test/apps/reads/tsconfig.json src/main.ts
 
 列表字段用 `Field.array(Row)`，必须允许空集，容量须覆盖声明的最大结果。显式声明排序时须用主键收尾。授权范围、多行冲突及实际数据库读取由运行时核验。
 
+## 单独核对同步 Service
+
+```sh
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/services/tsconfig.json src/main.ts
+```
+
+示例的根操作 `itemWebLookup` 直接返回 `lookupItems(input)`。函数和输入、结果合同从同一直接依赖的公开子路径具名导入，可用导入别名。提供方用 `export function` 和声明前的 `@nowuiId` 标明公开身份，显式标注输入与返回类型。服务不能反向引用入口专属合同或投影。
+
+当前只支持原输入逐跳直传，最后按有界主键集合读取。提供方可经本模块的具名私有函数同步转调，总计最多 32 层。递归、异步、重组实参、额外效果和无法判定的调用均会阻断。间接写入的诊断指向真实 SDK 成员，`related` 依次给出途经的具名调用和回调。编辑器先分析入口，随后可用上一版已经加载的工作区源码相对路径提交内存草稿。
+
+`operations` 中只有选中的根操作。每一跳的函数身份、模块、声明、调用、实参和形参位置保存在 `serviceCalls`，私有函数的 `serviceId` 为 `null`。运行时仍须按根操作核对权限。版本比较按公开服务身份和实际查询语义关联受影响的操作。
+
 ## 分组查询支持范围
 
 游标查询按父模型主键排序。一个具名函数用同一子项的布尔相等、整数相等或大于条件做筛选，可用 `&&` 连接。父页按关联存在入选，空页直接返回。汇总和预览复用同一页内键集合和原筛选函数。子项排序以主键收尾，`takePer` 与响应数组的上限必须相同，范围为 1 至 100。
