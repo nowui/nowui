@@ -2,6 +2,7 @@ import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { count, flag, list, location, record, text } from "./evidence.js"
 import { aggregateQuery, childScope, grouped } from "./grouped.js"
 import { creation } from "./creation.js"
+import { batchCommand, variantCommand } from "./command.js"
 import { constraints, requestInput, type InputConstraint } from "./constraints.js"
 import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
 import { keyGroups, type KeyGroup } from "./keys.js"
@@ -67,7 +68,7 @@ function fieldDetails(field: FieldOrigin, raw: unknown): FieldDetails {
 
 export interface OperationOrigin extends Declaration {
   moduleId: string
-  kind: "query" | "boundedQuery" | "groupedQuery" | "aggregateQuery" | "command" | "create" | "delete"
+  kind: "query" | "boundedQuery" | "groupedQuery" | "aggregateQuery" | "command" | "variantCommand" | "create" | "delete"
   model: Declaration & { moduleId: string; table: string }
   execute: SourceSpan
 }
@@ -89,6 +90,7 @@ export interface ApiUse {
   conditionIndex?: number
   input?: { name: string; span: SourceSpan; optional?: boolean }
   inputConstraint?: InputConstraint
+  branchIndex?: number
   /** 计划所需的字段用途，不能证明某次请求已获准。 */
   permission?: "filter" | "write" | "read"
   insert?: "insertParent" | "insertChild"
@@ -103,11 +105,6 @@ export interface ApiUse {
 
 function declaration(value: Record<string, unknown>): Declaration {
   return { id: text(value.id), name: text(value.name), span: location(value.span) }
-}
-
-function recovery(value: unknown): "receipt" | null {
-  if (value === null || value === "receipt") return value
-  throw new Error("集合更新计划必须显式提供 recovery，取值为 null 或 receipt")
 }
 
 function paging(raw: unknown) {
@@ -189,10 +186,12 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   const action = record(value.action)
   const kind = action.kind
   if (kind !== "query" && kind !== "boundedQuery" && kind !== "groupedQuery" && kind !== "aggregateQuery" &&
-    kind !== "command" && kind !== "create" && kind !== "delete") {
+    kind !== "command" && kind !== "variantCommand" && kind !== "create" && kind !== "delete") {
     throw new Error("无法解释此操作种类")
   }
-  const base = required(models.get(text(kind === "create" ? record(action.parent).model : action.model)))
+  const variant = kind === "variantCommand" ? variantCommand(action, models) : undefined
+  const modelName = variant?.modelName ?? text(kind === "create" ? record(action.parent).model : action.model)
+  const base = required(models.get(modelName))
   const origin: OperationOrigin = {
     ...declaration(value), moduleId: text(value.moduleId), kind, model: base.origin, execute: location(value.execute),
   }
@@ -200,30 +199,12 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     const child = required(models.get(text(record(action.child).model)))
     return { origin, ...creation(action, base, child) }
   }
-  const uses: ApiUse[] = []
+  if (variant) return { origin, uses: variant.uses, variant: variant.variant }
   if (kind === "command" || kind === "delete") {
-    function assign(raw: unknown, role: "key" | "version" | "write", path: string) {
-      const item = record(raw)
-      const field = required(base.fields.get(text(item.field)))
-      if (role === "key" && field.kind !== "primaryKey" || role === "version" && field.kind !== "version") {
-        throw new Error("集合更新和删除须按本模型主键和旧版本匹配")
-      }
-      if (role === "write" && (field.system || field === base.key)) throw new Error("禁止给主键或系统字段赋值")
-      uses.push({
-        role, path, span: location(item.span), ...requestInput(field, item, role === "write"),
-        permission: role === "write" ? "write" : "filter",
-        field,
-      })
-    }
-    assign(action.key, "key", "action.key")
-    assign(action.version, "version", "action.version")
-    if (kind === "command") list(action.set).forEach((item, i) => assign(item, "write", `action.set[${i}]`))
-    const batch = {
-      span: location(action.span), items: text(action.items), minItems: count(action.minItems),
-      maxItems: count(action.maxItems), ...(kind === "command" ? { recovery: recovery(action.recovery) } : {}),
-    }
+    const { batch, uses } = batchCommand(action, base, kind)
     return { origin, uses, batch }
   }
+  const uses: ApiUse[] = []
 
   if (kind === "aggregateQuery") return { origin, ...aggregateQuery(action, base) }
   if (kind === "groupedQuery") {

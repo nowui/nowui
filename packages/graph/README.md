@@ -151,9 +151,17 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 ### 从字段反查请求里的局部限制
 
-按 `modelId` 和 `fieldId` 查询，`fields` 保留原声明，`inputSites` 列出入选操作中对该列使用 `.with()` 的位置。操作的 `uses[].inputConstraint` 只保留显式设置。用 `sourceSpan` 查请求里的原字段名，用 `span` 查限制对象，用 `input.span` 查执行表达式。三处都能回到同一字段身份和具体用途。
+按 `modelId` 和 `fieldId` 查询，`fields` 保留原声明，`inputSites` 列出该列的局部限制和互斥分支用途。操作的 `uses[].inputConstraint` 只保留 `.with()` 的显式设置。用 `sourceSpan` 查请求里的原字段名，用 `span` 查限制对象，用 `input.span` 查执行表达式。三处都能回到同一字段身份和具体用途。
 
 例如同一文本列的筛选输入可限制为 40 个 Unicode 码点，返回投影仍允许 80 个。沿 `candidate.input[].source` 和 `candidate.output[].source` 分别核对。整数输入未指定的一端沿用模型边界。`nullable: false` 排除空值，是否允许缺项由 `input.optional` 决定。创建缺项的默认值仍来自模型，更新缺项不赋值。
+
+### 从互斥命令查整组输入和原项
+
+`variantCommand` 只有一个根操作。用 `variant.span`、`variant.tagSpan` 或 `origin.execute` 分别从声明、判别字段和判断条件查两支。用 `variant.branches[i].span` 或该支的 `execute` 单查分支键和执行点。下标按当前计划的条件命中支、其余支排列。跨版本比较要核实根操作、输入路径、分支键和字段身份。
+
+每支的主键、旧版本和赋值都必须提供，可空字段允许显式传 `null`。普通局部更新仍允许省略赋值。按 `execution.branchIndex` 关联同版 `uses` 与 `systemWrites` 中同一下标的要求，再核对实际语句、命中和根事务终态。授权用途只说明本支所需权限。
+
+沿用原项查询 `inputPath: [i]`。整批校验拒绝且确认错项时，`execution.invalidInputPath` 用声明路径和原下标指出位置，例如 `source.items[1]`。未识别分支且零 SQL 时，`branchIndex` 为 `null`。有 SQL 却缺分支下标、列集不符或原项不全时报告缺口。不能用列名推断选支，也不会保存用户提交的判别原文或行值。
 
 ### 从系统字段查维护和读取位置
 

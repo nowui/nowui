@@ -1,4 +1,5 @@
 import type { ApiUse, operation } from "./operation.js"
+import type { VariantBranch } from "./command.js"
 import { currencyCheck } from "./currency-trace.js"
 import { count, list, record, text } from "./evidence.js"
 import { groupSet } from "./keys.js"
@@ -152,7 +153,26 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const outcomes = query ? ["read", "rejected", "failed"] : ["committed", "rolledBack", "unknown", "rejected", "failed"]
   if (!outcomes.includes(outcome)) return gap("outcome-mismatch")
   if (outcome === "rejected" && sqlCount !== 0) return gap("unexpected-sql")
-  if (target.batch && sqlCount && (inputCount < target.batch.minItems || inputCount > target.batch.maxItems)) {
+  // 判别字段只选一次，整组共享同一支。拒绝时可能还未识别分支，不能从列名猜测。
+  const { branchIndex, invalidInputIndex } = trace
+  let branch: VariantBranch | undefined
+  if (!target.variant) {
+    if (branchIndex !== undefined || invalidInputIndex !== undefined) return gap("unexpected-branch")
+  } else if (branchIndex === undefined) {
+    if (sqlCount || driverCallCount || protectionCheckCount || invalidInputIndex !== undefined ||
+      outcome === "committed") return gap("branch-unrecorded")
+  } else {
+    if (typeof branchIndex !== "number" || !Number.isSafeInteger(branchIndex)) return gap("invalid-branch-index")
+    branch = target.variant.branches[branchIndex]
+    if (!branch) return gap("invalid-branch-index")
+    if (sqlCount > 1 || groupCount !== null && groupCount > 1) return gap("branch-group-mismatch")
+    if (driverCallCount !== null && driverCallCount !== sqlCount) return gap("driver-count-mismatch")
+  }
+  if (invalidInputIndex !== undefined && (typeof invalidInputIndex !== "number" ||
+    !Number.isSafeInteger(invalidInputIndex) || invalidInputIndex < 0 || invalidInputIndex >= inputCount ||
+    outcome !== "rejected" || sqlCount || driverCallCount || protectionCheckCount)) return gap("invalid-rejection-index")
+  const batch = branch?.batch ?? target.batch
+  if (batch && sqlCount && (inputCount < batch.minItems || inputCount > batch.maxItems)) {
     return gap("input-count-mismatch")
   }
   // 原币种预读计入业务 SQL，但不占用赋值组和更新命中的原项。
@@ -196,8 +216,9 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       linked.push({ ...observed, ...source })
     } else {
       const { kind, columns, inputIndexes, matchedIndexes } = observed
-      const assignments = writeColumns(target, kind, columns)
+      const assignments = writeColumns(target, kind, columns, branch)
       if (!assignments || !inputIndexes.length) return gap("assignment-not-found")
+      if (branch && inputIndexes.length !== inputCount) return gap("branch-input-mismatch")
       if (observed.rowCount !== null && (observed.rowCount < matchedIndexes.length ||
         outcome === "committed" && observed.rowCount !== matchedIndexes.length)) return gap("row-count-mismatch")
       const group = new Set(inputIndexes)
@@ -227,12 +248,17 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     const expected = originals?.filter(path => path.length === 1).length ?? 0
     if (resultCount !== expected) return gap("result-count-mismatch")
   }
-  const item = inputPath && (create && !originals ? gap("input-paths-unrecorded")
+  const item = inputPath && (target.variant && !branch ? gap("branch-unrecorded")
+    : create && !originals ? gap("input-paths-unrecorded")
     : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses, preRead))
   return {
     kind: "execution" as const, traceId: text(trace.traceId), outcome, inputCount,
     ...check, ...(protectionFailure && { protectionFailure }), driverCallCount, protectionCheckCount, groupCount,
     resultCount, responseBytes: measured(trace.responseBytes),
+    ...(target.variant && { branchIndex: branch?.index ?? null }),
+    ...(target.variant && branch && invalidInputIndex !== undefined && {
+      invalidInputIndex, invalidInputPath: `${target.variant.source}.${branch.batch.items}[${invalidInputIndex}]`,
+    }),
     ...(originals && { inputPaths: originals }), ...(item && { item }),
     sqlCount, sqlScope: "top-level-business-statements", statements: preRead ? [preRead.statement, ...linked] : linked,
   }
