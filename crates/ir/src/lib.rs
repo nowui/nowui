@@ -17,7 +17,8 @@ pub use grouped::{
 };
 use serde::{Deserialize, Serialize};
 pub use writes::{
-    Create, CreateSites, Delete, Insert, InsertValue, KeyPrefix, VariantBranch, VariantCommand,
+    CommandResult, Create, CreateSites, Delete, Insert, InsertValue, KeyPrefix, VariantBranch,
+    VariantCommand,
 };
 
 /// Field.integer 使用 PostgreSQL bigint 存储，取值仍受 JavaScript 安全整数范围约束。
@@ -346,6 +347,9 @@ pub struct Command {
     /// null 表示普通命令，receipt 只表示声明了回执要求。两者都须保护同一次提交。
     #[serde(deserialize_with = "Option::deserialize")]
     pub recovery: Option<Recovery>,
+    /// 省略时只确认提交。互斥分支和服务转调不交付结果。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Box<CommandResult>>,
     pub span: SourceSpan,
 }
 

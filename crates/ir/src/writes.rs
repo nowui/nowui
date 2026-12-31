@@ -1,5 +1,23 @@
 //! 写入计划按原项绑定输入。根操作持有授权和事务，分支没有独立入口。
-use super::{Assignment, Command, FieldRef, InputConstraint, Recovery, SourceSpan};
+use super::{
+    Assignment, Command, FieldRef, InputConstraint, OrderBy, Projection, Recovery, SourceSpan,
+};
+
+/// 根命令唯一的公开结果数组。每行均须与核实过的原项一一对应。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommandResult {
+    pub name: String,
+    /// Response 中的数组字段声明。
+    pub span: SourceSpan,
+    /// return 对象中产生数组值的表达式。
+    pub return_span: SourceSpan,
+    pub max_items: u32,
+    pub projection: Vec<Projection>,
+    /// 创建沿用原父项顺序并省略此项。更新按原主键升序交付。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_by: Option<OrderBy>,
+}
 use serde::{Deserialize, Serialize};
 
 /// 同一批按 source 下的 tag 选择一支，顺序为 if 命中、else 余支。
@@ -38,8 +56,7 @@ pub struct Create {
     pub path: KeyPrefix,
     /// 子表外键只取所属父项的生成键。
     pub foreign_key: FieldRef,
-    /// 结果数组字段名。按原父项交付各自主键，禁止依赖数据库返回行序。
-    pub result: String,
+    pub result: CommandResult,
     /// 声明的恢复要求，实际恢复能力另行核验。
     pub recovery: Recovery,
     pub sites: CreateSites,
@@ -86,7 +103,6 @@ pub struct CreateSites {
     pub flatten: SourceSpan,
     pub parent_key: SourceSpan,
     pub child_guard: SourceSpan,
-    pub result: SourceSpan,
 }
 
 /// 无公开输出。写前拒绝重复目标，按键、旧版本和授权逐项匹配，漏匹配整批回滚。
