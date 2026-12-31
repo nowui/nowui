@@ -1,5 +1,6 @@
 use nowui_ir::{
-    Field, FieldKind, FieldRef, Filter, Model, Operator, OrderBy, Page, Projection, Query,
+    Field, FieldKind, FieldRef, Filter, Model, Operation, Operator, OrderBy, Page, Projection,
+    Query, SourceSpan,
 };
 use std::collections::HashSet;
 
@@ -12,26 +13,31 @@ fn resolve<'a>(
     source: &input::Column,
 ) -> Result<(&'a Field, FieldRef)> {
     let target = catalog.model(&source.model, &source.span)?;
-    match (&source.via_model, &source.via) {
-        (None, None) if base.id == target.id => {}
-        (Some(owner), Some(key)) if owner == &base.name => {
-            let reference = field(base, key, &source.span)?;
-            if reference.kind != FieldKind::Reference
-                || reference.references.as_ref() != Some(&target.name)
-            {
-                return Err(error(&source.span, "关联键未指向目标字段所属的模型"));
-            }
-        }
-        _ => return Err(error(&source.span, "跨模型读取必须沿当前查询模型的外键")),
+    let owner = source.via.as_ref().map(|_| &base.name);
+    if source.via_model.as_ref() != owner {
+        return Err(error(&source.span, "跨模型读取必须沿当前查询模型的外键"));
     }
-    let definition = field(target, &source.field, &source.span)?;
     let reference = FieldRef {
         model: target.name.clone(),
-        field: definition.name.clone(),
+        field: source.field.clone(),
         via: source.via.clone(),
         span: source.span.clone(),
     };
-    Ok((definition, reference))
+    Ok((resolve_field(base, target, &reference)?, reference))
+}
+
+fn resolve_field<'a>(base: &Model, target: &'a Model, source: &FieldRef) -> Result<&'a Field> {
+    if let Some(key) = &source.via {
+        let reference = field(base, key, &source.span)?;
+        if reference.kind != FieldKind::Reference
+            || reference.references.as_ref() != Some(&target.name)
+        {
+            return Err(error(&source.span, "关联键未指向目标字段所属的模型"));
+        }
+    } else if base.id != target.id {
+        return Err(error(&source.span, "跨模型读取必须沿当前查询模型的外键"));
+    }
+    field(target, &source.field, &source.span)
 }
 
 /// 同一行可以有多种币种。既要核对币种字段的永久身份，也要经过同一外键角色。
@@ -133,6 +139,44 @@ pub fn stable_order(
     Ok(order_by)
 }
 
+fn check_filter(base: &Model, filter: &Filter, column: &Field) -> Result<()> {
+    let source = &filter.field;
+    if matches!(column.kind, FieldKind::Decimal | FieldKind::Currency) {
+        return Err(error(&source.span, "当前不支持用小数或币种字段筛选"));
+    }
+    if let Some(key) = &source.via
+        && field(base, key, &source.span)?.nullable
+    {
+        return Err(error(&source.span, "当前不支持沿可空外键筛选"));
+    }
+    if (filter.required || column.nullable)
+        && (filter.operator != Operator::Equal || source.via.is_some())
+    {
+        return Err(error(
+            &source.span,
+            "必填或可空筛选只支持当前模型直接字段的严格等值",
+        ));
+    }
+    if filter.operator == Operator::Includes && column.kind != FieldKind::Text {
+        return Err(error(&source.span, "includes 只支持非空文本"));
+    }
+    Ok(())
+}
+
+fn check_input<'a>(
+    used: &mut HashSet<&'a String>,
+    name: &'a String,
+    span: &SourceSpan,
+) -> Result<()> {
+    if !crate::valid_name(name)
+        || !used.insert(name)
+        || matches!(name.as_str(), "pageIndex" | "pageSize" | "cursor")
+    {
+        return Err(error(span, "筛选参数名称不合法、重复或占用了公共分页字段"));
+    }
+    Ok(())
+}
+
 fn filters(
     catalog: &Catalog,
     model: &Model,
@@ -149,39 +193,82 @@ fn filters(
     let mut used = HashSet::new();
     for condition in &query.filters {
         let (definition, field) = resolve(catalog, model, &condition.field)?;
-        if matches!(definition.kind, FieldKind::Decimal | FieldKind::Currency) {
-            return Err(error(&field.span, "当前不支持用小数或币种字段筛选"));
-        }
         let parameter = request.parameter(&condition.input, &condition.input_span)?;
-        let input_constraint =
-            parameter.check_source(definition, &field.model, true, &condition.input_span)?;
-        if !used.insert(&parameter.name)
-            || matches!(parameter.name.as_str(), "pageIndex" | "pageSize" | "cursor")
-        {
+        if parameter.optional == condition.required {
             return Err(error(
-                &condition.input_span,
-                "筛选参数重复或占用了公共分页字段",
+                &condition.span,
+                "必填输入须使用 where，可选输入须使用 wherePresent",
             ));
         }
-        if definition.nullable
-            || (condition.operator == Operator::Includes && definition.kind != FieldKind::Text)
-        {
-            return Err(error(
-                &condition.field.span,
-                "当前筛选需要非空字段，includes 只支持文本",
-            ));
-        }
-        filters.push(Filter {
+        let input_constraint = parameter.check_source(
+            definition,
+            &field.model,
+            !condition.required,
+            &condition.input_span,
+        )?;
+        check_input(&mut used, &parameter.name, &condition.input_span)?;
+        let filter = Filter {
             input: parameter.name.clone(),
             input_span: condition.input_span.clone(),
+            required: condition.required,
             input_constraint,
             field,
             operator: condition.operator,
             span: condition.span.clone(),
-        });
+        };
+        check_filter(model, &filter, definition)?;
+        filters.push(filter);
     }
     request.check_used(&used)?;
     Ok(filters)
+}
+
+fn check_page(page: &Page, span: &SourceSpan) -> Result<()> {
+    if !(1..=100).contains(&page.max_page_size)
+        || !(1..=page.max_page_size).contains(&page.default_page_size)
+    {
+        return Err(error(span, "页长须满足 1 ≤ 默认值 ≤ 上限 ≤ 100")
+            .suggest("上限低于 20 时，请在同一处给出不超过上限的 defaultPageSize。"));
+    }
+    Ok(())
+}
+
+pub fn check_plan<'a>(
+    op: &Operation,
+    query: &Query,
+    model: impl Fn(&str) -> Option<&'a Model>,
+) -> Result<()> {
+    let base = model(&query.model).ok_or_else(|| error(&op.span, "找不到本模块的分页模型"))?;
+    if !op.service_calls.is_empty()
+        || query.page.span != op.execute
+        || op.span.file != op.execute.file
+    {
+        return Err(error(&op.execute, "分页须由根操作直接执行"));
+    }
+    check_page(&query.page, &op.execute)?;
+    if let Some(extra) = query.filters.get(62) {
+        return Err(error(
+            &extra.span,
+            "分页请求包含页码和页长在内最多支持 64 个字段",
+        ));
+    }
+    let mut used = HashSet::new();
+    for filter in &query.filters {
+        check_input(&mut used, &filter.input, &filter.input_span)?;
+        let source = &filter.field;
+        let target = model(&source.model)
+            .ok_or_else(|| error(&source.span, "分页筛选目标须属于当前模块"))?;
+        check_filter(base, filter, resolve_field(base, target, source)?)?;
+    }
+    if let Some(site) = query.invalid_filter_span() {
+        return Err(error(
+            site,
+            "分页筛选的调用、输入和原列位置与 where 或 wherePresent 不符",
+        ));
+    }
+    predicate::check_exists(base, query.filters.len(), &query.exists, |key| {
+        model(&key.model).ok_or_else(|| error(&key.span, "找不到同一模块内的子模型"))
+    })
 }
 
 pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -> Result<Query> {
@@ -208,12 +295,7 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
         max_page_size: options.max_page_size.unwrap_or(100),
         span: op.execute.clone(),
     };
-    if !(1..=100).contains(&page.max_page_size)
-        || !(1..=page.max_page_size).contains(&page.default_page_size)
-    {
-        return Err(error(&options.span, "页长须满足 1 ≤ 默认值 ≤ 上限 ≤ 100")
-            .suggest("上限低于 20 时，请在同一处给出不超过上限的 defaultPageSize。"));
-    }
+    check_page(&page, &options.span)?;
     if query.selected != query.response {
         return Err(error(
             &op.execute,

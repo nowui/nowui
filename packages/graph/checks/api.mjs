@@ -549,6 +549,26 @@ test("按独立批准范围反查正式分页候选，拒绝替换消费方、�
   const candidate = { consumerProjectId, target: client, candidateId }
   const roots = [{ operationId }, { operationId: plan.operations.find(op => op.action.kind === "command").id }]
   const request = { revision, buildId, candidate, roots }
+  // 即使同时修改证据与计划，必填或可空筛选仍超出当前分页候选的能力。
+  for (const required of [true, false]) {
+    const modified = structuredClone(plan)
+    const evidence = structuredClone(verified)
+    const field = evidence.candidate.operations[0].input.fields.find(f => f.name === "enabled")
+    if (required) {
+      const { filters } = modified.operations.find(op => op.id === operationId).action
+      const filter = filters.find(f => f.input === field.name)
+      const inputSpan = filter.inputSpan
+      filter.required = true
+      filter.inputSpan = filter.field.span
+      filter.field.span = inputSpan
+      field.optional = false
+    } else {
+      modified.models.find(m => m.name === "Item").fields.find(f => f.name === field.name).nullable = true
+      field.nullable = true
+    }
+    evidence.evidenceId = digest([modified, evidence.approval, evidence.candidate])
+    assert.throws(() => new ApiGraph(modified, evidence), /分页候选只支持可省略的非空/)
+  }
   const altered = structuredClone(verified)
   altered.approval.operations[0].input.pop()
   altered.evidenceId = digest([plan, altered.approval, altered.candidate])
@@ -936,8 +956,9 @@ test("从有界读取的交付和执行位置查回别名、必要条件、排�
   const root = join(sample, "apps/reads")
   const plan = compile(root)
   const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
-  assert.deepEqual(plan.operations.map(op => op.action.bound.kind).sort(), ["keySet", "limit", "one"])
-  for (const { id, execute, action } of plan.operations) {
+  const bounded = plan.operations.filter(op => op.action.kind === "boundedQuery")
+  assert.deepEqual(bounded.map(op => op.action.bound.kind).sort(), ["keySet", "limit", "one"])
+  for (const { id, execute, action } of bounded) {
     const [op, result, call] = query(plan, { operationId: id }, { span: action.resultSpan }, { span: execute }).results
     const { bound, resultSpan, resultMaxItems } = op.bounded
     assert.equal(snippet(resultSpan), op.bounded.result)
@@ -964,6 +985,64 @@ test("从有界读取的交付和执行位置查回别名、必要条件、排�
     }
     assert.equal(op.execution.reason, "no-trace-requested")
   }
+})
+
+test("分页按原位置区分必填和可空筛选，语句只证明条件是否采用", async () => {
+  await using copy = await mkdtempDisposable(join(target, "filters-"))
+  const inventory = copyInventory(copy.path, "apps/reads")
+  const root = join(copy.path, "apps/reads")
+  const plan = compile(root)
+  const { revision, buildId } = plan
+  const { id: operationId, action } = plan.operations.find(op => op.name === "itemWebFilteredPage")
+  const graph = new ApiGraph(plan)
+  const lookup = (...roots) => graph.query({ revision, buildId, roots }).results
+  const [page] = lookup({ operationId })
+  const filters = page.uses.filter(u => u.role === "filter")
+  const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  assert.deepEqual(filters.map(u => [u.conditionIndex, snippet(u.span), u.input.name, u.input.optional, u.input.whenNull]), [
+    [0, "where", "groupId", false, "reject"],
+    [1, "where", "enabled", false, "reject"],
+    [2, "wherePresent", "memo", true, "isNull"],
+  ])
+  for (const use of filters) {
+    const { id: fieldId, modelId, name } = use.field
+    assert.equal(use.permission, "filter")
+    assert.equal(use.operator, "equal")
+    assert.equal(snippet(use.input.span), "input." + name)
+    assert.equal(snippet(use.reference), "row." + name)
+    const [column, ...positions] = lookup({ modelId, fieldId },
+      ...[use.span, use.reference, use.input.span].map(span => ({ span })))
+    assert.ok(column.inputSites.some(s => s.operation.id === operationId && s.use.path === use.path))
+    for (const { sites } of positions) assert.ok(sites.some(s => s.use?.path === use.path && s.use.field.id === fieldId))
+  }
+  // 本地合成脱敏记录。显式 null 和普通值都采用第三项，不能用绑定数反推输入值。
+  function conditions(conditionIndexes, parameterCount) {
+    const statements = [{ kind: "page", columns: action.projection.map(p => p.field.field),
+      inputIndexes: [], matchedIndexes: [], conditionIndexes, parameterCount }]
+    const trace = { buildId, operationId, traceId: "page", outcome: "read", inputCount: 1, sqlCount: 1, statements }
+    const roots = [{ operationId, traceId: trace.traceId }]
+    return graph.query({ revision, buildId, roots }, [trace]).results[0].execution.statements[0].conditions
+  }
+  assert.deepEqual(conditions([0, 1, 2], 5), conditions([0, 1, 2], 6))
+  assert.deepEqual(conditions([0, 1, 2]).applied.map(c => c.span), filters.map(u => u.span))
+  assert.deepEqual(conditions([0, 1]).skipped.map(c => c.index), [2])
+  assert.deepEqual(conditions([2]).missing.map(c => c.index), [0, 1])
+  assert.equal(conditions(undefined).reason, "conditions-unrecorded")
+  for (const change of [
+    filters => delete filters[1].required,
+    filters => filters.reverse(),
+    filters => { filters[2].operator = "includes" },
+  ]) {
+    const changed = structuredClone(plan)
+    change(changed.operations.find(op => op.id === operationId).action.filters)
+    assert.throws(() => new ApiGraph(changed), /位置|严格等值/)
+  }
+
+  const request = join(inventory, "api/web/item/request/filtered-page.ts")
+  writeFileSync(request, read(request).replace("memo.optional()", "memo"))
+  const failure = lintApi(join(root, "tsconfig.json"))
+  assert.equal(failure.status, 1)
+  assert.equal(snippet(failure.output.diagnostics[0].span), "wherePresent")
 })
 
 test("跨包 Service 从每次调用、实参和形参回到根操作与提供方模型", () => {

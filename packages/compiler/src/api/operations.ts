@@ -11,11 +11,21 @@ import { checkReadOnly } from "./effects.js"
 import { service } from "./service.js"
 import { arrow, call, identity, literal, method, object, parameters, type Reader } from "./syntax.js"
 
-function filter(reader: Reader, model: string, input: ts.Identifier, step: ReturnType<typeof method>) {
+function filter(reader: Reader, model: string, input: ts.Identifier, step: ReturnType<typeof method>, required: boolean) {
+  if (required) {
+    const { body, params } = arrow(step.args[0]!, 1)
+    check(ts.isBinaryExpression(body) && body.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken,
+      body, "分页 where 只支持本行字段与必填输入的严格等值，多个条件请依次调用 where")
+    const field = reader.queryField(body.left, model, params[0]!)
+    return {
+      input: reader.member(body.right, input), inputSpan: location(body.right), required: true,
+      field, operator: "equal", span: step.span,
+    }
+  }
   const [source, callback] = step.args
   const inputName = reader.member(source!, input)
   const { body, params } = arrow(callback!, 2)
-  const condition = { input: inputName, inputSpan: location(source!), span: step.span }
+  const condition = { input: inputName, inputSpan: location(source!), required: false, span: step.span }
   if (ts.isBinaryExpression(body) && body.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken) {
     reader.parameter(body.right, params[1]!)
     const field = reader.queryField(body.left, model, params[0]!)
@@ -42,21 +52,21 @@ function query(reader: Reader, input: ts.Identifier, body: ts.Node, response: ts
   while (ts.isCallExpression(source) && ts.isPropertyAccessExpression(source.expression)) {
     const name = source.expression.name.text
     if (name === "from") break
-    check(name === "orderBy" || name === "wherePresent" || name === "whereExists",
+    check(name === "orderBy" || name === "where" || name === "wherePresent" || name === "whereExists",
       source.expression.name, "当前不支持该查询步骤")
-    const step = method(source, name, 2)
+    const step = method(source, name, name === "where" ? 1 : 2)
     if (name === "orderBy") {
       check(!conditions.length && !groups.length, source, "请先筛选再排序")
       sorts.push(step)
     } else if (name === "whereExists") groups.push(step)
-    else conditions.push(step)
+    else conditions.push({ step, required: name === "where" })
     source = step.receiver
   }
 
   const from = method(source, "from", 1)
   const selected = reader.sdkCall(from.receiver, "db.select", 1)
   const model = reader.bindings.local(from.args[0]!)
-  const filters = conditions.reverse().map(step => filter(reader, model, input, step))
+  const filters = conditions.reverse().map(({ step, required }) => filter(reader, model, input, step, required))
   const exists = groups.reverse().map(step => existence(reader, step).group)
   const orderBy = sorts.reverse().map(step => {
     const { params, body } = arrow(step.args[0]!, 1)

@@ -7,6 +7,7 @@ import { commandResult } from "./command-result.js"
 import { constraints, requestInput, type InputConstraint } from "./constraints.js"
 import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
 import { keyGroups, uniqueBound, type KeyGroup } from "./keys.js"
+import { spanKey } from "./locations.js"
 import { systemFields, type SystemWrite } from "./system-fields.js"
 
 export interface FieldOrigin extends Declaration {
@@ -89,7 +90,11 @@ export interface ApiUse {
   /** 一次 whereExists 内共用同一子项，另一次调用可以命中不同子项。 */
   exists?: { index: number; span: SourceSpan; rowModelIds: { parent: string; child: string } }
   conditionIndex?: number
-  input?: { name: string; span: SourceSpan; sourceSpan?: SourceSpan; optional?: boolean; items?: string }
+  input?: {
+    name: string; span: SourceSpan; sourceSpan?: SourceSpan; optional?: boolean; items?: string
+    /** 分页条件收到显式 null 时的规则。语句采用条件不证明本次传入了 null。 */
+    whenNull?: "isNull" | "reject"
+  }
   inputConstraint?: InputConstraint
   branchIndex?: number
   /** 计划所需的字段用途，不能证明某次请求已获准。 */
@@ -115,6 +120,52 @@ function paging(raw: unknown) {
   return {
     span: location(page.span), defaultPageSize: count(page.defaultPageSize),
     maxPageSize: count(page.maxPageSize),
+  }
+}
+
+function pageFilter(use: ApiUse, item: Record<string, unknown>) {
+  const { field, join } = use
+  const optional = item.required === undefined || !flag(item.required)
+  const operator = text(item.operator)
+  if (field.kind === "decimal" || field.kind === "currency") throw new Error("分页暂不支持小数或币种筛选")
+  if (join?.from.nullable) throw new Error("分页暂不支持沿可空外键筛选")
+  if ((!optional || field.nullable) && (join || operator !== "equal")) {
+    throw new Error("必填或可空筛选只支持当前模型直接字段的严格等值")
+  }
+  if (operator !== "equal" && !(operator === "includes" && field.kind === "text")) {
+    throw new Error("分页筛选只支持等值或非空文本包含")
+  }
+  const { input, inputConstraint } = requestInput(field, item, optional)
+  const nullable = inputConstraint?.nullable ?? field.nullable
+  use.operator = operator
+  use.input = { ...input, whenNull: nullable ? "isNull" : "reject" }
+  if (inputConstraint) use.inputConstraint = inputConstraint
+}
+
+function checkPage(origin: OperationOrigin, page: ReturnType<typeof paging>, uses: ApiUse[]) {
+  if (origin.span.file !== origin.execute.file || spanKey(page.span) !== spanKey(origin.execute)) {
+    throw new Error("分页须指向根操作的执行点")
+  }
+  if (page.defaultPageSize < 1 || page.defaultPageSize > page.maxPageSize || page.maxPageSize > 100) {
+    throw new Error("分页默认页长须为正数且不能超过页长上限，最多 100 项")
+  }
+  const names = new Set(["pageIndex", "pageSize", "cursor"])
+  let end = 0
+  for (const use of uses) {
+    if (use.role !== "filter" || use.exists) continue
+    const input = required(use.input)
+    const name = publicName(input.name, "筛选输入")
+    if (names.has(name)) throw new Error("筛选输入重复或占用了公共分页字段")
+    names.add(name)
+    // where 先取行字段，wherePresent 先取请求输入。每次调用必须在上一条件之后。
+    const field = required(use.reference)
+    const positions = input.optional ? [use.span, input.span, field] : [use.span, field, input.span]
+    for (const span of positions) {
+      if (span.file !== page.span.file || span.start < end || span.start >= span.end || span.end > page.span.start) {
+        throw new Error("分页筛选的调用、输入和原列位置与 where 或 wherePresent 不符")
+      }
+      end = span.end
+    }
   }
 }
 
@@ -221,16 +272,15 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     return { origin, paging: paging(action.page), ...grouped(action, base, child) }
   }
 
-  // 展示、按需筛选和排序各保留一次使用，关联两侧的键都需要 join 权限。
+  // 展示、筛选和排序各保留一次使用，关联两侧的键都需要 join 权限。
   function read(raw: unknown, role: "read" | "filter" | "order", path: string) {
     const item = record(raw)
     const ref = record(item.field)
     const target = required(models.get(text(ref.model)))
     const use: ApiUse = {
-      role, path, span: location(item.span), reference: location(ref.span),
+      role, permission: role, path, span: location(item.span), reference: location(ref.span),
       field: required(target.fields.get(text(ref.field))),
     }
-    if (kind === "boundedQuery") use.permission = role
     if (ref.via != null) {
       if (kind === "boundedQuery") throw new Error("有界查询的投影和排序需要当前模型的直接字段")
       use.join = { from: required(base.fields.get(text(ref.via))), to: required(target.key) }
@@ -238,10 +288,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     } else if (target !== base) throw new Error("跨模型读取缺少关联依据")
     if (role !== "filter" && item.inputConstraint !== undefined) throw new Error("投影和排序不能携带请求限制")
     if (role === "read") use.output = text(item.name)
-    if (role === "filter") {
-      Object.assign(use, requestInput(use.field, item, true))
-      use.operator = text(item.operator)
-    }
+    if (role === "filter") pageFilter(use, item)
     if (role === "order") use.direction = text(item.direction)
     uses.push(use)
   }
@@ -251,6 +298,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     const groups = action.exists === undefined ? [] : list(action.exists)
     let remaining = 64 - filters.length
     if (groups.length > remaining) throw new Error("分页筛选和关联存在条件合计不能超过 64 项")
+    if (filters.length > 62) throw new Error("分页请求除页码和页长外最多支持 62 个筛选输入")
     filters.forEach((item, i) => read(item, "filter", `action.filters[${i}]`))
     for (const [index, raw] of groups.entries()) {
       const predicate = record(raw)
@@ -301,5 +349,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     }
     return { origin, uses, bounded }
   }
-  return { origin, uses, paging: paging(action.page) }
+  const page = paging(action.page)
+  checkPage(origin, page, uses)
+  return { origin, uses, paging: page }
 }

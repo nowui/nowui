@@ -530,8 +530,8 @@ fn index(plan: &ApiPlan) -> Index {
                     .iter()
                     .map(|f| {
                         json!({
-                            "input": f.input, "operator": f.operator,
-                            "source": usage.reference(op, base, &f.field)
+                            "input": f.input, "operator": f.operator, "required": f.required,
+                            "source": usage.projected_source(op, base, &f.field)
                         })
                     })
                     .collect();

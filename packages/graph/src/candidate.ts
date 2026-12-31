@@ -144,7 +144,10 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
       if (!use) throw new Error("候选字段重复或没有同版用途")
       if (use.role === "filter") {
         only(item, ["name", "kind", "nullable", "optional", "maxLength"])
-        if (item.optional !== use.input?.optional) throw new Error("候选筛选的可省略性不符")
+        if (!use.input?.optional || use.field.nullable || !["boolean", "text"].includes(use.field.kind)) {
+          throw new Error("分页候选只支持可省略的非空布尔或文本筛选")
+        }
+        if (item.optional !== true) throw new Error("候选筛选的可省略性不符")
       }
       const currency = typeof item.currency === "string" ? uses.get(prefix + item.currency) : undefined
       if (command && use.input) {
@@ -199,7 +202,6 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
       throw new Error("分页总数须为必填非负 Int64")
     }
     const page = { path: "action.page", span: entry.paging.span }
-    if (filters.has("pageIndex") || filters.has("pageSize")) throw new Error("候选筛选不能覆盖分页字段")
     inputSites.set("pageIndex", page)
     inputSites.set("pageSize", page)
     outputs.set("total", page)

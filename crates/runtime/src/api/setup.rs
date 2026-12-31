@@ -500,14 +500,18 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
             Action::Query(q) => {
                 let parent = action_model(plan, op, &q.model)?;
                 let last = &q.order_by.last().ok_or(Error::Plan)?.field;
-                if !valid_page(&q.page)
+                if !op.service_calls.is_empty()
+                    || q.page.span != op.execute
+                    || op.span.file != op.execute.file
+                    || !valid_page(&q.page)
                     || !valid_projection(&q.projection, &[])
                     || q.order_by.len() > 32
                     || last.via.is_some()
                     || last.model != parent.name
                     || last.field != primary_key(parent)?.name
+                    // 请求对象的 64 个键中为页码和页长保留两个。
                     || q.filters.len() > 62
-                // 请求对象的 64 个键中为页码和页长保留两个。
+                    || q.invalid_filter_span().is_some()
                 {
                     return Err(Error::Plan);
                 }
@@ -515,14 +519,22 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 // 同一输入只消费一次，不能被分页或另一个筛选先取走而跳过限制。
                 let mut inputs = HashSet::from(["pageIndex", "pageSize", "cursor"]);
                 for filter in &q.filters {
+                    if !valid_name(&filter.input) || !inputs.insert(filter.input.as_str()) {
+                        return Err(Error::Plan);
+                    }
                     let source = model(plan, &filter.field.model)?;
-                    super::read::relation(parent, source, filter.field.via.as_deref())?;
+                    let via = super::read::relation(parent, source, filter.field.via.as_deref())?;
                     let column = super::field(source, &filter.field.field)?;
                     decimal::reject_non_projection(column)?;
                     input::validate_constraint(column, filter.input_constraint.as_deref())?;
-                    if column.nullable
-                        || !inputs.insert(filter.input.as_str())
+                    if via.is_some_and(|key| key.nullable)
                         || filter.operator == Operator::Includes && column.kind != FieldKind::Text
+                    {
+                        return Err(Error::Plan);
+                    }
+                    // 必填或可空筛选只支持本模型直接等值。
+                    if (filter.required || column.nullable)
+                        && (via.is_some() || filter.operator != Operator::Equal)
                     {
                         return Err(Error::Plan);
                     }

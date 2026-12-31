@@ -267,6 +267,34 @@ pub struct Query {
     pub page: Page,
 }
 
+impl Query {
+    /// 找到第一处顺序或位置不符的筛选。where 先读行字段，wherePresent 先取请求输入。
+    pub fn invalid_filter_span(&self) -> Option<&SourceSpan> {
+        let page = &self.page.span;
+        let mut end = 0;
+        for filter in &self.filters {
+            let site = &filter.span;
+            let (first, second) = if filter.required {
+                (&filter.field.span, &filter.input_span)
+            } else {
+                (&filter.input_span, &filter.field.span)
+            };
+            if [site, first, second]
+                .iter()
+                .any(|s| s.file != page.file || s.start >= s.end)
+                || end > site.start
+                || site.end > first.start
+                || first.end > second.start
+                || second.end > page.start
+            {
+                return Some(site);
+            }
+            end = second.end;
+        }
+        None
+    }
+}
+
 /// 一组条件须由同一条可见子项满足。外键指向查询模型的主键。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -320,6 +348,9 @@ pub struct InputConstraint {
 pub struct Filter {
     pub input: String,
     pub input_span: SourceSpan,
+    /// where 必填，wherePresent 只在原输入缺项时跳过。能否为 null 由列和输入限制决定。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_constraint: Option<Box<InputConstraint>>,
     pub field: FieldRef,

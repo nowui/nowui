@@ -219,16 +219,24 @@ impl Api {
         let mut condition_indexes = Vec::new();
         for (index, filter) in query.filters.iter().enumerate() {
             let Some(raw) = input.0.remove(&filter.input) else {
+                if filter.required {
+                    return Err(Error::Input);
+                }
                 continue;
             };
             let (column, field) = select.column(&filter.field, &grant.filter)?;
             let value = input::request_value(field, raw, filter.input_constraint.as_deref())?;
-            let param = select.bindings.scalar(field, value)?;
             select.conditions.push(match filter.operator {
+                // 显式 null 也要核筛选权限，使用 IS NULL，不占绑定槽。
+                Operator::Equal if value.is_null() => format!("{column} IS NULL"),
+                Operator::Equal => {
+                    let param = select.bindings.scalar(field, value)?;
+                    format!("{column} = {param}")
+                }
                 Operator::Includes if field.kind == FieldKind::Text => {
+                    let param = select.bindings.scalar(field, value)?;
                     format!("strpos({column}, {param}) > 0")
                 }
-                Operator::Equal => format!("{column} = {param}"),
                 _ => return Err(Error::Plan),
             });
             condition_indexes.push(index);
