@@ -1,6 +1,7 @@
 import { dirname, resolve } from "node:path"
 import { API, type Snapshot, type SyntheticProjectId } from "typescript/async"
 import { createFileSystemLayer } from "typescript/fs"
+import { checkApplication } from "./api/check.js"
 import { readDiagnostics, type Diagnostic } from "./diagnostics.js"
 import type { SourceFacts } from "./facts.js"
 import { createProject, sourcePath } from "./project.js"
@@ -77,6 +78,9 @@ export class Compiler {
         const project = next.snapshot.getProject(next.id)
         if (!project) throw new Error("TypeScript 快照缺少入口工程")
         const diagnostics = await readDiagnostics(this.#root, project.program)
+        if (!diagnostics.some(item => item.severity === "error")) {
+          diagnostics.push(...await checkApplication(project, this.#root, this.#entry))
+        }
         const facts = await readFacts(this.#root, project, revision)
         this.#current = next
         this.#published.add(revision)
