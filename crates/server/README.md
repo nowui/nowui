@@ -61,6 +61,18 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 瞬时值使用 [`timestamptz(6)`](https://www.postgresql.org/docs/19/datatype-datetime.html)。输入只接受 `YYYY-MM-DDTHH:mm:ss.ffffffZ`，年份限 0001 到 9999。驱动以带时区的时间类型绑定，查询和写入回读统一按 UTC [输出六位微秒](https://www.postgresql.org/docs/19/functions-formatting.html)。可空字段才允许显式 `null`。创建时省略带空值默认的字段才使用默认值，更新时省略字段保留原值。
 
+**日期、钟点和本地日期时间**
+
+这三类值都按原日历含义传输，不接受时区偏移或 `Z`。筛选和批量写入绑定对应的 PostgreSQL 类型。查询和写入回读使用同一编码，钟点按[与午夜的差值](https://www.postgresql.org/docs/19/functions-datetime.html)输出六位微秒。
+
+| 字段类型 | 传输形式 | 数据库列 |
+| --- | --- | --- |
+| `DateOnly` | `YYYY-MM-DD` | `date` |
+| `TimeOnly` | `HH:mm:ss.ffffff` | `time(6) without time zone` |
+| `LocalDateTime` | `YYYY-MM-DDTHH:mm:ss.ffffff` | `timestamp(6) without time zone` |
+
+年份为 0001 到 9999。输入拒绝不存在的日期、24 点、闰秒、无限值和多余精度。库内检查限制日期范围并排除 24 点。空值和省略字段的处理沿用瞬时字段规则。
+
 **枚举和有符号长整数**
 
 枚举键按解码后的字符串原样比较，区分大小写和 Unicode 序列。空键、含 U+0000 的键、重复键或空集合会阻止计划装入。空库初始化使用 PostgreSQL 的 [`C` 排序规则](https://www.postgresql.org/docs/19/collation.html)和 `CHECK` 约束。声明键排序后逐个引用，调换声明顺序不改变约束。请求值仍用绑定参数。投影别名只改变响应名称，授权与执行记录沿用源字段。声明的合法键不代表任何行已存入这些值，删除键之前还要核对存量、任务和消费者。

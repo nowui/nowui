@@ -5,8 +5,7 @@ use nowui_ir::{Action, Field, FieldKind, MAX_SAFE_INTEGER};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
 
-use super::{Error, Result};
-use time::{UtcDateTime, macros::format_description};
+use super::{Error, Result, calendar};
 
 pub const MAX_ITEMS: usize = 100;
 
@@ -158,18 +157,11 @@ pub fn key(text: &str) -> Result<uuid::Uuid> {
     Ok(id)
 }
 
-// 传输只接受 UTC 的唯一形式。固定六位小数，避免驱动把额外精度截为微秒。
-pub(super) fn instant(text: &str) -> Result<UtcDateTime> {
-    let format =
-        format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]Z");
-    if text.len() != 27 {
-        return Err(Error::Input);
-    }
-    let time = UtcDateTime::parse(text, &format).map_err(|_| Error::Input)?;
-    if time.year() < 1 || !time.nanosecond().is_multiple_of(1000) {
-        return Err(Error::Input);
-    }
-    Ok(time)
+// 保持与写入回读的 JSON 编码一致，绑定参数时才转换为驱动类型。
+fn checked_string<T>(raw: &RawValue, parse: impl FnOnce(&str) -> Result<T>) -> Result<Value> {
+    let text = string(raw)?;
+    parse(&text)?;
+    Ok(text.into())
 }
 
 pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
@@ -188,22 +180,12 @@ pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
             .map(Value::Bool)
             .map_err(|_| Error::Input),
         FieldKind::Version => Ok(version(raw)?.into()),
-        FieldKind::Reference | FieldKind::PrimaryKey => {
-            let text = string(raw)?;
-            key(&text)?;
-            Ok(text.into())
-        }
-        // 保持与写入回读的 JSON 编码一致，绑定参数时才转换为驱动类型。
-        FieldKind::Int64 => {
-            let text = string(raw)?;
-            int64(&text)?;
-            Ok(text.into())
-        }
-        FieldKind::Instant => {
-            let text = string(raw)?;
-            instant(&text)?;
-            Ok(text.into())
-        }
+        FieldKind::Reference | FieldKind::PrimaryKey => checked_string(raw, key),
+        FieldKind::Int64 => checked_string(raw, int64),
+        FieldKind::DateOnly => checked_string(raw, calendar::date),
+        FieldKind::TimeOnly => checked_string(raw, calendar::clock),
+        FieldKind::LocalDateTime => checked_string(raw, calendar::local),
+        FieldKind::Instant => checked_string(raw, calendar::instant),
         FieldKind::Enum => {
             let text = string(raw)?;
             if !field.enum_values.iter().any(|v| v.key == text) {
@@ -245,22 +227,6 @@ mod tests {
             "-9223372036854775809",
         ] {
             assert_eq!(int64(text), Err(Error::Input));
-        }
-    }
-
-    #[test]
-    fn rejects_noncanonical_or_invalid_instants() {
-        for value in [
-            "0000-01-01T00:00:00.000000Z",
-            "2023-02-29T00:00:00.000000Z",
-            "2024-01-01T24:00:00.000000Z",
-            "2016-12-31T23:59:60.000000Z",
-            "2024-01-01T00:00:00.001Z",
-            "2024-01-01T00:00:00.0000001Z",
-            "2024-01-01T00:00:00.000000+00:00",
-            "infinity",
-        ] {
-            assert_eq!(instant(value), Err(Error::Input));
         }
     }
 

@@ -3,6 +3,7 @@ mod access;
 mod admission;
 mod aggregate;
 mod bounded;
+mod calendar;
 mod create;
 mod cursor;
 mod db;
