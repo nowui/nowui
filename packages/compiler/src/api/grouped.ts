@@ -43,10 +43,12 @@ function parentPage(reader: Reader, statement: ts.Statement, input: ts.Identifie
   const exists = method(order.source, "whereExists", 2)
   const parent = select(reader, exists.receiver)
   const foreignKey = reader.direct(exists.args[0]!)
-  const fn = reader.predicates.get(reader.bindings.local(exists.args[1]!))
-  check(fn, exists.args[1]!, "关联存在条件必须引用具名纯函数")
+  const callback = exists.args[1]!
+  reader.bindings.local(callback)
+  const fn = reader.bindings.declaration(callback)?.parent
+  check(fn && ts.isFunctionDeclaration(fn), callback, "关联存在条件必须引用具名纯函数")
   const predicate = typedFunction(reader, fn)
-  reader.usedPredicates.add(fn)
+  reader.bindings.usedFunctions.add(fn)
   check(predicate.model === foreignKey.model, fn, "关联条件的形参必须是外键所属的子模型")
   return {
     name: page.name, model: parent.model, header: parent.row, predicate, foreignKey,

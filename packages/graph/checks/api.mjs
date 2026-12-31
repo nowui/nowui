@@ -114,6 +114,44 @@ test("从有界读取的交付和执行位置查回别名、必要条件、排�
   }
 })
 
+test("跨包 Service 从每次调用、实参和形参回到根操作与提供方模型", () => {
+  const root = join(sample, "apps/services")
+  const plan = compile(root)
+  const [operation] = plan.operations
+  assert.equal(plan.operations.length, 1)
+  const [service] = operation.serviceCalls
+  const { serviceId, moduleId, declaration, call, argument, parameter } = service
+  const positions = [declaration, call, argument, parameter, operation.execute]
+  const [op, callers, asOperation, ...byPosition] = query(plan, { operationId: operation.id },
+    { serviceId }, { operationId: serviceId }, ...positions.map(span => ({ span }))).results
+  assert.notEqual(moduleId, operation.moduleId)
+  assert.equal(op.membership.group.module.id, operation.moduleId)
+  assert.equal(op.origin.model.moduleId, moduleId)
+  assert.ok(op.uses.every(use => use.field.moduleId === moduleId))
+  assert.deepEqual(op.serviceCalls, operation.serviceCalls)
+  assert.equal(asOperation.reason, "operation-not-found")
+  assert.throws(() => query(plan, { serviceId, traceId: "attempt" }), /根操作身份/)
+  assert.equal(callers.sites.length, 1)
+  const [site] = callers.sites
+  assert.equal(site.callerModuleId, operation.moduleId)
+  assert.equal(site.operation.id, operation.id)
+  assert.equal(site.index, 0)
+  assert.deepEqual(site.service, service)
+  for (const [i, span] of positions.entries()) {
+    const { sites } = byPosition[i]
+    assert.deepEqual(sites.find(site => site.role === "serviceCall"), site)
+    if (span === argument || span === parameter) {
+      assert.deepEqual(sites.find(site => site.use?.role === "filter").use.span, operation.action.bound.key.span)
+    }
+    const { file, start, end } = span
+    assert.ok(read(join(root, file)).slice(start, end).trim())
+  }
+  assert.equal(op.execution.reason, "no-trace-requested")
+  const missing = structuredClone(plan)
+  missing.operations[0].serviceCalls[0].serviceId = null
+  assert.throws(() => new ApiGraph(missing), /跨包调用/)
+})
+
 test("独立写入应用从按原项展开和返回位置查到生成键，删除保留键与旧版本", () => {
   const root = join(sample, "apps/writes")
   const plan = compile(root)

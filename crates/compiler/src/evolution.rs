@@ -172,7 +172,13 @@ fn index(plan: &ApiPlan) -> Index {
         module.operations.extend(
             plan.operations
                 .iter()
-                .filter(|op| op.module_id == package.id)
+                .filter(|op| {
+                    op.module_id == package.id
+                        || op
+                            .service_calls
+                            .iter()
+                            .any(|call| call.module_id == package.id)
+                })
                 .map(|op| op.id.clone()),
         );
     }
@@ -195,7 +201,23 @@ fn index(plan: &ApiPlan) -> Index {
     };
     for operation in &plan.operations {
         let op = &operation.id;
+        // 私有函数内联或改名不改变公开能力。实际读取仍按下面的字段和条件核对。
+        let mut services = Vec::new();
+        for call in &operation.service_calls {
+            if let Some(id) = &call.service_id {
+                let service = item(&mut index, "service", id, &call.declaration);
+                service.operations.insert(op.clone());
+                service.properties.extend([
+                    ("name", json!(call.name)),
+                    ("provider", json!(call.module_id)),
+                ]);
+                services.push(id);
+            }
+        }
         let entry = item(&mut index, "operation", op, &operation.span);
+        if !services.is_empty() {
+            entry.properties.insert("serviceCalls", json!(services));
+        }
         match &operation.action {
             Action::Query(query) => {
                 let base = &query.model;

@@ -1,5 +1,5 @@
 import type { SourceSpan } from "@nowui/compiler"
-import { assembly, checkSelection, type AssemblySite, type Membership } from "./assembly.js"
+import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { count, list, record, text } from "./evidence.js"
 import { consumers } from "./grouped.js"
 import { maxRoots, page, spanKey } from "./locations.js"
@@ -13,11 +13,14 @@ export interface ApiQuery {
   targetDigest?: string
   roots: readonly ((
     | { operationId: string; traceId?: string; inputPath?: readonly number[] }
+    | { serviceId: string }
     | { moduleId: string }
     | { modelId: string; verificationId?: string }
     | { span: SourceSpan }
   ) & { offset?: number })[]
 }
+
+type Operation = ReturnType<typeof operation> & { serviceCalls?: ReturnType<typeof serviceCalls> }
 
 type Site =
   | AssemblySite
@@ -36,7 +39,7 @@ type ApiResult =
   | { kind: "module"; module: Membership["group"]["module"]; sites: AssemblySite[]; nextOffset?: number }
   | { kind: "sites"; sites: Site[]; nextOffset?: number }
   | { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; protection: Verification; nextOffset?: number }
-  | (ReturnType<typeof operation> & {
+  | (Operation & {
       kind: "operation"
       membership: Membership
       execution: ReturnType<typeof execution>
@@ -52,7 +55,7 @@ export class ApiGraph {
   readonly #assembly: ReturnType<typeof assembly>
   readonly #models = new Map<string, ReturnType<typeof model>>()
   readonly #dependencies = new Map<string, ReturnType<typeof model>[]>()
-  readonly #operations = new Map<string, ReturnType<typeof operation>>()
+  readonly #operations = new Map<string, Operation>()
   readonly #positions = new Map<string, Site[]>()
 
   constructor(plan: unknown) {
@@ -82,11 +85,18 @@ export class ApiGraph {
 
     for (const raw of list(data.operations)) {
       const data = record(raw)
-      const models = required(byModule.get(text(data.moduleId)))
-      const entry = operation(data, models)
+      const calls = serviceCalls(data.serviceCalls)
+      // 授权和执行记录仍属于根操作，模型由实际执行查询的包提供。
+      const modelModuleId = calls[0]?.moduleId ?? text(data.moduleId)
+      const models = required(byModule.get(modelModuleId))
+      const entry: Operation = operation(data, models)
       const op = entry.origin
       checkSelection(this.#assembly.members.get(op.id), op)
       if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
+      if (calls.length) {
+        entry.serviceCalls = calls
+        this.#assembly.registerCalls(op, calls)
+      }
       this.#operations.set(op.id, entry)
       const base = required(models.get(op.model.name))
       const dependencies = new Set([base])
@@ -104,7 +114,7 @@ export class ApiGraph {
       this.#bind({ role: "source", operation: op }, op.model.span)
       if (entry.paging) this.#bind({ role: "page", operation: op }, entry.paging.span)
       if (entry.batch) this.#bind({ role: "batch", operation: op }, entry.batch.span)
-      const bounded = "bounded" in entry ? entry.bounded : undefined
+      const bounded = entry.bounded
       if (bounded) {
         this.#bind({ role: "bound", operation: op }, bounded.bound.span)
         this.#bind({ role: "result", operation: op }, bounded.resultSpan)
@@ -128,11 +138,14 @@ export class ApiGraph {
           this.#bind({ role: "groupStep", operation: op, step }, span)
         }
       }
+      // 有界查询将根输入原样透传。实参、形参都能反查最终使用主键的条件。
+      const inputs = bounded ? calls.flatMap(service => [service.argument, service.parameter]) : []
       for (const use of entry.uses) {
         this.#bind({ role: "use", operation: op, use }, use.span, use.field.span,
           use.reference, use.input?.span, use.join?.from.span, use.join?.to.span, use.keySource?.span,
           bounded?.resultSpan, bounded && op.execute,
           bounded?.bound.kind === "limit" && use.role === "order" ? bounded.bound.span : undefined,
+          ...(use.input ? inputs : []),
           use.insert === "insertParent" ? create?.parent.execute : use.insert === "insertChild" ? create?.child.execute : undefined,
           ...(group ? consumers(group, use) : []))
       }
@@ -161,9 +174,10 @@ export class ApiGraph {
     const verifications = new Set<string>()
     if (text(revision) === this.#revision && text(buildId) === this.#buildId) {
       for (const root of roots) {
-        const keys = ["operationId", "span", "moduleId", "modelId"]
-        if (keys.filter(key => key in root).length !== 1 || "traceId" in root && !("operationId" in root) ||
-          "verificationId" in root && !("modelId" in root)) throw new Error("请指定一个操作、模型、包或源码位置")
+        const keys = ["operationId", "serviceId", "span", "moduleId", "modelId"]
+        if (keys.filter(key => key in root).length !== 1) throw new Error("请指定一个操作、Service、模型、包或源码位置")
+        if ("traceId" in root && !("operationId" in root)) throw new Error("核对追踪号需要根操作身份")
+        if ("verificationId" in root && !("modelId" in root)) throw new Error("单独查询核对报告需要模型身份")
         if ("inputPath" in root && (!("traceId" in root) || !Array.isArray(root.inputPath) ||
           root.inputPath.length < 1 || root.inputPath.length > 2 ||
           root.inputPath.some((i: unknown) => typeof i !== "number" || !Number.isSafeInteger(i) || i < 0))) {
@@ -197,9 +211,10 @@ export class ApiGraph {
         const { items, next } = page(entry.sites, offset)
         return { kind: "module" as const, module: entry.owner, sites: items, ...next }
       }
-      if ("span" in root) {
-        const sites = this.#positions.get(spanKey(root.span))
-        if (!sites) return { kind: "gap" as const, reason: "span-not-found" }
+      if ("span" in root || "serviceId" in root) {
+        const sites = "span" in root
+          ? this.#positions.get(spanKey(root.span)) : this.#assembly.callers.get(text(root.serviceId))
+        if (!sites) return { kind: "gap" as const, reason: "span" in root ? "span-not-found" : "service-not-found" }
         const { items, next } = page(sites, offset)
         return { kind: "sites" as const, sites: items, ...next }
       }

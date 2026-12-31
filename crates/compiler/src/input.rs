@@ -105,13 +105,15 @@ pub struct Column {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Operation {
     pub id: String,
     pub name: String,
     pub request: Option<String>,
     pub span: SourceSpan,
     pub execute: SourceSpan,
+    #[serde(default)]
+    pub service_calls: Vec<nowui_ir::ServiceCall>,
     pub action: Action,
 }
 

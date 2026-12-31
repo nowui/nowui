@@ -3,6 +3,8 @@ import { check, location } from "./source.js"
 import { create } from "./create.js"
 import { bounded } from "./bounded.js"
 import { grouped } from "./grouped.js"
+import { checkReadOnly } from "./effects.js"
+import { service } from "./service.js"
 import { arrow, call, identity, literal, method, object, parameters, type Reader } from "./syntax.js"
 
 function filter(reader: Reader, model: string, input: ts.Identifier, step: ReturnType<typeof method>) {
@@ -126,11 +128,16 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   const [input] = parameters(execute, request ? 1 : 0)
   const errors = config.get("errors")?.value
   const declaration = { id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name) }
+  if (isQuery) checkReadOnly(reader.bindings, execute.body)
   if (isQuery && request && ts.isCallExpression(request)) {
     check(errors, invocation, "分组查询必须声明结果缺失的错误")
     return { ...declaration, ...grouped(reader, input!, execute.body, request, response!, errors) }
   }
   check(!errors, errors ?? invocation, "当前操作尚不支持自定义错误")
+  if (isQuery && input && request && ts.isIdentifier(request) && response && ts.isIdentifier(response)) {
+    const forwarded = service(reader, execute.body, input, request, response)
+    if (forwarded) return { ...declaration, ...forwarded }
+  }
   const operation = { ...declaration, request: request && reader.bindings.local(request) }
   if (isQuery && response && ts.isIdentifier(response)) {
     return { ...operation, ...bounded(reader, execute.body, input, response) }

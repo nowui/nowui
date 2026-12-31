@@ -40,11 +40,7 @@ function moduleInput(bindings: Bindings, declarations: Declaration[], selected: 
       classes.push(statement)
       continue
     }
-    if (ts.isFunctionDeclaration(statement)) {
-      check(statement.name, statement, "条件函数必须具名")
-      reader.predicates.set(statement.name.text, statement)
-      continue
-    }
+    if (ts.isFunctionDeclaration(statement)) continue
     const variable = statement.declarationList.declarations[0]!
     check(variable.initializer && !variable.type && ts.isIdentifier(variable.name), variable, "需要直接声明具名常量")
     const name = variable.name.text
@@ -76,9 +72,6 @@ function moduleInput(bindings: Bindings, declarations: Declaration[], selected: 
     else contracts.push(result.contract)
   }
   const operations = actions.map(({ statement, name, invocation }) => readOperation(reader, statement, name, invocation))
-  for (const fn of reader.predicates.values()) {
-    check(reader.usedPredicates.has(fn), fn, "当前只支持供关联存在条件直接使用的具名纯函数")
-  }
   const byName = new Map(operations.map(operation => [operation.name, operation]))
   const groups = sets.map(({ name, references }) => {
     const key = bindings.symbol(name)
@@ -112,6 +105,14 @@ export async function readApplication(project: Project, root: string, entry: str
   }
   for (const item of selected.values()) {
     check(false, item, "只能选用具名导出的 api.operations 集合")
+  }
+  // 提供方可能比调用方先解析，等全部操作核对完再判断函数用途。
+  for (const declarations of scopes.values()) {
+    for (const node of declarations) {
+      if (ts.isFunctionDeclaration(node)) {
+        check(bindings.usedFunctions.has(node), node, "仅支持用作关联条件或同步查询转调的具名函数")
+      }
+    }
   }
   const span: SourceSpan = location(application.expression)
   return {
