@@ -426,8 +426,9 @@ test("跨包查询只交付根操作，转调保留真实的声明、参数来�
   const { copy, project, caller, provider, fragment } = serviceProject(t)
   const baseline = plan(project)
   assert.deepEqual(baseline, plan(join(sample, "apps/services")))
-  assert.equal(baseline.operations.length, 1)
-  const [operation] = baseline.operations
+  const queries = baseline.operations.filter(op => op.action.kind === "boundedQuery")
+  assert.equal(queries.length, 1)
+  const [operation] = queries
   const [call] = operation.serviceCalls
   assert.equal(operation.name, "itemWebLookup")
   assert.equal(operation.moduleId, baseline.assembly.groups[0].moduleId)
@@ -450,7 +451,7 @@ test("跨包查询只交付根操作，转调保留真实的声明、参数来�
   ].join("\n")).replace("input.ids", "keys.ids")
   writeFileSync(provider, nested)
   const forwarded = plan(project)
-  const [first, second] = forwarded.operations[0].serviceCalls
+  const [first, second] = forwarded.operations.find(op => op.id === operation.id).serviceCalls
   assert.equal(first.serviceId, call.serviceId)
   assert.equal(second.serviceId, null)
   for (const [site, expected] of [

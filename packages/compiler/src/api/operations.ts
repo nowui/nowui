@@ -106,11 +106,21 @@ function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: 
     field, input: reader.member(value, mapping.params[0]!), inputSpan: location(value), span: location(node),
   }))
 
-  check(recovery && literal(recovery) === "receipt", recovery ?? body, "集合更新须声明 receipt")
+  if (recovery) check(literal(recovery) === "receipt", recovery, "回执声明只支持 receipt")
   return {
     execute: execute.span,
-    action: { kind: "command", model, items, set: assignments, guards: matches, recovery: "receipt", span: location(update[1]!) },
+    action: {
+      kind: "command", model, items, set: assignments, guards: matches,
+      recovery: recovery ? "receipt" : null, span: location(update[1]!),
+    },
   }
+}
+
+function write(reader: Reader, input: ts.Identifier, body: ts.Block, recovery?: ts.Node) {
+  const [step, extra] = body.statements
+  check(step && !extra && ts.isExpressionStatement(step), extra ?? step ?? body,
+    "无输出命令须直接执行一条更新或删除链")
+  return command(reader, input, step.expression, recovery)
 }
 
 export function readOperation(reader: Reader, statement: ts.VariableStatement, name: string, invocation: ts.CallExpression) {
@@ -134,22 +144,29 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
     return { ...declaration, ...grouped(reader, input!, execute.body, request, response!, errors) }
   }
   check(!errors, errors ?? invocation, "当前操作尚不支持自定义错误")
-  if (isQuery && input && request && ts.isIdentifier(request) && response && ts.isIdentifier(response)) {
+  if (input && request && ts.isIdentifier(request) &&
+    ((isQuery && response && ts.isIdentifier(response)) || (!isQuery && !response))) {
     const forwarded = service(reader, execute.body, input, request, response)
-    if (forwarded) return { ...declaration, ...forwarded }
+    if (forwarded) {
+      const root = { ...declaration, request: forwarded.request, serviceCalls: forwarded.serviceCalls }
+      if (forwarded.response) {
+        return { ...root, ...bounded(reader, forwarded.body, forwarded.input, forwarded.response) }
+      }
+      check(!recovery, recovery ?? invocation, "当前跨包更新不支持回执恢复声明")
+      return { ...root, ...write(reader, forwarded.input, forwarded.body) }
+    }
   }
   const operation = { ...declaration, request: request && reader.bindings.local(request) }
   if (isQuery && response && ts.isIdentifier(response)) {
     return { ...operation, ...bounded(reader, execute.body, input, response) }
   }
   check(input, invocation, "此操作需要声明 request 和对应的 execute 参数")
-  if (!isQuery && response) return { ...operation, ...create(reader, input, execute.body, response, recovery) }
-  const [step, extra] = execute.body.statements
-  check(step && !extra, extra ?? execute.body, "此处只支持一条查询、更新或删除链")
-  if (isQuery) {
-    check(ts.isReturnStatement(step) && step.expression, step, "查询必须返回分页结果")
-    return { ...operation, ...query(reader, input, step.expression, response!) }
+  if (!isQuery) {
+    if (response) return { ...operation, ...create(reader, input, execute.body, response, recovery) }
+    return { ...operation, ...write(reader, input, execute.body, recovery) }
   }
-  check(ts.isExpressionStatement(step), step, "无输出命令须直接执行更新或删除链")
-  return { ...operation, ...command(reader, input, step.expression, recovery) }
+  const [step, extra] = execute.body.statements
+  check(step && !extra && ts.isReturnStatement(step) && step.expression, extra ?? step ?? execute.body,
+    "查询必须直接返回一条分页链的结果")
+  return { ...operation, ...query(reader, input, step.expression, response!) }
 }

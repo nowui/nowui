@@ -1,14 +1,19 @@
-//! 查询始终归属根操作。调用链只确定核对合同时使用哪个模块的声明。
+//! 授权和事务始终归属根操作。调用链只确定核对合同时使用哪个模块的声明。
 use crate::{Result, error, input, model};
 use nowui_ir::{ServiceCall, SourceSpan};
 use std::collections::{HashMap, HashSet};
 
 fn check_chain(op: &input::Operation, first: &ServiceCall) -> Result<()> {
-    let input::Action::BoundedQuery(query) = &op.action else {
-        return Err(error(&first.call, "当前服务只支持有界查询"));
-    };
-    if !matches!(query.bound, input::ReadBound::KeySet { .. }) {
-        return Err(error(&first.call, "当前服务只支持按有界主键集合读取"));
+    match &op.action {
+        input::Action::BoundedQuery(query)
+            if matches!(query.bound, input::ReadBound::KeySet { .. }) => {}
+        input::Action::Command(command) if command.recovery.is_none() => {}
+        _ => {
+            return Err(error(
+                &first.call,
+                "当前服务仅支持按主键集合读取或执行一次无回执的集合更新",
+            ));
+        }
     }
     let mut caller = &op.span.file;
     for (index, hop) in op.service_calls.iter().enumerate() {
@@ -33,7 +38,7 @@ fn check_chain(op: &input::Operation, first: &ServiceCall) -> Result<()> {
         caller = &hop.declaration.file;
     }
     if caller != &op.execute.file {
-        return Err(error(&op.execute, "读取终点不在最后一个被调函数的文件中"));
+        return Err(error(&op.execute, "执行终点不在最后一个被调函数的文件中"));
     }
     Ok(())
 }
@@ -59,7 +64,7 @@ pub fn check(input: &input::Input, ids: &mut HashSet<String>) -> Result<()> {
                 .service_id
                 .as_deref()
                 .ok_or_else(|| error(&first.declaration, "公开服务缺少永久身份"))?;
-            // 多个根查询可以复用同一声明，复制声明则必须分配新身份。
+            // 多个根操作可以复用同一声明，复制声明则必须分配新身份。
             let declaration = (
                 first.module_id.as_str(),
                 first.name.as_str(),
