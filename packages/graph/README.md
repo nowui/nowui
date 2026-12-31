@@ -64,6 +64,16 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 每条读语句的 `conditions` 只按记录中的 conditionIndexes 反查本次采用和跳过的条件。普通页下标对应 filters，分组读取下标对应共享 conditions，均从零开始。缺记录返回 conditions-unrecorded，越界或重复返回 invalid-condition-index。分组语句遗漏必需条件时 missingRequired 为 true。静态条件的常量取自计划，运行记录不需要请求字段值。
 
+按[服务端记录口径](../../crates/server/README.md)核对工作量。未观测或未完整取得的计数为 `null`。实际记录的零保留为 `0`。
+
+| 查询结果 | 核对内容 |
+| --- | --- |
+| `execution.sqlCount`、`driverCallCount` | 顶层业务语句和实际驱动调用分别计数。不能由其中一项推出另一项 |
+| `execution.groupCount` | 分组查询按页内父键计，更新按实际列组合计。遇到冲突时可能有尚未执行的组 |
+| `execution.resultCount`、`responseBytes` | 顶层列表长度和 HTTP 响应正文的字节数。204 两项均为零，错误响应也可能有正文。不能推断实际送达 |
+| `statements[].parameterCount`、`bindingElementCount` | 参数槽和实际绑定元素。数组占一个槽，按长度计入元素 |
+| `statements[].rowCount` | 驱动完整返回的行数，可能包含翻页预读、总数或更新回读。流中断时不补算 |
+
 ## 核对数据库保护
 
 从获准核对的目标部署记录取 `targetDigest`，提供同版执行记录和运行时输出的核对报告。每行一份 JSON，不混入普通服务日志。
@@ -76,7 +86,9 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --r
 操作只采用对应追踪号携带的 verificationId，再核对目标、构建、模型、表和每列身份。模型起点可单独查该次快照，不推断请求执行。省略核对标识时仅给出静态模型及字段声明。
 
 - `protection` 分开列出新写入保护、存量验证和差异。报告的 snapshot 和 checkedAt 属于数据库准入核对，不能当作业务查询快照或当前保护状态。
-- `admission` 取值为 executed 时有同次业务 SQL 证据。blocked 表示报告已阻断该操作。报告未阻断但请求未发出 SQL 时为 unconfirmed，不能排除复核连接失效或过期。单查报告时为 snapshot-only。
+- `execution.verificationStatus` 为 notReached 时尚未进入准入，unavailable 表示已进入但未取得有效报告。checked 同时给出 verificationId 和 verificationAllowed。数据库准入后仍可能因输入或权限被拒绝。
+- `protection.admission` 为 executed 时有同次业务 SQL 证据。blocked 表示报告阻断操作，allowed 表示明确放行但未发出业务 SQL。单查报告为 snapshot-only。
+- 旧记录缺少状态时不补写。只有编号、报告未阻断且没有业务 SQL 时为 unconfirmed。状态与编号都缺失时为 verification-unrecorded。证据互相矛盾时返回 verification-conflict 或 admission-conflict，不从 HTTP 状态码推断。
 - 未提供目标、构建不符、列映射不符、报告冲突或缺失均返回缺口。不按时间邻近或相同表名补证。
 
 ## 普通源码与查询限额

@@ -46,6 +46,30 @@ test("记录缺失、版本错配、次数不符和同一追踪号冲突都不�
   assert.equal(execution(target, "build", traces.get("attempt")).reason, "conflicting-trace")
 })
 
+test("参数槽、数组元素、返回行和交付量各用各的记录，未观测时不补零", () => {
+  const incomplete = execution(target, "build", rollback)
+  assert.equal(incomplete.driverCallCount, null)
+  assert.equal(incomplete.groupCount, null)
+  assert.equal(incomplete.statements[0].rowCount, null)
+  const trace = structuredClone(rollback)
+  trace.driverCallCount = 2
+  trace.groupCount = 2
+  trace.responseBytes = 19
+  Object.assign(trace.statements[0], { parameterCount: 3, bindingElementCount: 6, rowCount: 2 })
+  Object.assign(trace.statements[1], { parameterCount: 3, bindingElementCount: 3, rowCount: 0 })
+  const failed = execution(target, "build", trace)
+  assert.equal(failed.statements[0].parameterCount, 3)
+  assert.equal(failed.statements[0].bindingElementCount, 6)
+  assert.equal(failed.statements[1].rowCount, 0)
+  assert.equal(failed.resultCount, null)
+  assert.equal(failed.responseBytes, 19)
+  trace.statements[1].matchedIndexes = [1]
+  trace.statements[1].rowCount = 1
+  const committed = execution(target, "build", { ...trace, outcome: "committed", resultCount: 0, responseBytes: 0 })
+  assert.equal(committed.resultCount, 0)
+  assert.equal(committed.responseBytes, 0)
+})
+
 test("同次核对分别检查目标、物理映射、写入与存量，未执行不能断言已放行", () => {
   const model = { origin: { id: "model", table: "t" }, fields: new Map([["x", { id: "field", column: "x" }]]) }
   const item = {
@@ -59,6 +83,10 @@ test("同次核对分别检查目标、物理映射、写入与存量，未执�
   const inspect = (change, sqlCount = 0) => protection("build", "db", "check", { ...report, ...change },
     [model], { operationId: "op", sqlCount })
   assert.equal(inspect({}).admission, "unconfirmed")
+  const checked = verificationAllowed => protection("build", "db", "check", report, [model],
+    { operationId: "op", sqlCount: 0, verificationAllowed })
+  assert.equal(checked(true).admission, "allowed")
+  assert.equal(checked(false).reason, "admission-conflict")
   assert.equal(inspect({ verificationId: "next" }).reason, "report-mismatch")
   assert.equal(inspect({ targetDigest: "other" }).reason, "target-mismatch")
   assert.equal(inspect({ models: [{ ...item, fields: { another: "x" } }] }).reason, "column-mismatch")
@@ -69,6 +97,23 @@ test("同次核对分别检查目标、物理映射、写入与存量，未执�
   assert.equal(inspect(blocked).admission, "blocked")
   assert.equal(inspect(blocked).models[0].newWritesProtected, true)
   assert.equal(inspect(blocked, 1).reason, "admission-conflict")
+})
+
+test("区分未进入准入、报告不可用与已核对，旧记录不推断原因", () => {
+  const rejection = { ...rollback, statements: [], sqlCount: 0, outcome: "rejected" }
+  const read = fields => execution(target, "build", { ...rejection, ...fields })
+  assert.ok(!("verificationStatus" in read({})))
+  assert.ok(!("verificationAllowed" in read({ verificationId: "previous" })))
+  for (const verificationStatus of ["notReached", "unavailable"]) {
+    assert.equal(read({ verificationStatus }).verificationStatus, verificationStatus)
+    assert.equal(read({ verificationStatus, verificationId: "unexpected" }).reason, "verification-conflict")
+  }
+  const checked = { verificationStatus: "checked", verificationId: "report" }
+  assert.equal(read(checked).reason, "verification-conflict")
+  assert.equal(read({ ...checked, verificationAllowed: false }).verificationAllowed, false)
+  assert.equal(read({ ...checked, verificationAllowed: true }).verificationAllowed, true)
+  const inconsistent = { ...rollback, ...checked, verificationAllowed: false }
+  assert.equal(execution(target, "build", inconsistent).reason, "verification-conflict")
 })
 
 test("逐条读取只采用记录的条件，缺失、越界和重复都不能证明已筛选", () => {

@@ -20,6 +20,29 @@ function gap(reason: string) {
   return { kind: "gap" as const, reason }
 }
 
+// 只有实测的零才是零。流未读完时不能从命中下标或最终交付条数倒推返回行数。
+function measured(value: unknown) {
+  return value == null ? null : count(value)
+}
+
+// 旧记录可能只有核对标识。只保留记录明确陈述的状态，不能从请求结果补推。
+function verification(trace: Record<string, unknown>, issued: boolean) {
+  const { verificationStatus, verificationId, verificationAllowed } = trace
+  const hasId = typeof verificationId === "string" && verificationId.trim() !== ""
+  if (verificationStatus === undefined && verificationAllowed === undefined) {
+    if (verificationId === undefined || hasId) return { verificationId: verificationId ?? null }
+  }
+  if (verificationStatus === "notReached" || verificationStatus === "unavailable") {
+    if (!issued && verificationId === undefined && verificationAllowed === undefined) {
+      return { verificationStatus, verificationId: null }
+    }
+  }
+  if (verificationStatus === "checked" && hasId && typeof verificationAllowed === "boolean") {
+    if (verificationAllowed || !issued) return { verificationStatus, verificationId, verificationAllowed }
+  }
+  return null
+}
+
 function conditions(filters: ApiUse[], indexes: unknown, grouped: boolean) {
   if (indexes === undefined) return gap("conditions-unrecorded")
   if (!Array.isArray(indexes)) return gap("invalid-condition-index")
@@ -49,6 +72,9 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const sqlCount = count(trace.sqlCount)
   const statements = list(trace.statements)
   if (statements.length !== sqlCount) return gap("sql-count-mismatch")
+  const driverCallCount = measured(trace.driverCallCount)
+  const check = verification(trace, sqlCount > 0 || (driverCallCount ?? 0) > 0)
+  if (!check) return gap("verification-conflict")
 
   const query = target.origin.kind !== "command"
   const grouped = "grouped" in target ? target.grouped : undefined
@@ -75,6 +101,12 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     const inputIndexes = list(statement.inputIndexes).map(count)
     const matchedIndexes = list(statement.matchedIndexes).map(count)
     const paths: string[] = []
+    const observed = {
+      kind, columns, inputIndexes, matchedIndexes,
+      parameterCount: measured(statement.parameterCount),
+      bindingElementCount: measured(statement.bindingElementCount),
+      rowCount: measured(statement.rowCount),
+    }
     if (query) {
       const stage = grouped ? (["parentPage", "groupTotals", "groupPreview"] as const)[index] : undefined
       if (kind !== (stage ?? "page") || inputIndexes.length || matchedIndexes.length) {
@@ -89,7 +121,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       const execute = grouped && stage === "groupTotals" ? grouped.aggregate.span
         : grouped && stage === "groupPreview" ? grouped.preview.span : target.origin.execute
       linked.push({
-        kind, columns, paths, inputIndexes, matchedIndexes, execute,
+        ...observed, paths, execute,
         conditions: conditions(filters, statement.conditionIndexes, !!grouped),
       })
     } else {
@@ -110,7 +142,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
         if (!group.has(index) || matched.has(index)) return gap("invalid-match")
         matched.add(index)
       }
-      linked.push({ kind, columns, paths, inputIndexes, matchedIndexes })
+      linked.push({ ...observed, paths })
     }
   }
   if (outcome === "committed" && (!inputCount || matched.size !== inputCount)) {
@@ -118,7 +150,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   }
   return {
     kind: "execution" as const, traceId: text(trace.traceId), outcome, inputCount,
-    verificationId: trace.verificationId === undefined ? null : text(trace.verificationId),
+    ...check, driverCallCount, groupCount: measured(trace.groupCount),
+    resultCount: measured(trace.resultCount), responseBytes: measured(trace.responseBytes),
     sqlCount, sqlScope: "top-level-business-statements", statements: linked,
   }
 }
