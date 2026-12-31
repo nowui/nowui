@@ -2,12 +2,12 @@ import type { ApiUse } from "./api.js"
 import { count, list, record, text } from "./evidence.js"
 
 /** 只保留本次要查的记录。重复投递只取一次，同一身份内容冲突则停止归因。 */
-export function collectTraces(ids: Set<string>, records: Iterable<unknown>) {
+export function collectRecords(key: "traceId" | "verificationId", ids: Set<string>, records: Iterable<unknown>) {
   const found = new Map<string, Record<string, unknown> | null>()
   if (!ids.size) return found
   for (const raw of records) {
     const trace = record(raw)
-    const id = text(trace.traceId)
+    const id = text(trace[key])
     if (!ids.has(id)) continue
     const previous = found.get(id)
     if (previous === undefined) found.set(id, trace)
@@ -92,6 +92,7 @@ export function execution(target: TraceTarget, buildId: string, trace: Record<st
   }
   return {
     kind: "execution" as const, traceId: text(trace.traceId), outcome, inputCount,
+    verificationId: trace.verificationId === undefined ? null : text(trace.verificationId),
     sqlCount, sqlScope: "top-level-business-statements", statements: linked,
   }
 }
