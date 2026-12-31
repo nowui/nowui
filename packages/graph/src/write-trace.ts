@@ -57,6 +57,7 @@ export function writeColumns(target: ReturnType<typeof operation>, kind: string,
 interface Statement {
   inputIndexes: number[]
   matchedIndexes: number[]
+  rowCount: number | null
   paths: string[]
   defaulted?: string[]
 }
@@ -74,15 +75,19 @@ export function writeItem(
   const statement = statements[statementIndex]
   const parent = paths && path.length === 2 ? { parentInputIndex: path[0] } : {}
   if (!statement) return { kind: "not-executed" as const, inputIndex: index, ...parent }
-  const matched = statement.matchedIndexes.includes(index)
+  // 驱动可能未读完，或虽已收到行，核对键及值时中断。此时不能断言剩下的项没有命中。
+  const verified = statement.matchedIndexes.includes(index)
+  const complete = statement.rowCount === statement.matchedIndexes.length
   const fields = uses.filter(use => statement.paths.includes(use.path) || statement.defaulted?.includes(use.path))
     .map(use => ({
       path: use.path, fieldId: use.field.id,
+      ...(use.keySource && { keySource: { fieldId: use.keySource.id, inputIndex: path[0]! } }),
       source: statement.defaulted?.includes(use.path) ? "create-default" : use.input ? "input"
         : use.keySource ? "derived-key" : "generated-key",
     }))
   return {
-    kind: "write" as const, inputIndex: index, ...parent, statementIndex, matched, fields,
+    kind: "write" as const, inputIndex: index, ...parent, statementIndex, fields,
+    matched: verified || complete ? verified : null,
     effect: outcome === "committed" ? "committed" : outcome === "rolledBack" ? "rolledBack" : "unknown",
   }
 }

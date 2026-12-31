@@ -32,7 +32,7 @@ test("拒绝串用父子下标、错列及漏项，未发出的组与已命中�
     assert.equal(inputPaths(plan, wrong.length, wrong), null)
   }
   const uses = [
-    { path: "a", insert: "insertChild", field: { id: "key", name: "key" } },
+    { path: "a", insert: "insertChild", field: { id: "key", name: "key" }, keySource: { id: "parent" } },
     { path: "b", insert: "insertChild", input: { optional: true }, field: { id: "f", name: "f", createDefault: null } },
   ]
   const target = { origin: { kind: "create" }, creation: plan, uses }
@@ -44,6 +44,7 @@ test("拒绝串用父子下标、错列及漏项，未发出的组与已命中�
   assert.equal(last.parentInputIndex, 1)
   assert.equal(last.matched, true)
   assert.equal(last.effect, "rolledBack")
+  assert.deepEqual(last.fields[0].keySource, { fieldId: "parent", inputIndex: 1 })
   assert.equal(last.fields[1].source, "create-default")
   assert.equal(writeItem([0, 0], 5, paths, statements, "rolledBack", uses).kind, "not-executed")
 })
@@ -94,6 +95,22 @@ test("参数槽、数组元素、返回行和交付量各用各的记录，未�
   const committed = execution(target, "build", { ...trace, outcome: "committed", resultCount: 0, responseBytes: 0 })
   assert.equal(committed.resultCount, 0)
   assert.equal(committed.responseBytes, 0)
+})
+
+test("回滚后仍区分明确未命中、返回不完整和核对中断，矛盾计数不能证明命中", () => {
+  const trace = structuredClone(rollback)
+  const inspect = () => execution(target, "build", trace, [1])
+  assert.equal(inspect().item.matched, null)
+  trace.statements[1].rowCount = 1
+  assert.equal(inspect().item.matched, null)
+  trace.statements[1].rowCount = 0
+  assert.equal(inspect().item.matched, false)
+  trace.statements[1].matchedIndexes = [1]
+  assert.equal(inspect().reason, "row-count-mismatch")
+  trace.statements[1].rowCount = 1
+  assert.equal(inspect().item.matched, true)
+  trace.groupCount = 1
+  assert.equal(inspect().reason, "group-count-mismatch")
 })
 
 test("同次核对分别检查目标、物理映射、写入与存量，未执行不能断言已放行", () => {
