@@ -42,10 +42,8 @@ function* batches(file: SourceFile): Generator<Node[]> {
   if (nodes.length) yield nodes
 }
 
-function span(root: string, node: Node): SourceSpan {
-  const source = node.getSourceFile()
-  const file = relative(root, source.fileName).split(sep).join("/")
-  return { file, start: node.getStart(source), end: node.end }
+function span(file: string, node: Node): SourceSpan {
+  return { file, start: node.getStart(), end: node.end }
 }
 
 function position({ file, start, end }: SourceSpan): string {
@@ -59,14 +57,15 @@ function byLocation(a: Declaration, b: Declaration): number {
 
 export async function readFacts(root: string, project: Project, revision: string): Promise<SourceFacts> {
   const { checker, program } = project
-  const files = new Map<string, SourceFile>()
+  const files = new Map<string, { file: string, source: SourceFile }>()
   for (const name of [...await program.getSourceFileNames()].sort()) {
     if (name.includes("/node_modules/")) continue
     const metadata = await program.getSourceFileMetadata(name)
     if (metadata?.isDefaultLibrary || metadata?.isFromExternalLibrary) continue
     const source = await program.getSourceFile(name)
     if (!source) throw new Error(`无法读取本次编译的源码：${name}`)
-    files.set(source.path, source)
+    const file = relative(root, source.fileName).split(sep).join("/")
+    files.set(source.path, { file, source })
   }
 
   const declarations = new Map<string, Declaration>()
@@ -94,11 +93,12 @@ export async function readFacts(root: string, project: Project, revision: string
 
     const result: Declaration[] = []
     for (const handle of symbol.declarations) {
-      if (!files.has(handle.path)) continue
+      const owner = files.get(handle.path)
+      if (!owner) continue
       const declaration = await handle.resolve()
       const name = getNameOfDeclaration(declaration)
       if (!name) continue
-      const location = span(root, name)
+      const location = span(owner.file, name)
       const id = position(location)
       const target = { id, name: name.getText(), span: location }
       declarations.set(id, target)
@@ -107,21 +107,22 @@ export async function readFacts(root: string, project: Project, revision: string
     return result.sort(byLocation)
   }
 
-  for (const file of files.values()) {
-    for (const nodes of batches(file)) {
+  for (const { file, source } of files.values()) {
+    for (const nodes of batches(source)) {
       const symbols = await checker.getSymbolAtLocation(nodes)
       const bindings = await Promise.all(nodes.map(async (node, index) => {
         const symbol = symbols[index]
-        const declared = symbol ? await targets(symbol) : []
+        let resolved = symbol ? await targets(symbol) : []
         // { value } 同时定义对象属性并读取外层变量。
-        if (!isShorthandPropertyAssignment(node.parent)) return declared
-        const value = await checker.getShorthandAssignmentValueSymbol(node.parent)
-        return value ? targets(value) : []
+        if (isShorthandPropertyAssignment(node.parent)) {
+          const value = await checker.getShorthandAssignmentValueSymbol(node.parent)
+          resolved = value ? await targets(value) : []
+        }
+        return { location: span(file, node), resolved }
       }))
-      for (const [index, node] of nodes.entries()) {
-        const location = span(root, node)
-        const resolved = bindings[index]!
-        if (resolved.some(item => item.id === position(location))) continue
+      for (const { location, resolved } of bindings) {
+        const id = position(location)
+        if (resolved.some(item => item.id === id)) continue
         for (const item of resolved) references.push({ target: item.id, span: location })
       }
     }

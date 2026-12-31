@@ -12,7 +12,7 @@ export interface CompilerOptions {
 }
 
 export interface AnalysisInput {
-  // 由工作区提供，标识本次完整输入。
+  // 由工作区提供，标识本次完整输入。会话内唯一，最长 256 个 UTF-16 码元。
   readonly revision: string
   // 相对上一版的文件变化。文本整体替换，null 删除，仅在当前会话生效。
   readonly edits?: readonly { file: string, text: string | null }[]
@@ -93,8 +93,10 @@ export class Compiler {
   async analyze({ revision, edits }: AnalysisInput): Promise<Analysis> {
     if (this.#closed) throw new Error("编译器会话已关闭")
     if (this.#busy) throw new Error("请等待上一次分析完成后再提交编辑")
-    if (!revision.trim()) throw new Error("需要指定输入版本")
+    if (!revision.trim() || revision.length > 256) throw new Error("输入版本须为 1 到 256 个字符")
     if (this.#published.has(revision)) throw new Error(`输入版本已发布：${revision}`)
+    // 不淘汰旧版本再接受同名输入。到达边界后由调用方以当前完整输入开启新会话。
+    if (this.#published.size >= 4096) throw new Error("会话已发布 4096 版，请用完整输入新建会话")
     this.#busy = true
     try {
       const previous = this.#current
