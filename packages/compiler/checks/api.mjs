@@ -1798,7 +1798,13 @@ test("四类时间字段沿用普通投影和集合写入，创建缺项须有�
     writeFileSync(requestFile, optional ? request : request.replace("memo.optional()", "memo"))
     const create = plan(project).operations.find(op => op.action.kind === "create").action
     assert.equal(create.child.values.find(v => v.field === field.name).optional, optional)
-    if (optional) candidate(t, main, approval(main, [page]), /字段尚未核准客户端交付/)
+    const scope = approval(main, [page])
+    if (kind === "instant") {
+      candidate(t, main, scope, /list\.memo.*瞬时字段/)
+    } else {
+      const [read] = candidate(t, main, scope).operations
+      assert.deepEqual(read.output.fields.find(f => f.name === "memo"), { name: "memo", kind, nullable })
+    }
   }
   setType("Field.instant({ nullable: true })")
   const [missing] = failure(project, "source").diagnostics
@@ -2031,7 +2037,34 @@ test("枚举拒绝空键、解码后重复的键、非法文本和计算值，�
   }
 })
 
-test("独立日期工程保留四列来源，本地时间改成瞬时必须明确转换规则", t => {
+test("分页投影沿关联键读取日期时，同样核对来源模型的条件唯一约束", t => {
+  const copy = copyProject(t)
+  const group = join(copy, "modules/inventory/model/group.ts")
+  const source = readFileSync(group, "utf8").replace("Model({", `Model({
+  /** @nowuiId cfb49e66-a47a-4fa1-9ea7-2a5457992bee */
+  endedOn: Field.dateOnly({ nullable: true }),`)
+  writeFileSync(group, source)
+  const row = join(copy, "modules/inventory/api/web/item/response/list-row.ts")
+  writeFileSync(row, readFileSync(row, "utf8")
+    .replace("export class", "const endedOn = Field.via(Item.fields.groupId, Group.fields.endedOn)\n\nexport class")
+    .replace("memo: Item.fields.memo", "memo: endedOn"))
+  const before = plan(copy)
+  const [query] = candidate(t, before, approval(before, [page])).operations
+  assert.deepEqual(query.output.fields.find(f => f.name === "memo"), { name: "memo", kind: "dateOnly", nullable: true })
+
+  writeFileSync(group, source.replace("}) {}", `}, fields => ({
+  unique: [{ fields: [fields.groupName], where: row => row.endedOn === null }]
+})) {}`))
+  const after = plan(copy)
+  candidate(t, after, approval(after, [page]), /条件唯一/)
+})
+
+const calendar = [{
+  operationId: "f5fefc5b-ffa4-48d4-b333-6066e8c5ec82", input: [],
+  output: ["list.calendarId", "list.day", "list.clock", "list.local"],
+}]
+
+test("日期候选只交付获准的四列，本地时间改成瞬时必须明确转换规则", t => {
   const copy = copyProject(t, ["apps/calendar"])
   const project = join(copy, "apps/calendar")
   const manifest = join(project, "package.json")
@@ -2050,15 +2083,30 @@ test("独立日期工程保留四列来源，本地时间改成瞬时必须明�
   assert.deepEqual(columns, [
     ["calendarId", "primaryKey"], ["day", "dateOnly"], ["clock", "timeOnly"], ["local", "localDateTime"],
   ])
-  candidate(t, baseline, approval(baseline, [{
-    operationId: operation.id, input: [], output: columns.map(([name]) => "list." + name),
-  }]), /日期、钟点和本地日期时间/)
+  const approved = approval(baseline, calendar)
+  const projected = candidate(t, baseline, approved)
+  assert.equal(projected.formatVersion, 1)
+  const [query] = projected.operations
+  assert.deepEqual(query.input, { kind: "none" })
+  assert.deepEqual(query.output, {
+    name: "list", kind: "list", maxItems: 10,
+    fields: [
+      { name: "calendarId", kind: "uuid", nullable: false },
+      { name: "day", kind: "dateOnly", nullable: false },
+      { name: "clock", kind: "timeOnly", nullable: false },
+      { name: "local", kind: "localDateTime", nullable: false },
+    ],
+  })
+  const [scope] = calendar
+  candidate(t, baseline, approval(baseline, [{ ...scope, output: scope.output.slice(0, -1) }]), /输出路径 list\.local/)
 
   const local = model.fields.find(f => f.kind === "localDateTime")
   const file = resolve(project, local.span.file)
   const source = readFileSync(file, "utf8")
   writeFileSync(file, source.replace("Field.localDateTime()", "Field.instant()"))
-  const change = compare(copy, baseline, plan(project))
+  const instant = plan(project)
+  candidate(t, instant, approval(instant, calendar), /list\.local.*瞬时字段/)
+  const change = compare(copy, baseline, instant)
   assert.deepEqual(change.changes.map(c => [c.id, c.aspect, c.before, c.after, c.operationIds]), [
     [local.id, "kind", "localDateTime", "instant", [operation.id]],
   ])
@@ -2072,6 +2120,39 @@ test("独立日期工程保留四列来源，本地时间改成瞬时必须明�
   const [missing] = failure(project, "source").diagnostics
   assert.equal(missing.span.file, "src/main.ts")
   assert.match(missing.message, /入口与应用配置须属于同一工程/)
+})
+
+test("日期候选的公开类型与可空性按合同比较，同形换源单独追溯", t => {
+  const copy = copyProject(t, ["apps/calendar"])
+  const project = join(copy, "apps/calendar")
+  const baseline = plan(project)
+  const approved = approval(baseline, calendar)
+  const delivery = after => compareScopes(copy, baseline, after, approved, approval(after, calendar))
+  const [model] = baseline.models
+  const file = resolve(project, model.span.file)
+  const source = readFileSync(file, "utf8")
+  writeFileSync(file, source.replace("Field.timeOnly()", "Field.dateOnly()")
+    .replace("Field.localDateTime()", "Field.localDateTime({ nullable: true })"))
+  const revised = plan(project)
+  candidate(t, revised, approved, /构建版本/)
+  const contract = delivery(revised)
+  assert.deepEqual(contract.changes.map(c => c.aspect), ["contract"])
+  const fields = contract.changes[0].after.output.fields
+  assert.deepEqual(fields.find(f => f.name === "clock"), { name: "clock", kind: "dateOnly", nullable: false })
+  assert.deepEqual(fields.find(f => f.name === "local"), { name: "local", kind: "localDateTime", nullable: true })
+
+  const local = model.fields.find(f => f.name === "local")
+  const other = "7cbeaede-2ec5-47b5-87d6-a1f299351c16"
+  writeFileSync(file, source.replace("Model({\n",
+    "Model({\n  /** @nowuiId " + other + " */\n  alternate: Field.localDateTime(),\n"))
+  assert.deepEqual(delivery(plan(project)).changes, [])
+  const row = resolve(project, baseline.operations[0].span.file)
+  writeFileSync(row, readFileSync(row, "utf8").replace("fields.local", "fields.alternate"))
+  const retargeted = delivery(plan(project))
+  assert.deepEqual(retargeted.changes.map(c => c.aspect), ["output"])
+  const [output] = retargeted.changes
+  assert.equal(output.before.find(p => p.name === "local").source.fieldId, local.id)
+  assert.equal(output.after.find(p => p.name === "local").source.fieldId, other)
 })
 
 test("小数按原字段身份配对币种，公开别名不改变来源，错投和漏投都阻断", t => {

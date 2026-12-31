@@ -85,6 +85,15 @@ enum Value<'a> {
     Boolean {
         nullable: bool,
     },
+    DateOnly {
+        nullable: bool,
+    },
+    TimeOnly {
+        nullable: bool,
+    },
+    LocalDateTime {
+        nullable: bool,
+    },
     Enum {
         nullable: bool,
         values: Vec<&'a str>,
@@ -148,8 +157,11 @@ fn fields<'a>(
     for column in projection {
         let name = &column.name;
         let path = format!("{result}.{name}");
-        if !public_name(name) || !paths.remove(path.as_str()) {
-            return Err("输出别名不安全、重复或不在本版批准范围".into());
+        if !public_name(name) {
+            return Err("输出别名不安全".into());
+        }
+        if !paths.remove(path.as_str()) {
+            return Err(format!("输出路径 {path} 重复或不在本版批准范围"));
         }
         let field = resolve(&column.field)?;
         let nullable = field.nullable;
@@ -169,11 +181,11 @@ fn fields<'a>(
             }
             FieldKind::Boolean => Value::Boolean { nullable },
             FieldKind::Version if !nullable => Value::Version { nullable },
-            FieldKind::DateOnly | FieldKind::TimeOnly | FieldKind::LocalDateTime => {
-                return Err("日期、钟点和本地日期时间字段尚未核准客户端交付".into());
-            }
+            FieldKind::DateOnly => Value::DateOnly { nullable },
+            FieldKind::TimeOnly => Value::TimeOnly { nullable },
+            FieldKind::LocalDateTime => Value::LocalDateTime { nullable },
             FieldKind::Instant | FieldKind::CreatedAt | FieldKind::UpdatedAt => {
-                return Err("瞬时字段尚未核准客户端交付".into());
+                return Err(format!("输出 {path} 的瞬时字段尚未核准客户端交付"));
             }
             FieldKind::Enum => Value::Enum {
                 nullable,

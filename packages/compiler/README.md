@@ -94,7 +94,7 @@ target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --sco
 
 第二条命令向标准输出写一份供 SDK 生成器使用的候选 JSON。批准的输入和输出路径必须与该操作全部公开字段一致。无输入时声明 `input: []`。单行输出按 `item.itemId` 等路径列出，即使未命中时整个 `item` 为 `null`。路径指公开别名，不能用内部列名代替。核对模块、根操作和应用直接导入的公开集合后，再用 `api/web/` 或 `api/app/` 核对目标端。
 
-候选支持单键、主键集合、全局限量读取和普通分页查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数和正 64 位版本。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项、导出冲突及命令。
+候选支持单键、主键集合、全局限量读取和普通分页查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数、正 64 位版本、日期、钟点和本地日期时间。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项、导出冲突及命令。
 
 候选按计划顺序交付，`candidateId` 是将自身置空后按原字段顺序紧凑序列化的 UTF-8 JSON 的 SHA-256 小写十六进制摘要。摘要仅供核对内容。编译器无法从提供方计划证明实际消费工程、调用身份、行权限或线上准入。生成候选不会发布或签发凭据。
 
@@ -277,7 +277,8 @@ fields => ({
 ### 日期、钟点、本地日期时间与瞬时
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/calendar/tsconfig.json src/main.ts
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/calendar/tsconfig.json src/main.ts > target/calendar.plan.json
+target/debug/nowui-compiler candidate target/calendar.plan.json calendar-scope.json
 ```
 
 `calendarSampleWebList` 按主键升序取前十条记录。投影中的 `day`、`clock` 和 `local` 分别指向原模型的三个独立字段。应用须在自己的 `package.json` 中声明工程身份与直接依赖。
@@ -291,7 +292,11 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/calendar/tscon
 
 只有瞬时使用 UTC。前三种类型不带时区，不能附加偏移或 `Z`。年份限 0001 至 9999，按真实日历检查闰日。钟点精确到六位微秒，拒绝 24 时、闰秒和额外精度。SDK 和运行时检查实际值，编译器保留所声明的类型和每处来源。同一字段从本地日期时间改成瞬时会产生 `conversionRequired`，需要明确的转换规则，不能从部署环境推断时区。
 
-四种字段都默认非空。`nullable: true` 允许显式写入 `null`。创建时要省略该字段，还需声明 `default: null`。更新时省略可选字段会保留原值。当前不支持非空时间默认值，含时间字段的投影和涉及条件唯一模型的操作不生成客户端候选。
+四种字段都默认非空。`nullable: true` 允许显式写入 `null`。创建时要省略该字段，还需声明 `default: null`。更新时省略可选字段会保留原值。当前不支持非空时间默认值。
+
+本次构建的 `calendar-scope.json` 只批准 `calendarSampleWebList`，输入为 `[]`，输出须列全 `list.calendarId`、`list.day`、`list.clock` 和 `list.local`。候选的 `maxItems` 取查询上限 10。每列保留公开名、类型和可空性。客户端用同版 `@nowui/core` 的 `DateOnly`、`TimeOnly`、`LocalDateTime` 解析并核对规范回编码与原文完全一致，防止自动补位掩盖精度缺失。
+
+`diff --scopes` 将类型和可空性变化记入 `contract`，将同类型字段换源记入 `output`。瞬时和系统时间投影仍不生成候选。查询使用的主模型或分页关联模型含条件唯一约束时，也会拒绝生成。
 
 ### 只读的版本和系统时间
 

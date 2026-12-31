@@ -1,3 +1,4 @@
+import type { CalendarKind, decodeCalendar } from "./calendar.js"
 import { checkSize, readResponse } from "./json.js"
 import { booleanValue, data, integer, invalid, key, plain, text } from "./wire.js"
 
@@ -19,7 +20,7 @@ export type Input =
   | { kind: "uuidArray", name: string, minItems: number, maxItems: number }
 
 export type Field = { name: string, nullable: boolean } & (
-  | { kind: "uuid" | "version" | "boolean" }
+  | { kind: "uuid" | "version" | "boolean" | CalendarKind }
   | { kind: "enum", values: string[] }
   | { kind: "int64", min: "-9223372036854775808" }
   | { kind: "integer", min: number, max?: number }
@@ -104,7 +105,9 @@ function int64(value: unknown, name: string, min: bigint) {
   return number
 }
 
-function scalar(field: Field, value: unknown) {
+type CalendarDecoder = typeof decodeCalendar
+
+function scalar(field: Field, value: unknown, calendar?: CalendarDecoder) {
   if (value === null && field.nullable) return null
   switch (field.kind) {
     case "uuid": return key(value, field.name)
@@ -116,23 +119,28 @@ function scalar(field: Field, value: unknown) {
     case "boolean": return booleanValue(value, field.name)
     case "text": return text(value, field.name, field.maxLength)
     case "version": return int64(value, field.name, 1n)
+    case "dateOnly":
+    case "timeOnly":
+    case "localDateTime":
+      if (!calendar) invalid(field.name, "缺少日期时间解码器")
+      return calendar(field.kind, value, field.name)
   }
 }
 
-function row(fields: Field[], value: unknown) {
+function row(fields: Field[], value: unknown, calendar?: CalendarDecoder) {
   plain(value, "row")
   if (Object.keys(value).length !== fields.length) invalid("row", "字段不符")
   const result: Record<string, unknown> = {}
-  for (const field of fields) result[field.name] = scalar(field, data(value, field.name, field.name))
+  for (const field of fields) result[field.name] = scalar(field, data(value, field.name, field.name), calendar)
   return Object.freeze(result)
 }
 
-function decode(output: Output, body: unknown, page: PageRange | undefined) {
+function decode(output: Output, body: unknown, page: PageRange | undefined, calendar?: CalendarDecoder) {
   plain(body, "output")
   if (Object.keys(body).length !== (output.kind === "page" ? 2 : 1)) invalid("output", "字段不符")
   const value = data(body, output.name, "output")
   if (output.kind === "nullableObject") {
-    return Object.freeze({ [output.name]: value === null ? null : row(output.fields, value) })
+    return Object.freeze({ [output.name]: value === null ? null : row(output.fields, value, calendar) })
   }
   if (!Array.isArray(value) || value.length > output.maxItems) invalid(output.name, "结果条数越界")
   let total: bigint | undefined
@@ -143,7 +151,7 @@ function decode(output: Output, body: unknown, page: PageRange | undefined) {
     const count = remaining < page.size ? remaining : page.size
     if (BigInt(value.length) !== count) invalid(output.name, "本页行数与总数不符")
   }
-  const list = Object.freeze(value.map(item => row(output.fields, item)))
+  const list = Object.freeze(value.map(item => row(output.fields, item, calendar)))
   return total === undefined ? Object.freeze({ [output.name]: list }) : Object.freeze({ list, total })
 }
 
@@ -160,7 +168,7 @@ function isPublicCode(code: string): code is keyof typeof errors {
 }
 
 // 生成入口在模块初始化时绑定一次。操作只按本实例的对象身份查找。
-export function createClient(buildId: string, send: Send) {
+export function createClient(buildId: string, send: Send, calendar?: CalendarDecoder) {
   if (typeof send !== "function") throw new RequestError("FORBIDDEN")
   const queries = new WeakMap<object, Query>()
   function operation(query: Query) {
@@ -182,7 +190,7 @@ export function createClient(buildId: string, send: Send) {
     try {
       const response = await send(query.operationId, buildId, encoded.body)
       const body = await readResponse(response)
-      if (response.status === 200) return decode(query.output, body, encoded.page)
+      if (response.status === 200) return decode(query.output, body, encoded.page, calendar)
       error = rejected(response.status, body)
     } catch {
       throw new RequestError("EXECUTION_FAILED")

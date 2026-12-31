@@ -1024,6 +1024,64 @@ test("日期、钟点和本地日期时间沿读取投影各自回到原声明",
   assert.equal(result.execution.reason, "no-trace-requested")
 })
 
+test("本地时间候选按本次投影关联原列，换用同类型日期仍须重新核准", async () => {
+  await using copy = await mkdtempDisposable(join(target, "calendar-"))
+  const inventory = copyInventory(copy.path, "apps/calendar")
+  const root = join(copy.path, "apps/calendar")
+  const model = join(inventory, "model/calendar-sample.ts")
+  const row = join(inventory, "api/web/calendar-sample/list.ts")
+  const otherId = randomUUID()
+  writeFileSync(model, read(model).replace("day: Field.dateOnly(),", `day: Field.dateOnly(),
+  /** @nowuiId ${otherId} */
+  otherDay: Field.dateOnly(),`))
+  const operationId = "f5fefc5b-ffa4-48d4-b333-6066e8c5ec82"
+  const selection = { operationId, input: [], output: ["list.calendarId", "list.day", "list.clock", "list.local"] }
+  const scope = { providerApplicationId: "8c6595c0-9518-46df-9df9-ee04e0b2490d",
+    consumerProjectId: randomUUID(), target: "web", operations: [selection] }
+  const [file, approved, actual] = ["plan", "scope", "candidate"].map(name => join(copy.path, name + ".json"))
+  function project(plan) {
+    const { buildId, revision } = plan
+    writeFileSync(file, JSON.stringify(plan))
+    writeFileSync(approved, JSON.stringify({ ...scope, buildId }))
+    writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+    const check = lintCandidate(file, approved, actual, 0)
+    const { candidateId, target, consumerProjectId } = check.candidate
+    const graph = new ApiGraph(plan, check)
+    const [op] = graph.query({ buildId, revision, roots: [{ operationId }],
+      candidate: { candidateId, target, consumerProjectId } }).results
+    const day = op.candidate.output.find(p => p.path === "list.day")
+    const use = op.uses.find(u => u.path === day.source)
+    assert.equal(read(row).slice(use.reference.start, use.reference.end), use.field.name)
+    return { check, field: use.field, contract: op.candidate.contract }
+  }
+
+  const first = compile(root)
+  const before = project(first)
+  assert.equal(before.field.name, "day")
+  writeFileSync(row, read(row).replace("CalendarSample.fields.day", "CalendarSample.fields.otherDay"))
+  const second = compile(root)
+  assert.notEqual(first.buildId, second.buildId)
+  assert.throws(() => new ApiGraph(second, before.check), /证据已变化/)
+  writeFileSync(file, JSON.stringify(second))
+  writeFileSync(approved, JSON.stringify({ ...scope, buildId: second.buildId }))
+  assert.equal(lintCandidate(file, approved, actual, 1).kind, "mismatch")
+  const after = project(second)
+  assert.deepEqual(after.contract, before.contract)
+  assert.equal(after.field.id, otherId)
+  assert.notEqual(before.field.id, after.field.id)
+  assert.deepEqual(after.contract.output.fields.slice(1), [
+    { name: "day", kind: "dateOnly", nullable: false },
+    { name: "clock", kind: "timeOnly", nullable: false },
+    { name: "local", kind: "localDateTime", nullable: false },
+  ])
+  for (const change of [{ kind: "instant" }, { kind: "timeOnly" }, { nullable: true }, { zone: "UTC" }]) {
+    const altered = structuredClone(after.check)
+    Object.assign(altered.candidate.operations[0].output.fields[3], change)
+    altered.evidenceId = digest([second, altered.approval, altered.candidate])
+    assert.throws(() => new ApiGraph(second, altered), /类型|可空性/)
+  }
+})
+
 test("枚举键按所属字段反查到投影别名，语句只核对记录的列序", () => {
   const root = join(sample, "apps/values")
   const plan = compile(root)

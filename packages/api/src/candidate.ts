@@ -1,7 +1,18 @@
 import { createHash } from "node:crypto"
+import type { CalendarKind } from "./calendar.js"
 import { errors, type Field, type Filter, type Input, type Output, type Page } from "./client.js"
 import { maxBytes, parseBody } from "./json.js"
 import { integer, isText } from "./wire.js"
+
+export const calendarDeclarations = {
+  dateOnly: 'import("@nowui/core").DateOnly',
+  timeOnly: 'import("@nowui/core").TimeOnly',
+  localDateTime: 'import("@nowui/core").LocalDateTime'
+} satisfies Record<CalendarKind, string>
+
+export function isCalendarKind(kind: unknown): kind is CalendarKind {
+  return typeof kind === "string" && Object.hasOwn(calendarDeclarations, kind)
+}
 
 function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message)
@@ -121,7 +132,7 @@ function fieldOf(value: unknown): Field {
     return { name, kind, nullable, min }
   }
   exact(value, ...common)
-  check(kind === "uuid" || kind === "version" || kind === "boolean", "不支持此字段类型")
+  check(kind === "uuid" || kind === "version" || kind === "boolean" || isCalendarKind(kind), "不支持此字段类型")
   if (kind === "version") check(!nullable, "版本字段不可空")
   return { name, kind, nullable }
 }
