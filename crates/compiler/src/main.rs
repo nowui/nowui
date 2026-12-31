@@ -1,72 +1,118 @@
+use nowui_compiler::{Failure, diagnostic::Kind};
 use std::{
     env,
+    ffi::{OsStr, OsString},
     fs::File,
     io::Read,
-    path::Path,
-    process::{Command, ExitCode, Stdio},
+    path::PathBuf,
+    process::{Command, ExitCode},
 };
 
-fn read_plan(path: &std::ffi::OsStr) -> Result<nowui_ir::ApiPlan, String> {
-    let mut bytes = Vec::new();
-    File::open(path)
-        .map_err(|e| e.to_string())?
-        .take(16 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err("计划超出 16 MiB 预算".into());
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// 安装目录为 bin/，Cargo 工作区为 target/<profile>/。
+// 只允许读取工具自身的直接依赖，禁止从待检查工程或更上层查找同名包。
+fn frontend() -> Result<PathBuf, Failure> {
+    let executable = env::current_exe().map_err(|e| Failure::tool(e.to_string()))?;
+    let bin = executable
+        .parent()
+        .ok_or_else(|| Failure::tool("无法定位编译器目录"))?;
+    let root = if bin.ends_with("bin") {
+        bin.parent()
+    } else {
+        bin.parent()
+            .filter(|dir| dir.ends_with("target"))
+            .and_then(|dir| dir.parent())
     }
-    nowui_compiler::read_plan(&bytes)
+    .ok_or_else(|| Failure::tool("请将编译器安装到工具目录的 bin 下"))?;
+    let entry = root.join("node_modules/@nowui/compiler/dist/api/frontend.js");
+    if !entry.is_file() {
+        return Err(Failure::tool("工具目录缺少已构建的 @nowui/compiler"));
+    }
+    Ok(entry)
 }
 
-fn run() -> Result<(), String> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+fn read_plan(path: &OsStr) -> Result<nowui_ir::ApiPlan, Failure> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+        .map_err(|e| Failure::configuration(e.to_string()))?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err(Failure::configuration("计划超出 16 MiB 预算"));
+    }
+    nowui_compiler::read_plan(&bytes).map_err(Failure::configuration)
+}
+
+fn write(value: &impl serde::Serialize) -> Result<(), Failure> {
+    serde_json::to_writer(std::io::stdout().lock(), value).map_err(|e| Failure::tool(e.to_string()))
+}
+
+fn run(args: &[OsString]) -> Result<(), Failure> {
     if args.len() == 3 && args[0] == "diff" {
         let before = read_plan(&args[1])?;
         let after = read_plan(&args[2])?;
-        let result = nowui_compiler::evolution::compare(&before, &after);
-        return serde_json::to_writer(std::io::stdout().lock(), &result).map_err(|e| e.to_string());
+        return write(&nowui_compiler::evolution::compare(&before, &after));
     }
-    if args.len() == 1 && args[0] == "check" {
+    if args.first().is_some_and(|command| command == "check") {
+        if args.len() != 2 || args[1] != VERSION {
+            return Err(Failure::tool("编辑器与 Rust 编译器版本不一致"));
+        }
         let mut input = Vec::new();
         std::io::stdin()
             .take(16 * 1024 * 1024 + 1)
             .read_to_end(&mut input)
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| Failure::tool(err.to_string()))?;
         if input.len() > 16 * 1024 * 1024 {
-            return Err("编译输入超出 16 MiB 预算".into());
+            return Err(Failure::tool("编译输入超出 16 MiB 预算"));
         }
-        let diagnostics = nowui_compiler::check(&input)?;
-        return serde_json::to_writer(std::io::stdout().lock(), &diagnostics)
-            .map_err(|e| e.to_string());
+        let diagnostics = nowui_compiler::check(&input).map_err(Failure::tool)?;
+        return write(&diagnostics);
     }
     if args.len() != 2 {
-        return Err("用法：nowui-compiler <tsconfig.json> <相对入口.ts>".into());
-    }
-    let frontend =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/compiler/dist/api/frontend.js");
-    if !frontend.is_file() {
-        return Err("请先运行 pnpm --filter @nowui/compiler run build".into());
+        return Err(Failure::configuration(
+            "用法：nowui-compiler [--diagnostics=json] <tsconfig.json> <相对入口.ts>",
+        ));
     }
     let output = Command::new("node")
-        .arg(frontend)
+        .arg(frontend()?)
+        .arg(VERSION)
         .args(args)
-        .stderr(Stdio::inherit())
         .output()
-        .map_err(|err| format!("无法启动 TypeScript 前端：{err}"))?;
+        .map_err(|err| Failure::tool(format!("无法启动 TypeScript 前端：{err}")))?;
     if !output.status.success() {
-        return Err("TypeScript 前端未通过，未生成 API 计划".into());
+        // 只有前端明确交付的诊断可以指向源码。进程异常或协议错误属于工具故障。
+        if let Ok(failure) = serde_json::from_slice::<Failure>(&output.stdout)
+            && !failure.diagnostics.is_empty()
+        {
+            return Err(failure);
+        }
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(Failure::tool(format!(
+            "TypeScript 前端异常退出（{}） {detail}",
+            output.status
+        )));
     }
-    let plan = nowui_compiler::compile(&output.stdout)?;
-    serde_json::to_writer(std::io::stdout().lock(), &plan).map_err(|e| e.to_string())
+    write(&nowui_compiler::compile(&output.stdout)?)
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let json = args.first().is_some_and(|arg| arg == "--diagnostics=json");
+    match run(&args[usize::from(json)..]) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("{message}");
-            ExitCode::FAILURE
+        Err(failure) => {
+            if json {
+                eprintln!(
+                    "{}",
+                    serde_json::to_string(&failure).expect("诊断可以序列化")
+                );
+            } else {
+                failure.print();
+            }
+            match failure.kind {
+                Kind::Source => ExitCode::FAILURE,
+                Kind::Configuration | Kind::Tool => ExitCode::from(2),
+            }
         }
     }
 }

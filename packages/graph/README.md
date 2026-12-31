@@ -4,18 +4,31 @@
 
 ## 检查 API
 
-先构建同版的 `@nowui/compiler` 和 `nowui-compiler`，把后者所在目录放入 PATH。指定实际工程配置和相对该配置的入口。
+先在框架根目录构建同版[编译器](../compiler/README.md)和 Graph。以下示例假定相邻的独立工程已安装同版 SDK。入口和源码位置均相对应用配置目录。
 
 ```sh
+pnpm install --frozen-lockfile
+pnpm --filter @nowui/compiler run build
+pnpm --filter @nowui/graph run build
+cargo build --locked -p nowui-compiler
 export PATH="$PWD/target/debug:$PATH"
 config=../nowui-test/tsconfig.json
 node packages/graph/dist/cli.js lint --api --tsconfig "$config" --entry src/main.ts
 nowui-compiler "$config" src/main.ts > plan.json
 ```
 
-API Lint 调用正式编译器，成功时给出 revision 和 buildId，失败时保留原诊断。检查工作区源码用 `lint --tsconfig "$config" --entry src/main.ts --revision "$revision"`，版本由工作区提供。加 `--edits edits.json` 可检查未保存的修改。文件是编译器的编辑数组，每项提供相对配置目录的 file 及全文 text，删除用 null。诊断中的 span 对应本轮草稿。草稿不写回，也不产生正式构建标识。
+API Lint 调用正式编译器的 `--diagnostics=json`，在标准输出交付一份 JSON。成功时给出 revision 和 buildId。失败时 `complete` 为 false，不交付构建标识。每项诊断保留 code、severity、message、suggestion、span 和已有的 related。无法定位时 span 为 null。若 truncated 为 true，omitted 说明还有多少条未交付。修复后重查，不能用本轮结果撤下未检查部分的错误。
 
-退出码 0 表示命令正常完成，1 表示编译器报错，2 表示调用失败。查询命令正常完成时仍要逐项检查缺口。
+退出码 0 表示检查通过，1 表示源码错误（source），2 表示配置（configuration）或工具（tool）问题。若工具未启动、超时或未返回有效报告，Lint 给出 error，保留空诊断数组。不能把空数组当作检查通过。
+
+检查工作区源码用 `lint --tsconfig "$config" --entry src/main.ts --revision "$revision"`，版本由工作区提供。加 `--edits edits.json` 可检查未保存的修改。文件是编译器的编辑数组，每项提供相对配置目录的 file 及全文 text，删除用 null。诊断中的 span 对应本轮草稿。草稿不写回，也不产生正式构建标识。
+
+用以下命令在本地复核。独立工程检查使用临时副本，覆盖选用与停用、身份变化、分组来源、正式编译与草稿的位置、多个错误及截断。无需数据库。
+
+```sh
+pnpm --filter @nowui/graph run test
+NOWUI_TEST=../nowui-test node --test packages/graph/checks/api.mjs
+```
 
 ## 从应用选用查到操作集合
 

@@ -11,12 +11,27 @@ const sample = resolve(process.env.NOWUI_TEST ?? "../nowui-test")
 const target = resolve(process.env.CARGO_TARGET_DIR ?? "target")
 const compiler = join(target, "debug", "nowui-compiler")
 
-function compile(project) {
-  const result = spawnSync(compiler, [join(project, "tsconfig.json"), "src/main.ts"], {
-    encoding: "utf8", timeout: 30_000,
+function compile(project, args = [], env = process.env) {
+  const result = spawnSync(compiler, [...args, join(project, "tsconfig.json"), "src/main.ts"], {
+    encoding: "utf8", timeout: 30_000, env,
   })
   if (result.error) throw result.error
   return result
+}
+
+function failure(project, kind, env) {
+  const result = compile(project, ["--diagnostics=json"], env)
+  assert.equal(result.status, kind === "source" ? 1 : 2, result.stderr)
+  assert.equal(result.stdout, "")
+  const report = JSON.parse(result.stderr)
+  assert.equal(report.kind, kind)
+  assert.ok(report.diagnostics.length)
+  for (const item of report.diagnostics) {
+    assert.equal(item.severity, "error")
+    assert.ok(item.code && item.message && item.suggestion)
+    assert.ok(item.span === null || item.span.file)
+  }
+  return report
 }
 
 function plan(project) {
@@ -81,7 +96,7 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
   assert.equal(change.before, 0)
   assert.equal(change.after, 4294967296)
   assert.ok(change.operationIds.includes(updated.operations.find(op => op.name === "itemWebUpdate").id))
-  assert.equal(diff(copy, baseline, { ...updated, buildId: baseline.buildId }).status, 1)
+  assert.equal(diff(copy, baseline, { ...updated, buildId: baseline.buildId }).status, 2)
   writeFileSync(model, source)
 
   const update = join(copy, "modules/inventory/api/web/item/update.ts")
@@ -160,7 +175,34 @@ test("两个应用导入同一集合，未选用的应用只保留声明", () =>
   assert.deepEqual(disabled.models, [])
 })
 
-test("编写时对内存草稿执行与正式编译一致的语义检查，修复后撤下诊断", async () => {
+test("机器诊断明确区分工具故障、配置错误和多条源文件错误，按 UTF-16 定位并说明截断", t => {
+  const copy = copyProject(t)
+  const success = compile(copy, ["--diagnostics=json"])
+  assert.equal(success.status, 0, success.stderr)
+  assert.equal(success.stderr, "")
+  assert.deepEqual(JSON.parse(success.stdout), plan(copy))
+  const tool = failure(copy, "tool", { ...process.env, PATH: join(copy, "no-node") })
+  assert.equal(tool.diagnostics[0].span, null)
+  const config = failure(join(copy, "missing"), "configuration")
+  assert.equal(config.diagnostics[0].span, null)
+
+  const file = join(copy, "src/main.ts")
+  const text = readFileSync(file, "utf8") + Array.from({ length: 34 }, (_, i) =>
+    "\n/*🚩*/ const field" + i + ": number = 'text'").join("")
+  writeFileSync(file, text)
+  const report = failure(copy, "source")
+  assert.equal(report.diagnostics.length, 32)
+  assert.equal(report.truncated, true)
+  assert.equal(report.omitted, 2)
+  for (const [i, { code, span }] of report.diagnostics.entries()) {
+    assert.equal(code, "TS2322")
+    assert.equal(span.file, "src/main.ts")
+    assert.equal(text.slice(span.start, span.end), "field" + i)
+  }
+})
+
+test("编写时对内存草稿执行与正式编译一致的语义检查，修复后撤下诊断", async t => {
+  const copy = copyProject(t)
   await using session = new Compiler({ tsconfig: join(sample, "tsconfig.json"), entry: "src/main.ts" })
   const file = "modules/inventory/api/web/item/update.ts"
   const original = readFileSync(join(sample, file), "utf8")
@@ -176,6 +218,11 @@ test("编写时对内存草稿执行与正式编译一致的语义检查，修�
     assert.equal(error.code, code)
     assert.equal(error.span.file, file)
     assert.equal(text.slice(error.span.start, error.span.end), fragment)
+    writeFileSync(join(copy, file), text)
+    const report = failure(copy, "source")
+    assert.deepEqual(report.diagnostics, diagnostics)
+    assert.equal(report.truncated, false)
+    assert.equal(report.omitted, 0)
   }
   const repaired = await session.analyze({ revision: "repaired", edits: [{ file, text: original }] })
   assert.deepEqual(repaired.diagnostics, [])

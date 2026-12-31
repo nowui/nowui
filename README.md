@@ -37,9 +37,12 @@ pnpm test
 ```sh
 cargo build --workspace --locked
 cargo test --workspace --locked
+export PATH="$PWD/target/debug:$PATH"
 ```
 
 编译器和服务分别位于 `target/debug/nowui-compiler` 和 `target/debug/nowui-server`。工作区测试无需数据库。真实读写验收使用独立的 PostgreSQL 环境、合成数据和仅服务端可读的授权配置。当前服务仅供回环地址联调。
+
+在这个终端中，编辑器检查和 Lint 都能找到刚构建的 Rust 命令。Rust 命令会从工具所在目录加载同版的 TypeScript 前端。要在另一台同平台机器使用，请按[独立工具安装说明](packages/compiler/README.md#安装到独立工具目录)同时安装这两部分。
 
 ## 从独立应用核对一个 API
 

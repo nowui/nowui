@@ -1,5 +1,6 @@
 mod assembly;
 mod command;
+pub mod diagnostic;
 pub mod evolution;
 mod grouped;
 mod input;
@@ -10,24 +11,10 @@ use nowui_ir::{ApiPlan, Field, Model, SourceSpan};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
-#[derive(serde::Serialize)]
-pub struct Diagnostic {
-    code: &'static str,
-    severity: &'static str,
-    span: SourceSpan,
-    message: String,
-}
+use diagnostic::error;
+pub use diagnostic::{Diagnostic, Failure};
 
-type Result<T> = std::result::Result<T, Diagnostic>;
-
-fn error(span: &SourceSpan, message: impl Into<String>) -> Diagnostic {
-    Diagnostic {
-        code: "NUI2001",
-        severity: "error",
-        span: span.clone(),
-        message: message.into(),
-    }
-}
+type Result<T> = std::result::Result<T, Box<Diagnostic>>;
 
 struct Catalog<'a> {
     models: HashMap<&'a str, &'a Model>,
@@ -120,33 +107,27 @@ impl input::Parameter {
 pub fn check(source: &[u8]) -> std::result::Result<Vec<Diagnostic>, String> {
     let input: input::Input =
         serde_json::from_slice(source).map_err(|e| format!("前端数据无效：{e}"))?;
-    Ok(assembly::validate(&input).err().into_iter().collect())
+    Ok(assembly::validate(&input)
+        .err()
+        .map(|d| *d)
+        .into_iter()
+        .collect())
 }
 
 /// 接收同版 TypeScript 前端的声明事实。校验失败不产生可执行计划。
-pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, String> {
+pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, Failure> {
     let input: input::Input =
-        serde_json::from_slice(source).map_err(|e| format!("前端数据无效：{e}"))?;
+        serde_json::from_slice(source).map_err(|e| Failure::tool(format!("前端数据无效：{e}")))?;
     let mut plan = assembly::validate(&input).map_err(|diagnostic| {
-        let SourceSpan { file, start, end } = diagnostic.span;
-        let line_starts = input
-            .line_starts
-            .get(&file)
+        let lines = diagnostic
+            .span
+            .as_ref()
+            .and_then(|span| input.line_starts.get(&span.file))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let line = line_starts.partition_point(|&offset| offset <= start);
-        let column = start
-            - line_starts
-                .get(line.saturating_sub(1))
-                .copied()
-                .unwrap_or(0)
-            + 1;
-        format!(
-            "{file}:{line}:{column} [{start},{end}) {} {}",
-            diagnostic.code, diagnostic.message
-        )
+        Failure::source(*diagnostic, lines)
     })?;
-    plan.build_id = digest(&plan)?;
+    plan.build_id = digest(&plan).map_err(Failure::tool)?;
     Ok(plan)
 }
 
