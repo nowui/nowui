@@ -38,7 +38,7 @@ WITH scope AS (
        OR NOT (i.indisvalid AND i.indisready AND i.indislive)
     GROUP BY i.indrelid
 ), triggers AS (
-    SELECT t.tgrelid, jsonb_build_array(
+    SELECT t.tgrelid, t.oid, t.xmin::text AS revision, jsonb_build_array(
         t.tgisinternal, t.tgenabled, t.tgtype, t.tgconstrrelid, t.tgattr, t.tgqual::text,
         t.tgdeferrable, t.tginitdeferred, c.conkey, c.confkey,
         p.oid, p.pronamespace, p.prosecdef, p.provolatile, CASE WHEN p.pronamespace = 'pg_catalog'::regnamespace THEN p.prosrc END) AS rule
@@ -55,6 +55,8 @@ SELECT s.relname::text, jsonb_build_object(
         s.relowner, has_table_privilege(s.oid,'SELECT'), has_table_privilege(s.oid,'UPDATE'),
         coalesce(s.relacl, acldefault('r',s.relowner))),
     'columns', a.facts, 'constraints', r.facts, 'validated', r.validated,
+    'triggerRevisions', (SELECT jsonb_agg(revision ORDER BY oid)
+        FROM triggers t WHERE t.tgrelid = s.oid),
     'indexes', i.facts, 'triggers', (SELECT jsonb_agg(rule ORDER BY rule)
         FROM triggers t WHERE t.tgrelid = s.oid))
 FROM scope s
