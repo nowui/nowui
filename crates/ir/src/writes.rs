@@ -2,6 +2,7 @@
 use super::{
     Assignment, Command, FieldRef, InputConstraint, OrderBy, Projection, Recovery, SourceSpan,
 };
+use serde::{Deserialize, Serialize};
 
 /// 根命令唯一的公开结果数组。每行均须与核实过的原项一一对应。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,8 +18,21 @@ pub struct CommandResult {
     /// 创建沿用原父项顺序并省略此项。更新按原主键升序交付。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order_by: Option<OrderBy>,
+    /// 只在更新后读回时出现，实际主键身份沿用本次 command.key。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_back: Option<ReadBackSites>,
 }
-use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadBackSites {
+    /// 从原项收集主键的表达式。
+    pub input_key_span: SourceSpan,
+    /// 在 includes 中筛选目标行主键的表达式。
+    pub key_span: SourceSpan,
+    /// 读回链的 list 方法名。
+    pub execute: SourceSpan,
+}
 
 /// 同一批按 source 下的 tag 选择一支，顺序为 if 命中、else 余支。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
