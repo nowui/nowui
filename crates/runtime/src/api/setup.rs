@@ -9,7 +9,7 @@ use nowui_ir::{
     Operator, OrderBy, Page, Projection, ReadBound, VariantCommand, quote_identifier as quote,
 };
 use serde_json::{Value, value::RawValue};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 63 && !name.contains('\0')
@@ -357,15 +357,24 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
     {
         return Err(Error::Plan);
     }
-    // 行授权和计划内模型引用都按名称查找，重名时无法确定目标。
-    let mut model_names = HashSet::new();
+    // 行授权按名称定位模型。先登记全部归属，外键才能引用自身或后声明的同模块模型。
+    let mut model_modules = HashMap::new();
+    for table in &plan.models {
+        if table.name.is_empty()
+            || table.module_id.is_empty()
+            || model_modules
+                .insert(&table.name, &table.module_id)
+                .is_some()
+        {
+            return Err(Error::Plan);
+        }
+    }
     let mut model_ids = HashSet::new();
     let mut physical_tables = HashSet::new();
     let mut field_ids = HashSet::new();
     for table in &plan.models {
         if table.id.is_empty()
             || !model_ids.insert(&table.id)
-            || !model_names.insert(&table.name)
             || !physical_tables.insert(&table.table)
             || !valid_name(&table.table)
             || table.fields.len() > 64
@@ -374,6 +383,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         }
         let mut columns = HashSet::new();
         let mut names = HashSet::new();
+        let mut primary = None;
         for column in &table.fields {
             validate_values(column)?;
             decimal::validate_field(table, column)?;
@@ -386,18 +396,24 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
             {
                 return Err(Error::Plan);
             }
+            match column.kind {
+                FieldKind::PrimaryKey => {
+                    if column.nullable || primary.is_some() {
+                        return Err(Error::Plan);
+                    }
+                    primary = Some(column);
+                }
+                FieldKind::Reference => {
+                    let target = column.references.as_ref().ok_or(Error::Plan)?;
+                    if model_modules.get(target).copied() != Some(&table.module_id) {
+                        return Err(Error::Plan);
+                    }
+                }
+                _ => {}
+            }
         }
         validate_system_fields(table)?;
-        if table
-            .fields
-            .iter()
-            .filter(|f| f.kind == FieldKind::PrimaryKey)
-            .count()
-            != 1
-        {
-            return Err(Error::Plan);
-        }
-        keys::validate(table)?;
+        keys::validate(table, primary.ok_or(Error::Plan)?)?;
     }
     for op in &plan.operations {
         if !operations.insert(&op.id) || !selected.contains(&(&op.module_id, &op.id)) {

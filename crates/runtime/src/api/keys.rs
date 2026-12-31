@@ -1,5 +1,5 @@
 //! 持久字段按本模型的永久身份解析。外层为集合，组内保留声明或实际键序。
-use super::{Error, Result, primary_key};
+use super::{Error, Result};
 use nowui_ir::{Field, KeyGroup, KeyPredicate, Model, quote_identifier as quote};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
@@ -47,12 +47,12 @@ pub(super) fn null_field<'a>(table: &'a Model, group: &KeyGroup) -> Result<Optio
     Ok(Some(column))
 }
 
-pub(super) fn validate(table: &Model) -> Result<()> {
+pub(super) fn validate(table: &Model, primary: &Field) -> Result<()> {
     if table.indexes.iter().any(|group| group.predicate.is_some()) {
         return Err(Error::Plan);
     }
     // 部分索引只覆盖满足谓词的行，不能替代同序的全表索引。
-    let mut seen = HashSet::from([(vec![&primary_key(table)?.id], None)]);
+    let mut seen = HashSet::from([(vec![&primary.id], None)]);
     for group in table.unique.iter().chain(&table.indexes) {
         let ids = members(table, group)?
             .into_iter()
