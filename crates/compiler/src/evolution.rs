@@ -308,6 +308,11 @@ impl<'a> Usage<'a> {
                             "fieldId": self.primary(op, target)
                         });
                     }
+                    if let Some(currency) =
+                        column.decimal.as_ref().and_then(|s| s.currency.as_ref())
+                    {
+                        source["currencyFieldId"] = json!(currency.field_id);
+                    }
                     json!({ "name": item.name, "source": source })
                 })
                 .collect(),

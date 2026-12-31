@@ -1689,7 +1689,7 @@ test("每个模型保留三列系统字段，结构差异按实际创建和更�
   }
 })
 
-test("同一投影别名改用另一列系统时间时按身份比较，客户端暂不交付", t => {
+test("同一投影别名改用另一列系统时间时按身份比较，输出路径须显式批准", t => {
   const copy = copyProject(t, ["apps/reads"])
   const project = join(copy, "apps/reads")
   const file = join(copy, "modules/inventory/api/web/item/response/read.ts")
@@ -1703,7 +1703,7 @@ test("同一投影别名改用另一列系统时间时按身份比较，客户�
     assert.equal(field.field, name)
     assert.equal(resolve(project, field.span.file), file)
     assert.equal(text.slice(field.span.start, field.span.end), name)
-    candidate(t, result, approval(result, [{ ...top, output: [...list, "list.recorded"] }]), /瞬时字段/)
+    candidate(t, result, approval(result, [top]), /list\.recorded/)
     return result
   }
   const before = read("createdAt")
@@ -2247,6 +2247,82 @@ test("日期候选的公开类型与可空性按合同比较，同形换源单�
   assert.equal(output.after.find(p => p.name === "local").source.fieldId, other)
 })
 
+const decimals = {
+  operationId: "5d2254d3-c07d-4d18-b845-9bfe89013fe8", input: [],
+  output: ["list.sampleId", "list.fraction", "list.price", "list.unit",
+    "list.secondPrice", "list.version", "list.createdAt", "list.updatedAt"],
+}
+
+test("两笔金额按公开别名共用一个币种，系统时间逐列核准且不暴露内部来源", t => {
+  const baseline = plan(join(sample, "apps/decimals"))
+  const value = candidate(t, baseline, approval(baseline, [decimals]))
+  assert.equal(value.formatVersion, 1)
+  assert.deepEqual(value.operations.map(op => op.operationId), [decimals.operationId])
+  const [query] = value.operations
+  assert.deepEqual(query.input, { kind: "none" })
+  assert.deepEqual(query.output, {
+    name: "list", kind: "list", maxItems: 10,
+    fields: [
+      { name: "sampleId", kind: "uuid", nullable: false },
+      { name: "fraction", kind: "decimal", nullable: false, precision: 6, scale: 6 },
+      { name: "price", kind: "decimal", nullable: false, precision: 18, scale: 2, currency: "unit" },
+      { name: "unit", kind: "currency", nullable: false },
+      { name: "secondPrice", kind: "decimal", nullable: false, precision: 18, scale: 2, currency: "unit" },
+      { name: "version", kind: "version", nullable: false },
+      { name: "createdAt", kind: "instant", nullable: false },
+      { name: "updatedAt", kind: "instant", nullable: false },
+    ],
+  })
+  assert.doesNotMatch(JSON.stringify(value), /currencyCode|amount|secondAmount|fieldId|DecimalSample|WebUpdate|\.ts"/)
+  for (const path of ["list.unit", "list.createdAt", "list.updatedAt"]) {
+    const output = decimals.output.filter(name => name !== path)
+    candidate(t, baseline, approval(baseline, [{ ...decimals, output }]), new RegExp(path, "u"))
+  }
+  for (const replacement of [
+    { id: baseline.models[0].id + "/updatedAt" },
+    { id: "6469f50b-036c-4284-ab08-15d55ac10244", kind: "instant" },
+  ]) {
+    const invalid = structuredClone(baseline)
+    Object.assign(invalid.models[0].fields.find(f => f.kind === "createdAt"), replacement)
+    invalid.buildId = createHash("sha256").update(JSON.stringify({ ...invalid, buildId: "" })).digest("hex")
+    candidate(t, invalid, approval(invalid, [decimals]), /系统字段必须由所属模型派生/)
+  }
+})
+
+test("同形金额和系统时间互换来源只改变来源差异，币种改名则两处合同都改变", t => {
+  const copy = copyProject(t, ["apps/decimals"])
+  const project = join(copy, "apps/decimals")
+  const before = plan(project)
+  const approved = approval(before, [decimals])
+  const file = resolve(project, before.operations.find(o => o.id === decimals.operationId).span.file)
+  const text = readFileSync(file, "utf8")
+  const swap = { amount: "secondAmount", secondAmount: "amount", createdAt: "updatedAt", updatedAt: "createdAt" }
+  writeFileSync(file, text.replace(/fields\.(amount|secondAmount|createdAt|updatedAt)/g, (_, name) => "fields." + swap[name]))
+  const swapped = plan(project)
+  const report = compareScopes(copy, before, swapped, approved, approval(swapped, [decimals]))
+  assert.deepEqual(report.changes.map(c => c.aspect), ["output"])
+  const [change] = report.changes
+  for (const [left, right] of [["price", "secondPrice"], ["createdAt", "updatedAt"]]) {
+    const original = change.before.find(p => p.name === left).source
+    assert.notEqual(original.fieldId, change.after.find(p => p.name === left).source.fieldId)
+    assert.deepEqual(original, change.after.find(p => p.name === right).source)
+  }
+
+  writeFileSync(file, text.replace("unit:", "code:"))
+  const renamed = plan(project)
+  const output = decimals.output.map(path => path === "list.unit" ? "list.code" : path)
+  const current = approval(renamed, [{ ...decimals, output }])
+  const alias = compareScopes(copy, before, renamed, approved, current).changes.find(c => c.aspect === "contract")
+  const bindings = query => query.output.fields.filter(f => f.currency).map(f => [f.name, f.currency])
+  assert.deepEqual(bindings(alias.before), [["price", "unit"], ["secondPrice", "unit"]])
+  assert.deepEqual(bindings(alias.after), [["price", "code"], ["secondPrice", "code"]])
+
+  writeFileSync(file, text.replace("  unit:", "  code: DecimalSample.fields.currencyCode,\n  unit:"))
+  const ambiguous = plan(project)
+  const both = approval(ambiguous, [{ ...decimals, output: [...decimals.output, "list.code"] }])
+  candidate(t, ambiguous, both, /原币种字段已有其他公开名/)
+})
+
 test("小数按原字段身份配对币种，公开别名不改变来源，错投和漏投都阻断", t => {
   const copy = copyProject(t, ["apps/decimals"])
   const project = join(copy, "apps/decimals")
@@ -2272,25 +2348,37 @@ test("小数按原字段身份配对币种，公开别名不改变来源，错�
     ["sampleId", "sampleId"], ["fraction", "fraction"], ["price", "amount"], ["unit", "currencyCode"],
     ["secondPrice", "secondAmount"], ["version", "version"], ["createdAt", "createdAt"], ["updatedAt", "updatedAt"],
   ])
-  candidate(t, baseline, approval(baseline, [{
-    operationId: op.id, input: [], output: op.action.projection.map(p => "list." + p.name),
-  }]), /小数和币种/)
-
   const second = "e2831565-2045-4cf6-b827-c21c8df2f97e"
   const two = source.replace("Model({\n", "Model({\n  /** @nowuiId " + second + " */\n  otherCode: Field.currency(),\n")
   writeFileSync(modelFile, two)
   const original = plan(project)
   const alternate = row.replace("fields.currencyCode", "fields.otherCode")
+  const wrongSource = structuredClone(original)
+  wrongSource.models[0].fields.find(f => f.id === amount.id).decimal.currency.fieldId = second
+  wrongSource.buildId = createHash("sha256").update(JSON.stringify({ ...wrongSource, buildId: "" })).digest("hex")
+  candidate(t, wrongSource, approval(wrongSource, [decimals]), /list\.price.*原币种投影/)
   for (const text of [row.replace("unit: DecimalSample.fields.currencyCode,", ""), alternate]) {
     writeFileSync(rowFile, text)
     const [error] = failure(project, "source").diagnostics
     assert.match(error.message, /原币种字段/)
     assert.equal(text.slice(error.span.start, error.span.end), "amount")
   }
-  writeFileSync(modelFile, two.replace('"currencyCode"', '"otherCode"'))
   // 只改第一笔金额的绑定，第二笔仍须保留原币种。
   writeFileSync(rowFile, alternate.replace("  secondPrice:", "  secondUnit: DecimalSample.fields.currencyCode,\n  secondPrice:"))
-  const result = compare(copy, original, plan(project))
+  const before = plan(project)
+  writeFileSync(modelFile, two.replace('"currencyCode"', '"otherCode"'))
+  const rebound = plan(project)
+  const scope = [{ ...decimals, output: [...decimals.output, "list.secondUnit"] }]
+  const delivered = compareScopes(copy, before, rebound, approval(before, scope), approval(rebound, scope))
+  assert.deepEqual(delivered.changes.map(c => c.aspect), ["contract", "output"])
+  const [contract, output] = delivered.changes
+  assert.equal(contract.before.output.fields.find(f => f.name === "price").currency, "secondUnit")
+  assert.equal(contract.after.output.fields.find(f => f.name === "price").currency, "unit")
+  const originalPrice = output.before.find(p => p.name === "price").source
+  assert.equal(originalPrice.currencyFieldId, unit.id)
+  assert.deepEqual(output.after.find(p => p.name === "price").source, { ...originalPrice, currencyFieldId: second })
+  assert.equal(output.after.find(p => p.name === "secondPrice").source.currencyFieldId, unit.id)
+  const result = compare(copy, original, rebound)
   const binding = result.changes.find(c => c.aspect === "currencyFieldId")
   assert.deepEqual([binding.id, binding.before, binding.after], [amount.id, unit.id, second])
   assert.deepEqual(binding.operationIds, [op.id, update.id].sort())
@@ -2321,9 +2409,12 @@ export const price = Field.via(Item.fields.groupId, Group.fields.amount)
 export const unit = Field.via(Item.fields.groupId, Group.fields.unit)
 export class`).replace("  groupName,", "  groupName, price, unit,")
   writeFileSync(file, row)
-  const list = plan(copy).operations.find(op => op.name === "itemWebList")
+  const linked = plan(copy)
+  const list = linked.operations.find(op => op.name === "itemWebList")
   const pair = list.action.projection.filter(p => ["price", "unit"].includes(p.name))
   assert.deepEqual(pair.map(p => p.field.via), ["groupId", "groupId"])
+  const output = [...page.output, "list.price", "list.unit"]
+  candidate(t, linked, approval(linked, [{ ...page, output }]), /list\.price.*本表直接投影/)
   writeFileSync(file, row.replace("groupId, Group.fields.unit", "otherGroupId, Group.fields.unit"))
   const [error] = failure(copy, "source").diagnostics
   assert.equal(resolve(copy, error.span.file), file)
@@ -2456,10 +2547,16 @@ test("小数精度按整数位和小数位分别核对，放宽也可能改变�
     [19, 3, false, true], [19, 2, false, false],
   ]) {
     writeFileSync(file, source.replace("precision: 18, scale: 2", `precision: ${precision}, scale: ${scale}`))
-    const result = compare(copy, baseline, plan(project), evidence)
+    const current = plan(project)
+    const result = compare(copy, baseline, current, evidence)
     const [change] = result.changes
     const [proposal] = result.migration.proposals
     assert.equal(change.aspect, "decimal")
+    const scope = compareScopes(copy, baseline, current, approval(baseline, [decimals]), approval(current, [decimals]))
+    assert.deepEqual(scope.changes.map(c => c.aspect), ["contract"])
+    const { fields } = scope.changes[0].after.output
+    assert.deepEqual(fields.find(f => f.name === "price"),
+      { name: "price", kind: "decimal", nullable: false, precision, scale, currency: "unit" })
     assert.deepEqual(change.before, { precision: 18, scale: 2 })
     assert.deepEqual(change.after, { precision, scale })
     assert.equal(proposal.kind, tightened ? "constraintTightened" : "constraintRelaxed")

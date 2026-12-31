@@ -5,7 +5,7 @@ use nowui_ir::{
     Operation, Projection, ReadBound,
 };
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 mod page;
 pub(super) use page::page;
@@ -97,6 +97,16 @@ enum Value<'a> {
     Instant {
         nullable: bool,
     },
+    Decimal {
+        nullable: bool,
+        precision: u16,
+        scale: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        currency: Option<&'a str>,
+    },
+    Currency {
+        nullable: bool,
+    },
     Enum {
         nullable: bool,
         values: Vec<&'a str>,
@@ -171,9 +181,11 @@ fn fields<'a>(
     if total && !paths.remove("total") {
         return Err("分页批准范围缺少 total".into());
     }
-    let mut fields = Vec::new();
+    // 币种可以声明在金额之后。先核准每列来源，再按原字段身份找到唯一公开名。
+    let mut sources = Vec::with_capacity(projection.len());
+    let mut currencies = HashMap::new();
     for column in projection {
-        let name = &column.name;
+        let name = column.name.as_str();
         let path = format!("{result}.{name}");
         if !public_name(name) {
             return Err("输出别名不安全".into());
@@ -182,53 +194,94 @@ fn fields<'a>(
             return Err(format!("输出路径 {path} 重复或不在本版批准范围"));
         }
         let field = resolve(&column.field)?;
-        let nullable = field.nullable;
-        let value = match field.kind {
-            FieldKind::PrimaryKey if !nullable => Value::Uuid { nullable },
-            FieldKind::Reference if column.field.via.is_none() => Value::Uuid { nullable },
-            FieldKind::Text => Value::Text {
-                nullable,
-                max_length: text_length(field)?,
-            },
-            FieldKind::Integer => {
-                let (min, max) = crate::model::integer_bounds(field).map_err(|e| e.message)?;
-                Value::Integer {
-                    nullable,
-                    min,
-                    max: (max < MAX_SAFE_INTEGER).then_some(max),
-                }
-            }
-            FieldKind::Boolean => Value::Boolean { nullable },
-            FieldKind::Version if !nullable => Value::Version { nullable },
-            FieldKind::DateOnly => Value::DateOnly { nullable },
-            FieldKind::TimeOnly => Value::TimeOnly { nullable },
-            FieldKind::LocalDateTime => Value::LocalDateTime { nullable },
-            FieldKind::Instant if column.field.via.is_none() => Value::Instant { nullable },
-            FieldKind::Instant | FieldKind::Reference => {
-                return Err(format!("输出 {path} 的外键和瞬时仅支持本表直接投影"));
-            }
-            FieldKind::CreatedAt | FieldKind::UpdatedAt => {
-                return Err(format!("输出 {path} 的系统瞬时字段尚未核准客户端交付"));
-            }
-            FieldKind::Enum => Value::Enum {
-                nullable,
-                values: crate::model::enum_keys(field),
-            },
-            FieldKind::Int64 => Value::Int64 {
-                nullable,
-                min: "-9223372036854775808",
-            },
-            FieldKind::Decimal | FieldKind::Currency => {
-                return Err("小数和币种字段尚未核准客户端交付".into());
-            }
-            _ => return Err("尚不支持此输出字段类型".into()),
-        };
-        fields.push(Field { name, value });
+        if column.field.via.is_some()
+            && matches!(
+                field.kind,
+                FieldKind::Reference
+                    | FieldKind::Instant
+                    | FieldKind::CreatedAt
+                    | FieldKind::UpdatedAt
+                    | FieldKind::Decimal
+                    | FieldKind::Currency
+            )
+        {
+            return Err(format!("输出 {path} 仅支持本表直接投影"));
+        }
+        if field.kind == FieldKind::Currency && currencies.insert(field.id.as_str(), name).is_some()
+        {
+            return Err(format!("输出 {path} 的原币种字段已有其他公开名"));
+        }
+        sources.push((name, field));
     }
     if !paths.is_empty() {
         return Err("批准范围含合同未声明的输出路径".into());
     }
+
+    let mut fields = Vec::with_capacity(sources.len());
+    for (name, field) in sources {
+        let value = public_value(field, &currencies)
+            .map_err(|reason| format!("输出 {result}.{name} {reason}"))?;
+        fields.push(Field { name, value });
+    }
     Ok(fields)
+}
+
+fn public_value<'a>(
+    field: &'a nowui_ir::Field,
+    currencies: &HashMap<&str, &'a str>,
+) -> Result<Value<'a>, String> {
+    let nullable = field.nullable;
+    Ok(match field.kind {
+        FieldKind::PrimaryKey if !nullable => Value::Uuid { nullable },
+        FieldKind::Reference => Value::Uuid { nullable },
+        FieldKind::Text => Value::Text {
+            nullable,
+            max_length: text_length(field)?,
+        },
+        FieldKind::Integer => {
+            let (min, max) = crate::model::integer_bounds(field).map_err(|e| e.message)?;
+            Value::Integer {
+                nullable,
+                min,
+                max: (max < MAX_SAFE_INTEGER).then_some(max),
+            }
+        }
+        FieldKind::Boolean => Value::Boolean { nullable },
+        FieldKind::Version if !nullable => Value::Version { nullable },
+        FieldKind::DateOnly => Value::DateOnly { nullable },
+        FieldKind::TimeOnly => Value::TimeOnly { nullable },
+        FieldKind::LocalDateTime => Value::LocalDateTime { nullable },
+        FieldKind::Instant | FieldKind::CreatedAt | FieldKind::UpdatedAt => {
+            Value::Instant { nullable }
+        }
+        FieldKind::Enum => Value::Enum {
+            nullable,
+            values: crate::model::enum_keys(field),
+        },
+        FieldKind::Int64 => Value::Int64 {
+            nullable,
+            min: "-9223372036854775808",
+        },
+        FieldKind::Currency => Value::Currency { nullable },
+        FieldKind::Decimal => {
+            let spec = field.decimal.as_ref().ok_or("缺少小数精度")?;
+            let currency = if let Some(binding) = &spec.currency {
+                let alias = currencies
+                    .get(binding.field_id.as_str())
+                    .ok_or("缺少同一行的原币种投影")?;
+                Some(*alias)
+            } else {
+                None
+            };
+            Value::Decimal {
+                nullable,
+                precision: spec.precision,
+                scale: spec.scale,
+                currency,
+            }
+        }
+        _ => return Err("尚不支持此输出字段类型".into()),
+    })
 }
 
 pub(super) fn bounded<'a>(

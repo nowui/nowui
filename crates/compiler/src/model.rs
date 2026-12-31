@@ -108,19 +108,21 @@ fn check_values(model: &Model, field: &Field) -> Result<()> {
     if field.references.is_some() && field.kind != FieldKind::Reference {
         return Err(error(&field.span, "只有外键可以指定关联模型"));
     }
-    if field.kind.is_system() {
-        let identity = SYSTEM_FIELDS.iter().any(|(name, column, kind)| {
-            field.kind == *kind
-                && field.name == *name
-                && field.column == *column
-                && field.id == format!("{}/{name}", model.id)
-        });
-        if !identity || field.nullable {
-            return Err(error(
-                &field.span,
-                "系统字段必须由所属模型派生，不能更改身份、列名或约束",
-            ));
-        }
+    // 不能把系统列改标为普通瞬时来绕过身份核对。
+    let system = SYSTEM_FIELDS.into_iter().find(|(name, column, kind)| {
+        field.name == *name || field.column == *column || field.kind == *kind
+    });
+    if let Some((name, column, kind)) = system
+        && (field.kind != kind
+            || field.name != name
+            || field.column != column
+            || field.id != format!("{}/{name}", model.id)
+            || field.nullable)
+    {
+        return Err(error(
+            &field.span,
+            "系统字段必须由所属模型派生，不能更改身份、列名或约束",
+        ));
     }
     if field.kind == FieldKind::Decimal {
         let spec = field
