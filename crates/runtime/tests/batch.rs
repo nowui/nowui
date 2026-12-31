@@ -80,3 +80,37 @@ fn rejects_limits_that_cannot_admit_a_full_batch() {
         assert!(BatchExecutor::new(limits).is_err());
     }
 }
+
+#[test]
+fn concurrent_callers_share_one_budget() {
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let executor = BatchExecutor::new(LIMITS).unwrap();
+    let admitted = AtomicUsize::new(0);
+    let barrier = Barrier::new(4);
+
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let mut task = pin!(executor.run(&["1234"], |_| pending::<()>()));
+                barrier.wait();
+                let result = poll_once(&mut task);
+                // 全部尝试完成后再释放，确保四次调用争用同一份额度。
+                barrier.wait();
+                match result {
+                    Poll::Pending => {
+                        admitted.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Poll::Ready(result) => {
+                        assert_eq!(result, Err(Rejection::ConcurrentBatchesFull))
+                    }
+                }
+            });
+        }
+    });
+
+    assert_eq!(admitted.into_inner(), 2);
+    let next = executor.run(&["123456"], |_| ready(()));
+    assert_eq!(poll_once(next), Poll::Ready(Ok(())));
+}
