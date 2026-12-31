@@ -1,5 +1,5 @@
 //! 先在获准输入上按键分组，数据库按未转成文本的合计排序并限量。
-use nowui_ir::{AggregateQuery, quote_identifier as quote};
+use nowui_ir::{AggregateQuery, ExtremumKind, Field, quote_identifier as quote};
 use serde_json::{Value, json};
 use tokio_postgres::{Row, types::Type};
 use uuid::Uuid;
@@ -25,13 +25,22 @@ pub(super) fn totals(row: &Row) -> Result<(Uuid, i64, i64)> {
     Ok((row.try_get(0)?, row.try_get(1)?, sum))
 }
 
+// 极值沿用原整数的可空性和范围。没有非空贡献时不能用创建默认值代替 NULL。
+fn extremum(field: &Field, value: Option<i64>) -> Result<Value> {
+    match value {
+        Some(n) if input::integer_range(field).contains(&n) => Ok(Value::from(n)),
+        None if field.nullable => Ok(Value::Null),
+        _ => Err(Error::Database),
+    }
+}
+
 impl Api {
     pub(super) fn aggregate_sql(
         &self,
         q: &AggregateQuery,
         grant: &Grant,
         raw: &str,
-    ) -> Result<BoundSql> {
+    ) -> Result<(BoundSql, Vec<&Field>)> {
         if !input::object(raw)?.0.is_empty() {
             return Err(Error::Input);
         }
@@ -42,6 +51,24 @@ impl Api {
         allow(&grant.order, table, key)?;
         allow(&grant.order, table, sum)?;
 
+        // 内外两层按同一投影序号取值。公开别名不进入 SQL，同源的两次运算分别保留。
+        let mut columns = vec![key.name.clone(), sum.name.clone()];
+        let mut fields = Vec::with_capacity(q.extrema.len());
+        let mut aggregates = String::new();
+        let mut outputs = String::new();
+        for (index, item) in q.extrema.iter().enumerate() {
+            let field = direct(table, &item.field, &grant.aggregate)?;
+            let function = match item.kind {
+                ExtremumKind::Min => "min",
+                ExtremumKind::Max => "max",
+            };
+            let column = quote(&field.column);
+            aggregates.push_str(&format!(", {function}(c.{column}) AS v{index}"));
+            outputs.push_str(&format!(", g.v{index}"));
+            columns.push(field.name.clone());
+            fields.push(field);
+        }
+
         let mut args = Bindings::default();
         let mut indexes = Vec::new();
         let source =
@@ -50,24 +77,20 @@ impl Api {
         let group_key = quote(&key.column);
         let value = quote(&sum.column);
         let sql = format!(
-            "SELECT g.group_key, g.row_count, g.total::text
+            "SELECT g.group_key, g.row_count, g.total::text{outputs}
              FROM (
-                SELECT c.{group_key} AS group_key, count(*) AS row_count, sum(c.{value}) AS total
+                SELECT c.{group_key} AS group_key, count(*) AS row_count, sum(c.{value}) AS total{aggregates}
                 {source} GROUP BY c.{group_key}
              ) g
              ORDER BY g.total DESC, g.group_key ASC LIMIT {limit}"
         );
-        let statement = Statement::read(
-            "aggregate",
-            vec![key.name.clone(), sum.name.clone()],
-            indexes,
-            &args,
-        );
-        Ok(BoundSql {
+        let statement = Statement::read("aggregate", columns, indexes, &args);
+        let query = BoundSql {
             sql,
             args,
             statement,
-        })
+        };
+        Ok((query, fields))
     }
 
     pub(super) async fn aggregate(
@@ -78,7 +101,7 @@ impl Api {
         admission: &Admission,
         trace: &mut Trace,
     ) -> Result<Value> {
-        let query = self.aggregate_sql(q, grant, raw)?;
+        let (query, fields) = self.aggregate_sql(q, grant, raw)?;
         let mut conn = admission.acquire(&self.pool, trace).await?;
         trace.outcome = Outcome::Failed;
         trace.record(query.statement);
@@ -99,11 +122,15 @@ impl Api {
             if count < 1 {
                 return Err(Error::Database);
             }
-            list.push(json!({
+            let mut group = json!({
                 (q.key_name.as_str()): key.to_string(),
                 (q.aggregate.count_name.as_str()): count.to_string(),
                 (q.aggregate.sum_name.as_str()): sum.to_string(),
-            }));
+            });
+            for (index, (item, field)) in q.extrema.iter().zip(&fields).enumerate() {
+                group[&item.name] = extremum(field, row.try_get(3 + index)?)?;
+            }
+            list.push(group);
         }
         Ok(json!({(q.result.as_str()): list}))
     }

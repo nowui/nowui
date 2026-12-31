@@ -40,7 +40,7 @@ fn value_field<'a>(table: &'a Model, name: &str) -> Result<&'a Field> {
     Ok(column)
 }
 
-// 存在判断、分组和聚合都只能取本表非空列，不能借展示路径读取可空外键。
+// 存在条件、分组键和合计只用本表非空列。极值单独核对，允许可空整数。
 fn validate_direct(
     table: &Model,
     columns: &[&FieldRef],
@@ -379,8 +379,11 @@ fn validate_aggregate(plan: &ApiPlan, op: &Operation, q: &AggregateQuery) -> Res
     let aliases = [&q.key_name, &aggregate.count_name, &aggregate.sum_name];
     if !op.service_calls.is_empty()
         || !valid_name(&q.result)
+        || q.extrema.len() > 32 - aliases.len()
+        || q.invalid_extremum_span().is_some()
         || !aliases
             .into_iter()
+            .chain(q.extrema.iter().map(|item| &item.name))
             .all(|name| valid_name(name) && names.insert(name))
         || !(1..=64).contains(&q.conditions.len())
         || !(1..=100).contains(&q.limit)
@@ -396,6 +399,16 @@ fn validate_aggregate(plan: &ApiPlan, op: &Operation, q: &AggregateQuery) -> Res
         return Err(Error::Plan);
     }
     action_model(plan, op, key.references.as_deref().ok_or(Error::Plan)?)?;
+
+    for item in &q.extrema {
+        let source = &item.field;
+        if source.model != table.name
+            || source.via.is_some()
+            || super::field(table, &source.field)?.kind != FieldKind::Integer
+        {
+            return Err(Error::Plan);
+        }
+    }
 
     let [total_order, key_order] = &q.order_by;
     if total_order.kind != AggregateOrderKind::Sum
