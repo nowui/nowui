@@ -62,32 +62,48 @@ pub fn check_groups(model: &Model) -> Result<()> {
         .filter(|f| f.kind != FieldKind::Version)
         .map(|f| (&f.id, f))
         .collect();
-    for groups in [&model.unique, &model.indexes] {
-        let mut seen = HashSet::new();
-        for group in groups {
-            if group.fields.is_empty() {
-                return Err(error(&group.span, "字段组合不能为空"));
+    // 主键和无条件唯一组合已经提供相同键序的索引。
+    let mut seen = HashSet::new();
+    if let Some(primary) = model
+        .fields
+        .iter()
+        .find(|f| f.kind == FieldKind::PrimaryKey)
+    {
+        seen.insert(vec![primary.id.as_str()]);
+    }
+    for group in model.unique.iter().chain(&model.indexes) {
+        if group.fields.is_empty() {
+            return Err(error(&group.span, "字段组合不能为空"));
+        }
+        if let Some(extra) = group.fields.get(32) {
+            return Err(error(
+                &extra.span,
+                "当前 PostgreSQL 目标每组最多支持 32 个键字段",
+            ));
+        }
+        let mut members = Vec::new();
+        for member in &group.fields {
+            let field = fields
+                .get(&member.field_id)
+                .ok_or_else(|| error(&member.span, "组合成员须属于本模型的持久字段"))?;
+            if field.nullable {
+                return Err(error(
+                    &member.span,
+                    "当前组合不支持可空字段，无法核实空值语义",
+                ));
             }
-            let mut members = Vec::new();
-            for member in &group.fields {
-                let field = fields
-                    .get(&member.field_id)
-                    .ok_or_else(|| error(&member.span, "组合成员须属于本模型的持久字段"))?;
-                if field.nullable {
-                    return Err(error(
-                        &member.span,
-                        "当前组合不支持可空字段，无法核实空值语义",
-                    ));
-                }
-                let id = member.field_id.as_str();
-                if members.contains(&id) {
-                    return Err(error(&member.span, "同一组合不能重复使用字段"));
-                }
-                members.push(id);
+            let id = member.field_id.as_str();
+            if members.contains(&id) {
+                return Err(error(&member.span, "同一组合不能重复使用字段"));
             }
-            if !seen.insert(members) {
-                return Err(error(&group.span, "同类声明中不能重复相同顺序的字段组合"));
-            }
+            members.push(id);
+        }
+        if !seen.insert(members) {
+            return Err(error(
+                &group.span,
+                "主键、唯一组合和普通索引不能重复相同顺序的字段组合",
+            )
+            .suggest("保留主键和需要的唯一约束，删除同序重复声明。"));
         }
     }
     Ok(())

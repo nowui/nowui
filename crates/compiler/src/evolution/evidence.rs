@@ -54,6 +54,8 @@ struct Protection {
     fields: BTreeMap<String, String>,
     unique: Option<Vec<Vec<String>>>,
     indexes: Option<Vec<Vec<String>>>,
+    #[serde(default)]
+    index_differences: Vec<String>,
     new_writes_protected: bool,
     existing_rows_validated: bool,
     differences: Vec<String>,
@@ -80,12 +82,23 @@ fn known_index_fields(model: &Model, keys: &[Vec<String>]) -> bool {
 }
 
 impl Verification {
-    fn check_models(&self, previous: &ApiPlan, blockers: &mut Vec<&'static str>) {
+    fn check_models(
+        &self,
+        previous: &ApiPlan,
+        blockers: &mut Vec<&'static str>,
+    ) -> BTreeMap<&str, Vec<&str>> {
         let mut pending: BTreeMap<_, _> = previous.models.iter().map(|m| (&m.id, m)).collect();
+        let mut differences: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         let mut protected = !pending.is_empty() && self.blocked_operations.is_empty();
         let mut index_unknown = false;
         let mut index_review = false;
         for report in &self.models {
+            if !report.index_differences.is_empty() {
+                differences
+                    .entry(&report.model_id)
+                    .or_default()
+                    .extend(report.index_differences.iter().map(String::as_str));
+            }
             let Some(model) = pending.remove(&report.model_id) else {
                 protected = false;
                 continue;
@@ -127,9 +140,10 @@ impl Verification {
         {
             blockers.push("indexCoverageUnknown");
         }
-        if index_review {
+        if index_review || !differences.is_empty() {
             blockers.push("indexCostReviewRequired");
         }
+        differences
     }
 }
 
@@ -142,6 +156,8 @@ pub struct Basis<'a> {
     verification_id: Option<&'a str>,
     checked_at: Option<&'a str>,
     snapshot: Option<&'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    index_differences: BTreeMap<&'a str, Vec<&'a str>>,
 }
 
 fn is_digest(value: &str) -> bool {
@@ -179,8 +195,11 @@ impl Evidence {
             }
         }
         let report = self.verification.as_ref();
-        match report {
-            None => blockers.push("missingVerification"),
+        let index_differences = match report {
+            None => {
+                blockers.push("missingVerification");
+                BTreeMap::new()
+            }
             Some(v) => {
                 if v.verification_id.trim().is_empty()
                     || v.checked_at.trim().is_empty()
@@ -190,9 +209,9 @@ impl Evidence {
                 {
                     blockers.push("verificationMismatch");
                 }
-                v.check_models(previous, blockers);
+                v.check_models(previous, blockers)
             }
-        }
+        };
         Basis {
             data_state: &self.data_state,
             target_digest: target,
@@ -200,6 +219,7 @@ impl Evidence {
             verification_id: report.map(|r| r.verification_id.as_str()),
             checked_at: report.map(|r| r.checked_at.as_str()),
             snapshot: report.map(|r| r.snapshot.as_str()),
+            index_differences,
         }
     }
 }

@@ -1052,6 +1052,14 @@ test("唯一保护、普通索引覆盖和访问成本分别核对，缺项不�
   }
   report.unique = [[sourceId, targetId]]
   assert.equal(migration().status, "reviewRequired")
+  report.indexDifferences = ["普通索引定义改变"]
+  const cost = migration()
+  assert.deepEqual(cost.blockers, ["indexCostReviewRequired"])
+  assert.deepEqual(cost.basis.indexDifferences, { [links.id]: report.indexDifferences })
+  report.differences = ["额外唯一约束"]
+  assert.deepEqual(migration().blockers, ["protectionUnconfirmed", "indexCostReviewRequired"])
+  report.differences = []
+  delete report.indexDifferences
   delete report.indexes
   assert.deepEqual(migration().blockers, ["indexCoverageUnknown"])
   report.indexes = [[groupId]]
@@ -1081,6 +1089,9 @@ test("组合成员必须绑定到本模型的回调参数，错误精确指向�
     ["duplicate", source.replace("fields.targetId", "fields.sourceId"), "fields.sourceId", /重复使用字段/],
     ["pair", source.replace("[[fields.targetId]]", "[[fields.targetId], [fields.targetId]]"),
       "[fields.targetId]", /重复相同顺序/],
+    ["primary", source.replace("[[fields.targetId]]", "[[fields.linkId]]"), "[fields.linkId]", /重复相同顺序/],
+    ["unique", source.replace("[[fields.targetId]]", "[[fields.sourceId, fields.targetId]]"),
+      "[fields.sourceId, fields.targetId]", /重复相同顺序/],
     ["partial", source.replace("[fields.sourceId, fields.targetId]", conditional), conditional, /条件唯一/],
     ["nullable", source.replace("Model({\n", "Model({\n" + nullable).replace("fields.sourceId", "fields.label"),
       "fields.label", /可空字段/],
@@ -1091,9 +1102,26 @@ test("组合成员必须绑定到本模型的回调参数，错误精确指向�
     assert.equal(error.span.file, file)
     assert.match(error.message, reason)
     assert.equal(text.slice(error.span.start, error.span.end), fragment, revision)
-    if (revision === "duplicate" || revision === "pair") assert.equal(error.span.start, text.lastIndexOf(fragment))
+    if (["duplicate", "pair", "unique"].includes(revision)) assert.equal(error.span.start, text.lastIndexOf(fragment))
   }
-  const alias = source.replaceAll("fields", "columns")
+  const alias = source.replace("[[fields.targetId]]", "[[fields.targetId], [fields.targetId, fields.sourceId]]")
+    .replaceAll("fields", "columns")
   const valid = await session.analyze({ revision: "alias", edits: [{ file, text: alias }] })
   assert.deepEqual(valid.diagnostics, [])
+})
+
+test("当前 PostgreSQL 目标允许 32 个索引键，超过时指出第一个多余的成员", t => {
+  const { project, file, source } = linksProject(t)
+  const names = Array.from({ length: 33 }, (_, i) => "n" + i)
+  const columns = names.map((name, i) =>
+    "  /** @nowuiId 425b400d-69e8-4bd4-8599-" + String(i).padStart(12, "0") + " */\n  " + name + ": Field.integer(),\n")
+  const withIndex = count => source.replace("Model({\n", "Model({\n" + columns.join(""))
+    .replace("[[fields.targetId]]", "[[" + names.slice(0, count).map(name => "fields." + name).join(", ") + "]]")
+  writeFileSync(file, withIndex(32))
+  assert.equal(plan(project).models.find(m => m.name === "GroupLink").indexes[0].fields.length, 32)
+  const text = withIndex(33)
+  writeFileSync(file, text)
+  const [error] = failure(project, "source").diagnostics
+  assert.match(error.message, /PostgreSQL.*32/)
+  assert.equal(text.slice(error.span.start, error.span.end), "fields.n32")
 })
