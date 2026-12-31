@@ -37,6 +37,7 @@ fn failure(error: Error) -> Reply {
         Error::Limit => (S::PAYLOAD_TOO_LARGE, "LIMIT"),
         Error::Forbidden => (S::FORBIDDEN, "FORBIDDEN"),
         Error::Conflict => (S::CONFLICT, "CONFLICT"),
+        Error::Protection => (S::SERVICE_UNAVAILABLE, "DATABASE_UNVERIFIED"),
         Error::Busy => (S::SERVICE_UNAVAILABLE, "OVERLOADED"),
         Error::CommitUnknown => (S::SERVICE_UNAVAILABLE, "COMMIT_UNKNOWN"),
         Error::Database | Error::Plan => (S::INTERNAL_SERVER_ERROR, "EXECUTION_FAILED"),

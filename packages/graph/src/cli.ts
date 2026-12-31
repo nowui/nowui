@@ -1,10 +1,13 @@
 #!/usr/bin/env node
+import { spawnSync } from "node:child_process"
 import { open } from "node:fs/promises"
 import { parseArgs } from "node:util"
 import { ApiGraph, SourceGraph } from "./index.js"
+import { record, text } from "./evidence.js"
 
 const usage = [
   "nowui lint --tsconfig <文件> --entry <入口> --revision <版本>",
+  "nowui lint --api --tsconfig <文件> --entry <入口>",
   "nowui graph --facts <SourceFacts 文件> --query <JSON>",
   "nowui graph --plan <ApiPlan 文件> [--traces <服务端 JSONL>] --query <JSON>",
 ]
@@ -31,13 +34,35 @@ function parseJson(text: string) {
   }
 }
 
+// 只调用正式编译入口。源码解析、API 子集和语义诊断均由编译器负责。
+function lintApi(tsconfig: string, entry: string) {
+  const result = spawnSync("nowui-compiler", [tsconfig, entry], {
+    encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000,
+  })
+  if (result.error) throw result.error
+  if (result.status === 1 && result.stderr.trim()) {
+    process.exitCode = 1
+    return { scope: "api", diagnostics: [{ severity: "error", message: result.stderr.trim() }] }
+  }
+  if (result.status !== 0) throw new Error("API 编译未正常结束")
+  const plan = record(parseJson(result.stdout))
+  return { scope: "api", revision: text(plan.revision), buildId: text(plan.buildId), diagnostics: [] }
+}
+
 async function lint(args: string[]) {
   const { values } = parseArgs({
     args,
-    options: { tsconfig: { type: "string" }, entry: { type: "string" }, revision: { type: "string" } },
+    options: {
+      tsconfig: { type: "string" }, entry: { type: "string" },
+      revision: { type: "string" }, api: { type: "boolean" },
+    },
   })
   const tsconfig = required(values.tsconfig, "tsconfig")
   const entry = required(values.entry, "entry")
+  if (values.api) {
+    if (values.revision !== undefined) throw new Error("API 版本由编译器按实际输入确定")
+    return lintApi(tsconfig, entry)
+  }
   const revision = required(values.revision, "revision")
   const { Compiler } = await import("@nowui/compiler")
   await using compiler = new Compiler({ tsconfig, entry })

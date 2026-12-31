@@ -9,6 +9,13 @@
 - 批量操作要限制输入规模、并发量和内存占用。按改动影响验证行为和成本。
 - 框架内验证实现细节，独立工程 `nowui-test` 从公开包入口验证使用体验。
 
+## 从哪一层开始读
+
+1. [基础值](packages/core/README.md)处理精确数和日期时间。[API SDK](packages/api/README.md)让 TypeScript 从字段声明推导查询和更新的输入输出。
+2. [TypeScript 前端](packages/compiler/src/api/frontend.ts)解析入口和符号。[Rust 编译器](crates/compiler/src/lib.rs)校验字段来源和读写规则，生成[执行计划](crates/ir/src/lib.rs)。
+3. [Server](crates/server/README.md)按操作身份检查权限。[运行时](crates/runtime/src/api/mod.rs)在预算内执行查询或事务，记录每条语句对应的原始输入。
+4. [Lint 和 Graph](packages/graph/README.md)复用编译器的判断。要核对一次请求，先用响应中的追踪号找到执行记录，再对照同一构建的计划查回源码。
+
 ## 构建 TypeScript 工作区
 
 使用 Node.js 24.22.0 和 pnpm 12.14.0。在仓库根目录执行以下命令。
@@ -22,6 +29,17 @@ pnpm test
 构建按工作区依赖顺序生成各包的 `dist/`，包含 ESM 代码和类型声明。若要同时构建和测试，安装后直接执行 `pnpm test` 即可。只构建编译器可用 `pnpm --filter @nowui/compiler run build`。TypeScript 7.1.2 和 Node 类型声明由工作区锁定。
 
 包之间从公开入口导入。Graph 通过 `import type { SourceFacts } from "@nowui/compiler"` 读取声明和逐次引用。源码路径相对项目根目录，偏移按 UTF-16 码元计算，左闭右开。引用目标仅在同一份快照内有效。
+
+## 构建 Rust 编译器和 Server
+
+使用 `rust-toolchain.toml` 指定的工具链，在仓库根目录构建。编译器调用上一步生成的 TypeScript 前端。
+
+```sh
+cargo build --workspace --locked
+cargo test --workspace --locked
+```
+
+编译器和服务分别位于 `target/debug/nowui-compiler` 和 `target/debug/nowui-server`。工作区测试无需数据库。真实读写验收使用独立的 PostgreSQL 环境、合成数据和仅服务端可读的授权配置。当前服务仅供回环地址联调。
 
 ## 使用编译器分析源码
 

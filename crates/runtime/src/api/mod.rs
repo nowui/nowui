@@ -2,6 +2,7 @@
 mod access;
 mod db;
 mod input;
+mod protection;
 mod read;
 mod setup;
 mod trace;
@@ -9,6 +10,9 @@ mod write;
 
 pub use access::Grant;
 pub use db::Database;
+pub use protection::Report;
+use std::sync::Arc;
+use tokio::sync::RwLock;
 pub use trace::{Outcome, Trace};
 
 use crate::{BatchExecutor, BatchLimits, Rejection};
@@ -28,6 +32,7 @@ pub enum Error {
     Busy,
     CommitUnknown,
     Database,
+    Protection,
     Plan,
 }
 type Result<T> = std::result::Result<T, Error>;
@@ -68,6 +73,8 @@ fn primary_key(model: &Model) -> Result<&Field> {
 pub struct Api {
     plan: ApiPlan,
     pool: Pool,
+    target: Arc<db::Target>,
+    admission: RwLock<Option<protection::Admission>>,
     budget: BatchExecutor,
 }
 
@@ -82,9 +89,12 @@ impl Api {
             max_in_flight_bytes: max_bytes * db::CONNECTIONS,
         })
         .map_err(|_| Error::Plan)?;
+        let (pool, target) = database.pool()?;
         Ok(Self {
             plan,
-            pool: database.pool()?,
+            pool,
+            target,
+            admission: RwLock::new(None),
             budget,
         })
     }
@@ -117,6 +127,9 @@ impl Api {
         )?;
         trace.input_count = rows.len();
         let work = self.budget.run(&rows, |rows| async {
+            let admission = self.admission.read().await;
+            let active = admission.as_ref().ok_or(Error::Protection)?;
+            active.authorize(operation, trace)?;
             match &operation.action {
                 Action::Query(query) => self.page(query, grant, rows[0], trace).await.map(Some),
                 Action::Command(command) => {
