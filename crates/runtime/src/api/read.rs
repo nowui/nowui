@@ -11,7 +11,7 @@ use tokio_postgres::types::Type;
 use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
-    db::{Bindings, Lease},
+    db::{Bindings, BoundSql, Lease},
     field,
     input::{self, Object},
     model,
@@ -147,13 +147,7 @@ impl<'a> Select<'a> {
 }
 
 impl Api {
-    pub(super) async fn page(
-        &self,
-        query: &Query,
-        grant: &Grant,
-        raw: &str,
-        trace: &mut Trace,
-    ) -> Result<Value> {
+    pub(super) fn page_sql(&self, query: &Query, grant: &Grant, raw: &str) -> Result<BoundSql> {
         let mut input = input::object(raw)?;
         let (size, offset) = pagination(&query.page, &mut input)?;
         let base = model(&self.plan, &query.model)?;
@@ -237,18 +231,34 @@ impl Api {
             page_order.join(", ")
         );
 
-        let mut conn = Lease::acquire(&self.pool).await?;
-        trace.outcome = Outcome::Failed;
-        trace.record(Statement::read(
+        let statement = Statement::read(
             "page",
             projection.fields,
             condition_indexes,
             &select.bindings,
-        ));
+        );
+        Ok(BoundSql {
+            sql,
+            args: select.bindings,
+            statement,
+        })
+    }
+
+    pub(super) async fn page(
+        &self,
+        query: &Query,
+        grant: &Grant,
+        raw: &str,
+        trace: &mut Trace,
+    ) -> Result<Value> {
+        let page = self.page_sql(query, grant, raw)?;
+        let mut conn = Lease::acquire(&self.pool).await?;
+        trace.outcome = Outcome::Failed;
+        trace.record(page.statement);
         trace.driver_call_count += 1;
         let mut rows = pin!(
             conn.client()
-                .query_typed_raw(&sql, select.bindings.params())
+                .query_typed_raw(&page.sql, page.args.params())
                 .await?
         );
         let mut budget = ReadBudget::default();

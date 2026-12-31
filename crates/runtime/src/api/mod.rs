@@ -2,6 +2,7 @@
 mod access;
 mod cursor;
 mod db;
+mod explain;
 mod grouped;
 mod input;
 mod output;

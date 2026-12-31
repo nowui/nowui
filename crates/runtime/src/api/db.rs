@@ -119,6 +119,13 @@ impl Drop for Lease {
     }
 }
 
+// 仅在进程内保留 SQL 和绑定。执行记录与独立采样共用这一份生成结果。
+pub(super) struct BoundSql {
+    pub sql: String,
+    pub args: Bindings,
+    pub statement: super::trace::Statement,
+}
+
 type Parameter = dyn ToSql + Send + Sync;
 #[derive(Default, Clone)]
 pub struct Bindings {
