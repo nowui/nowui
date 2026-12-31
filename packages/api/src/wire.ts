@@ -1,4 +1,9 @@
 // 仅依赖平台原生值，生成的客户端也使用这里的检查。
+export const queryErrors = {
+  INVALID_INPUT: 400, LIMIT: 413, FORBIDDEN: 403, BUILD_MISMATCH: 409,
+  DATABASE_UNVERIFIED: 503, OVERLOADED: 503, EXECUTION_FAILED: 500
+}
+
 export function invalid(path: string, reason: string): never {
   throw new TypeError(path + " " + reason)
 }

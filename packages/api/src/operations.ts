@@ -1,6 +1,8 @@
 import type { DateOnly, Decimal, Instant, LocalDateTime, TimeOnly } from "@nowui/core"
+import { type commandErrors, isDeclaredError } from "./error-codes.js"
 import type { Rule } from "./fields.js"
 import { branchArrays, decodeOutput, encodeInput, type Input, type Output } from "./input.js"
+import type { queryErrors } from "./wire.js"
 
 type Kind = "query" | "command"
 type Recovery = "receipt" | undefined
@@ -29,9 +31,10 @@ export class Operation<K extends Kind = Kind, I = unknown, O = unknown,
   readonly #output: Output | undefined
 
   constructor(kind: K, input: Input | undefined, output: Output | undefined, errors: E, recovery: R) {
-    if (new Set(errors).size !== errors.length || errors.some(code => !/^[A-Z][A-Z0-9_]*$/.test(code))) {
-      throw new TypeError("操作错误码必须合法且不能重复")
+    if (!Array.isArray(errors) || new Set(errors).size !== errors.length) {
+      throw new TypeError("操作错误码必须是无重复项的数组")
     }
+    for (const code of errors) checkCode(code)
     this.kind = kind
     this.#input = input
     this.#branchArrays = kind === "command" && input && !output && !recovery ? branchArrays(input) : []
@@ -64,7 +67,8 @@ function query<Res extends Output, Req extends Input | undefined = undefined, co
 ): Operation<"query", Public<Submitted<Req>>, Public<InstanceType<Res>>, E, undefined>
 function query(definition: Declaration<Input, Errors> & { response: Output, execute: unknown }): Operation {
   if (!definition.response) throw new TypeError("查询必须声明响应")
-  return new Operation("query", definition.request, definition.response, definition.errors ?? [], undefined)
+  const { errors = [] } = definition
+  return new Operation("query", definition.request, definition.response, errors, undefined)
 }
 
 function command<Req extends Input | undefined = undefined, const E extends Errors = readonly [], R extends Recovery = undefined>(
@@ -81,10 +85,18 @@ function command<Res extends Output, Req extends Input | undefined = undefined,
   }
 ): Operation<"command", Public<Submitted<Req>>, Public<InstanceType<Res>>, E, R>
 function command(definition: Declaration<Input, Errors, Recovery> & { response?: Output, execute: unknown }): Operation {
-  return new Operation("command", definition.request, definition.response, definition.errors ?? [], definition.recovery)
+  const { errors = [] } = definition
+  return new Operation("command", definition.request, definition.response, errors, definition.recovery)
+}
+
+function checkCode(code: string) {
+  if (!isDeclaredError(code)) {
+    throw new TypeError("操作错误码须为 1 至 63 个大写字母、数字或下划线，以字母开头且不能使用框架保留码")
+  }
 }
 
 function fail(code: string): never {
+  checkCode(code)
   throw new Error(code)
 }
 
@@ -126,9 +138,11 @@ export function application<const Groups extends Selection>(input: { operations:
   return Object.freeze({ operations: Object.freeze(input.operations) })
 }
 
-type FrameworkError = "INVALID_INPUT" | "FORBIDDEN" | "CONFLICT" | "BUILD_MISMATCH" | "LIMIT" |
-  "OVERLOADED" | "CANCELLED" | "COMMIT_UNKNOWN" | "EXECUTION_FAILED"
+type FrameworkError<K extends Kind> = K extends "command" ? keyof typeof commandErrors : keyof typeof queryErrors
+type ExtraError<E extends string> = string extends E ? never : Exclude<E, keyof typeof commandErrors | "CANCELLED">
 
 export type InputOf<Op extends Operation> = Parameters<Op["encodeInput"]>[0]
 export type OutputOf<Op extends Operation> = ReturnType<Op["decodeOutput"]>
-export type ErrorOf<Op extends Operation> = { readonly code: FrameworkError | Op["errors"][number] }
+export type ErrorOf<Op extends Operation> = {
+  readonly code: FrameworkError<Op["kind"]> | ExtraError<Op["errors"][number]>
+}

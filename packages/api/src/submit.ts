@@ -1,6 +1,7 @@
 import type { calendarEncoder } from "./calendar.js"
-import { errors, rejected, row, type Call, type Field } from "./client.js"
+import { rejected, row, type Call, type Field } from "./client.js"
 import type { encodeDecimal } from "./decimal.js"
+import { commandErrors } from "./error-codes.js"
 import { checkSize, maxBytes, readResponse } from "./json.js"
 import { booleanValue, currency, data, encodeInt64, enumValue, integer, invalid, key, plain, text } from "./wire.js"
 
@@ -14,7 +15,6 @@ type Intent = { operationId: string, buildId: string, intentId: string }
 type Submit = (request: Readonly<Intent & { body: string }>) => Promise<unknown>
 type Encoders = { calendar?: ReturnType<typeof calendarEncoder>, decimal?: typeof encodeDecimal }
 
-export const commandErrors = { ...errors, CONFLICT: 409, COMMIT_UNKNOWN: 503 }
 const limit = Symbol()
 
 function change(field: Field, value: unknown, encoders: Encoders) {
