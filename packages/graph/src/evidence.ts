@@ -1,3 +1,5 @@
+import type { SourceSpan } from "@nowui/compiler"
+
 // 只读已交付 JSON 中需要展示的字段。计划结构的唯一来源是 nowui-ir。
 export function record(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -21,4 +23,14 @@ export function count(value: unknown): number {
     throw new TypeError("证据中的数量或下标无效")
   }
   return value
+}
+
+export function flag(value: unknown): boolean {
+  if (typeof value !== "boolean") throw new TypeError("证据缺少必要的布尔值")
+  return value
+}
+
+export function location(raw: unknown): SourceSpan {
+  const value = record(raw)
+  return { file: text(value.file), start: count(value.start), end: count(value.end) }
 }
