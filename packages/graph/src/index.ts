@@ -1,19 +1,6 @@
 import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
 import { count, text } from "./evidence.js"
-import type { Declaration, Reference, SourceFacts, SourceSpan } from "@nowui/compiler"
-
-/** 由原生产方交付的文件引用检查记录。version 是覆盖修订，不是源码版本。 */
-export interface ReferenceCoverage {
-  revision: string
-  producer: string
-  file: string
-  version: number
-  replaces?: number
-  status: "checked" | "pending"
-  referenceCount: number
-}
-
-export type SourceEvidence = SourceFacts & { readonly coverage?: readonly ReferenceCoverage[] }
+import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "@nowui/compiler"
 
 /** id 查逐次引用，file 限定引用所在文件。span 查该精确区间的所有绑定。 */
 export type SourceRoot = ({ id: string; file?: string } | { span: SourceSpan }) & { offset?: string }
@@ -34,7 +21,7 @@ type Coverage =
 
 export type SourceResult =
   | (Page & { kind: "references"; declaration: Declaration; references: readonly SourceSpan[]
-      scope?: Coverage; verifiedZero: boolean })
+      scope?: Coverage; pending?: true; verifiedZero: boolean })
   | (Page & { kind: "bindings"; bindings: readonly Binding[] })
   | { kind: "gap"; reason: "revision-mismatch" | "declaration-not-found" | "span-not-found" |
       "coverage-pending" | "stale-offset" }
@@ -59,7 +46,7 @@ function copySpan({ file, start, end }: SourceSpan): SourceSpan {
 
 function copyCoverage(raw: ReferenceCoverage, revision: string): ReferenceCoverage {
   const { status, replaces } = raw
-  if (raw.revision !== revision || status !== "checked" && status !== "pending") {
+  if (raw.revision !== revision || status !== "checked" && status !== "pending" && status !== "incomplete") {
     throw new Error("引用覆盖记录与源码版本或处理状态不符")
   }
   const version = count(raw.version)
@@ -95,7 +82,7 @@ function partition(file: string, refs: readonly Reference[], byId: Map<string, S
   if (report?.status === "pending" && refs.length) throw new Error("待核范围不能继续交付存疑的引用")
   const scope: Coverage = report ? {
     file, producer: report.producer, version: report.version,
-    status: report.status === "pending" ? "pending"
+    status: report.status !== "checked" ? report.status
       : resolved && refs.length === report.referenceCount ? "checked" : "incomplete",
   } : { file, status: "unrecorded" }
   return { targets, published: { bindings, report, scope: Object.freeze(scope), targets: new Set(targets.keys()) } }
@@ -121,7 +108,7 @@ function arrange(entry: SymbolEntry, files: Map<string, Partition>) {
   entry.stamp = digest([entry.declaration, [...entry.ranges.values()].map(range => range.stamp)])
 }
 
-function buildIndex(facts: SourceEvidence) {
+function buildIndex(facts: SourceFacts) {
   const revision = text(facts.revision)
   const byId = new Map<string, SymbolEntry>()
   const declarations = new Map<string, Binding[]>()
@@ -150,22 +137,24 @@ function buildIndex(facts: SourceEvidence) {
     inputs.set(file, refs)
   }
   const files = new Map<string, Partition>()
+  const pending = new Set<string>()
   for (const [file, refs] of inputs) {
     const { targets, published } = partition(file, refs, byId, reports.get(file))
     files.set(file, published)
+    if (published.scope.status === "pending") pending.add(file)
     for (const [id, spans] of targets) {
       const entry = byId.get(id)!
       for (const span of spans) entry.references.push(span)
     }
   }
   for (const entry of byId.values()) arrange(entry, files)
-  return { revision, byId, declarations, files }
+  return { revision, byId, declarations, files, pending }
 }
 
 type Index = ReturnType<typeof buildIndex>
 
 /** 同一源码只接收原生产方明确替代一个文件的引用，不允许趁机改写声明。 */
-function correct(index: Index, facts: SourceEvidence) {
+function correct(index: Index, facts: SourceFacts) {
   if (facts.declarations.length || facts.coverage?.length !== 1) return false
   const change = copyCoverage(facts.coverage[0]!, index.revision)
   const file = change.file
@@ -176,6 +165,8 @@ function correct(index: Index, facts: SourceEvidence) {
   const { targets, published } = partition(file, facts.references, index.byId, change)
   // 先校验完整个输入。同步切换正反向关系，保留同一声明在其他文件的引用。
   index.files.set(file, published)
+  if (change.status === "pending") index.pending.add(file)
+  else index.pending.delete(file)
   for (const id of new Set([...old.targets, ...targets.keys()])) {
     const entry = index.byId.get(id)!
     entry.references = entry.references.filter(span => span.file !== file).concat(targets.get(id) ?? [])
@@ -188,12 +179,12 @@ function correct(index: Index, facts: SourceEvidence) {
 export class SourceGraph {
   #index: Index
 
-  constructor(facts: SourceEvidence) {
+  constructor(facts: SourceFacts) {
     this.#index = buildIndex(facts)
   }
 
   /** 换版整体发布。同版更正仅替换指定文件的引用，旧任务不能覆盖新修订。 */
-  update(expectedRevision: string, facts: SourceEvidence): boolean {
+  update(expectedRevision: string, facts: SourceFacts): boolean {
     if (this.#index.revision !== expectedRevision) return false
     if (facts.revision === expectedRevision) return correct(this.#index, facts)
     this.#index = buildIndex(facts)
@@ -219,12 +210,14 @@ export class SourceGraph {
         const range = file === undefined ? undefined : entry.ranges.get(file)
         const start = range?.start ?? 0
         const end = file === undefined ? entry.references.length : range?.end ?? 0
-        const basis = file === undefined ? entry.stamp : [entry.declaration, scope, part?.report, range?.stamp]
+        const pending = !scope && index.pending.size > 0
+        const basis = scope ? [entry.declaration, scope, part?.report, range?.stamp] : [entry.stamp, pending]
         const result = page(entry.references, root.offset, [revision, "references", basis], start, end)
         if (!result) return stale
         if (scope?.status === "pending") return { kind: "gap", reason: "coverage-pending" }
         return { kind: "references", declaration: entry.declaration, references: result.items, ...result.next,
-          ...(scope && { scope }), verifiedZero: scope?.status === "checked" && start === end }
+          ...(scope && { scope }), ...(pending && { pending: true as const }),
+          verifiedZero: scope?.status === "checked" && start === end }
       }
 
       const key = spanKey(root.span)

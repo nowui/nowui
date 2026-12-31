@@ -156,10 +156,10 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --r
 
 声明起点可加 `file`，指定要检查的引用文件。例如 `{"id":"声明标识","file":"src/view.ts"}`。只有该文件的引用已查完、交付数量相符、目标都能定位并且零匹配时，`verifiedZero` 才是 true。其他文件和调用方不可见的范围没有这项结论。未限定文件时只列出已知引用。
 
-原生产方可在 facts 文件中附带 `coverage` 数组。下例是一份文件处理记录。独立检查应以获准的输入清单和实际分析结果为准。普通编译事实没有这份记录时保持 unrecorded，不能按引用数组自行补写。
+`Compiler.analyze` 在 facts 的 `coverage` 数组中按文件交付检查记录。下例只展示结构。实际核对以获准的输入清单和编译器记录为准。部分解析的文件为 incomplete，保留已知位置、生产方和修订。pending 暂不交付引用。未收到记录时标为 unrecorded。三者都不能证明零引用。没有文件筛选时若存在待核文件，结果中会有 `pending: true`。
 
 ```json
-{"revision":"v10","producer":"source","file":"src/view.ts","version":1,"status":"checked","referenceCount":33}
+{"revision":"v10","producer":"@nowui/compiler","file":"src/view.ts","version":1,"status":"checked","referenceCount":33}
 ```
 
 同一源码下纠正漏报时，用 `graph.update("v10", { revision: "v10", declarations: [], references, coverage: [report] })`。每次只替换一份文件的全部引用。先由原生产方给出 `version: 2, replaces: 1, status: "pending"`，清空该文件的引用。核清后提交 `version: 3, replaces: 2, status: "checked"`、该文件的实测引用数与全部位置。迟到任务不能恢复旧证据。更正中返回 coverage-pending，数量不符或目标缺失时标为 incomplete。CLI 重新打开时应提供更新后的完整快照。
