@@ -1,8 +1,7 @@
 //! 游标分页只先取父页，再一次汇总、一次取预览。三个阶段共享条件、授权与只读快照。
 use futures_util::TryStreamExt;
 use nowui_ir::{
-    ApiPlan, Comparison, Direction, FieldKind, GroupedQuery, Model, PredicateValue, Projection,
-    quote_identifier as quote,
+    ApiPlan, Direction, FieldKind, GroupedQuery, Model, Projection, quote_identifier as quote,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -12,12 +11,11 @@ use uuid::Uuid;
 
 use super::{
     Api, Error, Grant, Outcome, Result, Trace,
-    access::allow,
     admission::Admission,
     db::{Bindings, BoundSql},
+    exists::ChildFilters,
     input, model,
     output::{self, ReadBudget},
-    primary_key,
     read::{ProjectionSql, direct, direction, order, page_size},
     trace::Statement,
 };
@@ -65,19 +63,14 @@ impl PageSql {
     ) -> Result<Self> {
         let parent = model(plan, &q.model)?;
         let child = model(plan, &q.child_model)?;
-        let pk = direct(parent, &q.key, &grant.join)?;
         // 游标携带可读主键，签名只防篡改。
-        allow(&grant.read, parent, pk)?;
-        let fk = direct(child, &q.foreign_key, &grant.join)?;
+        let pk = direct(parent, &q.key, &grant.read)?;
         let group_key = direct(child, &q.aggregate.key, &grant.aggregate)?;
         let preview_key = direct(child, &q.preview.key, &grant.join)?;
         let sum = direct(child, &q.aggregate.sum, &grant.aggregate)?;
         if pk.kind != FieldKind::PrimaryKey
-            || fk.kind != FieldKind::Reference
-            || fk.nullable
-            || fk.references.as_ref() != Some(&parent.name)
-            || fk.id != group_key.id
-            || fk.id != preview_key.id
+            || q.foreign_key.field != group_key.name
+            || q.foreign_key.field != preview_key.name
             || sum.kind != FieldKind::Integer
             || sum.nullable
             || q.order_by.len() != 1
@@ -87,38 +80,14 @@ impl PageSql {
         let parent_order = order(parent, &q.order_by, grant, "p")?;
         let preview_order = order(child, &q.preview.order_by, grant, "c")?;
         let mut child_args = Bindings::default();
-        let child_ids: Vec<Uuid> = grant.keys(child)?.iter().copied().collect();
-        let ids = child_args.push_array(child_ids, Type::UUID_ARRAY);
-        let mut predicates = vec![format!(
-            "c.{} = ANY({ids})",
-            quote(&primary_key(child)?.column)
-        )];
         let mut condition_indexes = Vec::new();
-        for (index, condition) in q.conditions.iter().enumerate() {
-            let f = direct(child, &condition.field, &grant.filter)?;
-            let value = match (f.kind, condition.value) {
-                (FieldKind::Boolean, PredicateValue::Boolean(v)) => child_args.push(v, Type::BOOL),
-                (FieldKind::Integer, PredicateValue::Integer(v)) => child_args.push(v, Type::INT8),
-                _ => return Err(Error::Plan),
-            };
-            let op = match condition.comparison {
-                Comparison::Equal => "=",
-                Comparison::GreaterThan if f.kind == FieldKind::Integer => ">",
-                _ => return Err(Error::Plan),
-            };
-            predicates.push(format!("c.{} {op} {value}", quote(&f.column)));
-            condition_indexes.push(index);
-        }
-        let child_scope = format!(
-            "FROM {} c WHERE {}",
-            quote(&child.table),
-            predicates.join(" AND ")
-        );
+        let child_scope = ChildFilters::new(grant, &mut child_args, &mut condition_indexes, 0)
+            .scope(parent, child, &q.foreign_key, &q.conditions)?;
         let mut parent_args = child_args.clone();
         let parent_ids: Vec<Uuid> = grant.keys(parent)?.iter().copied().collect();
         let ids = parent_args.push_array(parent_ids, Type::UUID_ARRAY);
         let key = format!("p.{}", quote(&pk.column));
-        let group_key = format!("c.{}", quote(&fk.column));
+        let exists = child_scope.exists(&key);
         let boundary = if let Some(last) = after {
             let op = match q.order_by[0].direction {
                 Direction::Asc => ">",
@@ -134,7 +103,7 @@ impl PageSql {
         let parent = format!(
             "SELECT parent_key, {} FROM (
                 SELECT {key} AS parent_key, {} FROM {} p WHERE {key} = ANY({ids}) {boundary}
-                AND EXISTS (SELECT 1 {child_scope} AND {group_key} = {key})
+                AND {exists}
                 ORDER BY {parent_order} LIMIT {limit}
             ) page ORDER BY parent_key {}",
             header.json(),
@@ -157,9 +126,9 @@ impl PageSql {
                 args: parent_args,
                 statement,
             },
-            child: child_scope,
+            child: child_scope.source,
             child_args,
-            group_key,
+            group_key: child_scope.key,
             sum: format!("c.{}", quote(&sum.column)),
             preview_order,
             preview,

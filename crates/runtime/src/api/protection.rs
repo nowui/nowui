@@ -273,6 +273,9 @@ impl Api {
                             .iter()
                             .any(|p| blocked.contains(&p.field.model))
                         || q.filters.iter().any(|p| blocked.contains(&p.field.model))
+                        || q.exists
+                            .iter()
+                            .any(|p| blocked.contains(&p.foreign_key.model))
                         || q.order_by.iter().any(|p| blocked.contains(&p.field.model))
                 }
                 Action::Create(c) => {

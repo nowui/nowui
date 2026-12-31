@@ -9,7 +9,7 @@
 - 普通分页成功返回 200 和 `{"list":[...],"total":"3"}`，无输出的命令提交成功返回 204。服务端以 `X-NowUI-Trace` 响应头关联执行记录。
 - 失败返回 JSON 对象，唯一字段为字符串 `code`。400 `INVALID_INPUT`，403 `FORBIDDEN`，409 `CONFLICT` 或 `BUILD_MISMATCH`，413 `LIMIT`，503 `OVERLOADED` 或 `COMMIT_UNKNOWN`，500 `EXECUTION_FAILED`。提交未知时不得重发。
 - 执行记录从服务进程标准输出按 JSON Lines 读取。每条包含 `buildId`、`operationId`、`traceId`、`outcome`、`inputCount`、`sqlCount`、`statements`。每条语句包含 `kind`（普通分页为 `page`，更新为 `update`，分组查询见下文）、`columns`（模型字段名数组）、`inputIndexes`（原项下标，从 0 开始）、`matchedIndexes`（已按键和版本核验的原项下标）。`outcome` 为 `read`、`committed`、`rolledBack`、`rejected`、`unknown` 或 `failed`。语句命中与事务提交分开判断。统计范围是已向驱动发起的顶层业务 SQL，不含事务控制，不推断库内访问和网络往返。
-- 读语句另记 `conditionIndexes`。按这次构建和操作，普通页对应 `filters`，分组页对应 `conditions`，下标从 0 开始。只有生成 SQL 时实际采用的条件才记下标，传入 `false` 仍会记录。空数组表示本次未使用声明条件，缺失此字段表示无法确认。不记录条件值和游标。
+- 读语句另记 `conditionIndexes`。按这次构建和操作，普通页从 0 开始给 `filters` 编号，再按调用顺序展开每组 `exists[].conditions` 接着编号。省略可选筛选时不改变后续编号。每组存在条件都必须执行。分组页对应 `conditions`，下标从 0 开始。只有生成 SQL 时实际采用的条件才记下标，传入 `false` 仍会记录。空数组表示本次未使用声明条件，缺失此字段表示无法确认。不记录条件值和游标。
 - 查询结果均按最终 JSON 的 UTF-8 编码限制为 256 KiB，所有数组合计最多 1024 项。页长和每组预览声明上限分别为 100。父页、汇总和预览共用一个短只读事务，先用本页各组实际条数和预览上限计算展开量，超限时停止并返回 413 `LIMIT`。按行读取结果，编码超限也会失败，绝不截断。将来有返回值的命令须在事务提交前通过同一编码检查。
 
 ## 独立验收
@@ -74,6 +74,12 @@ target/debug/nowui-server serve plan.json private.json grants.json
 | `limit` | 只接受 `{}`，按声明的稳定排序取前几行，数量上限由编译计划指定 | `inputCount` 为 1，`conditionIndexes` 为 `[]` |
 
 键集和限量读取最多返回 100 行，按交付条数记录 `resultCount`，不计算总数。超过全局 100 项输入预算返回 413 `LIMIT`，预算内违反更严的数组长度声明返回 400 `INVALID_INPUT`。拒绝或失败时省略 `resultCount`。
+
+## 普通分页的关联存在条件
+
+一次 `whereExists` 中的所有条件必须由同一条可见子项满足。多次调用各自生成独立的 `EXISTS`，允许不同子项分别满足。计数和当前页使用同一条 SQL、同一组条件与参数，匹配多个子项也只计一个父项。可选筛选和所有存在条件合计最多 64 项。排序以父模型主键收尾。
+
+授权需包含父、子两个模型的 `rows`、父主键和子外键的 `join`、子项参与判断字段的 `filter`，以及公开投影的 `read` 和排序字段的 `order`。不交付子项字段。缺少任一必要用途时返回 403，业务 SQL 为 0。只用于判断存在的子表也参与数据库准入核对。
 
 ## 分组游标查询
 

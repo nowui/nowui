@@ -13,6 +13,7 @@ use super::{
     access::allow,
     admission::Admission,
     db::{Bindings, BoundSql},
+    exists::ChildFilters,
     field,
     input::{self, Object},
     model,
@@ -236,6 +237,23 @@ impl Api {
         }
         if !input.0.is_empty() {
             return Err(Error::Input);
+        }
+
+        // 可选筛选缺项不能改变后面必需条件的编号。每次调用都产生独立的相关子查询。
+        if !query.exists.is_empty() {
+            let key = format!("m.{}", quote(&primary_key(base)?.column));
+            let mut children = ChildFilters::new(
+                grant,
+                &mut select.bindings,
+                &mut condition_indexes,
+                query.filters.len(),
+            );
+            for predicate in &query.exists {
+                let child = model(&self.plan, &predicate.foreign_key.model)?;
+                let scope =
+                    children.scope(base, child, &predicate.foreign_key, &predicate.conditions)?;
+                select.conditions.push(scope.exists(&key));
+            }
         }
 
         let mut sort_keys = Vec::new();
