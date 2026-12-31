@@ -1,31 +1,80 @@
+import type { DateOnly, Decimal, Instant, LocalDateTime, TimeOnly } from "@nowui/core"
 import type { Contract } from "./contracts.js"
+import { encodeScalar } from "./scalar.js"
 
-type Rule =
-  | { kind: "primaryKey" }
-  | { kind: "version" }
-  | { kind: "reference", target: () => Contract<"model"> }
-  | { kind: "text", maxLength: number, nullable?: boolean, default?: null }
-  | { kind: "integer", min?: number }
-  | { kind: "boolean", default?: boolean }
-  | { kind: "array", item: Contract<"request">, minItems: number, maxItems: number }
-  | { kind: "via", reference: Column<string, "reference">, target: Column<unknown> }
+type Bounds = { min?: number, max?: number }
+type Options<T> = { nullable?: false, default?: T } | { nullable: true, default?: T | null }
+type Nullable<T, O> = O extends { nullable: true } ? T | null : T
+type Defaults<O> = O extends { default: unknown } ? true : false
+
+type Plain =
+  | { kind: "primaryKey" | "version" | "createdAt" | "updatedAt" }
+  | { kind: "reference", target: () => void }
+  | { kind: "text", maxLength: number }
+  | ({ kind: "integer" } & Bounds)
+  | { kind: "boolean" | "int64" | "currency" | "dateOnly" | "timeOnly" | "localDateTime" | "instant" }
+  | { kind: "decimal", precision: number, scale: number, currency?: string }
+  | { kind: "enum", values: readonly string[] }
+
+export type Scalar = Plain & { nullable?: boolean, default?: unknown }
+type Nested = Contract<"request" | "response">
+type Branches = Readonly<Record<string, Contract<"request">>>
+type Variant<Tag extends string, B extends Branches> = {
+  [K in keyof B]: Readonly<Record<Tag, K>> & InstanceType<B[K]>
+}[keyof B]
+
+type Element = Nested | Column<unknown>
+type ElementValue<E extends Element> = E extends Nested ? InstanceType<E> : E extends Column<infer T> ? T : never
+
+export type Rule = Scalar
+  | { kind: "array", item: Element, minItems: number, maxItems: number }
+  | { kind: "object", item: Nested, nullable?: boolean }
+  | { kind: "variant", tag: string, branches: Branches }
+  | { kind: "via", reference: Column<string | null, "reference">, target: Column<unknown> }
 
 type Kind = Rule["kind"]
+type Tighten<K> = { nullable?: false } & (K extends "text" ? { maxLength?: number } :
+  K extends "integer" ? Bounds : {})
 declare const value: unique symbol
 
-export class Column<T, K extends Kind = Kind, Optional extends boolean = false> {
+export class Column<T, K extends Kind = Kind, Optional extends boolean = false, Default extends boolean = boolean> {
   declare readonly [value]: T
-  readonly rule: Readonly<Rule & { kind: K }>
+  readonly rule: Readonly<Rule>
+  readonly kind: K
   readonly isOptional: Optional
+  readonly hasDefault: Default
 
-  constructor(rule: Readonly<Rule & { kind: K }>, optional: Optional) {
+  constructor(rule: Rule & { kind: K }, optional: Optional) {
     this.rule = Object.freeze(rule)
+    this.kind = rule.kind
     this.isOptional = optional
+    this.hasDefault = Object.hasOwn(rule, "default") as Default
     Object.freeze(this)
   }
 
-  optional(this: Column<T, K, false>): Column<T, K, true> {
-    return new Column<T, K, true>(this.rule, true)
+  optional(this: Column<T, K, false, Default>) {
+    return new Column<T, K, true, Default>(this.rule as Rule & { kind: K }, true)
+  }
+
+  with<const Settings extends Tighten<K>>(settings: Settings) {
+    const original = this.rule
+    if (original.kind === "array" || original.kind === "object" ||
+        original.kind === "variant" || original.kind === "via") throw new TypeError("只能收紧标量字段")
+    for (const key of Object.keys(settings)) {
+      if (key === "nullable" || (key === "maxLength" && original.kind === "text")) continue
+      if (original.kind === "integer" && (key === "min" || key === "max")) continue
+      throw new TypeError("不支持的字段约束")
+    }
+    const { default: ignored, ...base } = original
+    const next: Scalar = { ...base, ...settings }
+    if (settings.nullable !== undefined && settings.nullable !== false) throw new TypeError("不能放宽可空性")
+    if (base.kind === "text" && next.kind === "text" &&
+        (!Number.isSafeInteger(next.maxLength) || next.maxLength < 1 || next.maxLength > base.maxLength)) {
+      throw new RangeError("只能收紧文本长度")
+    }
+    if (base.kind === "integer" && next.kind === "integer") checkBounds(next, base)
+    type Result = Settings extends { nullable: false } ? NonNullable<T> : T
+    return new Column<Result, K, Optional, false>(next as Rule & { kind: K }, this.isOptional)
   }
 }
 
@@ -40,54 +89,114 @@ export type Values<F extends Fields> = {
   readonly [K in OptionalKeys<F>]?: F[K][typeof value]
 }
 
-export const version = new Column<bigint, "version">({ kind: "version" }, false)
+function checkBounds({ min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER }: Bounds, base: Bounds = {}) {
+  if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min > max ||
+      min < (base.min ?? Number.MIN_SAFE_INTEGER) || max > (base.max ?? Number.MAX_SAFE_INTEGER)) {
+    throw new RangeError("整数范围必须有效且不能扩大")
+  }
+}
+
+function scalar<T, K extends Scalar["kind"], O>(rule: Scalar & { kind: K }) {
+  if (Object.hasOwn(rule, "default")) encodeScalar(rule, rule.default, "default")
+  return new Column<Nullable<T, O>, K, false, Defaults<O>>(rule, false)
+}
+
+export const systemFields = Object.freeze({
+  version: new Column<bigint, "version">({ kind: "version" }, false),
+  createdAt: new Column<Instant, "createdAt">({ kind: "createdAt" }, false),
+  updatedAt: new Column<Instant, "updatedAt">({ kind: "updatedAt" }, false)
+})
 export const maxBatchItems = 100
 
 export const Field = Object.freeze({
   primaryKey() {
-    return new Column<string, "primaryKey">({ kind: "primaryKey" }, false)
+    return new Column<string, "primaryKey", false, false>({ kind: "primaryKey" }, false)
   },
 
-  reference(target: () => Contract<"model">) {
-    return new Column<string, "reference">({ kind: "reference", target }, false)
+  // TS 不展开回调返回的模型，允许声明自引用。目标与角色由编译器按符号确认。
+  reference<const O extends { nullable?: boolean } = {}>(target: () => void, options?: O) {
+    return scalar<string, "reference", O>({ ...options, kind: "reference", target })
   },
 
-  text<N extends boolean = false>(options: {
-    maxLength: number
-    nullable?: N
-    default?: N extends true ? null : never
-  }) {
+  text<const O extends Options<string> & { maxLength: number }>(options: O) {
     if (!Number.isSafeInteger(options.maxLength) || options.maxLength < 1) {
       throw new RangeError("文本长度上限必须是正的安全整数")
     }
-    type Text = N extends true ? string | null : string
-    return new Column<Text, "text">({ ...options, kind: "text" }, false)
+    return scalar<string, "text", O>({ ...options, kind: "text" })
   },
 
-  integer(options: { min?: number } = {}) {
-    if (options.min !== undefined && !Number.isSafeInteger(options.min)) {
-      throw new RangeError("整数下限必须是安全整数")
-    }
-    return new Column<number, "integer">({ ...options, kind: "integer" }, false)
+  integer<const O extends Options<number> & Bounds = {}>(options?: O) {
+    checkBounds(options ?? {})
+    return scalar<number, "integer", O>({ ...options, kind: "integer" })
   },
 
-  boolean(options: { default?: boolean } = {}) {
-    return new Column<boolean, "boolean">({ ...options, kind: "boolean" }, false)
+  boolean<const O extends Options<boolean> = {}>(options?: O) {
+    return scalar<boolean, "boolean", O>({ ...options, kind: "boolean" })
   },
 
-  array<Item extends Contract<"request">>(
+  enum<const V extends readonly [string, ...string[]], const O extends Options<NoInfer<V[number]>> = {}>(
+    values: V, options?: O
+  ) {
+    if (values.length === 0 || !values.every(key => typeof key === "string" && key.length > 0) ||
+        new Set(values).size !== values.length) throw new TypeError("枚举键必须非空且不能重复")
+    return scalar<V[number], "enum", O>({ ...options, kind: "enum", values: Object.freeze([...values]) })
+  },
+
+  int64<const O extends Options<bigint> = {}>(options?: O) {
+    return scalar<bigint, "int64", O>({ ...options, kind: "int64" })
+  },
+
+  decimal<const O extends Options<Decimal> & { precision: number, scale: number, currency?: string }>(options: O) {
+    const { precision, scale } = options
+    if (!Number.isInteger(precision) || precision < 1 || precision > 1000 ||
+        !Number.isInteger(scale) || scale < 0 || scale > precision) throw new RangeError("小数精度或位数无效")
+    return scalar<Decimal, "decimal", O>({ ...options, kind: "decimal" })
+  },
+
+  currency() {
+    return scalar<string, "currency", {}>({ kind: "currency" })
+  },
+
+  dateOnly<const O extends Options<DateOnly> = {}>(options?: O) {
+    return scalar<DateOnly, "dateOnly", O>({ ...options, kind: "dateOnly" })
+  },
+
+  timeOnly<const O extends Options<TimeOnly> = {}>(options?: O) {
+    return scalar<TimeOnly, "timeOnly", O>({ ...options, kind: "timeOnly" })
+  },
+
+  localDateTime<const O extends Options<LocalDateTime> = {}>(options?: O) {
+    return scalar<LocalDateTime, "localDateTime", O>({ ...options, kind: "localDateTime" })
+  },
+
+  instant<const O extends Options<Instant> = {}>(options?: O) {
+    return scalar<Instant, "instant", O>({ ...options, kind: "instant" })
+  },
+
+  object<Item extends Nested, const O extends { nullable?: boolean } = {}>(item: Item, options?: O) {
+    return new Column<Nullable<InstanceType<Item>, O>, "object">({ ...options, kind: "object", item }, false)
+  },
+
+  array<Item extends Element>(
     item: Item, { minItems = 0, maxItems = maxBatchItems }: { minItems?: number, maxItems?: number } = {}
   ) {
     if (!Number.isSafeInteger(minItems) || !Number.isSafeInteger(maxItems) ||
         minItems < 0 || minItems > maxItems || maxItems > maxBatchItems) {
       throw new RangeError("数组项数范围超出公共输入合同")
     }
-    return new Column<readonly InstanceType<Item>[], "array">(
+    return new Column<readonly ElementValue<Item>[], "array">(
       { kind: "array", item, minItems, maxItems }, false
     )
   },
 
-  via<T>(reference: Column<string, "reference">, target: Column<T>) {
-    return new Column<T, "via">({ kind: "via", reference, target }, false)
+  variant<const Tag extends string, B extends Branches>(tag: Tag, branches: B) {
+    if (!tag || !Object.keys(branches).length || Object.values(branches).some(b => Object.hasOwn(b.fields, tag))) {
+      throw new TypeError("互斥分支不能为空，判别字段不能重名")
+    }
+    return new Column<Variant<Tag, B>, "variant">({ kind: "variant", tag, branches: Object.freeze({ ...branches }) }, false)
+  },
+
+  via<Key extends string | null, T>(reference: Column<Key, "reference">, target: Column<T>) {
+    return new Column<T | Extract<Key, null>, "via">({ kind: "via", reference, target }, false)
   }
 })

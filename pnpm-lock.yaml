@@ -173,6 +173,12 @@ importers:
         specifier: 7.1.2
         version: 7.1.2
 
+  packages/api:
+    devDependencies:
+      '@nowui/core':
+        specifier: workspace:0.0.1
+        version: link:../core
+
   packages/compiler:
     dependencies:
       typescript:

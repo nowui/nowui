@@ -1,17 +1,12 @@
 import type { Contract } from "./contracts.js"
-import { maxBatchItems, type Column } from "./fields.js"
+import { maxBatchItems, type Rule } from "./fields.js"
+import { checkSize, maxBytes, maxDepth, parseBody } from "./json.js"
+import { decodeScalar, encodeScalar, invalid } from "./scalar.js"
 
-type Request = Contract<"request" | "pageRequest">
-type Rule = Column<unknown>["rule"]
-const maxBytes = 256 * 1024
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-const utf8 = new TextEncoder()
+export type Input = Contract<"request" | "pageRequest" | "cursorRequest">
+export type Output = Contract<"response">
+type Direction = "query" | "command" | "response"
 
-function invalid(path: string, reason: string): never {
-  throw new TypeError(path + " " + reason)
-}
-
-// 不调用输入里的 getter、toJSON 或自定义迭代器。
 function data(value: object, key: string, path: string): unknown {
   const property = Object.getOwnPropertyDescriptor(value, key)
   if (!property?.enumerable || !("value" in property) || property.value === undefined) {
@@ -20,120 +15,130 @@ function data(value: object, key: string, path: string): unknown {
   return property.value
 }
 
-class Input {
-  #remainingItems = maxBatchItems
-  #remainingText = maxBytes
+function pagination(request: Input | Output, values: Record<string, unknown>, path: string) {
+  if (!request.page) return
+  const size = values.pageSize ?? request.page.defaultPageSize
+  if (typeof size !== "number" || size > request.page.maxPageSize) invalid(path, "页长超限")
+  if (request.role === "pageRequest") {
+    const page = values.pageIndex ?? 1
+    if (typeof page !== "number" || BigInt(page - 1) * BigInt(size) > 100000n) invalid(path, "分页偏移超限")
+  }
+}
 
-  read(request: Request, raw: unknown, path: string, nested = false): Record<string, unknown> {
+class Codec {
+  #remainingItems: number
+  #remainingText = maxBytes
+  readonly #direction: Direction
+
+  constructor(direction: Direction) {
+    this.#direction = direction
+    this.#remainingItems = direction === "response" ? 1024 : maxBatchItems
+  }
+
+  read(contract: Input | Output | undefined, raw: unknown, path: string, depth = 1, tag?: string) {
+    if (depth > maxDepth) invalid(path, "嵌套过深")
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) invalid(path, "需要对象")
     const prototype = Object.getPrototypeOf(raw)
     if (prototype !== Object.prototype && prototype !== null) invalid(path, "需要普通对象")
 
-    const fields = request.fields
+    const fields = contract?.fields ?? {}
     const keys = Reflect.ownKeys(raw)
     if (keys.length > 64) invalid(path, "字段过多")
     for (const key of keys) {
+      if (key === tag) continue
       if (typeof key !== "string" || !Object.hasOwn(fields, key)) invalid(path, "包含合同外字段")
     }
 
     const result: Record<string, unknown> = Object.create(null)
+    if (tag) result[tag] = data(raw, tag, path)
     for (const [key, field] of Object.entries(fields)) {
       const location = path + "." + key
       if (!Object.hasOwn(raw, key)) {
         if (field.isOptional) continue
-        if (request.role === "pageRequest" && (key === "pageIndex" || key === "pageSize")) continue
+        if (contract?.page && (key === "pageIndex" || key === "pageSize")) continue
         invalid(location, "缺少必填字段")
       }
-      const value = data(raw, key, location)
-      const rule = field.rule
-      if (rule.kind === "array") {
-        if (nested) invalid(location, "不支持嵌套更新数组")
-        result[key] = this.#items(rule, value, location)
-      } else {
-        result[key] = this.#scalar(rule, value, location)
-      }
+      result[key] = this.#field(field.rule, data(raw, key, location), location, depth + 1)
     }
-    if (request.role === "pageRequest") {
-      const page = result.pageIndex ?? 1
-      const size = result.pageSize ?? 20
-      if (typeof page !== "number" || typeof size !== "number" || size > 100) {
-        invalid(path, "页长不能超过 100")
-      }
-      if (BigInt(page - 1) * BigInt(size) > 100000n) invalid(path, "分页偏移超限")
-    }
-    return result
+    if (contract) pagination(contract, result, path)
+    return Object.freeze(result)
   }
 
-  #items(rule: Extract<Rule, { kind: "array" }>, value: unknown, path: string) {
+  #field(rule: Rule, value: unknown, path: string, depth: number): unknown {
+    if (depth > maxDepth) invalid(path, "嵌套过深")
+    switch (rule.kind) {
+      case "array":
+        return this.#array(rule, value, path, depth)
+      case "object":
+        if (value === null && rule.nullable) return null
+        return this.read(rule.item, value, path, depth)
+      case "variant": {
+        if (!value || typeof value !== "object") invalid(path, "需要互斥分支")
+        const branch = data(value, rule.tag, path + "." + rule.tag)
+        if (typeof branch !== "string" || !Object.hasOwn(rule.branches, branch)) invalid(path, "未知分支")
+        return this.read(rule.branches[branch], value, path, depth, rule.tag)
+      }
+      case "via":
+        if (this.#direction !== "response") invalid(path, "关联投影不能作为输入字段")
+        if (value === null && rule.reference.rule.kind === "reference" && rule.reference.rule.nullable) return null
+        return this.#field(rule.target.rule, value, path, depth)
+      default:
+        if (typeof value === "string") {
+          this.#remainingText -= value.length
+          if (this.#remainingText < 0) invalid(path, "文本总量超限")
+        }
+        return this.#direction === "response" ? decodeScalar(rule, value, path) : encodeScalar(rule, value, path)
+    }
+  }
+
+  #array(rule: Extract<Rule, { kind: "array" }>, value: unknown, path: string, depth: number) {
     if (!Array.isArray(value)) invalid(path, "需要数组")
     if (value.length < rule.minItems || value.length > rule.maxItems || value.length > this.#remainingItems) {
       invalid(path, "数组项数超出合同范围")
     }
     this.#remainingItems -= value.length
     if (Reflect.ownKeys(value).length !== value.length + 1) invalid(path, "不能有空洞或额外属性")
-
-    // 当前只支持按主键和版本直接映射的更新。具体 set 与权限由编译器和 Server 核验。
-    const columns = Object.entries(rule.item.fields)
-    const key = columns.find(([, field]) => field.rule.kind === "primaryKey")?.[0]
-    const version = columns.find(([, field]) => field.rule.kind === "version")?.[0]
-    if (!key || !version) invalid(path, "更新项缺少主键或版本声明")
-    const seen = new Set<string>()
     const rows = []
-    for (let index = 0; index < value.length; index++) {
-      const location = path + "[" + index + "]"
-      const item = data(value, String(index), location)
-      const row = this.read(rule.item, item, location, true)
-      const id = row[key]
-      if (typeof id !== "string" || !Object.hasOwn(row, version)) invalid(location, "需要主键和旧版本")
-      if (seen.has(id)) invalid(location, "批量更新不能重复指定目标记录")
-      seen.add(id)
-      if (Object.keys(row).length === 2) invalid(location, "至少提供一个待修改字段")
-      rows.push(row)
+    const item = rule.item
+    for (let i = 0; i < value.length; i++) {
+      const location = path + "[" + i + "]"
+      const raw = data(value, String(i), location)
+      rows.push("rule" in item ? this.#field(item.rule, raw, location, depth + 1)
+        : this.read(item, raw, location, depth + 1))
     }
-    return rows
-  }
-
-  #scalar(rule: Exclude<Rule, { kind: "array" }>, value: unknown, path: string) {
-    switch (rule.kind) {
-      case "primaryKey":
-      case "reference":
-        if (typeof value !== "string" || !uuid.test(value)) invalid(path, "需要小写 UUID")
-        return value
-      case "version":
-        if (typeof value !== "bigint" || value < 1n || value > 9223372036854775807n) {
-          invalid(path, "版本应为正的 Int64")
-        }
-        return value.toString()
-      case "boolean":
-        if (typeof value !== "boolean") invalid(path, "需要布尔值")
-        return value
-      case "integer":
-        if (typeof value !== "number" || !Number.isSafeInteger(value) ||
-            (rule.min !== undefined && value < rule.min)) invalid(path, "整数超出范围")
-        return value
-      case "text": {
-        if (value === null && rule.nullable) return null
-        if (typeof value !== "string") invalid(path, "需要文本")
-        // UTF-16 码元数是 UTF-8 字节数的下界，先限制序列化前的累计工作量。
-        this.#remainingText -= value.length
-        if (this.#remainingText < 0) invalid(path, "文本总量超限")
-        if (!value.isWellFormed() || value.includes("\0")) invalid(path, "文本含非法字符")
-        if (value.length > rule.maxLength) {
-          let length = 0
-          for (const _ of value) {
-            if (++length > rule.maxLength) invalid(path, "文本过长")
-          }
-        }
-        return value
-      }
-      case "via":
-        return invalid(path, "关联投影不能作为输入字段")
-    }
+    if (this.#direction === "command" && "fields" in item) checkUpdates(item, rows, path)
+    return Object.freeze(rows)
   }
 }
 
-export function encodeInput(request: Request, value: unknown): string {
-  const body = JSON.stringify(new Input().read(request, value, "input"))
-  if (utf8.encode(body).byteLength > maxBytes) invalid("input", "请求体超过 256 KiB")
+// 只有同时声明主键与旧版本的直接更新项才有这一限制。实际赋值仍由编译器核对。
+function checkUpdates(item: Contract<"request" | "response">, rows: unknown[], path: string) {
+  const fields = Object.entries(item.fields)
+  const key = fields.find(([, field]) => field.kind === "primaryKey")?.[0]
+  const version = fields.find(([, field]) => field.kind === "version")?.[0]
+  if (!key || !version) return
+  const seen = new Set<string>()
+  for (const [i, row] of rows.entries()) {
+    const location = path + "[" + i + "]"
+    if (!row || typeof row !== "object") invalid(location, "需要更新项")
+    const id = data(row, key, location)
+    if (typeof id !== "string" || !Object.hasOwn(row, version)) invalid(location, "需要主键和旧版本")
+    if (seen.has(id)) invalid(location, "批量更新不能重复指定目标记录")
+    seen.add(id)
+    if (Object.keys(row).length === 2) invalid(location, "至少提供一个待修改字段")
+  }
+}
+
+export function encodeInput(kind: "query" | "command", request: Input | undefined, value: unknown): string {
+  const body = JSON.stringify(new Codec(kind).read(request, value, "input"))
+  checkSize(body)
   return body
+}
+
+export function decodeOutput(response: Output | undefined, text: string): unknown {
+  if (!response) {
+    if (text !== "") invalid("output", "只确认的命令不能返回内容")
+    return
+  }
+  return new Codec("response").read(response, parseBody(text), "output")
 }

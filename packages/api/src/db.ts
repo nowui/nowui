@@ -2,6 +2,23 @@ import type { Contract, Page } from "./contracts.js"
 import type { Column } from "./fields.js"
 
 type Model = Contract<"model">
+type Names<M extends Model> = keyof InstanceType<M> & keyof M["fields"]
+type Key<M extends Model> = {
+  readonly [K in Names<M> as M["fields"][K]["kind"] extends "primaryKey" ? K : never]: string
+}
+type Writable<M extends Model> = Exclude<Names<M>, keyof Key<M> | "version" | "createdAt" | "updatedAt">
+type Defaulted<M extends Model> = {
+  [K in Writable<M>]: M["fields"][K]["hasDefault"] extends true ? K : never
+}[Writable<M>]
+
+// 创建只有声明默认值的字段可缺省。修改只映射实际提供的字段。
+type Initial<M extends Model> = Pick<InstanceType<M>, Exclude<Writable<M>, Defaulted<M>>> & {
+  [K in Defaulted<M>]?: InstanceType<M>[K] | undefined
+}
+type Changes<M extends Model> = {
+  [K in Writable<M>]?: InstanceType<M>[K] | undefined
+}
+type Exact<T, Shape> = T & Record<Exclude<keyof T, keyof Shape>, never>
 
 interface Selection<Row, Output> {
   wherePresent<T>(input: T | undefined, filter: (row: Row, value: T) => boolean): this
@@ -9,17 +26,14 @@ interface Selection<Row, Output> {
   page(pageIndex: number, pageSize: number): Page<Output>
 }
 
-// 直接映射的可选列读出时可能为 undefined。编译器检查来源和实际缺项。
-type Changes<M extends Model> = {
-  [K in keyof InstanceType<M> & keyof M["fields"] as
-    M["fields"][K]["rule"]["kind"] extends "primaryKey" | "version" | "reference" ? never : K]?:
-      InstanceType<M>[K] | undefined
+interface Insert<M extends Model, Item> {
+  values<Row extends Initial<M>>(map: (item: Item, key: Key<M>) => Exact<Row, Initial<M>>): {
+    execute(): readonly { readonly item: Item, readonly key: Key<M> }[]
+  }
 }
 
 interface Update<M extends Model, Item> {
-  set<Patch extends Changes<M>>(map: (item: Item) =>
-    Patch & Record<Exclude<keyof Patch, keyof Changes<M>>, never>
-  ): {
+  set<Patch extends Changes<M>>(map: (item: Item) => Exact<Patch, Changes<M>>): {
     where(match: (item: Item, row: InstanceType<M>) => boolean): { execute(): void }
   }
 }
@@ -29,6 +43,7 @@ interface Database {
     from<M extends Model>(source: M): Selection<InstanceType<M>, InstanceType<Output>>
   }
   value<T>(row: object, field: Column<T, "via">): T
+  insert<M extends Model, Item extends object>(source: M, items: readonly Item[]): Insert<M, Item>
   update<M extends Model, Item extends object>(source: M, items: readonly Item[]): Update<M, Item>
 }
 
@@ -39,5 +54,6 @@ function requiresServer(): never {
 export const db: Database = Object.freeze({
   select: requiresServer,
   value: requiresServer,
+  insert: requiresServer,
   update: requiresServer
 })
