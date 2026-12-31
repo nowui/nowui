@@ -41,6 +41,13 @@ function checkField(use: ApiUse, item: Record<string, unknown>, models: Models) 
     throw new Error("候选与来源字段类型或可空性不符")
   }
   if (use.role === "read" && "optional" in item) throw new Error("候选输出字段不能省略")
+  if (kind === "dateOnly" || kind === "timeOnly" || kind === "localDateTime") {
+    // 三种本地值只沿读取投影交付。时间精度与编码由基础值合同决定。
+    if (use.role !== "read" || Object.keys(item).some(key => !["name", "kind", "nullable"].includes(key))) {
+      throw new Error("本地时间候选只能包含输出名称、原类型和可空性")
+    }
+    return
+  }
   if (kind === "enum") checkEnum(use, item.values, models)
   else if ("values" in item) throw new Error("非枚举字段不能携带枚举键")
   if (item.maxLength !== (local?.maxLength ?? field.maxLength)) throw new Error("候选与字段用途的长度上限不符")
