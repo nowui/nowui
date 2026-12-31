@@ -1,9 +1,11 @@
-import { Decimal, Instant, Int64 } from "@nowui/core"
-import { calendarTypes, decodeCalendar } from "./calendar.js"
+import { DateOnly, Decimal, Instant, Int64, LocalDateTime, TimeOnly } from "@nowui/core"
+import { calendarDecoder } from "./calendar.js"
 import type { Scalar } from "./fields.js"
 import { booleanValue, integer, invalid, isText, key, text } from "./wire.js"
 
-const exact = { ...calendarTypes, instant: Instant, createdAt: Instant, updatedAt: Instant, decimal: Decimal }
+const calendarTypes = { dateOnly: DateOnly, timeOnly: TimeOnly, localDateTime: LocalDateTime, instant: Instant }
+const decodeCalendar = calendarDecoder(calendarTypes)
+const exact = { ...calendarTypes, createdAt: Instant, updatedAt: Instant, decimal: Decimal }
 
 function decimal(raw: Decimal, precision: number, scale: number, path: string): string {
   const text = Decimal.prototype.toString.call(raw)
@@ -50,7 +52,7 @@ export function encodeScalar(rule: Scalar, value: unknown, path: string): string
 
 export function decodeScalar(rule: Scalar, raw: unknown, path: string): unknown {
   if (raw === null && rule.nullable) return null
-  if (rule.kind === "dateOnly" || rule.kind === "timeOnly" || rule.kind === "localDateTime") {
+  if (rule.kind === "dateOnly" || rule.kind === "timeOnly" || rule.kind === "localDateTime" || rule.kind === "instant") {
     return decodeCalendar(rule.kind, raw, path)
   }
   if (rule.kind === "int64" || rule.kind === "version" || Object.hasOwn(exact, rule.kind)) {
