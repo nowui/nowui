@@ -44,7 +44,11 @@ fn match_group<'a>(
     let mut ids = HashSet::new();
     for key in keys {
         let column = field(model, &key.input, &key.input_span)?;
-        if column.id != key.field_id || column.kind != FieldKind::Reference || column.nullable {
+        if column.id != key.field_id
+            || column.kind != FieldKind::Reference
+            || column.nullable
+            || !crate::valid_name(&key.input)
+        {
             return Err(error(
                 &key.field_span,
                 "唯一键必须来自本模型同名的非空直接外键",
@@ -146,10 +150,10 @@ pub fn check_plan(model: &Model, op: &Operation, query: &BoundedQuery) -> Result
     else {
         return Ok(());
     };
+    super::check_result_name(&query.result, &query.result_span)?;
     if !op.service_calls.is_empty()
         || !query.order_by.is_empty()
         || query.result_max_items.is_some()
-        || query.result.is_empty()
         || query.projection.is_empty()
         || query.projection.len() > 32
     {
@@ -163,7 +167,7 @@ pub fn check_plan(model: &Model, op: &Operation, query: &BoundedQuery) -> Result
         let source = &projection.field;
         if source.model != model.name
             || source.via.is_some()
-            || !(1..=63).contains(&projection.name.len())
+            || !crate::valid_name(&projection.name)
             || !names.insert(&projection.name)
         {
             return Err(error(

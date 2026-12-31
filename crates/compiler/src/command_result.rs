@@ -1,5 +1,7 @@
 //! 命令只交付能逐项对应到本次写入的结果。读回权限仍由执行器独立核对。
-use crate::{Catalog, Result, bounded, command::MAX_BATCH_ITEMS, error, field, input, query};
+use crate::{
+    Catalog, Result, bounded, command::MAX_BATCH_ITEMS, error, field, input, query, valid_name,
+};
 use nowui_ir::{
     Action, ApiPlan, Command, CommandResult, Direction, FieldKind, Insert, Model, ReadBackSites,
     SourceSpan,
@@ -67,10 +69,6 @@ pub fn updated(
     let result = compile(catalog, model, &read.output, command.max_items, Some(read))?;
     check_updated(model, command, execute, &result)?;
     Ok(result)
-}
-
-fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 63 && !name.contains('\0')
 }
 
 /// 重读已保存的结果时也要按真实操作核对。内容摘要不能证明选择了正确的字段。

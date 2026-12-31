@@ -46,6 +46,10 @@ impl Catalog<'_> {
     }
 }
 
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 63 && !name.contains('\0')
+}
+
 fn field<'a>(model: &'a Model, name: &str, span: &SourceSpan) -> Result<&'a Field> {
     model
         .fields

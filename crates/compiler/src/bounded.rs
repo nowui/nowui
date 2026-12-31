@@ -87,6 +87,13 @@ fn check_bound(
     }
 }
 
+fn check_result_name(name: &str, span: &SourceSpan) -> Result<()> {
+    if !crate::valid_name(name) {
+        return Err(error(span, "结果字段名须为 1 至 63 字节且不含空字符"));
+    }
+    Ok(())
+}
+
 pub fn result_field<'a>(
     catalog: &'a Catalog,
     response: &str,
@@ -95,6 +102,7 @@ pub fn result_field<'a>(
 ) -> Result<&'a input::Parameter> {
     let response = catalog.contract(response, "Response", span)?;
     let result = response.parameter(name, span)?;
+    check_result_name(name, &result.span)?;
     if response.fields.len() != 1 || result.optional {
         return Err(error(&response.span, "只交付一个必填的结果字段"));
     }
