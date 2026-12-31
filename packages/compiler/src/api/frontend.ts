@@ -5,6 +5,7 @@ import { readDiagnostics, type Diagnostic } from "../diagnostics.js"
 import { createProject, sourcePath } from "../project.js"
 import { readApplication } from "./application.js"
 import { ApiError, ConfigurationError } from "./source.js"
+import { compilerVersion } from "./version.js"
 
 type Kind = "source" | "configuration" | "tool"
 
@@ -52,7 +53,8 @@ async function readInput(config: string, file: string) {
 }
 
 try {
-  const [, , config, entry] = process.argv
+  const [, , expectedVersion, config, entry] = process.argv
+  if (expectedVersion !== compilerVersion) throw new Error("TypeScript 前端与 Rust 编译器版本不一致")
   if (!config || !entry) throw new ConfigurationError("需要 tsconfig 路径和相对入口")
   const input = await readInput(resolve(config), entry)
   process.stdout.write(JSON.stringify(input))

@@ -4,9 +4,33 @@ use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io::Read,
-    path::Path,
+    path::PathBuf,
     process::{Command, ExitCode},
 };
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// 安装目录为 bin/，Cargo 工作区为 target/<profile>/。
+// 只允许读取工具自身的直接依赖，禁止从待检查工程或更上层查找同名包。
+fn frontend() -> Result<PathBuf, Failure> {
+    let executable = env::current_exe().map_err(|e| Failure::tool(e.to_string()))?;
+    let bin = executable
+        .parent()
+        .ok_or_else(|| Failure::tool("无法定位编译器目录"))?;
+    let root = if bin.ends_with("bin") {
+        bin.parent()
+    } else {
+        bin.parent()
+            .filter(|dir| dir.ends_with("target"))
+            .and_then(|dir| dir.parent())
+    }
+    .ok_or_else(|| Failure::tool("请将编译器安装到工具目录的 bin 下"))?;
+    let entry = root.join("node_modules/@nowui/compiler/dist/api/frontend.js");
+    if !entry.is_file() {
+        return Err(Failure::tool("工具目录缺少已构建的 @nowui/compiler"));
+    }
+    Ok(entry)
+}
 
 fn read_plan(path: &OsStr) -> Result<nowui_ir::ApiPlan, Failure> {
     let mut bytes = Vec::new();
@@ -29,7 +53,10 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         let after = read_plan(&args[2])?;
         return write(&nowui_compiler::evolution::compare(&before, &after));
     }
-    if args.len() == 1 && args[0] == "check" {
+    if args.first().is_some_and(|command| command == "check") {
+        if args.len() != 2 || args[1] != VERSION {
+            return Err(Failure::tool("编辑器与 Rust 编译器版本不一致"));
+        }
         let mut input = Vec::new();
         std::io::stdin()
             .take(16 * 1024 * 1024 + 1)
@@ -46,10 +73,9 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
             "用法：nowui-compiler [--diagnostics=json] <tsconfig.json> <相对入口.ts>",
         ));
     }
-    let frontend =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/compiler/dist/api/frontend.js");
     let output = Command::new("node")
-        .arg(frontend)
+        .arg(frontend()?)
+        .arg(VERSION)
         .args(args)
         .output()
         .map_err(|err| Failure::tool(format!("无法启动 TypeScript 前端：{err}")))?;

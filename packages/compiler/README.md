@@ -6,12 +6,33 @@
 pnpm install --frozen-lockfile
 pnpm --filter @nowui/compiler run build
 cargo build --locked -p nowui-compiler
+export PATH="$PWD/target/debug:$PATH"
 target/debug/nowui-compiler ../nowui-test/tsconfig.json src/main.ts > target/enabled.json
 target/debug/nowui-compiler ../nowui-test/apps/disabled/tsconfig.json src/main.ts > target/disabled.json
 target/debug/nowui-compiler diff target/enabled.json target/disabled.json
 ```
 
 编译成功时标准输出为一份 `ApiPlan`。失败时退出码非零，诊断写到标准错误。保存候选版本时请使用新路径，确认成功后再交付。Node 只执行框架自己的前端，业务代码只参与官方 TypeScript 绑定和检查。
+
+## 安装到独立工具目录
+
+先完成上述构建。以下命令创建一个新工具目录，安装同版的 Rust 命令、npm 包及其 TypeScript 依赖。请将工具放在受信任的位置，与被分析的工程分开。
+
+```sh
+tool="$(mktemp -d)"
+mkdir "$tool/bin"
+cp target/debug/nowui-compiler "$tool/bin/"
+pnpm --filter @nowui/compiler pack --pack-destination "$tool"
+(
+  cd "$tool"
+  printf '%s\n' '{"private":true,"dependencies":{"@nowui/compiler":"file:./nowui-compiler-0.0.1.tgz"}}' > package.json
+  pnpm install --ignore-workspace --ignore-scripts
+)
+export PATH="$tool/bin:$PATH"
+"$tool/bin/nowui-compiler" --diagnostics=json ../nowui-test/tsconfig.json src/main.ts
+```
+
+同平台迁移时保留 `bin/`、`node_modules/` 及其内部链接，并把新目录的 `bin` 放到编辑器与 Lint 的 PATH 首位。Rust 根据自身位置加载工具目录内的 `@nowui/compiler`。Cargo 默认构建目录 `target/<profile>/` 使用工作区根清单中的同版直接依赖。自定义产物目录请先按上面布局安装。前端与 Rust 双向校验版本，缺少依赖或版本不一致时停止检查。
 
 ## 供 Lint 和编辑器使用的诊断
 
@@ -47,7 +68,7 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/tsconfig.json src/m
 
 ```sh
 pnpm --filter @nowui/compiler run test
-NOWUI_TEST=../nowui-test node --test packages/compiler/checks/api.mjs
+PATH="$PWD/target/debug:$PATH" NOWUI_TEST=../nowui-test node --test packages/compiler/checks/api.mjs
 ```
 
 第一条核对源码分析和增量编辑。第二条读取实际的独立工程，修改仅发生在临时副本或内存中。它核对跨目录构建、合同变化、选用范围、版本条件和诊断，不连接数据库。
