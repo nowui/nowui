@@ -6,7 +6,7 @@ import { batchCommand, variantCommand } from "./command.js"
 import { commandResult } from "./command-result.js"
 import { constraints, requestInput, type InputConstraint } from "./constraints.js"
 import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
-import { keyGroups, type KeyGroup } from "./keys.js"
+import { keyGroups, uniqueOne, type KeyGroup } from "./keys.js"
 import { systemFields, type SystemWrite } from "./system-fields.js"
 
 export interface FieldOrigin extends Declaration {
@@ -89,7 +89,7 @@ export interface ApiUse {
   /** 一次 whereExists 内共用同一子项，另一次调用可以命中不同子项。 */
   exists?: { index: number; span: SourceSpan; rowModelIds: { parent: string; child: string } }
   conditionIndex?: number
-  input?: { name: string; span: SourceSpan; optional?: boolean }
+  input?: { name: string; span: SourceSpan; sourceSpan?: SourceSpan; optional?: boolean }
   inputConstraint?: InputConstraint
   branchIndex?: number
   /** 计划所需的字段用途，不能证明某次请求已获准。 */
@@ -118,9 +118,10 @@ function paging(raw: unknown) {
   }
 }
 
-// 唯一性来自主键条件。即使 limit 为 1，返回的仍是列表。
+// 主键等值与声明的唯一组合分别核对。即使 limit 为 1，返回的仍是列表。
 function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[]) {
   const bound = record(raw)
+  if (bound.kind === "uniqueOne") return uniqueOne(bound, base, uses)
   if (bound.kind === "limit") {
     return { kind: "limit" as const, limit: count(bound.limit), span: location(bound.span) }
   }
@@ -272,6 +273,19 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
       bound: readBound(action.bound, base, uses),
       result: text(action.result), resultSpan: location(action.resultSpan),
       resultMaxItems: action.resultMaxItems === null ? null : count(action.resultMaxItems),
+    }
+    if (bounded.bound.kind === "uniqueOne") {
+      const keys = ["kind", "model", "projection", "orderBy", "bound", "result", "resultSpan", "resultMaxItems"]
+      const projection = uses.filter(use => use.role === "read")
+      if (Object.keys(action).some(key => !keys.includes(key)) || bounded.resultMaxItems !== null ||
+        list(action.orderBy).length || base.key.nullable || !projection.length || projection.length > 32 ||
+        new Set(projection.map(use => use.output)).size !== projection.length) {
+        throw new Error("唯一读取须按非空主键限定行范围，只返回单行或空值，不支持额外条件和排序")
+      }
+      const { whereSpan } = bounded.bound
+      if (whereSpan.file !== origin.execute.file || whereSpan.end > origin.execute.start) {
+        throw new Error("唯一读取的筛选条件与执行点不符")
+      }
     }
     return { origin, uses, bounded }
   }

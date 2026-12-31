@@ -1,4 +1,4 @@
-//! 单键、有限主键集合和稳定排序后的前几项。一次读取不查总数。
+//! 唯一命中、有限主键集合和稳定排序后的前几项。一次读取不查总数。
 use futures_util::TryStreamExt;
 use nowui_ir::{ApiPlan, BoundedQuery, ReadBound, quote_identifier as quote};
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use super::{
     access::allow,
     admission::Admission,
     db::{Bindings, BoundSql},
-    input, model,
+    input, keys, model,
     output::{self, ReadBudget},
     primary_key,
     read::{direct, json_entry, order},
@@ -25,9 +25,31 @@ fn parse_key(raw: &str) -> Result<Uuid> {
 
 struct Read<'a> {
     query: BoundSql,
+    scope: RowScope<'a>,
+}
+
+// 行范围始终按本表主键核对。仅直接按主键查找时，输入值也是允许返回的主键。
+struct RowScope<'a> {
     allowed: &'a BTreeSet<Uuid>,
-    requested: Option<BTreeSet<Uuid>>,
+    requested_primary_keys: Option<BTreeSet<Uuid>>,
     max_rows: usize,
+    seen: BTreeSet<Uuid>,
+}
+
+impl RowScope<'_> {
+    fn check(&mut self, key: Uuid) -> Result<()> {
+        if self.seen.len() >= self.max_rows
+            || !self.allowed.contains(&key)
+            || self
+                .requested_primary_keys
+                .as_ref()
+                .is_some_and(|keys| !keys.contains(&key))
+            || !self.seen.insert(key)
+        {
+            return Err(Error::Database);
+        }
+        Ok(())
+    }
 }
 
 impl<'a> Read<'a> {
@@ -46,7 +68,7 @@ impl<'a> Read<'a> {
         let mut condition_indexes = Vec::new();
         let mut predicate = String::new();
         let mut limit_sql = String::new();
-        let (kind, requested, max_rows) = match &q.bound {
+        let (kind, requested_primary_keys, max_rows) = match &q.bound {
             ReadBound::One { key } => {
                 trace.input_count = 1;
                 let id = parse_key(input.remove(&key.input).ok_or(Error::Input)?.get())?;
@@ -55,6 +77,29 @@ impl<'a> Read<'a> {
                 predicate = format!(" AND {column} = {value}");
                 condition_indexes.push(0);
                 ("one", Some(BTreeSet::from([id])), 1)
+            }
+            ReadBound::UniqueOne {
+                keys: matches,
+                predicate: condition,
+                ..
+            } => {
+                trace.input_count = 1;
+                for (index, key) in matches.iter().enumerate() {
+                    let field = keys::by_id(table, &key.field_id)?;
+                    let id = parse_key(input.remove(&key.input).ok_or(Error::Input)?.get())?;
+                    allow(&grant.filter, table, field)?;
+                    let value = args.push(id, Type::UUID);
+                    predicate.push_str(&format!(" AND m.{} = {value}", quote(&field.column)));
+                    condition_indexes.push(index);
+                }
+                if let Some(field) = keys::null_field(table, condition.as_ref())? {
+                    allow(&grant.filter, table, field)?;
+                    predicate.push_str(&format!(" AND m.{} IS NULL", quote(&field.column)));
+                    condition_indexes.push(matches.len());
+                }
+                // 即使保护异常，也只需第二行就能判定结果违反唯一命中合同。
+                limit_sql = " LIMIT 2".into();
+                ("uniqueOne", None, 1)
             }
             ReadBound::KeySet {
                 key,
@@ -119,9 +164,12 @@ impl<'a> Read<'a> {
                 args,
                 statement,
             },
-            allowed,
-            requested,
-            max_rows,
+            scope: RowScope {
+                allowed,
+                requested_primary_keys,
+                max_rows,
+                seen: BTreeSet::new(),
+            },
         }))
     }
 }
@@ -135,7 +183,7 @@ impl Api {
         admission: &Admission,
         trace: &mut Trace,
     ) -> Result<Value> {
-        let Some(read) = Read::prepare(&self.plan, q, grant, raw, trace)? else {
+        let Some(mut read) = Read::prepare(&self.plan, q, grant, raw, trace)? else {
             return Ok(json!({(q.result.as_str()): []}));
         };
         let query = read.query;
@@ -149,28 +197,16 @@ impl Api {
                 .await?
         );
         let mut budget = ReadBudget::default();
-        let mut seen = BTreeSet::new();
         let mut list = Vec::new();
         while let Some(row) = rows.try_next().await? {
-            // 独立核对内部主键，拒绝超出行数、越权、重复或未请求的键。
-            let key: Uuid = row.try_get(0)?;
-            if list.len() >= read.max_rows
-                || !read.allowed.contains(&key)
-                || read
-                    .requested
-                    .as_ref()
-                    .is_some_and(|keys| !keys.contains(&key))
-                || !seen.insert(key)
-            {
-                return Err(Error::Database);
-            }
+            read.scope.check(row.try_get(0)?)?;
             list.push(budget.row(&row, 1)?);
         }
         trace.rows(list.len());
         conn.release();
         output::check_scalars(&self.plan, &q.projection, list.iter())?;
 
-        let value = if matches!(q.bound, ReadBound::One { .. }) {
+        let value = if matches!(q.bound, ReadBound::One { .. } | ReadBound::UniqueOne { .. }) {
             list.pop().unwrap_or(Value::Null)
         } else {
             Value::Array(list)
@@ -178,5 +214,39 @@ impl Api {
         let mut response = json!({});
         response[&q.result] = value;
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_lookup_rejects_an_invisible_row_or_a_second_visible_row() {
+        let [first, second, hidden] = [1, 2, 3].map(Uuid::from_u128);
+        let mut scope = RowScope {
+            allowed: &BTreeSet::from([first, second]),
+            requested_primary_keys: None,
+            max_rows: 1,
+            seen: BTreeSet::new(),
+        };
+        assert_eq!(scope.check(hidden), Err(Error::Database));
+        scope.check(first).unwrap();
+        assert_eq!(scope.check(second), Err(Error::Database));
+    }
+
+    #[test]
+    fn primary_key_set_checks_both_request_and_visibility() {
+        let [first, second, hidden, extra] = [1, 2, 3, 4].map(Uuid::from_u128);
+        let mut scope = RowScope {
+            allowed: &BTreeSet::from([first, second, extra]),
+            requested_primary_keys: Some(BTreeSet::from([first, second, hidden])),
+            max_rows: 3,
+            seen: BTreeSet::new(),
+        };
+        assert_eq!(scope.check(hidden), Err(Error::Database));
+        assert_eq!(scope.check(extra), Err(Error::Database));
+        scope.check(second).unwrap();
+        assert_eq!(scope.check(second), Err(Error::Database));
     }
 }

@@ -1975,6 +1975,147 @@ function linksProject(t) {
   return { copy, project, file, source, baseline, links, sourceId, targetId }
 }
 
+// 移除唯一保护的结构对照只保留列表，避免继续编译依赖该保护的单行查询。
+function keepList(copy, file, operation) {
+  const path = join(copy, "modules/inventory", file)
+  const source = readFileSync(path, "utf8")
+  const lines = source.split("\n").filter(line => !line.startsWith(`import { ${operation} }`))
+  writeFileSync(path, lines.join("\n").replace(`, ${operation}]`, "]"))
+}
+
+test("唯一组单行读取按声明键序关联请求与原字段，交换条件顺序不改变语义，也不产生候选", t => {
+  const copy = copyProject(t, ["apps/links", "apps/runs"])
+  for (const [app, names, predicate] of [
+    ["links", ["sourceId", "targetId"], undefined],
+    ["runs", ["groupId"], "endedAt"],
+  ]) {
+    const project = join(copy, "apps", app)
+    const baseline = plan(project)
+    const { id, action, execute } = baseline.operations[1]
+    const { bound } = action
+    const model = baseline.models.find(m => m.name === action.model)
+    const [group] = model.unique
+    const text = span => readFileSync(resolve(project, span.file), "utf8").slice(span.start, span.end)
+    assert.deepEqual([bound.kind, action.orderBy, action.result, action.resultMaxItems, text(execute)],
+      ["uniqueOne", [], "item", null, "one"])
+    assert.deepEqual(bound.groupSpan, group.span)
+    assert.deepEqual(bound.keys.map(k => k.fieldId), group.fields.map(f => f.fieldId))
+    assert.deepEqual(bound.keys.map(k => k.input), names)
+    for (const key of bound.keys) {
+      const name = key.input
+      assert.deepEqual([text(key.span), text(key.fieldSpan), text(key.inputSpan), text(key.sourceSpan)],
+        [`row.${name} === input.${name}`, "row." + name, "input." + name, name])
+      assert.equal(key.fieldId, model.fields.find(f => f.name === name).id)
+    }
+    if (predicate) {
+      assert.equal(bound.predicate.kind, "isNull")
+      assert.equal(bound.predicate.fieldId, group.predicate.fieldId)
+      assert.equal(text(bound.predicate.span), "row.endedAt === null")
+      assert.equal(text(bound.predicate.fieldSpan), "row.endedAt")
+      assert.notDeepEqual(bound.predicate.span, group.predicate.span)
+    } else {
+      assert.ok(!("predicate" in bound))
+    }
+    const output = action.projection.map(p => "item." + p.name)
+    candidate(t, baseline, approval(baseline, [{ operationId: id, input: names, output }]), /唯一组合读取/)
+    const path = resolve(project, bound.whereSpan.file)
+    const condition = text(bound.whereSpan)
+    const reverse = condition.split(" && ").reverse().join(" && ")
+    writeFileSync(path, readFileSync(path, "utf8").replace(condition, reverse))
+    const changed = plan(project)
+    assert.equal(text(changed.operations[1].action.bound.whereSpan), reverse)
+    assert.notEqual(changed.buildId, baseline.buildId)
+    assert.deepEqual(changes(copy, baseline, changed), [])
+  }
+})
+
+test("唯一组读取拒绝不完整、同形错源、重复、歧义和额外条件，诊断指回原行", t => {
+  const { project, file, source, baseline } = linksProject(t)
+  const path = resolve(project, baseline.operations[1].span.file)
+  const original = readFileSync(path, "utf8")
+  const left = "row.sourceId === input.sourceId"
+  const right = "row.targetId === input.targetId"
+  for (const [from, to, fragment] of [
+    [" && " + right, "", left],
+    ["GroupLink.fields.sourceId", "GroupLink.fields.targetId", "targetId"],
+    ["input.sourceId", "input.targetId", "input.targetId"],
+    ["GroupLink.fields.sourceId", "GroupLink.fields.sourceId.optional()", "sourceId: GroupLink.fields.sourceId.optional()"],
+    [right, left, left],
+    [right, right + " && row.linkId === null", "row.linkId"],
+    [" && ", " || ", left + " || " + right],
+    [".one()", '.orderBy(row => row.linkId, "asc").one()', "one"],
+  ]) {
+    const text = original.replace(from, to)
+    writeFileSync(path, text)
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(resolve(project, error.span.file), path)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment, error.message)
+    if (to === left) assert.equal(error.span.start, text.lastIndexOf(left))
+  }
+  writeFileSync(path, original)
+  writeFileSync(file, source.replace("[[fields.sourceId, fields.targetId]]",
+    "[[fields.sourceId, fields.targetId], [fields.targetId, fields.sourceId]]"))
+  assert.match(failure(project, "source").diagnostics[0].message, /多个唯一组/)
+})
+
+function rejectUniqueEdit(copy, baseline, edit, reason) {
+  const changed = structuredClone(baseline)
+  const { action } = changed.operations[1]
+  const model = changed.models.find(m => m.name === action.model)
+  edit(action.bound, model, action)
+  changed.buildId = createHash("sha256").update(JSON.stringify({ ...changed, buildId: "" })).digest("hex")
+  const result = diff(copy, baseline, changed)
+  assert.equal(result.status, 2, result.stderr)
+  assert.equal(result.stdout, "")
+  assert.match(result.stderr, reason)
+}
+
+test("重读唯一组计划时重新核对外键目标、键序、适用条件和直接投影", t => {
+  const copy = copyProject(t, ["apps/links", "apps/runs"])
+  const pair = plan(join(copy, "apps/links"))
+  for (const [edit, reason] of [
+    [(bound, model) => { model.fields.find(f => f.name === "sourceId").references = null }, /同一模块内的实际模型主键/],
+    [bound => { bound.keys.reverse() }, /成员顺序/],
+    [bound => { bound.keys[0].fieldId = bound.keys[1].fieldId }, /同名的非空直接外键/],
+    [bound => { bound.groupSpan.start++ }, /声明位置/],
+    [(bound, model, action) => { action.projection[0].field.via = "sourceId" }, /直接投影/],
+  ]) rejectUniqueEdit(copy, pair, edit, reason)
+  const partial = plan(join(copy, "apps/runs"))
+  rejectUniqueEdit(copy, partial, bound => { delete bound.predicate }, /适用条件/)
+  rejectUniqueEdit(copy, partial, bound => { bound.predicate.fieldId = bound.keys[0].fieldId }, /可空字段/)
+})
+
+test("条件唯一读取拒绝漏判和小数判空，可空小数仍可直接投影", t => {
+  const copy = copyProject(t, ["apps/runs"])
+  const project = join(copy, "apps/runs")
+  const baseline = plan(project)
+  const { bound } = baseline.operations[1].action
+  const path = resolve(project, bound.whereSpan.file)
+  const text = readFileSync(path, "utf8")
+  writeFileSync(path, text.replace(" && row.endedAt === null", ""))
+  const [missing] = failure(project, "source").diagnostics
+  assert.equal(text.slice(missing.span.start, missing.span.end), "row.groupId === input.groupId")
+  writeFileSync(path, text)
+  const file = resolve(project, bound.groupSpan.file)
+  const source = readFileSync(file, "utf8")
+  const decimal = source.replace("Field.instant({", "Field.decimal({ precision: 18, scale: 2,")
+  writeFileSync(file, decimal)
+  const [unsupported] = failure(project, "source").diagnostics
+  assert.deepEqual(unsupported.span, bound.predicate.span)
+  assert.match(unsupported.message, /小数或币种/)
+  const other = "  /** @nowuiId b17cd9f3-3e11-4b98-8cfe-55b9dc87c10d */\n  closedAt: Field.instant({ nullable: true }),\n"
+  writeFileSync(file, decimal.replace("Model({\n", "Model({\n" + other).replace("row.endedAt", "row.closedAt"))
+  writeFileSync(path, text.replace("row.endedAt", "row.closedAt"))
+  const valid = plan(project)
+  assert.equal(valid.operations[1].action.projection.at(-1).field.field, "endedAt")
+  assert.deepEqual(changes(copy, valid, valid), [])
+  rejectUniqueEdit(copy, valid, (bound, model) => {
+    const decimalId = model.fields.find(f => f.name === "endedAt").id
+    bound.predicate.fieldId = decimalId
+    model.unique[0].predicate.fieldId = decimalId
+  }, /小数或币种/)
+})
+
 test("同一目标的两个外键按本模型字段身份和声明键序区分，外层组合换序无结构差异", t => {
   const { copy, project, file, source, baseline, links, sourceId, targetId } = linksProject(t)
   assert.deepEqual(baseline, plan(join(sample, "apps/links")))
@@ -1995,9 +2136,13 @@ test("同一目标的两个外键按本模型字段身份和声明键序区分�
   const reverse = source.replace("fields.sourceId, fields.targetId", "fields.targetId, fields.sourceId")
   const reversed = compare(copy, baseline, compileChange(reverse))
   assert.equal(reversed.migration.structureChanged, true)
-  assert.deepEqual(reversed.changes.map(c => c.aspect), ["unique"])
-  assert.deepEqual(reversed.changes[0].after, [[targetId, sourceId]])
-  assert.deepEqual(reversed.changes[0].operationIds, [baseline.operations[0].id])
+  assert.deepEqual(reversed.changes.map(c => c.aspect).sort(), ["bound", "unique"])
+  const structure = reversed.changes.find(c => c.aspect === "unique")
+  assert.deepEqual(structure.after, [[targetId, sourceId]])
+  assert.deepEqual(structure.operationIds, baseline.operations.map(op => op.id).sort())
+  const binding = reversed.changes.find(c => c.aspect === "bound")
+  assert.equal(binding.id, baseline.operations[1].id)
+  assert.deepEqual(binding.after.keys.map(k => k.fieldId), [targetId, sourceId])
   assert.deepEqual(reversed.migration.proposals.map(p => [p.kind, p.requiresRule]), [["uniqueChanged", true]])
 
   const first = compileChange(source.replace("[[fields.targetId]]", "[[fields.sourceId], [fields.targetId]]"))
@@ -2012,13 +2157,17 @@ test("同一目标的两个外键按本模型字段身份和声明键序区分�
   const recreated = compileChange(source.replace(targetId, replacement))
   const related = changes(copy, baseline, recreated).filter(change => change.id === links.id)
   assert.deepEqual(related.map(c => [c.aspect, c.after]), [["indexes", [[replacement]]], ["unique", [[sourceId, replacement]]]])
-  const swapped = compileChange(source.replace(/unique:|indexes:/g, label => label === "unique:" ? "indexes:" : "unique:"))
-  assert.deepEqual(changes(copy, baseline, swapped).map(c => c.aspect), ["indexes", "unique"])
+  const swap = source.replace(/unique:|indexes:/g, label => label === "unique:" ? "indexes:" : "unique:")
+  writeFileSync(file, swap)
+  assert.match(failure(project, "source").diagnostics[0].message, /唯一组/)
+  keepList(copy, "links.ts", "groupLinkWebGet")
+  const listOnly = compileChange(source)
+  assert.deepEqual(changes(copy, listOnly, compileChange(swap)).map(c => c.aspect), ["indexes", "unique"])
 
-  const query = resolve(project, baseline.operations[0].span.file)
+  const query = resolve(project, listOnly.operations[0].action.projection.at(-1).field.span.file)
   writeFileSync(query, readFileSync(query, "utf8").replace("fields.targetId", "fields.destinationId"))
   const renamed = compileChange(source.replaceAll("targetId", "destinationId"))
-  assert.deepEqual(changes(copy, baseline, renamed).map(c => [c.id, c.aspect]), [[targetId, "column"], [targetId, "name"]])
+  assert.deepEqual(changes(copy, listOnly, renamed).map(c => [c.id, c.aspect]), [[targetId, "column"], [targetId, "name"]])
 })
 
 test("唯一保护、普通索引覆盖和访问成本分别核对，缺项不能当作已查明为空", t => {
@@ -2564,16 +2713,27 @@ test("条件唯一只覆盖实际空值行，条件字段与有序键独立进�
     return plan(project)
   }
   assert.deepEqual(changes(copy, baseline, edit("\n" + source.replaceAll("row", "entry"))), [])
-  const ordinary = edit(source.replace(text(group.span), "[fields.groupId]"))
-  assert.deepEqual(changes(copy, baseline, ordinary).map(c => c.aspect), ["partialUnique", "unique"])
+  const ordinary = source.replace(text(group.span), "[fields.groupId]")
+  writeFileSync(file, ordinary)
+  assert.match(failure(project, "source").diagnostics[0].message, /唯一组/)
   const second = "b17cd9f3-3e11-4b98-8cfe-55b9dc87c10d"
   const two = source.replace("Model({\n", "Model({\n  /** @nowuiId " + second + " */\n  closedAt: Field.instant({ nullable: true }),\n")
-  const comparison = compare(copy, edit(two), edit(two.replace("row.endedAt", "row.closedAt")))
+  const previous = edit(two)
+  const active = resolve(project, baseline.operations[1].span.file)
+  writeFileSync(active, readFileSync(active, "utf8").replace("row.endedAt", "row.closedAt"))
+  const comparison = compare(copy, previous, edit(two.replace("row.endedAt", "row.closedAt")))
   assert.equal(comparison.migration.structureChanged, true)
-  assert.deepEqual(comparison.changes.map(c => c.aspect), ["partialUnique"])
-  assert.deepEqual(comparison.changes[0].before, [partial])
-  assert.equal(comparison.changes[0].after[0].predicate.fieldId, second)
+  assert.deepEqual(comparison.changes.map(c => c.aspect).sort(), ["bound", "partialUnique"])
+  const structure = comparison.changes.find(c => c.aspect === "partialUnique")
+  assert.deepEqual(structure.before, [partial])
+  assert.equal(structure.after[0].predicate.fieldId, second)
+  const lookup = comparison.changes.find(c => c.aspect === "bound")
+  assert.equal(lookup.id, baseline.operations[1].id)
+  assert.deepEqual(lookup.before.predicate, predicate)
+  assert.equal(lookup.after.predicate.fieldId, second)
   assert.deepEqual(comparison.migration.proposals.map(p => [p.kind, p.requiresRule]), [["partialUniqueChanged", true]])
+  keepList(copy, "runs.ts", "groupRunWebActive")
+  assert.deepEqual(changes(copy, edit(source), edit(ordinary)).map(c => c.aspect), ["partialUnique", "unique"])
 })
 
 test("条件唯一拒绝非空列、捕获、非严格比较与额外条件，保留同键的全表普通索引", async () => {

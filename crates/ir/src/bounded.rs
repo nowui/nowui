@@ -1,5 +1,5 @@
 //! 单模型的有界读取。先授权和筛选，再按声明排序和取值，不计算总数。
-use super::{Assignment, OrderBy, Projection, SourceSpan};
+use super::{Assignment, KeyPredicate, OrderBy, Projection, SourceSpan};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,7 +16,19 @@ pub struct BoundedQuery {
     pub result_max_items: Option<u32>,
 }
 
-/// key.field 为当前模型的完整主键，key.input 指向必填请求字段。
+/// 本模型唯一键成员与必填请求字段的严格等值。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UniqueMatch {
+    pub field_id: String,
+    pub input: String,
+    pub span: SourceSpan,
+    pub field_span: SourceSpan,
+    pub input_span: SourceSpan,
+    /// 请求声明引用的模型字段名。
+    pub source_span: SourceSpan,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -27,6 +39,14 @@ pub struct BoundedQuery {
 pub enum ReadBound {
     /// 主键等值。未命中返回 null，多行必须报错。
     One { key: Assignment },
+    /// 按唯一组声明的键序核对完整等值，条件唯一还须核对查询中的谓词。
+    UniqueOne {
+        keys: Vec<UniqueMatch>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        predicate: Option<KeyPredicate>,
+        group_span: SourceSpan,
+        where_span: SourceSpan,
+    },
     /// 有限主键集合。空集匹配零行，重复输入不得复制结果。
     KeySet {
         key: Assignment,

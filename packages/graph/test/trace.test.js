@@ -388,6 +388,15 @@ test("同次核对分别检查目标、物理映射、写入与存量，未执�
   assert.equal(conflict.reason, "admission-conflict")
   assert.deepEqual(conflict.models[0].differences, ["存量未验证"])
   assert.deepEqual(conflict.models[0].indexDifferences, ["普通索引缺失"])
+
+  // 只有普通索引的模型也须核实有无额外唯一限制。未采集不能当作已查无。
+  const field = model.fields.get("x")
+  const indexed = { ...model, byId: new Map([[field.id, field]]), keyGroups: [{ kind: "index", fields: [{ field }] }] }
+  const indexOnly = extra => protection("build", "db", "check", {
+    ...report, models: [{ ...item, indexes: [[field.id]], ...extra }],
+  }, [indexed])
+  assert.equal(indexOnly({}).reason, "unique-evidence-missing")
+  assert.equal(indexOnly({ unique: [] }).kind, "verification")
 })
 
 test("区分未进入准入、报告不可用与已核对，旧记录不推断原因", () => {
@@ -475,6 +484,33 @@ test("键集按原始键数核对，空集零语句，实际语句须与读取�
   assert.equal(read({ statements: [{ ...statement, conditionIndexes: [] }] }).statements[0].conditions.missingRequired, true)
   assert.equal(read({ statements: [{ ...statement, kind: "page" }] }).reason, "read-stage-mismatch")
   assert.equal(read({ statements: [{ ...statement, columns: ["label"] }] }).reason, "projection-mismatch")
+})
+
+test("唯一读取逐项核对必需条件，缺证时不补条件或交付数，多行不能证明成功", () => {
+  const target = {
+    origin: { id: "op", kind: "boundedQuery" },
+    bounded: { bound: { kind: "uniqueOne" }, resultMaxItems: null },
+    uses: [
+      { role: "read", field: { name: "id" }, path: "action.projection[0]" },
+      { role: "filter", operator: "equal", input: { name: "key" }, path: "key" },
+      { role: "filter", operator: "isNull", path: "predicate" },
+    ],
+  }
+  const read = (conditionIndexes, rowCount, resultCount) => execution(target, "build", {
+    buildId: "build", operationId: "op", traceId: "read", outcome: "read", inputCount: 1, resultCount,
+    sqlCount: 1, statements: [{ kind: "uniqueOne", columns: ["id"], inputIndexes: [], matchedIndexes: [],
+      conditionIndexes, rowCount }],
+  })
+  const full = read([0, 1], 0, 0)
+  assert.equal(full.resultCount, 0)
+  assert.deepEqual(full.statements[0].conditions.applied.map(c => c.path), ["key", "predicate"])
+  const partial = read([0], 1, 1).statements[0].conditions
+  assert.equal(partial.missingRequired, true)
+  assert.deepEqual(partial.skipped, [])
+  assert.deepEqual(partial.missing.map(c => c.path), ["predicate"])
+  assert.equal(read(undefined, 0).statements[0].conditions.reason, "conditions-unrecorded")
+  assert.equal(read([0, 1], 1).resultCount, null)
+  assert.equal(read([0, 1], 2).reason, "row-count-mismatch")
 })
 
 test("合计按实际来源列和交付组数核对，不用别名替代原列或从交付量计算中间分组数", () => {

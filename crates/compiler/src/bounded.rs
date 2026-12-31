@@ -1,4 +1,6 @@
 //! 唯一命中、键集合和数量限制分别证明。数量上限不能充当唯一性证明。
+pub mod unique;
+
 use crate::{Catalog, Result, error, field, input, query};
 use nowui_ir::{Assignment, BoundedQuery, FieldKind, Model, ReadBound, SourceSpan};
 
@@ -15,9 +17,9 @@ fn request_key<'a>(
     if primary.kind != FieldKind::PrimaryKey {
         return Err(error(
             &key.span,
-            "当前条件不能证明唯一或有界，须按查询模型的完整主键匹配",
+            "单个字段不能证明唯一或有界，须按查询模型的完整主键匹配",
         )
-        .suggest("使用完整主键等值或有限主键集合。外键可能命中任意多行。"));
+        .suggest("请核对完整主键，或在 one 的同一条 where 中列出全部唯一键及适用条件。"));
     }
     let request = catalog.contract(op.request()?, "Request", &op.span)?;
     let parameter = request.parameter(&key.input, &key.input_span)?;
@@ -34,6 +36,10 @@ fn check_bound(
     source: &input::ReadBound,
 ) -> Result<ReadBound> {
     match source {
+        input::ReadBound::UniqueOne(query) => {
+            let request = catalog.contract(op.request()?, "Request", &op.span)?;
+            unique::compile(model, request, query)
+        }
         input::ReadBound::One { key } => {
             let input = request_key(catalog, op, model, key)?;
             let primary = field(model, &key.field, &key.span)?;
@@ -101,7 +107,7 @@ fn result_capacity(
     bound: &ReadBound,
 ) -> Result<Option<u32>> {
     let required = match bound {
-        ReadBound::One { .. } => {
+        ReadBound::One { .. } | ReadBound::UniqueOne { .. } => {
             if !matches!(&result.computed, Some(input::Computed::NullableObject { row }) if row == selected)
             {
                 return Err(error(&result.span, "one 必须返回所选行类型的可空对象"));
@@ -137,10 +143,12 @@ pub fn compile(
     let model = catalog.model(&q.model, &op.execute)?;
     let bound = check_bound(catalog, op, model, &q.bound)?;
     let order_by = match bound {
-        ReadBound::One { .. } if !q.order_by.is_empty() => {
-            return Err(error(&q.order_by[0].span, "one 须直接按完整主键等值读取"));
+        ReadBound::One { .. } | ReadBound::UniqueOne { .. } => {
+            if let Some(order) = q.order_by.first() {
+                return Err(error(&order.span, "one 只按完整键直接读取，不能附加排序"));
+            }
+            vec![]
         }
-        ReadBound::One { .. } => vec![],
         ReadBound::KeySet { .. } if q.order_by.is_empty() => vec![],
         _ => query::stable_order(catalog, model, &q.order_by, &op.execute)?,
     };

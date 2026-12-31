@@ -1,6 +1,7 @@
 import type { SourceSpan } from "@nowui/compiler"
 import { list, location, record, text } from "./evidence.js"
-import type { FieldOrigin } from "./operation.js"
+import { spanKey } from "./locations.js"
+import type { ApiUse, FieldOrigin, model } from "./operation.js"
 import { isSystem } from "./system-fields.js"
 
 const maxKeyColumns = 32
@@ -92,6 +93,63 @@ function keyIds(raw: unknown, fields: Fields): string[] | undefined {
     members.add(id)
   }
   return raw
+}
+
+function inside(raw: unknown, parent: SourceSpan) {
+  const span = location(raw)
+  if (span.file !== parent.file || span.start < parent.start || span.end > parent.end || span.start >= span.end) {
+    throw new Error("唯一读取的条件位置不在所属表达式内")
+  }
+  return span
+}
+
+/** 先以本模型的完整键和适用条件证明唯一，再核对声明列序和原行。普通索引不能作为依据。 */
+export function uniqueOne(bound: Record<string, unknown>, base: ReturnType<typeof model>, uses: ApiUse[]) {
+  if (!hasOnly(bound, ["kind", "keys", "predicate", "groupSpan", "whereSpan"])) {
+    throw new Error("唯一读取包含未核准的条件")
+  }
+  const keys = list(bound.keys)
+  if (!keys.length || keys.length > maxKeyColumns || keys.length === 1 && bound.predicate === undefined) {
+    throw new Error("唯一读取须覆盖完整组合键或带适用条件的键")
+  }
+  const ids = keyIds(keys.map(key => record(key).fieldId), base.byId)
+  if (!ids) throw new Error("唯一读取的键须为本模型不重复的非空字段")
+  const predicate = bound.predicate === undefined ? undefined : record(bound.predicate)
+  const condition = predicate && nullField(predicate, base.byId)
+  if (predicate && (!condition || condition.kind === "decimal" || condition.kind === "currency" ||
+    !hasOnly(predicate, ["kind", "fieldId", "span", "fieldSpan"]))) {
+    throw new Error("唯一读取须明确判断本模型的可空字段为空")
+  }
+  // where 内的比较允许换序，不能借声明位置从多组相同条件中挑一个。
+  const matches = base.keyGroups.filter(group => {
+    if (group.kind === "index" || group.fields.length !== keys.length) return false
+    if ((group.kind === "partialUnique" ? group.predicate.field : undefined) !== condition) return false
+    return group.fields.every(member => ids.includes(member.field.id))
+  })
+  const [group] = matches
+  if (!group || matches.length !== 1 || spanKey(group.span) !== spanKey(location(bound.groupSpan))) {
+    throw new Error("唯一读取无法定位唯一适用的模型声明")
+  }
+  const whereSpan = location(bound.whereSpan)
+  for (const [index, { field }] of group.fields.entries()) {
+    const key = record(keys[index])
+    if (!hasOnly(key, ["fieldId", "input", "span", "fieldSpan", "inputSpan", "sourceSpan"]) ||
+      field.kind !== "reference" || !field.targetKey || field.id !== key.fieldId || field.name !== key.input) {
+      throw new Error("唯一读取须按声明顺序逐项匹配同名必填外键")
+    }
+    const span = inside(key.span, whereSpan)
+    const reference = inside(key.fieldSpan, span)
+    const input = { name: field.name, optional: false, span: inside(key.inputSpan, span), sourceSpan: location(key.sourceSpan) }
+    if (reference.end >= input.span.start) throw new Error("唯一读取的字段与输入位置不符")
+    uses.push({ role: "filter", permission: "filter", operator: "equal",
+      path: `action.bound.keys[${index}]`, field, span, reference, input })
+  }
+  if (predicate && condition) {
+    const span = inside(predicate.span, whereSpan)
+    uses.push({ role: "filter", permission: "filter", operator: "isNull", path: "action.bound.predicate",
+      field: condition, span, reference: inside(predicate.fieldSpan, span) })
+  }
+  return { kind: "uniqueOne" as const, group, whereSpan, rowKey: base.key }
 }
 
 /** 仅比较同一类核验结果。未采集与查过但没有符合条件的组合分别返回。 */

@@ -373,10 +373,8 @@ pub(super) fn bounded<'a>(
         .iter()
         .find(|m| &m.module_id == provider && m.name == query.model)
         .ok_or("查询模型来源与实际提供方不符")?;
-    if !op.service_calls.is_empty() || !limited_by_primary_key(model, query) {
-        reject_conditional_keys(model)?;
-    }
     let (input, max_items) = match &query.bound {
+        ReadBound::UniqueOne { .. } => return Err("暂不提供按唯一组合读取的客户端候选".into()),
         ReadBound::One { key } => (
             Input::Uuid {
                 name: key_name(model, key)?,
@@ -397,6 +395,9 @@ pub(super) fn bounded<'a>(
         ),
         ReadBound::Limit { limit, .. } => (Input::None, Some(*limit)),
     };
+    if !op.service_calls.is_empty() || !limited_by_primary_key(model, query) {
+        reject_conditional_keys(model)?;
+    }
     let matches = match (&input, scope.input.as_slice()) {
         (Input::None, []) => true,
         (Input::Uuid { name } | Input::UuidArray { name, .. }, [path]) => name == path,

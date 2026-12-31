@@ -12,7 +12,7 @@ pub use aggregate::{AggregateOrderBy, AggregateOrderKind, AggregateQuery};
 pub use assembly::{
     Application, Assembly, GroupMember, ImportSite, OperationGroup, Package, ServiceCall,
 };
-pub use bounded::{BoundedQuery, ReadBound};
+pub use bounded::{BoundedQuery, ReadBound, UniqueMatch};
 pub use digest::digest;
 pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
@@ -103,7 +103,7 @@ pub struct KeyGroup {
     pub span: SourceSpan,
 }
 
-/// 仅用于模型的条件唯一组合。字段身份属于同一模型。
+/// 条件唯一的声明或查询条件。字段身份属于同一模型，位置指向各自的比较。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
