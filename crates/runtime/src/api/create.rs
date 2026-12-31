@@ -63,17 +63,16 @@ impl<'a> Target<'a> {
             decimal::reject_non_projection(column)?;
             if !assigned.insert(&column.name)
                 || !inputs.insert(&source.input)
-                || matches!(
-                    column.kind,
-                    FieldKind::PrimaryKey | FieldKind::Version | FieldKind::Reference
-                )
+                || column.kind.is_system()
+                || matches!(column.kind, FieldKind::PrimaryKey | FieldKind::Reference)
                 || source.optional && column.default.is_none()
             {
                 return Err(Error::Plan);
             }
         }
         for column in &self.table.fields {
-            if !matches!(column.kind, FieldKind::PrimaryKey | FieldKind::Version)
+            if !column.kind.is_system()
+                && column.kind != FieldKind::PrimaryKey
                 && !assigned.contains(&column.name)
                 && column.default.is_none()
             {

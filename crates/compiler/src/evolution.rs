@@ -65,6 +65,18 @@ struct Usage<'a> {
 }
 
 impl<'a> Usage<'a> {
+    /// 系统维护的列会影响迁移核对，不属于用户输入或 set 赋值。
+    fn system_writes(&mut self, op: &str, model: &str, creating: bool) {
+        for field in &self.models[model].fields {
+            if field.kind == FieldKind::UpdatedAt || creating && field.kind.is_system() {
+                self.affected
+                    .entry(&field.id)
+                    .or_default()
+                    .insert(op.to_owned());
+            }
+        }
+    }
+
     fn field(&mut self, op: &str, model: &str, name: &str) -> &'a str {
         let model = self.models[model];
         let field = model
@@ -142,6 +154,7 @@ impl<'a> Usage<'a> {
 
     fn insert(&mut self, op: &str, insert: &nowui_ir::Insert) -> Value {
         let model = &insert.model;
+        self.system_writes(op, model, true);
         let values: Vec<_> = insert
             .values
             .iter()
@@ -496,6 +509,7 @@ fn index(plan: &ApiPlan) -> Index {
             }
             Action::Command(command) => {
                 let base = &command.model;
+                usage.system_writes(op, base, false);
                 let mut assignment = |a: &nowui_ir::Assignment| json!({"input":a.input, "fieldId":usage.field(op, base, &a.field)});
                 let guard = json!([assignment(&command.key), assignment(&command.version)]);
                 let mut targets = BTreeSet::new();

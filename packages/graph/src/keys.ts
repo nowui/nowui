@@ -1,6 +1,7 @@
 import type { SourceSpan } from "@nowui/compiler"
 import { list, location, record, text } from "./evidence.js"
 import type { FieldOrigin } from "./operation.js"
+import { isSystem } from "./system-fields.js"
 
 const maxKeyColumns = 32
 
@@ -33,7 +34,7 @@ function hasOnly(value: unknown, names: string[]): value is Record<string, unkno
 function nullField(predicate: Record<string, unknown>, fields: Fields) {
   if (predicate.kind !== "isNull" || typeof predicate.fieldId !== "string") return
   const field = fields.get(predicate.fieldId)
-  if (field?.nullable && field.kind !== "version") return field
+  if (field?.nullable && !isSystem(field)) return field
 }
 
 // 外层是集合。内部按列序比较，不能按字段名、目标模型或 UUID 排序。
@@ -54,7 +55,7 @@ export function keyGroups(value: Record<string, unknown>, modelId: string, field
         if (!hasOnly(member, ["fieldId", "span"])) throw new Error("无法识别组合成员")
         const id = text(member.fieldId)
         const field = fields.get(id)
-        if (!field || field.kind === "version" || field.nullable || ids.has(id)) {
+        if (!field || isSystem(field) || field.nullable || ids.has(id)) {
           throw new Error("组合成员须为本模型中不重复的非空持久字段")
         }
         ids.add(id)
@@ -87,7 +88,7 @@ function keyIds(raw: unknown, fields: Fields): string[] | undefined {
   const members = new Set<string>()
   for (const id of raw) {
     const field = fields.get(id)
-    if (!field || field.kind === "version" || field.nullable || members.has(id)) return
+    if (!field || isSystem(field) || field.nullable || members.has(id)) return
     members.add(id)
   }
   return raw

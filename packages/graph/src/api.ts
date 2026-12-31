@@ -7,8 +7,10 @@ import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import type { KeyGroup } from "./keys.js"
 import { maxRoots, page, spanKey, type Page } from "./locations.js"
-import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type OperationOrigin } from "./operation.js"
+import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type FieldSite,
+  type OperationOrigin } from "./operation.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
+import { systemWrites, type SystemWrite } from "./system-fields.js"
 import { collectRecords, execution } from "./trace.js"
 
 export interface ApiQuery {
@@ -26,7 +28,10 @@ export interface ApiQuery {
   ) & { offset?: string })[]
 }
 
-type Operation = ReturnType<typeof operation> & { serviceCalls?: ReturnType<typeof serviceCalls> }
+type Operation = ReturnType<typeof operation> & {
+  serviceCalls?: ReturnType<typeof serviceCalls>
+  systemWrites?: SystemWrite[]
+}
 
 type Site =
   | AssemblySite
@@ -41,7 +46,7 @@ type Site =
   | { role: "keyGroup"; group: KeyGroup; memberIndex?: number }
   | { role: "keyPredicate"; group: Extract<KeyGroup, { kind: "partialUnique" }> }
   | { role: "operation" | "execute" | "source" | "page" | "batch" | "bound" | "result"; operation: OperationOrigin }
-  | { role: "use"; operation: OperationOrigin; use: ApiUse }
+  | FieldSite
   | { role: "groupStep"; operation: OperationOrigin; step: string }
   | { role: "createStep"; operation: OperationOrigin; step: string }
 
@@ -68,7 +73,7 @@ type ApiResult =
   | (Page & { kind: "module"; module: Membership["group"]["module"]; sites: AssemblySite[] })
   | (Page & { kind: "sites"; sites: Site[] })
   | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; keyGroups: KeyGroup[];
-      enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; protection: Verification })
+      enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; systemSites?: FieldSite[]; protection: Verification })
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
@@ -182,12 +187,26 @@ export class ApiGraph {
       }
       const create = "creation" in entry ? entry.creation : undefined
       if (create) {
+        const child = required(this.#models.get(create.child.model.id))
+        entry.systemWrites = [
+          ...systemWrites(base.system, "insertParent", create.parent.execute),
+          ...systemWrites(child.system, "insertChild", create.child.execute),
+        ]
         this.#bind({ role: "source", operation: op }, create.child.model.span)
         this.#bind({ role: "createStep", operation: op, step: "parent" }, create.parent.span, create.parent.execute)
         this.#bind({ role: "createStep", operation: op, step: "child" }, create.child.span, create.child.execute)
         for (const [step, span] of Object.entries(create.sites)) {
           this.#bind({ role: "createStep", operation: op, step }, span)
         }
+      } else if (op.kind === "command") {
+        entry.systemWrites = systemWrites(base.system, "update", op.execute)
+      }
+      // 同一模型的系统列共用声明位置。按字段身份查时只返回该列相关的使用和维护位置。
+      for (const write of entry.systemWrites ?? []) {
+        const site: FieldSite = { role: "systemWrite", operation: op, write }
+        const owner = required(this.#models.get(write.field.modelId))
+        required(owner.details.get(write.field.id)).items.push(site)
+        this.#bind(site, write.field.span, write.execute)
       }
       const group = "grouped" in entry ? entry.grouped : undefined
       const totals = "aggregate" in entry ? entry.aggregate : undefined
@@ -214,7 +233,13 @@ export class ApiGraph {
       let conditionIndex = 0
       for (const use of entry.uses) {
         if (use.role === "filter") use.conditionIndex = conditionIndex++
-        this.#bind({ role: "use", operation: op, use }, use.span, use.field.span,
+        const site: FieldSite = { role: "use", operation: op, use }
+        if (use.field.system) {
+          if (use.role === "read") use.permission = "read"
+          const owner = required(this.#models.get(use.field.modelId))
+          required(owner.details.get(use.field.id)).items.push(site)
+        }
+        this.#bind(site, use.span, use.field.span,
           use.reference, use.input?.span, use.join?.from.span, use.join?.to.span, use.keySource?.span,
           use.exists?.span, use.exists && use.role === "join" ? models.get(use.field.model)?.origin.span : undefined,
           op.kind === "query" ? entry.paging?.span : undefined,
@@ -327,11 +352,13 @@ export class ApiGraph {
         const part = verifiedPage(items, root.offset, basis, verified, events)
         if (!part) return stale
         const bindings = part.items.filter(item => "amount" in item)
+        const systemSites = part.items.filter(item => "role" in item)
         return { kind: "model" as const, origin: entry.origin,
           fields: part.items.filter(item => "column" in item),
           keyGroups: part.items.filter(item => "fields" in item),
           ...(details?.enumValues && { enumValues: part.items.filter(item => "key" in item) }),
           ...(bindings.length && { currencyBindings: bindings }),
+          ...(systemSites.length && { systemSites }),
           protection: part.protection, ...part.next }
       }
       if ("moduleId" in root) {

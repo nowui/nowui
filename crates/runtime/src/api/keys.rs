@@ -1,6 +1,6 @@
 //! 持久字段按本模型的永久身份解析。外层为集合，组内保留声明或实际键序。
 use super::{Error, Result, primary_key};
-use nowui_ir::{Field, FieldKind, KeyGroup, KeyPredicate, Model, quote_identifier as quote};
+use nowui_ir::{Field, KeyGroup, KeyPredicate, Model, quote_identifier as quote};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
 
@@ -19,7 +19,7 @@ fn members<'a>(table: &'a Model, group: &KeyGroup) -> Result<Vec<&'a Field>> {
             .iter()
             .find(|field| field.id == member.field_id)
             .ok_or(Error::Plan)?;
-        if field.nullable || field.kind == FieldKind::Version || !seen.insert(&field.id) {
+        if field.nullable || field.kind.is_system() || !seen.insert(&field.id) {
             return Err(Error::Plan);
         }
         fields.push(field);
@@ -42,7 +42,7 @@ pub(super) fn null_field<'a>(table: &'a Model, group: &KeyGroup) -> Result<Optio
     let column = table
         .fields
         .iter()
-        .find(|f| &f.id == field_id && f.nullable && f.kind != FieldKind::Version)
+        .find(|f| &f.id == field_id && f.nullable && !f.kind.is_system())
         .ok_or(Error::Plan)?;
     Ok(Some(column))
 }

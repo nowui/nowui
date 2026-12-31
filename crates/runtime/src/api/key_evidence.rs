@@ -1,6 +1,6 @@
 //! 只把目录中的实际键列映射回部署时的字段。表或列被重建时不能按同名补认身份。
 use super::keys::{Keys, PartialUnique};
-use nowui_ir::{Field, FieldKind, Model};
+use nowui_ir::{Field, Model};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -31,7 +31,7 @@ impl Catalog<'_> {
         let mut ids = Vec::new();
         for column in columns.as_array()? {
             let field = self.field(column)?;
-            if field.nullable || field.kind == FieldKind::Version {
+            if field.nullable || field.kind.is_system() {
                 return None;
             }
             ids.push(field.id.clone());
@@ -51,7 +51,7 @@ impl Catalog<'_> {
         let mut result = BTreeSet::new();
         for group in self.actual["partialUniqueKeys"].as_array()? {
             let condition = self.field(&group["nullColumn"])?;
-            if !condition.nullable || condition.kind == FieldKind::Version {
+            if !condition.nullable || condition.kind.is_system() {
                 return None;
             }
             let ids = self.members(&group["fields"])?;

@@ -237,6 +237,11 @@ test("主键和两类组合共用同序去重，每组最多 32 列", () => {
   assert.equal(read([ids.slice(0, 32)], []).length, 1)
   assert.throws(() => read([], [ids]), /32 列/)
   assert.equal(keyEvidence([ids], "index", [], fields).reason, "invalid-key-evidence")
+  for (const kind of ["version", "createdAt", "updatedAt"]) {
+    fields.set(kind, { id: kind, kind })
+    assert.throws(() => read([[kind]], []), /组合成员/)
+    assert.equal(keyEvidence([[kind]], "index", [], fields).reason, "invalid-key-evidence")
+  }
 })
 
 test("同一键的条件改到另一个可空字段时分别列出原声明和本次核验", () => {

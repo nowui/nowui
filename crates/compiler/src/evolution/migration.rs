@@ -98,7 +98,7 @@ impl<'a> Structure<'a> {
 fn time_kind(value: &Value) -> bool {
     matches!(
         value.as_str(),
-        Some("dateOnly" | "timeOnly" | "localDateTime" | "instant")
+        Some("dateOnly" | "timeOnly" | "localDateTime" | "instant" | "createdAt" | "updatedAt")
     )
 }
 
@@ -135,6 +135,11 @@ fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
             "notInTarget",
             true,
             "核实停用、移动、拆分及历史消费者，单独审批旧数据的保留与清退。",
+        ),
+        "presence" if matches!(after["kind"].as_str(), Some("createdAt" | "updatedAt")) => (
+            "newInTarget",
+            true,
+            "核实系统时间的生成规则。旧表须先确认逐行历史来源和回填规则，不得把迁移时刻当成历史创建或更新时间。",
         ),
         "presence"
             if change.entity == "model"

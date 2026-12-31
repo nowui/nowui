@@ -173,6 +173,17 @@ pub enum FieldKind {
     /// UTC 瞬时，保留六位微秒。只有声明可空时才允许真实空值。
     Instant,
     Version,
+    /// 系统写入的创建时刻，非空 UTC 瞬时，精确到微秒。
+    CreatedAt,
+    /// 系统随版本维护的最后修改时刻，不能替代版本条件。
+    UpdatedAt,
+}
+
+impl FieldKind {
+    /// 三个只读系统字段都从所属模型的永久身份派生。
+    pub fn is_system(self) -> bool {
+        matches!(self, Self::Version | Self::CreatedAt | Self::UpdatedAt)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

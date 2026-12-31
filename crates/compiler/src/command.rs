@@ -136,13 +136,12 @@ pub fn compile(
     let mut columns = HashSet::new();
     for assignment in &command.set {
         let column = field(model, &assignment.field, &assignment.span)?;
-        if matches!(
-            column.kind,
-            FieldKind::PrimaryKey | FieldKind::Version | FieldKind::Reference
-        ) {
+        if column.kind.is_system()
+            || matches!(column.kind, FieldKind::PrimaryKey | FieldKind::Reference)
+        {
             return Err(error(
                 &assignment.span,
-                "当前集合更新禁止写入主键、系统版本或外键",
+                "当前集合更新禁止写入主键、版本、系统时间或外键",
             ));
         }
         let input = row.parameter(&assignment.input, &assignment.input_span)?;

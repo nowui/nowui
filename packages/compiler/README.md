@@ -144,7 +144,7 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/decimals/tscon
 
 ### 局部更新金额
 
-独立工程的 `decimalSampleWebList` 还返回 `secondPrice` 和 `version`。两笔金额分别来自 `amount` 和 `secondAmount`，共用同一 `currencyCode`。普通命令 `decimalSampleWebUpdate` 接收 1 至 100 项。每项必须带主键和旧版本，修改列按各自来源声明为可选输入。
+独立工程的 `decimalSampleWebList` 还返回 `secondPrice`、`version`、`createdAt` 和 `updatedAt`。两笔金额分别来自 `amount` 和 `secondAmount`，共用同一 `currencyCode`。普通命令 `decimalSampleWebUpdate` 接收 1 至 100 项。每项必须带主键和旧版本，修改列按各自来源声明为可选输入。
 
 ```ts
 db.update(DecimalSample, input.items)
@@ -218,6 +218,14 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/calendar/tscon
 只有瞬时使用 UTC。前三种类型不带时区，不能附加偏移或 `Z`。年份限 0001 至 9999，按真实日历检查闰日。钟点精确到六位微秒，拒绝 24 时、闰秒和额外精度。SDK 和运行时检查实际值，编译器保留所声明的类型和每处来源。同一字段从本地日期时间改成瞬时会产生 `conversionRequired`，需要明确的转换规则，不能从部署环境推断时区。
 
 四种字段都默认非空。`nullable: true` 允许显式写入 `null`。创建时要省略该字段，还需声明 `default: null`。更新时省略可选字段会保留原值。当前不支持非空时间默认值，含时间字段的投影和涉及条件唯一模型的操作不生成客户端候选。
+
+### 只读的版本和系统时间
+
+每个模型的末尾依次是 `version`、`createdAt`、`updatedAt`，物理列为 `version`、`created_at`、`updated_at`。编译器在模型永久身份后分别加上 `/version`、`/createdAt`、`/updatedAt`，源码位置指向模型名。三列非空，计入 64 列上限。包括主键在内，最多自行声明 61 列。声明不能占用这些物理列名，也不能将系统字段加入唯一组合或普通索引。
+
+需要返回系统时间时，在响应中直接投影 `DecimalSample.fields.createdAt` 和 `DecimalSample.fields.updatedAt`。按实际读取的列分别核权。两列都使用六位微秒的 UTC 瞬时格式。创建时服务端以同一可信时刻填写两列。更新时服务端在同一条写入语句中维护 `updatedAt`，保留 `createdAt`。回滚时一并撤销。时钟不保证严格递增，更新和删除仍须核对旧 `version`。
+
+`diff` 会标出读取或维护这些列的操作。系统生成的时间不会出现在创建输入或更新的 `set` 中。旧表增加时间列时，须先核实历史来源和逐行回填规则。编译器只给出迁移建议，不会把迁移时刻填作历史时间。
 
 ## 核对结构与迁移建议
 

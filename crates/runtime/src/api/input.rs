@@ -190,7 +190,9 @@ pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
         FieldKind::DateOnly => checked_string(raw, calendar::date),
         FieldKind::TimeOnly => checked_string(raw, calendar::clock),
         FieldKind::LocalDateTime => checked_string(raw, calendar::local),
-        FieldKind::Instant => checked_string(raw, calendar::instant),
+        FieldKind::Instant | FieldKind::CreatedAt | FieldKind::UpdatedAt => {
+            checked_string(raw, calendar::instant)
+        }
         FieldKind::Enum => {
             let text = string(raw)?;
             if !field.enum_values.iter().any(|v| v.key == text) {
