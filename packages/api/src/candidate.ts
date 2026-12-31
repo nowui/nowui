@@ -43,8 +43,9 @@ function filterOf(value: unknown): Filter {
   object(value)
   const name = nameOf(value.name)
   const { kind, nullable, optional } = value
-  check(optional === true && nullable === false, "当前分页筛选只接受可省略且不可空的字段")
-  if (kind === "boolean") {
+  check(name !== "cursor", "分页筛选不得占用游标字段")
+  check(typeof optional === "boolean" && typeof nullable === "boolean", "筛选字段须声明可选性和可空性")
+  if (kind === "uuid" || kind === "boolean") {
     exact(value, "name", "kind", "optional", "nullable")
     return { name, kind, nullable, optional }
   }

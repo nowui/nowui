@@ -3,8 +3,8 @@ import type { decodeDecimal } from "./decimal.js"
 import { checkSize, readResponse } from "./json.js"
 import { booleanValue, currency, data, enumValue, integer, invalid, key, plain, queryErrors, text } from "./wire.js"
 
-export type Filter = { name: string, optional: true, nullable: false } & (
-  | { kind: "boolean" }
+export type Filter = { name: string, optional: boolean, nullable: boolean } & (
+  | { kind: "uuid" | "boolean" }
   | { kind: "text", maxLength: number }
 )
 
@@ -80,7 +80,7 @@ function encodePage(input: Page, value: object): Encoded {
     if (typeof key !== "string" || !allowed.has(key)) invalid("input", "包含未声明的字段")
   }
   // 只用生效值计算范围，请求保留调用方确实提供的属性。
-  const fields: Record<string, number | boolean | string> = {}
+  const fields: Record<string, unknown> = {}
   let index = input.defaultPageIndex
   let size = input.defaultPageSize
   if (Object.hasOwn(value, "pageIndex")) {
@@ -94,11 +94,9 @@ function encodePage(input: Page, value: object): Encoded {
   const offset = BigInt(index - 1) * BigInt(size)
   if (offset > BigInt(input.maxOffset)) throw offsetLimit
   for (const field of input.fields) {
-    if (!Object.hasOwn(value, field.name)) continue
-    const raw = data(value, field.name, "input")
-    fields[field.name] = field.kind === "boolean"
-      ? booleanValue(raw, field.name)
-      : text(raw, field.name, field.maxLength)
+    // 仅可选字段缺项时跳过。显式 null 仍须核对可空性。
+    if (field.optional && !Object.hasOwn(value, field.name)) continue
+    fields[field.name] = scalar(field, data(value, field.name, "input"))
   }
   const body = JSON.stringify(fields)
   checkSize(body)
@@ -131,7 +129,7 @@ function int64(value: unknown, name: string, min: bigint) {
 
 type Decoders = { calendar?: ReturnType<typeof calendarDecoder>, decimal?: typeof decodeDecimal }
 
-function scalar(field: Field, value: unknown, decoders: Decoders) {
+function scalar(field: Field, value: unknown, decoders?: Decoders) {
   if (value === null && field.nullable) return null
   switch (field.kind) {
     case "uuid": return key(value, field.name)
@@ -141,7 +139,7 @@ function scalar(field: Field, value: unknown, decoders: Decoders) {
     case "boolean": return booleanValue(value, field.name)
     case "currency": return currency(value, field.name)
     case "decimal":
-      if (!decoders.decimal) invalid(field.name, "缺少小数解码器")
+      if (!decoders?.decimal) invalid(field.name, "缺少小数解码器")
       return decoders.decimal(field, value, field.name)
     case "text": return text(value, field.name, field.maxLength)
     case "version": return int64(value, field.name, 1n)
@@ -149,7 +147,7 @@ function scalar(field: Field, value: unknown, decoders: Decoders) {
     case "timeOnly":
     case "localDateTime":
     case "instant":
-      if (!decoders.calendar) invalid(field.name, "缺少日期时间解码器")
+      if (!decoders?.calendar) invalid(field.name, "缺少日期时间解码器")
       return decoders.calendar(field.kind, value, field.name)
   }
 }
