@@ -1,5 +1,6 @@
 mod assembly;
 mod command;
+pub mod evolution;
 mod input;
 mod model;
 mod query;
@@ -136,11 +137,27 @@ pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, String> {
             diagnostic.code, diagnostic.message
         )
     })?;
+    plan.build_id = digest(&plan)?;
+    Ok(plan)
+}
+
+fn digest(plan: &ApiPlan) -> std::result::Result<String, String> {
     // 以空 buildId 序列化一次，避免标识符参与自身计算。数组顺序即源码顺序。
     let bytes = serde_json::to_vec(&plan).map_err(|e| e.to_string())?;
     use std::fmt::Write;
+    let mut id = String::new();
     for byte in Sha256::digest(bytes) {
-        write!(plan.build_id, "{byte:02x}").map_err(|e| e.to_string())?;
+        write!(id, "{byte:02x}").map_err(|e| e.to_string())?;
     }
+    Ok(id)
+}
+
+pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
+    let mut plan: ApiPlan = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let id = std::mem::take(&mut plan.build_id);
+    if digest(&plan)? != id {
+        return Err("计划与 buildId 不匹配，不能用于比较".into());
+    }
+    plan.build_id = id;
     Ok(plan)
 }

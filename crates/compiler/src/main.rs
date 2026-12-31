@@ -1,12 +1,32 @@
 use std::{
     env,
+    fs::File,
     io::Read,
     path::Path,
     process::{Command, ExitCode, Stdio},
 };
 
+fn read_plan(path: &std::ffi::OsStr) -> Result<nowui_ir::ApiPlan, String> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err("计划超出 16 MiB 预算".into());
+    }
+    nowui_compiler::read_plan(&bytes)
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.len() == 3 && args[0] == "diff" {
+        let before = read_plan(&args[1])?;
+        let after = read_plan(&args[2])?;
+        let result = nowui_compiler::evolution::compare(&before, &after);
+        return serde_json::to_writer(std::io::stdout().lock(), &result).map_err(|e| e.to_string());
+    }
     if args.len() == 1 && args[0] == "check" {
         let mut input = Vec::new();
         std::io::stdin()

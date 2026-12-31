@@ -1,0 +1,290 @@
+//! 比较已校验的两版计划，只说明可见差异和需要复核的操作。
+//! 上版缺失不能证明首次创建，本版缺失不能证明可以删除物理数据。
+use nowui_ir::{Action, ApiPlan, FieldKind, FieldRef, Model, SourceSpan};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Evolution {
+    pub previous_build_id: String,
+    pub build_id: String,
+    pub changes: Vec<Change>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    pub entity: &'static str,
+    pub id: String,
+    pub aspect: &'static str,
+    pub before: Value,
+    pub after: Value,
+    pub before_span: Option<SourceSpan>,
+    pub after_span: Option<SourceSpan>,
+    pub operation_ids: Vec<String>,
+}
+
+#[derive(Default)]
+struct Item {
+    span: Option<SourceSpan>,
+    properties: BTreeMap<&'static str, Value>,
+    operations: BTreeSet<String>,
+}
+
+type Index = BTreeMap<(&'static str, String), Item>;
+
+fn item<'a>(
+    index: &'a mut Index,
+    entity: &'static str,
+    id: &str,
+    span: &SourceSpan,
+) -> &'a mut Item {
+    let entry = index.entry((entity, id.to_owned())).or_default();
+    entry.span = Some(span.clone());
+    entry.properties.insert("file", json!(span.file));
+    entry
+}
+
+struct Usage<'a> {
+    models: BTreeMap<&'a str, &'a Model>,
+    affected: BTreeMap<&'a str, BTreeSet<String>>,
+}
+
+impl<'a> Usage<'a> {
+    fn field(&mut self, op: &str, model: &str, name: &str) -> &'a str {
+        let model = self.models[model];
+        let field = model
+            .fields
+            .iter()
+            .find(|f| f.name == name)
+            .expect("已校验字段");
+        for id in [&model.id, &field.id] {
+            self.affected.entry(id).or_default().insert(op.to_owned());
+        }
+        &field.id
+    }
+
+    fn reference(&mut self, op: &str, base: &str, source: &FieldRef) -> Value {
+        let key = source.via.as_ref().map(|via| {
+            let foreign = self.field(op, base, via);
+            let primary = self.models[source.model.as_str()]
+                .fields
+                .iter()
+                .find(|f| f.kind == FieldKind::PrimaryKey)
+                .expect("已校验主键");
+            let target = self.field(op, &source.model, &primary.name);
+            json!([foreign, target])
+        });
+        json!({"fieldId":self.field(op, &source.model, &source.field),"join":key})
+    }
+}
+
+fn index(plan: &ApiPlan) -> Index {
+    let mut index = Index::new();
+    let assembly = &plan.assembly;
+    let application = item(
+        &mut index,
+        "application",
+        &assembly.application.id,
+        &assembly.application.span,
+    );
+    application
+        .operations
+        .extend(plan.operations.iter().map(|op| op.id.clone()));
+    application.properties.extend([
+        (
+            "project",
+            json!([
+                assembly.project.id,
+                assembly.project.name,
+                assembly.project.version
+            ]),
+        ),
+        ("sdkAbi", json!([assembly.sdk_version, assembly.sdk_abi])),
+        ("maxRequestBytes", json!(plan.max_request_bytes)),
+    ]);
+    for package in &assembly.modules {
+        let module = index.entry(("module", package.id.clone())).or_default();
+        module.properties.extend([
+            ("name", json!(package.name)),
+            ("version", json!(package.version)),
+            ("manifest", json!(package.manifest)),
+        ]);
+        module.operations.extend(
+            plan.operations
+                .iter()
+                .filter(|op| op.module_id == package.id)
+                .map(|op| op.id.clone()),
+        );
+    }
+    for group in &assembly.groups {
+        for member in &group.members {
+            let op = item(&mut index, "operation", &member.id, &member.declaration);
+            op.operations.insert(member.id.clone());
+            op.properties.extend([
+                ("name", json!(member.name)),
+                ("provider", json!(group.module_id)),
+                ("group", json!(group.name)),
+                ("selected", json!(group.selected_at.is_some())),
+            ]);
+        }
+    }
+
+    let mut usage = Usage {
+        models: plan.models.iter().map(|m| (m.name.as_str(), m)).collect(),
+        affected: BTreeMap::new(),
+    };
+    for operation in &plan.operations {
+        let op = &operation.id;
+        let entry = item(&mut index, "operation", op, &operation.span);
+        match &operation.action {
+            Action::Query(query) => {
+                let base = &query.model;
+                let mut column = |source: &FieldRef| usage.reference(op, base, source);
+                let filters: Vec<_> = query
+                    .filters
+                    .iter()
+                    .map(|f| {
+                        json!({
+                            "input": f.input, "operator": f.operator, "source": column(&f.field)
+                        })
+                    })
+                    .collect();
+                let output: Vec<_> = query
+                    .projection
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "name":p.name, "source":column(&p.field)
+                        })
+                    })
+                    .collect();
+                let order: Vec<_> = query
+                    .order_by
+                    .iter()
+                    .map(|s| {
+                        json!({
+                            "direction":s.direction, "source":column(&s.field)
+                        })
+                    })
+                    .collect();
+                entry.properties.extend([
+                    ("kind", json!("query")),
+                    ("model", json!(usage.models[base.as_str()].id)),
+                    (
+                        "input",
+                        json!(query.filters.iter().map(|f| &f.input).collect::<Vec<_>>()),
+                    ),
+                    ("output", json!(output)),
+                    ("filter", json!(filters)),
+                    ("order", json!(order)),
+                    ("defaultPageSize", json!(query.page.default_page_size)),
+                    ("maxPageSize", json!(query.page.max_page_size)),
+                ]);
+            }
+            Action::Command(command) => {
+                let base = &command.model;
+                let mut assignment = |a: &nowui_ir::Assignment| json!({"input":a.input, "fieldId":usage.field(op, base, &a.field)});
+                let guard = json!([assignment(&command.key), assignment(&command.version)]);
+                let write: Vec<_> = command.set.iter().map(assignment).collect();
+                entry.properties.extend([
+                    ("kind", json!("command")), ("model", json!(usage.models[base.as_str()].id)),
+                    ("input", json!({"items":command.items,"required":[command.key.input,command.version.input],
+                        "optional":command.set.iter().map(|a| &a.input).collect::<Vec<_>>()})),
+                    ("limits", json!([command.min_items, command.max_items])),
+                    ("guard", guard), ("write", json!(write)), ("recovery", json!(command.recovery)),
+                ]);
+            }
+        }
+    }
+
+    for model in &plan.models {
+        let entry = item(&mut index, "model", &model.id, &model.span);
+        entry.operations = usage.affected.remove(model.id.as_str()).unwrap_or_default();
+        entry.properties.extend([
+            ("name", json!(model.name)),
+            ("table", json!(model.table)),
+            ("provider", json!(model.module_id)),
+        ]);
+        for field in &model.fields {
+            let entry = item(&mut index, "field", &field.id, &field.span);
+            entry.operations = usage.affected.remove(field.id.as_str()).unwrap_or_default();
+            entry.properties.extend([
+                ("name", json!(field.name)),
+                ("column", json!(field.column)),
+                ("model", json!(model.id)),
+                ("kind", json!(field.kind)),
+                ("nullable", json!(field.nullable)),
+                ("default", json!(field.default)),
+                ("min", json!(field.min)),
+                ("maxLength", json!(field.max_length)),
+                (
+                    "references",
+                    json!(
+                        field
+                            .references
+                            .as_ref()
+                            .map(|name| &usage.models[name.as_str()].id)
+                    ),
+                ),
+            ]);
+        }
+    }
+    index
+}
+
+pub fn compare(previous: &ApiPlan, next: &ApiPlan) -> Evolution {
+    let before = index(previous);
+    let after = index(next);
+    let mut changes = Vec::new();
+    for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+        let old = before.get(key);
+        let new = after.get(key);
+        let affected: BTreeSet<_> = old
+            .into_iter()
+            .chain(new)
+            .flat_map(|i| &i.operations)
+            .cloned()
+            .collect();
+        let mut record = |aspect, before, after| {
+            changes.push(Change {
+                entity: key.0,
+                id: key.1.clone(),
+                aspect,
+                before,
+                after,
+                before_span: old.and_then(|i| i.span.clone()),
+                after_span: new.and_then(|i| i.span.clone()),
+                operation_ids: affected.iter().cloned().collect(),
+            })
+        };
+        let (Some(old), Some(new)) = (old, new) else {
+            record(
+                "presence",
+                json!(old.map(|i| &i.properties)),
+                json!(new.map(|i| &i.properties)),
+            );
+            continue;
+        };
+        let aspects: BTreeSet<_> = old
+            .properties
+            .keys()
+            .chain(new.properties.keys())
+            .copied()
+            .collect();
+        for aspect in aspects {
+            let previous = old.properties.get(aspect);
+            let current = new.properties.get(aspect);
+            if previous != current {
+                record(aspect, json!(previous), json!(current));
+            }
+        }
+    }
+    Evolution {
+        previous_build_id: previous.build_id.clone(),
+        build_id: next.build_id.clone(),
+        changes,
+    }
+}
