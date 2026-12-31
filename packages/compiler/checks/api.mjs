@@ -1919,6 +1919,113 @@ test("分页公开形状未变时，关联两端换身份或筛选条件变化�
   assert.deepEqual(changes().map(change => change.aspect), ["filter"])
 })
 
+// 两个角色引用同一列，原有筛选和排序仍沿非空外键。
+function pageWithBackup(t) {
+  const copy = copyProject(t)
+  const dir = join(copy, "modules/inventory")
+  const item = join(dir, "model/item.ts")
+  const group = join(dir, "model/group.ts")
+  const row = join(dir, "api/web/item/response/list-row.ts")
+  const backupId = "ab3ac8ca-e72a-41e8-8292-81e731be2c66"
+  const key = "backupId: Field.reference(() => Group)"
+  const model = readFileSync(item, "utf8").replace("Model({", `Model({
+  /** @nowuiId ${backupId} */
+  ${key},`)
+  const response = readFileSync(row, "utf8").replace("export class", `
+export const backupName = Field.via(Item.fields.backupId, Group.fields.groupName)
+const backupPath = Field.via(Item.fields.backupId, Group.fields.treePath)
+export class`).replace("  groupName,", "  groupName, backupName, backupPath,")
+  writeFileSync(group, readFileSync(group, "utf8").replace("maxLength: 512", "maxLength: 512, nullable: true"))
+  writeFileSync(row, response)
+  writeFileSync(item, model.replace(key, "backupId: Field.reference(() => Group, { nullable: true })"))
+  return { copy, dir, item, model, backupId }
+}
+
+test("分页按各自外键角色推导可空性，目标可空时仍能识别外键读取要求", t => {
+  const { copy, item, model, backupId } = pageWithBackup(t)
+  const optional = plan(copy)
+  const output = [...page.output, "list.backupName", "list.backupPath"]
+  candidate(t, optional, approval(optional, [{ ...page, output }]), /非空外键/)
+  const group = optional.models.find(m => m.name === "Group")
+  const target = group.fields.find(f => f.name === "groupName")
+  assert.equal(target.nullable, false)
+  writeFileSync(item, model)
+  const delta = changes(copy, plan(copy), optional)
+  assert.deepEqual(delta.map(c => c.aspect), ["nullable", "output"])
+  const [field, result] = delta
+  assert.equal(field.id, backupId)
+  assert.deepEqual(field.operationIds, [page.operationId])
+  const source = (fields, name) => fields.find(p => p.name === name).source
+  const original = source(result.after, "groupName")
+  assert.equal(original.nullable, false)
+  assert.notEqual(original.join[0], backupId)
+  assert.equal(source(result.after, "backupName").fieldId, target.id)
+  for (const [name, nullable] of [["backupName", false], ["backupPath", true]]) {
+    const prior = source(result.before, name)
+    const backup = source(result.after, name)
+    assert.equal(prior.nullable, nullable)
+    assert.deepEqual(backup, { ...prior, nullable: true, requiredReadKeyId: backupId })
+    assert.deepEqual(backup.join, [backupId, group.fields.find(f => f.kind === "primaryKey").id])
+  }
+})
+
+test("可空关联只作展示，重读计划拒绝错角色、错目标和丢失的关联", async t => {
+  const { copy } = pageWithBackup(t)
+  const baseline = plan(copy)
+  for (const [patch, reason] of [
+    [{ via: "itemId" }, /关联键/],
+    [{ via: null }, /跨模型/],
+    [{ model: "Item", field: "itemName" }, /关联键/],
+  ]) {
+    const next = structuredClone(baseline)
+    const op = next.operations.find(o => o.id === page.operationId)
+    Object.assign(op.action.projection.find(p => p.name === "backupName").field, patch)
+    next.buildId = createHash("sha256").update(JSON.stringify({ ...next, buildId: "" })).digest("hex")
+    const result = diff(copy, baseline, next)
+    assert.equal(result.status, 2)
+    assert.equal(result.stdout, "")
+    assert.match(result.stderr, reason)
+  }
+  const file = baseline.operations.find(o => o.id === page.operationId).span.file
+  const path = resolve(copy, file)
+  const source = readFileSync(path, "utf8").replace("groupName, ItemWebListRow", "groupName, backupName, ItemWebListRow")
+  await using editor = new Compiler({ tsconfig: join(copy, "tsconfig.json"), entry: "src/main.ts" })
+  assert.deepEqual((await editor.analyze({ revision: "display" })).diagnostics, [])
+  for (const [old, replacement, reason] of [
+    ["groupName).includes(name)", "backupName) === name", /可空外键筛选/],
+    ['groupName), "asc"', 'backupName), "asc"', /关联排序/],
+  ]) {
+    const text = source.replace(old, replacement)
+    const { diagnostics } = await editor.analyze({ revision: replacement, edits: [{ file, text }] })
+    writeFileSync(path, text)
+    const [error] = failure(copy, "source").diagnostics
+    assert.deepEqual(error.span, diagnostics[0].span)
+    assert.match(error.message, reason)
+    assert.equal(text.slice(error.span.start, error.span.end), "backupName")
+  }
+})
+
+test("父子创建与集合更新不能借用可空展示外键", t => {
+  const copy = copyProject(t, ["apps/writes"])
+  const project = join(copy, "apps/writes")
+  const before = plan(project)
+  const file = join(copy, "modules/inventory/model/item.ts")
+  const source = readFileSync(file, "utf8")
+  writeFileSync(file, source.replace("Field.reference(() => Group)", "Field.reference(() => Group, { nullable: false })"))
+  assert.match(failure(project, "source").diagnostics[0].message, /非空外键请省略/)
+  writeFileSync(file, source.replace("Field.reference(() => Group)", "Field.reference(() => Group, { nullable: true })"))
+  const [error] = failure(project, "source").diagnostics
+  assert.match(error.message, /非空外键/)
+  assert.deepEqual(error.span, before.operations[0].action.foreignKey.span)
+
+  const { dir, copy: update } = pageWithBackup(t)
+  for (const file of ["update.ts", "request/update.ts"]) {
+    const path = join(dir, "api/web/item", file)
+    writeFileSync(path, readFileSync(path, "utf8").replaceAll("memo", "backupId"))
+  }
+  assert.match(failure(update, "source").diagnostics[0].message, /禁止写入.*外键/)
+})
+
 function existsProject(t) {
   const copy = copyProject(t, ["apps/exists"])
   const project = join(copy, "apps/exists")

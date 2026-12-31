@@ -116,6 +116,7 @@ function modelField(reader: Reader, members: Properties, name: string, node: ts.
       check(args.length === 1 || args.length === 2, value, "外键需要目标模型函数和可选的可空性声明")
       const target = arrow(args[0]!, 0)
       const nullable = allowsNull(options(args[1], ["nullable"]))
+      if (args[1]) check(nullable, args[1], "非空外键请省略第二个参数，可空外键请声明 nullable: true")
       return { ...field, kind: "reference", references: reader.bindings.local(target.body), nullable }
     }
     case "Field.text": {
