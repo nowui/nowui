@@ -535,6 +535,80 @@ test("分组错误重复或冒用框架码时，Lint 保留正式编译器的原
   }
 })
 
+test("游标候选按完整路径区分父子同名字段、汇总、主游标和每组预览", async () => {
+  await using copy = await mkdtempDisposable(join(target, "cursor-"))
+  const inventory = copyInventory(copy.path, "src")
+  const operationId = "b80dc843-59db-40b1-b014-f06ae8c4f14e"
+  const selection = { operationId, input: ["cursor", "pageSize"], output: [
+    "list.groupId", "list.name", "list.itemCount", "list.totalQuantity", "list.items.itemId",
+    "list.items.name", "list.items.quantity", "list.hasMore", "next",
+  ] }
+  const scope = { providerApplicationId: "56b63028-5843-4364-9722-868ea9dba1fd",
+    consumerProjectId: randomUUID(), target: "web", operations: [selection] }
+  const [file, approved, actual] = ["plan", "scope", "candidate"].map(name => join(copy.path, name + ".json"))
+  function project(plan) {
+    const { buildId, revision } = plan
+    writeFileSync(file, JSON.stringify(plan))
+    writeFileSync(approved, JSON.stringify({ ...scope, buildId }))
+    writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+    const check = lintCandidate(file, approved, actual, 0)
+    const { candidateId, consumerProjectId, target } = check.candidate
+    const [op] = new ApiGraph(plan, check).query({ revision, buildId, roots: [{ operationId }],
+      candidate: { candidateId, consumerProjectId, target } }).results
+    return { op, check }
+  }
+  const plan = compile(copy.path)
+  const { op, check } = project(plan)
+  const { input, output, contract } = op.candidate
+  assert.equal(op.execution.reason, "no-trace-requested")
+  assert.deepEqual(input.map(p => p.path), selection.input)
+  assert.deepEqual(output.map(p => p.path), selection.output)
+  assert.deepEqual(contract.errors, [...queryErrors, "INCOMPLETE_GROUP"])
+  assert.ok(!("recovery" in contract))
+  const link = name => output.find(p => p.path === name)
+  const source = name => op.uses.find(use => use.path === link(name).source)
+  assert.equal(source("list.name").field.name, "groupName")
+  assert.equal(source("list.items.name").field.name, "itemName")
+  assert.equal(source("list.items.quantity").field.id, source("list.totalQuantity").field.id)
+  assert.equal(source("list.totalQuantity").role, "aggregate")
+  assert.equal(source("list.items.quantity").role, "read")
+  for (const page of [...input, link("next")]) {
+    assert.equal(page.source, "action.page")
+    assert.deepEqual(page.span, op.paging.span)
+  }
+  assert.deepEqual(link("list.itemCount").span, op.grouped.aggregate.span)
+  assert.deepEqual(link("list.hasMore").span, op.grouped.preview.span)
+  assert.equal(contract.output.preview.maxItems, 2)
+  assert.equal(contract.output.maxItems, 100)
+  for (const change of [
+    c => c.input.kind = "page",
+    c => c.output.preview.maxItems++,
+    c => c.output.preview.fields[1].fieldId = source("list.name").field.id,
+    c => c.output.count.min = "0",
+    c => c.output.sum.min = "1",
+    c => c.output.hasMore.nullable = true,
+    c => c.output.next.nullable = false,
+    c => c.errors.pop(),
+    c => c.errors[7] = "CONFLICT",
+    (_, a) => a.output[5] = "list.name",
+  ]) {
+    const altered = structuredClone(check)
+    change(altered.candidate.operations[0], altered.approval.operations[0])
+    altered.evidenceId = digest([plan, altered.approval, altered.candidate])
+    assert.throws(() => new ApiGraph(plan, altered), /候选/)
+  }
+  const row = join(inventory, "api/web/group/response/list-row.ts")
+  const list = join(inventory, "api/web/group/list.ts")
+  writeFileSync(row, read(row).replace("previewSize = 2", "previewSize = 3"))
+  writeFileSync(list, read(list).replaceAll("INCOMPLETE_GROUP", "PARTIAL_RESULT"))
+  const next = compile(copy.path)
+  assert.throws(() => new ApiGraph(next, check), /证据已变化/)
+  const changed = project(next).op.candidate.contract
+  assert.equal(changed.output.preview.maxItems, 3)
+  assert.deepEqual(changed.errors, [...queryErrors, "PARTIAL_RESULT"])
+  assert.deepEqual(changed.output.next, contract.output.next)
+})
+
 test("全局前几组的排序复用同一合计与键，计数只追溯通过筛选的贡献行", () => {
   const root = join(sample, "apps/totals")
   const plan = compile(root)

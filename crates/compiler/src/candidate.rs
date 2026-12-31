@@ -181,6 +181,9 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
             Action::Query(q) if op.service_calls.is_empty() => {
                 contract::page(plan, op, q, selection)?
             }
+            Action::GroupedQuery(q) if op.service_calls.is_empty() => {
+                contract::cursor(plan, op, q, selection)?
+            }
             Action::AggregateQuery(_) => {
                 return Err("分组限量查询尚未核准客户端交付范围".into());
             }
@@ -196,7 +199,11 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
                 }
                 contract::update(plan, op, command, selection)?
             }
-            _ => return Err("当前候选只支持有界读取、普通分页查询和明确批准的普通集合更新".into()),
+            _ => {
+                return Err(
+                    "当前候选只支持有界读取、普通分页、分组游标查询和明确批准的普通集合更新".into(),
+                );
+            }
         };
         operations.push(operation);
     }

@@ -91,7 +91,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
   --query '{"revision":"输入版本","buildId":"构建标识","candidate":{"consumerProjectId":"消费工程身份","target":"web","candidateId":"候选标识"},"roots":[{"operationId":"根查询身份"}]}'
 ```
 
-- `candidate.contract` 按根操作保留种类、输入、输出和有序错误清单。查询只有七项通用错误，省略 `recovery`。普通命令明确给出 `recovery: null`，在七项之后追加 `CONFLICT` 和 `COMMIT_UNKNOWN`。同一候选的各项独立核对。
+- `candidate.contract` 按根操作保留种类、输入、输出和有序错误清单。查询省略 `recovery`，沿用七项通用错误，分组游标查询另追加本操作声明的缺组错误。普通命令明确给出 `recovery: null`，在七项之后追加 `CONFLICT` 和 `COMMIT_UNKNOWN`。同一候选的各项独立核对。
 - 分页上下限、缺省值、偏移限制和 total 的约束直接取自正式合同。筛选值为 false 仍是传入值。实际是否用于某条 SQL 另查该次执行的 conditionIndexes。
 - 输出别名沿 `candidate.output[].source` 查同版投影和原字段。整数和布尔值的类型、可空性必须一致。整数投影保留有效下限，只有上限低于安全整数上界时才带 `max`。漏掉限制或夹带创建默认值都会阻断关联。
 - 枚举按来源模型和字段身份核对全部键。候选用 UTF-8 字节序排列，保留大小写和 Unicode 原文。只改声明顺序时公开值域不变，新构建仍须重新核准。增删键后不能沿用旧候选，旧数据、任务和消费者的影响须另查。
@@ -102,8 +102,15 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
 - 系统时间只有显式读取时才能作为 `instant` 输出。可从投影的 `reference` 回到读取原行，按模型派生身份区分创建时间和更新时间。写入时的自动维护不授予读取权限。
 - 候选检查透传正式编译器的结构化诊断。源码问题按 `span` 回查，配置错误没有原行时保留 `null`。实际文件与重新生成的候选不一致时报告 `mismatch`。
 - 含条件唯一的模型仅在直接读单表、按真实主键升序限量时核对候选。条件唯一不参与筛选或排序，不能据此推断唯一命中、数据库已保护或采用了索引。
-- `candidate.input` 和 `candidate.output` 按批准路径给出来源。分页参数和总数都指向 action.page。其他 source 对应 `uses[].path`，可核对别名、关联两端、实际筛选和独立排序用途。内部模型、字段及原行只供获准的构建侧核查，不能交给客户端。
+- `candidate.input` 和 `candidate.output` 按批准路径给出来源。分页参数和总数都指向 `action.page`。直接投影的 source 对应 `uses[].path`，可核对别名、关联两端、实际筛选和独立排序用途。内部模型、字段及原行只供获准的构建侧核查，不能交给客户端。
 - `candidate-only` 只说明该候选与指定范围一致。核对摘要不能证明批准方身份、实际发布、用户授权、调用或送达。请从可信来源取得检查文件。候选查询不接收执行记录或核验报告。
+
+### 分组游标查询
+
+- 可省略的 `cursor`、`pageSize` 和必有的 `next` 追到父页 `action.page`。首屏省略游标，空页和末页的 `next` 为 null。客户端原样传递游标，由服务端核准。
+- 按完整路径核对父行与预览的每个公开字段，例如 `list.name` 和 `list.items.name` 分别追到各自投影。批准数组名不能代替批准数组内的字段。
+- 计数来自 `action.aggregate` 的合格行集合，合计沿 `action.aggregate.sum` 查字段。组内后续标志追到 `action.preview`。预览长度取计数与每组上限的较小值，计数超过上限时组内仍有更多。该标志不能判断父页是否结束。
+- 计划只有执行点时，`span` 保留该执行点。候选核对不证明某次响应的计数、预览或续读结果正确。
 
 ### 普通更新的离线合同
 

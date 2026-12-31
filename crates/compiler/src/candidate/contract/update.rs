@@ -1,7 +1,7 @@
 //! 仅提取已批准的普通集合更新合同。实际授权和提交状态必须由执行端核实。
 use super::{
-    Contract, Field, Input, InputField, Kind, Output, Selection, contract, direct_fields,
-    public_name, public_value, reject_conditional_keys,
+    Contract, Field, Input, InputField, Kind, Output, Selection, approved_output, contract,
+    direct_fields, public_name, public_value, reject_conditional_keys,
 };
 use crate::{command, service};
 use nowui_ir::{ApiPlan, Command, FieldKind, Model, Operation};
@@ -108,7 +108,9 @@ pub(in crate::candidate) fn update<'a>(
         Some(result) => Output::List {
             name: &result.name,
             max_items: update.max_items,
-            fields: direct_fields(model, &result.projection, &result.name, scope)?,
+            fields: approved_output(scope, |paths| {
+                direct_fields(model, &result.projection, &result.name, paths)
+            })?,
         },
     };
     Ok(contract(

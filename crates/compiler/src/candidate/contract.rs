@@ -7,8 +7,10 @@ use nowui_ir::{
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
+mod cursor;
 mod page;
 mod update;
+pub(super) use cursor::cursor;
 pub(super) use page::page;
 pub(super) use update::update;
 
@@ -21,7 +23,7 @@ pub(crate) struct Contract<'a> {
     kind: Kind,
     input: Input<'a>,
     output: Output<'a>,
-    errors: Vec<&'static str>,
+    errors: Vec<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -50,6 +52,11 @@ enum Input<'a> {
         max_items: u32,
     },
     Page(page::PageInput<'a>),
+    CursorPage {
+        min_page_size: u32,
+        default_page_size: u32,
+        max_page_size: u32,
+    },
     BatchUpdate {
         name: &'a str,
         min_items: u32,
@@ -81,6 +88,7 @@ enum Output<'a> {
         fields: Vec<Field<'a>>,
         total: Field<'a>,
     },
+    CursorPage(Box<cursor::CursorOutput<'a>>),
 }
 
 #[derive(Serialize)]
@@ -202,22 +210,30 @@ fn text_length(field: &nowui_ir::Field) -> Result<u32, String> {
         .ok_or("缺少可核实的文本长度上限".into())
 }
 
+// 一次核完所有输出路径，父行与预览各自消费对应的完整路径。
+fn approved_output<T>(
+    scope: &Selection,
+    select: impl FnOnce(&mut HashSet<&str>) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut paths: HashSet<_> = scope.output.iter().map(String::as_str).collect();
+    if paths.len() != scope.output.len() {
+        return Err("批准的输出路径重复".into());
+    }
+    let output = select(&mut paths)?;
+    if !paths.is_empty() {
+        return Err("批准范围含合同未声明的输出路径".into());
+    }
+    Ok(output)
+}
+
 fn fields<'a>(
     projection: &'a [Projection],
     result: &str,
-    scope: &Selection,
-    total: bool,
+    paths: &mut HashSet<&str>,
     resolve: impl Fn(&FieldRef) -> Result<&'a nowui_ir::Field, String>,
 ) -> Result<Vec<Field<'a>>, String> {
-    let mut paths: HashSet<_> = scope.output.iter().map(String::as_str).collect();
-    if !(1..=32).contains(&projection.len())
-        || paths.len() != scope.output.len()
-        || !public_name(result)
-    {
-        return Err("请核对公开结果名和获准输出，不能缺失或重复".into());
-    }
-    if total && !paths.remove("total") {
-        return Err("分页批准范围缺少 total".into());
+    if !(1..=32).contains(&projection.len()) {
+        return Err("结果投影需要 1 至 32 个字段".into());
     }
     // 币种可以声明在金额之后。先核准每列来源，再按原字段身份找到唯一公开名。
     let mut sources = Vec::with_capacity(projection.len());
@@ -251,10 +267,6 @@ fn fields<'a>(
         }
         sources.push((name, field));
     }
-    if !paths.is_empty() {
-        return Err("批准范围含合同未声明的输出路径".into());
-    }
-
     let mut fields = Vec::with_capacity(sources.len());
     for (name, field) in sources {
         let value = public_value(field, &currencies, None)
@@ -381,7 +393,9 @@ pub(super) fn bounded<'a>(
         _ => return Err("查询上限与响应合同不一致".into()),
     }
     let name = &query.result;
-    let fields = direct_fields(model, &query.projection, name, scope)?;
+    let fields = approved_output(scope, |paths| {
+        direct_fields(model, &query.projection, name, paths)
+    })?;
     let output = match max_items {
         Some(max_items) => Output::List {
             name,
@@ -397,9 +411,12 @@ fn direct_fields<'a>(
     model: &'a Model,
     projection: &'a [Projection],
     name: &str,
-    scope: &Selection,
+    paths: &mut HashSet<&str>,
 ) -> Result<Vec<Field<'a>>, String> {
-    fields(projection, name, scope, false, |source| {
+    if !public_name(name) {
+        return Err("公开结果名不安全".into());
+    }
+    fields(projection, name, paths, |source| {
         if source.model != model.name || source.via.is_some() {
             return Err("只支持同一模型的直接投影".into());
         }
