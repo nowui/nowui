@@ -499,6 +499,19 @@ test("独立写入应用从按原项展开和返回位置查到生成键，删�
   const defaults = insert.uses.filter(use => use.input?.optional).map(use => use.field.createDefault)
   assert.deepEqual(defaults, [true, null])
   assert.deepEqual(deletion.uses.map(use => use.role), ["key", "version"])
+  assert.equal(deletion.systemWrites, undefined)
+  for (const [stage, part] of [["insertParent", insert.creation.parent], ["insertChild", insert.creation.child]]) {
+    const writes = insert.systemWrites.filter(w => w.stage === stage)
+    assert.deepEqual(writes.map(w => w.field.kind), ["version", "createdAt", "updatedAt"])
+    const sites = query(plan, ...writes.map(({ field }) => ({ modelId: part.model.id, fieldId: field.id }))).results
+    for (const [i, write] of writes.entries()) {
+      assert.deepEqual(write.execute, part.execute)
+      assert.equal(write.field.id, part.model.id + "/" + write.field.kind)
+      const maintenance = sites[i].systemSites.filter(site => site.role === "systemWrite")
+      assert.deepEqual(maintenance.map(site => site.write), [write])
+    }
+  }
+  assert.ok(insert.uses.every(use => !use.field.system))
   for (const use of [...insert.uses, ...deletion.uses]) {
     const { file, start, end } = use.span
     assert.ok(read(join(root, file)).slice(start, end).trim())
@@ -530,8 +543,9 @@ test("普通小数保留位数，两笔金额按同一币种查投影别名、�
   const [result, command] = lookup(...["boundedQuery", "command"].map(kind =>
     ({ operationId: plan.operations.find(op => op.action.kind === kind).id })))
   const reads = result.uses.filter(use => use.role === "read")
-  assert.deepEqual(reads.map(use => use.output), ["sampleId", "fraction", "price", "unit", "secondPrice", "version"])
-  const [key, fraction, price, unit, second, version] = reads
+  assert.deepEqual(reads.map(use => use.output),
+    ["sampleId", "fraction", "price", "unit", "secondPrice", "version", "createdAt", "updatedAt"])
+  const [key, fraction, price, unit, second, version, created, updated] = reads
   assert.deepEqual(fraction.field.decimal, { precision: 6, scale: 6 })
   assert.ok(!("currencyPaths" in fraction))
   assert.equal(snippet(unit.reference), "currencyCode")
@@ -544,6 +558,20 @@ test("普通小数保留位数，两笔金额按同一币种查投影别名、�
   ])
   assert.equal(snippet(codeWrite.input.span), "item.currencyCode")
   const modelId = price.field.modelId
+  assert.deepEqual(command.systemWrites.map(w => w.field.id), [version.field.id, updated.field.id])
+  for (const use of [created, updated]) {
+    const { field } = use
+    assert.equal(field.id, modelId + "/" + use.output)
+    assert.deepEqual(field.system, { readOnly: true, valueKind: "instant" })
+    assert.deepEqual(field.span, result.origin.model.span)
+    assert.equal(snippet(use.reference), field.name)
+    assert.equal(use.permission, "read")
+    const [column, source] = lookup({ modelId, fieldId: field.id }, { span: use.reference })
+    assert.deepEqual(source.sites.find(site => site.role === "use").use, use)
+    assert.deepEqual(column.systemSites.filter(site => site.use).map(site => site.use), [use])
+    const writes = column.systemSites.filter(site => site.role === "systemWrite")
+    assert.deepEqual(writes.map(site => site.write.execute), use === updated ? [command.origin.execute] : [])
+  }
   const [code] = lookup({ modelId, fieldId: unit.field.id })
   assert.deepEqual(code.currencyBindings.map(b => b.amount.id), [price.field.id, second.field.id])
   assert.notDeepEqual(price.field.decimal.currency.span, second.field.decimal.currency.span)
@@ -575,6 +603,17 @@ test("普通小数保留位数，两笔金额按同一币种查投影别名、�
   }
   assert.equal(result.execution.reason, "no-trace-requested")
   assert.equal(command.execution.reason, "no-trace-requested")
+  // 篡改同一份正式计划，确认不能按字段拼写、同一个模型位置或时间值冒充旧版本。
+  const reject = (change, reason) => {
+    const altered = structuredClone(plan)
+    change(altered.models[0], altered.operations.find(op => op.action.kind === "command").action)
+    assert.throws(() => new ApiGraph(altered), reason)
+  }
+  reject(m => m.fields.at(-1).id = "another/updatedAt", /系统字段/)
+  reject(m => m.fields.at(-2).span = key.field.span, /系统字段/)
+  reject(m => m.fields[0].column = "created_at", /系统字段/)
+  reject((m, action) => action.version.field = "updatedAt", /旧版本/)
+  reject((m, action) => action.set[0].field = "createdAt", /系统字段/)
 })
 
 test("日期、钟点和本地日期时间沿读取投影各自回到原声明", () => {

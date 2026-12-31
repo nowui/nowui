@@ -6,6 +6,7 @@ type Model = ReturnType<typeof model>
 function field(owner: Model, name: unknown) {
   const found = owner.fields.get(text(name))
   if (!found) throw new Error("创建计划引用了不存在的字段")
+  if (found.system) throw new Error("创建不能给系统字段赋值")
   return found
 }
 

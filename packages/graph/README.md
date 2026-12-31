@@ -142,6 +142,14 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - 派生值的 `keySource` 指向父项下标和生成主键的字段身份。路径已核实且没有对应语句时为 not-executed。没有路径依据时报告缺口。
 - `matched` 为 true 表示该项已核对。只有完整返回的行都已核对，才能把其余项标为 false。驱动未读完或核对中断时，未确认的项为 null。命中后可能整批回滚，提交未知时不重发。
 
+### 从系统字段查维护和读取位置
+
+每个模型末尾的 `version`、`createdAt`、`updatedAt` 共用模型声明的源码位置。用 `modelId` 和计划里的 `fieldId` 查单列，沿 `systemSites` 回到投影、旧版本匹配或系统维护位置。`field.system` 标出只读属性和取值类型。两列时间均为非空 UTC 瞬时，传输保留六位微秒。读取每列分别需要 read 权限。
+
+操作的 `systemWrites` 描述计划要求。父项和子项创建时分别初始化版本，两列时间取同一可信时刻。更新用旧版本匹配，同一条语句维护版本和 `updatedAt`，保留 `createdAt`。时间不能代替版本，时钟也不保证严格递增。
+
+系统维护列不计入用户提交列或创建默认值。沿原项查实际更新和事务终态，列值是否按约定生成、保留或回滚还要核对同版状态快照。旧表补列另需历史来源和回填依据。
+
 ## 从分组结果核对查询工作量
 
 用分组操作的永久身份查询。沿 `grouped.sites.result` 查结果映射，沿 `lookupTotal` 与 `lookupPreview` 查按键取值。用这些 span 反查时，`use` 标出条件、投影、关联键、汇总与排序的源码位置，stages 标出每次使用所属的读取阶段。计数来自合格行集合，求和另有列来源。每组的 limit、itemsName 和 hasMoreName 来自预览声明，独立于父页游标。

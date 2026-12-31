@@ -4,6 +4,7 @@ import { aggregateQuery, childScope, grouped } from "./grouped.js"
 import { creation } from "./creation.js"
 import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
 import { keyGroups, type KeyGroup } from "./keys.js"
+import { systemFields, type SystemWrite } from "./system-fields.js"
 
 export interface FieldOrigin extends Declaration {
   moduleId: string
@@ -13,6 +14,7 @@ export interface FieldOrigin extends Declaration {
   kind: string
   nullable: boolean
   references: string | null
+  system?: { readOnly: true; valueKind: "instant" | "int64" }
   targetKey?: { modelId: string; fieldId: string }
   decimal?: DecimalSpec
   createDefault?: null | boolean
@@ -25,8 +27,12 @@ export interface EnumValue {
   span: SourceSpan
 }
 
+export type FieldSite =
+  | { role: "use"; operation: OperationOrigin; use: ApiUse }
+  | { role: "systemWrite"; operation: OperationOrigin; write: SystemWrite }
+
 interface FieldDetails {
-  items: (FieldOrigin | EnumValue | KeyGroup | CurrencyBinding)[]
+  items: (FieldOrigin | EnumValue | KeyGroup | CurrencyBinding | FieldSite)[]
   enumValues?: Map<string, EnumValue>
 }
 
@@ -78,8 +84,8 @@ export interface ApiUse {
   exists?: { index: number; span: SourceSpan; rowModelIds: { parent: string; child: string } }
   conditionIndex?: number
   input?: { name: string; span: SourceSpan; optional?: boolean }
-  /** 集合更新、删除所需的字段用途，不能证明某次请求已获准。 */
-  permission?: "filter" | "write"
+  /** 计划所需的字段用途，不能证明某次请求已获准。 */
+  permission?: "filter" | "write" | "read"
   insert?: "insertParent" | "insertChild"
   keySource?: FieldOrigin
   output?: string
@@ -136,7 +142,9 @@ export function model(value: Record<string, unknown>) {
   const byId = new Map<string, FieldOrigin>()
   const details = new Map<string, FieldDetails>()
   let key: FieldOrigin | undefined
-  for (const item of list(value.fields)) {
+  const declarations = list(value.fields)
+  if (declarations.length < 4 || declarations.length > 64) throw new Error("含主键和三个系统字段的模型须为 4 至 64 列")
+  for (const item of declarations) {
     const data = record(item)
     const field: FieldOrigin = {
       ...declaration(data), moduleId: origin.moduleId, modelId: origin.id, model: origin.name,
@@ -158,6 +166,7 @@ export function model(value: Record<string, unknown>) {
     }
   }
   if (!key) throw new Error("模型缺少主键")
+  const system = systemFields(origin, fields)
   const groups = keyGroups(value, origin.id, byId, key.id)
   // 值域可能跨多页，建索引时排好字段、成员和约束，续读只取本页。
   for (const group of groups) {
@@ -169,7 +178,7 @@ export function model(value: Record<string, unknown>) {
     required(details.get(binding.amount.id)).items.push(binding)
     required(details.get(binding.currency.id)).items.push(binding)
   }
-  return { origin, fields, key, byId, details, keyGroups: groups, currencyBindings: bindings }
+  return { origin, fields, key, byId, details, keyGroups: groups, currencyBindings: bindings, system }
 }
 
 export function required<T>(value: T | undefined): T {
@@ -196,10 +205,15 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   if (kind === "command" || kind === "delete") {
     function assign(raw: unknown, role: "key" | "version" | "write", path: string) {
       const item = record(raw)
+      const field = required(base.fields.get(text(item.field)))
+      if (role === "key" && field.kind !== "primaryKey" || role === "version" && field.kind !== "version") {
+        throw new Error("集合更新和删除须按本模型主键和旧版本匹配")
+      }
+      if (role === "write" && (field.system || field === base.key)) throw new Error("禁止给主键或系统字段赋值")
       uses.push({
         role, path, span: location(item.span), input: { ...input(item), optional: role === "write" },
         permission: role === "write" ? "write" : "filter",
-        field: required(base.fields.get(text(item.field))),
+        field,
       })
     }
     assign(action.key, "key", "action.key")
