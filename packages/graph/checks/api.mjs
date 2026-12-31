@@ -1047,6 +1047,52 @@ test("必须命中的单行查询能从错误声明、响应字段和实际分�
   assert.throws(() => new ApiGraph(plan), /响应字段/)
 })
 
+test("同路径的可空与非空单行候选分别核准结果形状、来源和声明错误", async () => {
+  await using dir = await mkdtempDisposable(join(target, "one-"))
+  const plan = compile(join(sample, "apps/reads"))
+  const { revision, buildId } = plan
+  const file = join(dir.path, "plan.json")
+  const actual = join(dir.path, "candidate.json")
+  writeFileSync(file, JSON.stringify(plan))
+  const singles = plan.operations.filter(o => o.action.bound?.kind === "one")
+  const roots = singles.map(o => ({ operationId: o.id }))
+  for (const name of ["reads", "require"]) {
+    const approved = join(sample, "client", name + "-scope.json")
+    writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+    const check = lintCandidate(file, approved, actual, 0)
+    const { candidateId, consumerProjectId, target } = check.candidate
+    const { results } = new ApiGraph(plan, check).query({ revision, buildId, roots,
+      candidate: { candidateId, consumerProjectId, target } })
+    const op = results.find(r => r.kind === "operation")
+    assert.equal(results.find(r => r.kind === "gap").reason, "operation-not-in-candidate")
+    const { onMissing } = op.bounded
+    const { contract, input, output } = op.candidate
+    assert.equal(!!onMissing, name === "require")
+    assert.equal(op.candidate.status, "candidate-only")
+    assert.equal(op.candidate.consumer, undefined)
+    assert.equal(op.execution.reason, "no-trace-requested")
+    assert.equal(contract.output.kind, onMissing ? "object" : "nullableObject")
+    assert.deepEqual(contract.errors, onMissing ? [...queryErrors, onMissing.code] : queryErrors)
+    assert.deepEqual(input[0].span, op.uses.find(u => u.role === "filter").input.span)
+    for (const path of output) {
+      const use = op.uses.find(u => u.path === path.source)
+      assert.equal(path.path, op.bounded.result + "." + use.output)
+      assert.deepEqual(path.span, use.span)
+    }
+    for (const change of [
+      c => c.output.kind = onMissing ? "nullableObject" : "object",
+      c => c.errors[c.errors.length - 1] = "OTHER_ERROR",
+      c => c.errors.pop(),
+      c => c.output.fields.pop(),
+    ]) {
+      const altered = structuredClone(check)
+      change(altered.candidate.operations.find(c => c.operationId === op.origin.id))
+      altered.evidenceId = digest([plan, altered.approval, altered.candidate])
+      assert.throws(() => new ApiGraph(plan, altered), /可空性|错误合同|缺少/)
+    }
+  }
+})
+
 test("分页按原位置区分必填和可空筛选，语句只证明条件是否采用", async () => {
   await using copy = await mkdtempDisposable(join(target, "filters-"))
   const inventory = copyInventory(copy.path, "apps/reads")
