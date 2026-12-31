@@ -89,7 +89,10 @@ fn compile_module(
                     .expect("已核对来源模块")
                     .required;
                 match &operation.action {
-                    Action::Query(q) => required.push(q.model.clone()),
+                    Action::Query(q) => {
+                        required.push(q.model.clone());
+                        required.extend(q.exists.iter().map(|e| e.foreign_key.model.clone()));
+                    }
                     Action::BoundedQuery(q) => required.push(q.model.clone()),
                     Action::GroupedQuery(q) => {
                         required.extend([q.model.clone(), q.child_model.clone()])

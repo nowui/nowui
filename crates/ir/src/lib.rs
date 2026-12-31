@@ -125,8 +125,21 @@ pub struct Query {
     pub model: String,
     pub projection: Vec<Projection>,
     pub filters: Vec<Filter>,
+    /// 每次 whereExists 单独判断，不能把同一外键上的不同子查询合并。
+    /// 条件编号先排 filters，再依次展开各组 conditions。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exists: Vec<Exists>,
     pub order_by: Vec<OrderBy>,
     pub page: Page,
+}
+
+/// 一组条件须由同一条可见子项满足。外键指向查询模型的主键。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Exists {
+    pub foreign_key: FieldRef,
+    pub conditions: Vec<Condition>,
+    pub span: SourceSpan,
 }
 
 /// 直接字段属于查询模型。关联字段沿查询模型的 via 外键指向 model.field。

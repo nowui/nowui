@@ -5,6 +5,7 @@ mod command;
 mod create;
 pub mod diagnostic;
 pub mod evolution;
+mod exists;
 mod grouped;
 mod input;
 mod model;

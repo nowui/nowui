@@ -1,19 +1,13 @@
 //! 父页、合计和每组预览必须使用同一关联角色及同一可见子集。
 use crate::{
-    Catalog, Result, error, field,
+    Catalog, Result, error,
+    exists::{self, direct},
     input::{self, Computed},
 };
 use nowui_ir::{
-    Aggregate, Comparison, Field, FieldKind, FieldRef, GroupedQuery, MAX_SAFE_INTEGER, Model,
-    OrderBy, Page, PredicateValue, Preview, Projection, SourceSpan,
+    Aggregate, FieldKind, FieldRef, GroupedQuery, Model, OrderBy, Page, Preview, Projection,
+    SourceSpan,
 };
-
-fn direct<'a>(model: &'a Model, source: &FieldRef) -> Result<&'a Field> {
-    if source.model != model.name || source.via.is_some() {
-        return Err(error(&source.span, "需要当前模型的直接字段"));
-    }
-    field(model, &source.field, &source.span)
-}
 
 fn column(model: &Model, source: &input::Column) -> Result<FieldRef> {
     let reference = FieldRef {
@@ -53,38 +47,16 @@ fn order(model: &Model, terms: &[OrderBy], site: &SourceSpan) -> Result<()> {
 }
 
 fn check_child(parent: &Model, child: &Model, q: &input::GroupedQuery) -> Result<()> {
-    let foreign = direct(child, &q.foreign_key)?;
-    if foreign.kind != FieldKind::Reference
-        || foreign.references.as_ref() != Some(&parent.name)
-        || foreign.nullable
-    {
-        return Err(error(
-            &q.foreign_key.span,
-            "关联存在条件需要指向父模型的非空外键",
-        ));
-    }
+    let foreign = exists::check(
+        parent,
+        child,
+        &q.foreign_key,
+        &q.conditions,
+        &q.sites.exists,
+    )?;
     for key in [&q.aggregate_key, &q.preview_key] {
         if direct(child, key)?.id != foreign.id {
             return Err(error(&key.span, "统计和预览必须按入选时的同一外键分组"));
-        }
-    }
-    if q.conditions.is_empty() {
-        return Err(error(&q.sites.exists, "缺少可验证的子项条件"));
-    }
-    for term in &q.conditions {
-        let field = direct(child, &term.field)?;
-        let supported = match (field.kind, term.comparison, term.value) {
-            (FieldKind::Boolean, Comparison::Equal, PredicateValue::Boolean(_)) => true,
-            (FieldKind::Integer, _, PredicateValue::Integer(value)) => {
-                (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&value)
-            }
-            _ => false,
-        };
-        if field.nullable || !supported {
-            return Err(error(
-                &term.span,
-                "条件只支持非空布尔值相等、整数相等和整数大小比较",
-            ));
         }
     }
     order(child, &q.preview_order, &q.preview_span)

@@ -5,6 +5,7 @@ mod bounded;
 mod create;
 mod cursor;
 mod db;
+mod exists;
 mod explain;
 mod grouped;
 mod input;

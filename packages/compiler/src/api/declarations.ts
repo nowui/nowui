@@ -101,7 +101,10 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
   return { ...field, source, optional: false }
 }
 
-function pageOptions(reader: Reader, node: ts.Node) {
+export function pageOptions(reader: Reader, invocation: ts.CallExpression) {
+  const node = invocation.arguments[1]
+  call(invocation, node ? 2 : 1)
+  if (!node) return { span: location(invocation) }
   const options = object(node, ["defaultPageSize", "maxPageSize"])
   const max = options.get("maxPageSize")
   const initial = options.get("defaultPageSize")
@@ -122,10 +125,11 @@ export function readClass(reader: Reader, node: ts.ClassDeclaration) {
   check(ts.isExpressionWithTypeArguments(base) && !base.typeArguments, base, "不支持额外类型参数")
   const invocation = call(base.expression)
   const factory = reader.bindings.sdk(invocation.expression)
-  const settings = invocation.arguments[1]
-  const page = factory === "Request.page" && settings ? pageOptions(reader, settings) : undefined
-  call(invocation, page ? 2 : 1)
+  const page = factory === "Request.page" ? pageOptions(reader, invocation) : undefined
+  if (!page) call(invocation, 1)
   const entries = [...object(invocation.arguments[0]!)]
+  if (page) check(entries.length, invocation, "没有自定义筛选时不能声明空分页请求类",
+    "在操作中直接写 request: Request.page({})，如已配置页长，请保留第二个参数。")
   const name = node.name.text
   const span = location(node.name)
   if (factory === "Model") {

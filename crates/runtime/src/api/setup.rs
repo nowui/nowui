@@ -167,12 +167,26 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
         match &op.action {
             Action::BoundedQuery(q) => validate_bound(action_model(plan, op, &q.model)?, q)?,
             Action::Query(q) => {
+                let parent = action_model(plan, op, &q.model)?;
+                let last = &q.order_by.last().ok_or(Error::Plan)?.field;
                 if !valid_page(&q.page)
                     || !valid_projection(&q.projection, &[])
-                    || !(1..=32).contains(&q.order_by.len())
+                    || q.order_by.len() > 32
+                    || last.via.is_some()
+                    || last.model != parent.name
+                    || last.field != primary_key(parent)?.name
                     || q.filters.len() > 64
                 {
                     return Err(Error::Plan);
+                }
+                // 可选筛选和各次关联存在共用条件预算。每组至少需要一个条件。
+                let mut remaining = 64 - q.filters.len();
+                for predicate in &q.exists {
+                    action_model(plan, op, &predicate.foreign_key.model)?;
+                    if !(1..=remaining).contains(&predicate.conditions.len()) {
+                        return Err(Error::Plan);
+                    }
+                    remaining -= predicate.conditions.len();
                 }
             }
             Action::GroupedQuery(q) => {

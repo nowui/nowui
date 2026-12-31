@@ -1,38 +1,9 @@
 import * as ts from "typescript/ast"
 import { align, emptyPage, indexTotals } from "./alignment.js"
-import { constant, field, key, member, ordered, select, Statements, typedFunction } from "./group-syntax.js"
+import { existence } from "./exists.js"
+import { constant, key, member, ordered, select, Statements, typedFunction } from "./group-syntax.js"
 import { check, location } from "./source.js"
 import { arrow, call, literal, method, object, type Reader } from "./syntax.js"
-
-function conditions(reader: Reader, predicate: ReturnType<typeof typedFunction>) {
-  const pending = [predicate.expression]
-  const terms = []
-  while (pending.length) {
-    const expression = pending.pop()!
-    if (ts.isBinaryExpression(expression)) {
-      const operator = expression.operatorToken.kind
-      if (operator === ts.SyntaxKind.AmpersandAmpersandToken) {
-        pending.push(expression.right, expression.left)
-        continue
-      }
-      check(operator === ts.SyntaxKind.EqualsEqualsEqualsToken || operator === ts.SyntaxKind.GreaterThanToken,
-        expression.operatorToken, "条件只支持严格相等、大于和同一行的逻辑与")
-      const comparison = operator === ts.SyntaxKind.GreaterThanToken ? "greaterThan" : "equal"
-      const value = literal(expression.right)
-      check(typeof value === "number" || typeof value === "boolean", expression.right, "条件只支持整数或布尔常量")
-      terms.push({
-        field: field(reader, expression.left, predicate.parameter, predicate.model),
-        comparison, value, span: location(expression),
-      })
-    } else {
-      terms.push({
-        field: field(reader, expression, predicate.parameter, predicate.model),
-        comparison: "equal", value: true, span: location(expression),
-      })
-    }
-  }
-  return terms
-}
 
 function parentPage(reader: Reader, statement: ts.Statement, input: ts.Identifier) {
   const page = constant(statement)
@@ -42,17 +13,10 @@ function parentPage(reader: Reader, statement: ts.Statement, input: ts.Identifie
   const order = ordered(reader, cursor.receiver)
   const exists = method(order.source, "whereExists", 2)
   const parent = select(reader, exists.receiver)
-  const foreignKey = reader.direct(exists.args[0]!)
-  const callback = exists.args[1]!
-  reader.bindings.local(callback)
-  const fn = reader.bindings.declaration(callback)?.parent
-  check(fn && ts.isFunctionDeclaration(fn), callback, "关联存在条件必须引用具名纯函数")
-  const predicate = typedFunction(reader, fn)
-  reader.bindings.usedFunctions.add(fn)
-  check(predicate.model === foreignKey.model, fn, "关联条件的形参必须是外键所属的子模型")
+  const { predicate, group } = existence(reader, exists)
   return {
-    name: page.name, model: parent.model, header: parent.row, predicate, foreignKey,
-    orderBy: order.bind(parent.model), exists: exists.span, span: cursor.span,
+    name: page.name, model: parent.model, header: parent.row, predicate, group,
+    orderBy: order.bind(parent.model), span: cursor.span,
   }
 }
 
@@ -69,7 +33,7 @@ function keyScope(reader: Reader, collect: ts.Statement, scope: ts.Statement, pa
     expression, "必须同时按页内父键和原关联条件筛选同一子项")
   const includes = method(expression.left, "includes", 1)
   reader.parameter(includes.receiver, ids.name)
-  member(reader, includes.args[0]!, filter.parameter, page.foreignKey.field)
+  member(reader, includes.args[0]!, filter.parameter, page.group.foreignKey.field)
   const test = call(expression.right, 1)
   reader.parameter(test.expression, page.predicate.name)
   reader.parameter(test.arguments[0]!, filter.parameter)
@@ -98,7 +62,7 @@ export function grouped(reader: Reader, input: ts.Identifier, body: ts.Block, re
   const page = parentPage(reader, steps.next(), input)
   emptyPage(reader, steps.next(), page.name)
   const scope = keyScope(reader, steps.next(), steps.next(), page)
-  const child = page.foreignKey.model
+  const child = page.group.foreignKey.model
 
   const totals = constant(steps.next())
   const list = method(totals.value, "list", 0)
@@ -115,13 +79,13 @@ export function grouped(reader: Reader, input: ts.Identifier, body: ts.Block, re
     execute: page.span,
     action: {
       kind: "groupedQuery", model: page.model, header: page.header, output, key: scope.parentKey,
-      orderBy: page.orderBy, foreignKey: page.foreignKey, conditions: conditions(reader, page.predicate),
+      orderBy: page.orderBy, foreignKey: page.group.foreignKey, conditions: page.group.conditions,
       aggregate: aggregate.row, aggregateKey: key(reader, groupBy.args[0]!, child), aggregateSpan: list.span,
       indexKey: index.field, preview: preview.row, previewKey: key(reader, take.args[0]!, child),
       previewOrder: order.bind(child), previewSpan: take.span, limit: reader.limit(take.args[1]!),
       missingError, mapping: result.mapping,
       sites: {
-        exists: page.exists, collectKeys: scope.collectKeys, inPage: scope.inPage,
+        exists: page.group.span, collectKeys: scope.collectKeys, inPage: scope.inPage,
         aggregateWhere: aggregate.span, previewWhere: preview.span, index: index.span, ...result.sites,
       },
     },
