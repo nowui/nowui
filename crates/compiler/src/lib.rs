@@ -8,6 +8,7 @@ mod grouped;
 mod input;
 mod model;
 mod query;
+mod service;
 
 use nowui_ir::{ApiPlan, Field, Model, SourceSpan};
 use sha2::{Digest, Sha256};

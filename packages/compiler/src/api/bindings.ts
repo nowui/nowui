@@ -21,6 +21,7 @@ export class Bindings {
   readonly #local = new Map<string, ts.Identifier>()
   readonly #aliases = new Map<Binding, Promise<Binding>>()
   readonly #builtinMaps = new Set<string>()
+  readonly usedFunctions = new Set<ts.FunctionDeclaration>()
   readonly workspace: Workspace
 
   constructor(readonly project: Project, root: string) {
@@ -37,9 +38,19 @@ export class Bindings {
     return ts.isIdentifier(node) && this.#builtinMaps.has(this.symbol(node))
   }
 
+  declaration(node: ts.Node) {
+    const symbol = this.#nodes.get(node)
+    if (symbol?.declarations.length) return this.#local.get(key(symbol))
+  }
+
+  sdkExport(node: ts.Node) {
+    const symbol = this.#nodes.get(node)
+    if (symbol?.declarations.length) return this.#sdk.get(key(symbol))
+  }
+
   local(node: ts.Node): string {
     check(ts.isIdentifier(node), node, "请直接引用具名声明")
-    const name = this.#local.get(this.symbol(node))
+    const name = this.declaration(node)
     check(name && this.workspace.owner(name) === this.workspace.owner(node), node, "声明须来自当前模块")
     return name.text
   }
@@ -49,7 +60,7 @@ export class Bindings {
       return `${this.sdk(node.expression)}.${node.name.text}`
     }
     check(ts.isIdentifier(node), node, "需要直接引用 SDK 的具名导出")
-    const name = this.#sdk.get(this.symbol(node))
+    const name = this.sdkExport(node)
     check(name, node, "调用来源必须是 @nowui/api 公开导出")
     return name
   }
