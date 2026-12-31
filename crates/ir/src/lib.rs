@@ -2,13 +2,19 @@
 //! 跨版本核对使用声明的永久身份。table 和 column 为原名转换的单数 snake_case，
 //! 不附加前后缀，保持未加引号的原值。生成 SQL 时逐个引用标识符，包括保留字。
 mod assembly;
+mod bounded;
 mod grouped;
+mod writes;
 
-pub use assembly::{Application, Assembly, GroupMember, ImportSite, OperationGroup, Package};
+pub use assembly::{
+    Application, Assembly, GroupMember, ImportSite, OperationGroup, Package, ServiceCall,
+};
+pub use bounded::{BoundedQuery, ReadBound};
 pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
 };
 use serde::{Deserialize, Serialize};
+pub use writes::{Create, CreateSites, Delete, Insert, InsertValue, KeyPrefix};
 
 /// Field.integer 使用 PostgreSQL bigint 存储，取值仍受 JavaScript 安全整数范围约束。
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
@@ -89,11 +95,15 @@ pub enum FieldDefault {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Operation {
+    /// 始终为选中操作的声明模块。执行和授权只认根操作。
     pub module_id: String,
     pub id: String,
     pub name: String,
     pub span: SourceSpan,
-    /// 查询的 page 或命令的 execute 调用位置。
+    /// 从根操作开始，按调用顺序记录。直接读取不产生此字段。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_calls: Vec<ServiceCall>,
+    /// 最终查询或写入的执行位置。
     pub execute: SourceSpan,
     pub action: Action,
 }
@@ -102,8 +112,11 @@ pub struct Operation {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
     Query(Query),
+    BoundedQuery(Box<BoundedQuery>),
     GroupedQuery(Box<GroupedQuery>),
     Command(Command),
+    Create(Box<Create>),
+    Delete(Delete),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

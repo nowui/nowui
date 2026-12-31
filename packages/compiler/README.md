@@ -58,11 +58,116 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/tsconfig.json src/m
 - `diff` 先核对两份计划与各自的标识。`changes` 按永久身份比较，保留变化项、前后值、源码位置和受影响的 `operationIds`。`presence` 只说明两版中是否可见。仅凭缺失不能决定删除数据、解除权限或迁移旧意图。需要结合提供方和消费方发布记录复核。
 - `Compiler.analyze()` 对 API 入口的内存草稿运行与正式编译共用的检查。`NUI1001` 定位不受支持的声明、绑定或表达式，`NUI2001` 定位 Rust 校验出的身份、装配或数据语义问题。
 
+## 按文件判断引用是否查全
+
+`Compiler.analyze()` 按本次入口实际加载并遍历的源码文件交付 `facts.coverage`，包括没有任何引用的文件。每条 `ReferenceCoverage` 保留源码版本、生产方 `@nowui/compiler`、相对路径和实际交付的引用数。新快照的文件修订从 1 开始。标准库和外部声明包不属于这个范围。
+
+- `checked` 表示该文件的具名绑定已查完。只有这类文件才可以结合完整的引用和声明核对零匹配。
+- `incomplete` 保留已定位的引用。存在解析或类型错误、无法确定目标、动态下标、批量重导出、跳过类型检查或批次不完整时，不能确认零引用。
+- `pending` 仅用于原生产方撤下旧证据后等待更正，不带引用。同一源码的覆盖更正用递增的 `version` 和原修订号 `replaces`。
+
+不存在记录表示没有覆盖证据。分析中断时不发布半份快照，不能由引用数组反推遍历过的文件。
+
+## 生成获准范围内的客户端候选
+
+构建侧从可信来源取得正式编译计划和独立批准范围。例子只选取独立读取应用中的键集查询。将示例的消费工程身份和构建标识替换为本次获准的完整值。禁止从待签发的计划自动批准操作。
+
+```json
+{
+  "providerApplicationId": "f6748a02-b5d3-478c-8022-a843c9e1252e",
+  "consumerProjectId": "<消费工程的规范小写 UUIDv4>",
+  "target": "web",
+  "buildId": "<获准的完整构建标识>",
+  "operations": [{
+    "operationId": "c2481b3b-533b-49e5-8898-113c770bc1c0",
+    "input": ["ids"],
+    "output": ["list.itemId", "list.name", "list.quantity", "list.version"]
+  }]
+}
+```
+
+```sh
+target/debug/nowui-compiler ../nowui-test/apps/reads/tsconfig.json src/main.ts > target/reads.plan.json
+target/debug/nowui-compiler candidate target/reads.plan.json scope.json
+target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --scopes previous.scope.json scope.json
+```
+
+第二条命令向标准输出写一份供 SDK 生成器使用的候选 JSON。批准的输入和输出路径必须与该操作全部公开字段一致。无输入时声明 `input: []`。单行输出按 `item.itemId` 等路径列出，即使未命中时整个 `item` 为 `null`。路径指公开别名，不能用内部列名代替。核对模块、根操作和应用直接导入的公开集合后，再用 `api/web/` 或 `api/app/` 核对目标端。
+
+首版仅支持单键、主键集合和全局限量读取，包含经服务转调的主键集合。请求字段均必填，输出使用小写规范 UUID、限长文本、安全整数或正 64 位版本。版本在线上传递十进制字符串。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项、导出冲突及无独立恢复核对能力的回执命令。
+
+候选按计划顺序交付，`candidateId` 是将自身置空后按原字段顺序紧凑序列化的 UTF-8 JSON 的 SHA-256 小写十六进制摘要。摘要仅供核对内容。编译器无法从提供方计划证明实际消费工程、调用身份、行权限或线上准入。生成候选不会发布或签发凭据。
+
+最后一条命令独立核对两份计划及各自的批准范围，按操作永久身份比较提供方、消费工程、目标、公开合同和实际字段来源。构建版本、候选版本单独列出。只改未交付操作时，交付差异可为空。差异报告含内部来源，留在构建侧。
+
+## 核对结构与迁移建议
+
+```sh
+target/debug/nowui-compiler diff previous.json candidate.json --evidence evidence.json
+```
+
+`previous.json` 应从发布档案取得，`candidate.json` 由当前工程编译。没有核对资料时省略 `--evidence` 即可比较候选声明。两版 `buildId` 通过校验只能确认各自内容一致。成功生成报告时退出 0，迁移是否缺少依据须另查 `migration.status`。
+
+- `structureChanged` 比较两版已选模型的结构摘要。按永久身份排序，包含所属模块、物理表列、类型、外键目标、默认和约束。源码位置、文件顺序、操作筛选及其他接口变化不参与结构摘要。摘要相同仍须检查 `changes` 中的合同变化。
+- `proposals[].changeIndex` 从 0 开始指向 `changes`，可复查旧值、新值、源码行和受影响的操作。相同身份更改物理名为 `rename`。同一位置换身份为 `sameNameReplacement`，分别保留两个身份和 `conflictingId`。`notInTarget` 只说明本次不可见。停用模块不能据此清表。
+- `constraintTightened` 包括文本长度缩短、整数下限升高及禁止空值。核对存量、所有写入者和处置规则前阻断。复杂转换与归属变更须单独给出规则。当前 IR 没有 Decimal 持久列精度，`unsupported` 明列 `decimalPrecision`，不推断转换结果。
+
+核对资料由获授权的发布方提供，采用一个 JSON 对象。只填写已取得的事实。缺少资料时保留缺口。
+
+| 字段 | 来源与范围 |
+| --- | --- |
+| `targetDigest` | 独立取得的预期目标库与环境摘要 |
+| `dataState` | 已核实存在数据用 `present`，已核实为空用 `empty`，未确认用 `unknown` |
+| `ledger` | 已发布账本的 `releaseId`、`targetDigest`、`buildId`、`structureDigest`、`migrationDigest`。结构摘要应来自当时归档的目标结构，迁移摘要应来自已执行原件。缺失时传 `null` |
+| `verification` | 运行时 `nowui-server verify` 对上版计划取得的一份完整报告。核对目标、版本、模型与列映射、新写入保护和存量验证。缺失时传 `null` |
+
+`blocked` 表示存在 `blockers`。已有数据却缺账本会报告 `existingDataWithoutLedger`，禁止自动建立基线。部署快照不能补齐账本。即使输入一致，`reviewRequired` 仍需独立授权的执行器按 `executorChecks` 加锁、核对原件和实际目录，验证并发回填、切换和恢复条件。编译器不执行 DDL，不授予清退或回退权限。
+
+## 单独核对有界读取
+
+```sh
+target/debug/nowui-compiler ../nowui-test/apps/reads/tsconfig.json src/main.ts
+```
+
+从 `db.select(Row).from(Item)` 开始，在一条链内完成读取。用 `const` 接收结果并直接返回对应的响应字段。当前只支持单模型直接投影。计划在 `boundedQuery.bound` 中记录选择依据，`resultMaxItems` 单独表示响应数组容量。
+
+| 读取方式 | 编译检查与结果 |
+| --- | --- |
+| `.where(row => row.itemId === input.itemId).one()` | 请求键与行键必须来自同一完整主键。响应字段用 `Field.object(Row, { nullable: true })`。未命中返回 `null`，多行须报错 |
+| `.where(row => input.ids.includes(row.itemId)).list()` | `ids` 用 `Field.array(Item.fields.itemId, { maxItems: 100 })` 声明。空集匹配零行，重复键不扩行。仅限制外键无法证明明细有界 |
+| `.orderBy(row => row.quantity, "desc").orderBy(row => row.itemId, "asc").limit(10).list()` | 省略 `request` 并使用 `execute()`。全局上限为 1 至 100 的整数常量，末项必须是主键。`limit(1)` 仍返回列表 |
+
+列表字段用 `Field.array(Row)`，必须允许空集，容量须覆盖声明的最大结果。显式声明排序时须用主键收尾。授权范围、多行冲突及实际数据库读取由运行时核验。
+
+## 单独核对同步 Service
+
+```sh
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/services/tsconfig.json src/main.ts
+```
+
+示例的根操作 `itemWebLookup` 直接返回 `lookupItems(input)`。函数和输入、结果合同从同一直接依赖的公开子路径具名导入，可用导入别名。提供方用 `export function` 和声明前的 `@nowuiId` 标明公开身份，显式标注输入与返回类型。服务不能反向引用入口专属合同或投影。
+
+当前只支持原输入逐跳直传，最后按有界主键集合读取。提供方可经本模块的具名私有函数同步转调，总计最多 32 层。递归、异步、重组实参、额外效果和无法判定的调用均会阻断。间接写入的诊断指向真实 SDK 成员，`related` 依次给出途经的具名调用和回调。编辑器先分析入口，随后可用上一版已经加载的工作区源码相对路径提交内存草稿。
+
+`operations` 中只有选中的根操作。每一跳的函数身份、模块、声明、调用、实参和形参位置保存在 `serviceCalls`，私有函数的 `serviceId` 为 `null`。运行时仍须按根操作核对权限。版本比较按公开服务身份和实际查询语义关联受影响的操作。
+
 ## 分组查询支持范围
 
 游标查询按父模型主键排序。一个具名函数用同一子项的布尔相等、整数相等或大于条件做筛选，可用 `&&` 连接。父页按关联存在入选，空页直接返回。汇总和预览复用同一页内键集合和原筛选函数。子项排序以主键收尾，`takePer` 与响应数组的上限必须相同，范围为 1 至 100。
 
 汇总包含按关联键分组的计数和非空整数合计。本地 `Map` 用于按原父键对齐，缺项必须返回声明的错误。编译器逐步检查实际绑定，拒绝丢弃的新查询、回调中的额外操作和逐组查库。计划中的 `sites` 可反查各处使用位置。授权范围、读取快照与实际 SQL 数量由运行时核验。
+
+## 单独核对批量创建和删除
+
+```sh
+target/debug/nowui-compiler ../nowui-test/apps/writes/tsconfig.json src/main.ts
+```
+
+这个应用选用 `@sample/inventory/api/writes` 的两个操作。原应用仍只选用列表、更新和分组查询。
+
+- `create` 支持一层父项和一层子项。父项插入时可把固定文本前缀与本项生成键拼接。`flatMap` 保留原子项和它所属的父键。子项集合非空时执行一次集合插入，结果只交付按原父项绑定的键。禁止按同名字段、数组返回位置或重建对象推断归属。
+- 输入路径由 `parent.items` 和 `child.items` 指明。两层数组共用 `maxTotalItems` 的 100 项预算。可选列仅在输入缺项时使用模型创建默认值。显式的 `false`、`0` 和 `null` 仍需按原值检查。
+- `delete` 只接受同时包含主键与旧版本等值条件的删除链，不返回数据。跨项重复目标、权限、实际列组合、数据库回滚和恢复能力由运行时另验。创建计划中的 `recovery` 表示声明的要求。
 
 ## 按影响验证
 

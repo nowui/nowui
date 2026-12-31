@@ -43,6 +43,20 @@ pub struct ImportSite {
     pub span: SourceSpan,
 }
 
+/// 从根操作到最终查询的一次同步转调。私有函数没有独立永久身份。
+/// 位置描述原输入如何传递，不能作为独立入口或权限依据。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceCall {
+    pub service_id: Option<String>,
+    pub module_id: String,
+    pub name: String,
+    pub declaration: SourceSpan,
+    pub call: SourceSpan,
+    pub argument: SourceSpan,
+    pub parameter: SourceSpan,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OperationGroup {

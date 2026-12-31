@@ -95,7 +95,7 @@ fn trace_writer() -> mpsc::Sender<Trace> {
 async fn main() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [mode, plan, config, extra @ ..] = args.as_slice() else {
-        return Err("需要 init、verify 或 serve，随后指定计划与受限配置");
+        return Err("需要 init、verify、explain 或 serve，随后指定计划与受限配置");
     };
     let plan: ApiPlan = serde_json::from_str(&load(plan, false)?).map_err(|_| "ApiPlan 无效")?;
     let settings: Settings = serde_json::from_str(&load(config, true)?).map_err(|_| "配置无效")?;
@@ -131,6 +131,47 @@ async fn main() -> Result<(), &'static str> {
         } else {
             Err("结构保护不符，禁止切换")
         };
+    }
+    if mode == "explain" {
+        let [file, identity, id, stage] = extra else {
+            return Err("请指定授权文件、样本身份、操作编号和采样阶段");
+        };
+        let token = settings.tokens.get(identity).ok_or("样本身份未配置")?;
+        let digest: [u8; 32] = Sha256::digest(token).into();
+        let grants = users(settings.tokens, &load(file, false)?, api.plan())?;
+        let grant = grants
+            .get(&digest)
+            .and_then(|g| g.iter().find(|g| &g.operation_id == id))
+            .ok_or("未获操作授权")?;
+        let mut body = Vec::new();
+        let max_bytes = nowui_runtime::api::MAX_REQUEST_BYTES;
+        std::io::stdin()
+            .take((max_bytes + 1) as u64)
+            .read_to_end(&mut body)
+            .map_err(|_| "无法读取样本")?;
+        if body.len() > max_bytes {
+            return Err("样本超限");
+        }
+        let report = api
+            .refresh()
+            .await
+            .map_err(|_| "采样前未取得完整核验报告")?;
+        eprintln!(
+            "{}",
+            serde_json::to_string(&report).map_err(|_| "核验结果无效")?
+        );
+        let sample = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            api.explain(grant, stage, &body),
+        )
+        .await
+        .map_err(|_| "计划采样超时")?
+        .map_err(|_| "未取得样本计划，请核对准入、授权、输入和阶段")?;
+        println!(
+            "{}",
+            serde_json::to_string(&sample).map_err(|_| "无法输出采样结果")?
+        );
+        return Ok(());
     }
     let [file] = extra else {
         return Err("请指定一个样本或授权文件");

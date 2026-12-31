@@ -32,6 +32,7 @@ export class Workspace {
   readonly packages = new Map<string, Package>()
   readonly imports: ImportSite[] = []
   readonly #owners = new Map<string, Package>()
+  readonly #namedImports = new Map<ts.SourceFile, Map<string, Package>>()
 
   constructor(readonly root: string, readonly program: Program) {}
 
@@ -70,6 +71,11 @@ export class Workspace {
     return owner
   }
 
+  // 符号给出最终声明，这里核对实际导入路径的直接提供方。
+  directImport(node: ts.Identifier, declaration: ts.Node) {
+    return this.#namedImports.get(node.getSourceFile())?.get(node.text) === this.owner(declaration)
+  }
+
   async dependency(statement: ts.ImportDeclaration | ts.ExportDeclaration) {
     const specifier = statement.moduleSpecifier
     if (!specifier) return
@@ -103,6 +109,13 @@ export class Workspace {
       check(typeof target === "string" && target.startsWith("./") &&
         resolve(provider.directory, target) === resolved.resolvedFileName, specifier, "目标不是模块声明的公开子路径")
       if (provider.directory === this.root) fail(specifier, "模块不能反向依赖应用")
+      const bindings = ts.isImportDeclaration(statement) && statement.importClause?.namedBindings
+      if (bindings && ts.isNamedImports(bindings)) {
+        const source = statement.getSourceFile()
+        const imports = this.#namedImports.get(source) ?? new Map<string, Package>()
+        for (const item of bindings.elements) imports.set(item.name.text, provider)
+        this.#namedImports.set(source, imports)
+      }
     }
     this.imports.push({
       consumerId: owner.identity.id, providerId: provider.identity.id,

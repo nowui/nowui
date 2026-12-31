@@ -1,6 +1,10 @@
 import * as ts from "typescript/ast"
 import { check, location } from "./source.js"
+import { create } from "./create.js"
+import { bounded } from "./bounded.js"
 import { grouped } from "./grouped.js"
+import { checkReadOnly } from "./effects.js"
+import { service } from "./service.js"
 import { arrow, call, identity, literal, method, object, parameters, type Reader } from "./syntax.js"
 
 function filter(reader: Reader, model: string, input: ts.Identifier, step: ReturnType<typeof method>) {
@@ -61,9 +65,37 @@ function query(reader: Reader, input: ts.Identifier, body: ts.Node, response: ts
   }
 }
 
-function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: ts.Node) {
+function guards(reader: Reader, callback: ts.Node) {
+  const guard = arrow(callback, 2)
+  const condition = guard.body
+  check(ts.isBinaryExpression(condition) && condition.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken,
+    condition, "集合写入必须同时核对行键和旧版本")
+  return [condition.left, condition.right].map(match => {
+    check(ts.isBinaryExpression(match) && match.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken,
+      match, "匹配条件需要严格相等")
+    return {
+      field: reader.member(match.left, guard.params[1]!), input: reader.member(match.right, guard.params[0]!),
+      inputSpan: location(match.right), span: location(match),
+    }
+  })
+}
+
+function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: ts.Node | undefined) {
   const execute = method(body, "execute", 0)
   const where = method(execute.receiver, "where", 1)
+  const matches = guards(reader, where.args[0]!)
+  if (ts.isCallExpression(where.receiver) && ts.isPropertyAccessExpression(where.receiver.expression) &&
+    where.receiver.expression.name.text === "delete") {
+    const args = reader.sdkCall(where.receiver, "db.delete", 2)
+    check(!recovery, recovery ?? body, "当前删除操作未提供回执恢复")
+    return {
+      execute: execute.span,
+      action: {
+        kind: "delete", model: reader.bindings.local(args[0]!), items: reader.member(args[1]!, input),
+        guards: matches, span: location(args[1]!),
+      },
+    }
+  }
   const set = method(where.receiver, "set", 1)
   const update = reader.sdkCall(set.receiver, "db.update", 2)
   const model = reader.bindings.local(update[0]!)
@@ -74,22 +106,10 @@ function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: 
     field, input: reader.member(value, mapping.params[0]!), inputSpan: location(value), span: location(node),
   }))
 
-  const guard = arrow(where.args[0]!, 2)
-  const condition = guard.body
-  check(ts.isBinaryExpression(condition) && condition.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken,
-    condition, "集合更新必须同时核对行键和旧版本")
-  const guards = [condition.left, condition.right].map(match => {
-    check(ts.isBinaryExpression(match) && match.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken,
-      match, "匹配条件需要严格相等")
-    return {
-      field: reader.member(match.left, guard.params[1]!), input: reader.member(match.right, guard.params[0]!),
-      inputSpan: location(match.right), span: location(match),
-    }
-  })
-  check(literal(recovery) === "receipt", recovery, "集合更新须声明 receipt")
+  check(recovery && literal(recovery) === "receipt", recovery ?? body, "集合更新须声明 receipt")
   return {
     execute: execute.span,
-    action: { kind: "command", model, items, set: assignments, guards, recovery: "receipt", span: location(update[1]!) },
+    action: { kind: "command", model, items, set: assignments, guards: matches, recovery: "receipt", span: location(update[1]!) },
   }
 }
 
@@ -97,33 +117,39 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   const factory = reader.bindings.sdk(invocation.expression)
   check(factory === "api.query" || factory === "api.command", invocation, "仅支持 api.query 或 api.command")
   const isQuery = factory === "api.query"
-  const option = isQuery ? "response" : "recovery"
-  const config = object(call(invocation, 1).arguments[0]!, ["request", option, "execute", "errors"])
+  const config = object(call(invocation, 1).arguments[0]!, ["request", "response", "recovery", "execute", "errors"])
   const request = config.get("request")?.value
   const execute = config.get("execute")?.value
-  const extra = config.get(option)?.value
-  check(request && extra && execute && ts.isMethodDeclaration(execute) && execute.body && ts.isBlock(execute.body),
-    invocation, `请声明 request、${option} 和 execute 方法`)
-  const [input] = parameters(execute, 1)
+  const response = config.get("response")?.value
+  const recovery = config.get("recovery")?.value
+  check(execute && ts.isMethodDeclaration(execute) && execute.body && ts.isBlock(execute.body),
+    invocation, "请声明 execute 方法")
+  if (isQuery) check(response && !recovery, invocation, "查询须声明 response 且不允许 recovery")
+  const [input] = parameters(execute, request ? 1 : 0)
   const errors = config.get("errors")?.value
-  if (isQuery && ts.isCallExpression(request)) {
+  const declaration = { id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name) }
+  if (isQuery) checkReadOnly(reader.bindings, execute.body)
+  if (isQuery && request && ts.isCallExpression(request)) {
     check(errors, invocation, "分组查询必须声明结果缺失的错误")
-    return {
-      id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name),
-      ...grouped(reader, input!, execute.body, request, extra, errors),
-    }
+    return { ...declaration, ...grouped(reader, input!, execute.body, request, response!, errors) }
   }
   check(!errors, errors ?? invocation, "当前操作尚不支持自定义错误")
-  const step = execute.body.statements[0]
-  check(step && execute.body.statements.length === 1, execute.body, "execute 只支持一条查询或更新链")
-  const operation = {
-    id: identity(statement), name, request: reader.bindings.local(request),
-    span: location(statement.declarationList.declarations[0]!.name),
+  if (isQuery && input && request && ts.isIdentifier(request) && response && ts.isIdentifier(response)) {
+    const forwarded = service(reader, execute.body, input, request, response)
+    if (forwarded) return { ...declaration, ...forwarded }
   }
+  const operation = { ...declaration, request: request && reader.bindings.local(request) }
+  if (isQuery && response && ts.isIdentifier(response)) {
+    return { ...operation, ...bounded(reader, execute.body, input, response) }
+  }
+  check(input, invocation, "此操作需要声明 request 和对应的 execute 参数")
+  if (!isQuery && response) return { ...operation, ...create(reader, input, execute.body, response, recovery) }
+  const [step, extra] = execute.body.statements
+  check(step && !extra, extra ?? execute.body, "此处只支持一条查询、更新或删除链")
   if (isQuery) {
     check(ts.isReturnStatement(step) && step.expression, step, "查询必须返回分页结果")
-    return { ...operation, ...query(reader, input!, step.expression, extra) }
+    return { ...operation, ...query(reader, input, step.expression, response!) }
   }
-  check(ts.isExpressionStatement(step), step, "无输出命令须直接执行更新链")
-  return { ...operation, ...command(reader, input!, step.expression, extra) }
+  check(ts.isExpressionStatement(step), step, "无输出命令须直接执行更新或删除链")
+  return { ...operation, ...command(reader, input, step.expression, recovery) }
 }

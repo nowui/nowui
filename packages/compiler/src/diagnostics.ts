@@ -1,4 +1,5 @@
 import { relative, sep } from "node:path"
+import * as ts from "typescript/ast"
 import {
   DiagnosticCategory,
   flattenDiagnosticMessage,
@@ -7,6 +8,16 @@ import {
   type Program,
 } from "typescript/async"
 import type { SourceSpan } from "./facts.js"
+
+export function suppressedCheck(source: ts.SourceFile, file: string): SourceSpan | undefined {
+  if (!/@ts-/i.test(source.text)) return
+  const scanner = ts.createScanner(false, source.languageVariant, source.text)
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFile; token = scanner.scan()) {
+    if (token !== ts.SyntaxKind.SingleLineCommentTrivia && token !== ts.SyntaxKind.MultiLineCommentTrivia) continue
+    if (!/@ts-(?:nocheck|ignore|expect-error)\b/i.test(scanner.getTokenText())) continue
+    return { file, start: scanner.getTokenStart(), end: scanner.getTokenEnd() }
+  }
+}
 
 export interface Diagnostic {
   readonly code: string

@@ -40,10 +40,10 @@ function plan(project) {
   return JSON.parse(stdout)
 }
 
-function copyProject(t) {
+function copyProject(t, extra = []) {
   const copy = mkdtempSync(join(target, "api-check-"))
   t.after(() => rmSync(copy, { recursive: true }))
-  for (const file of ["modules/inventory", "src/main.ts", "tsconfig.json", "package.json"]) {
+  for (const file of ["modules/inventory", "src/main.ts", "tsconfig.json", "package.json", ...extra]) {
     cpSync(join(sample, file), join(copy, file), { recursive: true, filter: file => !file.endsWith("node_modules") })
   }
   mkdirSync(join(copy, "node_modules/@sample"), { recursive: true })
@@ -54,20 +54,30 @@ function copyProject(t) {
   return copy
 }
 
-function diff(copy, before, after) {
+function diff(copy, before, after, evidence) {
   const previous = join(copy, "previous.json")
   const current = join(copy, "current.json")
   writeFileSync(previous, JSON.stringify(before))
   writeFileSync(current, JSON.stringify(after))
-  const result = spawnSync(compiler, ["diff", previous, current], { encoding: "utf8", timeout: 30_000 })
+  const args = ["diff", previous, current]
+  if (evidence) {
+    const path = join(copy, "evidence.json")
+    writeFileSync(path, JSON.stringify(evidence))
+    args.push("--evidence", path)
+  }
+  const result = spawnSync(compiler, args, { encoding: "utf8", timeout: 30_000 })
   if (result.error) throw result.error
   return result
 }
 
-function changes(copy, before, after) {
-  const result = diff(copy, before, after)
+function compare(copy, before, after, evidence) {
+  const result = diff(copy, before, after, evidence)
   assert.equal(result.status, 0, result.stderr)
-  return JSON.parse(result.stdout).changes
+  return JSON.parse(result.stdout)
+}
+
+function changes(copy, before, after) {
+  return compare(copy, before, after).changes
 }
 
 test("实际工程换目录后计划一致，配置与语义变更分别使旧构建失效", t => {
@@ -92,7 +102,11 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
   assert.notEqual(updated.buildId, baseline.buildId)
   const item = updated.models.find(model => model.name === "Item")
   assert.equal(item.fields.find(field => field.name === "quantity").min, 4294967296)
-  const change = changes(copy, baseline, updated).find(change => change.entity === "field" && change.aspect === "min")
+  const report = compare(copy, baseline, updated)
+  const [proposal] = report.migration.proposals
+  assert.equal(proposal.kind, "constraintTightened")
+  const change = report.changes[proposal.changeIndex]
+  assert.equal(change.aspect, "min")
   assert.equal(change.before, 0)
   assert.equal(change.after, 4294967296)
   assert.ok(change.operationIds.includes(updated.operations.find(op => op.name === "itemWebUpdate").id))
@@ -114,6 +128,76 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
   assert.match(repeated.stderr, /update\.ts:\d+:\d+ .*行键与旧版本/)
 })
 
+test("区分原字段改名和同名换身份，缺少发布与部署证据时阻断迁移", t => {
+  const copy = copyProject(t)
+  const baseline = plan(copy)
+  const file = join(copy, "modules/inventory/model/group.ts")
+  const source = readFileSync(file, "utf8")
+  const model = baseline.models.find(m => m.name === "Group")
+  const path = model.fields.find(f => f.name === "treePath")
+  writeFileSync(file, source.replace("treePath:", "fullPath:"))
+  const renamed = compare(copy, baseline, plan(copy), { dataState: "present", ledger: null })
+  assert.equal(renamed.migration.status, "blocked")
+  assert.ok(renamed.migration.blockers.includes("existingDataWithoutLedger"))
+  assert.ok(renamed.migration.blockers.includes("missingVerification"))
+  assert.equal(renamed.migration.proposals.length, 1)
+  const [proposal] = renamed.migration.proposals
+  assert.equal(proposal.kind, "rename")
+  assert.equal(renamed.changes[proposal.changeIndex].id, path.id)
+  assert.equal(proposal.before.column, "tree_path")
+  assert.equal(proposal.after.column, "full_path")
+
+  const other = "35c5bd95-1f86-475f-88b6-d0e0bb3166cc"
+  writeFileSync(file, source.replace(path.id, other))
+  const replaced = compare(copy, baseline, plan(copy))
+  assert.equal(replaced.migration.structureChanged, true)
+  assert.equal(replaced.migration.proposals.length, 2)
+  for (const step of replaced.migration.proposals) {
+    const id = replaced.changes[step.changeIndex].id
+    assert.equal(step.kind, "sameNameReplacement")
+    assert.deepEqual(new Set([id, step.conflictingId]), new Set([path.id, other]))
+    assert.equal(step.requiresRule, true)
+  }
+  assert.ok(replaced.migration.blockers.includes("manualResolutionRequired"))
+
+  writeFileSync(file, source.replace("maxLength: 512", "maxLength: 256"))
+  const { migration } = compare(copy, baseline, plan(copy))
+  assert.equal(migration.proposals[0].kind, "constraintTightened")
+  assert.ok(migration.unsupported.includes("decimalPrecision"))
+})
+
+test("账本与快照须分别匹配上版结构、目标库和已选范围", t => {
+  const copy = copyProject(t)
+  const baseline = plan(copy)
+  const { previousStructureDigest } = compare(copy, baseline, baseline).migration
+  // 仅验证输入合同的对照样本，不作为实际部署或存量核对记录。
+  const targetDigest = "a".repeat(64)
+  const evidence = {
+    dataState: "present",
+    targetDigest,
+    ledger: {
+      releaseId: "test-only", targetDigest, buildId: baseline.buildId,
+      structureDigest: previousStructureDigest, migrationDigest: "b".repeat(64),
+    },
+    verification: {
+      verificationId: "test-only", buildId: baseline.buildId, targetDigest,
+      checkedAt: "test-only", snapshot: "test-only", blockedOperations: [],
+      models: baseline.models.map(model => ({
+        modelId: model.id, table: model.table,
+        fields: Object.fromEntries(model.fields.map(field => [field.id, field.column])),
+        newWritesProtected: true, existingRowsValidated: true, differences: [],
+      })),
+    },
+  }
+  assert.equal(compare(copy, baseline, baseline, evidence).migration.status, "reviewRequired")
+  evidence.ledger.structureDigest = "c".repeat(64)
+  evidence.verification.targetDigest = "d".repeat(64)
+  evidence.verification.models.pop()
+  const { migration } = compare(copy, baseline, baseline, evidence)
+  assert.equal(migration.status, "blocked")
+  assert.deepEqual(migration.blockers, ["ledgerMismatch", "verificationMismatch", "protectionUnconfirmed"])
+})
+
 test("分组查询按永久身份比较筛选值，单独移动源码不会产生合同变化", t => {
   const copy = copyProject(t)
   const file = join(copy, "modules/inventory/api/web/group/list.ts")
@@ -122,7 +206,10 @@ test("分组查询按永久身份比较筛选值，单独移动源码不会产�
   const changed = readFileSync(file, "utf8").replace("item.quantity > 0", "item.quantity > 7")
   writeFileSync(file, changed)
   const updated = plan(copy)
-  const delta = changes(copy, baseline, updated)
+  const { changes: delta, migration } = compare(copy, baseline, updated)
+  assert.equal(migration.structureChanged, false)
+  assert.equal(migration.previousStructureDigest, migration.targetStructureDigest)
+  assert.deepEqual(migration.proposals, [])
   assert.equal(delta.length, 1)
   assert.equal(delta[0].entity, "operation")
   assert.equal(delta[0].id, group.id)
@@ -173,6 +260,103 @@ test("两个应用导入同一集合，未选用的应用只保留声明", () =>
   assert.ok(enabled.operations.length >= 2)
   assert.deepEqual(disabled.operations, [])
   assert.deepEqual(disabled.models, [])
+})
+
+test("单行、有限主键集合与稳定排序后的限量分别核对，取一条仍是列表", t => {
+  const copy = copyProject(t, ["apps/reads"])
+  const project = join(copy, "apps/reads")
+  const baseline = plan(project)
+  assert.deepEqual(baseline, plan(join(sample, "apps/reads")))
+  const [one, set, top] = baseline.operations.map(op => op.action)
+  assert.deepEqual([one.bound.kind, set.bound.kind, top.bound.kind], ["one", "keySet", "limit"])
+  assert.equal(one.bound.key.field, "itemId")
+  assert.equal(one.resultMaxItems, null)
+  assert.equal(set.bound.key.input, "ids")
+  assert.deepEqual([set.bound.minItems, set.bound.maxItems], [0, 100])
+  assert.deepEqual(top.orderBy.map(t => [t.field.field, t.direction]), [["quantity", "desc"], ["itemId", "asc"]])
+  assert.deepEqual(top.projection.map(p => p.field.field), ["itemId", "itemName", "quantity", "version"])
+
+  const directory = join(copy, "modules/inventory/api/web/item")
+  for (const [file, from, to, fragment] of [
+    ["get.ts", "row.itemId", "row.groupId", "row.groupId === input.itemId"],
+    ["by-ids.ts", "includes(row.itemId)", "includes(row.groupId)", "input.ids.includes(row.groupId)"],
+    ["request/by-ids.ts", "Item.fields.itemId", "Item.fields.groupId", "groupId"],
+    ["top.ts", '.orderBy(row => row.itemId, "asc")', "", "orderBy"],
+    ["top.ts", ".limit(10)", ".limit(101)", "101"],
+    ["response/read.ts", "Field.array(ItemWebReadRow)", "Field.array(ItemWebReadRow, { maxItems: 9 })",
+      "list: Field.array(ItemWebReadRow, { maxItems: 9 })"],
+  ]) {
+    const path = join(directory, file)
+    const original = readFileSync(path, "utf8")
+    const text = original.replace(from, to)
+    writeFileSync(path, text)
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(error.code, "NUI2001", error.message)
+    assert.equal(resolve(project, error.span.file), path)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment)
+    writeFileSync(path, original)
+  }
+  const path = join(directory, "top.ts")
+  writeFileSync(path, readFileSync(path, "utf8").replace(".limit(10)", ".limit(1)"))
+  const limited = plan(project)
+  const result = limited.operations[2].action
+  assert.equal(result.bound.kind, "limit")
+  assert.equal(result.bound.limit, 1)
+  assert.equal(result.result, "list")
+  const delta = compare(copy, baseline, limited)
+  assert.deepEqual(delta.changes.map(d => d.aspect), ["bound"])
+  assert.equal(delta.migration.structureChanged, false)
+})
+
+test("独立写入入口按原项绑定父键、子项和可选列，删除同时核对键与版本", t => {
+  const copy = copyProject(t, ["apps/writes"])
+  const project = join(copy, "apps/writes")
+  const baseline = plan(project)
+  assert.deepEqual(baseline, plan(join(sample, "apps/writes")))
+  assert.deepEqual(baseline.operations.map(op => op.action.kind), ["create", "delete"])
+  const [create, deletion] = baseline.operations.map(op => op.action)
+  assert.equal(create.parent.key, "groupId")
+  assert.equal(create.foreignKey.field, "groupId")
+  assert.equal(create.maxTotalItems, 100)
+  assert.equal(create.child.minItems, 0)
+  assert.deepEqual(create.child.values.map(v => [v.input, v.field, v.optional]), [
+    ["name", "itemName", false], ["quantity", "quantity", false],
+    ["enabled", "enabled", true], ["memo", "memo", true],
+  ])
+  assert.deepEqual([deletion.key.field, deletion.version.field], ["itemId", "version"])
+
+  const directory = join(copy, "modules/inventory/api/web")
+  const createFile = join(directory, "group/create.ts")
+  const source = readFileSync(createFile, "utf8")
+  const alias = source.replace("({ item, key })", "({ item, key: assigned })")
+    .replace("groupId: key.groupId", "groupId: assigned.groupId")
+  writeFileSync(createFile, alias)
+  assert.deepEqual(changes(copy, baseline, plan(project)), [])
+  writeFileSync(createFile, alias.replace('"/" + key.', '"/root/" + key.'))
+  const delta = changes(copy, baseline, plan(project))
+  assert.deepEqual(delta.map(d => d.aspect), ["path"])
+  assert.equal(delta[0].after.prefix, "/root/")
+
+  for (const [text, code, fragment] of [
+    [source.replace("groupId: key.groupId", "groupId: item.name"), "NUI1001", "item"],
+    [source.replace(", child }", ", child: { ...child } }"), "NUI1001", "{ ...child }"],
+    [source.replace("groupName: item.name", "treePath: item.name").replace('treePath: "/"', 'groupName: "/"'),
+      "NUI2001", "item.name"],
+  ]) {
+    writeFileSync(createFile, text)
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(error.code, code, error.message)
+    assert.equal(resolve(project, error.span.file), createFile)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment)
+  }
+  writeFileSync(createFile, source)
+  const remove = join(directory, "item/delete.ts")
+  const repeated = readFileSync(remove, "utf8").replace("row.version === item.version", "row.itemId === item.itemId")
+  writeFileSync(remove, repeated)
+  const [error] = failure(project, "source").diagnostics
+  assert.equal(error.code, "NUI2001")
+  assert.equal(resolve(project, error.span.file), remove)
+  assert.equal(error.span.start, repeated.lastIndexOf("row.itemId"))
 })
 
 test("机器诊断明确区分工具故障、配置错误和多条源文件错误，按 UTF-16 定位并说明截断", t => {
@@ -226,4 +410,239 @@ test("编写时对内存草稿执行与正式编译一致的语义检查，修�
   }
   const repaired = await session.analyze({ revision: "repaired", edits: [{ file, text: original }] })
   assert.deepEqual(repaired.diagnostics, [])
+})
+
+function serviceProject(t) {
+  const copy = copyProject(t, ["apps/services", "modules/reader"])
+  symlinkSync(join(copy, "modules/reader"), join(copy, "node_modules/@sample/reader"), "junction")
+  const project = join(copy, "apps/services")
+  const caller = join(copy, "modules/reader/api/web/item/lookup.ts")
+  const provider = join(copy, "modules/inventory/service/reads.ts")
+  const fragment = span => readFileSync(resolve(project, span.file), "utf8").slice(span.start, span.end)
+  return { copy, project, caller, provider, fragment }
+}
+
+test("跨包查询只交付根操作，转调保留真实的声明、参数来源和公开身份", t => {
+  const { copy, project, caller, provider, fragment } = serviceProject(t)
+  const baseline = plan(project)
+  assert.deepEqual(baseline, plan(join(sample, "apps/services")))
+  assert.equal(baseline.operations.length, 1)
+  const [operation] = baseline.operations
+  const [call] = operation.serviceCalls
+  assert.equal(operation.name, "itemWebLookup")
+  assert.equal(operation.moduleId, baseline.assembly.groups[0].moduleId)
+  assert.notEqual(call.moduleId, operation.moduleId)
+  assert.ok(baseline.models.every(model => model.moduleId === call.moduleId))
+  assert.equal(operation.action.bound.kind, "keySet")
+  assert.equal(operation.action.bound.maxItems, 100)
+  assert.equal(fragment(operation.action.bound.key.inputSpan), "input.ids")
+  assert.equal(fragment(operation.execute), "list")
+
+  const alias = readFileSync(caller, "utf8").replace("lookupItems }", "lookupItems as lookup }")
+    .replace("lookupItems(input)", "lookup(input)")
+  writeFileSync(caller, alias)
+  const source = readFileSync(provider, "utf8")
+  const nested = source.replace("  const list", [
+    "  return readRows(input)",
+    "}",
+    "function readRows(keys: ItemLookupInput): ItemLookupResult {",
+    "  const list",
+  ].join("\n")).replace("input.ids", "keys.ids")
+  writeFileSync(provider, nested)
+  const forwarded = plan(project)
+  const [first, second] = forwarded.operations[0].serviceCalls
+  assert.equal(first.serviceId, call.serviceId)
+  assert.equal(second.serviceId, null)
+  for (const [site, expected] of [
+    [first, ["lookupItems", "lookup(input)", "input", "input"]],
+    [second, ["readRows", "readRows(input)", "input", "keys"]],
+  ]) {
+    assert.deepEqual([site.declaration, site.call, site.argument, site.parameter].map(fragment), expected)
+  }
+  assert.deepEqual(changes(copy, baseline, forwarded), [])
+  writeFileSync(provider, source.replace(call.serviceId, operation.id))
+  const [duplicate] = failure(project, "source").diagnostics
+  assert.match(duplicate.message, /已用于其他声明/)
+  writeFileSync(provider, source)
+  writeFileSync(caller, alias.replace("lookup(input)", "lookup({ ids: [] })"))
+  const [rewritten] = failure(project, "source").diagnostics
+  assert.equal(fragment(rewritten.span), "{ ids: [] }")
+})
+
+test("跨包查询经具名回调写入时定位实际 SDK 调用，并保留途经的函数", async t => {
+  const { project, provider, fragment } = serviceProject(t)
+  const source = readFileSync(provider, "utf8").replace("{ db,", "{ db as store,").replace("db.select", "store.select")
+  const modified = source.replace("  const list", "  input.ids.forEach(touch)\n  const list") + [
+    "function touch(itemId: string) {",
+    "  store.update(Item, [{ itemId }])",
+    "    .set(() => ({ quantity: 0 }))",
+    "    .where((key, row) => row.itemId === key.itemId)",
+    "    .execute()",
+    "}",
+  ].join("\n")
+  await using session = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  const initial = await session.analyze({ revision: "base" })
+  assert.deepEqual(initial.diagnostics, [])
+  const file = initial.facts.declarations.find(d => d.name === "lookupItems").span.file
+  await assert.rejects(session.analyze({ revision: "outside", edits: [{ file: "../../unknown.ts", text: "" }] }),
+    /超出项目范围/)
+  const draft = await session.analyze({ revision: "write", edits: [{ file, text: modified }] })
+  const fixed = await session.analyze({ revision: "fixed", edits: [{ file, text: source }] })
+  assert.deepEqual(fixed.diagnostics, [])
+  writeFileSync(provider, modified)
+  const [error] = failure(project, "source").diagnostics
+  assert.equal(error.code, "NUI1001", error.message)
+  assert.equal(fragment(error.span), "store.update")
+  assert.deepEqual(error.related.map(site => fragment(site.span)), ["lookupItems", "touch"])
+  assert.deepEqual(draft.diagnostics, [error])
+})
+
+test("同步服务拒绝间接借用入口专属投影和递归调用", t => {
+  const { project, provider, fragment } = serviceProject(t)
+  const source = readFileSync(provider, "utf8")
+  const borrowed = source.slice(0, source.indexOf("class ItemLookupRow")) +
+    'import { ItemWebReadRow as ItemLookupRow } from "../api/web/item/response/read.js"\n' +
+    source.slice(source.indexOf("export class ItemLookupResult"))
+  writeFileSync(provider, borrowed)
+  const [contract] = failure(project, "source").diagnostics
+  assert.match(contract.message, /入口专属/)
+  assert.equal(fragment(contract.span), "ItemLookupRow")
+  writeFileSync(provider, source.slice(0, source.indexOf("  const list")) + "  return lookupItems(input)\n}\n")
+  const [loop] = failure(project, "source").diagnostics
+  assert.match(loop.message, /递归/)
+  assert.equal(fragment(loop.span), "lookupItems")
+})
+
+function candidate(t, plan, scope, rejection) {
+  const directory = mkdtempSync(join(target, "candidate-"))
+  t.after(() => rmSync(directory, { recursive: true }))
+  const source = join(directory, "plan.json")
+  const approved = join(directory, "scope.json")
+  writeFileSync(source, JSON.stringify(plan))
+  writeFileSync(approved, JSON.stringify(scope))
+  const result = spawnSync(compiler, ["--diagnostics=json", "candidate", source, approved], {
+    encoding: "utf8", timeout: 30_000,
+  })
+  if (rejection) {
+    assert.equal(result.status, 2, result.stderr)
+    assert.equal(result.stdout, "")
+    const report = JSON.parse(result.stderr)
+    assert.equal(report.kind, "configuration")
+    assert.match(report.diagnostics[0].message, rejection)
+    return
+  }
+  assert.equal(result.status, 0, result.stderr)
+  const value = JSON.parse(result.stdout)
+  const bytes = JSON.stringify({ ...value, candidateId: "" })
+  assert.equal(value.candidateId, createHash("sha256").update(bytes).digest("hex"))
+  return value
+}
+
+const list = ["list.itemId", "list.name", "list.quantity", "list.version"]
+const one = { operationId: "40eb8e1b-a7cb-46e9-9b43-f10c43d01aa2", input: ["itemId"],
+  output: ["item.itemId", "item.name", "item.quantity", "item.version"] }
+const keys = { operationId: "c2481b3b-533b-49e5-8898-113c770bc1c0", input: ["ids"], output: list }
+const top = { operationId: "f01d9421-b804-40b6-9104-1f38c2a14f93", input: [], output: list }
+const service = { operationId: "7fffbf0a-70f4-4a14-bc2c-80fc1e008f1a", input: ["ids"], output: list }
+
+function approval(plan, operations) {
+  return {
+    providerApplicationId: plan.assembly.application.id,
+    consumerProjectId: JSON.parse(readFileSync(join(sample, "package.json"))).nowui.id,
+    target: "web", buildId: plan.buildId, operations,
+  }
+}
+
+test("候选只交付本次批准的完整投影，隐藏字段来源和服务实现", t => {
+  const reads = plan(join(sample, "apps/reads"))
+  const scope = approval(reads, [one, keys, top])
+  const all = candidate(t, reads, scope)
+  assert.deepEqual(all, candidate(t, reads, { ...scope, operations: [top, keys, one] }))
+  const [get, byIds, first] = all.operations
+  assert.deepEqual(get.input, { kind: "uuid", name: "itemId" })
+  assert.equal(get.output.kind, "nullableObject")
+  assert.deepEqual(byIds.input, { kind: "uuidArray", name: "ids", minItems: 0, maxItems: 100 })
+  assert.deepEqual(first.input, { kind: "none" })
+  assert.equal(first.output.maxItems, 10)
+  const fields = [
+    { name: "itemId", kind: "uuid", nullable: false },
+    { name: "name", kind: "text", nullable: false, maxLength: 80 },
+    { name: "quantity", kind: "integer", nullable: false, min: 0 },
+    { name: "version", kind: "version", nullable: false },
+  ]
+  for (const op of all.operations) assert.deepEqual(op.output.fields, fields)
+
+  const subset = candidate(t, reads, approval(reads, [keys]))
+  assert.deepEqual(subset.operations, [byIds])
+  assert.notEqual(subset.candidateId, all.candidateId)
+  const services = plan(join(sample, "apps/services"))
+  const forwarded = candidate(t, services, approval(services, [service]))
+  assert.deepEqual(forwarded.operations, [{ ...byIds, operationId: service.operationId, name: "itemWebLookup" }])
+  for (const value of [subset, forwarded]) {
+    assert.doesNotMatch(JSON.stringify(value), /itemWebGet|itemWebTop|itemName|lookupItems|modules\/|\.ts"|serviceId|moduleId|"model"/)
+  }
+})
+
+test("候选拒绝错版本、未选操作、缺失或重复的批准路径及无独立恢复能力的命令", t => {
+  const reads = plan(join(sample, "apps/reads"))
+  const scope = approval(reads, [keys])
+  for (const [changes, reason] of [
+    [{ providerApplicationId: scope.consumerProjectId }, /应用/],
+    [{ buildId: reads.revision }, /构建/],
+    [{ target: "app" }, /目标/],
+    [{ consumerProjectId: "" }, /消费工程/],
+    [{ operations: [] }, /未提供/],
+    [{ operations: [keys, keys] }, /重复/],
+    [{ operations: [keys, service] }, /未选用/],
+    [{ operations: [{ ...keys, input: [] }] }, /输入/],
+    [{ operations: [{ ...keys, output: list.slice(1) }] }, /输出/],
+    [{ operations: [{ ...keys, output: [...list, "list.name"] }] }, /重复/],
+    [{ operations: [{ ...keys, output: [...list, "list.extra"] }] }, /未声明/],
+  ]) candidate(t, reads, { ...scope, ...changes }, reason)
+  candidate(t, { ...reads, maxRequestBytes: 1 }, scope, /buildId/)
+  const writes = plan(join(sample, "apps/writes"))
+  candidate(t, writes, approval(writes, [{ operationId: writes.operations[0].id, input: [], output: [] }]), /回执/)
+})
+
+test("交付差异区分公开类型、同形字段来源和批准范围，未交付的操作只影响构建版本", t => {
+  const copy = copyProject(t, ["apps/reads"])
+  const project = join(copy, "apps/reads")
+  const before = plan(project)
+  const scope = approval(before, [keys])
+  function delivery(after, approved = approval(after, [keys])) {
+    const args = ["diff"]
+    for (const [name, contents] of Object.entries({ before, after, scope, approved })) {
+      const path = join(copy, name + ".json")
+      writeFileSync(path, JSON.stringify(contents))
+      if (name === "scope") args.push("--scopes")
+      args.push(path)
+    }
+    const result = spawnSync(compiler, args, { encoding: "utf8", timeout: 30_000 })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  const expanded = delivery(before, approval(before, [keys, top]))
+  assert.equal(expanded.previousBuildId, expanded.buildId)
+  assert.notEqual(expanded.previousCandidateId, expanded.candidateId)
+  assert.deepEqual(expanded.changes.map(c => [c.id, c.aspect]), [[top.operationId, "presence"]])
+  const moved = delivery(before, { ...scope, consumerProjectId: before.assembly.project.id })
+  assert.deepEqual(moved.changes.map(c => c.aspect), ["consumerProjectId"])
+
+  const directory = join(copy, "modules/inventory")
+  const first = join(directory, "api/web/item/top.ts")
+  writeFileSync(first, readFileSync(first, "utf8").replace(".limit(10)", ".limit(9)"))
+  const other = delivery(plan(project))
+  assert.notEqual(other.previousBuildId, other.buildId)
+  assert.deepEqual(other.changes, [])
+
+  const model = join(directory, "model/item.ts")
+  const source = readFileSync(model, "utf8")
+  writeFileSync(model, source.replace("maxLength: 80", "maxLength: 40"))
+  const narrowed = delivery(plan(project))
+  assert.deepEqual(narrowed.changes.map(c => c.aspect), ["contract"])
+  assert.equal(narrowed.changes[0].after.output.fields[1].maxLength, 40)
+  writeFileSync(model, source.replace("7a90c4b7-f723-45c0-940c-f895a17741a2", "5e382c5c-95ac-442a-a14e-fe1df8ee21d8"))
+  const replaced = delivery(plan(project))
+  assert.deepEqual(replaced.changes.map(c => c.aspect), ["bound", "order", "output"])
+  for (const change of replaced.changes) assert.deepEqual(change.operationIds, [keys.operationId])
 })

@@ -1,11 +1,15 @@
 mod assembly;
+mod bounded;
+pub mod candidate;
 mod command;
+mod create;
 pub mod diagnostic;
 pub mod evolution;
 mod grouped;
 mod input;
 mod model;
 mod query;
+mod service;
 
 use nowui_ir::{ApiPlan, Field, Model, SourceSpan};
 use sha2::{Digest, Sha256};
@@ -131,9 +135,8 @@ pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, Failure> {
     Ok(plan)
 }
 
-fn digest(plan: &ApiPlan) -> std::result::Result<String, String> {
-    // 以空 buildId 序列化一次，避免标识符参与自身计算。数组顺序即源码顺序。
-    let bytes = serde_json::to_vec(&plan).map_err(|e| e.to_string())?;
+fn digest(value: &impl serde::Serialize) -> std::result::Result<String, String> {
+    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     use std::fmt::Write;
     let mut id = String::new();
     for byte in Sha256::digest(bytes) {

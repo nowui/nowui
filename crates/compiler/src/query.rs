@@ -34,24 +34,13 @@ fn resolve<'a>(
     Ok((definition, reference))
 }
 
-pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -> Result<Query> {
-    let model = catalog.model(&query.model, &op.execute)?;
-    let request = catalog.contract(op.request()?, "Request.page", &op.span)?;
-    if query.selected != query.response {
-        return Err(error(
-            &op.execute,
-            "db.select 与 Response.page 必须引用同一份行声明",
-        ));
-    }
-    let response = catalog.contract(&query.response, "Response", &op.span)?;
+pub fn projection(
+    catalog: &Catalog,
+    model: &Model,
+    response: &input::Contract,
+) -> Result<Vec<Projection>> {
     if response.fields.len() > 32 {
         return Err(error(&response.span, "当前执行目标最多支持 32 个投影字段"));
-    }
-    if request.fields.len() > 62 {
-        return Err(error(
-            &request.span,
-            "分页请求包含页码和页长在内最多支持 64 个字段",
-        ));
     }
     let mut projection = Vec::new();
     for output in &response.fields {
@@ -73,9 +62,58 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
         });
     }
     if projection.is_empty() {
-        return Err(error(&response.span, "分页投影不能为空"));
+        return Err(error(&response.span, "读取投影不能为空"));
     }
 
+    Ok(projection)
+}
+
+pub fn stable_order(
+    catalog: &Catalog,
+    model: &Model,
+    terms: &[input::OrderBy],
+    site: &nowui_ir::SourceSpan,
+) -> Result<Vec<OrderBy>> {
+    let mut order_by = Vec::new();
+    for order in terms {
+        let (definition, field) = resolve(catalog, model, &order.field)?;
+        if definition.nullable || definition.kind == FieldKind::Boolean {
+            return Err(error(&order.span, "当前排序仅支持非空文本、键或数值"));
+        }
+        order_by.push(OrderBy {
+            field,
+            direction: order.direction,
+            span: order.span.clone(),
+        });
+    }
+    let last = order_by
+        .last()
+        .ok_or_else(|| error(site, "读取需要稳定排序"))?;
+    if last.field.via.is_some()
+        || field(model, &last.field.field, &last.span)?.kind != FieldKind::PrimaryKey
+    {
+        return Err(error(&last.span, "排序的最后一项必须是当前模型主键"));
+    }
+    Ok(order_by)
+}
+
+pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -> Result<Query> {
+    let model = catalog.model(&query.model, &op.execute)?;
+    let request = catalog.contract(op.request()?, "Request.page", &op.span)?;
+    if query.selected != query.response {
+        return Err(error(
+            &op.execute,
+            "db.select 与 Response.page 必须引用同一份行声明",
+        ));
+    }
+    let response = catalog.contract(&query.response, "Response", &op.span)?;
+    if request.fields.len() > 62 {
+        return Err(error(
+            &request.span,
+            "分页请求包含页码和页长在内最多支持 64 个字段",
+        ));
+    }
+    let projection = projection(catalog, model, response)?;
     let mut filters = Vec::new();
     let mut used = HashSet::new();
     for condition in &query.filters {
@@ -108,26 +146,7 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
     }
     request.check_used(&used)?;
 
-    let mut order_by = Vec::new();
-    for order in &query.order_by {
-        let (definition, field) = resolve(catalog, model, &order.field)?;
-        if definition.nullable || definition.kind == FieldKind::Boolean {
-            return Err(error(&order.span, "当前排序仅支持非空文本、键或数值"));
-        }
-        order_by.push(OrderBy {
-            field,
-            direction: order.direction,
-            span: order.span.clone(),
-        });
-    }
-    let last = order_by
-        .last()
-        .ok_or_else(|| error(&op.execute, "分页需要稳定排序"))?;
-    if last.field.via.is_some()
-        || field(model, &last.field.field, &last.span)?.kind != FieldKind::PrimaryKey
-    {
-        return Err(error(&last.span, "分页排序的最后一项必须是当前模型主键"));
-    }
+    let order_by = stable_order(catalog, model, &query.order_by, &op.execute)?;
     Ok(Query {
         model: model.name.clone(),
         projection,

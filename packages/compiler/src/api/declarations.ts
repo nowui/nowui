@@ -63,28 +63,39 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
       const { receiver } = method(value, "optional", 0)
       return { ...field, source: reader.direct(receiver), optional: true }
     }
+    const factory = reader.bindings.sdk(invocation.expression)
+    if (factory === "Field.array") {
+      const args = invocation.arguments
+      check(args.length === 1 || args.length === 2, value, "数组需要元素定义和可选的数量限制")
+      const settings = args[1] ? object(args[1], ["minItems", "maxItems"]) : undefined
+      const min = settings?.get("minItems")
+      const max = settings?.get("maxItems")
+      const minItems = min ? literal(min.value) : 0
+      const maxItems = max ? reader.limit(max.value) : undefined
+      check(typeof minItems === "number" && minItems >= 0 && minItems <= (maxItems ?? 100) &&
+        (maxItems === undefined || maxItems <= 100), value, "数组项数范围须在 0 至 100 之间")
+      if (!response && ts.isPropertyAccessExpression(args[0]!)) {
+        return { ...field, keys: { column: reader.direct(args[0]!), minItems, maxItems } }
+      }
+      return { ...field, array: { row: reader.bindings.local(args[0]!), minItems, maxItems } }
+    }
     if (response) {
-      const factory = reader.bindings.sdk(invocation.expression)
       if (factory === "Field.sum") {
         const column = reader.direct(call(value, 1).arguments[0]!)
         return { ...field, computed: { kind: "sum", column } }
       }
-      if (factory === "Field.array") {
+      if (factory === "Field.object") {
         const args = call(value, 2).arguments
         const row = reader.bindings.local(args[0]!)
-        const limit = object(args[1]!, ["maxItems"]).get("maxItems")
-        check(limit, args[1]!, "预览数组须声明 maxItems")
-        return { ...field, computed: { kind: "preview", row, limit: reader.limit(limit.value) } }
+        const nullable = object(args[1]!, ["nullable"]).get("nullable")
+        check(nullable && literal(nullable.value) === true, args[1]!, "单行查询未命中时返回 null，请声明 nullable: true")
+        return { ...field, computed: { kind: "nullableObject", row } }
       }
       check(["Field.int64", "Field.count", "Field.boolean"].includes(factory), value, "当前不支持此投影工厂")
       call(value, 0)
       return { ...field, computed: { kind: factory.slice("Field.".length) } }
     }
-    const args = reader.sdkCall(value, "Field.array", 2)
-    const settings = options(args[1], ["minItems", "maxItems"])
-    const minItems = positive(settings.get("minItems"), value)
-    const maxItems = settings.has("maxItems") ? positive(settings.get("maxItems"), value) : undefined
-    return { ...field, array: { row: reader.bindings.local(args[0]!), minItems, maxItems } }
+    return fail(value, "请求字段只支持声明的模型字段或有界数组")
   }
   const source = ts.isIdentifier(value) ? reader.linked(value) : reader.direct(value)
   return { ...field, source, optional: false }
