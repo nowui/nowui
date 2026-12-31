@@ -12,7 +12,7 @@ use super::{
     admission::Admission,
     db::{Bindings, BoundSql},
     input, model,
-    output::ReadBudget,
+    output::{self, ReadBudget},
     primary_key,
     read::{direct, json_entry, order},
     trace::Statement,
@@ -168,6 +168,7 @@ impl Api {
         }
         trace.rows(list.len());
         conn.release();
+        output::check_scalars(&self.plan, &q.projection, list.iter())?;
 
         let value = if matches!(q.bound, ReadBound::One { .. }) {
             list.pop().unwrap_or(Value::Null)

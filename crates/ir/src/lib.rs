@@ -117,7 +117,10 @@ pub struct Field {
     pub references: Option<String>,
     pub nullable: bool,
     pub max_length: Option<u32>,
+    /// 普通整数的上下限均含端点，未声明的一侧取安全整数边界。
     pub min: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<i64>,
     pub default: Option<FieldDefault>,
     pub span: SourceSpan,
 }
@@ -191,6 +194,7 @@ impl FieldKind {
 pub enum FieldDefault {
     Null,
     Boolean(bool),
+    Integer(i64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

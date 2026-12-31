@@ -1,6 +1,6 @@
 //! 小数投影与更新共用固定小数位校验，金额按模型内的永久身份关联币种。
 use super::{Error, Result, field, model};
-use nowui_ir::{ApiPlan, DecimalSpec, Field, FieldKind, FieldRef, Model, OrderBy, Projection};
+use nowui_ir::{ApiPlan, DecimalSpec, Field, FieldKind, FieldRef, Model, Projection};
 use std::collections::HashSet;
 
 pub(super) fn validate_field(table: &Model, column: &Field) -> Result<()> {
@@ -35,7 +35,7 @@ fn source<'a>(plan: &'a ApiPlan, reference: &FieldRef) -> Result<&'a Field> {
     field(model(plan, &reference.model)?, &reference.field)
 }
 
-pub(super) fn projection(plan: &ApiPlan, fields: &[Projection], order: &[OrderBy]) -> Result<()> {
+pub(super) fn projection(plan: &ApiPlan, fields: &[Projection]) -> Result<()> {
     // 一个模型可经两个外键指向不同行。相同币种字段沿另一角色投影，不能给本行金额配对。
     let mut available = HashSet::new();
     let mut required = Vec::new();
@@ -51,9 +51,6 @@ pub(super) fn projection(plan: &ApiPlan, fields: &[Projection], order: &[OrderBy
     }
     if required.iter().any(|key| !available.contains(key)) {
         return Err(Error::Plan);
-    }
-    for term in order {
-        reject_non_projection(source(plan, &term.field)?)?;
     }
     Ok(())
 }

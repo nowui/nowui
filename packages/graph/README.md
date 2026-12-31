@@ -92,6 +92,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
 ```
 
 - `candidate.contract` 是候选的公开输入和输出。分页上下限、缺省值、偏移限制和 total 的约束直接取自正式合同。筛选值为 false 仍是传入值。实际是否用于某条 SQL 另查该次执行的 conditionIndexes。
+- 输出别名沿 `candidate.output[].source` 查同版投影和原字段。整数和布尔值的类型、可空性必须一致。整数投影保留有效下限，只有上限低于安全整数上界时才带 `max`。漏掉限制或夹带创建默认值都会阻断关联。
 - `candidate.input` 和 `candidate.output` 按批准路径给出来源。分页参数和总数都指向 action.page。其他 source 对应 `uses[].path`，可核对别名、关联两端、实际筛选和独立排序用途。内部模型、字段及原行只供获准的构建侧核查，不能交给客户端。
 - `candidate-only` 只说明该候选与指定范围一致。核对摘要不能证明批准方身份、实际发布、用户授权、调用或送达。请从可信来源取得检查文件。候选查询不接收执行记录或核验报告。
 
@@ -138,9 +139,15 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 - 父项用 `[i]`，子项用 `[i,j]`，删除和更新用 `[i]`，下标从零开始。创建的 `execution.inputPaths` 来自本次记录。原项与语句通过 inputIndexes 关联，不能根据名称或数据库返回顺序配对。
 - 静态 `creation` 标明父子数组、合计上限、两处执行点和返回声明。`uses` 分开标出生成主键、派生路径、父键传递、子项外键、输入赋值和父键读取。删除按原键和旧版本过滤。创建、删除的模型授权仍需另查，声明恢复要求不证明回执能力已交付。
-- `execution.item` 给出原项下标、所属父项、实际语句、命中和事务效果。字段来源区分 input、create-default、generated-key 和 derived-key。显式 false、零和 null 都是已提供的输入。只追踪是否赋值，不记录实际键或输入值。声明的创建默认值见 `field.createDefault`，显式 null 与无默认值分开。
+- `execution.item` 给出原项下标、所属父项、实际语句、命中和事务效果。字段来源区分 input、create-default、generated-key 和 derived-key。显式 false、零和 null 都是已提供的输入。只追踪是否赋值，不记录实际键或输入值。
 - 派生值的 `keySource` 指向父项下标和生成主键的字段身份。路径已核实且没有对应语句时为 not-executed。没有路径依据时报告缺口。
 - `matched` 为 true 表示该项已核对。只有完整返回的行都已核对，才能把其余项标为 false。驱动未读完或核对中断时，未确认的项为 null。命中后可能整批回滚，提交未知时不重发。
+
+### 从原字段核对取值范围和创建默认值
+
+用 `modelId` 和 `fieldId` 查字段声明，再用 `field.span` 反查赋值和投影。普通整数的 `min`、`max` 保留实际声明，未声明的一端按安全整数边界核对。可空性见 `nullable`。没有 `createDefault` 表示未声明默认值，属性存在时分别保留 `0`、`false` 和 `null` 等声明值。
+
+按原项定位到本次语句后，`paths` 标明实际写列，`defaulted` 标明创建时缺省的列。创建输入从未开放的列直接指向模型默认值。缺省列不计入用户提交的写列。更新的 `omitted` 列表标明本组省略的赋值，更新不会回填创建默认值。具体落库值须另核同版状态，不能从声明或列名推断。
 
 ### 从系统字段查维护和读取位置
 

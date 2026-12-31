@@ -46,11 +46,15 @@ export function literal(node: ts.Node): string | number | boolean | null {
   if (node.kind === ts.SyntaxKind.TrueKeyword) return true
   if (node.kind === ts.SyntaxKind.FalseKeyword) return false
   if (node.kind === ts.SyntaxKind.NullKeyword) return null
-  if (ts.isNumericLiteral(node) || (ts.isPrefixUnaryExpression(node) &&
-    node.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(node.operand))) {
-    const number = Number(node.getText().replaceAll("_", ""))
-    check(Number.isSafeInteger(number), node, "整数必须在安全范围内")
-    return number
+  const negative = ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken
+  const digits = negative ? node.operand : node
+  if (ts.isNumericLiteral(digits)) {
+    // 先核对原文。小数和指数可能在转成 number 时已经被舍入为整数。
+    const raw = digits.getText().replaceAll("_", "")
+    check(/^(0|[1-9][0-9]{0,15})$/.test(raw), node, "请直接写安全范围内的十进制整数")
+    const magnitude = BigInt(raw)
+    check(magnitude <= Number.MAX_SAFE_INTEGER, node, "整数必须在安全范围内")
+    return Number(negative ? -magnitude : magnitude)
   }
   return fail(node, "此处仅允许字面量")
 }

@@ -2,6 +2,7 @@ import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { count, flag, list, location, record, text } from "./evidence.js"
 import { aggregateQuery, childScope, grouped } from "./grouped.js"
 import { creation } from "./creation.js"
+import { constraints } from "./constraints.js"
 import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
 import { keyGroups, type KeyGroup } from "./keys.js"
 import { systemFields, type SystemWrite } from "./system-fields.js"
@@ -17,7 +18,9 @@ export interface FieldOrigin extends Declaration {
   system?: { readOnly: true; valueKind: "instant" | "int64" }
   targetKey?: { modelId: string; fieldId: string }
   decimal?: DecimalSpec
-  createDefault?: null | boolean
+  min?: number
+  max?: number
+  createDefault?: null | boolean | number
 }
 
 /** 键只在所属字段内有意义。位置随源码版本变化，不能用数组下标识别成员。 */
@@ -70,7 +73,7 @@ export interface OperationOrigin extends Declaration {
 
 /** 每条关系指向本次 IR 的使用位置，权限用途只描述执行所需的条件。 */
 export interface ApiUse {
-  role: "read" | "filter" | "order" | "write" | "key" | "version" | "join" | "aggregate" | "generatedKey"
+  role: "read" | "filter" | "order" | "write" | "key" | "version" | "join" | "aggregate" | "generatedKey" | "createDefault"
   path: string
   span: SourceSpan
   field: FieldOrigin
@@ -136,7 +139,7 @@ function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[])
   return { kind: "keySet" as const, span, minItems: count(bound.minItems), maxItems: count(bound.maxItems) }
 }
 
-export function model(value: Record<string, unknown>) {
+export function model(value: Record<string, unknown>, index: number) {
   const origin = { ...declaration(value), moduleId: text(value.moduleId), table: text(value.table) }
   const fields = new Map<string, FieldOrigin>()
   const byId = new Map<string, FieldOrigin>()
@@ -151,9 +154,7 @@ export function model(value: Record<string, unknown>) {
       column: text(data.column), kind: text(data.kind), nullable: flag(data.nullable),
       references: data.references === null ? null : text(data.references),
     }
-    if (data.default !== null) {
-      field.createDefault = data.default === "null" ? null : flag(record(data.default).boolean)
-    }
+    constraints(field, data)
     if (field.kind === "decimal") field.decimal = decimalSpec(data.decimal, field.span)
     else if (data.decimal !== undefined) throw new Error("只有小数字段能声明小数精度和币种来源")
     if (fields.has(field.name) || byId.has(field.id)) throw new Error("模型中的字段名或身份重复")
@@ -178,7 +179,7 @@ export function model(value: Record<string, unknown>) {
     required(details.get(binding.amount.id)).items.push(binding)
     required(details.get(binding.currency.id)).items.push(binding)
   }
-  return { origin, fields, key, byId, details, keyGroups: groups, currencyBindings: bindings, system }
+  return { index, origin, fields, key, byId, details, keyGroups: groups, currencyBindings: bindings, system }
 }
 
 export function required<T>(value: T | undefined): T {

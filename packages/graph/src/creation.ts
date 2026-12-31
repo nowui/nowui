@@ -30,15 +30,31 @@ export function creation(action: Record<string, unknown>, parent: Model, child: 
     if (key !== owner.key) throw new Error("生成键与所写模型的主键不符")
     const span = location(plan.span)
     const insert = side === "parent" ? "insertParent" : "insertChild"
-    uses.push({ role: "generatedKey", insert, path: `action.${side}.key`, field: key, span }, { ...derived, insert })
+    uses.push({ role: "generatedKey", insert, path: `action.${side}.key`, field: key, span },
+      { ...derived, insert, permission: "write" })
+    const assigned = new Set([key.id, derived.field.id])
     list(plan.values).forEach((raw, i) => {
       const value = record(raw)
+      const column = field(owner, value.field)
+      if (assigned.has(column.id)) throw new Error("同一创建列不能有多个来源")
+      assigned.add(column.id)
+      const optional = flag(value.optional)
+      if (optional && !("createDefault" in column)) throw new Error("创建的可省略列缺少默认值")
       uses.push({
         role: "write", insert, path: `action.${side}.values[${i}]`,
-        field: field(owner, value.field), span: location(value.span),
-        input: { name: text(value.input), optional: flag(value.optional), span: location(value.inputSpan) },
+        field: column, span: location(value.span), permission: "write",
+        input: { name: text(value.input), optional, span: location(value.inputSpan) },
       })
     })
+    // 未映射到请求的列只能从模型取得默认值，直接指回该版 IR 的声明。
+    for (const [index, column] of [...owner.fields.values()].entries()) {
+      if (column.system || assigned.has(column.id)) continue
+      if (!("createDefault" in column)) throw new Error("创建计划缺少必填列")
+      uses.push({
+        role: "createDefault", insert, field: column, span: column.span,
+        path: `models[${owner.index}].fields[${index}].default`,
+      })
+    }
     return {
       model: owner.origin, items: text(plan.items), minItems: count(plan.minItems),
       maxItems: count(plan.maxItems), span, execute: location(plan.execute),
@@ -54,7 +70,7 @@ export function creation(action: Record<string, unknown>, parent: Model, child: 
   })
   const result = text(action.result)
   const output = location(sites.result)
-  uses.push({ role: "read", path: "action.result", span: output, field: parentKey, output: result })
+  uses.push({ role: "read", path: "action.result", span: output, field: parentKey, output: result, permission: "read" })
   return {
     uses,
     creation: {

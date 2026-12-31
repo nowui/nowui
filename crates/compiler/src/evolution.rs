@@ -9,8 +9,8 @@ pub use migration::Migration;
 pub use projection::{Delivery, compare_candidates};
 
 use nowui_ir::{
-    Action, ApiPlan, Condition, FieldKind, FieldRef, KeyGroup, KeyPredicate, Model, OrderBy,
-    Projection, ReadBound, SourceSpan,
+    Action, ApiPlan, Condition, FieldKind, FieldRef, KeyGroup, KeyPredicate, MAX_SAFE_INTEGER,
+    Model, OrderBy, Projection, ReadBound, SourceSpan,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -43,6 +43,7 @@ struct Item {
     span: Option<SourceSpan>,
     properties: BTreeMap<&'static str, Value>,
     operations: BTreeSet<String>,
+    default_users: BTreeSet<String>,
 }
 
 type Index = BTreeMap<(&'static str, String), Item>;
@@ -62,6 +63,7 @@ fn item<'a>(
 struct Usage<'a> {
     models: BTreeMap<&'a str, &'a Model>,
     affected: BTreeMap<&'a str, BTreeSet<String>>,
+    default_users: BTreeMap<&'a str, BTreeSet<String>>,
 }
 
 impl<'a> Usage<'a> {
@@ -155,6 +157,21 @@ impl<'a> Usage<'a> {
     fn insert(&mut self, op: &str, insert: &nowui_ir::Insert) -> Value {
         let model = &insert.model;
         self.system_writes(op, model, true);
+        // 只有可省略的输入和未列入 values 的创建列才会使用模型默认值。
+        let required: BTreeSet<_> = insert
+            .values
+            .iter()
+            .filter(|v| !v.optional)
+            .map(|v| v.field.as_str())
+            .collect();
+        for field in &self.models[model.as_str()].fields {
+            if field.default.is_some() && !required.contains(field.name.as_str()) {
+                self.default_users
+                    .entry(&field.id)
+                    .or_default()
+                    .insert(op.to_owned());
+            }
+        }
         let values: Vec<_> = insert
             .values
             .iter()
@@ -315,6 +332,7 @@ fn index(plan: &ApiPlan) -> Index {
     let mut usage = Usage {
         models: plan.models.iter().map(|m| (m.name.as_str(), m)).collect(),
         affected: BTreeMap::new(),
+        default_users: BTreeMap::new(),
     };
     for operation in &plan.operations {
         let op = &operation.id;
@@ -555,6 +573,15 @@ fn index(plan: &ApiPlan) -> Index {
         for field in &model.fields {
             let entry = item(&mut index, "field", &field.id, &field.span);
             entry.operations = usage.affected.remove(field.id.as_str()).unwrap_or_default();
+            entry.default_users = usage
+                .default_users
+                .remove(field.id.as_str())
+                .unwrap_or_default();
+            entry.operations.extend(entry.default_users.iter().cloned());
+            // 显式安全边界与缺省值等效。未收紧上限时保持原结构摘要。
+            if let Some(max) = field.max.filter(|&n| n < MAX_SAFE_INTEGER) {
+                entry.properties.insert("max", json!(max));
+            }
             if field.kind == FieldKind::Enum {
                 let mut keys: Vec<_> = field.enum_values.iter().map(|v| &v.key).collect();
                 keys.sort_unstable();
@@ -580,7 +607,7 @@ fn index(plan: &ApiPlan) -> Index {
                 ("kind", json!(field.kind)),
                 ("nullable", json!(field.nullable)),
                 ("default", json!(field.default)),
-                ("min", json!(field.min)),
+                ("min", json!(field.min.filter(|&n| n > -MAX_SAFE_INTEGER))),
                 ("maxLength", json!(field.max_length)),
                 (
                     "references",
@@ -619,13 +646,19 @@ fn changes(before: &Index, after: &Index) -> Vec<Change> {
     for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
         let old = before.get(key);
         let new = after.get(key);
-        let affected: BTreeSet<_> = old
-            .into_iter()
-            .chain(new)
-            .flat_map(|i| &i.operations)
-            .cloned()
-            .collect();
         let mut record = |aspect, before, after| {
+            let affected: BTreeSet<_> = old
+                .into_iter()
+                .chain(new)
+                .flat_map(|item| {
+                    if aspect == "default" {
+                        &item.default_users
+                    } else {
+                        &item.operations
+                    }
+                })
+                .cloned()
+                .collect();
             changes.push(Change {
                 entity: key.0,
                 id: key.1.clone(),
@@ -634,7 +667,7 @@ fn changes(before: &Index, after: &Index) -> Vec<Change> {
                 after,
                 before_span: old.and_then(|i| i.span.clone()),
                 after_span: new.and_then(|i| i.span.clone()),
-                operation_ids: affected.iter().cloned().collect(),
+                operation_ids: affected.into_iter().collect(),
             })
         };
         let (Some(old), Some(new)) = (old, new) else {

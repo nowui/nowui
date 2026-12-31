@@ -1,7 +1,8 @@
+use nowui_ir::{ApiPlan, Field, FieldKind, Projection};
 use serde_json::Value;
 use std::io::{self, Write};
 
-use super::{Error, Result};
+use super::{Error, Result, field, input, model};
 
 const MAX_BYTES: usize = 256 * 1024;
 pub const MAX_ITEMS: usize = 1024;
@@ -18,6 +19,42 @@ impl ReadBudget {
         }
         serde_json::from_str(raw).map_err(|_| Error::Database)
     }
+}
+
+fn valid_scalar(column: &Field, value: &Value) -> bool {
+    if value.is_null() {
+        return column.nullable;
+    }
+    match column.kind {
+        // 只接受整数类型的 JSON 数字。小数、指数或溢出被解析为浮点时不能再转回整数。
+        FieldKind::Integer => value
+            .as_i64()
+            .is_some_and(|n| input::integer_range(column).contains(&n)),
+        FieldKind::Boolean => value.is_boolean(),
+        _ => false,
+    }
+}
+
+// 每个投影按实际来源解析一次，按公开名在各行核值。可空列也必须有键。
+pub(super) fn check_scalars<'a>(
+    plan: &ApiPlan,
+    projection: &[Projection],
+    rows: impl Iterator<Item = &'a Value> + Clone,
+) -> Result<()> {
+    for output in projection {
+        let table = model(plan, &output.field.model)?;
+        let column = field(table, &output.field.field)?;
+        if !matches!(column.kind, FieldKind::Integer | FieldKind::Boolean) {
+            continue;
+        }
+        for row in rows.clone() {
+            let value = row.get(&output.name).ok_or(Error::Database)?;
+            if !valid_scalar(column, value) {
+                return Err(Error::Database);
+            }
+        }
+    }
+    Ok(())
 }
 
 struct Body(Vec<u8>);

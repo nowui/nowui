@@ -5,7 +5,7 @@ use super::{
 };
 use nowui_ir::{
     Action, AggregateOrderKind, AggregateQuery, ApiPlan, Assignment, BoundedQuery, Direction,
-    Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Operation, Page, Projection,
+    Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Operation, OrderBy, Page, Projection,
     ReadBound, quote_identifier as quote,
 };
 use serde_json::{Value, value::RawValue};
@@ -28,6 +28,19 @@ fn valid_projection(fields: &[Projection], extra: &[&str]) -> bool {
             .map(|p| p.name.as_str())
             .chain(extra.iter().copied())
             .all(|name| valid_name(name) && names.insert(name))
+}
+
+fn validate_read(plan: &ApiPlan, fields: &[Projection], order: &[OrderBy]) -> Result<()> {
+    decimal::projection(plan, fields)?;
+    for term in order {
+        let table = model(plan, &term.field.model)?;
+        let column = super::field(table, &term.field.field)?;
+        decimal::reject_non_projection(column)?;
+        if column.nullable || column.kind == FieldKind::Boolean {
+            return Err(Error::Plan);
+        }
+    }
+    Ok(())
 }
 
 // 根操作负责授权和事务。直接操作使用本模块的模型，跨包调用只使用提供方的模型。
@@ -166,6 +179,24 @@ fn validate_aggregate(plan: &ApiPlan, op: &Operation, q: &AggregateQuery) -> Res
 }
 
 fn validate_values(field: &Field) -> Result<()> {
+    if field.kind == FieldKind::Integer {
+        if field.min.is_some_and(|min| min < -MAX_SAFE_INTEGER)
+            || field.max.is_some_and(|max| max > MAX_SAFE_INTEGER)
+            || input::integer_range(field).is_empty()
+        {
+            return Err(Error::Plan);
+        }
+    } else if field.min.is_some() || field.max.is_some() {
+        return Err(Error::Plan);
+    }
+    match field.default {
+        None => {}
+        Some(FieldDefault::Null) if field.nullable => {}
+        Some(FieldDefault::Boolean(_)) if field.kind == FieldKind::Boolean => {}
+        Some(FieldDefault::Integer(n))
+            if field.kind == FieldKind::Integer && input::integer_range(field).contains(&n) => {}
+        _ => return Err(Error::Plan),
+    }
     if field.kind == FieldKind::Enum {
         if field.enum_values.is_empty() {
             return Err(Error::Plan);
@@ -179,23 +210,8 @@ fn validate_values(field: &Field) -> Result<()> {
     } else if !field.enum_values.is_empty() {
         return Err(Error::Plan);
     }
-    if matches!(
-        field.kind,
-        FieldKind::Decimal
-            | FieldKind::Currency
-            | FieldKind::DateOnly
-            | FieldKind::TimeOnly
-            | FieldKind::LocalDateTime
-            | FieldKind::Instant
-            | FieldKind::Int64
-            | FieldKind::Enum
-    ) && (field.references.is_some()
-        || field.min.is_some()
-        || field.max_length.is_some()
-        || !matches!(
-            (field.nullable, &field.default),
-            (_, None) | (true, Some(FieldDefault::Null))
-        ))
+    if field.max_length.is_some() && field.kind != FieldKind::Text
+        || field.references.is_some() && field.kind != FieldKind::Reference
     {
         return Err(Error::Plan);
     }
@@ -223,9 +239,6 @@ fn validate_system_fields(table: &Model) -> Result<()> {
             || field.span != table.span
             || field.nullable
             || field.default.is_some()
-            || field.max_length.is_some()
-            || field.min.is_some()
-            || field.references.is_some()
         {
             return Err(Error::Plan);
         }
@@ -305,7 +318,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
             Action::AggregateQuery(q) => validate_aggregate(plan, op, q)?,
             Action::BoundedQuery(q) => {
                 validate_bound(action_model(plan, op, &q.model)?, q)?;
-                decimal::projection(plan, &q.projection, &q.order_by)?;
+                validate_read(plan, &q.projection, &q.order_by)?;
             }
             Action::Query(q) => {
                 let parent = action_model(plan, op, &q.model)?;
@@ -320,10 +333,14 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 {
                     return Err(Error::Plan);
                 }
-                decimal::projection(plan, &q.projection, &q.order_by)?;
+                validate_read(plan, &q.projection, &q.order_by)?;
                 for filter in &q.filters {
                     let source = model(plan, &filter.field.model)?;
-                    decimal::reject_non_projection(super::field(source, &filter.field.field)?)?;
+                    let column = super::field(source, &filter.field.field)?;
+                    decimal::reject_non_projection(column)?;
+                    if column.nullable {
+                        return Err(Error::Plan);
+                    }
                 }
                 // 可选筛选和各次关联存在共用条件预算。每组至少需要一个条件。
                 let mut remaining = 64 - q.filters.len();
@@ -353,10 +370,13 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 {
                     return Err(Error::Plan);
                 }
-                decimal::projection(plan, &q.projection, &q.order_by)?;
-                decimal::projection(plan, &q.preview.projection, &q.preview.order_by)?;
+                validate_read(plan, &q.projection, &q.order_by)?;
+                validate_read(plan, &q.preview.projection, &q.preview.order_by)?;
                 let child = model(plan, &q.child_model)?;
-                decimal::reject_non_projection(super::field(child, &q.aggregate.sum.field)?)?;
+                let sum = super::field(child, &q.aggregate.sum.field)?;
+                if sum.kind != FieldKind::Integer || sum.nullable {
+                    return Err(Error::Plan);
+                }
             }
             Action::Create(c) => super::create::validate(plan, c)?,
             Action::Delete(c) => {
@@ -401,11 +421,8 @@ fn definition(field: &Field) -> Result<String> {
             format!("uuid{primary}")
         }
         FieldKind::Integer => {
-            let min = field
-                .min
-                .unwrap_or(-MAX_SAFE_INTEGER)
-                .max(-MAX_SAFE_INTEGER);
-            format!("bigint CHECK ({name} BETWEEN {min} AND {MAX_SAFE_INTEGER})")
+            let (min, max) = input::integer_range(field).into_inner();
+            format!("bigint CHECK ({name} BETWEEN {min} AND {max})")
         }
         FieldKind::Int64 => "bigint".to_owned(),
         FieldKind::Currency => format!(r#"text COLLATE "C" CHECK ({name} ~ '^[A-Z]{{3}}$')"#),
@@ -441,16 +458,11 @@ fn definition(field: &Field) -> Result<String> {
         FieldKind::Boolean => "boolean".to_owned(),
     };
     let default = match (field.kind, field.default) {
-        (FieldKind::CreatedAt | FieldKind::UpdatedAt, _) => TRANSACTION_TIME,
-        (_, Some(FieldDefault::Boolean(true))) => "true",
-        (_, Some(FieldDefault::Boolean(false))) => "false",
-        (_, Some(FieldDefault::Null)) => "NULL",
-        (_, None) => "",
-    };
-    let default = if default.is_empty() {
-        String::new()
-    } else {
-        format!(" DEFAULT {default}")
+        (FieldKind::CreatedAt | FieldKind::UpdatedAt, _) => format!(" DEFAULT {TRANSACTION_TIME}"),
+        (_, Some(FieldDefault::Integer(n))) => format!(" DEFAULT {n}"),
+        (_, Some(FieldDefault::Boolean(b))) => format!(" DEFAULT {b}"),
+        (_, Some(FieldDefault::Null)) => " DEFAULT NULL".into(),
+        (_, None) => String::new(),
     };
     let required = if field.nullable { "" } else { " NOT NULL" };
     Ok(format!("{name} {kind}{default}{required}"))
@@ -571,7 +583,56 @@ impl Api {
 
 #[cfg(test)]
 mod tests {
-    use super::enum_literals;
+    use super::*;
+    use nowui_ir::SourceSpan;
+
+    #[test]
+    fn creation_defaults_match_the_field_type_and_range() {
+        let mut field = Field {
+            id: "counter".into(),
+            name: "counter".into(),
+            column: "counter".into(),
+            kind: FieldKind::Integer,
+            min: Some(-8),
+            max: Some(12),
+            nullable: true,
+            default: Some(FieldDefault::Integer(0)),
+            max_length: None,
+            references: None,
+            decimal: None,
+            enum_values: vec![],
+            span: SourceSpan {
+                file: "model.ts".into(),
+                start: 0,
+                end: 1,
+            },
+        };
+        validate_values(&field).unwrap();
+        assert_eq!(
+            definition(&field).unwrap(),
+            r#""counter" bigint CHECK ("counter" BETWEEN -8 AND 12) DEFAULT 0"#
+        );
+        for n in [-9, 13] {
+            field.default = Some(FieldDefault::Integer(n));
+            assert_eq!(validate_values(&field), Err(Error::Plan));
+        }
+        field.default = Some(FieldDefault::Boolean(false));
+        assert_eq!(validate_values(&field), Err(Error::Plan));
+        field.kind = FieldKind::Boolean;
+        assert_eq!(validate_values(&field), Err(Error::Plan));
+        field.min = None;
+        field.max = None;
+        validate_values(&field).unwrap();
+        assert!(definition(&field).unwrap().ends_with(" DEFAULT false"));
+        field.default = Some(FieldDefault::Null);
+        validate_values(&field).unwrap();
+        assert!(definition(&field).unwrap().ends_with(" DEFAULT NULL"));
+        field.nullable = false;
+        assert_eq!(validate_values(&field), Err(Error::Plan));
+        field.default = None;
+        validate_values(&field).unwrap();
+        assert!(!definition(&field).unwrap().contains("DEFAULT"));
+    }
 
     #[test]
     fn enum_literals_preserve_distinct_keys_and_quote_special_characters() {

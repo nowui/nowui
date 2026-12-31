@@ -7,6 +7,8 @@ import { mkdtempDisposable } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { ApiGraph } from "@nowui/graph"
+import { digest } from "../dist/locations.js"
+import { writeColumns } from "../dist/write-trace.js"
 
 const sample = resolve(process.env.NOWUI_TEST ?? "../nowui-test")
 const target = resolve("packages/graph/dist")
@@ -26,8 +28,38 @@ function compile(root) {
   return JSON.parse(json)
 }
 
+function lintCandidate(file, approved, actual, status) {
+  const args = [join(target, "cli.js"), "lint", "--plan", file, "--scope", approved, "--candidate", actual]
+  const result = spawnSync(process.execPath, args, { encoding: "utf8" })
+  assert.equal(result.status, status, result.stderr || result.stdout)
+  const evidence = JSON.parse(result.stdout)
+  assert.equal(evidence.complete, status === 0)
+  return evidence
+}
+
 function query(plan, ...roots) {
   return new ApiGraph(plan).query({ revision: plan.revision, buildId: plan.buildId, roots })
+}
+
+function checkOptionalWrites(plan, op, root, prefix) {
+  const source = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  for (const [name, initial] of [["adjustment", 0], ["reviewed", false]]) {
+    const use = op.uses.find(u => u.role === "write" && u.field.name === name)
+    assert.equal(use.permission, "write")
+    assert.equal(use.input.optional, true)
+    const { modelId, id: fieldId } = use.field
+    const [declaration, writes, input] = query(plan, { modelId, fieldId }, { span: use.field.span },
+      { span: use.input.span }).results
+    const [field] = declaration.fields
+    assert.equal(field.nullable, true)
+    assert.equal(field.createDefault, initial)
+    if (name === "adjustment") assert.deepEqual([field.min, field.max], [-8, 12])
+    assert.ok(source(field.span).startsWith(name + ": Field." + field.kind))
+    assert.equal(source(use.input.span), prefix + name)
+    for (const result of [writes, input]) {
+      assert.ok(result.sites.some(site => site.operation?.id === op.origin.id && site.use?.field.id === fieldId))
+    }
+  }
 }
 
 test("同一目标的两个外键按各自角色反查有序唯一组合和普通索引", () => {
@@ -210,7 +242,9 @@ test("从操作查到应用、集合和跨包导入，停用只留下声明", ()
     assert.deepEqual(op.origin.span, op.membership.declaration)
     assert.equal(op.execution.reason, "no-trace-requested")
   }
-  assert.equal(operations.find(op => op.origin.kind === "command").batch.recovery, "receipt")
+  const update = operations.find(op => op.origin.kind === "command")
+  assert.equal(update.batch.recovery, "receipt")
+  checkOptionalWrites(enabled, update, sample, "item.")
   for (const op of query(disabled, ...roots).results) {
     assert.equal(op.membership.group.module.id, moduleId)
     assert.equal(op.membership.group.selectedAt, null)
@@ -236,14 +270,7 @@ test("按独立批准范围反查正式分页候选，拒绝替换消费方、�
   writeFileSync(file, JSON.stringify(plan))
   writeFileSync(approved, JSON.stringify(scope))
   writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
-  function check(status) {
-    const args = [join(target, "cli.js"), "lint", "--plan", file, "--scope", approved, "--candidate", actual]
-    const result = spawnSync(process.execPath, args, { encoding: "utf8" })
-    assert.equal(result.status, status, result.stderr || result.stdout)
-    const evidence = JSON.parse(result.stdout)
-    assert.equal(evidence.complete, status === 0)
-    return evidence
-  }
+  const check = status => lintCandidate(file, approved, actual, status)
   const verified = check(0)
   const graph = new ApiGraph(plan, verified)
   const { consumerProjectId, target: client, candidateId } = verified.candidate
@@ -260,6 +287,9 @@ test("按独立批准范围反查正式分页候选，拒绝替换消费方、�
   assert.deepEqual(op.candidate.output.map(p => p.path), selection.output)
   assert.equal(op.candidate.contract.input.maxOffset, 100000)
   assert.equal(op.candidate.contract.output.total.min, "0")
+  const quantity = op.candidate.contract.output.fields.find(f => f.name === "quantity")
+  assert.equal(quantity.min, 0)
+  assert.ok(!("max" in quantity))
   assert.ok(!JSON.stringify(op.candidate.contract).includes("groupId"))
   assert.deepEqual(op.uses.filter(u => u.join).map(u => u.role), ["read", "filter", "order"])
   const other = { ...candidate, consumerProjectId: randomUUID() }
@@ -496,8 +526,11 @@ test("独立写入应用从按原项展开和返回位置查到生成键，删�
   const key = insert.uses.find(use => use.path === "action.parent.key").field
   assert.equal(foreign.sites.find(site => site.use?.join).use.keySource.id, key.id)
   assert.equal(result.sites.find(site => site.use?.role === "read").use.field.id, key.id)
-  const defaults = insert.uses.filter(use => use.input?.optional).map(use => use.field.createDefault)
-  assert.deepEqual(defaults, [true, null])
+  assert.ok(insert.uses.filter(use => use.role === "write").every(use => use.permission === "write"))
+  assert.equal(insert.uses.find(use => use.path === "action.result").permission, "read")
+  const defaults = insert.uses.filter(use => use.input?.optional).map(({ field }) => [field.name, field.createDefault])
+  assert.deepEqual(Object.fromEntries(defaults), { enabled: true, memo: null, adjustment: 0, reviewed: false })
+  checkOptionalWrites(plan, insert, root, "entry.child.")
   assert.deepEqual(deletion.uses.map(use => use.role), ["key", "version"])
   assert.equal(deletion.systemWrites, undefined)
   for (const [stage, part] of [["insertParent", insert.creation.parent], ["insertChild", insert.creation.child]]) {
@@ -532,6 +565,100 @@ function copyInventory(destination, app) {
   symlinkSync(folder, join(modules, "@sample/inventory"), "junction")
   return folder
 }
+
+test("创建输入未开放的字段只追到模型默认值，记录不能冒充原项写入", async () => {
+  await using copy = await mkdtempDisposable(join(target, "default-"))
+  const inventory = copyInventory(copy.path, "apps/writes")
+  for (const path of ["request/create.ts", "create.ts"]) {
+    const file = join(inventory, "api/web/group", path)
+    writeFileSync(file, read(file).replace(/^ +adjustment: .*\n/m, ""))
+  }
+  const plan = compile(join(copy.path, "apps/writes"))
+  const create = plan.operations.find(op => op.action.kind === "create")
+  const [insert] = query(plan, { operationId: create.id }).results
+  const source = insert.uses.find(use => use.field.name === "adjustment")
+  assert.equal(source.role, "createDefault")
+  assert.equal(source.field.createDefault, 0)
+  assert.equal(source.input, undefined)
+  assert.equal(source.permission, undefined)
+  const columns = ["itemId", "groupId", "itemName", "quantity"]
+  assert.ok(writeColumns(insert, "insertChild", columns).defaulted.includes(source.path))
+  assert.equal(writeColumns(insert, "insertChild", [...columns, "adjustment"]), null)
+})
+
+test("隔离投影按原字段核对可空整数和布尔值，不把创建默认带入候选", async () => {
+  await using copy = await mkdtempDisposable(join(target, "bounds-"))
+  const inventory = copyInventory(copy.path, "apps/reads")
+  const row = join(inventory, "api/web/item/response/read.ts")
+  writeFileSync(row, read(row).replace("version: Item.fields.version", `version: Item.fields.version,
+  delta: Item.fields.adjustment,
+  checked: Item.fields.reviewed`))
+  const root = join(copy.path, "apps/reads")
+  const plan = compile(root)
+  const { revision, buildId } = plan
+  const scope = JSON.parse(read(join(sample, "client/keys-scope.json")))
+  scope.buildId = buildId
+  const [selection] = scope.operations
+  selection.output.push("list.delta", "list.checked")
+  const [file, approved, actual] = ["plan", "scope", "candidate"].map(name => join(copy.path, name + ".json"))
+  writeFileSync(file, JSON.stringify(plan))
+  writeFileSync(approved, JSON.stringify(scope))
+  writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+  const verified = lintCandidate(file, approved, actual, 0)
+  const { consumerProjectId, target: client, candidateId } = verified.candidate
+  const candidate = { consumerProjectId, target: client, candidateId }
+  const roots = [{ operationId: selection.operationId }]
+  const [op] = new ApiGraph(plan, verified).query({ revision, buildId, roots, candidate }).results
+  assert.deepEqual(op.candidate.contract.output.fields.slice(-2), [
+    { name: "delta", kind: "integer", nullable: true, min: -8, max: 12 },
+    { name: "checked", kind: "boolean", nullable: true },
+  ])
+  for (const [name, source] of [["delta", "adjustment"], ["checked", "reviewed"]]) {
+    const path = op.candidate.output.find(p => p.path === "list." + name)
+    assert.equal(op.uses.find(use => use.path === path.source).field.name, source)
+  }
+  const fields = verified.candidate.operations[0].output.fields
+  const delta = fields.find(f => f.name === "delta")
+  const checked = fields.find(f => f.name === "checked")
+  // 即使核对记录内部摘要一致，也须拒绝与来源不符的公开字段。
+  function reject(reason) {
+    verified.evidenceId = digest([plan, verified.approval, verified.candidate])
+    assert.throws(() => new ApiGraph(plan, verified), reason)
+  }
+  checked.nullable = false
+  reject(/可空性/)
+  checked.nullable = true
+  checked.default = false
+  reject(/默认值/)
+  delete checked.default
+  delete delta.max
+  writeFileSync(actual, JSON.stringify(verified.candidate))
+  assert.equal(lintCandidate(file, approved, actual, 1).kind, "mismatch")
+  reject(/整数范围/)
+})
+
+test("Graph 拒绝被舍入的计划数字，Lint 沿用编译器在原始字面量处的诊断", async () => {
+  await using copy = await mkdtempDisposable(join(target, "integer-"))
+  const inventory = copyInventory(copy.path, "apps/reads")
+  const root = join(copy.path, "apps/reads")
+  const plan = compile(root)
+  const file = join(copy.path, "plan.json")
+  const { revision, buildId } = plan
+  const roots = [{ operationId: plan.operations[0].id }]
+  writeFileSync(file, JSON.stringify(plan).replace('"max":12', '"max":12.0000000000000001'))
+  const invalid = spawnSync(process.execPath, [join(target, "cli.js"), "graph", "--plan", file, "--query",
+    JSON.stringify({ revision, buildId, roots })], { encoding: "utf8" })
+  assert.equal(invalid.status, 2)
+  assert.match(invalid.stderr, /安全整数/)
+
+  const model = join(inventory, "model/item.ts")
+  writeFileSync(model, read(model).replace("default: 0", "default: 1e-400"))
+  const failed = lintApi(join(root, "tsconfig.json"))
+  assert.equal(failed.status, 1)
+  assert.equal(failed.output.kind, "source")
+  const { file: path, start, end } = failed.output.diagnostics[0].span
+  assert.equal(read(join(root, path)).slice(start, end), "1e-400")
+})
 
 test("普通小数保留位数，两笔金额按同一币种查投影别名、原项赋值和原币种读取依赖", () => {
   const root = join(sample, "apps/decimals")
