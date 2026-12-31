@@ -153,7 +153,8 @@ fn filters(
             return Err(error(&field.span, "当前不支持用小数或币种字段筛选"));
         }
         let parameter = request.parameter(&condition.input, &condition.input_span)?;
-        parameter.check_source(definition, &field.model, true, &condition.input_span)?;
+        let input_constraint =
+            parameter.check_source(definition, &field.model, true, &condition.input_span)?;
         if !used.insert(&parameter.name)
             || matches!(parameter.name.as_str(), "pageIndex" | "pageSize" | "cursor")
         {
@@ -173,6 +174,7 @@ fn filters(
         filters.push(Filter {
             input: parameter.name.clone(),
             input_span: condition.input_span.clone(),
+            input_constraint,
             field,
             operator: condition.operator,
             span: condition.span.clone(),

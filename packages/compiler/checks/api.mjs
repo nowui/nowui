@@ -733,6 +733,39 @@ const page = {
   output: ["list.itemId", "list.name", "list.groupName", "list.quantity", "list.memo", "list.version", "total"],
 }
 
+test("请求的局部约束保留原字段、约束对象和实际用途三处来源", () => {
+  const main = plan(sample)
+  const project = join(sample, "apps/writes")
+  const writes = plan(project)
+  const filters = main.operations.find(o => o.id === page.operationId).action.filters
+  const update = main.operations.find(o => o.name === "itemWebUpdate").action
+  const child = writes.operations.find(o => o.name === "groupWebCreate").action.child
+  const fragment = (root, span) => readFileSync(resolve(root, span.file), "utf8").slice(span.start, span.end)
+  function check(root, usage, model, name, argument, options) {
+    const field = main.models.find(m => m.name === model).fields.find(f => f.name === name)
+    const { sourceSpan, span, fieldId, ...limits } = usage.inputConstraint
+    assert.equal(fieldId, field.id)
+    assert.equal(fragment(root, sourceSpan), name)
+    assert.equal(fragment(root, span), argument)
+    assert.equal(sourceSpan.file, span.file)
+    assert.notEqual(usage.inputSpan.file, span.file)
+    assert.ok(fragment(root, usage.inputSpan).endsWith(usage.input))
+    assert.deepEqual(limits, options)
+    return field
+  }
+  const length = { maxLength: 40 }
+  const group = check(sample, filters.find(f => f.input === "groupName"), "Group", "groupName", "{ maxLength: 40 }", length)
+  assert.equal(group.maxLength, 80)
+  const name = child.values.find(v => v.input === "name")
+  assert.equal(name.optional, false)
+  assert.equal(check(project, name, "Item", "itemName", "{ maxLength: 40 }", length).maxLength, 80)
+  const adjustment = check(sample, update.set.find(v => v.input === "adjustment"), "Item", "adjustment",
+    "{ min: -4, max: 8, nullable: false }", { min: -4, max: 8, nullable: false })
+  assert.deepEqual([adjustment.min, adjustment.max, adjustment.nullable, adjustment.default], [-8, 12, true, { integer: 0 }])
+  assert.equal(child.values.find(v => v.input === "adjustment").inputConstraint, undefined)
+  assert.equal(update.version.inputConstraint, undefined)
+})
+
 test("分页候选只交付完整公开路径、可空性、总数精度和实际页长限制", t => {
   const copy = copyProject(t)
   const before = plan(copy)
@@ -746,11 +779,12 @@ test("分页候选只交付完整公开路径、可空性、总数精度和实�
     minPageSize: 1, defaultPageSize: 20, maxPageSize: 100, maxOffset: 100000,
     fields: [
       { name: "enabled", kind: "boolean", nullable: false, optional: true },
-      { name: "groupName", kind: "text", nullable: false, maxLength: 80, optional: true },
+      { name: "groupName", kind: "text", nullable: false, maxLength: 40, optional: true },
     ],
   })
   assert.deepEqual(output.total, { name: "total", kind: "int64", nullable: false, min: "0" })
   assert.deepEqual(output.fields.map(f => f.name), ["itemId", "name", "groupName", "quantity", "memo", "version"])
+  assert.deepEqual(output.fields[2], { name: "groupName", kind: "text", nullable: false, maxLength: 80 })
   assert.deepEqual(output.fields[4], { name: "memo", kind: "text", nullable: true, maxLength: 200 })
   for (const changed of [
     { input: page.input.slice(1) }, { input: page.input.slice(0, 3) },

@@ -52,6 +52,7 @@ fn guards<'a>(
     let mut key = None;
     let mut version = None;
     for guard in conditions {
+        crate::constraint::check_key(guard)?;
         let column = field(model, &guard.field, &guard.span)?;
         let input = row.parameter(&guard.input, &guard.input_span)?;
         input.check_source(column, &model.name, false, &guard.input_span)?;
@@ -134,7 +135,8 @@ pub fn compile(
         ));
     }
     let mut columns = HashSet::new();
-    for assignment in &command.set {
+    let mut set = command.set.clone();
+    for assignment in &mut set {
         let column = field(model, &assignment.field, &assignment.span)?;
         if column.kind.is_system()
             || matches!(column.kind, FieldKind::PrimaryKey | FieldKind::Reference)
@@ -145,7 +147,8 @@ pub fn compile(
             ));
         }
         let input = row.parameter(&assignment.input, &assignment.input_span)?;
-        input.check_source(column, &model.name, true, &assignment.input_span)?;
+        assignment.input_constraint =
+            input.check_source(column, &model.name, true, &assignment.input_span)?;
         check_nullable_amount(model, column, &assignment.span)?;
         if !columns.insert(&column.id) || !used.insert(&input.name) {
             return Err(error(&assignment.span, "写入列和输入须一一对应"));
@@ -157,7 +160,7 @@ pub fn compile(
         items: command.items.clone(),
         min_items: input.min,
         max_items: input.max,
-        set: command.set.clone(),
+        set,
         key,
         version,
         recovery: command.recovery,

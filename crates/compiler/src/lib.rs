@@ -3,6 +3,7 @@ mod assembly;
 mod bounded;
 pub mod candidate;
 mod command;
+mod constraint;
 mod create;
 pub mod diagnostic;
 pub mod evolution;
@@ -13,7 +14,7 @@ mod predicate;
 mod query;
 mod service;
 
-use nowui_ir::{ApiPlan, Field, Model, SourceSpan};
+use nowui_ir::{ApiPlan, Field, InputConstraint, Model, SourceSpan};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
@@ -88,7 +89,7 @@ impl input::Parameter {
         model: &str,
         optional: bool,
         span: &SourceSpan,
-    ) -> Result<()> {
+    ) -> Result<Option<Box<InputConstraint>>> {
         let source = self
             .source
             .as_ref()
@@ -99,7 +100,11 @@ impl input::Parameter {
             || source.field != field.name
         {
             return Err(error(
-                span,
+                if self.constraint.is_some() {
+                    &source.span
+                } else {
+                    span
+                },
                 format!("输入 {} 必须来自 {model}.{}", self.name, field.name),
             ));
         }
@@ -109,7 +114,20 @@ impl input::Parameter {
                 "条件和增量写入字段须可选，主键与旧版本须必填",
             ));
         }
-        Ok(())
+        let Some(rule) = &self.constraint else {
+            return Ok(None);
+        };
+        let constraint = Box::new(InputConstraint {
+            field_id: field.id.clone(),
+            source_span: source.span.clone(),
+            span: rule.span.clone(),
+            max_length: rule.max_length,
+            min: rule.min,
+            max: rule.max,
+            nullable: rule.nullable,
+        });
+        constraint::check(field, &constraint)?;
+        Ok(Some(constraint))
     }
 }
 
@@ -160,6 +178,7 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
     for model in &plan.models {
         model::check_model(model).map_err(|diagnostic| diagnostic.message)?;
     }
+    constraint::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     plan.build_id = id;
     Ok(plan)
 }

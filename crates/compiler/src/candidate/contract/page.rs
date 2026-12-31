@@ -85,6 +85,10 @@ fn filters<'a>(
             return Err("分页筛选输入未获准或名称冲突".into());
         }
         let field = source(plan, base, &condition.field)?;
+        let constraint = condition.input_constraint.as_deref();
+        if let Some(rule) = constraint {
+            crate::constraint::check(field, rule).map_err(|e| e.message)?;
+        }
         if field.nullable {
             return Err("尚不支持可空的分页筛选输入".into());
         }
@@ -92,7 +96,9 @@ fn filters<'a>(
             (FieldKind::Boolean, Operator::Equal) => Value::Boolean { nullable: false },
             (FieldKind::Text, Operator::Includes | Operator::Equal) => Value::Text {
                 nullable: false,
-                max_length: text_length(field)?,
+                max_length: constraint
+                    .and_then(|rule| rule.max_length)
+                    .unwrap_or(text_length(field)?),
             },
             _ => return Err("分页筛选只支持布尔等值或非空文本条件".into()),
         };
