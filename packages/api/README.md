@@ -52,8 +52,16 @@ nowui-generate-api candidate.json project-api
 
 分页请求保留调用方提供的属性，省略筛选不会补值，显式 `false` 参与查询。页码与页长用合同缺省值计算实际范围，偏移超过 100000 时本地拒绝。分页结果只交付 `list` 和 `total`。总数必须是非负 Int64 的规范十进制字符串，解码为 `bigint`。每次按实际页长、偏移和总数核对行数。越过末页时列表为空，总数可以大于零。
 
-可信宿主在装配时提供私有的 `@nowui/api-host@0.0.1`。可选 peer 只方便未装配宿主的工程做静态类型检查，防止包管理器自行获取宿主。运行时必须加载该依赖。模块装入时调用一次 `bind(context)`。宿主应按自身获准的提供方应用、消费工程、目标、构建和候选摘要核对上下文，在同一身份下返回接收 `(operationId, buildId, body)` 的传输函数。它负责向绑定的服务发送 JSON POST，交回未经解析的 `Response`。缺少宿主或绑定被拒绝时不能调用。宿主不能从公有标识推断授权，候选摘要只用于核对内容。
+可信宿主在装配时提供私有的 `@nowui/api-host@0.0.1`。可选 peer 只方便未装配宿主的工程做静态类型检查，防止包管理器自行获取宿主。运行时必须加载该依赖。含查询时，模块装入会调用一次 `bind(context)`。宿主应按自身获准的提供方应用、消费工程、目标、构建和候选摘要核对上下文，在同一身份下返回接收 `(operationId, buildId, body)` 的传输函数。它负责向绑定的服务发送 JSON POST，交回未经解析的 `Response`。缺少宿主或绑定被拒绝时不能调用。宿主不能从公有标识推断授权，候选摘要只用于核对内容。
 
 业务从 `@project/api` 导入获准操作、`request` 和类型 `InputOf`、`OutputOf`、`ErrorOf`。调用形如 `await request(operation, input)`，无输入时显式传 `{}`。结果只读，版本还原为 `bigint`，未声明的响应字段、错误及无效原文会被拒绝。当前只生成候选，尚未进入发布与会话管理。
 
 需要局部处理错误时，从同一包导入 `isApiError`。仅在 `isApiError(operation, error)` 返回真后读取 `error.code`，其余错误继续抛出。错误必须由当前客户端的这个操作产生，同形对象或其他操作的错误不能通过检查。
+
+### 普通集合更新的离线合同
+
+只有单独批准的普通更新才会生成命令。当前仅用于内存宿主，不连接真实服务，不提供跨进程恢复。业务仍调用 `request(operation, input)`。每项必须提供主键、旧版本和至少一列修改值。按合同顺序编码，缺项不传，原项顺序不变。原币种及实际写入资格由执行端核对。
+
+含命令时，生成包必须从宿主导入 `bindCommand(context)`。查询传输不能代替提交。输入通过后，SDK 为本次意图生成一次随机 UUID，调用一次宿主返回的提交函数。参数为 `{ operationId, buildId, intentId, body }`，正文为规范 JSON。宿主须独立核准原操作、构建、意图与正文，返回匹配的 `{ operationId, buildId, intentId, outcome, response }`。意图键不授予权限，响应保留未解析的 `Response`。
+
+只有 `committed` 才能交付成功。无输出需要 204 空响应，带结果需要 200 和同批主键升序的实际新版本。已确认提交但无法交付结果时，错误为 `EXECUTION_FAILED` 且 `outcome` 为 `committed`。`rejected` 或 `rolledBack` 还须核对错误码与状态。缺少可信确认、意图错配、发送异常或 `unknown` 返回 `COMMIT_UNKNOWN`。SDK 不自动重试。

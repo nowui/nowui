@@ -5,6 +5,7 @@ import type { CalendarKind } from "./calendar.js"
 import { calendarNames, candidate, isCalendarKind } from "./candidate.js"
 import type { Field, Input, Output } from "./client.js"
 import { maxBytes } from "./json.js"
+import type { Batch, Result } from "./submit.js"
 
 type Candidate = ReturnType<typeof candidate>
 const types = {
@@ -12,8 +13,14 @@ const types = {
   currency: "string", decimal: 'import("@nowui/core").Decimal'
 }
 
-function inputType(input: Input) {
+function inputType(input: Input | Batch) {
   if (input.kind === "none") return "Readonly<Record<string, never>>"
+  if (input.kind === "batchUpdate") {
+    const fields = input.fields.map(field =>
+      `readonly ${field.name}${field.optional ? "?" : ""}: ${fieldType(field)}${field.nullable ? " | null" : ""}`)
+    const item = `{ ${fields.slice(0, 2).join("; ")} } & Changes<{ ${fields.slice(2).join("; ")} }>`
+    return `{ readonly ${input.name}: readonly (${item})[] }`
+  }
   if (input.kind === "page") {
     const filters = input.fields.map(field =>
       `readonly ${field.name}?: ${field.kind === "boolean" ? "boolean" : "string"}`)
@@ -29,7 +36,8 @@ function fieldType(field: Field) {
   return types[field.kind]
 }
 
-function outputType(output: Output) {
+function outputType(output: Output | Result) {
+  if (output.kind === "void") return "void"
   const columns = output.fields.map(field =>
     `readonly ${field.name}: ${fieldType(field)}${field.nullable ? " | null" : ""}`)
   const row = `{ ${columns.join("; ")} }`
@@ -38,21 +46,35 @@ function outputType(output: Output) {
   return `{ readonly ${output.name}: ${type}${total} }`
 }
 
-function inputs(input: Input) {
+function inputs(input: Input | Batch) {
   if (input.kind === "none") return []
+  if (input.kind === "batchUpdate") return input.fields.map(field => input.name + "." + field.name)
   if (input.kind === "page") return ["pageIndex", "pageSize", ...input.fields.map(field => field.name)]
   return [input.name]
 }
 
+function errorType({ kind, errors }: Candidate["operations"][number]) {
+  const codes = errors.map(code => JSON.stringify(code)).join(" | ")
+  if (kind === "query") return `{ readonly code: ${codes} }`
+  return `{ readonly code: ${codes}; readonly outcome?: never } | { readonly code: "EXECUTION_FAILED"; readonly outcome: "committed" }`
+}
+
 function declarations({ operations }: Candidate) {
-  const contracts = operations.map(({ name, input, output, errors }) => `  ${name}: {
-    input: ${inputType(input)}
-    output: ${outputType(output)}
-    error: { readonly code: ${errors.map(code => JSON.stringify(code)).join(" | ")} }
+  const contracts = operations.map(op => `  ${op.name}: {
+    input: ${inputType(op.input)}
+    output: ${outputType(op.output)}
+    error: ${errorType(op)}
   }`)
   const members = operations.map(({ name }, index) =>
     `declare const op${index}: Operation<"${name}">\nexport { op${index} as ${name} }`)
-  return `declare const identity: unique symbol
+  const hasCommand = operations.some(op => op.kind === "command")
+  const changes = hasCommand ? `type Changes<T> = { [K in keyof T]-?: T & Required<Pick<T, K>> }[keyof T]
+type Keys<T> = T extends unknown ? keyof T : never
+type RowKeys<T> = T[keyof T] extends readonly (infer Row extends object)[] ? Keys<Row> : never
+type KnownColumns<I, T> = Exclude<RowKeys<I>, RowKeys<T>> extends never ? unknown : never
+` : ""
+  const check = hasCommand ? " & KnownColumns<I, InputOf<NoInfer<O>>>" : ""
+  return `${changes}declare const identity: unique symbol
 type Contracts = {
 ${contracts.join("\n")}
 }
@@ -62,39 +84,66 @@ export type OutputOf<O extends Operation> = Contracts[O[typeof identity]]["outpu
 export type ErrorOf<O extends Operation> = Contracts[O[typeof identity]]["error"]
 export declare function isApiError<O extends Operation>(operation: O, error: unknown): error is ErrorOf<O>
 export declare function request<O extends Operation, const I extends InputOf<NoInfer<O>>>(
-  operation: O, input: I & Record<Exclude<keyof I, keyof InputOf<NoInfer<O>>>, never>
+  operation: O, input: I & Record<Exclude<keyof I, keyof InputOf<NoInfer<O>>>, never>${check}
 ): Promise<OutputOf<O>>
 
 ${members.join("\n")}
 `
 }
 
-function entry({ context, operations }: Candidate, calendar: CalendarKind[], decimal: boolean) {
-  const members = operations.map(({ name, errors, ...query }, index) =>
-    `const op${index} = client.operation(${JSON.stringify(query)})\nexport { op${index} as ${name} }`)
+// 同一个包可以包含两种操作。查询只绑定返回值解码，命令只绑定输入编码。
+function entry({ context, operations }: Candidate) {
   const imports = []
-  const decoders = []
-  if (calendar.length) {
-    const names = calendar.map(kind => calendarNames[kind])
-    const bindings = calendar.map(kind => kind + ": " + calendarNames[kind])
-    imports.push(`import { ${names.join(", ")} } from "@nowui/core"`, 'import { calendarDecoder } from "./calendar.js"')
-    decoders.push(`calendar: calendarDecoder({ ${bindings.join(", ")} })`)
+  const bindings = []
+  const calendar = new Set<CalendarKind>()
+  const files = new Set(["client.js", "wire.js", "json.js"])
+  for (const kind of ["query", "command"] as const) {
+    const selected = operations.filter(op => op.kind === kind)
+    if (!selected.length) continue
+    const fields = selected.flatMap(op => op.kind === "query" ? op.output.fields : op.input.fields)
+    const options = []
+    const reading = kind === "query"
+    const bind = reading ? "bind" : "bindCommand"
+    const factory = reading ? "queries" : "commands"
+    const runtime = reading ? "client.js" : "submit.js"
+    files.add(runtime)
+    imports.push(`import { ${bind} } from "@nowui/api-host"`, `import { ${factory} } from "./${runtime}"`)
+    const times = fields.map(f => f.kind).filter(isCalendarKind)
+    if (times.length) {
+      for (const value of times) calendar.add(value)
+      const codec = reading ? "calendarDecoder" : "calendarEncoder"
+      imports.push(`import { ${codec} } from "./calendar.js"`)
+      options.push(`calendar: ${codec}(times)`)
+      files.add("calendar.js")
+    }
+    if (fields.some(f => f.kind === "decimal")) {
+      const codec = reading ? "decodeDecimal" : "encodeDecimal"
+      imports.push(`import { ${codec} } from "./decimal.js"`)
+      options.push(`decimal: ${codec}`)
+      files.add("decimal.js")
+    }
+    const args = options.length ? `, { ${options.join(", ")} }` : ""
+    bindings.push(`const ${kind} = ${factory}(context.buildId, ${bind}(context)${args})`)
   }
-  if (decimal) {
-    imports.push('import { decodeDecimal } from "./decimal.js"')
-    decoders.push("decimal: decodeDecimal")
+  if (calendar.size) {
+    const names = [...calendar].map(kind => calendarNames[kind])
+    imports.push(`import { ${names.join(", ")} } from "@nowui/core"`)
+    const types = [...calendar].map(kind => kind + ": " + calendarNames[kind])
+    bindings.unshift(`const times = { ${types.join(", ")} }`)
   }
-  const decoder = decoders.length ? `, { ${decoders.join(", ")} }` : ""
-  return `import { bind } from "@nowui/api-host"
-import { createClient } from "./client.js"
+  const members = operations.map(({ name, kind, errors, ...contract }, index) =>
+    `const op${index} = client.operation(${kind}(${JSON.stringify(contract)}))\nexport { op${index} as ${name} }`)
+  const source = `import { createClient } from "./client.js"
 ${imports.join("\n")}
 
 const context = Object.freeze(${JSON.stringify(context)})
-const client = createClient(context.buildId, bind(context)${decoder})
+${bindings.join("\n")}
+const client = createClient()
 export const request = client.request
 export const isApiError = client.isApiError
 ${members.join("\n")}
 `
+  return { files, source, core: calendar.size > 0 || files.has("decimal.js") }
 }
 
 function examples({ operations }: Candidate) {
@@ -105,7 +154,7 @@ function examples({ operations }: Candidate) {
     lines.push(`await request(${name}, ${input.kind === "none" ? "{}" : "values"})`)
     return ["```ts", ...lines, "```"].join("\n")
   })
-  return "# 查询调用示例\n\n未装配受信宿主时只能检查类型。运行需要与候选绑定的宿主。\n\n" +
+  return "# 调用示例\n\n未装配受信宿主时只能检查类型。运行需要与候选绑定的宿主。\n\n" +
     samples.join("\n\n") + "\n"
 }
 
@@ -124,35 +173,25 @@ async function generate(source: string, destination: string) {
     if (error.code !== "ENOENT") throw error
   })) throw new Error("目标已存在，请为新候选使用独立目录")
 
-  const calendar = new Set<CalendarKind>()
-  let decimal = false
-  for (const { output } of projection.operations) {
-    for (const { kind } of output.fields) {
-      if (isCalendarKind(kind)) calendar.add(kind)
-      if (kind === "decimal") decimal = true
-    }
-  }
+  const { files, source: entrySource, core } = entry(projection)
   const peers: Record<string, string> = { "@nowui/api-host": "0.0.1" }
-  const files = ["client.js", "wire.js", "json.js"]
-  if (calendar.size || decimal) peers["@nowui/core"] = "0.0.1"
-  if (calendar.size) files.push("calendar.js")
-  if (decimal) files.push("decimal.js")
+  if (core) peers["@nowui/core"] = "0.0.1"
   const manifest = {
     name: "@project/api", version: "0.0.1", private: true, type: "module",
     exports: { ".": { types: "./index.d.ts", import: "./index.js" } },
     peerDependencies: peers,
     peerDependenciesMeta: { "@nowui/api-host": { optional: true } }
   }
-  const operations = projection.operations.map(({ operationId, name, input, output }) => {
-    const paths = output.fields.map(field => output.name + "." + field.name)
+  const operations = projection.operations.map(({ operationId, name, kind, input, output }) => {
+    const paths = output.kind === "void" ? [] : output.fields.map(field => output.name + "." + field.name)
     if (output.kind === "page") paths.push(output.total.name)
-    return { operationId, name, input: inputs(input), output: paths }
+    return { operationId, name, ...(kind === "command" ? { kind } : {}), input: inputs(input), output: paths }
   })
   const mapping = { ...projection.context, operations }
   const temp = await mkdtemp(join(dirname(output), ".nowui-api-"))
   try {
     await writeFile(join(temp, "package.json"), JSON.stringify(manifest, null, 2) + "\n")
-    await writeFile(join(temp, "index.js"), entry(projection, [...calendar], decimal))
+    await writeFile(join(temp, "index.js"), entrySource)
     await writeFile(join(temp, "index.d.ts"), declarations(projection))
     await writeFile(join(temp, "api-map.json"), JSON.stringify(mapping, null, 2) + "\n")
     await writeFile(join(temp, "README.md"), examples(projection))

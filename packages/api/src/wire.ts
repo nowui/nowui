@@ -31,6 +31,12 @@ export function integer(value: unknown, path: string, min = Number.MIN_SAFE_INTE
   return value
 }
 
+export function encodeInt64(value: unknown, path: string, version: boolean) {
+  if (typeof value !== "bigint" || BigInt.asIntN(64, value) !== value) invalid(path, "需要 Int64 整数")
+  if (version && value < 1n) invalid(path, "版本必须为正整数")
+  return value.toString()
+}
+
 export function booleanValue(value: unknown, path: string) {
   if (typeof value !== "boolean") invalid(path, "需要布尔值")
   return value
@@ -43,6 +49,11 @@ export function currency(value: unknown, path: string) {
 
 export function isText(value: unknown): value is string {
   return typeof value === "string" && value.isWellFormed() && !value.includes("\0")
+}
+
+export function enumValue(value: unknown, path: string, keys: readonly string[]) {
+  if (!isText(value) || !keys.includes(value)) invalid(path, "枚举键无效")
+  return value
 }
 
 export function text(value: unknown, path: string, maxLength: number) {

@@ -1,12 +1,12 @@
 import { DateOnly, Instant, Int64, LocalDateTime, TimeOnly } from "@nowui/core"
-import { calendarDecoder } from "./calendar.js"
+import { calendarDecoder, calendarEncoder } from "./calendar.js"
 import { decodeDecimal, encodeDecimal } from "./decimal.js"
 import type { Scalar } from "./fields.js"
-import { booleanValue, currency, integer, invalid, isText, key, text } from "./wire.js"
+import { booleanValue, currency, encodeInt64, enumValue, integer, invalid, key, text } from "./wire.js"
 
 const calendarTypes = { dateOnly: DateOnly, timeOnly: TimeOnly, localDateTime: LocalDateTime, instant: Instant }
 const decodeCalendar = calendarDecoder(calendarTypes)
-const exact = { ...calendarTypes, createdAt: Instant, updatedAt: Instant }
+const encodeCalendar = calendarEncoder(calendarTypes)
 
 export function encodeScalar(rule: Scalar, value: unknown, path: string): string | number | boolean | null {
   if (value === null && rule.nullable) return null
@@ -16,9 +16,7 @@ export function encodeScalar(rule: Scalar, value: unknown, path: string): string
       return key(value, path)
     case "int64":
     case "version":
-      if (typeof value !== "bigint" || BigInt.asIntN(64, value) !== value) invalid(path, "需要 Int64 整数")
-      if (rule.kind === "version" && value < 1n) invalid(path, "版本必须为正整数")
-      return value.toString()
+      return encodeInt64(value, path, rule.kind === "version")
     case "boolean":
       return booleanValue(value, path)
     case "integer":
@@ -26,17 +24,16 @@ export function encodeScalar(rule: Scalar, value: unknown, path: string): string
     case "text":
       return text(value, path, rule.maxLength)
     case "enum":
-      if (!isText(value) || !rule.values.includes(value)) invalid(path, "枚举键无效")
-      return value
+      return enumValue(value, path, rule.values)
     case "currency":
       return currency(value, path)
     case "decimal":
       return encodeDecimal(rule, value, path)
-    default: {
-      const type = exact[rule.kind]
-      if (!(value instanceof type)) invalid(path, "时间类型不匹配")
-      return Reflect.apply(type.prototype.toString, value, [])
-    }
+    case "createdAt":
+    case "updatedAt":
+      return encodeCalendar("instant", value, path)
+    default:
+      return encodeCalendar(rule.kind, value, path)
   }
 }
 
