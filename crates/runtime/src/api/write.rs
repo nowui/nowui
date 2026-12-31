@@ -71,6 +71,7 @@ pub(super) fn validate(table: &Model, cmd: &Command) -> Result<()> {
     let mut fields = HashSet::new();
     for assignment in &cmd.set {
         let column = field(table, &assignment.field)?;
+        input::validate_constraint(column, assignment.input_constraint.as_deref())?;
         if !inputs.insert(&assignment.input)
             || !fields.insert(&column.id)
             || column.kind.is_system()
@@ -139,7 +140,11 @@ impl<'a> Update<'a> {
                     let column = self.columns[i];
                     allow(&grant.write, self.model, column)?;
                     mask.push(i);
-                    values.push(input::value(column, raw)?);
+                    values.push(input::request_value(
+                        column,
+                        raw,
+                        assignment.input_constraint.as_deref(),
+                    )?);
                 }
             }
             if mask.is_empty() || !row.is_empty() {

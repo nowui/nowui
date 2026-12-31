@@ -132,6 +132,26 @@ struct Select<'a> {
     bindings: Bindings,
 }
 
+// 装入计划和实际取列共用这项检查。筛选缺项时也必须能确定它指向哪一列。
+pub(super) fn relation<'a>(
+    base: &'a Model,
+    target: &Model,
+    via: Option<&str>,
+) -> Result<Option<&'a Field>> {
+    let Some(name) = via else {
+        return if target.id == base.id {
+            Ok(None)
+        } else {
+            Err(Error::Plan)
+        };
+    };
+    let fk = field(base, name)?;
+    if fk.kind != FieldKind::Reference || fk.references.as_ref() != Some(&target.name) {
+        return Err(Error::Plan);
+    }
+    Ok(Some(fk))
+}
+
 impl<'a> Select<'a> {
     // 先限制参与关联、统计、分页的记录。重复引用同一外键只连接一次。
     fn scope(&mut self, alias: &str, model: &Model) -> Result<()> {
@@ -150,19 +170,15 @@ impl<'a> Select<'a> {
         let target = model(self.plan, &reference.model)?;
         let selected = field(target, &reference.field)?;
         allow(usage, target, selected)?;
-        let alias = if let Some(via) = &reference.via {
-            let fk = field(self.base, via)?;
-            if fk.kind != FieldKind::Reference || fk.references.as_ref() != Some(&target.name) {
-                return Err(Error::Plan);
-            }
+        let alias = if let Some(fk) = relation(self.base, target, reference.via.as_deref())? {
             let pk = primary_key(target)?;
             allow(&self.grant.join, self.base, fk)?;
             allow(&self.grant.join, target, pk)?;
             let alias = quote(&format!("j_{}", fk.column));
-            if !self.joins.contains_key(via) {
+            if !self.joins.contains_key(&fk.name) {
                 self.scope(&alias, target)?;
                 self.joins.insert(
-                    via.clone(),
+                    fk.name.clone(),
                     format!(
                         "JOIN {} AS {alias} ON m.{} = {alias}.{}",
                         quote(&target.table),
@@ -172,10 +188,8 @@ impl<'a> Select<'a> {
                 );
             }
             alias
-        } else if target.name == self.base.name {
-            "m".to_string()
         } else {
-            return Err(Error::Plan);
+            "m".to_string()
         };
         Ok((format!("{alias}.{}", quote(&selected.column)), selected))
     }
@@ -208,7 +222,8 @@ impl Api {
                 continue;
             };
             let (column, field) = select.column(&filter.field, &grant.filter)?;
-            let param = select.bindings.scalar(field, input::value(field, raw)?)?;
+            let value = input::request_value(field, raw, filter.input_constraint.as_deref())?;
+            let param = select.bindings.scalar(field, value)?;
             select.conditions.push(match filter.operator {
                 Operator::Includes if field.kind == FieldKind::Text => {
                     format!("strpos({column}, {param}) > 0")

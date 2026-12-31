@@ -10,6 +10,7 @@ fn request_key<'a>(
     model: &Model,
     key: &Assignment,
 ) -> Result<&'a input::Parameter> {
+    crate::constraint::check_key(key)?;
     let primary = field(model, &key.field, &key.span)?;
     if primary.kind != FieldKind::PrimaryKey {
         return Err(error(

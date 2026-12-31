@@ -16,7 +16,7 @@
 
 运行时组为每轮准备一个以 `nu_` 开头的新空 PostgreSQL schema 和独立的受限配置文件。不同测试进程不可共享一组可写数据。验收工程提供以下两个不含凭据的 JSON 文件。
 
-1. `seed.json` 是按模型名分组的数组对象。每行用模型字段名，提供所有业务字段和十进制字符串 `version`。禁止指定 `createdAt` 或 `updatedAt`。例如 `{"Group":[{"groupId":"20000000-0000-4000-8000-000000000001","groupName":"甲","treePath":"/g1","version":"1"}],"Item":[{"itemId":"10000000-0000-4000-8000-000000000001","groupId":"20000000-0000-4000-8000-000000000001","itemName":"甲一","quantity":1,"memo":null,"enabled":false,"version":"1"}]}`。只写合成数据。建议成功、冲突回滚和并发争用分别使用不同目标键。
+1. `seed.json` 是按模型名分组的数组对象。每行用模型字段名，提供所有业务字段和十进制字符串 `version`。禁止指定 `createdAt` 或 `updatedAt`。例如 `{"Group":[{"groupId":"20000000-0000-4000-8000-000000000001","groupName":"甲","treePath":"/g1","version":"1"}],"Item":[{"itemId":"10000000-0000-4000-8000-000000000001","groupId":"20000000-0000-4000-8000-000000000001","itemName":"甲一","quantity":1,"memo":null,"enabled":false,"adjustment":0,"reviewed":false,"version":"1"}]}`。只写合成数据。建议成功、冲突回滚和并发争用分别使用不同目标键。
 2. `grants.json` 是按测试身份别名分组的操作授权。每个身份的值是授权数组。每项有 `operationId`、`rows`、`read`、`filter`、`order`、`join`、`aggregate`、`write`。操作用永久 UUID。行范围按模型列出主键，如 `{"Item":["10000000-0000-4000-8000-000000000001"],"Group":["20000000-0000-4000-8000-000000000001"]}`。其余六项为 `模型名.字段名` 字符串数组，缺项无权限。查询需要全部投影的 read、实际筛选的 filter、排序的 order 和关联两侧键的 join。更新需要主键和版本的 filter 及本项实际写入列的 write。不同权限路径不能拼接。
 
 运行时组使用权限为 0600 的本机配置，字段为 `port`（HTTP，0 表示自动分配）、`database`（含 `port`、`name`、`user`、`password`、`schema`）、`buildId`、`tokens`（测试身份别名到独立随机 64 位十六进制字符串的映射）。配置只供本机服务使用。
@@ -80,6 +80,12 @@ target/debug/nowui-server serve plan.json private.json grants.json
 | `LocalDateTime` | `YYYY-MM-DDTHH:mm:ss.ffffff` | `timestamp(6) without time zone` |
 
 年份为 0001 到 9999。输入拒绝不存在的日期、24 点、闰秒、无限值和多余精度。库内检查限制日期范围并排除 24 点。空值和省略字段的处理沿用瞬时字段规则。
+
+**请求字段的局部限制**
+
+分页筛选、创建列和更新列可以在复用的文本、普通整数或布尔字段上使用 `.with(...)`。装入计划时按实际列核对字段身份与限制。文本的 `maxLength` 按 Unicode 标量值计数，整数的 `min` 和 `max` 包含端点。空区间、放宽原范围、用于主键或版本条件的限制都会阻止装入。数据库列、其他操作和响应仍采用原字段定义。
+
+`.with({ nullable: false })` 只排除显式 `null`。末尾的 `.optional()` 决定能否省略。例如 `Item.fields.adjustment.with({ min: -4, max: 8, nullable: false }).optional()` 允许更新时不传该列，省略时不赋值、不使用创建默认值。传入的值超出本次限制时，整批在执行数据库语句前返回 400 `INVALID_INPUT`。
 
 **普通整数和布尔值**
 
@@ -235,7 +241,7 @@ target/debug/nowui-server explain plan.json private.json grants.json "$identity"
 独立写入应用也只使用原有 `POST /api/{operationId}`，一次操作一个授权。以下约定限隔离联调，尚未提供跨进程回执核对能力。提交结果未知时不能重发，也不能据此发布承诺恢复的应用。
 
 - 创建示例传 `{"groups":[{"name":"同名","items":[{"name":"甲","quantity":0}]},{"name":"同名","items":[]}]}`。父子合计最多 100 项，子数组必传，可为空。成功返回 200，`groups` 数组按输入父项顺序各含一个 `groupId`。同名父项仍分配不同主键。
-- 创建操作的授权需要 `rows: {}`、`create: ["Group","Item"]`、`read: ["Group.groupId"]`、`join: ["Group.groupId","Item.groupId"]`。`write` 需要 `Group.groupName`、`Group.treePath`、`Item.groupId`、`Item.itemName`、`Item.quantity` 及实际提供的 `Item.enabled`、`Item.memo`。生成的主键和版本不能由输入赋值。
+- 创建操作的授权需要 `rows: {}`、`create: ["Group","Item"]`、`read: ["Group.groupId"]`、`join: ["Group.groupId","Item.groupId"]`。`write` 需要 `Group.groupName`、`Group.treePath`、`Item.groupId`、`Item.itemName`、`Item.quantity` 及实际提供的 `Item.enabled`、`Item.memo`、`Item.adjustment`、`Item.reviewed`。生成的主键和版本不能由输入赋值。
 - 删除示例的 `items` 数组逐项提供 `itemId` 和旧 `version`。操作授权需要 `delete: ["Item"]`、`rows.Item` 中的获准主键以及 `filter: ["Item.itemId","Item.version"]`。成功返回 204，重复目标拒绝，漏匹配时整批回滚。
 - 创建的 `inputCount` 为父子合计。`inputPaths` 先列出每个父项 `[i]`，再按父项和子项输入顺序列出 `[i,j]`。上例为 `[[0],[1],[0,0]]`。语句的 `inputIndexes` 和 `matchedIndexes` 都指向这张表，不记录实际键。删除直接按原项下标记录。
 - `insertParent` 和 `insertChild` 的 `columns` 依次为生成的主键、路径或外键、按声明顺序实际赋值的字段。缺项留给创建默认值，显式空值、零和假值参与对应列写入。分组数为父子合计的实际列组合数。创建结果数为交付的父键数。`delete` 的列依次为主键和版本。

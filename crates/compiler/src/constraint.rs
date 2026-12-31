@@ -1,0 +1,141 @@
+//! 请求只收紧本次输入。模型默认值、输出和其他操作仍使用原字段。
+use crate::{Result, error, model};
+use nowui_ir::{Action, ApiPlan, Assignment, Field, FieldKind, InputConstraint, ReadBound};
+use std::collections::HashMap;
+
+pub fn check(field: &Field, rule: &InputConstraint) -> Result<()> {
+    let span = &rule.span;
+    if rule.field_id != field.id {
+        return Err(error(&rule.source_span, "请求限制与实际字段的身份不符"));
+    }
+    if !matches!(
+        field.kind,
+        FieldKind::Text | FieldKind::Integer | FieldKind::Boolean
+    ) {
+        return Err(error(span, "当前 with 只支持文本、普通整数和布尔输入"));
+    }
+    if rule.nullable == Some(true) {
+        return Err(error(span, "with 不能放宽可空性"));
+    }
+    if let Some(length) = rule.max_length
+        && (field.kind != FieldKind::Text || length == 0 || length > field.max_length.unwrap_or(0))
+    {
+        return Err(error(span, "maxLength 须为不超过原文本上限的正整数"));
+    }
+    if rule.min.is_some() || rule.max.is_some() {
+        if field.kind != FieldKind::Integer {
+            return Err(error(span, "只有普通整数输入可以设置 min 或 max"));
+        }
+        let (base_min, base_max) = model::integer_bounds(field)?;
+        let min = rule.min.unwrap_or(base_min);
+        let max = rule.max.unwrap_or(base_max);
+        if min < base_min || max > base_max || min > max {
+            return Err(error(
+                span,
+                format!("输入上下限须在 {base_min} 至 {base_max} 内，且下限不得超过上限"),
+            ));
+        }
+    } else if rule.max_length.is_none() && rule.nullable.is_none() {
+        return Err(error(span, "with 需要至少一项局部限制"));
+    }
+    Ok(())
+}
+
+pub fn check_key(key: &Assignment) -> Result<()> {
+    if let Some(rule) = &key.input_constraint {
+        return Err(error(&rule.span, "键和版本条件不能附加输入限制"));
+    }
+    Ok(())
+}
+
+/// 只有这三种用途允许局部限制。计划核验与差异比较共用同一份映射。
+pub struct Input<'a> {
+    pub path: String,
+    pub model: &'a str,
+    pub field: &'a str,
+    pub optional: bool,
+    pub rule: Option<&'a InputConstraint>,
+}
+
+pub fn inputs(action: &Action) -> Vec<Input<'_>> {
+    let mut inputs = Vec::new();
+    match action {
+        Action::Query(q) => {
+            for f in &q.filters {
+                inputs.push(Input {
+                    path: f.input.clone(),
+                    model: &f.field.model,
+                    field: &f.field.field,
+                    optional: true,
+                    rule: f.input_constraint.as_deref(),
+                });
+            }
+        }
+        Action::Command(c) => {
+            for a in &c.set {
+                inputs.push(Input {
+                    path: format!("{}.{}", c.items, a.input),
+                    model: &c.model,
+                    field: &a.field,
+                    optional: true,
+                    rule: a.input_constraint.as_deref(),
+                });
+            }
+        }
+        Action::Create(c) => {
+            let parent = &c.parent.items;
+            let child = format!("{parent}.{}", c.child.items);
+            for (prefix, insert) in [(parent, &c.parent), (&child, &c.child)] {
+                for v in &insert.values {
+                    inputs.push(Input {
+                        path: format!("{prefix}.{}", v.input),
+                        model: &insert.model,
+                        field: &v.field,
+                        optional: v.optional,
+                        rule: v.input_constraint.as_deref(),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+    inputs
+}
+
+/// 比较或生成候选时也要独立核对计划中的绑定，不能只依据 buildId。
+pub fn check_plan(plan: &ApiPlan) -> Result<()> {
+    let fields: HashMap<_, _> = plan
+        .models
+        .iter()
+        .flat_map(|m| {
+            m.fields
+                .iter()
+                .map(|f| ((m.name.as_str(), f.name.as_str()), f))
+        })
+        .collect();
+    for op in &plan.operations {
+        for input in inputs(&op.action) {
+            let Some(rule) = input.rule else { continue };
+            let field = fields
+                .get(&(input.model, input.field))
+                .ok_or_else(|| error(&rule.source_span, "找不到请求限制的原字段"))?;
+            check(field, rule)?;
+        }
+        match &op.action {
+            Action::Command(c) => {
+                check_key(&c.key)?;
+                check_key(&c.version)?;
+            }
+            Action::Delete(d) => {
+                check_key(&d.key)?;
+                check_key(&d.version)?;
+            }
+            Action::BoundedQuery(q) => match &q.bound {
+                ReadBound::One { key } | ReadBound::KeySet { key, .. } => check_key(key)?,
+                ReadBound::Limit { .. } => {}
+            },
+            _ => {}
+        }
+    }
+    Ok(())
+}

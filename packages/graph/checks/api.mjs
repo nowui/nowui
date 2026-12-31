@@ -41,6 +41,24 @@ function query(plan, ...roots) {
   return new ApiGraph(plan).query({ revision: plan.revision, buildId: plan.buildId, roots })
 }
 
+function checkConstraint(plan, root, use, expected) {
+  const { fieldId, sourceSpan, span, ...settings } = use.inputConstraint
+  assert.equal(fieldId, use.field.id)
+  assert.deepEqual(settings, expected)
+  const source = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  assert.equal(source(sourceSpan), use.field.name)
+  assert.match(source(span), /^\{.*\}$/s)
+  const locations = [sourceSpan, span, use.input.span, use.field.span]
+  const [model, ...positions] = query(plan, { modelId: use.field.modelId, fieldId },
+    ...locations.map(span => ({ span }))).results
+  assert.deepEqual(model.fields, [use.field])
+  assert.ok(model.inputSites.some(site => site.use.path === use.path))
+  assert.equal(model.systemSites, undefined)
+  for (const result of positions) {
+    assert.ok(result.sites.some(site => site.use?.path === use.path && site.use.field.id === fieldId))
+  }
+}
+
 function checkOptionalWrites(plan, op, root, prefix) {
   const source = ({ file, start, end }) => read(join(root, file)).slice(start, end)
   for (const [name, initial] of [["adjustment", 0], ["reviewed", false]]) {
@@ -54,6 +72,9 @@ function checkOptionalWrites(plan, op, root, prefix) {
     assert.equal(field.nullable, true)
     assert.equal(field.createDefault, initial)
     if (name === "adjustment") assert.deepEqual([field.min, field.max], [-8, 12])
+    if (name === "adjustment" && op.origin.kind === "command") {
+      checkConstraint(plan, root, use, { min: -4, max: 8, nullable: false })
+    } else assert.ok(!("inputConstraint" in use))
     assert.ok(source(field.span).startsWith(name + ": Field." + field.kind))
     assert.equal(source(use.input.span), prefix + name)
     for (const result of [writes, input]) {
@@ -277,6 +298,14 @@ test("按独立批准范围反查正式分页候选，拒绝替换消费方、�
   const candidate = { consumerProjectId, target: client, candidateId }
   const roots = [{ operationId }, { operationId: plan.operations.find(op => op.action.kind === "command").id }]
   const request = { revision, buildId, candidate, roots }
+  const altered = structuredClone(verified)
+  altered.approval.operations[0].input.pop()
+  altered.evidenceId = digest([plan, altered.approval, altered.candidate])
+  assert.throws(() => new ApiGraph(plan, altered), /批准/)
+  altered.approval = verified.approval
+  altered.candidate.operations[0].input.fields.find(f => f.name === "groupName").maxLength = 80
+  altered.evidenceId = digest([plan, altered.approval, altered.candidate])
+  assert.throws(() => new ApiGraph(plan, altered), /长度上限/)
   verified.candidate.operations[0].input.maxOffset = 1
   assert.throws(() => new ApiGraph(plan, verified), /证据已变化/)
   const [op, excluded] = graph.query(request).results
@@ -292,6 +321,14 @@ test("按独立批准范围反查正式分页候选，拒绝替换消费方、�
   assert.ok(!("max" in quantity))
   assert.ok(!JSON.stringify(op.candidate.contract).includes("groupId"))
   assert.deepEqual(op.uses.filter(u => u.join).map(u => u.role), ["read", "filter", "order"])
+  const [projection, filter, order] = op.uses.filter(u => u.join)
+  checkConstraint(plan, sample, filter, { maxLength: 40 })
+  assert.equal(filter.input.optional, true)
+  assert.equal(filter.field.maxLength, 80)
+  assert.deepEqual(projection.field, filter.field)
+  assert.ok(!("inputConstraint" in projection) && !("inputConstraint" in order))
+  assert.equal(op.candidate.contract.input.fields.find(f => f.name === "groupName").maxLength, 40)
+  assert.equal(op.candidate.contract.output.fields.find(f => f.name === "groupName").maxLength, 80)
   const other = { ...candidate, consumerProjectId: randomUUID() }
   assert.equal(graph.query({ ...request, candidate: other }).results[0].reason, "candidate-mismatch")
   writeFileSync(actual, JSON.stringify(verified.candidate))
@@ -299,6 +336,36 @@ test("按独立批准范围反查正式分页候选，拒绝替换消费方、�
   selection.output.pop()
   writeFileSync(approved, JSON.stringify(scope))
   assert.equal(check(2).kind, "configuration")
+})
+
+test("请求局部限制不能串列、放宽或更改键条件，正式 Lint 指向原设置", async () => {
+  await using copy = await mkdtempDisposable(join(target, "request-"))
+  const inventory = copyInventory(copy.path, "src")
+  const plan = compile(copy.path)
+  const command = plan.operations.find(op => op.action.kind === "command").action
+  const assignment = command.set.find(value => value.field === "adjustment")
+  const original = assignment.inputConstraint
+  const model = plan.models.find(m => m.name === command.model)
+  const quantity = model.fields.find(field => field.name === "quantity")
+  for (const change of [
+    { fieldId: quantity.id },
+    { min: -9 }, { max: 13 }, { min: 5, max: 4 }, { nullable: true }, { maxLength: 40 },
+    { sourceSpan: original.span }, { span: null }, { default: 0 },
+  ]) {
+    assignment.inputConstraint = { ...original, ...change }
+    assert.throws(() => new ApiGraph(plan))
+  }
+  assignment.inputConstraint = original
+  command.version.inputConstraint = original
+  assert.throws(() => new ApiGraph(plan), /局部限制/)
+
+  const request = join(inventory, "api/web/item/request/list.ts")
+  writeFileSync(request, read(request).replace("maxLength: 40", "maxLength: 81"))
+  const failed = lintApi(join(copy.path, "tsconfig.json"))
+  assert.equal(failed.status, 1)
+  assert.equal(failed.output.kind, "source")
+  const { file, start, end } = failed.output.diagnostics[0].span
+  assert.equal(read(join(copy.path, file)).slice(start, end), "{ maxLength: 81 }")
 })
 
 test("同项条件与两次独立存在按实际调用区分，可从分页、外键和谓词原行反查", () => {
@@ -531,6 +598,11 @@ test("独立写入应用从按原项展开和返回位置查到生成键，删�
   const defaults = insert.uses.filter(use => use.input?.optional).map(({ field }) => [field.name, field.createDefault])
   assert.deepEqual(Object.fromEntries(defaults), { enabled: true, memo: null, adjustment: 0, reviewed: false })
   checkOptionalWrites(plan, insert, root, "entry.child.")
+  const name = insert.uses.find(use => use.field.name === "itemName")
+  assert.equal(name.input.name, "name")
+  assert.equal(name.input.optional, false)
+  assert.equal(name.field.maxLength, 80)
+  checkConstraint(plan, root, name, { maxLength: 40 })
   assert.deepEqual(deletion.uses.map(use => use.role), ["key", "version"])
   assert.equal(deletion.systemWrites, undefined)
   for (const [stage, part] of [["insertParent", insert.creation.parent], ["insertChild", insert.creation.child]]) {

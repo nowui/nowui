@@ -79,17 +79,55 @@ impl<'a> Usage<'a> {
         }
     }
 
-    fn field(&mut self, op: &str, model: &str, name: &str) -> &'a str {
-        let model = self.models[model];
-        let field = model
+    fn column(&self, model: &str, name: &str) -> &'a nowui_ir::Field {
+        self.models[model]
             .fields
             .iter()
             .find(|f| f.name == name)
-            .expect("已校验字段");
-        for id in [&model.id, &field.id] {
+            .expect("已校验字段")
+    }
+
+    fn field(&mut self, op: &str, model: &str, name: &str) -> &'a str {
+        let field = self.column(model, name);
+        for id in [&self.models[model].id, &field.id] {
             self.affected.entry(id).or_default().insert(op.to_owned());
         }
         &field.id
+    }
+
+    /// 按公开输入路径比较实际生效的限制。省略一侧边界时仍须继承原字段。
+    fn input_constraints(&self, action: &Action) -> BTreeMap<String, Value> {
+        let mut inputs = BTreeMap::new();
+        for input in crate::constraint::inputs(action) {
+            let field = self.column(input.model, input.field);
+            let rule = input.rule;
+            let nullable = rule.and_then(|r| r.nullable).unwrap_or(field.nullable);
+            let mut value = json!({
+                "fieldId": field.id, "kind": field.kind, "optional": input.optional, "nullable": nullable,
+            });
+            match field.kind {
+                FieldKind::Text => {
+                    value["maxLength"] =
+                        json!(rule.and_then(|r| r.max_length).or(field.max_length));
+                }
+                FieldKind::Integer => {
+                    value["min"] = json!(
+                        rule.and_then(|r| r.min)
+                            .or(field.min)
+                            .unwrap_or(-MAX_SAFE_INTEGER)
+                    );
+                    value["max"] = json!(
+                        rule.and_then(|r| r.max)
+                            .or(field.max)
+                            .unwrap_or(MAX_SAFE_INTEGER)
+                    );
+                }
+                FieldKind::Boolean => {}
+                _ => continue,
+            }
+            inputs.insert(input.path, value);
+        }
+        inputs
     }
 
     fn primary(&mut self, op: &str, model: &str) -> &'a str {
@@ -352,6 +390,10 @@ fn index(plan: &ApiPlan) -> Index {
         let entry = item(&mut index, "operation", op, &operation.span);
         if !services.is_empty() {
             entry.properties.insert("serviceCalls", json!(services));
+        }
+        let limits = usage.input_constraints(&operation.action);
+        if !limits.is_empty() {
+            entry.properties.insert("inputConstraints", json!(limits));
         }
         match &operation.action {
             Action::Query(query) => {

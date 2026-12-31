@@ -78,9 +78,20 @@ pub struct Parameter {
     pub array: Option<Array>,
     pub keys: Option<KeyArray>,
     pub source: Option<Column>,
+    pub constraint: Option<Constraint>,
     pub computed: Option<Computed>,
     #[serde(default)]
     pub optional: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Constraint {
+    pub span: SourceSpan,
+    pub max_length: Option<u32>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    pub nullable: Option<bool>,
 }
 
 #[derive(Deserialize)]

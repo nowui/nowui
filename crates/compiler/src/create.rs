@@ -42,7 +42,8 @@ fn insert(
             ));
         }
         let parameter = batch.row.parameter(&value.input, &value.input_span)?;
-        parameter.check_source(target, &model.name, parameter.optional, &value.input_span)?;
+        let input_constraint =
+            parameter.check_source(target, &model.name, parameter.optional, &value.input_span)?;
         if parameter.optional && target.default.is_none() {
             return Err(error(
                 &value.input_span,
@@ -57,6 +58,7 @@ fn insert(
             input: parameter.name.clone(),
             optional: parameter.optional,
             input_span: value.input_span.clone(),
+            input_constraint,
             span: value.span.clone(),
         });
     }
@@ -107,7 +109,8 @@ fn output(catalog: &Catalog, create: &input::Create, parent: &Model) -> Result<(
             "只允许返回每个原父项的生成主键",
         ));
     }
-    item.check_source(primary, &parent.name, false, &item.span)
+    item.check_source(primary, &parent.name, false, &item.span)?;
+    Ok(())
 }
 
 pub fn compile(catalog: &Catalog, op: &input::Operation, create: &input::Create) -> Result<Create> {

@@ -152,13 +152,39 @@ function modelField(reader: Reader, members: Properties, name: string, node: ts.
   }
 }
 
+function requestSource(reader: Reader, expression: ts.Node, optional: boolean) {
+  if (!ts.isCallExpression(expression)) return { source: reader.direct(expression), optional }
+  const { receiver, args } = method(expression, "with", 1)
+  check(!ts.isCallExpression(receiver), receiver, "请直接在模型字段上调用一次 with，需要省略时在末尾接 optional()")
+  const source = reader.direct(receiver)
+  const node = args[0]!
+  const settings = object(node, ["maxLength", "min", "max", "nullable"])
+  check(settings.size, node, "with 需要至少一项局部限制")
+  const length = settings.get("maxLength")?.value
+  const nullable = settings.get("nullable")?.value
+  if (nullable) check(literal(nullable) === false, nullable, "with 只能用 nullable: false 排除空值")
+  const constraint = {
+    span: location(node),
+    maxLength: length && positive(literal(length), length),
+    min: bound(settings, "min"),
+    max: bound(settings, "max"),
+    nullable: nullable ? false : undefined,
+  }
+  return { source, optional, constraint }
+}
+
 function contractField(reader: Reader, name: string, node: ts.Node, value: ts.Node, response: boolean) {
   const field = { name, span: location(node) }
   if (ts.isCallExpression(value)) {
     const invocation = call(value)
-    if (ts.isPropertyAccessExpression(invocation.expression) && invocation.expression.name.text === "optional") {
-      const { receiver } = method(value, "optional", 0)
-      return { ...field, source: reader.direct(receiver), optional: true }
+    if (ts.isPropertyAccessExpression(invocation.expression)) {
+      const member = invocation.expression.name.text
+      if (member === "optional" || member === "with") {
+        check(!response, value, "响应必须直接投影原字段，不能用请求限制推断读回值域")
+        const optional = member === "optional"
+        const expression = optional ? method(value, "optional", 0).receiver : value
+        return { ...field, ...requestSource(reader, expression, optional) }
+      }
     }
     const factory = reader.bindings.sdk(invocation.expression)
     if (factory === "Field.array") {

@@ -1,5 +1,5 @@
 //! 一次调用内先为各原项分配主键，按原项绑定父子，全部写入共享一个事务。
-use super::{Assignment, FieldRef, Recovery, SourceSpan};
+use super::{Assignment, FieldRef, InputConstraint, Recovery, SourceSpan};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +43,8 @@ pub struct InsertValue {
     /// 仅输入未提供时采用模型创建默认值。显式 null、false、0 按原值检查。
     pub optional: bool,
     pub input_span: SourceSpan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_constraint: Option<Box<InputConstraint>>,
     pub span: SourceSpan,
 }
 
