@@ -113,6 +113,9 @@ pub(in crate::candidate) fn page<'a>(
     query: &'a nowui_ir::Query,
     scope: &Selection,
 ) -> Result<Query<'a>, String> {
+    if !query.exists.is_empty() {
+        return Err("尚未核准 whereExists 的客户端交付范围，不能省略存在条件".into());
+    }
     let base = plan
         .models
         .iter()

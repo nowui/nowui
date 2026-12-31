@@ -166,6 +166,7 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
         model: model.name.clone(),
         projection,
         filters,
+        exists: Vec::new(),
         order_by,
         page,
     })
