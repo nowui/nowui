@@ -308,6 +308,7 @@ pub struct Query {
 pub struct Filter {
     pub input: String,
     pub input_span: SourceSpan,
+    pub input_alias: Option<Box<nowui_ir::InputAlias>>,
     pub required: bool,
     pub field: Column,
     pub operator: Operator,

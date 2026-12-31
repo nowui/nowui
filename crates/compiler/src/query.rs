@@ -174,10 +174,10 @@ fn check_page_order<'a>(
         }
         Ok(column)
     })?;
-    if let Some(site) = query.invalid_filter_span() {
+    if let Some(site) = query.invalid_filter_span(declaration) {
         return Err(error(
             site,
-            "where、wherePresent 或 whereExists 的位置不符，筛选须在排序之前",
+            "where、wherePresent 或 whereExists 的位置不符，别名须在筛选之前，筛选须在排序之前",
         ));
     }
     Ok(())
@@ -254,6 +254,7 @@ fn filters(
         let filter = Filter {
             input: parameter.name.clone(),
             input_span: condition.input_span.clone(),
+            input_alias: condition.input_alias.clone(),
             required: condition.required,
             input_constraint,
             field,
