@@ -22,10 +22,30 @@ test("关系延迟绑定，字段收紧不改变创建默认值，系统字段�
   assert.equal(limited.rule.nullable, false)
   assert.throws(() => limited.with({ maxLength: 4 }), RangeError)
   assert.throws(() => Field.integer({ min: 1 }).with({ min: 0 }), RangeError)
-  assert.throws(() => Field.enum(["active", "active"]), TypeError)
-  assert.throws(() => Field.enum(["active"], { default: "missing" }), TypeError)
   assert.throws(() => Model({ key: Field.primaryKey(), createdAt: Field.instant() }), TypeError)
   assert.throws(() => Model({ key: Field.primaryKey(), price: Field.decimal({ precision: 3, scale: 1, currency: "code" }) }), TypeError)
+})
+
+test("枚举键必须是完整的非空文本，保留原有 Unicode 和大小写", () => {
+  for (const values of [[], [""], ["a", "a"], ["a", , "b"], ["a\0b"], ["\ud800"], ["\udfff"]]) {
+    assert.throws(() => Field.enum(values), TypeError)
+  }
+  assert.throws(() => Field.enum(["active"], { default: "missing" }), TypeError)
+  const keys = ["甲", "😀", "A", "a", "é", "e\u0301"]
+  const state = Field.enum(keys, { nullable: true, default: "甲" })
+  const read = api.query({
+    request: Request({ state: state.optional() }), response: Response({ state }), execute: unexpected
+  })
+  for (const value of [...keys, null]) {
+    const raw = read.encodeInput({ state: value })
+    assert.equal(raw, JSON.stringify({ state: value }))
+    assert.equal(read.decodeOutput(raw).state, value)
+  }
+  assert.equal(read.encodeInput({}), "{}")
+  assert.throws(() => read.decodeOutput("{}"), /state/)
+  keys[0] = "乙"
+  assert.throws(() => read.encodeInput({ state: "乙" }), /state/)
+  assert.throws(() => read.decodeOutput('{"state":"\\u0000"}'), /state/)
 })
 
 test("空输入、确认和带结果的命令分别检查，拒绝宽响应", () => {

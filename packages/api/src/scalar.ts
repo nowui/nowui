@@ -1,6 +1,6 @@
 import { DateOnly, Decimal, Instant, Int64, LocalDateTime, TimeOnly } from "@nowui/core"
 import type { Scalar } from "./fields.js"
-import { integer, invalid, key, text } from "./wire.js"
+import { integer, invalid, isText, key, text } from "./wire.js"
 
 const exact = { dateOnly: DateOnly, timeOnly: TimeOnly, localDateTime: LocalDateTime,
   instant: Instant, createdAt: Instant, updatedAt: Instant, decimal: Decimal }
@@ -33,7 +33,7 @@ export function encodeScalar(rule: Scalar, value: unknown, path: string): string
     case "text":
       return text(value, path, rule.maxLength)
     case "enum":
-      if (typeof value !== "string" || !rule.values.includes(value)) invalid(path, "枚举键无效")
+      if (!isText(value) || !rule.values.includes(value)) invalid(path, "枚举键无效")
       return value
     case "currency":
       if (typeof value !== "string" || !/^[A-Z]{3}$/.test(value)) invalid(path, "需要三位大写币种代码")
