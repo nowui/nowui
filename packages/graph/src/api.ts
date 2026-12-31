@@ -2,6 +2,7 @@ import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import type { VariantBranch } from "./command.js"
+import { consumerIndex, type ConsumerEvidence, type ConsumerPage } from "./consumer.js"
 import { currencyProjections, currencyUpdates, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
 import { count, list, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
@@ -20,7 +21,8 @@ export interface ApiQuery {
   targetDigest?: string
   candidate?: CandidateRoot
   roots: readonly ((
-    | { operationId: string; traceId?: string; inputPath?: readonly number[] }
+    // callOffset 续查消费源码的调用位置，offset 单独续查提供方字段用途。
+    | { operationId: string; traceId?: string; inputPath?: readonly number[]; callOffset?: string }
     | { operationId: string; sampleId: string; verificationId: string }
     | { serviceId: string }
     | { moduleId: string }
@@ -33,6 +35,8 @@ type Operation = ReturnType<typeof operation> & {
   serviceCalls?: ReturnType<typeof serviceCalls>
   systemWrites?: SystemWrite[]
 }
+
+type Projection = CandidateProjection & { consumer?: ConsumerPage }
 
 type Site =
   | AssemblySite
@@ -81,7 +85,7 @@ type ApiResult =
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
-      candidate?: CandidateProjection
+      candidate?: Projection
       execution: ReturnType<typeof execution>
       protection: Verification
     })
@@ -93,12 +97,13 @@ export class ApiGraph {
   readonly #maxRequestBytes: number
   readonly #assembly: ReturnType<typeof assembly>
   readonly #candidate?: ReturnType<typeof candidateIndex>
+  readonly #consumer?: ReturnType<typeof consumerIndex>
   readonly #models = new Map<string, ReturnType<typeof model>>()
   readonly #dependencies = new Map<string, ReturnType<typeof model>[]>()
   readonly #operations = new Map<string, Operation>()
   readonly #positions = new Map<string, Site[]>()
 
-  constructor(plan: unknown, candidateCheck?: unknown) {
+  constructor(plan: unknown, candidateCheck?: unknown, consumer?: ConsumerEvidence) {
     const data = record(plan)
     this.#revision = text(data.revision)
     this.#buildId = text(data.buildId)
@@ -306,6 +311,10 @@ export class ApiGraph {
     if (candidateCheck !== undefined) {
       this.#candidate = candidateIndex(data, candidateCheck, application.id, this.#operations, this.#models)
     }
+    if (consumer !== undefined) {
+      if (!this.#candidate) throw new Error("关联消费源码需要同版候选核对记录")
+      this.#consumer = consumerIndex(consumer, this.#buildId, this.#candidate, this.#operations)
+    }
   }
 
   #bind(site: Site, ...spans: (SourceSpan | undefined)[]) {
@@ -336,6 +345,7 @@ export class ApiGraph {
         const keys = ["operationId", "serviceId", "span", "moduleId", "modelId"]
         if (keys.filter(key => key in root).length !== 1) throw new Error("请指定一个操作、Service、模型、包或源码位置")
         if ("traceId" in root && !("operationId" in root)) throw new Error("核对追踪号需要根操作身份")
+        if ("callOffset" in root && !this.#consumer) throw new Error("续查消费调用需要对应的消费材料")
         if ("fieldId" in root && !("modelId" in root)) throw new Error("字段查询需要所属模型身份")
         if ("enumKey" in root && (!("fieldId" in root) || !root.fieldId || typeof root.enumKey !== "string")) {
           throw new Error("枚举查询需要所属模型、字段身份和文本键")
@@ -415,7 +425,7 @@ export class ApiGraph {
         if (!part) return stale
         return { kind: "sites" as const, sites: part.items, ...part.next }
       }
-      let projection: CandidateProjection | undefined
+      let projection: Projection | undefined
       if (this.#candidate || candidate !== undefined) {
         const checked = this.#candidate
         if (!checked || !candidate || candidate.candidateId !== checked.identity.candidateId ||
@@ -425,6 +435,11 @@ export class ApiGraph {
         const selected = checked.links.get(root.operationId)
         if (!selected) return { kind: "gap", reason: "operation-not-in-candidate" }
         projection = { status: "candidate-only", ...checked.identity, ...selected }
+        if (this.#consumer) {
+          const consumer = this.#consumer(root.operationId, "callOffset" in root ? root.callOffset : undefined)
+          if (!consumer) return stale
+          projection.consumer = consumer
+        }
       }
       const membership = this.#assembly.members.get(text(root.operationId))
       if (!membership) return { kind: "gap" as const, reason: "operation-not-found" }

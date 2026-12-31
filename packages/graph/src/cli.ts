@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process"
 import { open } from "node:fs/promises"
+import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { ApiGraph, SourceGraph } from "./index.js"
 import { count, flag, list, record, text } from "./evidence.js"
@@ -12,7 +13,7 @@ const usage = [
   "nowui lint --plan <编译计划> --scope <独立批准范围> --candidate <实际候选>",
   "nowui graph --facts <SourceFacts 文件> --query <JSON>",
   "nowui graph --plan <ApiPlan 文件> [--traces <服务端 JSONL>] [--reports <核对报告 JSONL>] [--samples <独立采样 JSONL>] --query <JSON>",
-  "nowui graph --plan <编译计划> --candidate-check <候选核对结果> --query <JSON>",
+  "nowui graph --plan <编译计划> --candidate-check <候选核对结果> [--facts <消费 SourceFacts> --generated <生成目录>] --query <JSON>",
 ]
 
 function required(value: string | undefined, name: string): string {
@@ -20,13 +21,31 @@ function required(value: string | undefined, name: string): string {
   return value
 }
 
-async function readArtifact(path: string) {
+async function readBytes(path: string) {
   await using file = await open(path)
   const stat = await file.stat()
   if (!stat.isFile() || stat.size > 16 * 1024 * 1024) {
     throw new RangeError("请提供不超过 16 MiB 的本地证据文件")
   }
-  return file.readFile("utf8")
+  return await file.readFile()
+}
+
+async function readArtifact(path: string) {
+  return (await readBytes(path)).toString("utf8")
+}
+
+async function consumerEvidence(factsPath: string, directory?: string) {
+  const facts = parseJson(await readArtifact(required(factsPath, "facts")), true)
+  if (directory === undefined) return { facts }
+  const generated = required(directory, "generated")
+  try {
+    const declaration = await readBytes(join(generated, "index.d.ts"))
+    const map = await readBytes(join(generated, "api-map.json"))
+    return { facts, declaration, map }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return { facts }
+    throw error
+  }
 }
 
 // 核对整数原文，避免小数或指数被舍入后冒充边界、分支或原项下标。独立采样另有小数指标。
@@ -157,7 +176,7 @@ async function graph(args: string[]) {
     args,
     options: {
       facts: { type: "string" }, plan: { type: "string" },
-      "candidate-check": { type: "string" },
+      "candidate-check": { type: "string" }, generated: { type: "string" },
       samples: { type: "string" },
       traces: { type: "string" }, reports: { type: "string" }, query: { type: "string" },
     },
@@ -165,14 +184,19 @@ async function graph(args: string[]) {
   const input = required(values.query, "query")
   if (Buffer.byteLength(input) > 256 * 1024) throw new RangeError("查询超过 256 KiB")
   const query = parseJson(input)
+  if (values.generated !== undefined && (!values.plan || !values.facts || !values["candidate-check"])) {
+    throw new Error("核对生成件需要计划、候选核对结果和消费源码事实")
+  }
   if (values.plan) {
-    if (values.facts) throw new Error("请仅选用一种编译产物")
     const checked = values["candidate-check"]
+    if (values.facts && !checked) throw new Error("请仅选用一种编译产物")
     if (checked !== undefined && (values.traces || values.reports || values.samples)) {
       throw new Error("候选不能与执行记录、独立采样或准入报告混用")
     }
+    const consumer = values.facts === undefined ? undefined : await consumerEvidence(values.facts, values.generated)
     const index = new ApiGraph(parseJson(await readArtifact(values.plan), true),
-      checked === undefined ? undefined : parseJson(await readArtifact(required(checked, "candidate-check")), true))
+      checked === undefined ? undefined : parseJson(await readArtifact(required(checked, "candidate-check")), true),
+      consumer)
     const logs = values.traces ? await readArtifact(values.traces) : ""
     const reports = values.reports ? await readArtifact(values.reports) : ""
     const samples = values.samples ? await readArtifact(values.samples) : ""

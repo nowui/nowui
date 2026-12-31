@@ -35,7 +35,7 @@ function batchInputs(entry: Operation, batch: Batch, input: Record<string, unkno
 }
 
 // 候选和批准清单均按声明键匹配。两个分支可含相同路径，不能在根操作下合并。
-function byName(raw: unknown, size: number) {
+export function branchesByName(raw: unknown, size: number) {
   if (!Array.isArray(raw) || raw.length !== size) throw new Error("候选与批准须覆盖全部互斥分支")
   const entries = new Map<string, Record<string, unknown>>()
   for (const item of raw) {
@@ -77,8 +77,8 @@ export function commandInputs(entry: Operation, contract: Record<string, unknown
   if (input.kind !== "variantUpdate" || input.name !== variant.source || input.tag !== variant.tag) {
     throw new Error("候选判别字段与互斥声明不符")
   }
-  const offered = byName(input.branches, variant.branches.length)
-  const selected = byName(approved.branches, variant.branches.length)
+  const offered = branchesByName(input.branches, variant.branches.length)
+  const selected = branchesByName(approved.branches, variant.branches.length)
   const branches = variant.branches.map(({ index, name, batch }) => {
     const branch = offered.get(name)
     const approval = selected.get(name)

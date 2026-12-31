@@ -15,6 +15,7 @@ import {
 } from "typescript/ast"
 import { SymbolFlags, type Program, type Project, type Symbol as TypeScriptSymbol } from "typescript/async"
 import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
+import { readConsumer } from "./consumer.js"
 import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "./facts.js"
 
 const batchSize = 128
@@ -83,12 +84,14 @@ export async function projectFiles(root: string, { program }: Project) {
 interface Targets {
   declarations: Declaration[]
   complete: boolean
+  consumerExport?: string
 }
 
 export async function readFacts(root: string, project: Project, revision: string,
   diagnostics: readonly Diagnostic[]): Promise<SourceFacts> {
   const { checker } = project
   const files = await projectFiles(root, project)
+  const consumer = await readConsumer(root, project, files.values())
   const declarations = new Map<string, Declaration>()
   const references: Reference[] = []
   const coverage: ReferenceCoverage[] = []
@@ -113,6 +116,10 @@ export async function readFacts(root: string, project: Project, revision: string
       // 命名空间本身指向整个文件，保留本地名称。访问成员时再定位原声明。
       if (original === symbol) return { declarations: [], complete: false }
       if (!original.declarations.some(handle => handle.kind === SyntaxKind.SourceFile)) {
+        if (consumer) {
+          const consumerExport = await consumer.exportedName(symbol, original)
+          if (consumerExport) return { ...await targets(original), consumerExport }
+        }
         return targets(original)
       }
     }
@@ -142,7 +149,9 @@ export async function readFacts(root: string, project: Project, revision: string
   }
 
   for (const { file, source } of files.values()) {
-    let complete = !globalError && !errors.has(file) && !suppressedCheck(source, file)
+    const usable = !globalError && !errors.has(file) && !suppressedCheck(source, file)
+    let complete = usable
+    const uses = consumer?.api && usable ? new Map<Node, string>() : undefined
     let referenceCount = 0
     for (const nodes of batches(source, () => { complete = false })) {
       const symbols = await checker.getSymbolAtLocation(nodes)
@@ -157,17 +166,20 @@ export async function readFacts(root: string, project: Project, revision: string
           resolved = value && await targets(value)
         }
         if (!property?.complete || !resolved?.complete) complete = false
-        return { location: span(file, node), resolved: resolved?.declarations ?? [] }
+        return { node, location: span(file, node), resolved }
       }))
-      for (const { location, resolved } of bindings) {
+      for (const { node, location, resolved } of bindings) {
+        if (resolved?.consumerExport) uses?.set(node, resolved.consumerExport)
+        const items = resolved?.declarations ?? []
         const id = position(location)
-        if (resolved.some(item => item.id === id)) continue
-        for (const item of resolved) {
+        if (items.some(item => item.id === id)) continue
+        for (const item of items) {
           references.push({ target: item.id, span: location })
           referenceCount++
         }
       }
     }
+    if (uses) consumer?.collect(file, uses)
     // 完成遍历不等于已查全。即使有缺口，也保留可定位的引用和本次修订。
     coverage.push({
       revision, producer: "@nowui/compiler", file, version: 1, referenceCount,
@@ -175,5 +187,8 @@ export async function readFacts(root: string, project: Project, revision: string
     })
   }
 
-  return { revision, declarations: [...declarations.values()].sort(byLocation), references, coverage }
+  return {
+    revision, declarations: [...declarations.values()].sort(byLocation), references, coverage,
+    ...(consumer && { consumer: consumer.facts(revision, coverage.every(c => c.status === "checked")) }),
+  }
 }

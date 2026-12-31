@@ -1,0 +1,94 @@
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { test } from "node:test"
+import { consumerIndex } from "../dist/consumer.js"
+
+// 仅验证离线证据能否关联。特意让两支共享一个路径，交换其余路径后并集仍不变。
+const identity = { providerApplicationId: "provider", target: "web", candidateId: "candidate", consumerProjectId: "app" }
+const operations = new Map([["r", { origin: { name: "read" } }], ["w", { origin: { name: "write" } }]])
+const candidate = {
+  identity, evidenceId: "check", links: new Map([
+    ["r", { contract: { kind: "query" }, input: [], output: [{ path: "list.key" }] }],
+    ["w", { contract: { kind: "command" }, input: [{ path: "source.tag" }], output: [],
+      branches: ["a", "b"].map(name => ({ name, input: [{ path: "source.id" }, { path: "source." + name }] })) }],
+  ]),
+}
+const revision = "consumer"
+const digest = bytes => createHash("sha256").update(bytes).digest("hex")
+const index = evidence => consumerIndex(evidence, "build", candidate, operations)
+
+function sample(change = () => {}) {
+  const mapping = { ...identity, buildId: "build", operations: [
+    { operationId: "r", name: "read", input: [], output: ["list.key"] },
+    { operationId: "w", name: "write", kind: "command", input: ["source.tag"], output: [],
+      branches: ["b", "a"].map(name => ({ name, input: ["source." + name, "source.id"] })) },
+  ] }
+  change(mapping, ...mapping.operations)
+  const declaration = Buffer.from("declaration")
+  const map = Buffer.from(JSON.stringify(mapping))
+  const installation = { consumerProjectId: "app", declarationSha256: digest(declaration), mapSha256: digest(map) }
+  const consumer = { revision, status: "checked", installation, calls: [] }
+  return { facts: { revision, consumer }, declaration, map }
+}
+
+function call(start) {
+  const at = (a, b) => ({ file: "use.ts", start: start + a, end: start + b })
+  return { operationId: "r", name: "read", span: at(0, 10), requestSpan: at(0, 1),
+    operationSpan: at(2, 3), inputSpan: at(5, 9) }
+}
+
+test("即使安装摘要与生成件相同也要逐项核对批准范围和分支", () => {
+  assert.equal(index(sample())("w").kind, "installation")
+  for (const change of [
+    m => m.buildId = "other",
+    m => m.providerApplicationId = "other",
+    m => m.consumerProjectId = "other",
+    m => m.target = "app",
+    m => m.candidateId = "old",
+    m => m.operations.pop(),
+    (m, r) => m.operations.push(r),
+    (_, r) => r.name = "write",
+    (_, r) => r.kind = "command",
+    (_, r) => r.output = ["list.private"],
+    (_, r, w) => delete w.kind,
+    (_, r, w) => w.input.push("source.id"),
+    (_, r, w) => w.branches[0].input = ["source.id", "source.id"],
+    (_, r, w) => w.branches.reverse()[0].name = "b",
+    (_, r, w) => [w.branches[0].input, w.branches[1].input] = [w.branches[1].input, w.branches[0].input],
+  ]) assert.throws(() => index(sample(change)), /映射|分支/)
+})
+
+test("消费修订与提供方版本分开核对，缺证和不完整覆盖不能证明无人调用", () => {
+  const evidence = sample()
+  const { facts } = evidence
+  assert.equal(index({ facts: { revision } })("w").reason, "consumer-unrecorded")
+  assert.equal(index({ facts })("w").reason, "generated-files-missing")
+  assert.throws(() => index({ ...evidence, declaration: Buffer.from("other") }), /摘要/)
+  assert.throws(() => index({ ...evidence, map: Buffer.from("{}") }), /摘要/)
+  assert.throws(() => index({ ...evidence, facts: { ...facts, revision: "other" } }), /修订/)
+  facts.consumer.status = "incomplete"
+  assert.equal(index(evidence)("w").status, "incomplete")
+  facts.consumer.installation = null
+  assert.equal(index(evidence)("w").reason, "installation-unrecorded")
+})
+
+test("逐次返回同一行的调用，拒绝错配身份、跨文件参数和更正前的游标", () => {
+  const evidence = sample()
+  const calls = evidence.facts.consumer.calls
+  for (let i = 0; i < 33; i++) calls.push(call(i * 11))
+  const read = index(evidence)
+  const first = read("r")
+  assert.deepEqual(first.calls, calls.slice(0, 32))
+  assert.deepEqual(read("r", first.nextOffset).calls, [calls[32]])
+  assert.equal(read("w", first.offset), undefined)
+  calls[32] = call(400)
+  assert.equal(index(evidence)("r", first.nextOffset), undefined)
+  assert.deepEqual(read("r", first.nextOffset).calls, [call(352)])
+  calls[0].name = "write"
+  assert.throws(() => index(evidence), /身份/)
+  calls[0] = call(11)
+  assert.throws(() => index(evidence), /位置/)
+  calls[0] = call(0)
+  calls[0].inputSpan.file = "other.ts"
+  assert.throws(() => index(evidence), /位置/)
+})
