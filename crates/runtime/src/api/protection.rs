@@ -1,12 +1,17 @@
 //! 目录只在部署、切换检查和服务独立复核时读取。业务执行只借用当前有效的准入结果。
 use std::collections::{BTreeMap, BTreeSet};
 
-use nowui_ir::{Action, Model, quote_identifier};
+use nowui_ir::{Action, FieldKind, Model, quote_identifier};
 use serde::Serialize;
 use serde_json::Value;
 use tokio_postgres::Client;
 
-use super::{Api, Error, Result, db::Lease, keys::Keys, model, primary_key};
+use super::{
+    Api, Error, Result,
+    db::{Lease, TRANSACTION_TIME},
+    keys::Keys,
+    model, primary_key,
+};
 
 type Catalog = BTreeMap<String, Value>;
 
@@ -37,6 +42,13 @@ struct Protection {
     new_writes_protected: bool,
     existing_rows_validated: bool,
     differences: Vec<String>,
+}
+
+// 两列都必须来自数据库的事务时间。不能只凭两个快照相同就认可缺失的默认值。
+fn valid_system_time(column: &Value) -> bool {
+    column["type"] == "timestamp(6) with time zone"
+        && column["required"] == true
+        && column["default"] == TRANSACTION_TIME
 }
 
 fn compare(model: &Model, expected: &Value, actual: &Value) -> Protection {
@@ -85,6 +97,11 @@ fn compare(model: &Model, expected: &Value, actual: &Value) -> Protection {
             if after.is_null() {
                 differences.push(format!("{} 列缺失", field.column));
                 continue;
+            }
+            if matches!(field.kind, FieldKind::CreatedAt | FieldKind::UpdatedAt)
+                && !valid_system_time(before)
+            {
+                differences.push(format!("{} 的部署记录缺少可信系统时间定义", field.column));
             }
             for (key, description) in [
                 ("position", "物理身份"),
@@ -172,7 +189,10 @@ impl Api {
                 let Some(t) = catalog.get(&model.table) else {
                     return true;
                 };
-                Keys::observed(model, t, t) != Keys::declared(model)
+                model.fields.iter().any(|field| {
+                    matches!(field.kind, FieldKind::CreatedAt | FieldKind::UpdatedAt)
+                        && !valid_system_time(&t["columns"][&field.column])
+                }) || Keys::observed(model, t, t) != Keys::declared(model)
                     || t["validated"] != true
                     || t["partition"] != false
                     || t["policies"] != false
@@ -343,5 +363,30 @@ impl Api {
         tx.commit().await?;
         conn.release();
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn system_time_needs_the_exact_database_default() {
+        let column = json!({
+            "type": "timestamp(6) with time zone", "required": true,
+            "default": "CURRENT_TIMESTAMP(6)"
+        });
+        assert!(valid_system_time(&column));
+        for (key, value) in [
+            ("default", Value::Null),
+            ("default", json!("clock_timestamp()")),
+            ("type", json!("timestamp(6) without time zone")),
+            ("required", json!(false)),
+        ] {
+            let mut drift = column.clone();
+            drift[key] = value;
+            assert!(!valid_system_time(&drift));
+        }
     }
 }

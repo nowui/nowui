@@ -16,7 +16,7 @@
 
 运行时组为每轮准备一个以 `nu_` 开头的新空 PostgreSQL schema 和独立的受限配置文件。不同测试进程不可共享一组可写数据。验收工程提供以下两个不含凭据的 JSON 文件。
 
-1. `seed.json` 是按模型名分组的数组对象。每行用模型字段名，提供所有列，包括十进制字符串 `version`。例如 `{"Group":[{"groupId":"20000000-0000-4000-8000-000000000001","groupName":"甲","treePath":"/g1","version":"1"}],"Item":[{"itemId":"10000000-0000-4000-8000-000000000001","groupId":"20000000-0000-4000-8000-000000000001","itemName":"甲一","quantity":1,"memo":null,"enabled":false,"version":"1"}]}`。只写合成数据。建议成功、冲突回滚和并发争用分别使用不同目标键。
+1. `seed.json` 是按模型名分组的数组对象。每行用模型字段名，提供所有业务字段和十进制字符串 `version`。禁止指定 `createdAt` 或 `updatedAt`。例如 `{"Group":[{"groupId":"20000000-0000-4000-8000-000000000001","groupName":"甲","treePath":"/g1","version":"1"}],"Item":[{"itemId":"10000000-0000-4000-8000-000000000001","groupId":"20000000-0000-4000-8000-000000000001","itemName":"甲一","quantity":1,"memo":null,"enabled":false,"version":"1"}]}`。只写合成数据。建议成功、冲突回滚和并发争用分别使用不同目标键。
 2. `grants.json` 是按测试身份别名分组的操作授权。每个身份的值是授权数组。每项有 `operationId`、`rows`、`read`、`filter`、`order`、`join`、`aggregate`、`write`。操作用永久 UUID。行范围按模型列出主键，如 `{"Item":["10000000-0000-4000-8000-000000000001"],"Group":["20000000-0000-4000-8000-000000000001"]}`。其余六项为 `模型名.字段名` 字符串数组，缺项无权限。查询需要全部投影的 read、实际筛选的 filter、排序的 order 和关联两侧键的 join。更新需要主键和版本的 filter 及本项实际写入列的 write。不同权限路径不能拼接。
 
 运行时组使用权限为 0600 的本机配置，字段为 `port`（HTTP，0 表示自动分配）、`database`（含 `port`、`name`、`user`、`password`、`schema`）、`buildId`、`tokens`（测试身份别名到独立随机 64 位十六进制字符串的映射）。配置只供本机服务使用。
@@ -43,9 +43,17 @@ target/debug/nowui-server serve plan.json private.json grants.json
 - 目前限单实例隔离验收。每个进程的池最多 5 条连接，其中业务并发上限为 4。另一实例的同类锁、并发建索引、普通 VACUUM 和 ANALYZE 都可能与保护锁互相等待。总连接预算须合计所有进程和维护、迁移及恢复预留。
 - 保护确认与提交使用不同连接，两者之间仍可能断连。目标变化只能在被观察到后撤销。部署侧仍须隔离旧写节点，限制结构变更权限，协调维护、旧实例排空及重新核验。当前实现不能证明跨节点持续保护或双副本平稳交接。
 
+**只读系统字段**
+
+每个模型末尾依次为 `version`、`createdAt`、`updatedAt`，共用模型的 64 列上限。字段身份从模型永久身份派生。业务不能给系统列赋值，也不能把它们列入组合键或索引。两列时间均按来源字段逐列检查读取权限。业务写入不会自动取得读取权限。
+
+`created_at` 和 `updated_at` 是非空 `timestamptz(6)`。建表时核对实际类型、非空要求和默认表达式，后续准入对照部署记录检查变化。新行两列均取 [PostgreSQL 的事务开始时间](https://www.postgresql.org/docs/19/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) `CURRENT_TIMESTAMP(6)`，父项和子项在同一事务内取值相同。集合更新在每组原语句中递增版本并设置 `updated_at`，保留 `created_at`。回滚一并撤销。写入记录中的 `columns` 仍只列本项实际赋值的业务列。
+
+时间统一按 UTC 六位微秒输出。事务时间不能证明提交次序或严格递增，并发写入仍按主键和旧版本匹配。旧表补列要先核实历史来源和回填规则，初始化不会替已有记录生成历史时间，也不执行在线迁移。
+
 **唯一约束和普通索引**
 
-`init` 在空验收空间内按声明顺序建无条件 `UNIQUE`、部分唯一索引和普通 B-tree 索引，行身份仍由一个主键确定。每组限本模型 1 到 [32 个键列](https://www.postgresql.org/docs/19/limits.html)，只接受非空持久字段，排除系统版本。同一条件下，主键、唯一约束和普通索引之间不允许完全同序的重复组。写入遇到唯一冲突时返回 409，不输出冲突值。
+`init` 在空验收空间内按声明顺序建无条件 `UNIQUE`、部分唯一索引和普通 B-tree 索引，行身份仍由一个主键确定。每组限本模型 1 到 [32 个键列](https://www.postgresql.org/docs/19/limits.html)，只接受非空持久字段，排除三个系统字段。同一条件下，主键、唯一约束和普通索引之间不允许完全同序的重复组。写入遇到唯一冲突时返回 409，不输出冲突值。
 
 核验从 [约束](https://www.postgresql.org/docs/19/catalog-pg-constraint.html) 和 [支撑索引](https://www.postgresql.org/docs/19/catalog-pg-index.html) 读取实际键序、角色、覆盖范围、检查时点、有效性和默认比较规则。只把与部署表、列身份一致的有效键组映射回本模型字段 ID。主键单独核对，`INCLUDE` 列不计入键。
 

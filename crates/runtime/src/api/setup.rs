@@ -1,6 +1,6 @@
 use super::{
     Api, Error, Result,
-    db::{Bindings, Lease},
+    db::{Bindings, Lease, TRANSACTION_TIME},
     decimal, input, keys, model, primary_key,
 };
 use nowui_ir::{
@@ -202,6 +202,37 @@ fn validate_values(field: &Field) -> Result<()> {
     Ok(())
 }
 
+// 系统列有固定的身份、次序和物理映射。不能把普通瞬时字段当成系统列。
+fn validate_system_fields(table: &Model) -> Result<()> {
+    let Some((business, system)) = table.fields.split_last_chunk::<3>() else {
+        return Err(Error::Plan);
+    };
+    if business.iter().any(|f| f.kind.is_system()) {
+        return Err(Error::Plan);
+    }
+    let expected = [
+        (FieldKind::Version, "version", "version"),
+        (FieldKind::CreatedAt, "createdAt", "created_at"),
+        (FieldKind::UpdatedAt, "updatedAt", "updated_at"),
+    ];
+    for (field, (kind, name, column)) in system.iter().zip(expected) {
+        if field.kind != kind
+            || field.name != name
+            || field.column != column
+            || field.id != format!("{}/{name}", table.id)
+            || field.span != table.span
+            || field.nullable
+            || field.default.is_some()
+            || field.max_length.is_some()
+            || field.min.is_some()
+            || field.references.is_some()
+        {
+            return Err(Error::Plan);
+        }
+    }
+    Ok(())
+}
+
 pub fn validate(plan: &ApiPlan) -> Result<()> {
     let mut operations = HashSet::new();
     let mut selected = HashSet::new();
@@ -254,12 +285,17 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 return Err(Error::Plan);
             }
         }
-        keys::validate(table)?;
-        for kind in [FieldKind::PrimaryKey, FieldKind::Version] {
-            if table.fields.iter().filter(|f| f.kind == kind).count() != 1 {
-                return Err(Error::Plan);
-            }
+        validate_system_fields(table)?;
+        if table
+            .fields
+            .iter()
+            .filter(|f| f.kind == FieldKind::PrimaryKey)
+            .count()
+            != 1
+        {
+            return Err(Error::Plan);
         }
+        keys::validate(table)?;
     }
     for op in &plan.operations {
         if !operations.insert(&op.id) || !selected.contains(&(&op.module_id, &op.id)) {
@@ -397,18 +433,24 @@ fn definition(field: &Field) -> Result<String> {
             "timestamp(6) without time zone CHECK ({name} BETWEEN
                 TIMESTAMP '0001-01-01 00:00:00' AND TIMESTAMP '9999-12-31 23:59:59.999999')"
         ),
-        FieldKind::Instant => format!(
+        FieldKind::Instant | FieldKind::CreatedAt | FieldKind::UpdatedAt => format!(
             "timestamptz(6) CHECK ({name} >= TIMESTAMPTZ '0001-01-01 00:00:00+00'
                 AND {name} <= TIMESTAMPTZ '9999-12-31 23:59:59.999999+00')"
         ),
         FieldKind::Version => format!("bigint DEFAULT 1 CHECK ({name} > 0)"),
         FieldKind::Boolean => "boolean".to_owned(),
     };
-    let default = match field.default {
-        Some(FieldDefault::Boolean(true)) => " DEFAULT true",
-        Some(FieldDefault::Boolean(false)) => " DEFAULT false",
-        Some(FieldDefault::Null) => " DEFAULT NULL",
-        None => "",
+    let default = match (field.kind, field.default) {
+        (FieldKind::CreatedAt | FieldKind::UpdatedAt, _) => TRANSACTION_TIME,
+        (_, Some(FieldDefault::Boolean(true))) => "true",
+        (_, Some(FieldDefault::Boolean(false))) => "false",
+        (_, Some(FieldDefault::Null)) => "NULL",
+        (_, None) => "",
+    };
+    let default = if default.is_empty() {
+        String::new()
+    } else {
+        format!(" DEFAULT {default}")
     };
     let required = if field.nullable { "" } else { " NOT NULL" };
     Ok(format!("{name} {kind}{default}{required}"))
@@ -447,15 +489,21 @@ fn table_sql(table: &Model) -> Result<String> {
     Ok(sql)
 }
 
-async fn seed(tx: &tokio_postgres::Transaction<'_>, table: &Model, rows: &RawValue) -> Result<()> {
+fn seed_statement(table: &Model, rows: &RawValue) -> Result<(String, Bindings)> {
     let items: Vec<&RawValue> = serde_json::from_str(rows.get()).map_err(|_| Error::Input)?;
     if items.len() > 4096 {
         return Err(Error::Limit);
     }
-    let mut columns = vec![Vec::new(); table.fields.len()];
+    // 隔离样本可指定起始版本。两列时间必须由数据库产生，传入时会留下未知键。
+    let fields: Vec<_> = table
+        .fields
+        .iter()
+        .filter(|f| !matches!(f.kind, FieldKind::CreatedAt | FieldKind::UpdatedAt))
+        .collect();
+    let mut columns = vec![Vec::new(); fields.len()];
     for row in items {
         let input::Object(mut values) = input::object(row.get())?;
-        for (i, field) in table.fields.iter().enumerate() {
+        for (i, field) in fields.iter().enumerate() {
             let raw = values.remove(&field.name).ok_or(Error::Input)?;
             columns[i].push(input::value(field, raw)?);
         }
@@ -465,19 +513,18 @@ async fn seed(tx: &tokio_postgres::Transaction<'_>, table: &Model, rows: &RawVal
     }
     let mut bindings = Bindings::default();
     let mut params = Vec::new();
-    for (field, values) in table.fields.iter().zip(columns.iter()) {
+    for (field, values) in fields.iter().zip(columns.iter()) {
         let refs: Vec<&Value> = values.iter().collect();
         params.push(bindings.array(field, &refs)?);
     }
-    let names: Vec<_> = table.fields.iter().map(|f| quote(&f.column)).collect();
+    let names: Vec<_> = fields.iter().map(|f| quote(&f.column)).collect();
     let sql = format!(
         "INSERT INTO {} ({}) SELECT * FROM unnest({})",
         quote(&table.table),
         names.join(", "),
         params.join(", ")
     );
-    tx.query_typed(&sql, &bindings.params()).await?;
-    Ok(())
+    Ok((sql, bindings))
 }
 
 impl Api {
@@ -490,7 +537,9 @@ impl Api {
             .await?;
         for table in &self.plan.models {
             tx.batch_execute(&table_sql(table)?).await?;
-            seed(&tx, table, rows.remove(&table.name).ok_or(Error::Input)?).await?;
+            let (sql, bindings) =
+                seed_statement(table, rows.remove(&table.name).ok_or(Error::Input)?)?;
+            tx.query_typed(&sql, &bindings.params()).await?;
         }
         if !rows.is_empty() {
             return Err(Error::Input);

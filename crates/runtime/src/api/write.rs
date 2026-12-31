@@ -9,7 +9,7 @@ use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
     admission::Admission,
-    db::{Bindings, BoundSql, json_value},
+    db::{Bindings, BoundSql, TRANSACTION_TIME, json_value},
     decimal, field, input, model, output,
     trace::Statement,
 };
@@ -73,10 +73,8 @@ pub(super) fn validate(table: &Model, cmd: &Command) -> Result<()> {
         let column = field(table, &assignment.field)?;
         if !inputs.insert(&assignment.input)
             || !fields.insert(&column.id)
-            || matches!(
-                column.kind,
-                FieldKind::PrimaryKey | FieldKind::Version | FieldKind::Reference
-            )
+            || column.kind.is_system()
+            || matches!(column.kind, FieldKind::PrimaryKey | FieldKind::Reference)
         {
             return Err(Error::Plan);
         }
@@ -171,7 +169,11 @@ impl<'a> Update<'a> {
             bindings.push_array(versions, Type::INT8_ARRAY),
         ];
         let mut names = vec!["k".to_owned(), "v".to_owned()];
-        let mut assignments = vec![format!("{version} = t.{version} + 1")];
+        let updated = quote(&field(self.model, "updatedAt")?.column);
+        let mut assignments = vec![
+            format!("{version} = t.{version} + 1"),
+            format!("{updated} = {TRANSACTION_TIME}"),
+        ];
         let mut returning = Vec::new();
         for (i, &column_index) in mask.iter().enumerate() {
             let column = self.columns[column_index];

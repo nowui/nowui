@@ -13,6 +13,8 @@ use tokio_postgres::{
 use super::{Error, Result, calendar, input};
 
 pub const CONNECTIONS: usize = 4;
+// 同一根事务内的创建和各列组更新共用数据库事务时间。
+pub(super) const TRANSACTION_TIME: &str = "CURRENT_TIMESTAMP(6)";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,7 +151,7 @@ pub(super) fn json_value(column: &str, field: &Field) -> String {
         // 用距午夜的时间间隔格式化钟点，无需引入当天日期或会话时区。
         FieldKind::TimeOnly => format!("to_char({column} - TIME '00:00:00', 'HH24:MI:SS.US')"),
         FieldKind::LocalDateTime => format!(r#"to_char({column}, 'YYYY-MM-DD"T"HH24:MI:SS.US')"#),
-        FieldKind::Instant => {
+        FieldKind::Instant | FieldKind::CreatedAt | FieldKind::UpdatedAt => {
             format!(r#"to_char({column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#)
         }
         _ => column.to_owned(),
@@ -233,13 +235,16 @@ impl Bindings {
             (FieldKind::LocalDateTime, String(s)) => {
                 self.push(calendar::local(&s)?, Type::TIMESTAMP)
             }
-            (FieldKind::Instant, String(s)) => self.push(calendar::instant(&s)?, Type::TIMESTAMPTZ),
+            (FieldKind::Instant | FieldKind::CreatedAt | FieldKind::UpdatedAt, String(s)) => {
+                self.push(calendar::instant(&s)?, Type::TIMESTAMPTZ)
+            }
             _ => return Err(Error::Input),
         })
     }
 
     pub fn array(&mut self, field: &Field, values: &[&Value]) -> Result<String> {
         Ok(match field.kind {
+            FieldKind::CreatedAt | FieldKind::UpdatedAt => return Err(Error::Plan),
             FieldKind::PrimaryKey | FieldKind::Reference => {
                 let ids = values
                     .iter()
