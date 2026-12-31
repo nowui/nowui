@@ -112,6 +112,8 @@ pub enum Action {
     Query(Query),
     GroupedQuery(Box<GroupedQuery>),
     Command(Command),
+    Create(Box<Create>),
+    Delete(Delete),
 }
 
 #[derive(Deserialize)]
@@ -184,4 +186,46 @@ pub struct Command {
     pub guards: Vec<Assignment>,
     pub span: SourceSpan,
     pub recovery: Recovery,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delete {
+    pub model: String,
+    pub items: String,
+    pub guards: Vec<Assignment>,
+    pub span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Create {
+    pub parent: Insert,
+    pub child: Insert,
+    pub path: KeyPrefix,
+    pub foreign_key: nowui_ir::FieldRef,
+    pub output: String,
+    pub result: String,
+    pub recovery: Recovery,
+    pub sites: nowui_ir::CreateSites,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Insert {
+    pub model: String,
+    pub items: String,
+    pub values: Vec<Assignment>,
+    pub span: SourceSpan,
+    pub execute: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyPrefix {
+    pub field: String,
+    pub key: String,
+    pub prefix: String,
+    pub key_span: SourceSpan,
+    pub span: SourceSpan,
 }

@@ -70,6 +70,9 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
         return { ...field, computed: { kind: "sum", column } }
       }
       if (factory === "Field.array") {
+        if (invocation.arguments.length === 1) {
+          return { ...field, array: { row: reader.bindings.local(invocation.arguments[0]!), minItems: 0 } }
+        }
         const args = call(value, 2).arguments
         const row = reader.bindings.local(args[0]!)
         const limit = object(args[1]!, ["maxItems"]).get("maxItems")
@@ -80,9 +83,11 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
       call(value, 0)
       return { ...field, computed: { kind: factory.slice("Field.".length) } }
     }
-    const args = reader.sdkCall(value, "Field.array", 2)
+    check(invocation.arguments.length === 1 || invocation.arguments.length === 2, value, "数组需要行类型和可选的数量限制")
+    const args = reader.sdkCall(value, "Field.array", invocation.arguments.length)
     const settings = options(args[1], ["minItems", "maxItems"])
-    const minItems = positive(settings.get("minItems"), value)
+    const minItems = settings.has("minItems") ? settings.get("minItems") : 0
+    check(typeof minItems === "number" && minItems >= 0 && minItems <= 100, value, "数组下限须在 0 至 100 之间")
     const maxItems = settings.has("maxItems") ? positive(settings.get("maxItems"), value) : undefined
     return { ...field, array: { row: reader.bindings.local(args[0]!), minItems, maxItems } }
   }

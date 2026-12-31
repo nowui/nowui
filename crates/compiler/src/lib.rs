@@ -1,5 +1,6 @@
 mod assembly;
 mod command;
+mod create;
 pub mod diagnostic;
 pub mod evolution;
 mod grouped;
