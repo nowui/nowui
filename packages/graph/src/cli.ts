@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { open } from "node:fs/promises"
 import { parseArgs } from "node:util"
-import { SourceGraph } from "./index.js"
+import { ApiGraph, SourceGraph } from "./index.js"
 
 const usage = [
   "nowui lint --tsconfig <文件> --entry <入口> --revision <版本>",
   "nowui graph --facts <SourceFacts 文件> --query <JSON>",
+  "nowui graph --plan <ApiPlan 文件> [--traces <服务端 JSONL>] --query <JSON>",
 ]
 
 function required(value: string | undefined, name: string): string {
@@ -48,13 +49,27 @@ async function lint(args: string[]) {
 async function graph(args: string[]) {
   const { values } = parseArgs({
     args,
-    options: { facts: { type: "string" }, query: { type: "string" } },
+    options: {
+      facts: { type: "string" }, plan: { type: "string" },
+      traces: { type: "string" }, query: { type: "string" },
+    },
   })
   const input = required(values.query, "query")
   if (Buffer.byteLength(input) > 256 * 1024) throw new RangeError("查询超过 256 KiB")
   const query = parseJson(input)
+  if (values.plan) {
+    if (values.facts) throw new Error("请仅选用一种编译产物")
+    const index = new ApiGraph(parseJson(await readArtifact(values.plan)))
+    const logs = values.traces ? await readArtifact(values.traces) : ""
+    return index.query(query, traceRecords(logs))
+  }
+  if (values.traces) throw new Error("查询执行记录需要 --plan")
   const facts = parseJson(await readArtifact(required(values.facts, "facts")))
   return new SourceGraph(facts).query(query)
+}
+
+function* traceRecords(logs: string) {
+  for (const line of logs.matchAll(/[^\r\n]+/g)) yield parseJson(line[0])
 }
 
 async function main() {
