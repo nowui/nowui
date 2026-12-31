@@ -162,6 +162,68 @@ test("精确值无损往返，传输只接受唯一编码，整数保留原始�
   ]) assert.throws(() => read.decodeOutput(invalid), TypeError)
 })
 
+test("计数和普通整数合计按 Int64 解码，极值沿用原列范围，可空也必须返回", () => {
+  const value = Field.integer({ min: -8, max: 12, nullable: true, default: 0 })
+  const row = Response({
+    count: Field.count(), total: Field.sum(value), low: Field.min(value), high: Field.max(value)
+  })
+  const query = api.query({ response: Response({ list: Field.array(row) }), execute: unexpected })
+  const decode = list => query.decodeOutput(JSON.stringify({ list })).list
+  assert.deepEqual(decode([]), [])
+  const raw = { count: "3", total: "-4", low: -4, high: 0 }
+  const groups = decode([raw, { count: "2", total: null, low: null, high: null }])
+  assert.deepEqual({ ...groups[0] }, { count: 3n, total: -4n, low: -4, high: 0 })
+  assert.deepEqual({ ...groups[1] }, { count: 2n, total: null, low: null, high: null })
+  assert.ok(Object.isFrozen(groups) && Object.isFrozen(groups[0]))
+  for (const [name, invalid] of [
+    ["count", [null, "-1", "00", "9223372036854775808", 3]],
+    ["total", [undefined, "-0", "01", "-9223372036854775809", -4]],
+    ["low", [undefined, -9, "-4"]], ["high", [undefined, 13, false]]
+  ]) {
+    for (const value of invalid) {
+      assert.throws(() => decode([raw, { ...raw, [name]: value }]),
+        error => error instanceof TypeError && error.message.startsWith("output.list[1]." + name + " "))
+    }
+  }
+  assert.throws(() => decode(Array(101).fill(raw)), /数组项数/)
+})
+
+test("聚合只解码支持的响应，合计不受单个整数的范围限制", () => {
+  const source = Field.integer({ min: -8, max: 12 })
+  const response = Response({
+    count: Field.count(), total: Field.sum(source), low: Field.min(source), high: Field.max(source)
+  })
+  const read = api.query({ response, execute: unexpected })
+  const raw = { count: "9223372036854775807", total: "-9223372036854775808", low: -8, high: 12 }
+  assert.deepEqual({ ...read.decodeOutput(JSON.stringify(raw)) }, {
+    count: 9223372036854775807n, total: -9223372036854775808n, low: -8, high: 12
+  })
+  for (const name of ["total", "low", "high"]) {
+    assert.throws(() => read.decodeOutput(JSON.stringify({ ...raw, [name]: null })), TypeError)
+  }
+  const empty = api.query({
+    response: Response({ count: Field.count(), total: Field.sum(source, { nullable: true }) }),
+    execute: unexpected
+  })
+  assert.deepEqual({ ...empty.decodeOutput('{"count":"0","total":null}') }, { count: 0n, total: null })
+  for (const field of Object.values(response.fields)) {
+    const input = api.query({ request: Request({ field }), response, execute: unexpected })
+    assert.throws(() => input.encodeInput({ field: 0 }), /input.field 聚合字段/)
+  }
+  for (const field of [
+    Field.sum(Field.int64({ nullable: true })),
+    Field.min(Field.text({ maxLength: 8, nullable: true })),
+    Field.max(Field.decimal({ precision: 4, scale: 2, nullable: true }))
+  ]) {
+    const invalid = api.query({ response: Response({ field }), execute: unexpected })
+    assert.throws(() => invalid.decodeOutput('{"field":null}'), /output.field 当前仅支持普通整数/)
+  }
+  const reference = Field.reference(unexpected)
+  const via = field => api.query({ response: Response({ field: Field.via(reference, field) }), execute: unexpected })
+  assert.equal(via(source).decodeOutput('{"field":0}').field, 0)
+  assert.throws(() => via(Field.count()).decodeOutput('{"field":"3"}'), /output.field 关联投影/)
+})
+
 test("固定小数位覆盖纯小数和整数边界，币种不得省略或自动转换", () => {
   const response = Response({
     fraction: Field.decimal({ precision: 3, scale: 3 }),

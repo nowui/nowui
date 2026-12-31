@@ -1,5 +1,5 @@
 import type { Contract } from "./contracts.js"
-import { isScalar, maxBatchItems, type Rule } from "./fields.js"
+import { isScalar, maxBatchItems, type Rule, type Scalar } from "./fields.js"
 import { checkSize, maxBytes, maxDepth, maxResponseItems, parseBody } from "./json.js"
 import { decodeScalar, encodeScalar } from "./scalar.js"
 import { data, invalid, plain } from "./wire.js"
@@ -7,6 +7,9 @@ import { data, invalid, plain } from "./wire.js"
 export type Input = Contract<"request" | "pageRequest" | "cursorRequest">
 export type Output = Contract<"response">
 type Direction = "query" | "command" | "response"
+
+const int64 = { kind: "int64" } as const
+const aggregates = ["count", "sum", "min", "max"]
 
 function pagination(request: Input | Output, values: Record<string, unknown>, path: string) {
   if (!request.page) return
@@ -74,19 +77,35 @@ class Codec {
       case "count":
       case "sum":
       case "min":
-      case "max":
-        return invalid(path, "内部汇总表达式不能替代公开值字段")
+      case "max": {
+        if (this.#direction !== "response") invalid(path, "聚合字段不能作为输入")
+        if (rule.kind === "count") {
+          const count = this.#scalar(int64, value, path)
+          if (typeof count !== "bigint" || count < 0n) invalid(path, "计数不能为负")
+          return count
+        }
+        const source = rule.source.rule
+        if (source.kind !== "integer") invalid(path, "当前仅支持普通整数的合计和极值")
+        if (value === null && rule.nullable) return null
+        // 合计可能超过原列范围，极值仍须满足原列上下限。
+        return this.#scalar(rule.kind === "sum" ? int64 : source, value, path)
+      }
       case "via":
         if (this.#direction !== "response") invalid(path, "关联投影不能作为输入字段")
+        if (aggregates.includes(rule.target.kind)) invalid(path, "关联投影不能借用聚合字段")
         if (value === null && rule.reference.rule.kind === "reference" && rule.reference.rule.nullable) return null
         return this.#field(rule.target.rule, value, path, depth)
       default:
-        if (typeof value === "string") {
-          this.#remainingText -= value.length
-          if (this.#remainingText < 0) invalid(path, "文本总量超限")
-        }
-        return this.#direction === "response" ? decodeScalar(rule, value, path) : encodeScalar(rule, value, path)
+        return this.#scalar(rule, value, path)
     }
+  }
+
+  #scalar(rule: Scalar, value: unknown, path: string) {
+    if (typeof value === "string") {
+      this.#remainingText -= value.length
+      if (this.#remainingText < 0) invalid(path, "文本总量超限")
+    }
+    return this.#direction === "response" ? decodeScalar(rule, value, path) : encodeScalar(rule, value, path)
   }
 
   #array(rule: Extract<Rule, { kind: "array" }>, value: unknown, path: string, depth: number) {
