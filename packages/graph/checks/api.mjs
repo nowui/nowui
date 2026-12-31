@@ -448,14 +448,36 @@ test("请求局部限制不能串列、放宽或更改键条件，正式 Lint �
   assert.equal(read(join(copy.path, file)).slice(start, end), "{ maxLength: 81 }")
 })
 
-test("同项条件与两次独立存在按实际调用区分，可从分页、外键和谓词原行反查", () => {
+test("分页候选合同相同，仍按每次存在判断反查父子键和同项条件", async () => {
+  await using dir = await mkdtempDisposable(join(target, "exists-"))
   const root = join(sample, "apps/exists")
   const plan = compile(root)
+  const { revision, buildId } = plan
   const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
   const expected = new Map([["groupWebSameItem", [0, 0]], ["groupWebSeparateItems", [0, 1]]])
   assert.equal(plan.operations.length, expected.size)
-  for (const { id, name, action } of plan.operations) {
-    const [op, page] = query(plan, { operationId: id }, { span: action.page.span }).results
+  const roots = plan.operations.map(({ id }) => ({ operationId: id }))
+  const input = ["pageIndex", "pageSize"]
+  const output = ["list.groupId", "list.name", "total"]
+  const scope = { providerApplicationId: plan.assembly.application.id, consumerProjectId: randomUUID(),
+    target: "web", buildId, operations: roots.map(({ operationId }) => ({ operationId, input, output })) }
+  const [file, approved, actual] = ["plan", "scope", "candidate"].map(name => join(dir.path, name + ".json"))
+  writeFileSync(file, JSON.stringify(plan))
+  writeFileSync(approved, JSON.stringify(scope))
+  writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+  const check = lintCandidate(file, approved, actual, 0)
+  const { candidateId, consumerProjectId, target: client } = check.candidate
+  const { results } = new ApiGraph(plan, check).query({ revision, buildId, roots,
+    candidate: { candidateId, consumerProjectId, target: client } })
+  assert.deepEqual(results[0].candidate.contract, results[1].candidate.contract)
+  for (const [i, { name, action }] of plan.operations.entries()) {
+    const op = results[i]
+    assert.deepEqual(op.candidate.input.map(p => p.path), input)
+    assert.deepEqual(op.candidate.output.map(p => p.path), output)
+    assert.deepEqual(op.candidate.contract.input.fields, [])
+    assert.deepEqual(op.candidate.contract.errors, queryErrors)
+    assert.equal(op.execution.reason, "no-trace-requested")
+    const [page] = query(plan, { span: action.page.span }).results
     assert.deepEqual(page.sites.filter(s => s.use).map(s => s.use), op.uses)
     assert.deepEqual(op.uses.filter(u => u.role === "read").map(u => u.output), ["groupId", "name"])
     const filters = op.uses.filter(u => u.role === "filter")
@@ -474,9 +496,19 @@ test("同项条件与两次独立存在按实际调用区分，可从分页、�
       assert.deepEqual(term.sites.map(s => s.use), [conditions[0]])
       assert.equal(join.role, "join")
       assert.deepEqual([join.join.from.model, join.join.to.model], ["Item", "Group"])
+      assert.deepEqual(join.join.from.targetKey, { modelId: op.origin.model.id, fieldId: join.join.to.id })
       assert.deepEqual(join.exists.rowModelIds, { parent: op.origin.model.id, child: conditions[0].field.modelId })
     }
   }
+  const changed = structuredClone(plan)
+  changed.operations[0].action.exists = plan.operations[1].action.exists
+  assert.throws(() => new ApiGraph(changed, check), /证据已变化/)
+  const leaked = check.candidate.operations[0]
+  leaked.input.exists = plan.operations[0].action.exists
+  writeFileSync(actual, JSON.stringify(check.candidate))
+  assert.equal(lintCandidate(file, approved, actual, 1).kind, "mismatch")
+  check.evidenceId = digest([plan, check.approval, check.candidate])
+  assert.throws(() => new ApiGraph(plan, check), /候选/)
 })
 
 test("从分组结果和预览取值位置反查共享条件、分组键、汇总与稳定排序", () => {

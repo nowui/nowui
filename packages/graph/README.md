@@ -141,6 +141,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - 同一操作内，`exists.index` 相同的条件必须由同一条可见子项满足。两次调用的下标不同，即使用相同外键，也允许由不同子项满足。每组至少一项，连同普通筛选合计最多 64 项。
 - `exists.rowModelIds` 标明需要行权限的父、子模型。两端关联键见 `join.from` 和 `join.to`。谓词需要 filter 用途。仅参与关联或筛选的子项字段不会变成 read 投影。Graph 不据此判定某次请求已经获权。
 - `conditionIndex` 从零开始，先排普通 filters，再按调用顺序展开各组 conditions。可选输入缺省仍保留下标。两个操作即使都记录了 `[0,1]`，也须按各自同版计划核实分组。下标不能证明实际命中了哪条子项。
+- 核对分页候选时，沿根操作的 `uses` 查看每次存在判断。只有请求中声明并获准的筛选才能进入 `input.fields`。两项查询即使公开合同相同，也不能互换条件分组、外键或来源位置。
 
 ## 从返回字段查单行、键集和限量读取
 
