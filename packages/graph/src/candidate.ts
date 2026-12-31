@@ -75,7 +75,8 @@ function checkPartialRead(entry: ReturnType<typeof operation>, models: Models) {
   const key = models.get(entry.origin.model.id)?.key
   const order = entry.uses.filter(use => use.role === "order")
   const read = entry.bounded
-  if (read?.bound.kind !== "limit" || !read.bound.limit || read.bound.limit > (read.resultMaxItems ?? 0) ||
+  if ("serviceCalls" in entry || read?.bound.kind !== "limit" || read.bound.limit < 1 ||
+    read.bound.limit > 100 || read.bound.limit > (read.resultMaxItems ?? 0) ||
     sources.size !== 1 || entry.uses.some(use => use.join) ||
     !key || key.nullable || order.length !== 1 || order[0]?.field !== key || order[0].direction !== "asc") {
     throw new Error("含条件唯一的候选须直接读取单一模型并按真实主键升序限量")

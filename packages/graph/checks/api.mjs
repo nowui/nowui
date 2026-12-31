@@ -257,6 +257,17 @@ test("含条件唯一的读取候选只交付本行外键和可空瞬时值，�
     p => p.operations[0].action.orderBy[0].direction = "desc",
     p => p.operations[0].action.orderBy[0].field.field = "groupId",
     p => p.operations[0].action.resultMaxItems = 1,
+    (p, output) => {
+      const { action } = p.operations[0]
+      action.bound.limit = 101
+      action.resultMaxItems = 101
+      output.maxItems = 101
+    },
+    p => {
+      const op = p.operations[0]
+      op.serviceCalls = [{ serviceId: null, moduleId: op.moduleId, name: "readRows",
+        declaration: op.span, call: op.execute, argument: op.span, parameter: op.span }]
+    },
     p => p.models.find(m => m.id === parent.origin.id).fields[0].nullable = true,
   ]) {
     const altered = structuredClone(plan)
