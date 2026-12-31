@@ -229,6 +229,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 普通分页中，`input.optional` 表示输入能否省略，`input.whenNull` 表示显式空值会触发判空还是被拒绝。两项都来自计划，不能据此推断某次请求的实际值。
 
+用局部常量向 `wherePresent` 传参时，`inputAlias.span` 指向常量声明，`inputAlias.sourceSpan` 指向原输入属性，`input.span` 指向实际传参处。从这三处都能查到同一个条件编号。
+
 每条读语句只按实际记录的 `conditionIndexes` 反查条件。分组读取按共享 conditions 从零编号。结果中 `conditions.applied` 列出已采用项，`skipped` 只列可选筛选。遗漏必需条件时 `missingRequired` 为 true，`missing` 列出缺失项及其原行。缺记录返回 conditions-unrecorded，越界或重复返回 invalid-condition-index。静态条件的常量取自计划，运行记录不需要请求字段值。
 
 按[服务端记录口径](../../crates/server/README.md)核对工作量。未观测或未完整取得的计数为 `null`。实际记录的零保留为 `0`。

@@ -7,25 +7,25 @@ import { bounded } from "./bounded.js"
 import { grouped } from "./grouped.js"
 import { existence } from "./predicate.js"
 import { pageOptions } from "./declarations.js"
+import { PageInputs } from "./page-inputs.js"
 import { checkReadOnly } from "./effects.js"
 import { service } from "./service.js"
 import { arrow, call, identity, literal, method, object, parameters, type Reader } from "./syntax.js"
 
-function filter(reader: Reader, model: string, input: ts.Identifier, step: ReturnType<typeof method>, required: boolean) {
+function filter(reader: Reader, model: string, inputs: PageInputs, step: ReturnType<typeof method>, required: boolean) {
   if (required) {
     const { body, params } = arrow(step.args[0]!, 1)
     check(ts.isBinaryExpression(body) && body.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken,
       body, "分页 where 只支持本行字段与必填输入的严格等值，多个条件请依次调用 where")
     const field = reader.queryField(body.left, model, params[0]!)
     return {
-      input: reader.member(body.right, input), inputSpan: location(body.right), required: true,
+      input: reader.member(body.right, inputs.parameter), inputSpan: location(body.right), required: true,
       field, operator: "equal", span: step.span,
     }
   }
   const [source, callback] = step.args
-  const inputName = reader.member(source!, input)
+  const condition = { ...inputs.present(source!), required: false, span: step.span }
   const { body, params } = arrow(callback!, 2)
-  const condition = { input: inputName, inputSpan: location(source!), required: false, span: step.span }
   if (ts.isBinaryExpression(body) && body.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken) {
     reader.parameter(body.right, params[1]!)
     const field = reader.queryField(body.left, model, params[0]!)
@@ -37,12 +37,13 @@ function filter(reader: Reader, model: string, input: ts.Identifier, step: Retur
   return { ...condition, field, operator: "includes" }
 }
 
-function query(reader: Reader, input: ts.Identifier, body: ts.Node, response: ts.Node,
+function query(reader: Reader, input: ts.Identifier, body: ts.Block, response: ts.Node,
   inlinePage?: ReturnType<typeof pageOptions>) {
   const result = reader.sdkCall(response, "Response.page", 1)
-  const page = method(body, "page", 2)
+  const inputs = new PageInputs(reader, input, body)
+  const page = method(inputs.result, "page", 2)
   check(reader.member(page.args[0]!, input) === "pageIndex" && reader.member(page.args[1]!, input) === "pageSize",
-    body, "分页必须依次传入当前输入的 pageIndex 和 pageSize")
+    inputs.result, "分页必须依次传入当前输入的 pageIndex 和 pageSize")
 
   // 从最外层向内拆调用链，再按源码顺序交付各步。
   let source = page.receiver
@@ -66,7 +67,8 @@ function query(reader: Reader, input: ts.Identifier, body: ts.Node, response: ts
   const from = method(source, "from", 1)
   const selected = reader.sdkCall(from.receiver, "db.select", 1)
   const model = reader.bindings.local(from.args[0]!)
-  const filters = conditions.reverse().map(({ step, required }) => filter(reader, model, input, step, required))
+  const filters = conditions.reverse().map(({ step, required }) => filter(reader, model, inputs, step, required))
+  inputs.checkUsed()
   const exists = groups.reverse().map(step => existence(reader, step).group)
   const orderBy = sorts.reverse().map(step => {
     const { params, body } = arrow(step.args[0]!, 1)
@@ -238,8 +240,5 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
     if (response) return { ...operation, ...writeWithResult(reader, input, execute.body, response, recovery) }
     return { ...operation, ...write(reader, input, execute.body, recovery) }
   }
-  const [step, extra] = execute.body.statements
-  check(step && !extra && ts.isReturnStatement(step) && step.expression, extra ?? step ?? execute.body,
-    "查询必须直接返回一条分页链的结果")
-  return { ...operation, ...query(reader, input, step.expression, response!, inlinePage) }
+  return { ...operation, ...query(reader, input, execute.body, response!, inlinePage) }
 }

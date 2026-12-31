@@ -22,6 +22,7 @@ function predicates(source: Record<string, unknown>, owner: Model, path: string)
   if (!terms.length || terms.length > 64) throw new Error("筛选函数需要 1 至 64 项条件")
   return terms.map((raw, i) => {
     const item = record(raw)
+    if (item.inputAlias !== undefined) throw new Error("常量筛选不能携带输入别名")
     const use = directField(item.field, owner, `${path}.conditions[${i}]`, "filter")
     use.span = location(item.span)
     use.operator = text(item.comparison)

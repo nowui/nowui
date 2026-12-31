@@ -1045,6 +1045,7 @@ test("分页按原位置区分必填和可空筛选，语句只证明条件是�
   for (const use of filters) {
     const { id: fieldId, modelId, name } = use.field
     assert.equal(use.permission, "filter")
+    assert.equal(use.inputAlias, undefined)
     assert.equal(use.operator, "equal")
     assert.equal(snippet(use.input.span), "input." + name)
     assert.equal(snippet(use.reference), "row." + name)
@@ -1086,6 +1087,44 @@ test("分页按原位置区分必填和可空筛选，语句只证明条件是�
   const failure = lintApi(join(root, "tsconfig.json"))
   assert.equal(failure.status, 1)
   assert.equal(snippet(failure.output.diagnostics[0].span), "wherePresent")
+})
+
+test("wherePresent 按使用顺序编号，原输入、别名声明和传参处都指向同一筛选", async () => {
+  await using copy = await mkdtempDisposable(join(target, "alias-"))
+  const inventory = copyInventory(copy.path, "src")
+  const file = join(inventory, "api/web/item/list.ts")
+  // 两项按相反顺序声明，局部变量与回调参数同名。
+  const source = read(file).replace("return db.select", `const name = input.groupName
+    const enabled = input.enabled
+    return db.select`).replace("wherePresent(input.enabled,", "wherePresent(enabled,")
+    .replace("wherePresent(input.groupName,", "wherePresent(name,")
+  writeFileSync(file, source)
+  const plan = compile(copy.path)
+  const { id: operationId, action, span } = plan.operations.find(op => op.name === "itemWebList")
+  const [page] = query(plan, { operationId }).results
+  const filters = page.uses.filter(use => use.role === "filter")
+  const snippet = ({ file, start, end }) => read(join(copy.path, file)).slice(start, end)
+  for (const [index, input, local] of [[0, "enabled", "enabled"], [1, "groupName", "name"]]) {
+    const use = filters[index]
+    const positions = [use.inputAlias.sourceSpan, use.inputAlias.span, use.input.span]
+    assert.deepEqual(positions.map(snippet), ["input." + input, local, local])
+    assert.deepEqual([use.input.name, use.input.optional, use.conditionIndex], [input, true, index])
+    for (const { sites } of query(plan, ...positions.map(span => ({ span }))).results) {
+      assert.deepEqual(sites.map(s => [s.operation.id, s.use]), [[operationId, use]])
+    }
+  }
+  const [first, second] = action.filters
+  first.required = true
+  assert.throws(() => new ApiGraph(plan), /wherePresent/)
+  delete first.required
+  const original = first.inputAlias
+  for (const invalid of [
+    { span }, { sourceSpan: first.span }, { sourceSpan: original.span },
+    { sourceSpan: { ...original.sourceSpan, file: second.inputConstraint.sourceSpan.file } }, second.inputAlias,
+  ]) {
+    first.inputAlias = { ...original, ...invalid }
+    assert.throws(() => new ApiGraph(plan), /别名/)
+  }
 })
 
 test("分页候选逐项对应原条件，筛选外键只使用本行，必填与可空分别核对", async () => {

@@ -96,6 +96,8 @@ export interface ApiUse {
     /** 分页条件收到显式 null 时的规则。语句采用条件不证明本次传入了 null。 */
     whenNull?: "isNull" | "reject"
   }
+  /** wherePresent 的局部声明和原输入属性。input.span 始终指向实际传参处。 */
+  inputAlias?: { span: SourceSpan; sourceSpan: SourceSpan }
   inputConstraint?: InputConstraint
   branchIndex?: number
   /** 计划所需的字段用途，不能证明某次请求已获准。 */
@@ -126,7 +128,7 @@ function paging(raw: unknown) {
   }
 }
 
-function pageFilter(use: ApiUse, item: Record<string, unknown>) {
+function pageFilter(use: ApiUse, { inputAlias, ...item }: Record<string, unknown>) {
   const { field, join } = use
   const optional = item.required === undefined || !flag(item.required)
   const operator = text(item.operator)
@@ -142,6 +144,13 @@ function pageFilter(use: ApiUse, item: Record<string, unknown>) {
   const nullable = inputConstraint?.nullable ?? field.nullable
   use.operator = operator
   use.input = { ...input, whenNull: nullable ? "isNull" : "reject" }
+  if (inputAlias !== undefined) {
+    const alias = record(inputAlias)
+    if (!optional || Object.keys(alias).some(key => key !== "span" && key !== "sourceSpan")) {
+      throw new Error("只有 wherePresent 可以记录局部别名的声明和原输入位置")
+    }
+    use.inputAlias = { span: location(alias.span), sourceSpan: location(alias.sourceSpan) }
+  }
   if (inputConstraint) use.inputConstraint = inputConstraint
 }
 
@@ -154,17 +163,22 @@ function checkPage(origin: OperationOrigin, page: ReturnType<typeof paging>, use
   }
   const names = new Set(["pageIndex", "pageSize", "cursor"])
   const firstOrder = uses.find(use => use.role === "order")?.span.start ?? page.span.start
+  const aliases: NonNullable<ApiUse["inputAlias"]>[] = []
+  let firstFilter = firstOrder
   let end = origin.span.end
   let existsEnd = end
   for (const use of uses) {
     // 具名谓词可能另处声明，只核对当前链上的 whereExists 和外键位置。
     if (use.role === "join" && use.exists) {
       const site = use.exists.span
+      firstFilter = Math.min(firstFilter, site.start)
       if (site.file !== page.span.file || use.span.file !== site.file || site.start < existsEnd ||
         site.end > use.span.start || use.span.end > firstOrder) throw new Error("关联存在筛选须位于声明和排序之间")
       existsEnd = use.span.end
     }
     if (use.role !== "filter" || use.exists) continue
+    firstFilter = Math.min(firstFilter, use.span.start)
+    if (use.inputAlias) aliases.push(use.inputAlias)
     const input = required(use.input)
     const name = publicName(input.name, "筛选输入")
     if (names.has(name)) throw new Error("筛选输入重复或占用了公共分页字段")
@@ -178,6 +192,16 @@ function checkPage(origin: OperationOrigin, page: ReturnType<typeof paging>, use
       }
       end = span.end
     }
+  }
+  // 声明顺序可以不同于筛选顺序。每个别名从声明到原输入都要独占一段位置。
+  let previous = origin.span.end
+  for (const { span, sourceSpan } of aliases.sort((a, b) => a.span.start - b.span.start)) {
+    if (span.file !== page.span.file || sourceSpan.file !== span.file ||
+      span.start < previous || span.start >= span.end || span.end > sourceSpan.start ||
+      sourceSpan.start >= sourceSpan.end || sourceSpan.end > firstFilter) {
+      throw new Error("wherePresent 别名的声明和原输入位置须在根声明之后、首次筛选之前且不重叠")
+    }
+    previous = sourceSpan.end
   }
 }
 
@@ -300,6 +324,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
       if (use.join.from.references !== target.origin.name) throw new Error("关联目标与外键引用不符")
     } else if (target !== base) throw new Error("跨模型读取缺少关联依据")
     if (role !== "filter" && item.inputConstraint !== undefined) throw new Error("投影和排序不能携带请求限制")
+    if (role !== "filter" && item.inputAlias !== undefined) throw new Error("投影和排序不能携带输入别名")
     if (role === "read") use.output = text(item.name)
     if (role === "filter") pageFilter(use, item)
     if (role === "order") {

@@ -174,10 +174,10 @@ fn check_page_order<'a>(
         }
         Ok(column)
     })?;
-    if let Some(site) = query.invalid_filter_span() {
+    if let Some(site) = query.invalid_filter_span(declaration) {
         return Err(error(
             site,
-            "where、wherePresent 或 whereExists 的位置不符，筛选须在排序之前",
+            "where、wherePresent 或 whereExists 的位置不符，别名须在筛选之前，筛选须在排序之前",
         ));
     }
     Ok(())
@@ -221,6 +221,29 @@ fn check_input<'a>(
     Ok(())
 }
 
+fn filter_constraint(
+    request: &input::Contract,
+    condition: &input::Filter,
+    column: &Field,
+) -> Result<Option<Box<nowui_ir::InputConstraint>>> {
+    let source = condition
+        .input_alias
+        .as_ref()
+        .map_or(&condition.input_span, |a| &a.source_span);
+    let parameter = request.parameter(&condition.input, source)?;
+    if parameter.optional == condition.required {
+        if condition.input_alias.is_some() {
+            return Err(error(source, "wherePresent 的别名须直接来自可选请求字段")
+                .suggest("请核对别名读取的原字段。必填字段请在 where 中直接比较。"));
+        }
+        return Err(error(
+            &condition.span,
+            "必填输入须使用 where，可选输入须使用 wherePresent",
+        ));
+    }
+    parameter.check_source(column, &condition.field.model, !condition.required, source)
+}
+
 fn filters(
     catalog: &Catalog,
     model: &Model,
@@ -237,23 +260,21 @@ fn filters(
     let mut used = HashSet::new();
     for condition in &query.filters {
         let (definition, field) = resolve(catalog, model, &condition.field)?;
-        let parameter = request.parameter(&condition.input, &condition.input_span)?;
-        if parameter.optional == condition.required {
-            return Err(error(
-                &condition.span,
-                "必填输入须使用 where，可选输入须使用 wherePresent",
-            ));
-        }
-        let input_constraint = parameter.check_source(
-            definition,
-            &field.model,
-            !condition.required,
-            &condition.input_span,
-        )?;
-        check_input(&mut used, &parameter.name, &condition.input_span)?;
+        let input_constraint =
+            filter_constraint(request, condition, definition).map_err(|mut diagnostic| {
+                if condition.input_alias.is_some() {
+                    let mut usage = error(&condition.input_span, "wherePresent 在此使用该别名")
+                        .suggest("核对筛选条件与别名读取的原请求字段。");
+                    usage.severity = "message".into();
+                    diagnostic.related.push(*usage);
+                }
+                diagnostic
+            })?;
+        check_input(&mut used, &condition.input, &condition.input_span)?;
         let filter = Filter {
-            input: parameter.name.clone(),
+            input: condition.input.clone(),
             input_span: condition.input_span.clone(),
+            input_alias: condition.input_alias.clone(),
             required: condition.required,
             input_constraint,
             field,

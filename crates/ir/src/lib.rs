@@ -269,11 +269,37 @@ pub struct Query {
 
 impl Query {
     /// 找到第一处顺序或位置不符的筛选。where 先读行字段，wherePresent 先取请求输入。
-    pub fn invalid_filter_span(&self) -> Option<&SourceSpan> {
+    pub fn invalid_filter_span(&self, declaration: &SourceSpan) -> Option<&SourceSpan> {
         let page = &self.page.span;
         let limit = self.order_by.first().map_or(page.start, |o| o.span.start);
-        let mut end = 0;
-        for filter in &self.filters {
+        let first_filter = self
+            .filters
+            .first()
+            .map_or(limit, |f| f.span.start)
+            .min(self.exists.first().map_or(limit, |g| g.span.start));
+        let mut end = declaration.end;
+        for (index, filter) in self.filters.iter().enumerate() {
+            if let Some(alias) = &filter.input_alias {
+                // 声明顺序可以不同于使用顺序。至多 62 项，只核对实际使用的别名。
+                let overlaps = self.filters[..index]
+                    .iter()
+                    .filter_map(|f| f.input_alias.as_ref())
+                    .any(|other| {
+                        alias.span.start < other.source_span.end
+                            && other.span.start < alias.source_span.end
+                    });
+                if filter.required
+                    || overlaps
+                    || [declaration, &alias.span, &alias.source_span]
+                        .iter()
+                        .any(|s| s.file != page.file || s.start >= s.end)
+                    || alias.span.start < declaration.end
+                    || alias.span.end > alias.source_span.start
+                    || alias.source_span.end > first_filter
+                {
+                    return Some(&alias.span);
+                }
+            }
             let site = &filter.span;
             let (first, second) = if filter.required {
                 (&filter.field.span, &filter.input_span)
@@ -293,7 +319,7 @@ impl Query {
             end = second.end;
         }
         // whereExists 与普通筛选可以交错。具名谓词的函数体可以在其他文件。
-        end = 0;
+        end = declaration.end;
         for group in &self.exists {
             let site = &group.span;
             if site.file != page.file
@@ -356,12 +382,23 @@ pub struct InputConstraint {
     pub nullable: Option<bool>,
 }
 
+/// wherePresent 使用的局部 const。分别定位声明标识符与直接读取的原输入属性。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InputAlias {
+    pub span: SourceSpan,
+    pub source_span: SourceSpan,
+}
+
 /// 仅输入缺项才跳过该条件，多个条件取交集。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Filter {
+    /// 原请求字段名。使用别名时，input_span 仍指调用内的实际参数。
     pub input: String,
     pub input_span: SourceSpan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_alias: Option<Box<InputAlias>>,
     /// where 必填，wherePresent 只在原输入缺项时跳过。能否为 null 由列和输入限制决定。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,

@@ -57,6 +57,7 @@ export interface InputConstraint {
 
 /** 只保留请求字段 .with 中显式写出的限制。缺项、空值和模型的创建默认各有独立来源。 */
 export function requestInput(field: FieldOrigin, data: Record<string, unknown>, optional?: boolean) {
+  if (data.inputAlias !== undefined) throw new Error("只有 wherePresent 可以使用输入别名")
   const input = { name: text(data.input), span: location(data.inputSpan), ...(optional !== undefined && { optional }) }
   if (data.inputConstraint === undefined) return { input }
   if (field.kind !== "text" && field.kind !== "integer" && field.kind !== "boolean") {
