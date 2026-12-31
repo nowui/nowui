@@ -29,9 +29,34 @@ export interface ReferenceCoverage {
   readonly referenceCount: number
 }
 
+// 只记录本次消费源码中的直接调用。name 是原导出名，各位置保留本地写法。
+export interface ConsumerCall {
+  readonly operationId: string
+  readonly name: string
+  readonly span: SourceSpan
+  readonly requestSpan: SourceSpan
+  readonly operationSpan: SourceSpan
+  readonly inputSpan: SourceSpan
+}
+
+export interface ConsumerFacts {
+  readonly revision: string
+  // 覆盖仅限当前入口加载的源码，不能证明调用已执行。
+  readonly status: "checked" | "incomplete"
+  readonly installation: {
+    readonly consumerProjectId: string
+    // 对实际解析的 index.d.ts 和同目录 api-map.json 原始字节计算 SHA-256，小写十六进制。
+    readonly declarationSha256: string
+    readonly mapSha256: string
+  } | null
+  readonly calls: readonly ConsumerCall[]
+}
+
 export interface SourceFacts {
   readonly revision: string
   readonly declarations: readonly Declaration[]
   readonly references: readonly Reference[]
   readonly coverage?: readonly ReferenceCoverage[]
+  // 缺少消费证据时省略，不能据此断定没有使用。
+  readonly consumer?: ConsumerFacts
 }
