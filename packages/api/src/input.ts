@@ -80,6 +80,8 @@ class Codec {
       }
       case "count":
       case "sum":
+      case "min":
+      case "max":
         return invalid(path, "内部汇总表达式不能替代公开值字段")
       case "via":
         if (this.#direction !== "response") invalid(path, "关联投影不能作为输入字段")

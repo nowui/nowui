@@ -5,6 +5,8 @@
 - `Model` 声明一个主键和持久字段。静态的 `.fields` 保留字段信息，实例类型描述一行只读值。系统版本为 `bigint`。
 - `Request.page` 声明筛选条件。输入可省略页码和页长，Server 只为缺项补入 1 和 20。`Response.page` 返回只读的 `list` 和 `bigint` 类型的 `total`。
 - `api.query` 中用 `db.select` 选择响应行，`Field.via` 描述外键关联。`wherePresent` 仅在字段缺省时跳过，`false` 仍参与查询。
+- 有唯一条件时用 `.one()`，结果是一行或 `null`。按有限键集取行用 `.list()`，全局前几项用稳定排序和 `.limit(k).list()`。按组限量另用 `.takePer()`。
+- 分组后按合计排序，写 `.orderBy(row => db.value(row, Totals.fields.totalQuantity), "desc")`。聚合字段属于投影，极值保留来源类型。唯一性、结果上界、排序末尾是否含完整唯一键都需要编译器证明。
 - `api.command` 中用 `db.update` 声明一次集合写入，先写 `set`，再用 `where` 匹配主键和旧版本，最后调用 `execute()`。逐项仅更新实际提供的列。
 
 ## 输入边界

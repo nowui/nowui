@@ -1,5 +1,5 @@
 import type { Contract, Page } from "./contracts.js"
-import type { Column } from "./fields.js"
+import type { Column, SortKey } from "./fields.js"
 
 type Model = Contract<"model">
 type Names<M extends Model> = keyof InstanceType<M> & keyof M["fields"]
@@ -20,20 +20,33 @@ type Changes<M extends Model> = {
 }
 type Exact<T, Shape> = T & Record<Exclude<keyof T, keyof Shape>, never>
 
-type SortKey = string | number | bigint
 type Preview<T> = { readonly list: readonly T[], readonly hasMore: boolean }
 type CursorPage<T> = { readonly list: readonly T[], readonly next: string | null }
+type List<T> = { list(): readonly T[] }
+
+// 分组排序可以引用聚合定义，原模型上不会多出同名列。
+declare const grouped: unique symbol
+type Grouped = { readonly [grouped]: true }
 
 interface Selection<Row, Output> {
-  where(filter: (row: Row) => boolean): this
+  where(filter: (row: Row) => boolean): Filtered<Row, Output>
   wherePresent<T>(input: T | undefined, filter: (row: Row, value: T) => boolean): this
   whereExists<Child extends object>(link: Column<string | null, "reference">, filter: (child: Child) => boolean): this
   orderBy(key: (row: Row) => SortKey, direction: "asc" | "desc"): Ordered<Row, Output>
-  groupBy(key: (row: Row) => SortKey): { list(): readonly Output[] }
+  groupBy(key: (row: Row) => SortKey): List<Output> & {
+    orderBy(key: (row: Row & Grouped) => SortKey, direction: "asc" | "desc"): Ordered<Row & Grouped, Output> & List<Output>
+  }
+}
+
+// 具体谓词能否证明唯一或有界，需要编译器沿语句检查。
+interface Filtered<Row, Output> extends Selection<Row, Output>, List<Output> {
+  one(): Output | null
+  orderBy(key: (row: Row) => SortKey, direction: "asc" | "desc"): Ordered<Row, Output> & List<Output>
 }
 
 interface Ordered<Row, Output> {
   orderBy(key: (row: Row) => SortKey, direction: "asc" | "desc"): this
+  limit(size: number): List<Output>
   page(pageIndex: number, pageSize: number): Page<Output>
   cursorPage(cursor: string | undefined, pageSize: number): CursorPage<Output>
   takePer<K extends SortKey>(key: (row: Row) => K, size: number): ReadonlyMap<K, Preview<Output>>
@@ -56,6 +69,7 @@ interface Database {
     from<M extends Model>(source: M): Selection<InstanceType<M>, InstanceType<Output>>
   }
   value<T>(row: object, field: Column<T, "via">): T
+  value<T>(row: Grouped, field: Column<T, "count" | "sum" | "min" | "max">): T
   insert<M extends Model, Item extends object>(source: M, items: readonly Item[]): Insert<M, Item>
   update<M extends Model, Item extends object>(source: M, items: readonly Item[]): Update<M, Item>
 }
