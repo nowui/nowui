@@ -503,6 +503,14 @@ test("分页候选合同相同，仍按每次存在判断反查父子键和同�
   const changed = structuredClone(plan)
   changed.operations[0].action.exists = plan.operations[1].action.exists
   assert.throws(() => new ApiGraph(changed, check), /证据已变化/)
+  for (const [key, value] of Object.entries({
+    maxOffset: 100001, minPageIndex: 0, defaultPageIndex: 2, maxPageIndex: 50, minPageSize: 0,
+  })) {
+    const altered = structuredClone(check)
+    altered.candidate.operations[0].input[key] = value
+    altered.evidenceId = digest([plan, altered.approval, altered.candidate])
+    assert.throws(() => new ApiGraph(plan, altered), /分页候选/)
+  }
   const leaked = check.candidate.operations[0]
   leaked.input.exists = plan.operations[0].action.exists
   writeFileSync(actual, JSON.stringify(check.candidate))

@@ -178,11 +178,14 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
     checkFields(input.fields, inputs, text(input.name) + ".")
   } else if (entry.paging) {
     // 每次 whereExists 的外键和条件仅在 uses 中追溯，不能随公开分页合同交付。
-    const limits = ["minPageIndex", "defaultPageIndex", "maxPageIndex", "minPageSize", "maxOffset"]
-    only(input, ["kind", ...limits, "defaultPageSize", "maxPageSize", "fields"])
+    only(input, ["kind", "minPageIndex", "defaultPageIndex", "maxPageIndex", "minPageSize",
+      "defaultPageSize", "maxPageSize", "maxOffset", "fields"])
     only(output, ["kind", "name", "maxItems", "fields", "total"])
+    if (input.minPageIndex !== 1 || input.defaultPageIndex !== 1 || input.maxPageIndex !== Number.MAX_SAFE_INTEGER ||
+      input.minPageSize !== 1 || input.maxOffset !== 100_000) {
+      throw new Error("分页候选的页码、最小页长或偏移上限与固定合同不符")
+    }
     if ("serviceCalls" in entry || input.kind !== "page" || output.kind !== "page" || output.name !== "list" ||
-      limits.some(key => !Number.isSafeInteger(input[key])) ||
       input.defaultPageSize !== entry.paging.defaultPageSize || input.maxPageSize !== entry.paging.maxPageSize ||
       output.maxItems !== entry.paging.maxPageSize) {
       throw new Error("分页候选与原操作的分页合同不符")
