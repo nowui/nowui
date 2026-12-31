@@ -13,6 +13,10 @@ export function list(value: unknown): unknown[] {
   return value
 }
 
+export function only(data: Record<string, unknown>, keys: string[]) {
+  if (Object.keys(data).some(key => !keys.includes(key))) throw new Error("候选包含合同以外的字段")
+}
+
 export function text(value: unknown): string {
   if (typeof value !== "string" || !value.trim()) throw new TypeError("证据缺少必要的标识")
   return value

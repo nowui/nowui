@@ -437,7 +437,14 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/exists/tsconfi
 
 外键必须非空并指向父模型。具名谓词与分组查询共用同一套检查。计划的 `exists` 按调用顺序保留外键、子项条件和源码位置，没有调用时省略。条件编号先排可选的 `filters`，再逐组展开必需的 `conditions`。每组至少一项，合计最多 64 项。
 
-`diff` 按永久身份比较关联两端、条件字段、运算符、值和分组。当前 `candidate` 与 `diff --scopes` 拒绝包含此类操作的交付范围。父子权限、父项去重、总数与分页共用快照由运行时验证。
+两个操作分别批准，沿用 `page` 合同。两项的输入路径都是 `pageIndex` 和 `pageSize`，输出路径都是 `list.groupId`、`list.name` 和 `total`。固定的子项条件不会成为客户端输入。
+
+```sh
+target/debug/nowui-compiler ../nowui-test/apps/exists/tsconfig.json src/main.ts > target/exists.plan.json
+target/debug/nowui-compiler candidate target/exists.plan.json exists-scope.json
+```
+
+`diff` 和 `diff --scopes` 按每次调用比较父子模型、主外键、条件字段的永久身份以及运算符和值。把一次调用里的两个条件拆成两次调用，即使公开字段相同，也会在 `exists` 中报告差异。父子权限、父项去重、总数与分页共用快照由运行时验证。
 
 ## 分组查询支持范围
 

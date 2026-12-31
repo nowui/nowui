@@ -1,8 +1,8 @@
 //! 同一个筛选函数的条件必须引用当前模型的同一行。
 use crate::{Result, error, field};
 use nowui_ir::{
-    Comparison, Condition, Field, FieldKind, FieldRef, MAX_SAFE_INTEGER, Model, PredicateValue,
-    SourceSpan,
+    Comparison, Condition, Exists, Field, FieldKind, FieldRef, MAX_SAFE_INTEGER, Model,
+    PredicateValue, SourceSpan,
 };
 
 pub fn direct<'a>(model: &'a Model, source: &FieldRef) -> Result<&'a Field> {
@@ -31,6 +31,29 @@ pub fn relation<'a>(
     }
     check(child, conditions, span)?;
     Ok(foreign)
+}
+
+// 每次调用独立验证一组条件。条件数量共用预算，不改变同一子项的判定范围。
+pub fn check_exists<'a>(
+    parent: &Model,
+    filter_count: usize,
+    groups: &[Exists],
+    resolve: impl Fn(&FieldRef) -> Result<&'a Model>,
+) -> Result<()> {
+    let mut count = filter_count;
+    for group in groups {
+        let key = &group.foreign_key;
+        let child = resolve(key)?;
+        relation(parent, child, key, &group.conditions, &group.span)?;
+        count += group.conditions.len();
+        if count > 64 {
+            return Err(error(
+                &group.span,
+                "分页筛选和关联存在条件合计最多支持 64 项",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn check(model: &Model, conditions: &[Condition], span: &SourceSpan) -> Result<()> {

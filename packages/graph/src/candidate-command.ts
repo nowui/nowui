@@ -1,9 +1,5 @@
-import { list, record } from "./evidence.js"
+import { list, only, record } from "./evidence.js"
 import type { ApiUse, operation } from "./operation.js"
-
-function only(data: Record<string, unknown>, keys: string[]) {
-  if (Object.keys(data).some(key => !keys.includes(key))) throw new Error("命令候选包含合同以外的字段")
-}
 
 /** 只核对根命令的公开合同。读回再用一次主键，不新增请求字段或写入权。 */
 export function commandInputs(entry: ReturnType<typeof operation>, contract: Record<string, unknown>) {

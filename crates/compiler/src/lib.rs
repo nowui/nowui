@@ -167,8 +167,21 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
     constraint::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     command_result::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     for op in &plan.operations {
-        if let nowui_ir::Action::GroupedQuery(group) = &op.action {
-            grouped::check_error(&group.missing_error)?;
+        match &op.action {
+            nowui_ir::Action::Query(query) if !query.exists.is_empty() => {
+                let model = |name: &str| {
+                    plan.models
+                        .iter()
+                        .find(|m| m.module_id == op.module_id && m.name == name)
+                };
+                let parent = model(&query.model).ok_or("找不到关联存在查询的父模型")?;
+                predicate::check_exists(parent, query.filters.len(), &query.exists, |key| {
+                    model(&key.model).ok_or_else(|| error(&key.span, "找不到同一模块内的子模型"))
+                })
+                .map_err(|diagnostic| diagnostic.message)?;
+            }
+            nowui_ir::Action::GroupedQuery(group) => grouped::check_error(&group.missing_error)?,
+            _ => {}
         }
     }
     Ok(plan)

@@ -1,4 +1,4 @@
-import { list, record, text } from "./evidence.js"
+import { list, only, record, text } from "./evidence.js"
 import { commandInputs } from "./candidate-command.js"
 import { groupedSources, type CandidateSource } from "./candidate-grouped.js"
 import { integerRange } from "./constraints.js"
@@ -140,7 +140,10 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
       const path = prefix + text(item.name)
       const use = remaining.get(path)
       if (!use) throw new Error("候选字段重复或没有同版用途")
-      if (use.role === "filter" && item.optional !== use.input?.optional) throw new Error("候选筛选的可省略性不符")
+      if (use.role === "filter") {
+        only(item, ["name", "kind", "nullable", "optional", "maxLength"])
+        if (item.optional !== use.input?.optional) throw new Error("候选筛选的可省略性不符")
+      }
       const currency = typeof item.currency === "string" ? uses.get(prefix + item.currency) : undefined
       if (command && use.input) {
         // 批量输入的 optional 已按守卫或赋值核对。字段值合同与返回投影共用。
@@ -174,11 +177,25 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   } else if (command) {
     checkFields(input.fields, inputs, text(input.name) + ".")
   } else if (entry.paging) {
-    if (input.kind !== "page") throw new Error("分页候选缺少对应的输入合同")
+    // 每次 whereExists 的外键和条件仅在 uses 中追溯，不能随公开分页合同交付。
+    only(input, ["kind", "minPageIndex", "defaultPageIndex", "maxPageIndex", "minPageSize",
+      "defaultPageSize", "maxPageSize", "maxOffset", "fields"])
+    only(output, ["kind", "name", "maxItems", "fields", "total"])
+    if (input.minPageIndex !== 1 || input.defaultPageIndex !== 1 || input.maxPageIndex !== Number.MAX_SAFE_INTEGER ||
+      input.minPageSize !== 1 || input.maxOffset !== 100_000) {
+      throw new Error("分页候选的页码、最小页长或偏移上限与固定合同不符")
+    }
+    if ("serviceCalls" in entry || input.kind !== "page" || output.kind !== "page" || output.name !== "list" ||
+      input.defaultPageSize !== entry.paging.defaultPageSize || input.maxPageSize !== entry.paging.maxPageSize ||
+      output.maxItems !== entry.paging.maxPageSize) {
+      throw new Error("分页候选与原操作的分页合同不符")
+    }
     checkFields(input.fields, inputs)
     const total = record(output.total)
-    if (total.name !== "total" || total.kind !== "int64" || total.nullable !== false || total.min !== "0" ||
-      "max" in total || "optional" in total) throw new Error("分页总数须为必填非负 Int64")
+    only(total, ["name", "kind", "nullable", "min"])
+    if (total.name !== "total" || total.kind !== "int64" || total.nullable !== false || total.min !== "0") {
+      throw new Error("分页总数须为必填非负 Int64")
+    }
     const page = { path: "action.page", span: entry.paging.span }
     if (inputs.has("pageIndex") || inputs.has("pageSize")) throw new Error("候选筛选不能覆盖分页字段")
     inputSites.set("pageIndex", page)
