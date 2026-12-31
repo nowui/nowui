@@ -150,6 +150,9 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       if (columns.length !== selected.length || columns.some((name, i) => name !== selected[i]?.field.name)) {
         return gap("projection-mismatch")
       }
+      // 有界读取不含游标预读行和汇总行。只在两项都有实测值时比对。
+      if (bounded && outcome === "read" && resultCount !== null && observed.rowCount !== null &&
+        resultCount !== observed.rowCount) return gap("result-count-mismatch")
       const execute = grouped && stage === "groupTotals" ? grouped.aggregate.span
         : grouped && stage === "groupPreview" ? grouped.preview.span : target.origin.execute
       linked.push({

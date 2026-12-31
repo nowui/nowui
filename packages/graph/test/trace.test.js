@@ -179,6 +179,8 @@ test("键集按原始键数核对，空集零语句，实际语句须与读取�
   assert.equal(read({ inputCount: 0 }).reason, "unexpected-read-count")
   assert.equal(read({ inputCount: 4 }).reason, "input-count-mismatch")
   assert.equal(read({ resultCount: 2, inputCount: 1 }).reason, "result-count-mismatch")
+  assert.equal(read({ statements: [{ ...statement, rowCount: 0 }] }).reason, "result-count-mismatch")
+  assert.equal(read({ resultCount: undefined, statements: [{ ...statement, rowCount: 1 }] }).resultCount, null)
   assert.equal(read({ outcome: "failed", resultCount: undefined }).resultCount, null)
   assert.equal(read({}).statements[0].conditions.applied[0].path, "action.bound.key")
   assert.equal(read({ statements: [{ ...statement, conditionIndexes: [] }] }).statements[0].conditions.missingRequired, true)
