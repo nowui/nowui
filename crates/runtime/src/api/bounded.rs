@@ -9,7 +9,8 @@ use uuid::Uuid;
 use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
-    db::{Bindings, BoundSql, Lease},
+    admission::Admission,
+    db::{Bindings, BoundSql},
     input, model,
     output::ReadBudget,
     primary_key,
@@ -131,13 +132,14 @@ impl Api {
         q: &BoundedQuery,
         grant: &Grant,
         raw: &str,
+        admission: &Admission,
         trace: &mut Trace,
     ) -> Result<Value> {
         let Some(read) = Read::prepare(&self.plan, q, grant, raw, trace)? else {
             return Ok(json!({(q.result.as_str()): []}));
         };
         let query = read.query;
-        let mut conn = Lease::acquire(&self.pool).await?;
+        let mut conn = admission.acquire(&self.pool, trace).await?;
         trace.outcome = Outcome::Failed;
         trace.record(query.statement);
         trace.driver_call_count += 1;

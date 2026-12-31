@@ -1,24 +1,23 @@
 //! 目录只在部署、切换检查和服务独立复核时读取。业务执行只借用当前有效的准入结果。
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
 
-use nowui_ir::{Action, Model, Operation, quote_identifier};
+use nowui_ir::{Action, Model, quote_identifier};
 use serde::Serialize;
 use serde_json::Value;
 use tokio_postgres::Client;
 
-use super::{Api, Error, Result, Trace, db::Lease, model, primary_key, trace::Verification};
+use super::{Api, Error, Result, db::Lease, model, primary_key};
 
 type Catalog = BTreeMap<String, Value>;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
-    verification_id: String,
-    build_id: String,
+    pub(super) verification_id: String,
+    pub(super) build_id: String,
     target_digest: String,
-    checked_at: String,
-    snapshot: String,
+    pub(super) checked_at: String,
+    pub(super) snapshot: String,
     #[serde(skip)]
     trigger_revisions: BTreeMap<String, Value>,
     pub blocked_operations: BTreeSet<String>,
@@ -34,37 +33,6 @@ struct Protection {
     new_writes_protected: bool,
     existing_rows_validated: bool,
     differences: Vec<String>,
-}
-
-pub(super) struct Admission {
-    guard: Lease,
-    expires: Instant,
-    report: Report,
-}
-
-impl Api {
-    // 持有读锁直到业务完成，复核交接期间不能丢失本次所用的保护。
-    pub(super) async fn authorize(
-        &self,
-        operation: &Operation,
-        trace: &mut Trace,
-    ) -> Result<tokio::sync::RwLockReadGuard<'_, Option<Admission>>> {
-        trace.verification = Verification::Unavailable;
-        let admission = self.admission.read().await;
-        let active = admission.as_ref().ok_or(Error::Protection)?;
-        if !active.guard.is_open() || active.expires <= Instant::now() {
-            return Err(Error::Protection);
-        }
-        let allowed = !active.report.blocked_operations.contains(&operation.id);
-        trace.verification = Verification::Checked {
-            verification_id: active.report.verification_id.clone(),
-            verification_allowed: allowed,
-        };
-        if !allowed {
-            return Err(Error::Protection);
-        }
-        Ok(admission)
-    }
 }
 
 fn compare(model: &Model, expected: &Value, actual: &Value) -> Protection {
@@ -240,7 +208,11 @@ impl Api {
         Ok(())
     }
 
-    async fn inspect(&self, client: &Client, previous: Option<&Report>) -> Result<Report> {
+    pub(super) async fn inspect(
+        &self,
+        client: &Client,
+        previous: Option<&Report>,
+    ) -> Result<Report> {
         let target_digest = self.target.verify(client).await?;
         let row = client
             .query_one(
@@ -337,42 +309,6 @@ impl Api {
         let report = self.inspect(tx.client(), None).await?;
         tx.commit().await?;
         conn.release();
-        Ok(report)
-    }
-
-    /// 先等在途工作结束再释放旧保护。取得表锁之后才建立快照，避免使用等锁前的结论。
-    pub async fn refresh(&self) -> Result<Report> {
-        let mut admission = self.admission.write().await;
-        let previous = if let Some(mut old) = admission.take() {
-            old.guard.client().batch_execute("ROLLBACK").await?;
-            old.guard.release();
-            Some(old.report)
-        } else {
-            None
-        };
-        let mut guard = Lease::acquire(&self.pool).await?;
-        let mut tables: Vec<_> = self
-            .plan
-            .models
-            .iter()
-            .map(|m| quote_identifier(&m.table))
-            .collect();
-        tables.push("__nowui_build".into());
-        tables.sort();
-        let lock = format!(
-            "BEGIN; LOCK TABLE {} IN SHARE UPDATE EXCLUSIVE MODE;
-            SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;
-            SET LOCAL idle_in_transaction_session_timeout = '15s'",
-            tables.join(", ")
-        );
-        guard.client().batch_execute(&lock).await?;
-        let report = self.inspect(guard.client(), previous.as_ref()).await?;
-        let expires = Instant::now() + Duration::from_secs(4);
-        *admission = Some(Admission {
-            guard,
-            expires,
-            report: report.clone(),
-        });
         Ok(report)
     }
 }

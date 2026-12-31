@@ -13,7 +13,8 @@ use uuid::Uuid;
 use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
-    db::{Bindings, BoundSql, Lease},
+    admission::Admission,
+    db::{Bindings, BoundSql},
     input, model,
     output::{self, ReadBudget},
     primary_key,
@@ -392,6 +393,7 @@ impl Api {
         q: &GroupedQuery,
         grant: &Grant,
         raw: &str,
+        admission: &Admission,
         trace: &mut Trace,
     ) -> Result<Value> {
         let mut input = input::object(raw)?;
@@ -410,7 +412,7 @@ impl Api {
         }
         let sql = PageSql::prepare(&self.plan, q, grant, size, after)?;
         let mut budget = ReadBudget::default();
-        let mut conn = Lease::acquire(&self.pool).await?;
+        let mut conn = admission.acquire(&self.pool, trace).await?;
         let tx = conn
             .client()
             .build_transaction()
@@ -419,6 +421,7 @@ impl Api {
             .start()
             .await?;
         trace.outcome = Outcome::Failed;
+        admission.check(trace)?;
         let (parents, more) = sql.parents(&tx, size as usize, trace, &mut budget).await?;
         let mut list = Vec::new();
         let mut next = None;
@@ -427,7 +430,9 @@ impl Api {
                 next = Some(grant.cursor.encode(build, op, *last)?);
             }
             let ids: Vec<_> = parents.iter().map(|(id, _)| *id).collect();
+            admission.check(trace)?;
             let mut groups = sql.totals(&tx, q, &ids, trace).await?;
+            admission.check(trace)?;
             sql.previews(&tx, q, ids, &mut groups, trace, &mut budget)
                 .await?;
             for (id, parent) in parents {

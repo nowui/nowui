@@ -1,5 +1,6 @@
 //! 只执行编译器提供的 ApiPlan。所有输入值经校验后以参数传入 PostgreSQL。
 mod access;
+mod admission;
 mod bounded;
 mod create;
 mod cursor;
@@ -80,7 +81,7 @@ pub struct Api {
     plan: ApiPlan,
     pool: Pool,
     target: Arc<db::Target>,
-    admission: RwLock<Option<protection::Admission>>,
+    admission: RwLock<admission::State>,
     budget: BatchExecutor,
 }
 
@@ -100,7 +101,7 @@ impl Api {
             plan,
             pool,
             target,
-            admission: RwLock::new(None),
+            admission: RwLock::new(admission::State::default()),
             budget,
         })
     }
@@ -139,30 +140,37 @@ impl Api {
             trace.input_count = rows.len();
         }
         let work = self.budget.run(&rows, |rows| async {
-            let _admission = self.authorize(operation, trace).await?;
+            let admission = self.authorize(operation, trace).await?;
             let (page, result_field) = match &operation.action {
                 Action::BoundedQuery(query) => (
-                    self.bounded(query, grant, rows[0], trace).await?,
+                    self.bounded(query, grant, rows[0], &admission, trace)
+                        .await?,
                     query.result.as_str(),
                 ),
-                Action::GroupedQuery(query) => {
-                    (self.grouped(query, grant, rows[0], trace).await?, "list")
-                }
-                Action::Query(query) => (self.page(query, grant, rows[0], trace).await?, "list"),
+                Action::GroupedQuery(query) => (
+                    self.grouped(query, grant, rows[0], &admission, trace)
+                        .await?,
+                    "list",
+                ),
+                Action::Query(query) => (
+                    self.page(query, grant, rows[0], &admission, trace).await?,
+                    "list",
+                ),
                 Action::Command(command) => {
                     let groups = self.updates(command, grant, rows)?;
-                    return self.write(groups, None, trace).await;
+                    return self.write(groups, None, &admission, trace).await;
                 }
                 Action::Delete(command) => {
                     let group = self.delete(command, grant, rows)?;
-                    return self.write(vec![group], None, trace).await;
+                    return self.write(vec![group], None, &admission, trace).await;
                 }
                 Action::Create(command) => {
                     let (groups, keys) = create::prepare(&self.plan, command, grant, rows, trace)?;
-                    return self.write(groups, Some(keys), trace).await;
+                    return self.write(groups, Some(keys), &admission, trace).await;
                 }
             };
             let bytes = output::encode(&page)?;
+            admission.check(trace)?;
             trace.result_count = Some(match page.get(result_field) {
                 Some(serde_json::Value::Array(rows)) => rows.len(),
                 Some(serde_json::Value::Object(_)) => 1,

@@ -11,7 +11,8 @@ use tokio_postgres::types::Type;
 use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
-    db::{Bindings, BoundSql, Lease},
+    admission::Admission,
+    db::{Bindings, BoundSql},
     field,
     input::{self, Object},
     model,
@@ -287,10 +288,11 @@ impl Api {
         query: &Query,
         grant: &Grant,
         raw: &str,
+        admission: &Admission,
         trace: &mut Trace,
     ) -> Result<Value> {
         let page = self.page_sql(query, grant, raw)?;
-        let mut conn = Lease::acquire(&self.pool).await?;
+        let mut conn = admission.acquire(&self.pool, trace).await?;
         trace.outcome = Outcome::Failed;
         trace.record(page.statement);
         trace.driver_call_count += 1;
