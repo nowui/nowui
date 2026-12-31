@@ -1,4 +1,5 @@
-import { isAbsolute, relative, resolve, sep } from "node:path"
+import { realpathSync } from "node:fs"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { API, CreateSnapshotParams, RawCompilerOptions } from "typescript/async"
 
 // TypeScript 允许单独的子选项覆盖 strict，需一并固定。
@@ -17,6 +18,19 @@ const requiredChecks = {
   noUncheckedIndexedAccess: true,
   noCheck: false,
 } satisfies RawCompilerOptions
+
+export function projectPaths(tsconfig: string, file: string) {
+  const path = resolve(tsconfig)
+  // 与 TypeScript 解析跨包源码的物理路径对齐。配置文件本身可以是链接，入口也可能仅存在于草稿中。
+  let root = dirname(path)
+  try {
+    root = realpathSync.native(root)
+  } catch (error) {
+    // 目录尚未创建时，仍由配置读取报告缺失文件。
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+  }
+  return { root, config: join(root, basename(path)), entry: sourcePath(root, file) }
+}
 
 export function sourcePath(root: string, file: string): string {
   const path = resolve(root, file)
