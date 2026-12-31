@@ -4,26 +4,25 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { mkdtempDisposable } from "node:fs/promises"
-import { delimiter, join, resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { ApiGraph } from "@nowui/graph"
 
 const sample = resolve(process.env.NOWUI_TEST ?? "../nowui-test")
-const target = resolve(process.env.CARGO_TARGET_DIR ?? "target")
-const env = { ...process.env, PATH: join(target, "debug") + delimiter + process.env.PATH }
+const target = resolve("packages/graph/dist")
 const entry = "src/main.ts"
 const read = file => readFileSync(file, "utf8")
 
 function lintApi(tsconfig) {
   const args = ["lint", "--api", "--tsconfig", tsconfig, "--entry", entry]
-  const result = spawnSync(process.execPath, [resolve("packages/graph/dist/cli.js"), ...args], { env, encoding: "utf8" })
+  const result = spawnSync(process.execPath, [join(target, "cli.js"), ...args], { encoding: "utf8" })
   if (result.error) throw result.error
   assert.equal(result.stderr, "")
   return { status: result.status, output: JSON.parse(result.stdout) }
 }
 
 function compile(root) {
-  const json = execFileSync(join(target, "debug/nowui-compiler"), [join(root, "tsconfig.json"), entry])
+  const json = execFileSync("nowui-compiler", [join(root, "tsconfig.json"), entry])
   return JSON.parse(json)
 }
 
@@ -81,6 +80,27 @@ test("从分组结果和预览取值位置反查共享条件、分组键、汇�
   assert.equal(op.execution.reason, "no-trace-requested")
 })
 
+test("独立写入应用从按原项展开和返回位置查到生成键，删除保留键与旧版本", () => {
+  const root = join(sample, "apps/writes")
+  const plan = compile(root)
+  const create = plan.operations.find(op => op.action.kind === "create")
+  const remove = plan.operations.find(op => op.action.kind === "delete")
+  const [insert, foreign, result, deletion] = query(plan, { operationId: create.id },
+    { span: create.action.sites.parentKey }, { span: create.action.sites.result }, { operationId: remove.id }).results
+  assert.equal(insert.creation.maxTotalItems, 100)
+  const key = insert.uses.find(use => use.path === "action.parent.key").field
+  assert.equal(foreign.sites.find(site => site.use?.join).use.keySource.id, key.id)
+  assert.equal(result.sites.find(site => site.use?.role === "read").use.field.id, key.id)
+  const defaults = insert.uses.filter(use => use.input?.optional).map(use => use.field.createDefault)
+  assert.deepEqual(defaults, [true, null])
+  assert.deepEqual(deletion.uses.map(use => use.role), ["key", "version"])
+  for (const use of [...insert.uses, ...deletion.uses]) {
+    const { file, start, end } = use.span
+    assert.ok(read(join(root, file)).slice(start, end).trim())
+  }
+  assert.equal(insert.execution.reason, "no-trace-requested")
+})
+
 test("同名模块改换身份后撤下旧绑定，重复选用的草稿精确指向第二处引用", async () => {
   const baseline = compile(sample)
   await using copy = await mkdtempDisposable(join(target, "graph-"))
@@ -112,8 +132,8 @@ test("同名模块改换身份后撤下旧绑定，重复选用的草稿精确�
   const text = original.slice(0, span.end) + ", " + name + original.slice(span.end)
   const edits = join(copy.path, "edits.json")
   writeFileSync(edits, JSON.stringify([{ file: entry, text }]))
-  const lint = spawnSync(process.execPath, [resolve("packages/graph/dist/cli.js"), "lint",
-    "--tsconfig", join(copy.path, "tsconfig.json"), "--entry", entry, "--revision", "draft", "--edits", edits], { env })
+  const lint = spawnSync(process.execPath, [join(target, "cli.js"), "lint",
+    "--tsconfig", join(copy.path, "tsconfig.json"), "--entry", entry, "--revision", "draft", "--edits", edits])
   assert.equal(lint.status, 1, lint.stderr.toString())
   const [error] = JSON.parse(lint.stdout).diagnostics
   assert.equal(error.code, "NUI1001")
@@ -138,7 +158,7 @@ test("正式 Lint 逐条保留原诊断、UTF-16 位置和截断信息，独立�
   const lines = Array.from({ length: 35 }, (_, index) => `/* 🚀 */ const name${index}: number = "x"`)
   const source = lines.join("\n")
   writeFileSync(join(dir.path, entry), source)
-  const compiler = spawnSync(join(target, "debug/nowui-compiler"), ["--diagnostics=json", config, entry],
+  const compiler = spawnSync("nowui-compiler", ["--diagnostics=json", config, entry],
     { encoding: "utf8" })
   assert.equal(compiler.status, 1, compiler.stderr)
   assert.equal(compiler.stdout, "")

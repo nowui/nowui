@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { protection } from "../dist/protection.js"
+import { inputPaths, writeColumns, writeItem } from "../dist/write-trace.js"
 import { collectRecords, execution } from "../dist/trace.js"
 
 // 仅验证记录核对规则。合成反例不能作为数据库执行或性能证据。
@@ -21,6 +22,31 @@ const rollback = {
     { kind: "update", columns: ["title"], inputIndexes: [1], matchedIndexes: [] },
   ],
 }
+
+test("拒绝串用父子下标、错列及漏项，未发出的组与已命中后回滚分开", () => {
+  const bounds = { minItems: 0, maxItems: 5 }
+  const plan = { parent: bounds, child: bounds, maxTotalItems: 5 }
+  const paths = [[0], [1], [0, 0], [0, 1], [1, 0]]
+  assert.deepEqual(inputPaths(plan, 5, paths), paths)
+  for (const wrong of [[[0], [1, 0]], [[0], [0, 1]], [[0], [0, 0], [0, 0]], [[0], [0, 0], [1]]]) {
+    assert.equal(inputPaths(plan, wrong.length, wrong), null)
+  }
+  const uses = [
+    { path: "a", insert: "insertChild", field: { id: "key", name: "key" } },
+    { path: "b", insert: "insertChild", input: { optional: true }, field: { id: "f", name: "f", createDefault: null } },
+  ]
+  const target = { origin: { kind: "create" }, creation: plan, uses }
+  assert.equal(writeColumns(target, "insertChild", ["f", "key"]), null)
+  const columns = writeColumns(target, "insertChild", ["key"])
+  assert.deepEqual(columns.defaulted, ["b"])
+  const statements = [{ ...columns, inputIndexes: [4], matchedIndexes: [4] }]
+  const last = writeItem([1, 0], 5, paths, statements, "rolledBack", uses)
+  assert.equal(last.parentInputIndex, 1)
+  assert.equal(last.matched, true)
+  assert.equal(last.effect, "rolledBack")
+  assert.equal(last.fields[1].source, "create-default")
+  assert.equal(writeItem([0, 0], 5, paths, statements, "rolledBack", uses).kind, "not-executed")
+})
 
 test("按分组的原项核对命中和赋值，不把命中或提交未知当成已提交", () => {
   const result = execution(target, "build", rollback)
