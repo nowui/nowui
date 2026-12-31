@@ -30,7 +30,7 @@ export class Bindings {
 
   symbol(node: ts.Node): string {
     const symbol = this.#nodes.get(node)
-    check(symbol, node, "无法确认引用的声明")
+    check(symbol && (symbol.valueDeclaration || symbol.declarations.length), node, "无法确认引用的声明")
     return key(symbol)
   }
 
