@@ -1,8 +1,8 @@
 //! 唯一命中、键集合和数量限制分别证明。数量上限不能充当唯一性证明。
 use crate::{Catalog, Result, error, field, input, query};
-use nowui_ir::{Assignment, BoundedQuery, FieldKind, Model, ReadBound};
+use nowui_ir::{Assignment, BoundedQuery, FieldKind, Model, ReadBound, SourceSpan};
 
-const MAX_ROWS: u32 = 100;
+pub const MAX_ROWS: u32 = 100;
 
 fn request_key<'a>(
     catalog: &'a Catalog,
@@ -80,6 +80,20 @@ fn check_bound(
     }
 }
 
+pub fn result_field<'a>(
+    catalog: &'a Catalog,
+    response: &str,
+    name: &str,
+    span: &SourceSpan,
+) -> Result<&'a input::Parameter> {
+    let response = catalog.contract(response, "Response", span)?;
+    let result = response.parameter(name, span)?;
+    if response.fields.len() != 1 || result.optional {
+        return Err(error(&response.span, "有界查询只交付一个必填的结果字段"));
+    }
+    Ok(result)
+}
+
 fn result_capacity(
     result: &input::Parameter,
     selected: &str,
@@ -96,6 +110,10 @@ fn result_capacity(
         ReadBound::KeySet { max_items, .. } => *max_items,
         ReadBound::Limit { limit, .. } => *limit,
     };
+    list_capacity(result, selected, required).map(Some)
+}
+
+pub fn list_capacity(result: &input::Parameter, selected: &str, required: u32) -> Result<u32> {
     let array = result
         .array
         .as_ref()
@@ -107,7 +125,7 @@ fn result_capacity(
             "列表必须与投影同源，允许空集并能容纳声明上限内的全部结果",
         ));
     }
-    Ok(Some(capacity))
+    Ok(capacity)
 }
 
 pub fn compile(
@@ -125,11 +143,7 @@ pub fn compile(
         ReadBound::KeySet { .. } if q.order_by.is_empty() => vec![],
         _ => query::stable_order(catalog, model, &q.order_by, &op.execute)?,
     };
-    let response = catalog.contract(&q.response, "Response", &q.result_span)?;
-    let result = response.parameter(&q.result, &q.result_span)?;
-    if response.fields.len() != 1 || result.optional {
-        return Err(error(&response.span, "有界查询只交付一个必填的结果字段"));
-    }
+    let result = result_field(catalog, &q.response, &q.result, &q.result_span)?;
     let result_max_items = result_capacity(result, &q.selected, &bound)?;
     let row = catalog.contract(&q.selected, "Response", &op.execute)?;
     let projection = query::projection(catalog, model, row)?;

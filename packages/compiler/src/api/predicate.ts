@@ -33,15 +33,19 @@ function conditions(reader: Reader, predicate: ReturnType<typeof typedFunction>)
   return terms
 }
 
+export function readPredicate(reader: Reader, callback: ts.Node, model: string) {
+  reader.bindings.local(callback)
+  const fn = reader.bindings.declaration(callback)?.parent
+  check(fn && ts.isFunctionDeclaration(fn), callback, "筛选条件必须引用具名纯函数")
+  const predicate = typedFunction(reader, fn)
+  reader.bindings.usedFunctions.add(fn)
+  check(predicate.model === model, fn, "条件函数的形参必须是被筛选的模型")
+  return { predicate, conditions: conditions(reader, predicate) }
+}
+
 // 每次调用独立保留一组条件。组内所有字段都来自同一个形参。
 export function existence(reader: Reader, exists: ReturnType<typeof method>) {
   const foreignKey = reader.direct(exists.args[0]!)
-  const callback = exists.args[1]!
-  reader.bindings.local(callback)
-  const fn = reader.bindings.declaration(callback)?.parent
-  check(fn && ts.isFunctionDeclaration(fn), callback, "关联存在条件必须引用具名纯函数")
-  const predicate = typedFunction(reader, fn)
-  reader.bindings.usedFunctions.add(fn)
-  check(predicate.model === foreignKey.model, fn, "关联条件的形参必须是外键所属的子模型")
-  return { predicate, group: { foreignKey, conditions: conditions(reader, predicate), span: exists.span } }
+  const { predicate, conditions } = readPredicate(reader, exists.args[1]!, foreignKey.model)
+  return { predicate, group: { foreignKey, conditions, span: exists.span } }
 }

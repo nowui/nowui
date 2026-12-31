@@ -1,4 +1,4 @@
-//! 每次关联存在判断有独立的子项范围。同一授权内只复用可见主键的绑定。
+//! 在关联存在判断和分组聚合前限定获准行。每次判断独立生成条件，只复用可见主键的绑定。
 use std::collections::{BTreeMap, btree_map::Entry};
 
 use nowui_ir::{
@@ -23,7 +23,7 @@ impl ChildScope {
     }
 }
 
-pub(super) struct ChildFilters<'a> {
+pub(super) struct RowFilters<'a> {
     grant: &'a Grant,
     args: &'a mut Bindings,
     visible: BTreeMap<String, String>,
@@ -31,7 +31,7 @@ pub(super) struct ChildFilters<'a> {
     next_index: usize,
 }
 
-impl<'a> ChildFilters<'a> {
+impl<'a> RowFilters<'a> {
     pub fn new(
         grant: &'a Grant,
         args: &'a mut Bindings,
@@ -58,22 +58,31 @@ impl<'a> ChildFilters<'a> {
         if fk.kind != FieldKind::Reference
             || fk.nullable
             || fk.references.as_ref() != Some(&parent.name)
-            || conditions.is_empty()
         {
             return Err(Error::Plan);
         }
         allow(&self.grant.join, parent, primary_key(parent)?)?;
-        let ids = match self.visible.entry(child.name.clone()) {
+        Ok(ChildScope {
+            source: self.source(child, conditions)?,
+            key: format!("c.{}", quote(&fk.column)),
+        })
+    }
+
+    pub fn source(&mut self, table: &Model, conditions: &[Condition]) -> Result<String> {
+        if conditions.is_empty() {
+            return Err(Error::Plan);
+        }
+        let ids = match self.visible.entry(table.name.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let keys: Vec<_> = self.grant.keys(child)?.iter().copied().collect();
+                let keys: Vec<_> = self.grant.keys(table)?.iter().copied().collect();
                 entry.insert(self.args.push_array(keys, Type::UUID_ARRAY))
             }
         };
-        let pk = quote(&primary_key(child)?.column);
+        let pk = quote(&primary_key(table)?.column);
         let mut predicates = vec![format!("c.{pk} = ANY({ids})")];
         for term in conditions {
-            let field = direct(child, &term.field, &self.grant.filter)?;
+            let field = direct(table, &term.field, &self.grant.filter)?;
             if field.nullable {
                 return Err(Error::Plan);
             }
@@ -95,13 +104,10 @@ impl<'a> ChildFilters<'a> {
             self.indexes.push(self.next_index);
             self.next_index += 1;
         }
-        Ok(ChildScope {
-            source: format!(
-                "FROM {} c WHERE {}",
-                quote(&child.table),
-                predicates.join(" AND ")
-            ),
-            key: format!("c.{}", quote(&fk.column)),
-        })
+        Ok(format!(
+            "FROM {} c WHERE {}",
+            quote(&table.table),
+            predicates.join(" AND ")
+        ))
     }
 }

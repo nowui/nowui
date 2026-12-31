@@ -9,7 +9,7 @@
 - 普通分页成功返回 200 和 `{"list":[...],"total":"3"}`，无输出的命令提交成功返回 204。服务端以 `X-NowUI-Trace` 响应头关联执行记录。
 - 失败返回 JSON 对象，唯一字段为字符串 `code`。400 `INVALID_INPUT`，403 `FORBIDDEN`，409 `CONFLICT` 或 `BUILD_MISMATCH`，413 `LIMIT`，503 `OVERLOADED` 或 `COMMIT_UNKNOWN`，500 `EXECUTION_FAILED`。提交未知时不得重发。
 - 执行记录从服务进程标准输出按 JSON Lines 读取。每条包含 `buildId`、`operationId`、`traceId`、`outcome`、`inputCount`、`sqlCount`、`statements`。每条语句包含 `kind`（普通分页为 `page`，更新为 `update`，分组查询见下文）、`columns`（模型字段名数组）、`inputIndexes`（原项下标，从 0 开始）、`matchedIndexes`（已按键和版本核验的原项下标）。`outcome` 为 `read`、`committed`、`rolledBack`、`rejected`、`unknown` 或 `failed`。语句命中与事务提交分开判断。统计范围是已向驱动发起的顶层业务 SQL，不含事务控制，不推断库内访问和网络往返。
-- 读语句另记 `conditionIndexes`。按这次构建和操作，普通页从 0 开始给 `filters` 编号，再按调用顺序展开每组 `exists[].conditions` 接着编号。省略可选筛选时不改变后续编号。每组存在条件都必须执行。分组页对应 `conditions`，下标从 0 开始。只有生成 SQL 时实际采用的条件才记下标，传入 `false` 仍会记录。空数组表示本次未使用声明条件，缺失此字段表示无法确认。不记录条件值和游标。
+- 读语句另记 `conditionIndexes`。按这次构建和操作，普通页从 0 开始给 `filters` 编号，再按调用顺序展开每组 `exists[].conditions` 接着编号。省略可选筛选时不改变后续编号。每组存在条件都必须执行。分组页和按合计限量的查询对应各自的 `conditions`，下标从 0 开始。只有生成 SQL 时实际采用的条件才记下标，传入 `false` 仍会记录。空数组表示本次未使用声明条件，缺失此字段表示无法确认。不记录条件值和游标。
 - 查询结果均按最终 JSON 的 UTF-8 编码限制为 256 KiB，所有数组合计最多 1024 项。页长和每组预览声明上限分别为 100。父页、汇总和预览共用一个短只读事务，先用本页各组实际条数和预览上限计算展开量，超限时停止并返回 413 `LIMIT`。按行读取结果，编码超限也会失败，绝不截断。将来有返回值的命令须在事务提交前通过同一编码检查。
 
 ## 独立验收
@@ -97,6 +97,14 @@ target/debug/nowui-server serve plan.json private.json grants.json
 | `aggregate` | `Item.groupId`、`Item.quantity` |
 
 服务记录的 `inputCount` 为 1。空父页只执行 `parentPage`，非空时再执行 `groupTotals` 和 `groupPreview`，按实际顺序写入 `statements[].kind`。三者的 `columns` 分别按声明给出父页投影的源字段名、分组键和求和源字段名、预览投影的源字段名。读操作的两个原项下标数组均为空。缺失应有的汇总或预览时按计划声明的错误返回 409，禁止补零。
+
+## 按合计取前几组
+
+请求体只能是 `{}`。数据库先对当前模型的获准行应用必需条件，再按非空外键分组。每组返回键、条数和非空整数合计。按同一合计的数值降序排列，并列时分组键升序。数据库按计划限制为 1 至 100 组。没有贡献行就返回空数组。条数和合计按 Int64 十进制字符串交付，合计超出范围时本次查询失败，返回 413 `LIMIT`。
+
+在条目示例中，`rows.Item` 决定可贡献的明细，`read` 需要 `Item.groupId`，`filter` 需要 `Item.enabled` 和 `Item.quantity`，`aggregate` 与 `order` 都需要 `Item.groupId` 和 `Item.quantity`。只使用授权明细的外键值，不读取父表字段。缺少任一必要用途返回 403，业务 SQL 为 0。
+
+成功时记录一条 `aggregate` 语句。`columns` 依次为分组键和求和源字段，计数只统计获准且符合条件的行。`resultCount` 只统计实际交付组数，不推算限量前组数或扫描行数。独立采样可指定 `aggregate` 阶段。
 
 ## 如何核对执行成本
 

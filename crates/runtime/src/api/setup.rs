@@ -4,8 +4,9 @@ use super::{
     input, model, primary_key,
 };
 use nowui_ir::{
-    Action, ApiPlan, Assignment, BoundedQuery, Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER,
-    Model, Operation, Page, Projection, ReadBound, quote_identifier as quote,
+    Action, AggregateOrderKind, AggregateQuery, ApiPlan, Assignment, BoundedQuery, Direction,
+    Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Operation, Page, Projection,
+    ReadBound, quote_identifier as quote,
 };
 use serde_json::{Value, value::RawValue};
 use std::collections::HashSet;
@@ -120,6 +121,50 @@ fn validate_bound(table: &Model, query: &BoundedQuery) -> Result<()> {
     Ok(())
 }
 
+fn validate_aggregate(plan: &ApiPlan, op: &Operation, q: &AggregateQuery) -> Result<()> {
+    let table = action_model(plan, op, &q.model)?;
+    let aggregate = &q.aggregate;
+    let mut names = HashSet::new();
+    let aliases = [&q.key_name, &aggregate.count_name, &aggregate.sum_name];
+    if !op.service_calls.is_empty()
+        || !valid_name(&q.result)
+        || !aliases
+            .into_iter()
+            .all(|name| valid_name(name) && names.insert(name))
+        || !(1..=64).contains(&q.conditions.len())
+        || !(1..=100).contains(&q.limit)
+        || !(q.limit..=100).contains(&q.result_max_items)
+    {
+        return Err(Error::Plan);
+    }
+
+    for field in [&aggregate.key, &aggregate.sum] {
+        if field.model != table.name || field.via.is_some() {
+            return Err(Error::Plan);
+        }
+    }
+    let key = super::field(table, &aggregate.key.field)?;
+    let sum = super::field(table, &aggregate.sum.field)?;
+    if key.kind != FieldKind::Reference
+        || key.nullable
+        || sum.kind != FieldKind::Integer
+        || sum.nullable
+    {
+        return Err(Error::Plan);
+    }
+    action_model(plan, op, key.references.as_deref().ok_or(Error::Plan)?)?;
+
+    let [total_order, key_order] = &q.order_by;
+    if total_order.kind != AggregateOrderKind::Sum
+        || total_order.direction != Direction::Desc
+        || key_order.kind != AggregateOrderKind::Key
+        || key_order.direction != Direction::Asc
+    {
+        return Err(Error::Plan);
+    }
+    Ok(())
+}
+
 pub fn validate(plan: &ApiPlan) -> Result<()> {
     let mut operations = HashSet::new();
     let mut selected = HashSet::new();
@@ -165,6 +210,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
             return Err(Error::Plan);
         }
         match &op.action {
+            Action::AggregateQuery(q) => validate_aggregate(plan, op, q)?,
             Action::BoundedQuery(q) => validate_bound(action_model(plan, op, &q.model)?, q)?,
             Action::Query(q) => {
                 let parent = action_model(plan, op, &q.model)?;

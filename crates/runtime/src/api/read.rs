@@ -13,8 +13,8 @@ use super::{
     access::allow,
     admission::Admission,
     db::{Bindings, BoundSql},
-    exists::ChildFilters,
     field,
+    filter::RowFilters,
     input::{self, Object},
     model,
     output::ReadBudget,
@@ -242,7 +242,7 @@ impl Api {
         // 可选筛选缺项不能改变后面必需条件的编号。每次调用都产生独立的相关子查询。
         if !query.exists.is_empty() {
             let key = format!("m.{}", quote(&primary_key(base)?.column));
-            let mut children = ChildFilters::new(
+            let mut children = RowFilters::new(
                 grant,
                 &mut select.bindings,
                 &mut condition_indexes,

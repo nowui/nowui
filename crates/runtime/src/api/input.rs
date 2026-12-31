@@ -77,7 +77,10 @@ pub fn split<'a>(action: &Action, body: &'a str) -> Result<Vec<&'a str>> {
         Action::Command(c) => (&c.items, c.min_items, c.max_items),
         Action::Create(c) => (&c.parent.items, c.parent.min_items, c.parent.max_items),
         Action::Delete(c) => (&c.items, c.min_items, c.max_items),
-        Action::Query(_) | Action::GroupedQuery(_) | Action::BoundedQuery(_) => {
+        Action::Query(_)
+        | Action::GroupedQuery(_)
+        | Action::BoundedQuery(_)
+        | Action::AggregateQuery(_) => {
             return Ok(vec![body]);
         }
     };

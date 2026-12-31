@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use nowui_ir::{Action, ApiPlan, Assembly, Operation, SourceSpan};
 
 use crate::{
-    Catalog, Result, bounded, command, create, error, grouped, input, model, query, service,
+    Catalog, Result, aggregate, bounded, command, create, error, grouped, input, model, query,
+    service,
 };
 
 fn check_packages(assembly: &Assembly, ids: &mut HashSet<String>) -> Result<()> {
@@ -51,6 +52,9 @@ fn compile_module(
             input::Action::BoundedQuery(q) => {
                 Action::BoundedQuery(Box::new(bounded::compile(catalog, op, q)?))
             }
+            input::Action::AggregateQuery(q) => {
+                Action::AggregateQuery(Box::new(aggregate::compile(catalog, op, q)?))
+            }
             input::Action::GroupedQuery(q) => {
                 Action::GroupedQuery(Box::new(grouped::compile(catalog, op, q)?))
             }
@@ -94,6 +98,7 @@ fn compile_module(
                         required.extend(q.exists.iter().map(|e| e.foreign_key.model.clone()));
                     }
                     Action::BoundedQuery(q) => required.push(q.model.clone()),
+                    Action::AggregateQuery(q) => required.push(q.model.clone()),
                     Action::GroupedQuery(q) => {
                         required.extend([q.model.clone(), q.child_model.clone()])
                     }

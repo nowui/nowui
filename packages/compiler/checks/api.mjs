@@ -894,3 +894,83 @@ test("无筛选分页拒绝空请求类，关联谓词必须可判定，必需�
   assert.equal(exists[0].conditions.length, 63)
   reject(terms(64), "whereExists", /合计最多支持 64 项/)
 })
+
+test("取全局前几组保留实际合计、排序与条件来源，版本差异区分合计别名和上限", t => {
+  const copy = copyProject(t, ["apps/totals"])
+  const project = join(copy, "apps/totals")
+  const baseline = plan(project)
+  assert.deepEqual(baseline, plan(join(sample, "apps/totals")))
+  const [op] = baseline.operations
+  const query = op.action
+  const file = resolve(project, op.span.file)
+  const source = readFileSync(file, "utf8")
+  const fragment = span => source.slice(span.start, span.end)
+  assert.equal(query.kind, "aggregateQuery")
+  assert.deepEqual([query.model, query.result, query.limit, query.resultMaxItems], ["Item", "list", 10, 100])
+  assert.deepEqual(query.conditions.map(c => [c.field.field, c.comparison, c.value]),
+    [["enabled", "equal", true], ["quantity", "greaterThan", 0]])
+  const { aggregate } = query
+  assert.deepEqual([query.keyName, aggregate.key.field, aggregate.countName, aggregate.sumName, aggregate.sum.field],
+    ["groupId", "groupId", "itemCount", "totalQuantity", "quantity"])
+  assert.deepEqual([query.whereSpan, aggregate.span, query.limitSpan, op.execute].map(fragment),
+    ["where", "groupBy", "10", "list"])
+  assert.deepEqual(query.orderBy.map(term => [term.kind, term.direction, fragment(term.span)]), [
+    ["sum", "desc", "db.value(item, ItemTotals.fields.totalQuantity)"],
+    ["key", "asc", "item.groupId"],
+  ])
+  candidate(t, baseline, approval(baseline, [{
+    operationId: op.id, input: [], output: ["list.groupId", "list.itemCount", "list.totalQuantity"],
+  }]), /分组限量/)
+
+  writeFileSync(file, source.replaceAll("totalQuantity", "totalUnits").replace("limit(10)", "limit(4)")
+    .replace("quantity > 0", "quantity > 7"))
+  const report = compare(copy, baseline, plan(project))
+  assert.equal(report.migration.structureChanged, false)
+  assert.deepEqual(report.changes.map(change => change.aspect), ["aggregate", "filter", "limit"])
+  const [output, filter, limit] = report.changes
+  assert.equal(output.after.sumName, "totalUnits")
+  const quantity = baseline.models.find(m => m.name === "Item").fields.find(f => f.name === "quantity")
+  assert.equal(output.after.sum.fieldId, quantity.id)
+  assert.equal(filter.after[1].value, 7)
+  assert.equal(limit.after, 4)
+
+  writeFileSync(file, source)
+  const model = resolve(project, quantity.span.file)
+  const replacement = "237c6efb-025a-4a7e-9d33-6ceb43977664"
+  writeFileSync(model, readFileSync(model, "utf8").replace(quantity.id, replacement))
+  const affected = changes(copy, baseline, plan(project)).filter(c => c.id === op.id)
+  assert.deepEqual(affected.map(c => c.aspect), ["aggregate", "filter"])
+  assert.equal(affected[0].after.sum.fieldId, replacement)
+})
+
+test("分组限量在编辑时拒绝同形的其他投影、不稳定排序和无法证明的合计", async () => {
+  const project = join(sample, "apps/totals")
+  await using session = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  const base = await session.analyze({ revision: "base" })
+  assert.deepEqual(base.diagnostics, [])
+  const file = base.facts.declarations.find(d => d.name === "itemWebTopGroups").span.file
+  const source = readFileSync(resolve(project, file), "utf8")
+  const other = "class Other extends Response({ totalQuantity: Field.sum(Item.fields.quantity) }) {}\n"
+  for (const [revision, text, fragment] of [
+    ["other", source.replace("class ItemTotals", other + "class ItemTotals")
+      .replace("ItemTotals.fields", "Other.fields"), "db.value(item, Other.fields.totalQuantity)"],
+    ["count", source.replace("fields.totalQuantity", "fields.itemCount"), "db.value(item, ItemTotals.fields.itemCount)"],
+    ["tie", source.replace('item.groupId, "asc"', 'item.itemId, "asc"'), "item.itemId"],
+    ["key", source.replace("groupId: Item.fields.groupId", "groupId: Item.fields.itemId"), "itemId"],
+    ["extra", source.replace("itemCount:", "name: Item.fields.itemName, itemCount:"), "name: Item.fields.itemName"],
+    ["version", source.replace("Item.fields.quantity", "Item.fields.version"), "Item.fields.version"],
+    ["nullable", source.replace("quantity)", "quantity, { nullable: true })"),
+      "Field.sum(Item.fields.quantity, { nullable: true })"],
+    ["limit", source.replace("limit(10)", "limit(101)"), "101"],
+    ["capacity", source.replace("Field.array(ItemTotals)", "Field.array(ItemTotals, { maxItems: 9 })"),
+      "list: Field.array(ItemTotals, { maxItems: 9 })"],
+  ]) {
+    const { diagnostics } = await session.analyze({ revision, edits: [{ file, text }] })
+    assert.equal(diagnostics.length, 1, revision)
+    const [error] = diagnostics
+    assert.equal(error.span.file, file)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment, error.message)
+  }
+  const fixed = await session.analyze({ revision: "fixed", edits: [{ file, text: source }] })
+  assert.deepEqual(fixed.diagnostics, [])
+})

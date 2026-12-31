@@ -131,6 +131,7 @@ pub struct Operation {
 pub enum Action {
     Query(Query),
     BoundedQuery(Box<BoundedQuery>),
+    AggregateQuery(Box<AggregateQuery>),
     GroupedQuery(Box<GroupedQuery>),
     Command(Command),
     Create(Box<Create>),
@@ -155,6 +156,33 @@ pub enum ReadBound {
     One { key: Assignment },
     KeySet { key: Assignment },
     Limit { limit: u32, span: SourceSpan },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AggregateQuery {
+    pub model: String,
+    pub selected: String,
+    pub conditions: Vec<nowui_ir::Condition>,
+    pub where_span: SourceSpan,
+    pub key: nowui_ir::FieldRef,
+    pub group_span: SourceSpan,
+    pub sum_order: SumOrder,
+    pub key_order: nowui_ir::OrderBy,
+    pub limit: u32,
+    pub limit_span: SourceSpan,
+    pub response: String,
+    pub result: String,
+    pub result_span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SumOrder {
+    pub projection: String,
+    pub name: String,
+    pub direction: Direction,
+    pub span: SourceSpan,
 }
 
 #[derive(Deserialize)]

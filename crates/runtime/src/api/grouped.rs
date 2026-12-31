@@ -13,7 +13,7 @@ use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     admission::Admission,
     db::{Bindings, BoundSql},
-    exists::ChildFilters,
+    filter::RowFilters,
     input, model,
     output::{self, ReadBudget},
     read::{ProjectionSql, direct, direction, order, page_size},
@@ -81,7 +81,7 @@ impl PageSql {
         let preview_order = order(child, &q.preview.order_by, grant, "c")?;
         let mut child_args = Bindings::default();
         let mut condition_indexes = Vec::new();
-        let child_scope = ChildFilters::new(grant, &mut child_args, &mut condition_indexes, 0)
+        let child_scope = RowFilters::new(grant, &mut child_args, &mut condition_indexes, 0)
             .scope(parent, child, &q.foreign_key, &q.conditions)?;
         let mut parent_args = child_args.clone();
         let parent_ids: Vec<Uuid> = grant.keys(parent)?.iter().copied().collect();
@@ -202,13 +202,7 @@ impl PageSql {
         let rows = tx.query_typed(&query.sql, &query.args.params()).await?;
         trace.rows(rows.len());
         for row in rows {
-            let id = row.try_get(0)?;
-            let count: i64 = row.try_get(1)?;
-            // PostgreSQL 对 bigint 求和得到 numeric，先按十进制检查 Int64 范围。
-            let sum = row
-                .try_get::<_, &str>(2)?
-                .parse::<i64>()
-                .map_err(|_| Error::Limit)?;
+            let (id, count, sum) = super::aggregate::totals(&row)?;
             let group = Group {
                 count,
                 sum,

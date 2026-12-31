@@ -315,6 +315,31 @@ fn index(plan: &ApiPlan) -> Index {
                     ("resultMaxItems", json!(query.result_max_items)),
                 ]);
             }
+            Action::AggregateQuery(query) => {
+                let base = query.model.as_str();
+                let aggregate = &query.aggregate;
+                let output = json!({
+                    "keyName": query.key_name,
+                    "key": usage.reference(op, base, &aggregate.key),
+                    "countName": aggregate.count_name,
+                    "sumName": aggregate.sum_name,
+                    "sum": usage.reference(op, base, &aggregate.sum),
+                });
+                let order = query
+                    .order_by
+                    .each_ref()
+                    .map(|term| json!({"kind": term.kind, "direction": term.direction}));
+                entry.properties.extend([
+                    ("kind", json!("aggregateQuery")),
+                    ("model", json!(usage.models[base].id)),
+                    ("filter", usage.conditions(op, base, &query.conditions)),
+                    ("aggregate", output),
+                    ("order", json!(order)),
+                    ("limit", json!(query.limit)),
+                    ("result", json!(query.result)),
+                    ("resultMaxItems", json!(query.result_max_items)),
+                ]);
+            }
             Action::GroupedQuery(query) => {
                 let base = &query.model;
                 let child = &query.child_model;
