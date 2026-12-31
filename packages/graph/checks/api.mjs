@@ -10,11 +10,11 @@ import { ApiGraph } from "@nowui/graph"
 
 const sample = resolve(process.env.NOWUI_TEST ?? "../nowui-test")
 const target = resolve(process.env.CARGO_TARGET_DIR ?? "target")
+const env = { ...process.env, PATH: join(target, "debug") + delimiter + process.env.PATH }
 const entry = "src/main.ts"
 const read = file => readFileSync(file, "utf8")
 
 function lintApi(tsconfig) {
-  const env = { ...process.env, PATH: join(target, "debug") + delimiter + process.env.PATH }
   const args = ["lint", "--api", "--tsconfig", tsconfig, "--entry", entry]
   const result = spawnSync(process.execPath, [resolve("packages/graph/dist/cli.js"), ...args], { env, encoding: "utf8" })
   if (result.error) throw result.error
@@ -113,7 +113,7 @@ test("同名模块改换身份后撤下旧绑定，重复选用的草稿精确�
   const edits = join(copy.path, "edits.json")
   writeFileSync(edits, JSON.stringify([{ file: entry, text }]))
   const lint = spawnSync(process.execPath, [resolve("packages/graph/dist/cli.js"), "lint",
-    "--tsconfig", join(copy.path, "tsconfig.json"), "--entry", entry, "--revision", "draft", "--edits", edits])
+    "--tsconfig", join(copy.path, "tsconfig.json"), "--entry", entry, "--revision", "draft", "--edits", edits], { env })
   assert.equal(lint.status, 1, lint.stderr.toString())
   const [error] = JSON.parse(lint.stdout).diagnostics
   assert.equal(error.code, "NUI1001")
