@@ -113,6 +113,37 @@ test("按独立批准范围反查正式分页候选，拒绝替换消费方、�
   assert.equal(check(2).kind, "configuration")
 })
 
+test("同项条件与两次独立存在按实际调用区分，可从分页、外键和谓词原行反查", () => {
+  const root = join(sample, "apps/exists")
+  const plan = compile(root)
+  const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  const expected = new Map([["groupWebSameItem", [0, 0]], ["groupWebSeparateItems", [0, 1]]])
+  assert.equal(plan.operations.length, expected.size)
+  for (const { id, name, action } of plan.operations) {
+    const [op, page] = query(plan, { operationId: id }, { span: action.page.span }).results
+    assert.deepEqual(page.sites.filter(s => s.use).map(s => s.use), op.uses)
+    assert.deepEqual(op.uses.filter(u => u.role === "read").map(u => u.output), ["groupId", "name"])
+    const filters = op.uses.filter(u => u.role === "filter")
+    assert.deepEqual(filters.map(u => u.conditionIndex), [0, 1])
+    assert.deepEqual(filters.map(u => u.exists.index), expected.get(name))
+    assert.deepEqual(filters.map(u => snippet(u.span)), ["item.enabled", "item.quantity > 0"])
+    assert.deepEqual(filters.map(u => snippet(u.reference)), ["item.enabled", "item.quantity"])
+    for (const [index, predicate] of action.exists.entries()) {
+      const [call, key, term] = query(plan, { span: predicate.span }, { span: predicate.foreignKey.span },
+        { span: predicate.conditions[0].span }).results
+      const group = call.sites.map(s => s.use)
+      const [join, ...conditions] = group
+      assert.equal(snippet(join.exists.span), "whereExists")
+      assert.deepEqual(conditions, filters.filter(u => u.exists.index === index))
+      assert.deepEqual(key.sites.map(s => s.use), [join])
+      assert.deepEqual(term.sites.map(s => s.use), [conditions[0]])
+      assert.equal(join.role, "join")
+      assert.deepEqual([join.join.from.model, join.join.to.model], ["Item", "Group"])
+      assert.deepEqual(join.exists.rowModelIds, { parent: op.origin.model.id, child: conditions[0].field.modelId })
+    }
+  }
+})
+
 test("从分组结果和预览取值位置反查共享条件、分组键、汇总与稳定排序", () => {
   const plan = compile(sample)
   const operation = plan.operations.find(op => op.action.kind === "groupedQuery")

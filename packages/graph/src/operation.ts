@@ -1,6 +1,6 @@
 import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { count, flag, list, location, record, text } from "./evidence.js"
-import { grouped } from "./grouped.js"
+import { childScope, grouped } from "./grouped.js"
 import { creation } from "./creation.js"
 
 export interface FieldOrigin extends Declaration {
@@ -29,6 +29,9 @@ export interface ApiUse {
   field: FieldOrigin
   reference?: SourceSpan
   join?: { from: FieldOrigin; to: FieldOrigin }
+  /** 一次 whereExists 内共用同一子项，另一次调用可以命中不同子项。 */
+  exists?: { index: number; span: SourceSpan; rowModelIds: { parent: string; child: string } }
+  conditionIndex?: number
   input?: { name: string; span: SourceSpan; optional?: boolean }
   /** 集合更新、删除所需的字段用途，不能证明某次请求已获准。 */
   permission?: "filter" | "write"
@@ -163,14 +166,34 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     } else if (target !== base) throw new Error("跨模型读取缺少关联依据")
     if (role === "read") use.output = text(item.name)
     if (role === "filter") {
-      use.input = input(item)
+      use.input = { ...input(item), optional: true }
       use.operator = text(item.operator)
     }
     if (role === "order") use.direction = text(item.direction)
     uses.push(use)
   }
   list(action.projection).forEach((item, i) => read(item, "read", `action.projection[${i}]`))
-  if (kind === "query") list(action.filters).forEach((item, i) => read(item, "filter", `action.filters[${i}]`))
+  if (kind === "query") {
+    const filters = list(action.filters)
+    const groups = action.exists === undefined ? [] : list(action.exists)
+    let remaining = 64 - filters.length
+    if (groups.length > remaining) throw new Error("分页筛选和关联存在条件合计不能超过 64 项")
+    filters.forEach((item, i) => read(item, "filter", `action.filters[${i}]`))
+    for (const [index, raw] of groups.entries()) {
+      const predicate = record(raw)
+      remaining -= list(predicate.conditions).length
+      if (remaining < 0) throw new Error("分页筛选和关联存在条件合计不能超过 64 项")
+      const child = required(models.get(text(record(predicate.foreignKey).model)))
+      const { foreign, conditions } = childScope(predicate, base, child, `action.exists[${index}]`)
+      const exists = {
+        index, span: location(predicate.span), rowModelIds: { parent: base.origin.id, child: child.origin.id },
+      }
+      for (const use of [foreign, ...conditions]) {
+        use.exists = exists
+        uses.push(use)
+      }
+    }
+  }
   list(action.orderBy).forEach((item, i) => read(item, "order", `action.orderBy[${i}]`))
   if (kind === "boundedQuery") {
     const bounded = {

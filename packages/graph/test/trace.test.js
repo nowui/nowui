@@ -240,8 +240,8 @@ test("逐条读取只采用记录的条件，缺失、越界和重复都不能�
   const query = {
     origin: { id: "op", kind: "query" },
     uses: [
-      { role: "filter", path: "action.filters[0]" },
-      { role: "filter", path: "action.filters[1]" },
+      { role: "filter", path: "action.filters[0]", input: { optional: true } },
+      { role: "filter", path: "action.filters[1]", input: { optional: true } },
     ],
   }
   const statement = { kind: "page", columns: [], inputIndexes: [], matchedIndexes: [] }
@@ -256,4 +256,18 @@ test("逐条读取只采用记录的条件，缺失、越界和重复都不能�
   for (const invalid of [[1, 1], [2], [-1], ["0"], [0.5]]) {
     assert.equal(read(invalid).reason, "invalid-condition-index")
   }
+
+  // 可选筛选缺省不会挤占后面两次独立存在判断的下标。
+  query.uses.push(
+    { role: "filter", path: "action.exists[0].conditions[0]", exists: { index: 0 } },
+    { role: "filter", path: "action.exists[1].conditions[0]", exists: { index: 1 } },
+  )
+  const complete = read([2, 3])
+  assert.deepEqual(complete.applied.map(c => c.exists.index), [0, 1])
+  assert.equal(complete.missingRequired, false)
+  const partial = read([1, 3])
+  assert.deepEqual(partial.skipped.map(c => c.index), [0])
+  assert.deepEqual(partial.missing.map(c => c.index), [2])
+  assert.equal(partial.missingRequired, true)
+  assert.equal(read(undefined).reason, "conditions-unrecorded")
 })
