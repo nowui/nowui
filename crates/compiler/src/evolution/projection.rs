@@ -25,11 +25,14 @@ fn approved(plan: &ApiPlan, candidate: &Candidate) -> Result<Index, String> {
         let kind = entry.properties.get("kind").and_then(|k| k.as_str());
         let command = kind == Some("command");
         let grouped = kind == Some("groupedQuery");
+        let totals = kind == Some("aggregateQuery");
         entry.properties.retain(|aspect, _| match *aspect {
             "provider" | "serviceCalls" | "model" | "bound" | "output" | "order" | "filter"
             | "exists" | "defaultPageSize" | "maxPageSize" => true,
-            "childModel" | "join" | "aggregate" | "previewKey" | "previewOutput"
-            | "previewOrder" | "previewLimit" | "itemsName" | "hasMoreName" | "error" => grouped,
+            "aggregate" => grouped || totals,
+            "limit" | "result" | "resultMaxItems" => totals,
+            "childModel" | "join" | "previewKey" | "previewOutput" | "previewOrder"
+            | "previewLimit" | "itemsName" | "hasMoreName" | "error" => grouped,
             "guard" | "write" | "inputConstraints" | "currencyChecks" | "recovery"
             | "modelProvider" => command,
             _ => false,

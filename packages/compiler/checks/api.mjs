@@ -1641,6 +1641,11 @@ test("无筛选分页拒绝空请求类，关联谓词必须可判定，必需�
   reject(terms(64), "whereExists", /合计最多支持 64 项/)
 })
 
+const totalsScope = {
+  operationId: "0e04ef9b-82bd-4d58-985a-58b3302779d7", input: [],
+  output: ["list.groupId", "list.itemCount", "list.totalQuantity"],
+}
+
 test("取全局前几组保留实际合计、排序与条件来源，版本差异区分合计别名和上限", t => {
   const copy = copyProject(t, ["apps/totals"])
   const project = join(copy, "apps/totals")
@@ -1664,13 +1669,28 @@ test("取全局前几组保留实际合计、排序与条件来源，版本差�
     ["sum", "desc", "db.value(item, ItemTotals.fields.totalQuantity)"],
     ["key", "asc", "item.groupId"],
   ])
-  candidate(t, baseline, approval(baseline, [{
-    operationId: op.id, input: [], output: ["list.groupId", "list.itemCount", "list.totalQuantity"],
-  }]), /分组限量/)
+  const approved = approval(baseline, [totalsScope])
+  const value = candidate(t, baseline, approved)
+  const [delivered] = value.operations
+  assert.deepEqual(delivered.input, { kind: "none" })
+  assert.deepEqual(delivered.output, {
+    kind: "list", name: "list", maxItems: 10,
+    fields: [
+      { name: "groupId", kind: "uuid", nullable: false },
+      { name: "itemCount", kind: "int64", nullable: false, min: "1" },
+      { name: "totalQuantity", kind: "int64", nullable: false, min: "-9223372036854775808" },
+    ],
+  })
+  assert.deepEqual(delivered.errors, ["INVALID_INPUT", "LIMIT", "FORBIDDEN", "BUILD_MISMATCH",
+    "DATABASE_UNVERIFIED", "OVERLOADED", "EXECUTION_FAILED"])
+  assert.doesNotMatch(JSON.stringify(value), /aggregate|conditions|orderBy|enabled|fieldId|reference|modelId|span/)
+  const delivery = (next, selection = totalsScope) =>
+    compareScopes(copy, baseline, next, approved, approval(next, [selection])).changes
 
   writeFileSync(file, source.replaceAll("totalQuantity", "totalUnits").replace("limit(10)", "limit(4)")
     .replace("quantity > 0", "quantity > 7"))
-  const report = compare(copy, baseline, plan(project))
+  const renamed = plan(project)
+  const report = compare(copy, baseline, renamed)
   assert.equal(report.migration.structureChanged, false)
   assert.deepEqual(report.changes.map(change => change.aspect), ["aggregate", "filter", "limit"])
   const [output, filter, limit] = report.changes
@@ -1679,14 +1699,59 @@ test("取全局前几组保留实际合计、排序与条件来源，版本差�
   assert.equal(output.after.sum.fieldId, quantity.id)
   assert.equal(filter.after[1].value, 7)
   assert.equal(limit.after, 4)
+  candidate(t, renamed, approval(renamed, [totalsScope]), /list\.totalUnits/)
+  const updated = delivery(renamed, { ...totalsScope, output: ["list.groupId", "list.itemCount", "list.totalUnits"] })
+  assert.deepEqual(updated.map(c => c.aspect), ["aggregate", "contract", "filter", "limit"])
+  assert.equal(updated[1].after.output.maxItems, 4)
+  assert.equal(updated[1].after.output.fields[2].name, "totalUnits")
 
   writeFileSync(file, source)
   const model = resolve(project, quantity.span.file)
+  const originalModel = readFileSync(model, "utf8")
   const replacement = "237c6efb-025a-4a7e-9d33-6ceb43977664"
-  writeFileSync(model, readFileSync(model, "utf8").replace(quantity.id, replacement))
-  const affected = changes(copy, baseline, plan(project)).filter(c => c.id === op.id)
-  assert.deepEqual(affected.map(c => c.aspect), ["aggregate", "filter"])
+  writeFileSync(model, originalModel.replace(quantity.id, replacement))
+  const redirected = plan(project)
+  const affected = changes(copy, baseline, redirected).filter(c => c.id === op.id)
+  assert.deepEqual(delivery(redirected), affected)
+  assert.deepEqual(affected.map(c => c.aspect), ["aggregate", "filter", "order"])
   assert.equal(affected[0].after.sum.fieldId, replacement)
+  assert.equal(affected[2].after[0].source.fieldId, replacement)
+
+  writeFileSync(model, originalModel)
+  const targetModel = baseline.models.find(m => m.name === "Group")
+  const targetFile = resolve(project, targetModel.span.file)
+  const primary = targetModel.fields.find(f => f.kind === "primaryKey")
+  writeFileSync(targetFile, readFileSync(targetFile, "utf8").replace(primary.id, replacement))
+  const retargeted = delivery(plan(project))
+  assert.deepEqual(retargeted.map(c => c.aspect), ["aggregate", "order"])
+  const groupSource = retargeted[0].after.key
+  assert.equal(groupSource.fieldId, baseline.models.find(m => m.name === "Item").fields.find(f => f.name === "groupId").id)
+  assert.deepEqual(groupSource.reference, { modelId: targetModel.id, fieldId: replacement })
+  assert.equal(groupSource.join, null)
+  assert.deepEqual(retargeted[1].after[1].source, groupSource)
+})
+
+test("分组限量候选只交付完整的获准投影，重读时拒绝错误键、合计、排序和容量", t => {
+  const source = plan(join(sample, "apps/totals"))
+  for (const [change, reason] of [
+    [{ input: ["quantity"] }, /没有公开输入/],
+    [{ output: totalsScope.output.slice(1) }, /list\.groupId/],
+    [{ output: [...totalsScope.output, "list.enabled"] }, /未声明/],
+  ]) candidate(t, source, approval(source, [{ ...totalsScope, ...change }]), reason)
+  for (const [edit, reason] of [
+    [q => { q.aggregate.key.field = "itemId" }, /非空外键/],
+    [q => { q.aggregate.sum.field = "adjustment" }, /非空普通整数/],
+    [q => { q.conditions[0].field.model = "Group" }, /当前模型/],
+    [q => { q.orderBy[0].kind = "key" }, /合计降序/],
+    [q => { q.orderBy[1].direction = "desc" }, /分组键升序/],
+    [q => { q.resultMaxItems = 9 }, /容量/],
+    [q => { q.aggregate.sumName = q.keyName }, /重复/],
+  ]) {
+    const changed = structuredClone(source)
+    edit(changed.operations[0].action)
+    changed.buildId = createHash("sha256").update(JSON.stringify({ ...changed, buildId: "" })).digest("hex")
+    candidate(t, changed, approval(changed, [totalsScope]), reason)
+  }
 })
 
 test("分组限量在编辑时拒绝同形的其他投影、不稳定排序和无法证明的合计", async () => {
