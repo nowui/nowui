@@ -4,6 +4,13 @@ use nowui_ir::{Field, FieldDefault, FieldKind, KeyPredicate, MAX_SAFE_INTEGER, M
 
 use crate::{Result, error, input};
 
+// 固定职责同时决定字段身份、物理保留名和计划中三列的顺序。
+const SYSTEM_FIELDS: [(&str, &str, FieldKind); 3] = [
+    ("version", "version", FieldKind::Version),
+    ("createdAt", "created_at", FieldKind::CreatedAt),
+    ("updatedAt", "updated_at", FieldKind::UpdatedAt),
+];
+
 /// 标识符只来自具名声明，物理名最长 63 字节，避免 PostgreSQL 截断后撞名。
 fn physical_name(name: &str, span: &SourceSpan) -> Result<String> {
     let mut result = String::new();
@@ -53,6 +60,26 @@ pub fn register(ids: &mut HashSet<String>, id: &str, span: &SourceSpan) -> Resul
 }
 
 fn check_values(model: &Model, field: &Field) -> Result<()> {
+    if field.kind.is_system() {
+        let identity = SYSTEM_FIELDS.iter().any(|(name, column, kind)| {
+            field.kind == *kind
+                && field.name == *name
+                && field.column == *column
+                && field.id == format!("{}/{name}", model.id)
+        });
+        if !identity
+            || field.nullable
+            || field.default.is_some()
+            || field.min.is_some()
+            || field.max_length.is_some()
+            || field.references.is_some()
+        {
+            return Err(error(
+                &field.span,
+                "系统字段必须由所属模型派生，不能更改身份、列名或约束",
+            ));
+        }
+    }
     if field.kind == FieldKind::Decimal {
         let spec = field
             .decimal
@@ -133,7 +160,7 @@ pub fn check_model(model: &Model) -> Result<()> {
     let fields: HashMap<_, _> = model
         .fields
         .iter()
-        .filter(|f| f.kind != FieldKind::Version)
+        .filter(|f| !f.kind.is_system())
         .map(|f| (&f.id, f))
         .collect();
     if let Some(group) = model.indexes.iter().find(|g| g.predicate.is_some()) {
@@ -208,16 +235,19 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
     let mut tables = HashSet::new();
     let mut result = Vec::new();
     for model in input {
-        if model.fields.len() >= 64 {
-            return Err(error(&model.span, "模型包含系统版本在内最多支持 64 列"));
+        if let Some(extra) = model.fields.get(64 - SYSTEM_FIELDS.len()) {
+            return Err(error(
+                &extra.span,
+                "模型含版本和两列系统时间最多 64 列，含主键最多声明 61 列",
+            ));
         }
         let id = register(ids, &model.id, &model.span)?;
         let table = physical_name(&model.name, &model.span)?;
         if !tables.insert(table.clone()) {
             return Err(error(&model.span, "多个模型映射到同一张表"));
         }
-        let mut columns = HashSet::from(["version".to_owned()]);
-        let mut fields = Vec::new();
+        let mut columns = HashSet::from(SYSTEM_FIELDS.map(|(_, column, _)| column.to_owned()));
+        let mut fields = Vec::with_capacity(model.fields.len() + SYSTEM_FIELDS.len());
         let mut primary_keys = 0;
         for field in &model.fields {
             let column = physical_name(&field.name, &field.span)?;
@@ -228,7 +258,10 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                 ));
             }
             if !columns.insert(column.clone()) {
-                return Err(error(&field.span, "列名冲突或覆盖系统字段 version"));
+                return Err(error(
+                    &field.span,
+                    format!("物理列 {column} 重复或与系统列冲突"),
+                ));
             }
             match field.kind {
                 FieldKind::PrimaryKey => {
@@ -252,7 +285,9 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                 {
                     return Err(error(&field.span, "整数下限超出安全范围"));
                 }
-                FieldKind::Version => return Err(error(&field.span, "version 由系统提供")),
+                kind if kind.is_system() => {
+                    return Err(error(&field.span, "系统字段只能由模型自动提供"));
+                }
                 _ => {}
             }
             fields.push(Field {
@@ -273,12 +308,11 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
         if primary_keys != 1 {
             return Err(error(&model.span, "每个模型必须声明一个主键"));
         }
-        // 系统字段的身份只从所属模型的永久身份和固定职责派生。
-        fields.push(Field {
-            id: format!("{id}/version"),
-            name: "version".into(),
-            column: "version".into(),
-            kind: FieldKind::Version,
+        fields.extend(SYSTEM_FIELDS.map(|(name, column, kind)| Field {
+            id: format!("{id}/{name}"),
+            name: name.into(),
+            column: column.into(),
+            kind,
             enum_values: Vec::new(),
             decimal: None,
             references: None,
@@ -287,7 +321,7 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
             min: None,
             default: None,
             span: model.span.clone(),
-        });
+        }));
         let compiled = Model {
             module_id: module.module_id.clone(),
             id,

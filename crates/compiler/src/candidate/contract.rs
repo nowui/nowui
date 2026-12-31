@@ -153,7 +153,9 @@ fn fields<'a, 'm>(
             FieldKind::DateOnly | FieldKind::TimeOnly | FieldKind::LocalDateTime => {
                 return Err("日期、钟点和本地日期时间字段尚未核准客户端交付".into());
             }
-            FieldKind::Instant => return Err("瞬时字段尚未核准客户端交付".into()),
+            FieldKind::Instant | FieldKind::CreatedAt | FieldKind::UpdatedAt => {
+                return Err("瞬时字段尚未核准客户端交付".into());
+            }
             FieldKind::Enum => return Err("枚举字段尚未核准客户端交付".into()),
             FieldKind::Int64 => return Err("模型的 Int64 字段尚未核准客户端交付".into()),
             FieldKind::Decimal | FieldKind::Currency => {

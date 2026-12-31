@@ -33,13 +33,12 @@ fn insert(
         if matches!(target.kind, FieldKind::Decimal | FieldKind::Currency) {
             return Err(error(&value.input_span, "创建暂不支持写入小数或币种字段"));
         }
-        if matches!(
-            target.kind,
-            FieldKind::PrimaryKey | FieldKind::Version | FieldKind::Reference
-        ) {
+        if target.kind.is_system()
+            || matches!(target.kind, FieldKind::PrimaryKey | FieldKind::Reference)
+        {
             return Err(error(
                 &value.span,
-                "主键与版本由系统生成，子项外键只接收所属父键",
+                "主键、版本和系统时间由系统生成，子项外键只接收所属父键",
             ));
         }
         let parameter = batch.row.parameter(&value.input, &value.input_span)?;
@@ -63,7 +62,8 @@ fn insert(
     }
     batch.row.check_used(&used)?;
     for target in &model.fields {
-        if !matches!(target.kind, FieldKind::PrimaryKey | FieldKind::Version)
+        if target.kind != FieldKind::PrimaryKey
+            && !target.kind.is_system()
             && !assigned.contains(&target.id)
             && target.default.is_none()
         {
