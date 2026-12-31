@@ -118,6 +118,25 @@ target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --sco
 
 分页候选目前支持布尔等值和文本筛选、单跳非空外键关联、主键收尾的稳定排序。批准范围不能缺少可选输入和总数。差异检查保留筛选方式、关联两端、投影和排序的永久来源，即使公开类型相同也能复核。
 
+## 核对模型的唯一组合与普通索引
+
+```sh
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/links/tsconfig.json src/main.ts
+```
+
+独立示例的 `GroupLink` 用 `linkId` 作为唯一的行主键。`sourceId` 和 `targetId` 是指向同一 `Group` 的两个非空外键。模型工厂的第二个参数写成以下形式。
+
+```ts
+fields => ({
+  unique: [[fields.sourceId, fields.targetId]],
+  indexes: [[fields.targetId]]
+})
+```
+
+唯一组合要求同一对来源和目标不能重复，反向的一对可以存在。普通索引供按目标查找，不证明目标唯一。当前 `.one()` 仍须按完整主键读取。
+
+编译器核对回调形参和成员的实际声明。计划中每组记录内层数组的 `span`，每个成员记录原字段的 `fieldId` 和完整访问的 `span`。不为组合新增手写身份。只接受本模型的直接非空字段，拒绝重复成员、同类重复组合、计算访问、展开和条件唯一。
+
 ## 核对结构与迁移建议
 
 ```sh
@@ -129,6 +148,7 @@ target/debug/nowui-compiler diff previous.json candidate.json --evidence evidenc
 - `structureChanged` 比较两版已选模型的结构摘要。按永久身份排序，包含所属模块、物理表列、类型、外键目标、默认和约束。源码位置、文件顺序、操作筛选及其他接口变化不参与结构摘要。摘要相同仍须检查 `changes` 中的合同变化。
 - `proposals[].changeIndex` 从 0 开始指向 `changes`，可复查旧值、新值、源码行和受影响的操作。相同身份更改物理名为 `rename`。同一位置换身份为 `sameNameReplacement`，分别保留两个身份和 `conflictingId`。`notInTarget` 只说明本次不可见。停用模块不能据此清表。
 - `constraintTightened` 包括文本长度缩短、整数下限升高及禁止空值。核对存量、所有写入者和处置规则前阻断。复杂转换与归属变更须单独给出规则。当前 IR 没有 Decimal 持久列精度，`unsupported` 明列 `decimalPrecision`，不推断转换结果。
+- `uniqueChanged` 和 `indexesChanged` 分别提示核对唯一保护和普通索引。外层组合按集合比较，组内保留字段身份和顺序。唯一组合变化须先核实重复值、旧写入者和实际保护范围。普通索引变化须复核访问成本。这些提议不执行结构变更。
 
 核对资料由获授权的发布方提供，采用一个 JSON 对象。只填写已取得的事实。缺少资料时保留缺口。
 
@@ -138,6 +158,11 @@ target/debug/nowui-compiler diff previous.json candidate.json --evidence evidenc
 | `dataState` | 已核实存在数据用 `present`，已核实为空用 `empty`，未确认用 `unknown` |
 | `ledger` | 已发布账本的 `releaseId`、`targetDigest`、`buildId`、`structureDigest`、`migrationDigest`。结构摘要应来自当时归档的目标结构，迁移摘要应来自已执行原件。缺失时传 `null` |
 | `verification` | 运行时 `nowui-server verify` 对上版计划取得的一份完整报告。核对目标、版本、模型与列映射、新写入保护和存量验证。缺失时传 `null` |
+
+上版模型只要声明了任一类组合，对应的 `verification.models[]` 就需要同时报告 `unique` 和 `indexes`。两者均为二维数组，每个内层数组按目标库实际键序列出本模型字段 ID。显式空数组表示此类已核对且没有符合的组。不能从计划回填实证。没有组合声明的模型沿用原有核对范围。
+
+- 唯一保护、实际表列、写入或存量验证等必要证据不符时，报告 `protectionUnconfirmed`。
+- 普通索引缺少核对记录时，报告 `indexCoverageUnknown`。已经核对但未匹配时，报告 `indexCostReviewRequired`，由授权方复核实际访问成本。两者都阻断迁移建议的进一步确认，写入保护仍按独立证据判定。
 
 `blocked` 表示存在 `blockers`。已有数据却缺账本会报告 `existingDataWithoutLedger`，禁止自动建立基线。部署快照不能补齐账本。即使输入一致，`reviewRequired` 仍需独立授权的执行器按 `executorChecks` 加锁、核对原件和实际目录，验证并发回填、切换和恢复条件。编译器不执行 DDL，不授予清退或回退权限。
 
