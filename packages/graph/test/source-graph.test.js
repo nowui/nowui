@@ -45,6 +45,22 @@ test("缺少目标、缺少起点和版本不符分别报告，不猜测同名�
     roots.map(() => ({ kind: "gap", reason: "revision-mismatch" })))
 })
 
+test("查询只交付定位字段，输入或上一页被修改后仍能复核同版结果", () => {
+  const source = { ...field, span: { ...field.span, text: "private" }, extra: "private" }
+  const use = { ...read }
+  const graph = new SourceGraph({
+    revision: "v1", declarations: [source], references: [{ target: field.id, span: use }],
+  })
+  const query = { revision: "v1", roots: [{ id: field.id }] }
+  source.span.start = 0
+  use.start = 0
+  const [first] = graph.query(query).results
+  first.references.length = 0
+  assert.deepEqual(JSON.parse(JSON.stringify(graph.query(query))).results, [
+    { kind: "references", declaration: field, references: [read] },
+  ])
+})
+
 test("切换版本同时撤下旧引用和旧绑定，失败或迟到的更新不能覆盖有效版", () => {
   const v1 = { revision: "v1", declarations: [field], references: [{ target: field.id, span: read }] }
   const v2 = { revision: "v2", declarations: [field], references: [] }
