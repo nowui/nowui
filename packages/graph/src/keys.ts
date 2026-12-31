@@ -1,7 +1,7 @@
 import type { SourceSpan } from "@nowui/compiler"
 import { count, list, location, publicName, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
-import type { ApiUse, FieldOrigin, model } from "./operation.js"
+import type { ApiUse, FieldOrigin, OperationOrigin, model } from "./operation.js"
 import { isSystem } from "./system-fields.js"
 
 const maxKeyColumns = 32
@@ -106,7 +106,7 @@ function inside(raw: unknown, parent: SourceSpan) {
 // 声明键序与源码先后无关。只比较同一层的区间，字段访问本就位于等值表达式内。
 function addDistinctSpan(seen: SourceSpan[], span: SourceSpan) {
   if (seen.some(other => other.file === span.file && span.start < other.end && other.start < span.end)) {
-    throw new Error("唯一读取的不同条件或请求字段不能共用或重叠源码位置")
+    throw new Error("唯一读取的不同条件或声明不能共用或重叠源码位置")
   }
   seen.push(span)
 }
@@ -124,7 +124,8 @@ function tupleInput(bound: Record<string, unknown>, whereSpan: SourceSpan) {
 }
 
 /** 先以本模型的完整键和适用条件证明唯一，再核对声明列序和原行。普通索引不能作为依据。 */
-export function uniqueBound(bound: Record<string, unknown>, base: ReturnType<typeof model>, uses: ApiUse[]) {
+export function uniqueBound(bound: Record<string, unknown>, base: ReturnType<typeof model>, uses: ApiUse[],
+  origin: OperationOrigin, response?: SourceSpan) {
   const set = bound.kind === "uniqueSet"
   const allowed = set ? ["items", "itemsSpan", "minItems", "maxItems"] : ["predicate"]
   if (!hasOnly(bound, ["kind", "keys", "groupSpan", "whereSpan", ...allowed])) {
@@ -151,9 +152,15 @@ export function uniqueBound(bound: Record<string, unknown>, base: ReturnType<typ
     throw new Error("唯一读取无法定位唯一适用的模型声明")
   }
   const whereSpan = location(bound.whereSpan)
+  if (whereSpan.file !== origin.span.file || whereSpan.file !== origin.execute.file ||
+    whereSpan.start < origin.span.end || whereSpan.end > origin.execute.start) {
+    throw new Error("唯一读取的条件须位于本次操作声明与执行点之间")
+  }
   const tuple = set ? tupleInput(bound, whereSpan) : undefined
   const comparisons: SourceSpan[] = []
-  const sources: SourceSpan[] = []
+  // 模型唯一组、请求字段和非空响应属性是不同的声明。即使在同一文件，也不能相互借用。
+  const sources = [group.span]
+  if (response) addDistinctSpan(sources, response)
   for (const [index, { field }] of group.fields.entries()) {
     const key = record(keys[index])
     if (!hasOnly(key, ["fieldId", "input", "span", "fieldSpan", "inputSpan", "sourceSpan"]) ||
@@ -161,9 +168,6 @@ export function uniqueBound(bound: Record<string, unknown>, base: ReturnType<typ
       throw new Error("唯一读取须按声明顺序逐项匹配同名必填外键")
     }
     const span = inside(key.span, whereSpan)
-    if (keys.length === 1 && !predicate && spanKey(span) !== spanKey(whereSpan)) {
-      throw new Error("单列唯一读取的等值比较须覆盖整段筛选条件")
-    }
     const reference = inside(key.fieldSpan, span)
     const input = { name: field.name, optional: false, span: inside(key.inputSpan, span),
       sourceSpan: location(key.sourceSpan), ...(tuple && { items: tuple.items }) }
@@ -179,10 +183,17 @@ export function uniqueBound(bound: Record<string, unknown>, base: ReturnType<typ
   if (predicate && condition) {
     const span = inside(predicate.span, whereSpan)
     const reference = inside(predicate.fieldSpan, span)
-    if (reference.start !== span.start) throw new Error("唯一读取的判空字段位置不符")
+    if (reference.start !== span.start || reference.end >= span.end) throw new Error("唯一读取的判空字段位置不符")
     addDistinctSpan(comparisons, span)
     uses.push({ role: "filter", permission: "filter", operator: "isNull", path: "action.bound.predicate",
       field: condition, span, reference })
+  }
+  if (sources.some(s => s.start >= s.end || s.file === origin.span.file && s.end > origin.span.start)) {
+    throw new Error("唯一读取的键组、请求和响应字段在同文件时须先于操作声明")
+  }
+  // one 的首尾必须由实际比较覆盖，允许判空或任一等值写在最前面。some 外层另有数组访问和调用。
+  if (!set && (!comparisons.some(s => s.start === whereSpan.start) || !comparisons.some(s => s.end === whereSpan.end))) {
+    throw new Error("唯一读取的判空与等值比较须覆盖整段筛选条件")
   }
   const source = { group, whereSpan, rowKey: base.key }
   return tuple ? { kind: "uniqueSet" as const, ...source, ...tuple } : { kind: "uniqueOne" as const, ...source }

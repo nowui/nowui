@@ -617,7 +617,10 @@ fn index(plan: &ApiPlan) -> Index {
                     ("result", json!(query.result)),
                     ("resultMaxItems", json!(query.result_max_items)),
                 ]);
-                if matches!(query.bound, ReadBound::One { .. }) {
+                if matches!(
+                    query.bound,
+                    ReadBound::One { .. } | ReadBound::UniqueOne { .. }
+                ) {
                     entry
                         .properties
                         .insert("resultNullable", json!(query.on_missing.is_none()));

@@ -217,8 +217,7 @@ function checkPage(origin: OperationOrigin, page: ReturnType<typeof paging>, use
   }
 }
 
-/** 编译器已核对同一绑定。这里只连接本次主键查询的静态位置，不推断错误已发生。 */
-function missingResult(raw: unknown, origin: OperationOrigin, where: SourceSpan, result: SourceSpan) {
+function missingResult(raw: unknown) {
   const data = record(raw)
   const branch = {
     code: declaredError(data.code), declarationSpan: location(data.declarationSpan),
@@ -226,6 +225,12 @@ function missingResult(raw: unknown, origin: OperationOrigin, where: SourceSpan,
     testSpan: location(data.testSpan), failSpan: location(data.failSpan),
   }
   if (Object.keys(data).some(key => !Object.hasOwn(branch, key))) throw new Error("未命中分支含多余设置")
+  return branch
+}
+
+/** 编译器已核对同一绑定。只连接本次单行查询的静态位置，不推断错误已发生。 */
+function checkMissingPositions(branch: ReturnType<typeof missingResult>, origin: OperationOrigin,
+  where: SourceSpan, result: SourceSpan) {
   const positions = [origin.span, branch.declarationSpan, branch.bindingSpan, where, origin.execute,
     branch.testSpan, branch.failSpan, result]
   let end = 0
@@ -239,13 +244,13 @@ function missingResult(raw: unknown, origin: OperationOrigin, where: SourceSpan,
   if (response.start >= response.end || response.file === origin.span.file && response.end > origin.span.start) {
     throw new Error("同文件的非空响应字段须在读取操作之前声明")
   }
-  return branch
 }
 
 // 主键等值与声明的唯一组合分别核对。即使 limit 为 1，返回的仍是列表。
-function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[]) {
+function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[], origin: OperationOrigin,
+  response?: SourceSpan) {
   const bound = record(raw)
-  if (bound.kind === "uniqueOne" || bound.kind === "uniqueSet") return uniqueBound(bound, base, uses)
+  if (bound.kind === "uniqueOne" || bound.kind === "uniqueSet") return uniqueBound(bound, base, uses, origin, response)
   if (bound.kind === "limit") {
     return { kind: "limit" as const, limit: count(bound.limit), span: location(bound.span) }
   }
@@ -330,7 +335,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     kind !== "command" && kind !== "variantCommand" && kind !== "create" && kind !== "delete") {
     throw new Error("无法解释此操作种类")
   }
-  if (action.onMissing !== undefined && kind !== "boundedQuery") throw new Error("未命中分支只支持根主键单行查询")
+  if (action.onMissing !== undefined && kind !== "boundedQuery") throw new Error("未命中分支只支持根操作按完整键读取单行")
   if (action.missingError !== undefined && kind !== "groupedQuery") throw new Error("分组缺失错误不能用于其他操作")
   const variant = kind === "variantCommand" ? variantCommand(action, models) : undefined
   const modelName = variant?.modelName ?? text(kind === "create" ? record(action.parent).model : action.model)
@@ -438,17 +443,19 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   if (terms.length > 32) throw new Error("排序最多支持 32 项")
   const order = terms.map((item, i) => read(item, "order", `action.orderBy[${i}]`))
   if (kind === "boundedQuery") {
-    const bound = readBound(action.bound, base, uses)
+    const onMissing = action.onMissing === undefined ? undefined : missingResult(action.onMissing)
+    const bound = readBound(action.bound, base, uses, origin, onMissing?.responseSpan)
     const resultSpan = location(action.resultSpan)
-    let onMissing
-    if (action.onMissing !== undefined) {
-      if (bound.kind !== "one" || service) throw new Error("未命中分支只支持根主键单行查询")
-      onMissing = missingResult(action.onMissing, origin, bound.span, resultSpan)
+    // 组合唯一和条件唯一都以完整 where 为准，声明键序不代表源码中的比较顺序。
+    const singleWhere = bound.kind === "one" ? bound.span : bound.kind === "uniqueOne" ? bound.whereSpan : undefined
+    if (onMissing) {
+      if (!singleWhere || service) throw new Error("未命中分支只支持根操作按完整键读取单行")
+      checkMissingPositions(onMissing, origin, singleWhere, resultSpan)
     }
     const bounded = {
       bound, result: publicName(action.result), resultSpan,
       resultMaxItems: action.resultMaxItems === null ? null : count(action.resultMaxItems),
-      ...(bound.kind === "one" && { resultNullable: !onMissing }),
+      ...(singleWhere && { resultNullable: !onMissing }),
       ...(onMissing && { onMissing }),
     }
     if (bound.kind === "one" || "group" in bound) {
@@ -457,13 +464,6 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
         !projection.length || projection.length > 32 ||
         new Set(uses.filter(use => use.role === "read").map(use => publicName(use.output))).size !== projection.length) {
         throw new Error("按键读取须使用非空主键、同一模型的直接投影和完整键条件")
-      }
-      if ("group" in bound) {
-        const { whereSpan } = bound
-        if (whereSpan.file !== origin.execute.file || origin.span.file !== origin.execute.file ||
-          whereSpan.end > origin.execute.start) {
-          throw new Error("唯一读取的筛选条件与执行点不符")
-        }
       }
       if (bound.kind === "uniqueSet") {
         const capacity = bounded.resultMaxItems

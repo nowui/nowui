@@ -164,14 +164,14 @@ target/debug/nowui-server serve plan.json private.json grants.json
 | 语句 `kind` | 输入和返回 | 记录 |
 | --- | --- | --- |
 | `one` | 传完整主键。记录不存在和超出行范围时处理相同。允许空结果时返回 `null`，要求命中时返回 409 和声明的错误码。多行按执行失败处理 | `inputCount` 为 1，实际查询的 `conditionIndexes` 为 `[0]`。成功时 `resultCount` 为 0 或 1 |
-| `uniqueOne` | 传唯一组的全部非空外键，服务按计划附加适用的判空条件。未命中或不可见时返回 `null`，多行按执行失败处理 | `inputCount` 为 1，`conditionIndexes` 按声明键序从 0 编号，判空条件排在最后，`resultCount` 为 0 或 1 |
+| `uniqueOne` | 传唯一组的全部非空外键，服务按计划附加适用的判空条件，核对目标库实际生效的唯一约束。未命中时与 `one` 一样，按声明返回 `null` 或 409。多行按执行失败处理 | `inputCount` 为 1，`conditionIndexes` 按声明键序从 0 编号，判空条件排在最后。成功时 `resultCount` 为 0 或 1 |
 | `keySet` | 传主键数组，重复键不扩行。空集返回空数组，不发业务 SQL | `inputCount` 按去重前的键数统计，执行时 `conditionIndexes` 为 `[0]` |
 | `uniqueSet` | 按完整复合键去重，再按同一下标绑定各列。一次查询返回获准行，逐行核对主键和完整复合键。空集核权后不发业务 SQL | `inputCount` 按去重前的项数统计。语句按唯一键声明顺序记录条件编号 |
 | `limit` | 只接受 `{}`，按声明的稳定排序取前几行，数量上限由编译计划指定 | `inputCount` 为 1，`conditionIndexes` 为 `[]` |
 
 键集和限量读取最多返回 100 行，按交付条数记录 `resultCount`，不计算总数。超过全局 100 项输入预算返回 413 `LIMIT`，预算内违反更严的数组长度声明返回 400 `INVALID_INPUT`。拒绝或失败时省略 `resultCount`。
 
-要求命中的主键查询只有在完整读到零行并通过最后一次准入复核后，才会记录 `declaredError` 并返回该错误码。缺少字段用途权限时返回 403。数据库保护失效时返回 503。两者都不会触发未命中错误。
+主键或唯一组查询要求命中时，只有在权限检查通过、实际读取零行且最后一次准入复核通过后，才会记录 `declaredError` 并返回该错误码。缺少字段用途权限时返回 403。数据库保护失效时返回 503。两者都不会触发未命中错误。
 
 ## 可空列的排序
 

@@ -219,17 +219,6 @@ pub fn check_set_order(model: &Model, order: &[OrderBy], site: &SourceSpan) -> R
     Ok(())
 }
 
-fn contains(outer: &SourceSpan, inner: &SourceSpan) -> bool {
-    outer.file == inner.file
-        && outer.start <= inner.start
-        && inner.start < inner.end
-        && inner.end <= outer.end
-}
-
-fn overlaps(left: &SourceSpan, right: &SourceSpan) -> bool {
-    left.file == right.file && left.start < right.end && right.start < left.end
-}
-
 pub fn check_plan(model: &Model, op: &Operation, query: &BoundedQuery) -> Result<()> {
     let (keys, predicate, group_span, where_span) = match &query.bound {
         ReadBound::UniqueOne {
@@ -263,22 +252,10 @@ pub fn check_plan(model: &Model, op: &Operation, query: &BoundedQuery) -> Result
                     "复合键结果容量须覆盖全部请求项且不能超过 100",
                 ));
             }
-            if !contains(where_span, items_span)
-                || where_span.start != items_span.start
-                || keys
-                    .iter()
-                    .any(|k| k.span.start <= items_span.end || k.span.end >= where_span.end)
-            {
-                return Err(error(
-                    items_span,
-                    "复合键数组与同项等值须属于同一次 some 调用",
-                ));
-            }
             (keys, None, group_span, where_span)
         }
         _ => return Ok(()),
     };
-    check_projection(model, op, query)?;
     let group = match_group(model, keys, predicate, where_span)?;
     if group.span != *group_span
         || !group
@@ -288,84 +265,6 @@ pub fn check_plan(model: &Model, op: &Operation, query: &BoundedQuery) -> Result
             .eq(keys.iter().map(|k| &k.field_id))
     {
         return Err(error(group_span, "唯一组的声明位置或成员顺序与模型不符"));
-    }
-    check_positions(op, keys, predicate, where_span)
-}
-
-fn check_projection(model: &Model, op: &Operation, query: &BoundedQuery) -> Result<()> {
-    super::check_result_name(&query.result, &query.result_span)?;
-    if !op.service_calls.is_empty() || query.projection.is_empty() || query.projection.len() > 32 {
-        return Err(error(
-            &op.execute,
-            "唯一组读取须由根操作直接投影本模型的 1 至 32 个字段",
-        ));
-    }
-    let mut names = HashSet::new();
-    for projection in &query.projection {
-        let source = &projection.field;
-        if source.model != model.name
-            || source.via.is_some()
-            || !crate::valid_name(&projection.name)
-            || !names.insert(&projection.name)
-        {
-            return Err(error(
-                &source.span,
-                "唯一组读取只支持本模型直接投影且名称不可重复",
-            ));
-        }
-        field(model, &source.field, &source.span)?;
-    }
-    Ok(())
-}
-
-fn check_positions(
-    op: &Operation,
-    keys: &[UniqueMatch],
-    predicate: Option<&KeyPredicate>,
-    where_span: &SourceSpan,
-) -> Result<()> {
-    if where_span.file != op.execute.file
-        || op.span.file != op.execute.file
-        || where_span.end > op.execute.start
-        || (keys.len() == 1 && predicate.is_none() && keys[0].span != *where_span)
-    {
-        return Err(error(where_span, "唯一键条件须属于本次读取"));
-    }
-    // 键序来自声明，与源码顺序无关。每组至多 32 项，只比较彼此独立的范围。
-    for (index, key) in keys.iter().enumerate() {
-        if !contains(where_span, &key.span)
-            || !contains(&key.span, &key.field_span)
-            || !contains(&key.span, &key.input_span)
-            || key.field_span.start != key.span.start
-            || key.input_span.end != key.span.end
-            || key.field_span.end >= key.input_span.start
-            || key.source_span.file.is_empty()
-            || key.source_span.start >= key.source_span.end
-        {
-            return Err(error(&key.span, "唯一键等值与输入来源位置不符"));
-        }
-        for previous in &keys[..index] {
-            if overlaps(&previous.span, &key.span) {
-                return Err(error(&key.span, "不同唯一键等值的源码范围不能重叠"));
-            }
-            if overlaps(&previous.source_span, &key.source_span) {
-                return Err(error(&key.source_span, "不同请求字段的声明来源不能重叠"));
-            }
-        }
-    }
-    if let Some(KeyPredicate::IsNull {
-        span, field_span, ..
-    }) = predicate
-    {
-        if !contains(where_span, span)
-            || !contains(span, field_span)
-            || field_span.start != span.start
-        {
-            return Err(error(span, "条件唯一的空值比较位置不符"));
-        }
-        if keys.iter().any(|key| overlaps(&key.span, span)) {
-            return Err(error(span, "空值比较与唯一键等值的源码范围不能重叠"));
-        }
     }
     Ok(())
 }

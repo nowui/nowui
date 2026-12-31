@@ -3,7 +3,7 @@ pub mod unique;
 
 use crate::{Catalog, Result, error, field, input, predicate, query, service};
 use nowui_ir::{
-    ApiPlan, Assignment, BoundedQuery, FieldKind, Model, OnMissing, Operation, ReadBound,
+    ApiPlan, Assignment, BoundedQuery, FieldKind, FieldRef, Model, OnMissing, Operation, ReadBound,
     ServiceCall, SourceSpan,
 };
 
@@ -150,23 +150,28 @@ fn result_capacity(
     list_capacity(result, selected, required).map(Some)
 }
 
-fn check_missing(
+fn check_positions(
     query: &BoundedQuery,
     declaration: &SourceSpan,
     execute: &SourceSpan,
     calls: &[ServiceCall],
 ) -> Result<()> {
-    let Some(missing) = &query.on_missing else {
+    // 必须命中时共享判定已核对完整条件。其余查询也要核对唯一组的位置。
+    if query.on_missing.is_some() && query.valid_on_missing(declaration, execute, calls) {
         return Ok(());
-    };
-    if !query.valid_on_missing(declaration, execute, calls) {
+    }
+    query
+        .bound
+        .check_unique_spans(declaration, execute)
+        .map_err(|(span, reason)| error(span, reason))?;
+    if let Some(missing) = &query.on_missing {
         crate::check_declared_error(&missing.code).map_err(|reason| {
             error(&missing.declaration_span, reason)
                 .suggest("请在 errors 和 api.fail 中使用同一个未被框架保留的错误码。")
         })?;
         return Err(error(
             &missing.declaration_span,
-            "仅根操作按主键直接读取时可要求命中，须依次声明错误、读取单行、判空、失败或返回原行",
+            "仅根操作按完整主键或唯一组读取时可要求命中，请核对请求、响应和键组的声明位置及单行判空与返回顺序",
         ));
     }
     Ok(())
@@ -245,8 +250,14 @@ fn check_order(
     })
 }
 
+fn check_projection_source(model: &Model, source: &FieldRef) -> Result<()> {
+    if source.model != model.name || source.via.is_some() {
+        return Err(error(&source.span, "有界读取只支持当前模型的直接投影"));
+    }
+    Ok(())
+}
+
 pub fn check_plan(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Result<()> {
-    check_missing(query, &op.span, &op.execute, &op.service_calls)?;
     if query.on_missing.is_some() && crate::assembly::selected_group(&plan.assembly, op).is_none() {
         return Err(error(&op.span, "未命中错误须归属于已选用的原操作声明"));
     }
@@ -277,23 +288,21 @@ pub fn check_plan(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
         }
         ReadBound::Limit { .. } => {}
     }
-    if let ReadBound::One { key } = &query.bound {
-        check_result_name(&query.result, &query.result_span)?;
-        if !crate::valid_name(&key.input) || query.result_max_items.is_some() {
-            return Err(error(
-                &key.span,
-                "主键单行读取需要具名输入且不能声明数组容量",
-            ));
-        }
-        query::check_projection(&query.projection, &op.execute, |source| {
-            predicate::direct(model, source)
-        })?;
-    } else {
-        for item in &query.projection {
-            let source = &item.field;
-            query::check_value_use(predicate::direct(model, source)?, &source.span)?;
-        }
+    // 先核对完整键和适用条件，避免把漏掉的条件误报为源码位置错误。
+    check_positions(query, &op.span, &op.execute, &op.service_calls)?;
+    if let ReadBound::One { key } = &query.bound
+        && (!crate::valid_name(&key.input) || query.result_max_items.is_some())
+    {
+        return Err(error(
+            &key.span,
+            "主键单行读取需要具名输入且不能声明数组容量",
+        ));
     }
+    check_result_name(&query.result, &query.result_span)?;
+    query::check_projection(&query.projection, &op.execute, |source| {
+        check_projection_source(model, source)?;
+        field(model, &source.field, &source.span)
+    })?;
     check_order(model, query, &op.span, &op.execute, &op.service_calls)
 }
 
@@ -309,9 +318,7 @@ pub fn compile(
     let row = catalog.contract(&q.selected, "Response", &op.execute)?;
     let projection = query::projection(catalog, model, row)?;
     for term in &projection {
-        if term.field.via.is_some() {
-            return Err(error(&term.field.span, "有界读取只支持当前模型的直接投影"));
-        }
+        check_projection_source(model, &term.field)?;
     }
     let query = BoundedQuery {
         model: model.name.clone(),
@@ -332,7 +339,7 @@ pub fn compile(
             })
         }),
     };
-    check_missing(&query, &op.span, &op.execute, &op.service_calls)?;
+    check_positions(&query, &op.span, &op.execute, &op.service_calls)?;
     check_order(model, &query, &op.span, &op.execute, &op.service_calls)?;
     Ok(query)
 }
