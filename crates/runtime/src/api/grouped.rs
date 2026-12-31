@@ -113,7 +113,7 @@ impl PageSql {
         let preview_order = order(child, &q.preview.order_by, grant, "c")?;
         let mut child_args = Bindings::default();
         let child_ids: Vec<Uuid> = grant.keys(child)?.iter().copied().collect();
-        let ids = child_args.push(child_ids, Type::UUID_ARRAY);
+        let ids = child_args.push_array(child_ids, Type::UUID_ARRAY);
         let mut predicates = vec![format!(
             "c.{} = ANY({ids})",
             quote(&primary_key(child)?.column)
@@ -141,7 +141,7 @@ impl PageSql {
         );
         let mut parent_args = child_args.clone();
         let parent_ids: Vec<Uuid> = grant.keys(parent)?.iter().copied().collect();
-        let ids = parent_args.push(parent_ids, Type::UUID_ARRAY);
+        let ids = parent_args.push_array(parent_ids, Type::UUID_ARRAY);
         let key = format!("p.{}", quote(&pk.column));
         let group_key = format!("c.{}", quote(&fk.column));
         let boundary = if let Some(last) = after {
@@ -196,20 +196,26 @@ impl PageSql {
             "parentPage",
             self.parent_fields.clone(),
             self.condition_indexes.clone(),
+            &self.parent_args,
         ));
+        trace.driver_call_count += 1;
         let mut stream = pin!(
             tx.query_typed_raw(&self.parent, self.parent_args.params())
                 .await?
         );
         let mut page = Vec::new();
         let mut more = false;
+        let mut returned = 0;
         while let Some(row) = stream.try_next().await? {
+            returned += 1;
             if page.len() == size {
                 more = true;
             } else {
                 page.push((row.try_get(0)?, budget.row(&row, 1)?));
             }
         }
+        trace.rows(returned);
+        trace.group_count = Some(page.len());
         Ok((page, more))
     }
 
@@ -220,7 +226,7 @@ impl PageSql {
         ids: &[Uuid],
         trace: &mut Trace,
     ) -> Result<HashMap<Uuid, Group>> {
-        let keys = self.child_args.push(ids.to_vec(), Type::UUID_ARRAY);
+        let keys = self.child_args.push_array(ids.to_vec(), Type::UUID_ARRAY);
         let key = &self.group_key;
         let sql = format!(
             "SELECT {key}, count(*), sum({})::text
@@ -231,9 +237,13 @@ impl PageSql {
             "groupTotals",
             vec![q.aggregate.key.field.clone(), q.aggregate.sum.field.clone()],
             self.condition_indexes.clone(),
+            &self.child_args,
         ));
         let mut groups = HashMap::new();
-        for row in tx.query_typed(&sql, &self.child_args.params()).await? {
+        trace.driver_call_count += 1;
+        let rows = tx.query_typed(&sql, &self.child_args.params()).await?;
+        trace.rows(rows.len());
+        for row in rows {
             let id = row.try_get(0)?;
             let count: i64 = row.try_get(1)?;
             // PostgreSQL 对 bigint 求和得到 numeric，先按十进制检查 Int64 范围。
@@ -270,7 +280,7 @@ impl PageSql {
         trace: &mut Trace,
         budget: &mut ReadBudget,
     ) -> Result<()> {
-        let keys = self.preview_args.push(ids, Type::UUID_ARRAY);
+        let keys = self.preview_args.push_array(ids, Type::UUID_ARRAY);
         let limit = self
             .preview_args
             .push(i64::from(q.preview.limit), Type::INT8);
@@ -290,9 +300,13 @@ impl PageSql {
             "groupPreview",
             self.preview.fields.clone(),
             self.condition_indexes.clone(),
+            &self.preview_args,
         ));
+        trace.driver_call_count += 1;
         let mut stream = pin!(tx.query_typed_raw(&sql, self.preview_args.params()).await?);
+        let mut returned = 0;
         while let Some(row) = stream.try_next().await? {
+            returned += 1;
             let id: Uuid = row.try_get(0)?;
             let group = groups.get_mut(&id).ok_or_else(|| missing(q))?;
             if group.items.len() >= group.expected(q.preview.limit) {
@@ -300,6 +314,7 @@ impl PageSql {
             }
             group.items.push(budget.row(&row, 1)?);
         }
+        trace.rows(returned);
         Ok(())
     }
 }

@@ -109,8 +109,8 @@ impl<'a> Update<'a> {
             let keys: Vec<_> = changes.iter().map(|r| r.key).collect();
             let versions: Vec<_> = changes.iter().map(|r| r.version).collect();
             let mut args = vec![
-                bindings.push(keys, Type::UUID_ARRAY),
-                bindings.push(versions, Type::INT8_ARRAY),
+                bindings.push_array(keys, Type::UUID_ARRAY),
+                bindings.push_array(versions, Type::INT8_ARRAY),
             ];
             let mut names = vec!["k".to_owned(), "v".to_owned()];
             let mut assignments = vec![format!("{version} = t.{version} + 1")];
@@ -141,8 +141,13 @@ impl<'a> Update<'a> {
                 columns: mask.iter().map(|&i| self.columns[i].name.clone()).collect(),
                 input_indexes: changes.iter().map(|r| r.index).collect(),
                 matched_indexes: Vec::new(),
+                parameter_count: bindings.parameter_count(),
+                binding_element_count: bindings.element_count(),
+                row_count: None,
             });
+            trace.driver_call_count += 1;
             let rows = tx.query_typed(&sql, &bindings.params()).await?;
+            trace.rows(rows.len());
             let mut expected: HashMap<_, _> = changes.iter().map(|r| (r.key, r)).collect();
             let statement = trace.statements.last_mut().ok_or(Error::Plan)?;
             for row in rows {
@@ -174,6 +179,7 @@ impl Api {
     ) -> Result<()> {
         let update = Update::new(model(&self.plan, &cmd.model)?, cmd)?;
         let groups = update.groups(cmd, grant, items)?;
+        trace.group_count = Some(groups.len());
         let mut conn = Lease::acquire(&self.pool).await?;
         let tx = conn.client().transaction().await?;
         trace.outcome = Outcome::Failed;
