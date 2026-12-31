@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 mod contract;
 use contract::Contract;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Target {
     Web,
