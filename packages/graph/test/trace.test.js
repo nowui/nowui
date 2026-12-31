@@ -159,6 +159,33 @@ test("区分未进入准入、报告不可用与已核对，旧记录不推断�
   assert.equal(execution(target, "build", inconsistent).reason, "verification-conflict")
 })
 
+test("键集按原始键数核对，空集零语句，实际语句须与读取边界和投影一致", () => {
+  const query = {
+    origin: { id: "op", kind: "boundedQuery" },
+    bounded: { bound: { kind: "keySet", minItems: 0, maxItems: 3 }, resultMaxItems: 3 },
+    uses: [
+      { role: "read", field: { name: "title" }, output: "label", path: "action.projection[0]" },
+      { role: "filter", path: "action.bound.key" },
+    ],
+  }
+  const statement = { kind: "keySet", columns: ["title"], inputIndexes: [], matchedIndexes: [], conditionIndexes: [0] }
+  const empty = { inputCount: 0, sqlCount: 0, resultCount: 0, statements: [] }
+  const read = changes => execution(query, "build", {
+    buildId: "build", operationId: "op", traceId: "read", outcome: "read",
+    inputCount: 3, resultCount: 1, sqlCount: 1, statements: [statement], ...changes,
+  })
+  assert.equal(read(empty).resultCount, 0)
+  assert.equal(read({ ...empty, verificationStatus: "notReached" }).reason, "verification-conflict")
+  assert.equal(read({ inputCount: 0 }).reason, "unexpected-read-count")
+  assert.equal(read({ inputCount: 4 }).reason, "input-count-mismatch")
+  assert.equal(read({ resultCount: 2, inputCount: 1 }).reason, "result-count-mismatch")
+  assert.equal(read({ outcome: "failed", resultCount: undefined }).resultCount, null)
+  assert.equal(read({}).statements[0].conditions.applied[0].path, "action.bound.key")
+  assert.equal(read({ statements: [{ ...statement, conditionIndexes: [] }] }).statements[0].conditions.missingRequired, true)
+  assert.equal(read({ statements: [{ ...statement, kind: "page" }] }).reason, "read-stage-mismatch")
+  assert.equal(read({ statements: [{ ...statement, columns: ["label"] }] }).reason, "projection-mismatch")
+})
+
 test("逐条读取只采用记录的条件，缺失、越界和重复都不能证明已筛选", () => {
   const query = {
     origin: { id: "op", kind: "query" },

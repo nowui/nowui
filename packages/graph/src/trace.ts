@@ -27,24 +27,24 @@ function measured(value: unknown) {
 }
 
 // 旧记录可能只有核对标识。只保留记录明确陈述的状态，不能从请求结果补推。
-function verification(trace: Record<string, unknown>, issued: boolean) {
+function verification(trace: Record<string, unknown>, requiresAdmission: boolean) {
   const { verificationStatus, verificationId, verificationAllowed } = trace
   const hasId = typeof verificationId === "string" && verificationId.trim() !== ""
   if (verificationStatus === undefined && verificationAllowed === undefined) {
     if (verificationId === undefined || hasId) return { verificationId: verificationId ?? null }
   }
   if (verificationStatus === "notReached" || verificationStatus === "unavailable") {
-    if (!issued && verificationId === undefined && verificationAllowed === undefined) {
+    if (!requiresAdmission && verificationId === undefined && verificationAllowed === undefined) {
       return { verificationStatus, verificationId: null }
     }
   }
   if (verificationStatus === "checked" && hasId && typeof verificationAllowed === "boolean") {
-    if (verificationAllowed || !issued) return { verificationStatus, verificationId, verificationAllowed }
+    if (verificationAllowed || !requiresAdmission) return { verificationStatus, verificationId, verificationAllowed }
   }
   return null
 }
 
-function conditions(filters: ApiUse[], indexes: unknown, grouped: boolean) {
+function conditions(filters: ApiUse[], indexes: unknown, required: boolean) {
   if (indexes === undefined) return gap("conditions-unrecorded")
   if (!Array.isArray(indexes)) return gap("invalid-condition-index")
   const used = new Set<number>()
@@ -60,7 +60,26 @@ function conditions(filters: ApiUse[], indexes: unknown, grouped: boolean) {
     if (used.has(index)) applied.push({ index, path, span })
     else skipped.push({ index, path, span })
   }
-  return { kind: "observed" as const, applied, skipped, missingRequired: grouped && skipped.length > 0 }
+  return { kind: "observed" as const, applied, skipped, missingRequired: required && skipped.length > 0 }
+}
+
+// 键集按原始键数计输入，缺失和重复都可能减少交付行数。不能据此反推哪些键命中。
+function checkBoundedRead(
+  { bound, resultMaxItems }: NonNullable<ReturnType<typeof operation>["bounded"]>,
+  outcome: string, inputCount: number, sqlCount: number, resultCount: number | null,
+) {
+  if (outcome !== "read" && resultCount !== null) return gap("result-count-mismatch")
+  if (outcome !== "read" && !sqlCount) return
+  const keys = bound.kind === "keySet"
+  if (keys ? inputCount < bound.minItems || inputCount > bound.maxItems : inputCount !== 1) {
+    return gap("input-count-mismatch")
+  }
+  const expected = keys && inputCount === 0 ? 0 : 1
+  if (sqlCount !== expected) return { ...gap("unexpected-read-count"), sqlCount }
+  const max = bound.kind === "limit" ? bound.limit : inputCount
+  if (resultCount !== null && (resultCount > max || resultMaxItems !== null && resultCount > resultMaxItems)) {
+    return gap("result-count-mismatch")
+  }
 }
 
 /** SQL 次数仅取自运行时记录。命中项按原下标关联，事务终态单独返回。 */
@@ -76,10 +95,12 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (statements.length !== sqlCount) return gap("sql-count-mismatch")
   const driverCallCount = measured(trace.driverCallCount)
   const groupCount = measured(trace.groupCount)
-  const check = verification(trace, sqlCount > 0 || (driverCallCount ?? 0) > 0)
+  const resultCount = measured(trace.resultCount)
+  const check = verification(trace, outcome === "read" || sqlCount > 0 || (driverCallCount ?? 0) > 0)
   if (!check) return gap("verification-conflict")
 
-  const query = target.origin.kind === "query" || target.origin.kind === "groupedQuery"
+  const bounded = target.bounded
+  const query = target.origin.kind === "query" || target.origin.kind === "groupedQuery" || !!bounded
   const grouped = "grouped" in target ? target.grouped : undefined
   const create = "creation" in target ? target.creation : undefined
   if (inputPath && query) return gap("not-a-write")
@@ -89,7 +110,10 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (!query && groupCount !== null && (groupCount < sqlCount || groupCount > inputCount ||
     outcome === "committed" && groupCount !== sqlCount)) return gap("group-count-mismatch")
   if (query && sqlCount > (grouped ? 3 : 1)) return { ...gap("unexpected-read-count"), sqlCount }
-  if (query && outcome === "read" && (inputCount !== 1 || sqlCount !== 1 && !(grouped && sqlCount === 3))) {
+  if (bounded) {
+    const error = checkBoundedRead(bounded, outcome, inputCount, sqlCount, resultCount)
+    if (error) return error
+  } else if (query && outcome === "read" && (inputCount !== 1 || sqlCount !== 1 && !(grouped && sqlCount === 3))) {
     return { ...gap("incomplete-read"), sqlCount }
   }
   if (target.batch && sqlCount && (inputCount < target.batch.minItems || inputCount > target.batch.maxItems)) {
@@ -118,7 +142,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     }
     if (query) {
       const stage = grouped ? (["parentPage", "groupTotals", "groupPreview"] as const)[index] : undefined
-      if (kind !== (stage ?? "page") || inputIndexes.length || matchedIndexes.length) {
+      if (kind !== (stage ?? bounded?.bound.kind ?? "page") || inputIndexes.length || matchedIndexes.length) {
         return gap("read-stage-mismatch")
       }
       const role = stage === "groupTotals" ? "aggregate" : "read"
@@ -130,7 +154,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
         : grouped && stage === "groupPreview" ? grouped.preview.span : target.origin.execute
       linked.push({
         ...observed, paths: selected.map(use => use.path), execute,
-        conditions: conditions(filters, statement.conditionIndexes, !!grouped),
+        conditions: conditions(filters, statement.conditionIndexes, !!grouped || !!bounded),
       })
     } else {
       const assignments = writeColumns(target, kind, columns)
@@ -159,7 +183,6 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (outcome === "committed" && (!inputCount || matched.size !== inputCount)) {
     return gap("incomplete-commit")
   }
-  const resultCount = measured(trace.resultCount)
   if (outcome === "committed" && resultCount !== null) {
     const expected = originals?.filter(path => path.length === 1).length ?? 0
     if (resultCount !== expected) return gap("result-count-mismatch")

@@ -80,6 +80,40 @@ test("从分组结果和预览取值位置反查共享条件、分组键、汇�
   assert.equal(op.execution.reason, "no-trace-requested")
 })
 
+test("从有界读取的交付和执行位置查回别名、必要条件、排序与上限", () => {
+  const root = join(sample, "apps/reads")
+  const plan = compile(root)
+  const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  assert.deepEqual(plan.operations.map(op => op.action.bound.kind).sort(), ["keySet", "limit", "one"])
+  for (const { id, execute, action } of plan.operations) {
+    const [op, result, call] = query(plan, { operationId: id }, { span: action.resultSpan }, { span: execute }).results
+    const { bound, resultSpan, resultMaxItems } = op.bounded
+    assert.equal(snippet(resultSpan), op.bounded.result)
+    assert.equal(resultMaxItems, action.resultMaxItems)
+    for (const position of [result, call]) {
+      const uses = position.sites.filter(site => site.role === "use").map(site => site.use)
+      assert.deepEqual(uses, op.uses)
+      assert.equal(uses.find(use => use.output === "name").field.name, "itemName")
+    }
+    const order = op.uses.filter(use => use.role === "order")
+    assert.deepEqual(order.map(use => [use.field.name, use.direction]),
+      action.orderBy.map(item => [item.field.field, item.direction]))
+    const filter = op.uses.find(use => use.role === "filter")
+    if (bound.kind === "limit") {
+      assert.equal(filter, undefined)
+      assert.equal(snippet(bound.span), String(bound.limit))
+      const [limit] = query(plan, { span: bound.span }).results
+      assert.deepEqual(limit.sites.filter(site => site.use).map(site => site.use), order)
+    } else {
+      assert.equal(filter.field.kind, "primaryKey")
+      assert.equal(snippet(filter.input.span), "input." + action.bound.key.input)
+      assert.deepEqual(filter.span, bound.span)
+      if (bound.kind === "keySet") assert.deepEqual([bound.minItems, bound.maxItems], [0, 100])
+    }
+    assert.equal(op.execution.reason, "no-trace-requested")
+  }
+})
+
 test("独立写入应用从按原项展开和返回位置查到生成键，删除保留键与旧版本", () => {
   const root = join(sample, "apps/writes")
   const plan = compile(root)
