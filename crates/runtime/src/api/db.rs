@@ -144,7 +144,7 @@ impl Drop for Lease {
 // 查询和写入后的逐项核对共用同一编码。仅瞬时转换为 UTC，保留六位微秒和 SQL NULL。
 pub(super) fn json_value(column: &str, field: &Field) -> String {
     match field.kind {
-        FieldKind::Version | FieldKind::Int64 => format!("{column}::text"),
+        FieldKind::Version | FieldKind::Int64 | FieldKind::Decimal => format!("{column}::text"),
         FieldKind::DateOnly => format!("to_char({column}::timestamp, 'YYYY-MM-DD')"),
         // 用距午夜的时间间隔格式化钟点，无需引入当天日期或会话时区。
         FieldKind::TimeOnly => format!("to_char({column} - TIME '00:00:00', 'HH24:MI:SS.US')"),
@@ -275,7 +275,13 @@ impl Bindings {
                 parse_strings(field, values, input::int64)?,
                 Type::INT8_ARRAY,
             ),
-            FieldKind::Text | FieldKind::Enum => self.push_array(
+            // 隔离初始化也只接受已核准的原文。按参数数组在库内转型，不经过浮点或缩位。
+            FieldKind::Decimal => {
+                let texts = parse_strings(field, values, |s| Ok(s.to_owned()))?;
+                let param = self.push_array(texts, Type::TEXT_ARRAY);
+                format!("{param}::numeric[]")
+            }
+            FieldKind::Text | FieldKind::Enum | FieldKind::Currency => self.push_array(
                 parse_strings(field, values, |s| Ok(s.to_owned()))?,
                 Type::TEXT_ARRAY,
             ),

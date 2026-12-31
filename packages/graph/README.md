@@ -220,6 +220,16 @@ node packages/graph/dist/cli.js graph --plan links.plan.json --reports reports.j
 2. 用成员的 `span` 查字符串字面量，`enumValue.declaration.field.span` 指向声明。再查字段声明上的 `use`，可从 `ValueSample.state` 追到投影别名 `status`。反查投影时，`use.span` 指向整项，`use.reference` 指向源字段引用。删除一个键前还须核对旧数据、任务及其他消费者。
 3. 用操作身份和追踪号查本次执行。语句的 `columns` 按源字段名和顺序核对，沿 `paths` 查同版投影。合法键集合不能证明返回了哪个键。`delta` 声明为可空 `int64`，实际是否返回 null、是否无损编码须另验。Graph 不读取响应行值，也不能单凭列名证明同名列的来源或驱动编码。
 
+### 反查小数精度、金额和币种
+
+用 `../nowui-test/apps/decimals/tsconfig.json` 和 `src/main.ts` 生成计划。按 `modelId` 和 `fieldId` 查原字段。小数的 `decimal.precision` 和 `decimal.scale` 分别表示总位数和固定小数位数。普通小数 `fraction` 没有币种绑定。
+
+- 从金额或币种字段都可查 `currencyBindings`。每项给出金额字段、币种字段和原字符串字面量的 `span`。按该位置或任一字段声明查 `currencyBinding`，可区分共用同一币种的多个金额。
+- 从上述位置或两侧投影反查 `currencyProjection`。本例 `price` 来源于 `amount`，对应的 `unit` 来源于 `currencyCode`。金额用途的 `currencyPaths` 指向同一读取阶段、同一关联角色下的币种用途，保留各处别名。两列都须单独取得读取权限。
+- 用同版操作和追踪号核对语句中的源字段名、列序和 `paths`。声明和语句无法证明实际金额、币种、编码或是否发生舍入。零条业务 SQL 不能定位缺少哪项权限。
+
+对照编译器 `diff` 的前后构建，按字段身份及各自的 `beforeSpan`、`afterSpan` 查询。`decimal` 变化要分别看小数位和可用整数位，两者任一减少都可能损失存量精度。放宽时仍需核对旧读者、固定小数位编码和回退。`currencyFieldId` 变化要核实存量组合、在途写入及消费者。迁移提议不能证明已完成存量检查或执行。
+
 ## 核对数据库保护
 
 从获准核对的目标部署记录取 `targetDigest`，提供同版执行记录和运行时输出的核对报告。每行一份 JSON，不混入普通服务日志。

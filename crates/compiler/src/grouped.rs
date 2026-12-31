@@ -3,6 +3,7 @@ use crate::{
     Catalog, Result, error,
     input::{self, Computed},
     predicate::{self, direct},
+    query,
 };
 use nowui_ir::{
     Aggregate, FieldKind, FieldRef, GroupedQuery, Model, OrderBy, Page, Preview, Projection,
@@ -41,9 +42,7 @@ fn order(model: &Model, terms: &[OrderBy], site: &SourceSpan) -> Result<()> {
     let mut stable = false;
     for term in terms {
         let field = direct(model, &term.field)?;
-        if field.nullable || field.kind == FieldKind::Boolean {
-            return Err(error(&term.span, "排序键必须是非空的键、数值或文本"));
-        }
+        query::check_order_field(field, &term.field.span)?;
         stable = field.kind == FieldKind::PrimaryKey;
     }
     if !stable {
@@ -198,6 +197,8 @@ pub fn compile(
     if projection.is_empty() || projection.len() != header.fields.len() {
         return Err(error(&header.span, "父行投影只允许选择实际返回的字段"));
     }
+    query::check_currencies(catalog, &projection)?;
+    query::check_currencies(catalog, &preview_projection)?;
     Ok(GroupedQuery {
         model: parent.name.clone(),
         key,

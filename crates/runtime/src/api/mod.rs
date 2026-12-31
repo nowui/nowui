@@ -7,6 +7,7 @@ mod calendar;
 mod create;
 mod cursor;
 mod db;
+mod decimal;
 mod explain;
 mod filter;
 mod grouped;

@@ -520,6 +520,43 @@ function copyInventory(destination, app) {
   return folder
 }
 
+test("普通小数保留位数，金额与后声明的币种可从引用和两个投影别名双向反查", () => {
+  const root = join(sample, "apps/decimals")
+  const plan = compile(root)
+  const { revision, buildId } = plan
+  const graph = new ApiGraph(plan)
+  const lookup = (...roots) => graph.query({ revision, buildId, roots }).results
+  const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  const [result] = lookup({ operationId: plan.operations[0].id })
+  const reads = result.uses.filter(use => use.role === "read")
+  assert.deepEqual(reads.map(use => use.output), ["sampleId", "fraction", "price", "unit"])
+  const [, fraction, price, unit] = reads
+  assert.deepEqual(fraction.field.decimal, { precision: 6, scale: 6 })
+  assert.ok(!("currencyPaths" in fraction))
+  assert.deepEqual(price.currencyPaths, [unit.path])
+  assert.equal(snippet(price.reference), "amount")
+  assert.equal(snippet(unit.reference), "currencyCode")
+  assert.equal(unit.field.kind, "currency")
+  const { precision, scale, currency } = price.field.decimal
+  assert.deepEqual([precision, scale], [18, 2])
+  assert.equal(currency.fieldId, unit.field.id)
+  assert.equal(snippet(currency.span), '"currencyCode"')
+  const modelId = price.field.modelId
+  const [amount, code] = lookup({ modelId, fieldId: price.field.id }, { modelId, fieldId: currency.fieldId })
+  const binding = { amount: price.field, currency: unit.field, span: currency.span }
+  assert.deepEqual(amount.currencyBindings, [binding])
+  assert.deepEqual(code.currencyBindings, [binding])
+  const positions = [currency.span, price.field.span, unit.field.span, price.span, unit.span, price.reference, unit.reference]
+  const sites = lookup(...positions.map(span => ({ span })))
+  assert.deepEqual(sites[0].sites.find(site => site.role === "currencyBinding").binding, binding)
+  for (const position of sites) {
+    const pair = position.sites.find(site => site.role === "currencyProjection")
+    assert.deepEqual([pair.amount.path, pair.currency.path], [price.path, unit.path])
+    assert.equal(pair.operation.id, result.origin.id)
+  }
+  assert.equal(result.execution.reason, "no-trace-requested")
+})
+
 test("日期、钟点和本地日期时间沿读取投影各自回到原声明", () => {
   const root = join(sample, "apps/calendar")
   const plan = compile(root)

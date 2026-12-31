@@ -34,6 +34,34 @@ fn resolve<'a>(
     Ok((definition, reference))
 }
 
+/// 同一行可以有多种币种。既要核对币种字段的永久身份，也要经过同一外键角色。
+pub fn check_currencies(catalog: &Catalog, projection: &[Projection]) -> Result<()> {
+    let mut currencies = HashSet::new();
+    let mut amounts = Vec::new();
+    for output in projection {
+        let source = &output.field;
+        let model = catalog.model(&source.model, &source.span)?;
+        let definition = field(model, &source.field, &source.span)?;
+        if definition.kind == FieldKind::Currency {
+            currencies.insert((&definition.id, &source.via));
+        }
+        if let Some(currency) = definition
+            .decimal
+            .as_ref()
+            .and_then(|s| s.currency.as_ref())
+        {
+            amounts.push((currency, source));
+        }
+    }
+    for (currency, source) in amounts {
+        if !currencies.contains(&(&currency.field_id, &source.via)) {
+            return Err(error(&source.span, "金额投影缺少同一行、同一关联角色的原币种字段")
+                .suggest("请将金额声明中 currency 对应的字段沿相同来源加入本行投影。可以使用不同的公开别名。"));
+        }
+    }
+    Ok(())
+}
+
 pub fn projection(
     catalog: &Catalog,
     model: &Model,
@@ -64,8 +92,18 @@ pub fn projection(
     if projection.is_empty() {
         return Err(error(&response.span, "读取投影不能为空"));
     }
-
+    check_currencies(catalog, &projection)?;
     Ok(projection)
+}
+
+pub fn check_order_field(field: &Field, span: &nowui_ir::SourceSpan) -> Result<()> {
+    if matches!(field.kind, FieldKind::Decimal | FieldKind::Currency) {
+        return Err(error(span, "当前不支持按小数或币种排序"));
+    }
+    if field.nullable || field.kind == FieldKind::Boolean {
+        return Err(error(span, "当前排序仅支持非空文本、键或数值"));
+    }
+    Ok(())
 }
 
 pub fn stable_order(
@@ -77,9 +115,7 @@ pub fn stable_order(
     let mut order_by = Vec::new();
     for order in terms {
         let (definition, field) = resolve(catalog, model, &order.field)?;
-        if definition.nullable || definition.kind == FieldKind::Boolean {
-            return Err(error(&order.span, "当前排序仅支持非空文本、键或数值"));
-        }
+        check_order_field(definition, &field.span)?;
         order_by.push(OrderBy {
             field,
             direction: order.direction,

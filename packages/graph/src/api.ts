@@ -1,6 +1,7 @@
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
+import { currencyProjections, type CurrencyBinding } from "./decimal.js"
 import { count, list, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
@@ -33,6 +34,8 @@ type Site =
   | { role: "model"; declaration: OperationOrigin["model"] }
   | { role: "field"; declaration: FieldOrigin }
   | { role: "enumValue"; declaration: EnumValue }
+  | { role: "currencyBinding"; binding: CurrencyBinding }
+  | { role: "currencyProjection"; operation: OperationOrigin; amount: ApiUse; currency: ApiUse }
   | { role: "foreignKey"; from: FieldOrigin; to: FieldOrigin }
   | { role: "keyGroup"; group: KeyGroup; memberIndex?: number }
   | { role: "keyPredicate"; group: Extract<KeyGroup, { kind: "partialUnique" }> }
@@ -64,7 +67,7 @@ type ApiResult =
   | (Page & { kind: "module"; module: Membership["group"]["module"]; sites: AssemblySite[] })
   | (Page & { kind: "sites"; sites: Site[] })
   | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; keyGroups: KeyGroup[];
-      enumValues?: EnumValue[]; protection: Verification })
+      enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; protection: Verification })
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
@@ -113,6 +116,9 @@ export class ApiGraph {
         for (const member of entry.details.get(field.id)?.enumValues?.values() ?? []) {
           this.#bind({ role: "enumValue", declaration: member }, member.span)
         }
+      }
+      for (const binding of entry.currencyBindings) {
+        this.#bind({ role: "currencyBinding", binding }, binding.span, binding.amount.span, binding.currency.span)
       }
       for (const group of entry.keyGroups) {
         this.#bind({ role: "keyGroup", group }, group.span)
@@ -217,6 +223,14 @@ export class ApiGraph {
           use.insert === "insertParent" ? create?.parent.execute : use.insert === "insertChild" ? create?.child.execute : undefined,
           ...(group ? consumers(group, use) : []), ...(totals ? aggregateConsumers(totals, use) : []))
       }
+      for (const { amount, currencies, span } of currencyProjections(entry.uses)) {
+        amount.currencyPaths = currencies.map(currency => currency.path)
+        for (const currency of currencies) {
+          this.#bind({ role: "currencyProjection", operation: op, amount, currency }, span,
+            amount.field.span, amount.span, amount.reference, currency.field.span, currency.span, currency.reference,
+            amount.join?.from.span)
+        }
+      }
     }
     for (const { group, member } of this.#assembly.members.values()) {
       if (group.selectedAt && !this.#operations.has(member.id)) throw new Error("已选用的操作缺少执行计划")
@@ -293,7 +307,8 @@ export class ApiGraph {
         // 值域是声明依据，按字段独立定位，不把全部合法键复制到每个投影或执行记录。
         const member = root.enumKey === undefined ? undefined : details?.enumValues?.get(root.enumKey)
         if (root.enumKey !== undefined && !member) return { kind: "gap", reason: "enum-key-not-found" }
-        const items = member ? [member.field, member] : details?.items ?? [...entry.fields.values(), ...entry.keyGroups]
+        const items = member ? [member.field, member]
+          : details?.items ?? [...entry.fields.values(), ...entry.keyGroups, ...entry.currencyBindings]
         const id = root.verificationId
         const verified = id ? protection(buildId, targetDigest, id, checks.get(id), [entry])
           : { kind: "gap" as const, reason: "static-only" }
@@ -301,10 +316,12 @@ export class ApiGraph {
         if (member) basis.push(member.key)
         const part = verifiedPage(items, root.offset, basis, verified, events)
         if (!part) return stale
+        const bindings = part.items.filter(item => "amount" in item)
         return { kind: "model" as const, origin: entry.origin,
           fields: part.items.filter(item => "column" in item),
           keyGroups: part.items.filter(item => "fields" in item),
           ...(details?.enumValues && { enumValues: part.items.filter(item => "key" in item) }),
+          ...(bindings.length && { currencyBindings: bindings }),
           protection: part.protection, ...part.next }
       }
       if ("moduleId" in root) {

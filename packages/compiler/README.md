@@ -130,6 +130,20 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/values/tsconfi
 
 `delta: Field.int64({ nullable: true })` 的非空值为 −2⁶³ 至 2⁶³−1 的整数，TypeScript 使用 `bigint`，JSON 使用规范十进制字符串。零传 `"0"`，空值传 `null`。声明不指定 `nullable` 时要求非空。枚举和长整数当前仅支持可空时默认 `null`，含这两类模型字段的投影暂不生成客户端候选。实际数据的范围和编码由运行时另验。
 
+## 核对精确小数和金额
+
+```sh
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/decimals/tsconfig.json src/main.ts
+```
+
+`DecimalSample` 用 `Field.decimal({ precision: 6, scale: 6 })` 声明普通小数。金额用 `Field.decimal({ precision: 18, scale: 2, currency: "currencyCode" })`，同一模型中的 `currencyCode` 用 `Field.currency()` 声明。两个字段的声明顺序不限。
+
+总位数 `precision` 为 1 至 1000，小数位数 `scale` 为 0 至总位数。整数部分最多占 `precision - scale` 位。两者相等时仍可表示 `"0.000001"` 这样的纯小数。JSON 用固定小数位的十进制字符串，零位时省略小数点。币种用三个大写英文字母。禁止用浮点、特殊值或隐式舍入代替原值。
+
+从 `price` 的投影回查 `amount`，再从 `decimal.currency.fieldId` 找到原币种字段。`span` 指向模型中的币种名字符串。同一行必须投影这个字段，可以另取别名 `unit`。沿外键读取时，金额和币种必须经过同一外键。服务端还须在查询前分别核准两个字段的读取权限。
+
+首批只支持小数和币种字段的读取投影。筛选、排序、金额计算、聚合、写入这些字段以及相应的客户端候选尚未开放。
+
 ## 核对模型的唯一组合与普通索引
 
 ```sh
@@ -196,7 +210,9 @@ target/debug/nowui-compiler diff previous.json candidate.json --evidence evidenc
 
 - `structureChanged` 比较两版已选模型的结构摘要。按永久身份排序，包含所属模块、物理表列、类型、外键目标、默认和约束。源码位置、文件顺序、操作筛选及其他接口变化不参与结构摘要。摘要相同仍须检查 `changes` 中的合同变化。
 - `proposals[].changeIndex` 从 0 开始指向 `changes`，可复查旧值、新值、源码行和受影响的操作。相同身份更改物理名为 `rename`。同一位置换身份为 `sameNameReplacement`，分别保留两个身份和 `conflictingId`。`notInTarget` 只说明本次不可见。停用模块不能据此清表。
-- `constraintTightened` 包括文本长度缩短、整数下限升高及禁止空值。核对存量、所有写入者和处置规则前阻断。复杂转换与归属变更须单独给出规则。当前 IR 没有 Decimal 持久列精度，`unsupported` 明列 `decimalPrecision`，不推断转换结果。
+- `constraintTightened` 包括文本长度缩短、整数下限升高及禁止空值。核对存量、所有写入者和处置规则前阻断。复杂转换与归属变更须单独给出规则。
+- 小数按 `decimal` 中的总位数和小数位数一起比较。整数位或小数位任一减少都算收紧。从 `(18, 2)` 改到 `(19, 4)` 会少一位整数，改到 `(19, 3)` 则放宽范围。两例都改变固定小数位，提议中的 `encodingChanged` 为 `true`。只扩大整数位容量时该标志为 `false`。放宽仍须核对旧读者和回退条件。
+- 金额新增、删除或更换币种绑定时，`currencyFieldId` 按永久身份比较，产生 `currencyBindingChanged`。须核实原币种、存量金额、在途任务和消费者。`unsupported` 中的 `decimalDataPreflight` 表示编译器不扫描实际数据。授权执行方仍须在转换前检查每个原值是否有限、能否无损表示。
 - `uniqueChanged` 和 `indexesChanged` 分别提示核对唯一保护和普通索引。外层组合按集合比较，组内保留字段身份和顺序。唯一组合变化须先核实重复值、旧写入者和实际保护范围。普通索引变化须复核访问成本。这些提议不执行结构变更。
 
 核对资料由获授权的发布方提供，采用一个 JSON 对象。只填写已取得的事实。缺少资料时保留缺口。

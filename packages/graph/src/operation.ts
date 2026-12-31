@@ -2,6 +2,7 @@ import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { count, flag, list, location, record, text } from "./evidence.js"
 import { aggregateQuery, childScope, grouped } from "./grouped.js"
 import { creation } from "./creation.js"
+import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
 import { keyGroups, type KeyGroup } from "./keys.js"
 
 export interface FieldOrigin extends Declaration {
@@ -13,6 +14,7 @@ export interface FieldOrigin extends Declaration {
   nullable: boolean
   references: string | null
   targetKey?: { modelId: string; fieldId: string }
+  decimal?: DecimalSpec
   createDefault?: null | boolean
 }
 
@@ -24,7 +26,7 @@ export interface EnumValue {
 }
 
 interface FieldDetails {
-  items: (FieldOrigin | EnumValue | KeyGroup)[]
+  items: (FieldOrigin | EnumValue | KeyGroup | CurrencyBinding)[]
   enumValues?: Map<string, EnumValue>
 }
 
@@ -68,6 +70,8 @@ export interface ApiUse {
   field: FieldOrigin
   reference?: SourceSpan
   join?: { from: FieldOrigin; to: FieldOrigin }
+  /** 金额投影对应的币种投影路径，不能证明实际取值或授权。 */
+  currencyPaths?: readonly string[]
   /** 一次 whereExists 内共用同一子项，另一次调用可以命中不同子项。 */
   exists?: { index: number; span: SourceSpan; rowModelIds: { parent: string; child: string } }
   conditionIndex?: number
@@ -140,6 +144,8 @@ export function model(value: Record<string, unknown>) {
     if (data.default !== null) {
       field.createDefault = data.default === "null" ? null : flag(record(data.default).boolean)
     }
+    if (field.kind === "decimal") field.decimal = decimalSpec(data.decimal, field.span)
+    else if (data.decimal !== undefined) throw new Error("只有小数字段能声明小数精度和币种来源")
     if (fields.has(field.name) || byId.has(field.id)) throw new Error("模型中的字段名或身份重复")
     fields.set(field.name, field)
     byId.set(field.id, field)
@@ -156,7 +162,12 @@ export function model(value: Record<string, unknown>) {
     for (const { field } of group.fields) required(details.get(field.id)).items.push(group)
     if (group.kind === "partialUnique") required(details.get(group.predicate.field.id)).items.push(group)
   }
-  return { origin, fields, key, byId, details, keyGroups: groups }
+  const bindings = currencyBindings(byId)
+  for (const binding of bindings) {
+    required(details.get(binding.amount.id)).items.push(binding)
+    required(details.get(binding.currency.id)).items.push(binding)
+  }
+  return { origin, fields, key, byId, details, keyGroups: groups, currencyBindings: bindings }
 }
 
 export function required<T>(value: T | undefined): T {
