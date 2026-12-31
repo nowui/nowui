@@ -65,6 +65,9 @@ function modelField(reader: Reader, name: string, node: ts.Node, value: ts.Node)
       return { ...field, kind: "enum", enumValues: enumValues(args[0]!), ...nullableDefault(settings, value) }
     }
     case "Field.int64":
+    case "Field.dateOnly":
+    case "Field.timeOnly":
+    case "Field.localDateTime":
     case "Field.instant": {
       check(args.length <= 1, value, "字段仅支持一组约束")
       const settings = options(args[0], ["nullable", "default"])

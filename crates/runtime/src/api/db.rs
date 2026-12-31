@@ -10,7 +10,7 @@ use tokio_postgres::{
     types::{ToSql, Type},
 };
 
-use super::{Error, Result};
+use super::{Error, Result, calendar, input};
 
 pub const CONNECTIONS: usize = 4;
 
@@ -141,10 +141,14 @@ impl Drop for Lease {
     }
 }
 
-// 查询和写入后的逐项核对共用同一编码。显式指定 UTC，保留六位微秒和 SQL NULL。
+// 查询和写入后的逐项核对共用同一编码。仅瞬时转换为 UTC，保留六位微秒和 SQL NULL。
 pub(super) fn json_value(column: &str, field: &Field) -> String {
     match field.kind {
         FieldKind::Version | FieldKind::Int64 => format!("{column}::text"),
+        FieldKind::DateOnly => format!("to_char({column}::timestamp, 'YYYY-MM-DD')"),
+        // 用距午夜的时间间隔格式化钟点，无需引入当天日期或会话时区。
+        FieldKind::TimeOnly => format!("to_char({column} - TIME '00:00:00', 'HH24:MI:SS.US')"),
+        FieldKind::LocalDateTime => format!(r#"to_char({column}, 'YYYY-MM-DD"T"HH24:MI:SS.US')"#),
         FieldKind::Instant => {
             format!(r#"to_char({column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#)
         }
@@ -211,12 +215,35 @@ impl Bindings {
         self.elements
     }
 
+    // 等值筛选和集合写入使用同一数据库类型。显式空值不能用普通等号比较。
+    pub fn scalar(&mut self, field: &Field, value: Value) -> Result<String> {
+        use Value::{Bool, Number, String};
+        Ok(match (field.kind, value) {
+            (FieldKind::PrimaryKey | FieldKind::Reference, String(s)) => {
+                self.push(input::key(&s)?, Type::UUID)
+            }
+            (FieldKind::Integer | FieldKind::Version, Number(n)) => {
+                self.push(n.as_i64().ok_or(Error::Input)?, Type::INT8)
+            }
+            (FieldKind::Int64, String(s)) => self.push(input::int64(&s)?, Type::INT8),
+            (FieldKind::Boolean, Bool(b)) => self.push(b, Type::BOOL),
+            (FieldKind::Text | FieldKind::Enum, String(s)) => self.push(s, Type::TEXT),
+            (FieldKind::DateOnly, String(s)) => self.push(calendar::date(&s)?, Type::DATE),
+            (FieldKind::TimeOnly, String(s)) => self.push(calendar::clock(&s)?, Type::TIME),
+            (FieldKind::LocalDateTime, String(s)) => {
+                self.push(calendar::local(&s)?, Type::TIMESTAMP)
+            }
+            (FieldKind::Instant, String(s)) => self.push(calendar::instant(&s)?, Type::TIMESTAMPTZ),
+            _ => return Err(Error::Input),
+        })
+    }
+
     pub fn array(&mut self, field: &Field, values: &[&Value]) -> Result<String> {
         Ok(match field.kind {
             FieldKind::PrimaryKey | FieldKind::Reference => {
                 let ids = values
                     .iter()
-                    .map(|v| super::input::key(v.as_str().ok_or(Error::Input)?))
+                    .map(|v| input::key(v.as_str().ok_or(Error::Input)?))
                     .collect::<Result<Vec<_>>>()?;
                 self.push_array(ids, Type::UUID_ARRAY)
             }
@@ -228,12 +255,24 @@ impl Bindings {
                 values.iter().map(|v| v.as_bool()).collect::<Vec<_>>(),
                 Type::BOOL_ARRAY,
             ),
+            FieldKind::DateOnly => self.push_array(
+                parse_strings(field, values, calendar::date)?,
+                Type::DATE_ARRAY,
+            ),
+            FieldKind::TimeOnly => self.push_array(
+                parse_strings(field, values, calendar::clock)?,
+                Type::TIME_ARRAY,
+            ),
+            FieldKind::LocalDateTime => self.push_array(
+                parse_strings(field, values, calendar::local)?,
+                Type::TIMESTAMP_ARRAY,
+            ),
             FieldKind::Instant => self.push_array(
-                parse_strings(field, values, super::input::instant)?,
+                parse_strings(field, values, calendar::instant)?,
                 Type::TIMESTAMPTZ_ARRAY,
             ),
             FieldKind::Int64 => self.push_array(
-                parse_strings(field, values, super::input::int64)?,
+                parse_strings(field, values, input::int64)?,
                 Type::INT8_ARRAY,
             ),
             FieldKind::Text | FieldKind::Enum => self.push_array(
@@ -257,7 +296,7 @@ mod tests {
 
     #[test]
     fn driver_keeps_microseconds_and_real_nulls() {
-        use super::super::input::instant;
+        use super::super::calendar::instant;
         use tokio_postgres::types::FromSql;
 
         let values = vec![

@@ -167,7 +167,24 @@ fields => ({
 
 当前条件只支持本行可空字段严格等于 `null`。组的 `span` 指向整个对象，`predicate` 记录条件字段的永久身份、比较和字段访问的源码位置。条件唯一不能证明全表唯一，不能用作外键目标或 `.one()` 的依据，也不保证查询会选用该索引。
 
-`Field.instant()` 要求非空。`nullable: true` 允许显式写入 `null`。创建时要省略该字段，还需声明 `default: null`。更新时省略可选字段会保留原值。瞬时值按 UTC 传输，保留六位微秒并以 `Z` 结尾。当前不支持非空瞬时默认值，包含瞬时字段或条件唯一模型的操作不生成客户端候选。
+### 日期、钟点、本地日期时间与瞬时
+
+```sh
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/calendar/tsconfig.json src/main.ts
+```
+
+`calendarSampleWebList` 按主键升序取前十条记录。投影中的 `day`、`clock` 和 `local` 分别指向原模型的三个独立字段。应用须在自己的 `package.json` 中声明工程身份与直接依赖。
+
+| 字段工厂 | 计划中的类型 | JSON 字符串格式 | PostgreSQL 目标类型 |
+| --- | --- | --- | --- |
+| `Field.dateOnly()` | `dateOnly` | `YYYY-MM-DD` | `date` |
+| `Field.timeOnly()` | `timeOnly` | `HH:mm:ss.ffffff` | `time` |
+| `Field.localDateTime()` | `localDateTime` | `YYYY-MM-DDTHH:mm:ss.ffffff` | `timestamp` |
+| `Field.instant()` | `instant` | `YYYY-MM-DDTHH:mm:ss.ffffffZ` | `timestamptz` |
+
+只有瞬时使用 UTC。前三种类型不带时区，不能附加偏移或 `Z`。年份限 0001 至 9999，按真实日历检查闰日。钟点精确到六位微秒，拒绝 24 时、闰秒和额外精度。SDK 和运行时检查实际值，编译器保留所声明的类型和每处来源。同一字段从本地日期时间改成瞬时会产生 `conversionRequired`，需要明确的转换规则，不能从部署环境推断时区。
+
+四种字段都默认非空。`nullable: true` 允许显式写入 `null`。创建时要省略该字段，还需声明 `default: null`。更新时省略可选字段会保留原值。当前不支持非空时间默认值，含时间字段的投影和涉及条件唯一模型的操作不生成客户端候选。
 
 ## 核对结构与迁移建议
 

@@ -181,7 +181,12 @@ fn validate_values(field: &Field) -> Result<()> {
     }
     if matches!(
         field.kind,
-        FieldKind::Instant | FieldKind::Int64 | FieldKind::Enum
+        FieldKind::DateOnly
+            | FieldKind::TimeOnly
+            | FieldKind::LocalDateTime
+            | FieldKind::Instant
+            | FieldKind::Int64
+            | FieldKind::Enum
     ) && (field.references.is_some()
         || field.min.is_some()
         || field.max_length.is_some()
@@ -354,6 +359,16 @@ fn definition(field: &Field) -> Result<String> {
                 enum_literals(field.enum_values.iter().map(|v| v.key.as_str()).collect());
             format!(r#"text COLLATE "C" CHECK ({name} IN ({literals}))"#)
         }
+        FieldKind::DateOnly => {
+            format!("date CHECK ({name} BETWEEN DATE '0001-01-01' AND DATE '9999-12-31')")
+        }
+        FieldKind::TimeOnly => {
+            format!("time(6) without time zone CHECK ({name} < TIME '24:00:00')")
+        }
+        FieldKind::LocalDateTime => format!(
+            "timestamp(6) without time zone CHECK ({name} BETWEEN
+                TIMESTAMP '0001-01-01 00:00:00' AND TIMESTAMP '9999-12-31 23:59:59.999999')"
+        ),
         FieldKind::Instant => format!(
             "timestamptz(6) CHECK ({name} >= TIMESTAMPTZ '0001-01-01 00:00:00+00'
                 AND {name} <= TIMESTAMPTZ '9999-12-31 23:59:59.999999+00')"

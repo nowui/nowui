@@ -208,27 +208,7 @@ impl Api {
                 continue;
             };
             let (column, field) = select.column(&filter.field, &grant.filter)?;
-            let param = match input::value(field, raw)? {
-                Value::String(s)
-                    if matches!(field.kind, FieldKind::PrimaryKey | FieldKind::Reference) =>
-                {
-                    select.bindings.push(input::key(&s)?, Type::UUID)
-                }
-                Value::String(s) if field.kind == FieldKind::Instant => {
-                    select.bindings.push(input::instant(&s)?, Type::TIMESTAMPTZ)
-                }
-                Value::String(s) if field.kind == FieldKind::Int64 => {
-                    select.bindings.push(input::int64(&s)?, Type::INT8)
-                }
-                Value::String(s) if matches!(field.kind, FieldKind::Text | FieldKind::Enum) => {
-                    select.bindings.push(s, Type::TEXT)
-                }
-                Value::Bool(b) => select.bindings.push(b, Type::BOOL),
-                Value::Number(n) => select
-                    .bindings
-                    .push(n.as_i64().ok_or(Error::Input)?, Type::INT8),
-                _ => return Err(Error::Input),
-            };
+            let param = select.bindings.scalar(field, input::value(field, raw)?)?;
             select.conditions.push(match filter.operator {
                 Operator::Includes if field.kind == FieldKind::Text => {
                     format!("strpos({column}, {param}) > 0")
