@@ -1092,7 +1092,7 @@ test("组合成员必须绑定到本模型的回调参数，错误精确指向�
     ["primary", source.replace("[[fields.targetId]]", "[[fields.linkId]]"), "[fields.linkId]", /重复相同顺序/],
     ["unique", source.replace("[[fields.targetId]]", "[[fields.sourceId, fields.targetId]]"),
       "[fields.sourceId, fields.targetId]", /重复相同顺序/],
-    ["partial", source.replace("[fields.sourceId, fields.targetId]", conditional), conditional, /条件唯一/],
+    ["partial", source.replace("[fields.sourceId, fields.targetId]", conditional), "row.sourceId === row.targetId", /条件唯一/],
     ["nullable", source.replace("Model({\n", "Model({\n" + nullable).replace("fields.sourceId", "fields.label"),
       "fields.label", /可空字段/],
   ]) {

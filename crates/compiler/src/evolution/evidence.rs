@@ -1,5 +1,5 @@
 //! 由授权方提供一次发布核对的只读资料。匹配只能证明输入相互一致。
-use super::key_groups;
+use super::{PartialUnique, key_groups, partial_unique};
 use nowui_ir::{ApiPlan, KeyGroup, Model};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -53,6 +53,7 @@ struct Protection {
     table: String,
     fields: BTreeMap<String, String>,
     unique: Option<Vec<Vec<String>>>,
+    partial_unique: Option<Vec<PartialUnique>>,
     indexes: Option<Vec<Vec<String>>>,
     #[serde(default)]
     index_differences: Vec<String>,
@@ -65,6 +66,16 @@ fn matches_groups(groups: &[KeyGroup], confirmed: &[Vec<String>]) -> bool {
     let mut actual: Vec<_> = confirmed.iter().map(Vec::as_slice).collect();
     actual.sort_unstable();
     actual.into_iter().eq(key_groups(groups))
+}
+
+fn matches_partial(model: &Model, confirmed: Option<&[PartialUnique]>) -> bool {
+    let expected = partial_unique(model);
+    let Some(keys) = confirmed else {
+        return expected.is_empty();
+    };
+    let mut actual: Vec<_> = keys.iter().collect();
+    actual.sort_unstable();
+    actual.into_iter().eq(&expected)
 }
 
 fn known_index_fields(model: &Model, keys: &[Vec<String>]) -> bool {
@@ -116,6 +127,7 @@ impl Verification {
                     .iter()
                     .any(|f| report.fields.get(&f.id) != Some(&f.column))
                 || !unique
+                || !matches_partial(model, report.partial_unique.as_deref())
                 || !report.new_writes_protected
                 || !report.existing_rows_validated
                 || !report.differences.is_empty()

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use nowui_ir::{Field, FieldKind, MAX_SAFE_INTEGER, Model, SourceSpan};
+use nowui_ir::{Field, FieldKind, KeyPredicate, MAX_SAFE_INTEGER, Model, SourceSpan};
 
 use crate::{Result, error, input};
 
@@ -62,6 +62,9 @@ pub fn check_groups(model: &Model) -> Result<()> {
         .filter(|f| f.kind != FieldKind::Version)
         .map(|f| (&f.id, f))
         .collect();
+    if let Some(group) = model.indexes.iter().find(|g| g.predicate.is_some()) {
+        return Err(error(&group.span, "普通索引不支持条件声明"));
+    }
     // 主键和无条件唯一组合已经提供相同键序的索引。
     let mut seen = HashSet::new();
     if let Some(primary) = model
@@ -69,7 +72,7 @@ pub fn check_groups(model: &Model) -> Result<()> {
         .iter()
         .find(|f| f.kind == FieldKind::PrimaryKey)
     {
-        seen.insert(vec![primary.id.as_str()]);
+        seen.insert((vec![primary.id.as_str()], None));
     }
     for group in model.unique.iter().chain(&model.indexes) {
         if group.fields.is_empty() {
@@ -98,10 +101,26 @@ pub fn check_groups(model: &Model) -> Result<()> {
             }
             members.push(id);
         }
-        if !seen.insert(members) {
+        let predicate = match &group.predicate {
+            None => None,
+            Some(KeyPredicate::IsNull {
+                field_id,
+                field_span,
+                ..
+            }) => {
+                let field = fields
+                    .get(field_id)
+                    .ok_or_else(|| error(field_span, "条件唯一须使用本模型的持久字段"))?;
+                if !field.nullable {
+                    return Err(error(field_span, "条件唯一的空值判断必须引用可空字段"));
+                }
+                Some(field_id.as_str())
+            }
+        };
+        if !seen.insert((members, predicate)) {
             return Err(error(
                 &group.span,
-                "主键、唯一组合和普通索引不能重复相同顺序的字段组合",
+                "相同条件下，主键、唯一组合和普通索引不能重复相同顺序的字段组合",
             )
             .suggest("保留主键和需要的唯一约束，删除同序重复声明。"));
         }
@@ -158,6 +177,12 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                     }) =>
                 {
                     return Err(error(&field.span, "整数下限超出安全范围"));
+                }
+                FieldKind::Instant if !field.nullable || field.default.is_some() => {
+                    return Err(error(
+                        &field.span,
+                        "瞬时字段当前只支持可空且未指定默认值的声明",
+                    ));
                 }
                 FieldKind::Version => return Err(error(&field.span, "version 由系统提供")),
                 _ => {}

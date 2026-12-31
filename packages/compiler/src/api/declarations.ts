@@ -1,4 +1,5 @@
 import * as ts from "typescript/ast"
+import { keyGroups } from "./model-keys.js"
 import { check, fail, location } from "./source.js"
 import { arrow, call, identity, literal, method, object, type Reader } from "./syntax.js"
 
@@ -44,6 +45,12 @@ function modelField(reader: Reader, name: string, node: ts.Node, value: ts.Node)
       const min = options(args[0], ["min"]).get("min")
       check(min === undefined || typeof min === "number", value, "min 必须是安全整数")
       return { ...field, kind: "integer", min }
+    }
+    case "Field.instant": {
+      call(value, 1)
+      const settings = options(args[0], ["nullable"])
+      check(settings.get("nullable") === true, value, "当前仅支持 Field.instant({ nullable: true })")
+      return { ...field, kind: "instant", nullable: true }
     }
     case "Field.boolean": {
       check(args.length <= 1, value, "布尔字段仅支持一组约束")
@@ -116,33 +123,7 @@ export function pageOptions(reader: Reader, invocation: ts.CallExpression) {
   }
 }
 
-function keyGroups(reader: Reader, callback: ts.Node, columns: Map<string, string>) {
-  const { params, body } = arrow(callback, 1)
-  const parameter = reader.bindings.symbol(params[0]!)
-  const options = object(body, ["unique", "indexes"])
-  function groups(kind: "unique" | "indexes") {
-    const list = options.get(kind)?.value
-    if (!list) return []
-    check(ts.isArrayLiteralExpression(list), list, "请直接用数组列出字段组合")
-    return list.elements.map(group => {
-      if (kind === "unique") check(!ts.isObjectLiteralExpression(group), group,
-        "当前尚不支持条件唯一约束", "请保留原有约束语义，不能省略条件改为全表唯一。")
-      check(ts.isArrayLiteralExpression(group) && group.elements.length, group, "每个组合必须是非空字段数组")
-      const fields = group.elements.map(member => {
-        check(ts.isPropertyAccessExpression(member) && !member.questionDotToken &&
-          ts.isIdentifier(member.expression) && reader.bindings.symbol(member.expression) === parameter,
-          member, "组合成员必须直接读取本模型回调参数的字段")
-        const fieldId = columns.get(reader.bindings.symbol(member.name))
-        check(fieldId, member, "组合成员没有绑定到本模型的持久字段")
-        return { fieldId, span: location(member) }
-      })
-      return { fields, span: location(group) }
-    })
-  }
-  return { unique: groups("unique"), indexes: groups("indexes") }
-}
-
-export function readClass(reader: Reader, node: ts.ClassDeclaration) {
+export async function readClass(reader: Reader, node: ts.ClassDeclaration) {
   const clause = node.heritageClauses?.[0]
   check(node.name && node.members.length === 0 && !node.typeParameters &&
     node.heritageClauses?.length === 1 && clause?.token === ts.SyntaxKind.ExtendsKeyword &&
@@ -169,7 +150,7 @@ export function readClass(reader: Reader, node: ts.ClassDeclaration) {
       }
       return field
     })
-    const groups = constraints ? keyGroups(reader, constraints, columns) : { unique: [], indexes: [] }
+    const groups = constraints ? await keyGroups(reader, constraints, columns) : { unique: [], indexes: [] }
     return { kind: "model" as const, model: { id: identity(node), name, span, fields, ...groups } }
   }
   check(["Request", "Request.page", "Response"].includes(factory), base, "未知合同类型")

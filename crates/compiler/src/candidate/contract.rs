@@ -92,6 +92,13 @@ fn key_name<'a>(model: &Model, key: &'a Assignment) -> Result<&'a str, String> {
     Ok(&key.input)
 }
 
+fn check_model(model: &Model) -> Result<(), String> {
+    if model.unique.iter().any(|group| group.predicate.is_some()) {
+        return Err("含条件唯一约束的模型尚未核准客户端交付".into());
+    }
+    Ok(())
+}
+
 fn text_length(field: &nowui_ir::Field) -> Result<u32, String> {
     field
         .max_length
@@ -143,6 +150,7 @@ fn fields<'a, 'm>(
                 }
             }
             FieldKind::Version if !nullable => Value::Version { nullable },
+            FieldKind::Instant => return Err("瞬时字段尚未核准客户端交付".into()),
             _ => return Err("尚不支持此输出字段类型".into()),
         };
         fields.push(Field { name, value });
@@ -168,6 +176,7 @@ pub(super) fn bounded<'a>(
         .iter()
         .find(|m| &m.module_id == provider && m.name == query.model)
         .ok_or("查询模型来源与实际提供方不符")?;
+    check_model(model)?;
     let (input, max_items) = match &query.bound {
         ReadBound::One { key } => (
             Input::Uuid {

@@ -119,11 +119,16 @@ fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
             true,
             "核实停用、移动、拆分及历史消费者，单独审批旧数据的保留与清退。",
         ),
-        "presence" if change.entity == "model" && after.get("unique").is_some() => (
-            "newInTarget",
-            true,
-            "核实历史归属、重复组合和旧写入者。新写入保护和存量合规须在目标库分别验证。",
-        ),
+        "presence"
+            if change.entity == "model"
+                && (after.get("unique").is_some() || after.get("partialUnique").is_some()) =>
+        {
+            (
+                "newInTarget",
+                true,
+                "核实历史归属、重复组合和旧写入者。新写入保护和存量合规须在目标库分别验证。",
+            )
+        }
         "presence"
             if change.entity == "field"
                 && after["nullable"] == false
@@ -149,6 +154,11 @@ fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
             "uniqueChanged",
             true,
             "按前后字段身份和键序核实重复组合、旧写入者及额外误拒。在目标库验证唯一保护和存量合规，撤除保护须另行授权。",
+        ),
+        "partialUnique" => (
+            "partialUniqueChanged",
+            true,
+            "按本模型键序和条件字段身份核对参与行、历史重复及旧写入者。分别验证条件覆盖、写入保护与存量合规，禁止推为全表唯一。",
         ),
         "indexes" => (
             "indexesChanged",

@@ -121,6 +121,7 @@ pub(in crate::candidate) fn page<'a>(
         .iter()
         .find(|m| m.name == query.model && m.module_id == op.module_id)
         .ok_or("找不到分页所属模型")?;
+    super::check_model(base)?;
     let page = &query.page;
     if !(1..=100).contains(&page.max_page_size)
         || !(1..=page.max_page_size).contains(&page.default_page_size)
