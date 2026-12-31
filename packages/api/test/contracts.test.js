@@ -26,6 +26,42 @@ test("关系延迟绑定，字段收紧不改变创建默认值，系统字段�
   assert.throws(() => Model({ key: Field.primaryKey(), price: Field.decimal({ precision: 3, scale: 1, currency: "code" }) }), TypeError)
 })
 
+test("整数与布尔默认值须符合可空性、类型和范围，缺项不触发补值", () => {
+  const adjustment = Field.integer({ min: -8, max: 12, nullable: true, default: 0 })
+  const reviewed = Field.boolean({ nullable: true, default: false })
+  assert.equal(Field.integer({ nullable: true }).hasDefault, false)
+  assert.equal(Field.integer({ nullable: true, default: null }).hasDefault, true)
+  assert.equal(adjustment.rule.default, 0)
+  assert.equal(reviewed.rule.default, false)
+  for (const options of [
+    { min: 1, max: 0 }, { min: Number.MIN_SAFE_INTEGER - 1 }, { max: Number.MAX_SAFE_INTEGER + 1 },
+    { max: undefined }, { min: 0.5 }
+  ]) assert.throws(() => Field.integer(options), RangeError)
+  for (const value of [-9, 13, null, false, 1.5]) {
+    assert.throws(() => Field.integer({ min: -8, max: 12, default: value }), TypeError)
+  }
+  for (const value of [0, "false", null]) assert.throws(() => Field.boolean({ default: value }), TypeError)
+  assert.throws(() => Field.boolean({ nullable: "false", default: null }), TypeError)
+
+  const query = api.query({
+    request: Request({ adjustment: adjustment.optional(), reviewed: reviewed.optional() }),
+    response: Response({ adjustment, reviewed }), execute: unexpected
+  })
+  assert.equal(query.encodeInput({}), "{}")
+  assert.throws(() => query.decodeOutput("{}"), /缺少/)
+  for (const [number, flag] of [[-8, true], [12, false], [0, false], [null, null]]) {
+    const row = { adjustment: number, reviewed: flag }
+    const raw = query.encodeInput(row)
+    assert.equal(raw, JSON.stringify(row))
+    assert.deepEqual({ ...query.decodeOutput(raw) }, row)
+  }
+  for (const [number, flag] of [[-9, false], [13, true], [0, 0], [null, "false"]]) {
+    const row = { adjustment: number, reviewed: flag }
+    assert.throws(() => query.encodeInput(row), TypeError)
+    assert.throws(() => query.decodeOutput(JSON.stringify(row)), TypeError)
+  }
+})
+
 test("枚举键必须是完整的非空文本，保留原有 Unicode 和大小写", () => {
   for (const values of [[], [""], ["a", "a"], ["a", , "b"], ["a\0b"], ["\ud800"], ["\udfff"]]) {
     assert.throws(() => Field.enum(values), TypeError)
@@ -102,6 +138,8 @@ test("精确值无损往返，传输只接受唯一编码，整数保留原始�
   for (const invalid of [
     body.replace("1.20", "1.2"), body.replace("1.20", "01.20"),
     body.replace(".000001Z", ".1Z"), body.replace("-922", "-0922"),
+    body.replace('"rank":1', '"rank":9007199254740990.1'),
+    body.replace('"rank":1', '"rank":1e-400'),
     body.replace('"rank":1', '"rank":1.0000000000000001'),
     body.replace('"rank":1', '"rank":1,"\\u0072ank":2')
   ]) assert.throws(() => read.decodeOutput(invalid), TypeError)

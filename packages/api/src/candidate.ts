@@ -88,11 +88,18 @@ function fieldOf(value: unknown): Field {
     return { name, kind, nullable, maxLength: integer(value.maxLength, "maxLength", 1) }
   }
   if (kind === "integer") {
+    const min = integer(value.min, "min")
+    if (Object.hasOwn(value, "max")) {
+      exact(value, ...common, "min", "max")
+      const max = integer(value.max, "max", min)
+      check(max < Number.MAX_SAFE_INTEGER, "安全整数上界应省略 max")
+      return { name, kind, nullable, min, max }
+    }
     exact(value, ...common, "min")
-    return { name, kind, nullable, min: integer(value.min, "min") }
+    return { name, kind, nullable, min }
   }
   exact(value, ...common)
-  check(kind === "uuid" || kind === "version", "不支持此字段类型")
+  check(kind === "uuid" || kind === "version" || kind === "boolean", "不支持此字段类型")
   return { name, kind, nullable }
 }
 
