@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { errors, type Field, type Input, type Output } from "./client.js"
+import { errors, type Field, type Filter, type Input, type Output, type Page } from "./client.js"
 import { maxBytes, parseBody } from "./json.js"
 import { integer } from "./wire.js"
 
@@ -28,9 +28,40 @@ function nameOf(value: unknown) {
   return value
 }
 
+function filterOf(value: unknown): Filter {
+  object(value)
+  const name = nameOf(value.name)
+  const { kind, nullable, optional } = value
+  check(optional === true && nullable === false, "当前分页筛选只接受可省略且不可空的字段")
+  if (kind === "boolean") {
+    exact(value, "name", "kind", "optional", "nullable")
+    return { name, kind, nullable, optional }
+  }
+  check(kind === "text", "不支持此筛选类型")
+  exact(value, "name", "kind", "optional", "nullable", "maxLength")
+  return { name, kind, nullable, optional, maxLength: integer(value.maxLength, "maxLength", 1) }
+}
+
+function pageOf(value: Record<string, unknown>): Page {
+  exact(value, "kind", "minPageIndex", "defaultPageIndex", "maxPageIndex", "minPageSize",
+    "defaultPageSize", "maxPageSize", "maxOffset", "fields")
+  const { minPageIndex, defaultPageIndex, maxPageIndex, minPageSize, maxOffset } = value
+  check(minPageIndex === 1 && defaultPageIndex === 1 && maxPageIndex === Number.MAX_SAFE_INTEGER &&
+    minPageSize === 1 && maxOffset === 100000, "分页边界与当前协议不符")
+  const maxPageSize = integer(value.maxPageSize, "maxPageSize", 1, 100)
+  const defaultPageSize = integer(value.defaultPageSize, "defaultPageSize", 1, maxPageSize)
+  check(Array.isArray(value.fields) && value.fields.length <= 62, "筛选字段数无效")
+  const fields = value.fields.map(filterOf)
+  const names = ["pageIndex", "pageSize", ...fields.map(field => field.name)]
+  check(new Set(names).size === names.length, "分页输入字段重复")
+  return { kind: "page", minPageIndex, defaultPageIndex, maxPageIndex, minPageSize,
+    defaultPageSize, maxPageSize, maxOffset, fields }
+}
+
 function inputOf(value: unknown): Input {
   object(value)
   const { kind } = value
+  if (kind === "page") return pageOf(value)
   if (kind === "none") {
     exact(value, "kind")
     return { kind }
@@ -72,6 +103,17 @@ function outputOf(value: unknown, input: Input): Output {
   check(Array.isArray(value.fields) && value.fields.length > 0 && value.fields.length <= 64, "输出字段数无效")
   const fields = value.fields.map(fieldOf)
   check(new Set(fields.map(field => field.name)).size === fields.length, "输出字段重复")
+  if (input.kind === "page") {
+    exact(value, "kind", "name", "maxItems", "fields", "total")
+    check(kind === "page" && name === "list" && value.maxItems === input.maxPageSize, "分页结果形状或上限不符")
+    object(value.total)
+    exact(value.total, "kind", "name", "nullable", "min")
+    const total = value.total
+    check(total.kind === "int64" && total.name === "total" && total.nullable === false && total.min === "0",
+      "分页总数必须是非负长整数")
+    return { kind, name, fields, maxItems: input.maxPageSize,
+      total: { kind: total.kind, name: total.name, nullable: total.nullable, min: total.min } }
+  }
   if (input.kind === "uuid") {
     exact(value, "kind", "name", "fields")
     check(kind === "nullableObject", "单键读取需要可空对象")
@@ -87,7 +129,7 @@ function outputOf(value: unknown, input: Input): Output {
 function operationOf(value: unknown) {
   object(value)
   exact(value, "operationId", "name", "kind", "input", "output", "errors")
-  check(value.kind === "query", "只接受有界读取候选")
+  check(value.kind === "query", "只接受已支持的读取候选")
   const name = nameOf(value.name)
   check(!["request", "InputOf", "OutputOf", "ErrorOf", "isApiError", "default", "then"].includes(name),
     "操作名称与公开入口冲突")
