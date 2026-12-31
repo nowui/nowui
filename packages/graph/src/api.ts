@@ -2,6 +2,7 @@ import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { count, list, record, text } from "./evidence.js"
+import { explain } from "./explain.js"
 import { consumers } from "./grouped.js"
 import { maxRoots, page, spanKey, type Page } from "./locations.js"
 import { model, operation, required, type ApiUse, type FieldOrigin, type OperationOrigin } from "./operation.js"
@@ -15,6 +16,7 @@ export interface ApiQuery {
   candidate?: CandidateRoot
   roots: readonly ((
     | { operationId: string; traceId?: string; inputPath?: readonly number[] }
+    | { operationId: string; sampleId: string; verificationId: string }
     | { serviceId: string }
     | { moduleId: string }
     | { modelId: string; verificationId?: string }
@@ -50,6 +52,9 @@ function verifiedPage<T>(items: T[], offset: string | undefined, basis: unknown[
 }
 type ApiResult =
   | { kind: "gap"; reason: string }
+  | (Page & Extract<ReturnType<typeof explain>, { kind: "explain" }> & {
+      origin: OperationOrigin; protection: Verification
+    })
   | { kind: "declaration"; membership: Membership; execution: { kind: "gap"; reason: string } }
   | (Page & { kind: "module"; module: Membership["group"]["module"]; sites: AssemblySite[] })
   | (Page & { kind: "sites"; sites: Site[] })
@@ -189,21 +194,30 @@ export class ApiGraph {
     }
   }
 
-  query({ revision, buildId, targetDigest, roots, candidate }: ApiQuery, traces: Iterable<unknown> = [], reports: Iterable<unknown> = []) {
+  query({ revision, buildId, targetDigest, roots, candidate }: ApiQuery, traces: Iterable<unknown> = [],
+    reports: Iterable<unknown> = [], samples: Iterable<unknown> = []) {
     if (!Array.isArray(roots) || !roots.length || roots.length > maxRoots) {
       throw new RangeError(`一次查询需要 1 到 ${maxRoots} 个起点`)
     }
     const wanted = new Set<string>()
+    const sampleIds = new Set<string>()
     const verifications = new Set<string>()
     if (text(revision) === this.#revision && text(buildId) === this.#buildId) {
       for (const root of roots) {
-        if ((this.#candidate || candidate !== undefined) && (!("operationId" in root) || "traceId" in root)) {
+        if ((this.#candidate || candidate !== undefined) &&
+          (!("operationId" in root) || "traceId" in root || "sampleId" in root)) {
           throw new Error("候选查询只按根操作追溯静态来源，执行记录请独立核对")
         }
         const keys = ["operationId", "serviceId", "span", "moduleId", "modelId"]
         if (keys.filter(key => key in root).length !== 1) throw new Error("请指定一个操作、Service、模型、包或源码位置")
         if ("traceId" in root && !("operationId" in root)) throw new Error("核对追踪号需要根操作身份")
-        if ("verificationId" in root && !("modelId" in root)) throw new Error("单独查询核对报告需要模型身份")
+        if ("sampleId" in root) {
+          if (!("operationId" in root) || "traceId" in root || "inputPath" in root) {
+            throw new Error("独立采样需要根操作，不能同时指定请求追踪号或原项")
+          }
+          sampleIds.add(text(root.sampleId))
+          verifications.add(text(root.verificationId))
+        } else if ("verificationId" in root && !("modelId" in root)) throw new Error("单独查询核对报告需要模型身份")
         if ("inputPath" in root && (!("traceId" in root) || !Array.isArray(root.inputPath) ||
           root.inputPath.length < 1 || root.inputPath.length > 2 ||
           root.inputPath.some((i: unknown) => typeof i !== "number" || !Number.isSafeInteger(i) || i < 0))) {
@@ -214,6 +228,7 @@ export class ApiGraph {
       }
     }
     const records = collectRecords("traceId", wanted, traces)
+    const observations = collectRecords("sampleId", sampleIds, samples)
     for (const trace of records.values()) {
       if (trace?.buildId === buildId && typeof trace.verificationId === "string") verifications.add(trace.verificationId)
     }
@@ -267,6 +282,17 @@ export class ApiGraph {
         return { kind: "declaration" as const, membership, execution: { kind: "gap" as const, reason: "not-selected" } }
       }
       const entry = required(this.#operations.get(root.operationId))
+      if ("sampleId" in root) {
+        const { sampleId, verificationId, operationId } = root
+        const sample = explain(entry, buildId, sampleId, verificationId, observations.get(sampleId))
+        if (sample.kind === "gap") return sample
+        const verified = protection(buildId, targetDigest, verificationId, checks.get(verificationId),
+          required(this.#dependencies.get(operationId)), { operationId, sample: true })
+        const part = verifiedPage(sample.nodes, root.offset, [revision, buildId, operationId, targetDigest, sample],
+          verified, events)
+        if (!part) return stale
+        return { ...sample, origin: entry.origin, nodes: part.items, protection: part.protection, ...part.next }
+      }
       const observed = root.traceId
         ? execution(entry, buildId, records.get(root.traceId), root.inputPath)
         : { kind: "gap" as const, reason: "no-trace-requested" }

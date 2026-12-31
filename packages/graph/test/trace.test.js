@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { protection, reportsOnly } from "../dist/protection.js"
 import { inputPaths, writeColumns, writeItem } from "../dist/write-trace.js"
 import { collectRecords, execution } from "../dist/trace.js"
+import { explain } from "../dist/explain.js"
 
 // 仅验证记录核对规则。合成反例不能作为数据库执行或性能证据。
 const target = {
@@ -22,6 +23,78 @@ const rollback = {
     { kind: "update", columns: ["title"], inputIndexes: [1], matchedIndexes: [] },
   ],
 }
+
+test("独立预览采样分开准备读取与目标节点，不转交原计划或补造计数", () => {
+  const query = {
+    origin: { id: "op", kind: "groupedQuery", execute: "page" },
+    grouped: { aggregate: { span: "sum" }, preview: { span: "preview" } },
+    uses: [
+      { role: "read", field: { name: "id" }, stages: ["parentPage"], path: "page" },
+      { role: "aggregate", field: { name: "amount" }, stages: ["groupTotals"], path: "sum" },
+      { role: "read", field: { name: "title" }, stages: ["groupPreview"], path: "preview" },
+      { role: "filter", path: "predicate" },
+    ],
+  }
+  const read = (kind, column) => ({
+    kind, columns: [column], inputIndexes: [], matchedIndexes: [], conditionIndexes: [0],
+    parameterCount: 3, bindingElementCount: 12,
+  })
+  const preparation = [
+    { ...read("parentPage", "id"), rowCount: 2 }, { ...read("groupTotals", "amount"), rowCount: 2 },
+  ]
+  const root = {
+    "Node Type": "Incremental Sort", "Actual Rows": 4, "Actual Loops": 1, "Sort Key": ["private"],
+    "Full-sort Groups": {
+      "Group Count": 2, "Sort Methods Used": ["quicksort", "private"],
+      "Sort Space Memory": { "Average Sort Space Used": 10, "Peak Sort Space Used": 12 },
+    },
+    Plans: [{ "Node Type": "Sort", "Sort Method": "external merge", "Sort Space Type": "Disk",
+      "Sort Space Used": 20, "Temp Read Blocks": 0, Filter: "private" }],
+  }
+  const plans = [{ statement: read("groupPreview", "title"), root }]
+  const sample = {
+    kind: "explain", buildId: "build", operationId: "op", verificationId: "v", sampleId: "s", inputCount: 1,
+    analyzed: true, plans, preparation, preparationSqlCount: 2, preparationDriverCallCount: 2, explainSqlCount: 1,
+  }
+  const check = changes => explain(query, "build", "s", "v", { ...sample, ...changes })
+  const result = check()
+  assert.equal(result.kind, "explain")
+  assert.equal(result.explainDriverCallCount, null)
+  assert.deepEqual(result.preparation.map(s => s.execute), ["page", "sum"])
+  assert.equal(result.plans[0].execute, "preview")
+  assert.equal(result.plans[0].rowCount, null)
+  assert.equal(result.nodes[1].parentIndex, 0)
+  assert.equal(result.nodes[1].metrics["Sort Space Used"], 20)
+  assert.equal(result.nodes[1].metrics["Temp Read Blocks"], 0)
+  assert.equal(result.nodes[1].metrics["Temp Written Blocks"], null)
+  assert.equal(result.nodes[0].metrics["Full-sort Groups"]["Sort Space Memory"]["Peak Sort Space Used"], 12)
+  assert.ok(!JSON.stringify(result).includes("private"))
+  assert.equal(check({ verificationId: "other" }).reason, "sample-verification-mismatch")
+  assert.equal(check({ buildId: "other" }).reason, "sample-mismatch")
+  assert.equal(check({ preparation: [...preparation].reverse() }).reason, "read-stage-mismatch")
+  assert.equal(check({ explainSqlCount: 2 }).reason, "sample-count-mismatch")
+  root.Plans = Array(256).fill({ "Node Type": "Result" })
+  assert.equal(check().reason, "invalid-sample")
+})
+
+test("更新只交付各组估算，冲突、漏项和混入命中证据均不可采信", () => {
+  const sample = {
+    kind: "explain", buildId: "build", operationId: "op", verificationId: "v", sampleId: "s", inputCount: 3,
+    analyzed: false, preparation: [], plans: rollback.statements.map(s => ({
+      statement: { ...s, matchedIndexes: [] }, root: { "Node Type": "ModifyTable", "Plan Rows": 1, "Total Cost": 5.3 },
+    })),
+  }
+  const check = () => explain(target, "build", "s", "v", sample)
+  assert.deepEqual(check().plans.map(plan => plan.paths), [["action.set[1]"], ["action.set[0]"]])
+  assert.equal(check().nodes[0].metrics["Actual Rows"], null)
+  assert.equal(execution(target, "build", { ...rollback, ...sample }).reason, "trace-mismatch")
+  sample.plans[1].root["Actual Rows"] = 1
+  assert.equal(check().reason, "invalid-sample")
+  sample.plans.pop()
+  assert.equal(check().reason, "incomplete-estimate")
+  sample.plans[0].statement.matchedIndexes.push(0)
+  assert.equal(check().reason, "sample-result-conflict")
+})
 
 test("拒绝串用父子下标、错列及漏项，未发出的组与已命中后回滚分开", () => {
   const bounds = { minItems: 0, maxItems: 5 }
