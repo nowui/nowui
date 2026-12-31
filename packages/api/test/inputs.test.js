@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { api, db, Field, Model, Request, Response } from "@nowui/api"
+import { api, application, db, Field, Model, Request, Response } from "@nowui/api"
 
 class RecordModel extends Model({
   recordId: Field.primaryKey(),
@@ -83,4 +83,15 @@ test("请求体预算计入 UTF-8 编码和 JSON 转义后的字节数", () => {
   const find = api.query({ request: Search, response: Response.page(Result), execute: mustNotRun })
   assert.throws(() => find.encodeInput({ term: "汉".repeat(90000) }), /256 KiB/)
   assert.throws(() => find.encodeInput({ term: "\n".repeat(140000) }), /256 KiB/)
+})
+
+test("模块导出不自动装配，完整选用保持成员顺序，拒绝重复", () => {
+  const actions = api.operations([list, save])
+  assert.deepEqual(application({ operations: [] }).operations, [])
+  const selected = application({ operations: [actions] })
+  assert.deepEqual(selected.operations[0].members, [list, save])
+  assert.throws(() => api.operations([]), TypeError)
+  assert.throws(() => api.operations([list, list]), TypeError)
+  assert.throws(() => application({ operations: [{ ...actions }] }), TypeError)
+  assert.throws(() => application({ operations: [actions, actions] }), TypeError)
 })

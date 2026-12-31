@@ -33,9 +33,45 @@ function command<Input extends Request>(definition: {
   })
 }
 
-export const api = Object.freeze({ query, command })
-
 type Operation = ReturnType<typeof query> | ReturnType<typeof command>
+type Members = readonly [Operation, ...Operation[]]
+
+export class OperationGroup<Items extends Members = Members> {
+  readonly #members: Readonly<Items>
+
+  constructor(items: Items) {
+    if (!items.length || new Set(items).size !== items.length) {
+      throw new TypeError("操作集合必须非空且成员不能重复")
+    }
+    this.#members = Object.freeze(items)
+    Object.freeze(this)
+  }
+
+  get members(): Readonly<Items> {
+    return this.#members
+  }
+}
+
+function operations<const Items extends Members>(items: Items): OperationGroup<Items> {
+  return new OperationGroup(items)
+}
+
+export const api = Object.freeze({ query, command, operations })
+
+type Selection = readonly [] | readonly [OperationGroup, ...OperationGroup[]]
+
+export function application<const Groups extends Selection>(input: { operations: Groups }) {
+  const selected = new Set<Operation>()
+  for (const group of input.operations) {
+    if (!(group instanceof OperationGroup)) throw new TypeError("应用只能选用模块公开的操作集合")
+    for (const member of group.members) {
+      if (selected.has(member)) throw new TypeError("同一操作只能选用一次")
+      selected.add(member)
+    }
+  }
+  return Object.freeze({ operations: Object.freeze(input.operations) })
+}
+
 type PageInput<T> = Omit<T, "pageIndex" | "pageSize"> & {
   readonly pageIndex?: number
   readonly pageSize?: number
