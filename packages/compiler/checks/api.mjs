@@ -326,6 +326,7 @@ test("独立写入入口按原项绑定父键、子项和可选列，删除同�
   assert.deepEqual(create.child.values.map(v => [v.input, v.field, v.optional]), [
     ["name", "itemName", false], ["quantity", "quantity", false],
     ["enabled", "enabled", true], ["memo", "memo", true],
+    ["adjustment", "adjustment", true], ["reviewed", "reviewed", true],
   ])
   assert.deepEqual([deletion.key.field, deletion.version.field], ["itemId", "version"])
 
@@ -884,6 +885,7 @@ test("无筛选分页拒绝空请求类，关联谓词必须可判定，必需�
   assert.match(empty.suggestion, /request: Request\.page\(\{\}\)/)
   reject(source.replace(" && ", " || "), "||", /逻辑与/)
   reject(source.replace("quantity > 0", "quantity > 1e-400"), "1e-400", /十进制整数/)
+  reject(source.replace("item.enabled", "item.reviewed === true"), "item.reviewed === true", /非空布尔/)
   reject(source.replace("return item.enabled", "db.update\n  return item.enabled"), "db.update", /间接使用/)
   writeFileSync(file, source.replace("Request.page({})", "Request.page({}, { defaultPageSize: 5, maxPageSize: 8 })"))
   const { page } = plan(project).operations[0].action
@@ -964,6 +966,7 @@ test("分组限量在编辑时拒绝同形的其他投影、不稳定排序和�
     ["key", source.replace("groupId: Item.fields.groupId", "groupId: Item.fields.itemId"), "itemId"],
     ["extra", source.replace("itemCount:", "name: Item.fields.itemName, itemCount:"), "name: Item.fields.itemName"],
     ["version", source.replace("Item.fields.quantity", "Item.fields.version"), "Item.fields.version"],
+    ["nullable-source", source.replace("Item.fields.quantity", "Item.fields.adjustment"), "adjustment"],
     ["nullable", source.replace("quantity)", "quantity, { nullable: true })"),
       "Field.sum(Item.fields.quantity, { nullable: true })"],
     ["limit", source.replace("limit(10)", "limit(101)"), "101"],
@@ -1181,6 +1184,111 @@ test("有效整数边界用于结构和候选比较，安全端点与缺省等�
   assert.deepEqual(delivery.changes[0].after.output.fields[2], {
     name: "quantity", kind: "integer", nullable: false, min: Number.MIN_SAFE_INTEGER, max: 4294967296,
   })
+})
+
+test("可空整数和布尔列保留零、假和显式空默认，更新不继承创建默认", t => {
+  const copy = copyProject(t, ["apps/writes"])
+  const project = join(copy, "apps/writes")
+  const original = plan(copy)
+  const writes = plan(project)
+  const item = original.models.find(m => m.name === "Item")
+  const file = resolve(copy, item.span.file)
+  const source = readFileSync(file, "utf8")
+  const adjustment = item.fields.find(f => f.name === "adjustment")
+  const reviewed = item.fields.find(f => f.name === "reviewed")
+  assert.deepEqual([adjustment.min, adjustment.max], [-8, 12])
+  assert.equal(reviewed.max, undefined)
+  const update = original.operations.find(op => op.name === "itemWebUpdate")
+  const command = readFileSync(resolve(copy, update.span.file), "utf8")
+  for (const [field, expected] of [[adjustment, { integer: 0 }], [reviewed, { boolean: false }]]) {
+    assert.equal(field.nullable, true)
+    assert.deepEqual(field.default, expected)
+    const declaration = source.slice(field.span.start, field.span.end)
+    assert.ok(declaration.startsWith(field.name + ": Field." + field.kind))
+    const assignment = update.action.set.find(a => a.field === field.name)
+    assert.equal(assignment.input, field.name)
+    assert.equal(command.slice(assignment.inputSpan.start, assignment.inputSpan.end), "item." + field.name)
+  }
+  const nulls = source.replace("default: 0", "default: null").replace("default: false", "default: null")
+  writeFileSync(file, nulls)
+  const create = writes.operations.find(op => op.action.kind === "create")
+  const delta = changes(copy, writes, plan(project))
+  assert.deepEqual(delta.map(c => c.id).sort(), [adjustment.id, reviewed.id].sort())
+  for (const change of delta) {
+    assert.equal(change.aspect, "default")
+    assert.equal(change.after, "null")
+    assert.deepEqual(change.operationIds, [create.id])
+  }
+  const noDefault = source.replace(", default: 0", "").replace(", default: false", "")
+  writeFileSync(file, noDefault)
+  const main = plan(copy)
+  assert.deepEqual(main.operations.find(op => op.id === update.id).action, update.action)
+  const noDefaults = changes(copy, original, main)
+  assert.equal(noDefaults.length, 2)
+  assert.ok(noDefaults.every(c => c.aspect === "default" && c.after === null && !c.operationIds.length))
+  const [error] = failure(project, "source").diagnostics
+  assert.match(error.span.file, /group\/create\.ts|group\/request\/create\.ts/)
+})
+
+test("新增投影按原字段交付整数和布尔值域，旧批准范围不得自动扩大", t => {
+  const copy = copyProject(t, ["apps/reads"])
+  const project = join(copy, "apps/reads")
+  const file = join(copy, "modules/inventory/api/web/item/response/read.ts")
+  const source = readFileSync(file, "utf8")
+  const added = "  delta: Item.fields.adjustment,\n  checked: Item.fields.reviewed,\n"
+  writeFileSync(file, source.replace("  version:", added + "  version:"))
+  const revised = plan(project)
+  candidate(t, revised, approval(revised, [top]), /批准范围/)
+  const selection = { ...top, output: [...list, "list.delta", "list.checked"] }
+  const scope = approval(revised, [selection])
+  const [op] = candidate(t, revised, scope).operations
+  assert.deepEqual(op.output.fields.slice(3, 5), [
+    { name: "delta", kind: "integer", nullable: true, min: -8, max: 12 },
+    { name: "checked", kind: "boolean", nullable: true },
+  ])
+  const model = join(copy, "modules/inventory/model/item.ts")
+  writeFileSync(model, readFileSync(model, "utf8").replace("default: false", "default: true"))
+  const after = plan(project)
+  assert.deepEqual(compareScopes(copy, revised, after, scope, approval(after, [selection])).changes, [])
+  const sorted = join(copy, "modules/inventory/api/web/item/top.ts")
+  writeFileSync(sorted, readFileSync(sorted, "utf8").replace("row.quantity", "row.adjustment"))
+  const [error] = failure(project, "source").diagnostics
+  assert.equal(resolve(project, error.span.file), sorted)
+  assert.match(error.message, /非空/)
+})
+
+test("只把默认值变化追到可能省略该列的创建，包括未列入 values 的列", t => {
+  const copy = copyProject(t, ["apps/writes"])
+  const project = join(copy, "apps/writes")
+  const inventory = join(copy, "modules/inventory")
+  const model = join(inventory, "model/item.ts")
+  const source = readFileSync(model, "utf8")
+  const before = plan(project)
+  const item = before.models.find(m => m.name === "Item")
+  const enabled = item.fields.find(f => f.name === "enabled").id
+  const quantity = item.fields.find(f => f.name === "quantity").id
+  const changed = source.replace("default: true", "default: false").replace("min: 0", "min: 0, default: 0")
+  function defaults(app) {
+    writeFileSync(model, source)
+    const original = plan(app)
+    writeFileSync(model, changed)
+    const result = compare(copy, original, plan(app))
+    assert.deepEqual(result.migration.proposals.map(p => p.kind), ["defaultChanged", "defaultChanged"])
+    return new Map(result.changes.map(c => [c.id, c.operationIds]))
+  }
+  // quantity 始终必传。enabled 可选，调用者省略时才会使用默认值。
+  const create = before.operations.find(op => op.action.kind === "create")
+  const explicit = defaults(project)
+  assert.deepEqual(explicit.get(quantity), [])
+  assert.deepEqual(explicit.get(enabled), [create.id])
+  for (const path of ["api/web/group/request/create.ts", "api/web/group/create.ts"]) {
+    const file = join(inventory, path)
+    writeFileSync(file, readFileSync(file, "utf8").replace(/^ +enabled: .*\n/m, ""))
+  }
+  assert.deepEqual(defaults(project).get(enabled), [create.id])
+  const main = defaults(copy)
+  assert.deepEqual(main.get(quantity), [])
+  assert.deepEqual(main.get(enabled), [])
 })
 
 test("每个模型保留三列系统字段，结构差异按实际创建和更新职责标明受影响的操作", t => {
