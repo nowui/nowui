@@ -35,7 +35,8 @@ interface SymbolEntry {
 }
 
 function spanKey({ file, start, end }: SourceSpan): string {
-  if (!file || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start) {
+  if (typeof file !== "string" || !file || !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) || start < 0 || end <= start) {
     throw new RangeError("源码位置须包含文件和有效的左闭右开区间")
   }
   return `${file}:${start}:${end}`
@@ -47,7 +48,10 @@ function copySpan({ file, start, end }: SourceSpan): SourceSpan {
 }
 
 function buildIndex(facts: SourceFacts) {
-  if (!facts.revision) throw new Error("缺少源码版本")
+  if (typeof facts.revision !== "string" || !facts.revision.trim()) throw new Error("缺少源码版本")
+  if (!Array.isArray(facts.declarations) || !Array.isArray(facts.references)) {
+    throw new TypeError("编译事实缺少声明或引用数组")
+  }
   const byId = new Map<string, SymbolEntry>()
   const bySpan = new Map<string, Binding[]>()
 
@@ -60,13 +64,15 @@ function buildIndex(facts: SourceFacts) {
   }
 
   for (const { id, name, span } of facts.declarations) {
-    if (!id || byId.has(id)) throw new Error(`声明标识缺失或重复：${id}`)
+    if (typeof id !== "string" || !id || byId.has(id)) throw new Error("声明标识缺失或重复")
+    if (typeof name !== "string") throw new TypeError("声明名称应为字符串")
     const declaration = Object.freeze({ id, name, span: copySpan(span) })
     byId.set(id, { declaration, references: [] })
     bind(declaration.span, { kind: "declaration", declaration })
   }
 
   for (const { target, span } of facts.references) {
+    if (typeof target !== "string" || !target) throw new Error("缺少引用目标")
     const entry = byId.get(target)
     if (!entry) {
       bind(span, { kind: "missing-declaration", target })
@@ -121,12 +127,14 @@ export class SourceGraph {
   }
 
   query({ revision, roots }: SourceQuery): SourceAnswer {
-    if (roots.length === 0 || roots.length > maxRoots) {
+    if (typeof revision !== "string" || !revision.trim()) throw new Error("缺少查询版本")
+    if (!Array.isArray(roots) || roots.length === 0 || roots.length > maxRoots) {
       throw new RangeError(`一次查询需要 1 到 ${maxRoots} 个起点`)
     }
 
     const index = this.#index
     const results = roots.map((root): SourceResult => {
+      if (("id" in root) === ("span" in root)) throw new TypeError("每个起点应指定 id 或 span 其中之一")
       if (revision !== index.revision) return { kind: "gap", reason: "revision-mismatch" }
       const offset = root.offset ?? 0
       if ("id" in root) {
