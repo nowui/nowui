@@ -1,6 +1,7 @@
 import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { flag, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
+import type { OperationOrigin } from "./operation.js"
 
 function owner(raw: unknown) {
   const data = record(raw)
@@ -21,7 +22,29 @@ export interface Membership {
   declaration: SourceSpan
 }
 
-export type AssemblySite = Membership | { role: "group"; group: Group } | {
+/** 从根操作到执行点依次读取。私有函数只有当前构建的声明位置。 */
+export function serviceCalls(raw: unknown) {
+  if (raw === undefined) return []
+  return list(raw).map(value => {
+    const edge = record(value)
+    return {
+      serviceId: edge.serviceId === null ? null : text(edge.serviceId),
+      moduleId: text(edge.moduleId), name: text(edge.name),
+      declaration: location(edge.declaration), call: location(edge.call),
+      argument: location(edge.argument), parameter: location(edge.parameter),
+    }
+  })
+}
+
+interface ServiceSite {
+  role: "serviceCall"
+  operation: OperationOrigin
+  index: number
+  callerModuleId: string
+  service: ReturnType<typeof serviceCalls>[number]
+}
+
+export type AssemblySite = Membership | ServiceSite | { role: "group"; group: Group } | {
   role: "import"
   consumerId: string
   providerId: string
@@ -84,7 +107,30 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
       bind(link, ...sites, member.span, link.declaration)
     }
   }
-  return { context, modules, members }
+  const callers = new Map<string, ServiceSite[]>()
+  function registerCalls(operation: OperationOrigin, calls: ReturnType<typeof serviceCalls>) {
+    let callerModuleId = operation.moduleId
+    for (const [index, service] of calls.entries()) {
+      const site: ServiceSite = { role: "serviceCall", operation, index, callerModuleId, service }
+      const { serviceId, moduleId, declaration, call, argument, parameter } = service
+      if (moduleId !== operation.model.moduleId) throw new Error("Service 调用与查询模型所属的包不一致")
+      if (serviceId) {
+        const sites = callers.get(serviceId) ?? []
+        const prior = sites[0]?.service
+        if (prior && (prior.moduleId !== moduleId || prior.name !== service.name ||
+          spanKey(prior.declaration) !== spanKey(declaration))) {
+          throw new Error("同一 Service 身份指向多个声明")
+        }
+        sites.push(site)
+        callers.set(serviceId, sites)
+      } else if (callerModuleId !== moduleId) throw new Error("跨包调用缺少公开 Service 身份")
+      lookup(callerModuleId).sites.push(site)
+      if (callerModuleId !== moduleId) lookup(moduleId).sites.push(site)
+      bind(site, declaration, call, argument, parameter, operation.execute)
+      callerModuleId = moduleId
+    }
+  }
+  return { context, modules, members, callers, registerCalls }
 }
 
 export function checkSelection(membership: Membership | undefined, operation: Declaration & { moduleId: string }) {

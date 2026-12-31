@@ -63,6 +63,14 @@ node packages/graph/dist/cli.js graph --plan plan.json \
 
 换版时从新计划建立新索引，同时更新请求中的 revision 和 buildId。重新查永久身份，不能按同名包、路径或旧位置沿用结论。缺少旧版证据时无法判断是否改名。
 
+## 追溯跨包 Service
+
+独立应用使用 `../nowui-test/apps/services/tsconfig.json` 和入口 `src/main.ts`。从公开函数的 `{"serviceId":"函数永久身份"}` 查已选操作中的每次调用。也可用声明、调用、实参、形参或最终执行点的源码位置查询。私有函数按位置查，不按名称合并。
+
+`serviceCall` 位置记录保留根操作、调用方包、从零开始的调用顺序和目标函数。从根操作查 `serviceCalls` 可顺序核实每次传参。本轮支持原样传递输入的键集读取。实参和形参位置都能反查最终的主键筛选条件，模型与字段指向提供方的包。
+
+权限和执行记录按根操作核对，导出函数不会单独成为 HTTP 入口。调用链来自编译计划，不能证明某次请求实际经过每一处源码。
+
 ## 从一次操作反查原行
 
 使用编译器实际输出的 plan.json 和获准查看的 Server JSON Lines 记录。把示例占位值替换为计划里的 revision、buildId、操作永久身份和响应头 X-NowUI-Trace。只查编译结果时省略 traceId 与 --traces。
