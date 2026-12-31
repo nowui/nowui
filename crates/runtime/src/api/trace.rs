@@ -8,8 +8,8 @@ pub struct Trace {
     pub operation_id: String,
     pub trace_id: String,
     pub outcome: Outcome,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub verification_id: Option<String>,
+    #[serde(flatten)]
+    pub(super) verification: Verification,
     pub input_count: usize,
     pub sql_count: usize,
     pub driver_call_count: usize,
@@ -20,6 +20,22 @@ pub struct Trace {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_bytes: Option<u64>,
     pub statements: Vec<Statement>,
+}
+
+// 有效报告与本次准入结论一同出现，不能由后面的 HTTP 结果反推。
+#[derive(Serialize)]
+#[serde(
+    tag = "verificationStatus",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(super) enum Verification {
+    NotReached,
+    Unavailable,
+    Checked {
+        verification_id: String,
+        verification_allowed: bool,
+    },
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +49,7 @@ pub enum Outcome {
     Failed,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Statement {
     pub kind: &'static str,
@@ -75,7 +91,7 @@ impl Trace {
             operation_id: operation_id.into(),
             trace_id: uuid::Uuid::new_v4().to_string(),
             outcome: Outcome::Rejected,
-            verification_id: None,
+            verification: Verification::NotReached,
             input_count: 0,
             sql_count: 0,
             driver_call_count: 0,
@@ -104,6 +120,26 @@ impl Trace {
 mod tests {
     use super::*;
     use tokio_postgres::types::Type;
+
+    #[test]
+    fn only_checked_requests_have_report_and_decision() {
+        let mut trace = Trace::start("build", "operation");
+        let start = serde_json::to_value(&trace).unwrap();
+        assert_eq!(start["verificationStatus"], "notReached");
+        assert!(start.get("verificationId").is_none());
+        trace.verification = Verification::Unavailable;
+        let unavailable = serde_json::to_value(&trace).unwrap();
+        assert_eq!(unavailable["verificationStatus"], "unavailable");
+        assert!(unavailable.get("verificationAllowed").is_none());
+        trace.verification = Verification::Checked {
+            verification_id: "report".into(),
+            verification_allowed: false,
+        };
+        let checked = serde_json::to_value(&trace).unwrap();
+        assert_eq!(checked["verificationStatus"], "checked");
+        assert_eq!(checked["verificationId"], "report");
+        assert_eq!(checked["verificationAllowed"], false);
+    }
 
     #[test]
     fn counts_actual_parameters_and_omits_unfinished_rows() {
