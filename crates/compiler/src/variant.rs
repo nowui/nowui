@@ -97,6 +97,9 @@ pub fn check(variant: &VariantCommand) -> Result<()> {
             return Err(error(&branch.span, "无效的互斥分支键"));
         }
         let update = &branch.command;
+        if let Some(state) = &update.precondition {
+            return Err(error(&state.span, "互斥分支不支持更新前置状态"));
+        }
         if update.recovery.is_some() || update.result.is_some() || update.set.len() != 1 {
             return Err(error(
                 &branch.execute,

@@ -62,6 +62,9 @@ fn batch_update<'a>(
     source: Option<&str>,
     approved: &[String],
 ) -> Result<Input<'a>, String> {
+    if update.precondition.is_some() {
+        return Err("当前候选不支持带前置状态的集合更新".into());
+    }
     if !public_name(&update.items)
         || !command::valid_batch(update.min_items, update.max_items)
         || !(1..=32).contains(&update.set.len())

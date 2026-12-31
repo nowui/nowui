@@ -1,5 +1,6 @@
 use nowui_ir::{
-    ApiPlan, Assignment, Command, Delete, Field, FieldKind, Model, Operation, SourceSpan,
+    ApiPlan, Assignment, Command, Comparison, Delete, Field, FieldKind, Model, Operation,
+    PredicateValue, ServiceCall, SourceSpan,
 };
 use std::collections::HashSet;
 
@@ -180,7 +181,74 @@ pub fn compile(
     command: &input::Command,
 ) -> Result<Command> {
     let input = batch(catalog, op, &command.items, &command.span)?;
-    update(catalog, command, input, &op.execute, true)
+    let compiled = update(catalog, command, input, &op.execute, true)?;
+    if compiled.precondition.is_some() {
+        let model = catalog.model(&compiled.model, &compiled.span)?;
+        check_precondition(model, &compiled, &op.span, &op.execute, &op.service_calls)?;
+    }
+    Ok(compiled)
+}
+
+/// 状态来自修改前的同一行，不是额外的输入或赋值。
+fn check_precondition(
+    model: &Model,
+    command: &Command,
+    declaration: &SourceSpan,
+    execute: &SourceSpan,
+    calls: &[ServiceCall],
+) -> Result<()> {
+    let Some(state) = command.precondition.as_deref() else {
+        return Ok(());
+    };
+    if !calls.is_empty() || command.recovery.is_some() || command.result.is_some() {
+        return Err(error(
+            &state.span,
+            "前置状态仅支持无回执、无结果的根命令直接更新",
+        ));
+    }
+    let column = crate::predicate::direct(model, &state.field)?;
+    if column.kind != FieldKind::Boolean || column.nullable {
+        return Err(error(&state.field.span, "前置状态须使用本行非空布尔字段"));
+    }
+    if state.comparison != Comparison::Equal || !matches!(state.value, PredicateValue::Boolean(_)) {
+        return Err(error(
+            &state.span,
+            "前置状态须与 true 或 false 字面量严格相等",
+        ));
+    }
+    if let Some(span) = command.invalid_precondition_span(declaration, execute) {
+        return Err(error(
+            span,
+            "前置状态、主键与旧版本须分别定位在本次赋值之后、执行之前",
+        ));
+    }
+    Ok(())
+}
+
+pub fn check_guarded_plan(model: &Model, op: &Operation, command: &Command) -> Result<()> {
+    if command.items.is_empty()
+        || !valid_batch(command.min_items, command.max_items)
+        || !(1..=32).contains(&command.set.len())
+    {
+        return Err(error(
+            &command.span,
+            "集合更新需要有效的输入数组和 1 至 32 个赋值",
+        ));
+    }
+    guard_fields(model, &command.key, &command.version)?;
+    let mut inputs = HashSet::from([&command.key.input, &command.version.input]);
+    let mut columns = HashSet::new();
+    for assignment in &command.set {
+        let column = field(model, &assignment.field, &assignment.span)?;
+        check_target(model, column, &assignment.span)?;
+        if assignment.input.is_empty()
+            || !columns.insert(&column.id)
+            || !inputs.insert(&assignment.input)
+        {
+            return Err(error(&assignment.span, "写入列和输入须一一对应"));
+        }
+    }
+    check_precondition(model, command, &op.span, &op.execute, &op.service_calls)
 }
 
 pub fn update(
@@ -224,6 +292,7 @@ pub fn update(
         set,
         key,
         version,
+        precondition: command.precondition.clone(),
         recovery: command.recovery,
         result: None,
         span: command.span.clone(),

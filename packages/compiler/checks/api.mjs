@@ -565,7 +565,10 @@ test("独立写入入口按原项绑定父键、子项和可选列，删除同�
   }
   writeFileSync(createFile, source)
   const remove = join(directory, "item/delete.ts")
-  const repeated = readFileSync(remove, "utf8").replace("row.version === item.version", "row.itemId === item.itemId")
+  const deleteSource = readFileSync(remove, "utf8")
+  writeFileSync(remove, deleteSource.replace("=== item.version", "=== item.version && row.enabled === true"))
+  assert.match(failure(project, "source").diagnostics[0].message, /删除只支持行键与旧版本/)
+  const repeated = deleteSource.replace("row.version === item.version", "row.itemId === item.itemId")
   writeFileSync(remove, repeated)
   const [error] = failure(project, "source").diagnostics
   assert.equal(error.code, "NUI2001")
@@ -845,6 +848,8 @@ test("互斥命令拒绝不完整的判别、副作用、错源与可省略的�
     [command, body.replace("item.quantity", "item.quantity + 1"), "NUI1001", "item.quantity + 1"],
     [command, body.replace("row.version === item.version", "row.itemId === item.itemId"),
       "NUI2001", "row.itemId === item.itemId"],
+    [command, body.replace("=== item.version", "=== item.version && row.enabled === false"),
+      "NUI2001", "row.enabled === false"],
     [request, contract.replace("Item.fields.memo", "Item.fields.memo.optional()"),
       "NUI2001", "memo: Item.fields.memo.optional()"],
     [request, contract.replace("Item.fields.memo", "Item.fields.itemName"), "NUI2001", "item.memo"],
@@ -1482,6 +1487,7 @@ test("同步更新只经一个根命令执行，原批次、主键与版本都�
     [caller, "execute(input)", 'recovery: "receipt", execute(input)', "NUI1001", '"receipt"'],
     [provider, "row.version === item.version", "row.version === row.version", "NUI1001", "row"],
     [provider, "row.version === item.version", "row.itemId === item.itemId", "NUI2001", "row.itemId === item.itemId"],
+    [provider, "=== item.version", "=== item.version && row.enabled === true", "NUI2001", "row.enabled === true"],
     [provider, "minItems: 1", "minItems: 0", "NUI2001", "items: Field.array(ItemChangeRow, { minItems: 0 })"],
   ]) {
     const original = readFileSync(path, "utf8")
@@ -1520,6 +1526,99 @@ test("普通更新与回执声明分开比较，计划缺失恢复字段时不�
   const result = diff(copy, before, after)
   assert.equal(result.status, 2)
   assert.match(result.stderr, /missing field .*recovery/)
+})
+
+function guardedUpdate(t) {
+  const copy = copyProject(t)
+  const file = "modules/inventory/api/web/item/update.ts"
+  const path = join(copy, file)
+  const normal = readFileSync(path, "utf8").replace('  recovery: "receipt",\n', "")
+  const guards = "row.itemId === item.itemId && row.version === item.version"
+  const state = "row.enabled === false"
+  const source = normal.replace(guards, guards + " && " + state)
+  writeFileSync(path, source)
+  return { copy, file, path, normal, guards, state, source }
+}
+
+test("原行布尔状态独立于赋值和输入，比较值和来源变化须复核，条件换序不变", t => {
+  const { copy, path, normal, guards, state, source } = guardedUpdate(t)
+  const baseline = plan(copy)
+  const { id, action } = baseline.operations.find(op => op.action.kind === "command")
+  const condition = action.precondition
+  assert.deepEqual([condition.field.model, condition.field.field, condition.comparison, condition.value],
+    ["Item", "enabled", "equal", false])
+  assert.deepEqual([condition.field.span, condition.span].map(s => source.slice(s.start, s.end)), ["row.enabled", state])
+  const compileSource = text => {
+    writeFileSync(path, text)
+    return plan(copy)
+  }
+  const plain = compileSource(normal)
+  const added = changes(copy, plain, baseline)
+  assert.deepEqual(added.map(c => [c.id, c.aspect]), [[id, "precondition"]])
+  const [addition] = added
+  assert.equal(addition.after.value, false)
+  const model = baseline.models.find(m => m.name === action.model)
+  const enabled = model.fields.find(f => f.name === "enabled")
+  assert.equal(addition.after.source.fieldId, enabled.id)
+  const selection = {
+    operationId: id, kind: "command", output: [],
+    input: ["items.itemId", "items.version", "items.quantity", "items.memo", "items.adjustment", "items.reviewed"],
+  }
+  const scope = approval(baseline, [selection])
+  candidate(t, baseline, scope, /前置状态/)
+  compareScopes(copy, plain, baseline, approval(plain, [selection]), scope, /前置状态/)
+  const reversed = guards.split(" && ").reverse().join(" && ")
+  assert.deepEqual(changes(copy, plain, compileSource(normal.replace(guards, reversed))), [])
+  const reordered = compileSource(source.replace(guards + " && " + state, state + " && " + reversed))
+  assert.deepEqual(changes(copy, baseline, reordered), [])
+  const active = compileSource(source.replace(state, "row.enabled === true"))
+  const delta = changes(copy, baseline, active)
+  assert.deepEqual(delta.map(c => [c.id, c.aspect, c.before.value, c.after.value]), [[id, "precondition", false, true]])
+  const modelFile = resolve(copy, model.span.file)
+  const replacementFieldId = "5ef211ef-cdbe-4533-b54d-c18db1d0e969"
+  writeFileSync(modelFile, readFileSync(modelFile, "utf8").replace(enabled.id, replacementFieldId))
+  const replaced = changes(copy, active, plan(copy)).filter(c => c.id === id)
+  assert.deepEqual(replaced.map(c => [c.aspect, c.after.source.fieldId]), [["precondition", replacementFieldId]])
+})
+
+test("前置状态不能替代旧版本、借用输入或放宽为可空比较，重读也核对条件来源", async t => {
+  const { copy, file, path, guards, state, source } = guardedUpdate(t)
+  const baseline = plan(copy)
+  await using editor = new Compiler({ tsconfig: join(copy, "tsconfig.json"), entry: "src/main.ts" })
+  for (const [revision, text, fragment] of [
+    ["missing", source.replace(guards, "row.itemId === item.itemId"), "row.itemId === item.itemId && " + state],
+    ["nullable", source.replace("row.enabled", "row.reviewed"), "row.reviewed"],
+    ["binding", source.replace("row.enabled", "item.reviewed"), "item"],
+    ["loose", source.replace(state, "row.enabled == false"), "row.enabled == false"],
+    ["literal", source.replace(state, "row.enabled === !true"), "row.enabled === !true"],
+    ["duplicate", source.replace(state, state + " && row.enabled === true"), "row.enabled === true"],
+    ["receipt", source.replace("execute(input)", 'recovery: "receipt", execute(input)'), state],
+  ]) {
+    const { diagnostics } = await editor.analyze({ revision, edits: [{ file, text }] })
+    assert.equal(diagnostics.length, 1, revision)
+    const [{ span, message }] = diagnostics
+    assert.equal(span.file, file)
+    assert.equal(text.slice(span.start, span.end), fragment, message)
+    writeFileSync(path, text)
+    assert.deepEqual(failure(copy, "source").diagnostics, diagnostics)
+  }
+  for (const [edit, reason] of [
+    [c => { c.precondition.field.model = "Group" }, /当前模型/],
+    [c => { c.precondition.field.field = "reviewed" }, /非空布尔/],
+    [c => { c.precondition.value = 0 }, /严格相等/],
+    [c => { c.precondition.comparison = "greaterThan" }, /严格相等/],
+    [c => { c.version.field = c.key.field }, /主键和旧版本/],
+    [c => { c.precondition.span = c.version.span }, /分别定位/],
+    [c => { c.precondition.field.span = c.set[0].inputSpan }, /分别定位/],
+    [c => { c.recovery = "receipt" }, /无回执/],
+  ]) {
+    const next = structuredClone(baseline)
+    edit(next.operations.find(op => op.action.kind === "command").action)
+    next.buildId = createHash("sha256").update(JSON.stringify({ ...next, buildId: "" })).digest("hex")
+    const rejected = diff(copy, baseline, next)
+    assert.equal(rejected.status, 2)
+    assert.match(rejected.stderr, reason)
+  }
 })
 
 const page = {
