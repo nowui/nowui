@@ -44,3 +44,17 @@ test("Lint 与同版编译的诊断一致，Graph 离线从 UTF-16 位置反查�
   assert.equal(binding.kind, "reference")
   assert.deepEqual(binding.declaration.span, { file: entry, start: 6, end: 11 })
 })
+
+test("正式编译器不可用时检查未完成，不能伪造源码错误", () => {
+  const result = spawnSync(process.execPath, [join(dist, "cli.js"), "lint", "--api",
+    "--tsconfig", "tsconfig.json", "--entry", "src/main.ts"], {
+    encoding: "utf8", env: { ...process.env, PATH: "" },
+  })
+  assert.equal(result.status, 2)
+  const output = JSON.parse(result.stdout)
+  assert.equal(output.kind, "tool")
+  assert.equal(output.complete, false)
+  assert.deepEqual(output.diagnostics, [])
+  assert.ok(output.error)
+  assert.ok(!("buildId" in output))
+})
