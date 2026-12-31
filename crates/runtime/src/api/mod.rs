@@ -130,9 +130,7 @@ impl Api {
         )?;
         trace.input_count = rows.len();
         let work = self.budget.run(&rows, |rows| async {
-            let admission = self.admission.read().await;
-            let active = admission.as_ref().ok_or(Error::Protection)?;
-            active.authorize(operation, trace)?;
+            let _admission = self.authorize(operation, trace).await?;
             let page = match &operation.action {
                 Action::GroupedQuery(query) => self.grouped(query, grant, rows[0], trace).await?,
                 Action::Query(query) => self.page(query, grant, rows[0], trace).await?,
