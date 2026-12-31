@@ -478,6 +478,9 @@ pub struct Command {
     pub set: Vec<Assignment>,
     pub key: Assignment,
     pub version: Assignment,
+    /// 与主键、旧版本同时匹配的原行状态。只用于筛选，不占请求字段。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub precondition: Option<Box<Condition>>,
     /// null 表示普通命令，receipt 只表示声明了回执要求。两者都须保护同一次提交。
     #[serde(deserialize_with = "Option::deserialize")]
     pub recovery: Option<Recovery>,

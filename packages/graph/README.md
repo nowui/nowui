@@ -212,6 +212,12 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 例如同一文本列的筛选输入可限制为 40 个 Unicode 码点，返回投影仍允许 80 个。沿 `candidate.input[].source` 和 `candidate.output[].source` 分别核对。整数输入未指定的一端沿用模型边界。`nullable: false` 排除空值，是否允许缺项由 `input.optional` 决定。创建缺项的默认值仍来自模型，更新缺项不赋值。
 
+### 查集合更新的前置状态
+
+沿 `action.precondition` 查原行的布尔列、比较值和 `filter` 用途。这个条件本身不增加请求字段或赋值列。原币种核对和每组更新分别记录自己采用的条件，下标 0 指向本次声明的状态比较。
+
+用 `preconditionSites` 定位条件，再按每条语句的 `conditions` 核对是否有记录。缺少下标时，不能用其他组的记录补证。未命中时，单凭命中下标无法区分键、版本和状态哪一项不符。已命中的原项还要核对根事务是否提交。
+
 ### 从互斥命令查整组输入和原项
 
 `variantCommand` 只有一个根操作。用 `variant.span`、`variant.tagSpan` 或 `origin.execute` 分别从声明、判别字段和判断条件查两支。用 `variant.branches[i].span` 或该支的 `execute` 单查分支键和执行点。下标按当前计划的条件命中支、其余支排列。跨版本比较要核实根操作、输入路径、分支键和字段身份。

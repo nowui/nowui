@@ -5,7 +5,7 @@ import { readBack } from "./read-back.js"
 import { Statements } from "./group-syntax.js"
 import { bounded } from "./bounded.js"
 import { grouped } from "./grouped.js"
-import { existence } from "./predicate.js"
+import { conjuncts, existence } from "./predicate.js"
 import { pageOptions } from "./declarations.js"
 import { PageInputs } from "./page-inputs.js"
 import { checkReadOnly } from "./effects.js"
@@ -86,25 +86,39 @@ function query(reader: Reader, input: ts.Identifier, body: ts.Block, response: t
   }
 }
 
-function guards(reader: Reader, callback: ts.Node) {
+function writeConditions(reader: Reader, callback: ts.Node, model?: string) {
   const guard = arrow(callback, 2)
   const condition = guard.body
   check(ts.isBinaryExpression(condition) && condition.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken,
     condition, "集合写入必须同时核对行键和旧版本")
-  return [condition.left, condition.right].map(match => {
+  const guards = []
+  let precondition
+  for (const match of conjuncts(condition)) {
     check(ts.isBinaryExpression(match) && match.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken,
       match, "匹配条件需要严格相等")
-    return {
-      field: reader.member(match.left, guard.params[1]!), input: reader.member(match.right, guard.params[0]!),
-      inputSpan: location(match.right), span: location(match),
+    const field = reader.member(match.left, guard.params[1]!)
+    if (match.right.kind === ts.SyntaxKind.TrueKeyword || match.right.kind === ts.SyntaxKind.FalseKeyword) {
+      check(model, match, "删除只支持行键与旧版本匹配")
+      check(!precondition, match, "集合更新最多支持一项原行布尔前置状态")
+      precondition = {
+        field: { model, field, span: location(match.left) },
+        comparison: "equal", value: match.right.kind === ts.SyntaxKind.TrueKeyword, span: location(match),
+      }
+      continue
     }
-  })
+    check(guards.length < 2, match, "行键和旧版本之外只支持一项原行字段与 true 或 false 的严格等值")
+    guards.push({
+      field, input: reader.member(match.right, guard.params[0]!),
+      inputSpan: location(match.right), span: location(match),
+    })
+  }
+  check(guards.length === 2, condition, "前置状态不能替代行键或旧版本")
+  return { guards, precondition }
 }
 
 function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: ts.Node | undefined, source?: string) {
   const execute = method(body, "execute", 0)
   const where = method(execute.receiver, "where", 1)
-  const matches = guards(reader, where.args[0]!)
   if (ts.isCallExpression(where.receiver) && ts.isPropertyAccessExpression(where.receiver.expression) &&
     where.receiver.expression.name.text === "delete") {
     check(!source, where.receiver, "互斥分支只能直接执行集合更新")
@@ -114,7 +128,7 @@ function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: 
       execute: execute.span,
       action: {
         kind: "delete", model: reader.bindings.local(args[0]!), items: reader.member(args[1]!, input),
-        guards: matches, span: location(args[1]!),
+        guards: writeConditions(reader, where.args[0]!).guards, span: location(args[1]!),
       },
     }
   }
@@ -138,7 +152,7 @@ function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: 
   return {
     execute: execute.span,
     action: {
-      kind: "command", model, items, set: assignments, guards: matches,
+      kind: "command", model, items, set: assignments, ...writeConditions(reader, where.args[0]!, model),
       recovery: recovery ? "receipt" : null, span: location(update[1]!),
     },
   }

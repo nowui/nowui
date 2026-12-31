@@ -4,6 +4,54 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 
+impl Command {
+    /// 三项比较允许换序，必须分别位于本次 set 之后、execute 之前。
+    pub fn invalid_precondition_span<'a>(
+        &'a self,
+        declaration: &'a SourceSpan,
+        execute: &'a SourceSpan,
+    ) -> Option<&'a SourceSpan> {
+        let state = self.precondition.as_deref()?;
+        let mut guards = [&self.key.span, &self.version.span, &state.span];
+        guards.sort_by_key(|span| span.start);
+        let mut end = 0;
+        for span in [declaration, &self.span]
+            .into_iter()
+            .chain(self.set.iter().map(|item| &item.span))
+            .chain(guards)
+            .chain([execute])
+        {
+            if span.file.is_empty()
+                || span.file != declaration.file
+                || span.start < end
+                || span.start >= span.end
+            {
+                return Some(span);
+            }
+            end = span.end;
+        }
+        for item in self.set.iter().chain([&self.key, &self.version]) {
+            let input = &item.input_span;
+            if input.file != item.span.file
+                || input.start <= item.span.start
+                || input.start >= input.end
+                || input.end != item.span.end
+            {
+                return Some(input);
+            }
+        }
+        let field = &state.field.span;
+        if field.file != state.span.file
+            || field.start != state.span.start
+            || field.start >= field.end
+            || field.end >= state.span.end
+        {
+            return Some(field);
+        }
+        None
+    }
+}
+
 /// 根命令唯一的公开结果数组。每行均须与核实过的原项一一对应。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

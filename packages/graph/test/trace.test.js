@@ -27,6 +27,29 @@ const rollback = {
   ],
 }
 
+test("更新前置条件按每组语句独立取证，部分命中回滚不指明冲突原因", () => {
+  const state = { role: "filter", path: "action.precondition", field: { name: "enabled" }, value: false }
+  const command = { ...target, uses: [...target.uses, state] }
+  const [first, second] = rollback.statements
+  const update = { ...first, conditionIndexes: [0], rowCount: 2 }
+  const check = (indexes, op = command) => execution(op, "build", {
+    ...rollback, statements: [update, { ...second, conditionIndexes: indexes, rowCount: 0 }],
+  }, [1])
+  const result = check([0])
+  assert.deepEqual(result.statements.map(s => s.conditions.applied[0].path), [state.path, state.path])
+  assert.equal(result.item.matched, false)
+  assert.equal(result.item.effect, "rolledBack")
+  assert.deepEqual(result.item.fields.map(f => f.path), ["action.set[0]"])
+  const missing = check(undefined)
+  assert.equal(missing.statements[0].conditions.applied[0].index, 0)
+  assert.equal(missing.statements[1].conditions.reason, "conditions-unrecorded")
+  assert.equal(check([]).reason, "precondition-mismatch")
+  assert.equal(check([1]).reason, "invalid-condition-index")
+  assert.equal(check([0, 0]).reason, "invalid-condition-index")
+  assert.equal(check([0], target).reason, "unexpected-condition-index")
+  assert.equal(execution(command, "build", { ...rollback, driverCallCount: 1 }).reason, "driver-count-mismatch")
+})
+
 test("独立预览采样分开准备读取与目标节点，不转交原计划或补造计数", () => {
   const query = {
     origin: { id: "op", kind: "groupedQuery", execute: "page" },

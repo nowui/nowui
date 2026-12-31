@@ -141,20 +141,23 @@ impl Read {
         );
         let key = quote(&update.key.column);
         let version = quote(&update.version.column);
+        // 只检查具备写入资格的行，避免提前暴露不符合状态的原币种。更新时仍须再次匹配。
+        let (state, indexes) = update.state_predicate(&mut args);
         let sql = format!(
             "SELECT t.{key}, t.{version}, ARRAY[{}]
                FROM {} AS t JOIN unnest({keys}, {versions}) AS s(k, v)
-                 ON t.{key} = s.k AND t.{version} = s.v
+                 ON t.{key} = s.k AND t.{version} = s.v{state}
               ORDER BY t.{key} FOR UPDATE OF t",
             selected.join(", "),
             quote(&update.model.table)
         );
-        let statement = Statement::write(
+        let mut statement = Statement::write(
             "currencyCheck",
             columns,
             targets.keys().copied().collect(),
             &args,
         );
+        statement.condition_indexes = indexes;
         Self {
             query: BoundSql {
                 sql,

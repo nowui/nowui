@@ -213,6 +213,13 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
                 let child = model(&group.child_model).ok_or("找不到分组查询的子模型")?;
                 grouped::check_sources(parent, child, group).map_err(|d| d.message)?;
             }
+            nowui_ir::Action::Command(update) if update.precondition.is_some() => {
+                if assembly::selected_group(&plan.assembly, op).is_none() {
+                    return Err("带前置状态的更新须来自已选根操作".into());
+                }
+                let source = model(&update.model).ok_or("找不到本模块的更新模型")?;
+                command::check_guarded_plan(source, op, update).map_err(|d| d.message)?;
+            }
             _ => {}
         }
     }

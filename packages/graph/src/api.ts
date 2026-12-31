@@ -1,7 +1,7 @@
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
-import type { VariantBranch } from "./command.js"
+import { isPrecondition, type VariantBranch } from "./command.js"
 import { consumerIndex, type ConsumerEvidence, type ConsumerPage } from "./consumer.js"
 import { currencyProjections, currencyUpdates, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
 import { count, list, record, text } from "./evidence.js"
@@ -85,7 +85,7 @@ type ApiResult =
   | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; keyGroups: KeyGroup[];
       enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; systemSites?: FieldSite[]
       inputSites?: FieldSite[]; orderSites?: FieldSite[]; projectionSites?: FieldSite[]; aggregateSites?: FieldSite[]
-      resultSites?: FieldSite[]; protection: Verification })
+      preconditionSites?: FieldSite[]; resultSites?: FieldSite[]; protection: Verification })
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
@@ -297,7 +297,7 @@ export class ApiGraph {
         const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery" || totals)
         const via = use.join?.projection ? use.join : undefined
         const aggregated = totals && use.role === "aggregate"
-        if (via || aggregated || use.field.system || pageInput || sorted || use.inputConstraint ||
+        if (via || aggregated || use.field.system || pageInput || sorted || isPrecondition(use) || use.inputConstraint ||
           use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
           if (aggregated) use.permission = "aggregate"
@@ -444,8 +444,9 @@ export class ApiGraph {
         const orderSites = ordinary.filter(site => site.use.role === "order")
         const projectionSites = uses.filter(site => site.use.join?.projection)
         const aggregateSites = ordinary.filter(site => site.use.role === "aggregate")
+        const preconditionSites = ordinary.filter(site => isPrecondition(site.use))
         const inputSites = ordinary.filter(site => site.use.role !== "order" && site.use.role !== "aggregate" &&
-          !site.use.join?.projection)
+          !isPrecondition(site.use) && !site.use.join?.projection)
         return { kind: "model" as const, origin: entry.origin,
           fields: part.items.filter(item => "column" in item),
           keyGroups: part.items.filter(item => "fields" in item),
@@ -455,6 +456,7 @@ export class ApiGraph {
           ...(inputSites.length && { inputSites }),
           ...(orderSites.length && { orderSites }),
           ...(aggregateSites.length && { aggregateSites }),
+          ...(preconditionSites.length && { preconditionSites }),
           ...(projectionSites.length && { projectionSites }),
           ...(resultSites.length && { resultSites }),
           protection: part.protection, ...part.next }

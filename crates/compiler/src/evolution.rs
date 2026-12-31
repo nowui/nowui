@@ -178,17 +178,19 @@ impl<'a> Usage<'a> {
         })
     }
 
-    fn conditions(&mut self, op: &str, child: &str, terms: &[Condition]) -> Value {
+    fn condition(&mut self, op: &str, model: &str, term: &Condition) -> Value {
+        json!({
+            "source": self.reference(op, model, &term.field),
+            "comparison": term.comparison,
+            "value": term.value,
+        })
+    }
+
+    fn conditions(&mut self, op: &str, model: &str, terms: &[Condition]) -> Value {
         Value::Array(
             terms
                 .iter()
-                .map(|term| {
-                    json!({
-                        "source": self.reference(op, child, &term.field),
-                        "comparison": term.comparison,
-                        "value": term.value,
-                    })
-                })
+                .map(|term| self.condition(op, model, term))
                 .collect(),
         )
     }
@@ -245,6 +247,9 @@ impl<'a> Usage<'a> {
             ("write", json!(write)),
             ("recovery", json!(command.recovery)),
         ]);
+        if let Some(state) = &command.precondition {
+            properties.insert("precondition", self.condition(op, model, state));
+        }
         let checks = self.currency_checks(op, model, &targets);
         if let Some(result) = &command.result {
             let mut output = self.command_result(op, model, result);

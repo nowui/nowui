@@ -369,6 +369,7 @@ pub struct Command {
     pub items: String,
     pub set: Vec<Assignment>,
     pub guards: Vec<Assignment>,
+    pub precondition: Option<Box<nowui_ir::Condition>>,
     pub span: SourceSpan,
     #[serde(deserialize_with = "Option::deserialize")]
     pub recovery: Option<Recovery>,

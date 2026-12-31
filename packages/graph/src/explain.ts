@@ -1,7 +1,7 @@
 import { count, flag, list, record, text } from "./evidence.js"
 import { currencyCheck } from "./currency-trace.js"
 import type { operation } from "./operation.js"
-import { measured, readSource, statement } from "./trace.js"
+import { measured, readSource, statement, writeConditions } from "./trace.js"
 import { writeColumns } from "./write-trace.js"
 
 const nodeTypes = new Set([
@@ -145,10 +145,12 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
     if (observed.rowCount !== null || observed.matchedIndexes.length || item.currencyChecks !== undefined) {
       return gap("sample-result-conflict")
     }
+    const guards = analyzed ? {} : writeConditions(target, observed, item.conditionIndexes)
+    if ("kind" in guards) return guards
     if (!analyzed && !plans.length && observed.kind === "currencyCheck") {
       preRead = currencyCheck(target, observed, undefined, inputCount, "estimate")
       if (!preRead) return gap("estimate-mismatch")
-      plans.push(preRead.statement)
+      plans.push({ ...preRead.statement, ...guards })
       continue
     }
     if (analyzed) {
@@ -170,7 +172,7 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
         if (preRead && !preRead.agrees(i, source.paths)) return gap("estimate-mismatch")
         seen.add(i)
       }
-      plans.push({ ...observed, ...source })
+      plans.push({ ...observed, ...source, ...guards })
     }
   }
   if (!analyzed && seen.size !== inputCount) return gap("incomplete-estimate")

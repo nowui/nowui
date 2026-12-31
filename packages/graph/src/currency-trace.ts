@@ -1,3 +1,4 @@
+import { isPrecondition } from "./command.js"
 import { count, list, record, text } from "./evidence.js"
 import type { ApiUse, operation } from "./operation.js"
 import type { statement } from "./trace.js"
@@ -41,8 +42,9 @@ export function currencyCheck(target: ReturnType<typeof operation>, observed: Re
   if (!inputIndexes.length || !ordered(inputIndexes, inputCount) || !ordered(matchedIndexes, inputCount)) return
   const requested = new Set(inputIndexes)
   if (matchedIndexes.some(index => !requested.has(index))) return
-  if (parameterCount !== null && parameterCount !== 2 ||
-    bindingElementCount !== null && bindingElementCount !== inputIndexes.length * 2) return
+  const state = target.uses.some(isPrecondition) ? 1 : 0
+  if (parameterCount !== null && parameterCount !== 2 + state ||
+    bindingElementCount !== null && bindingElementCount !== inputIndexes.length * 2 + state) return
   if (rowCount !== null && (rowCount < matchedIndexes.length || rowCount > inputIndexes.length)) return
   if (stage === "beforeUpdate" && matchedIndexes.length !== inputIndexes.length) return
   if (stage === "estimate" && (rawChecks !== undefined || matchedIndexes.length || rowCount !== null)) return

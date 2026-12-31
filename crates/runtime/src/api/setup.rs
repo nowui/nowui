@@ -336,6 +336,21 @@ fn validate_update(plan: &ApiPlan, op: &Operation, cmd: &Command) -> Result<()> 
     if !(1..=32).contains(&cmd.set.len()) {
         return Err(Error::Plan);
     }
+    if cmd.precondition.is_some()
+        && (!matches!(op.action, Action::Command(_))
+            || !op.service_calls.is_empty()
+            || cmd.recovery.is_some()
+            || cmd.result.is_some()
+            || cmd.items.is_empty()
+            || cmd.key.input.is_empty()
+            || cmd.version.input.is_empty()
+            || cmd.set.iter().any(|item| item.input.is_empty())
+            || cmd
+                .invalid_precondition_span(&op.span, &op.execute)
+                .is_some())
+    {
+        return Err(Error::Plan);
+    }
     if let Some(result) = &cmd.result {
         if !op.service_calls.is_empty() || cmd.recovery.is_some() {
             return Err(Error::Plan);

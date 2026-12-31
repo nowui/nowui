@@ -1,5 +1,5 @@
 import { list, only, record, text } from "./evidence.js"
-import type { batchCommand } from "./command.js"
+import { isPrecondition, type batchCommand } from "./command.js"
 import type { ApiUse, operation } from "./operation.js"
 
 type Operation = ReturnType<typeof operation>
@@ -51,6 +51,7 @@ export function branchesByName(raw: unknown, size: number) {
 /** 只核对根命令的公开合同。读回再用一次主键，不新增请求字段或写入权。 */
 export function commandInputs(entry: Operation, contract: Record<string, unknown>, approved: Record<string, unknown>) {
   const { batch, result, variant } = entry
+  if (entry.uses.some(isPrecondition)) throw new Error("带前置条件的更新暂不支持客户端候选")
   only(contract, ["operationId", "name", "kind", "recovery", "input", "output", "errors"])
   if (contract.recovery !== null || entry.origin.kind === "command" && batch?.recovery !== null) {
     throw new Error("命令候选必须明确不声明回执")
