@@ -1,6 +1,6 @@
 //! 持久字段按本模型的永久身份解析。外层为集合，组内保留声明或实际键序。
 use super::{Error, Result};
-use nowui_ir::{Field, KeyGroup, KeyPredicate, Model, quote_identifier as quote};
+use nowui_ir::{Field, FieldKind, KeyGroup, KeyPredicate, Model, quote_identifier as quote};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
 
@@ -47,7 +47,7 @@ pub(super) fn null_field<'a>(
         return Ok(None);
     };
     let column = by_id(table, field_id)?;
-    if !column.nullable || column.kind.is_system() {
+    if !column.nullable || column.kind.is_system() || column.kind == FieldKind::Reference {
         return Err(Error::Plan);
     }
     Ok(Some(column))

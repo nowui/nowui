@@ -5,9 +5,9 @@ use super::{
 };
 use nowui_ir::{
     Action, AggregateOrderKind, AggregateQuery, ApiPlan, Assignment, BoundedQuery, Command,
-    CommandResult, Direction, Field, FieldDefault, FieldKind, KeyPredicate, MAX_SAFE_INTEGER,
-    Model, Operation, Operator, OrderBy, Page, Projection, ReadBound, SourceSpan, UniqueMatch,
-    VariantCommand, quote_identifier as quote,
+    CommandResult, Direction, Field, FieldDefault, FieldKind, FieldRef, KeyPredicate,
+    MAX_SAFE_INTEGER, Model, Operation, Operator, OrderBy, Page, Projection, ReadBound, SourceSpan,
+    UniqueMatch, VariantCommand, quote_identifier as quote,
 };
 use serde_json::{Value, value::RawValue};
 use std::collections::{HashMap, HashSet};
@@ -31,27 +31,67 @@ fn valid_projection(fields: &[Projection], extra: &[&str]) -> bool {
             .all(|name| valid_name(name) && names.insert(name))
 }
 
-fn validate_read(
-    plan: &ApiPlan,
-    fields: &[Projection],
-    order: &[OrderBy],
-    nullable_order_on: Option<&Model>,
+// 可空外键只能作为分页展示的关联路径，不能作为投影、排序或筛选的值。
+fn value_field<'a>(table: &'a Model, name: &str) -> Result<&'a Field> {
+    let column = super::field(table, name)?;
+    if column.kind == FieldKind::Reference && column.nullable {
+        return Err(Error::Plan);
+    }
+    Ok(column)
+}
+
+// 存在判断、分组和聚合都只能取本表非空列，不能借展示路径读取可空外键。
+fn validate_direct(
+    table: &Model,
+    columns: &[&FieldRef],
+    conditions: &[nowui_ir::Condition],
 ) -> Result<()> {
-    decimal::projection(plan, fields)?;
-    for term in order {
-        let table = model(plan, &term.field.model)?;
-        let column = super::field(table, &term.field.field)?;
-        decimal::reject_non_projection(column)?;
-        if column.kind == FieldKind::Boolean {
+    for source in columns
+        .iter()
+        .copied()
+        .chain(conditions.iter().map(|c| &c.field))
+    {
+        if source.model != table.name
+            || source.via.is_some()
+            || super::field(table, &source.field)?.nullable
+        {
             return Err(Error::Plan);
         }
-        // 只有根分页和有界列表能按本表可空列排序。关联键为空时内连接会丢失主行。
-        if let Some(base) = nullable_order_on {
-            let via = super::read::relation(base, table, term.field.via.as_deref())?;
-            if via.is_some_and(|key| key.nullable || column.nullable) {
-                return Err(Error::Plan);
-            }
-        } else if column.nullable {
+    }
+    Ok(())
+}
+
+fn validate_read(
+    plan: &ApiPlan,
+    op: &Operation,
+    base: &Model,
+    fields: &[Projection],
+    order: &[OrderBy],
+) -> Result<()> {
+    let nullable_order = match &op.action {
+        Action::Query(_) => true,
+        Action::BoundedQuery(q) if op.service_calls.is_empty() => {
+            matches!(q.bound, ReadBound::KeySet { .. } | ReadBound::Limit { .. })
+        }
+        _ => false,
+    };
+    let resolve = |source: &FieldRef| {
+        if source.via.is_some() && !matches!(op.action, Action::Query(_)) {
+            return Err(Error::Plan);
+        }
+        let table = model(plan, &source.model)?;
+        let via = super::read::relation(base, table, source.via.as_deref())?;
+        Ok((value_field(table, &source.field)?, via))
+    };
+    decimal::projection(fields, |source| Ok(resolve(source)?.0))?;
+    for term in order {
+        let (column, via) = resolve(&term.field)?;
+        decimal::reject_non_projection(column)?;
+        // 可空关联只用于展示。只有根分页和有界列表能按本表可空列排序。
+        if column.kind == FieldKind::Boolean
+            || via.is_some_and(|key| key.nullable || column.nullable)
+            || column.nullable && !nullable_order
+        {
             return Err(Error::Plan);
         }
     }
@@ -150,17 +190,6 @@ fn validate_bound(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
     {
         return Err(Error::Plan);
     }
-    for reference in query
-        .projection
-        .iter()
-        .map(|p| &p.field)
-        .chain(query.order_by.iter().map(|o| &o.field))
-    {
-        if reference.model != table.name || reference.via.is_some() {
-            return Err(Error::Plan);
-        }
-        super::field(table, &reference.field)?;
-    }
     let last = query.order_by.last();
     let declaration = op
         .service_calls
@@ -247,17 +276,7 @@ fn validate_bound(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
     if !valid {
         return Err(Error::Plan);
     }
-    let nullable = op.service_calls.is_empty()
-        && matches!(
-            query.bound,
-            ReadBound::KeySet { .. } | ReadBound::Limit { .. }
-        );
-    validate_read(
-        plan,
-        &query.projection,
-        &query.order_by,
-        nullable.then_some(table),
-    )
+    validate_read(plan, op, table, &query.projection, &query.order_by)
 }
 
 // 当前命令只交付直接取自目标行的主键，更新还须交付同一行的实际新版本。
@@ -362,18 +381,10 @@ fn validate_aggregate(plan: &ApiPlan, op: &Operation, q: &AggregateQuery) -> Res
         return Err(Error::Plan);
     }
 
-    for field in [&aggregate.key, &aggregate.sum] {
-        if field.model != table.name || field.via.is_some() {
-            return Err(Error::Plan);
-        }
-    }
+    validate_direct(table, &[&aggregate.key, &aggregate.sum], &q.conditions)?;
     let key = super::field(table, &aggregate.key.field)?;
     let sum = super::field(table, &aggregate.sum.field)?;
-    if key.kind != FieldKind::Reference
-        || key.nullable
-        || sum.kind != FieldKind::Integer
-        || sum.nullable
-    {
+    if key.kind != FieldKind::Reference || sum.kind != FieldKind::Integer {
         return Err(Error::Plan);
     }
     action_model(plan, op, key.references.as_deref().ok_or(Error::Plan)?)?;
@@ -402,7 +413,7 @@ fn validate_values(field: &Field) -> Result<()> {
     }
     match field.default {
         None => {}
-        Some(FieldDefault::Null) if field.nullable => {}
+        Some(FieldDefault::Null) if field.nullable && field.kind != FieldKind::Reference => {}
         Some(FieldDefault::Boolean(_)) if field.kind == FieldKind::Boolean => {}
         Some(FieldDefault::Integer(n))
             if field.kind == FieldKind::Integer && input::integer_range(field).contains(&n) => {}
@@ -562,7 +573,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 {
                     return Err(Error::Plan);
                 }
-                validate_read(plan, &q.projection, &q.order_by, Some(parent))?;
+                validate_read(plan, op, parent, &q.projection, &q.order_by)?;
                 // 同一输入只消费一次，不能被分页或另一个筛选先取走而跳过限制。
                 let mut inputs = HashSet::from(["pageIndex", "pageSize", "cursor"]);
                 for filter in &q.filters {
@@ -571,7 +582,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                     }
                     let source = model(plan, &filter.field.model)?;
                     let via = super::read::relation(parent, source, filter.field.via.as_deref())?;
-                    let column = super::field(source, &filter.field.field)?;
+                    let column = value_field(source, &filter.field.field)?;
                     decimal::reject_non_projection(column)?;
                     input::validate_constraint(column, filter.input_constraint.as_deref())?;
                     if via.is_some_and(|key| key.nullable)
@@ -589,10 +600,11 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 // 可选筛选和各次关联存在共用条件预算。每组至少需要一个条件。
                 let mut remaining = 64 - q.filters.len();
                 for predicate in &q.exists {
-                    action_model(plan, op, &predicate.foreign_key.model)?;
+                    let child = action_model(plan, op, &predicate.foreign_key.model)?;
                     if !(1..=remaining).contains(&predicate.conditions.len()) {
                         return Err(Error::Plan);
                     }
+                    validate_direct(child, &[&predicate.foreign_key], &predicate.conditions)?;
                     remaining -= predicate.conditions.len();
                 }
             }
@@ -614,11 +626,21 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                 {
                     return Err(Error::Plan);
                 }
-                validate_read(plan, &q.projection, &q.order_by, None)?;
-                validate_read(plan, &q.preview.projection, &q.preview.order_by, None)?;
+                let parent = model(plan, &q.model)?;
                 let child = model(plan, &q.child_model)?;
-                let sum = super::field(child, &q.aggregate.sum.field)?;
-                if sum.kind != FieldKind::Integer || sum.nullable {
+                validate_read(plan, op, parent, &q.projection, &q.order_by)?;
+                validate_read(plan, op, child, &q.preview.projection, &q.preview.order_by)?;
+                validate_direct(
+                    child,
+                    &[
+                        &q.foreign_key,
+                        &q.aggregate.key,
+                        &q.preview.key,
+                        &q.aggregate.sum,
+                    ],
+                    &q.conditions,
+                )?;
+                if super::field(child, &q.aggregate.sum.field)?.kind != FieldKind::Integer {
                     return Err(Error::Plan);
                 }
             }
@@ -852,6 +874,37 @@ mod tests {
                 end: 1,
             },
         }
+    }
+
+    #[test]
+    fn nullable_reference_binds_null_without_dropping_an_array_entry() {
+        use tokio_postgres::types::{FromSql, Type};
+        use uuid::Uuid;
+
+        let mut field = Field {
+            kind: FieldKind::Reference,
+            min: None,
+            max: None,
+            default: None,
+            references: Some("Parent".into()),
+            ..counter()
+        };
+        validate_values(&field).unwrap();
+        let key = Uuid::from_u128(1);
+        let value = Value::String(key.to_string());
+        let mut bindings = Bindings::default();
+        bindings.array(&field, &[&Value::Null, &value]).unwrap();
+        let mut bytes = Default::default();
+        let params = bindings.params();
+        let (encoded, kind) = &params[0];
+        assert_eq!(*kind, Type::UUID_ARRAY);
+        encoded.to_sql_checked(kind, &mut bytes).unwrap();
+        assert_eq!(
+            Vec::<Option<Uuid>>::from_sql(kind, &bytes).unwrap(),
+            [None, Some(key)]
+        );
+        field.nullable = false;
+        assert_eq!(bindings.array(&field, &[&Value::Null]), Err(Error::Input));
     }
 
     #[test]

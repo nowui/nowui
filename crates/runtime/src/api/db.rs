@@ -264,11 +264,7 @@ impl Bindings {
         Ok(match field.kind {
             FieldKind::CreatedAt | FieldKind::UpdatedAt => return Err(Error::Plan),
             FieldKind::PrimaryKey | FieldKind::Reference => {
-                let ids = values
-                    .iter()
-                    .map(|v| input::key(v.as_str().ok_or(Error::Input)?))
-                    .collect::<Result<Vec<_>>>()?;
-                self.push_array(ids, Type::UUID_ARRAY)
+                self.push_array(parse_strings(field, values, input::key)?, Type::UUID_ARRAY)
             }
             FieldKind::Integer | FieldKind::Version => self.push_array(
                 parse_values(field, values, |value| integer_parameter(field, value))?,

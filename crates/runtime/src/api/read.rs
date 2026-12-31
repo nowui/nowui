@@ -129,6 +129,7 @@ struct Select<'a> {
     grant: &'a Grant,
     joins: BTreeMap<String, String>,
     conditions: Vec<String>,
+    link_checks: Vec<String>,
     bindings: Bindings,
 }
 
@@ -153,13 +154,40 @@ pub(super) fn relation<'a>(
 }
 
 impl<'a> Select<'a> {
-    // 先限制参与关联、统计、分页的记录。重复引用同一外键只连接一次。
-    fn scope(&mut self, alias: &str, model: &Model) -> Result<()> {
-        let keys: Vec<_> = self.grant.keys(model)?.iter().cloned().collect();
-        let list = self.bindings.push_array(keys, Type::UUID_ARRAY);
-        let pk = quote(&primary_key(model)?.column);
-        self.conditions.push(format!("{alias}.{pk} = ANY({list})"));
-        Ok(())
+    fn allowed_keys(&mut self, model: &Model) -> Result<String> {
+        let keys = self.grant.keys(model)?.iter().copied().collect();
+        Ok(self.bindings.push_array(keys, Type::UUID_ARRAY))
+    }
+
+    // 关联按外键角色复用。对空外键的展示会透露该行没有关联，须另有本列读权。
+    fn join(&mut self, fk: &Field, target: &Model) -> Result<String> {
+        let alias = quote(&format!("j_{}", fk.column));
+        if self.joins.contains_key(&fk.name) {
+            return Ok(alias);
+        }
+        let pk = primary_key(target)?;
+        allow(&self.grant.join, self.base, fk)?;
+        allow(&self.grant.join, target, pk)?;
+        if fk.nullable {
+            allow(&self.grant.read, self.base, fk)?;
+        }
+        let source = format!("m.{}", quote(&fk.column));
+        let key = format!("{alias}.{}", quote(&pk.column));
+        let table = quote(&target.table);
+        let keys = self.allowed_keys(target)?;
+        let join = if fk.nullable {
+            // 按源键限定统计和分页范围，目标行是否存在不能改变授权结果。
+            self.conditions
+                .push(format!("({source} IS NULL OR {source} = ANY({keys}))"));
+            self.link_checks
+                .push(format!("({source} IS NULL OR {key} IS NOT NULL)"));
+            format!("LEFT JOIN {table} AS {alias} ON {source} = {key} AND {key} = ANY({keys})")
+        } else {
+            self.conditions.push(format!("{key} = ANY({keys})"));
+            format!("JOIN {table} AS {alias} ON {source} = {key}")
+        };
+        self.joins.insert(fk.name.clone(), join);
+        Ok(alias)
     }
 
     fn column(
@@ -171,23 +199,7 @@ impl<'a> Select<'a> {
         let selected = field(target, &reference.field)?;
         allow(usage, target, selected)?;
         let alias = if let Some(fk) = relation(self.base, target, reference.via.as_deref())? {
-            let pk = primary_key(target)?;
-            allow(&self.grant.join, self.base, fk)?;
-            allow(&self.grant.join, target, pk)?;
-            let alias = quote(&format!("j_{}", fk.column));
-            if !self.joins.contains_key(&fk.name) {
-                self.scope(&alias, target)?;
-                self.joins.insert(
-                    fk.name.clone(),
-                    format!(
-                        "JOIN {} AS {alias} ON m.{} = {alias}.{}",
-                        quote(&target.table),
-                        quote(&fk.column),
-                        quote(&pk.column)
-                    ),
-                );
-            }
-            alias
+            self.join(fk, target)?
         } else {
             "m".to_string()
         };
@@ -206,9 +218,12 @@ impl Api {
             grant,
             joins: BTreeMap::new(),
             conditions: Vec::new(),
+            link_checks: Vec::new(),
             bindings: Bindings::default(),
         };
-        select.scope("m", base)?;
+        let keys = select.allowed_keys(base)?;
+        let pk = quote(&primary_key(base)?.column);
+        select.conditions.push(format!("m.{pk} = ANY({keys})"));
 
         let mut projection = ProjectionSql::default();
         for output in &query.projection {
@@ -281,11 +296,17 @@ impl Api {
             select.joins.into_values().collect::<Vec<_>>().join(" "),
             select.conditions.join(" AND ")
         );
-        // 两处使用相同的授权条件和参数。一个语句快照，越过末页也保留总数。
+        let complete = if select.link_checks.is_empty() {
+            "true".to_owned()
+        } else {
+            select.link_checks.join(" AND ")
+        };
+        // 同一快照和授权范围。越过末页返回 JSON null；页内非空外键失去目标时
+        // 返回 SQL NULL，ReadBudget 读取必需文本时拒绝整页，不能交付假空值。
         let sql = format!(
-            "SELECT totals.total, CASE WHEN p.present THEN {} ELSE 'null' END
+            "SELECT totals.total, CASE WHEN p.complete THEN {} WHEN p.complete IS NULL THEN 'null' END
              FROM (SELECT count(*) AS total {scope}) totals
-             LEFT JOIN (SELECT true AS present, {}, {} {scope}
+             LEFT JOIN (SELECT {complete} AS complete, {}, {} {scope}
                         ORDER BY {} LIMIT {limit} OFFSET {skip}) p ON true
              ORDER BY {}",
             projection.json(),
@@ -340,7 +361,7 @@ impl Api {
         }
         trace.rows(returned);
         conn.release();
-        output::check_scalars(&self.plan, &query.projection, list.iter())?;
+        output::check_scalars(&self.plan, &query.model, &query.projection, list.iter())?;
         let total = total.ok_or(Error::Database)?;
         Ok(json!({"list":list,"total":total.to_string()}))
     }

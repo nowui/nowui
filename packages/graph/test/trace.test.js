@@ -348,6 +348,9 @@ test("同一键的条件改到另一个可空字段时分别列出原声明和�
     kind: "checked", matched: [], unconfirmed: [observed("a")], additional: [observed("b")],
   })
   assert.throws(() => keyGroups({ indexes: [rule] }, "model", fields, "pk"), /条件唯一/)
+  fields.get("a").kind = "reference"
+  assert.throws(() => keyGroups({ unique: [rule] }, "model", fields, "pk"), /可空外键/)
+  assert.equal(partialEvidence([observed("a")], groups, fields).reason, "invalid-key-evidence")
 })
 
 test("同一报告的外层组合换序仍可复用，组内顺序改变则冲突", () => {

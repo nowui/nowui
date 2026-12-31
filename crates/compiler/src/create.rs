@@ -4,7 +4,7 @@ use crate::{
     command::{Batch, MAX_BATCH_ITEMS, batch},
     error, field, input,
 };
-use nowui_ir::{Create, Field, FieldKind, Insert, InsertValue, KeyPrefix, Model};
+use nowui_ir::{Create, Field, FieldKind, FieldRef, Insert, InsertValue, KeyPrefix, Model};
 use std::collections::HashSet;
 
 fn key(model: &Model) -> &Field {
@@ -87,6 +87,23 @@ fn insert(
     })
 }
 
+pub fn child_foreign_key<'a>(
+    child: &'a Model,
+    parent: &Model,
+    link: &FieldRef,
+) -> Result<&'a Field> {
+    let foreign = field(child, &link.field, &link.span)?;
+    if link.model != child.name
+        || link.via.is_some()
+        || foreign.kind != FieldKind::Reference
+        || foreign.nullable
+        || foreign.references.as_ref() != Some(&parent.name)
+    {
+        return Err(error(&link.span, "子项须用非空外键直接指向当前父模型"));
+    }
+    Ok(foreign)
+}
+
 pub fn compile(catalog: &Catalog, op: &input::Operation, create: &input::Create) -> Result<Create> {
     let parent = catalog.model(&create.parent.model, &create.parent.span)?;
     let child = catalog.model(&create.child.model, &create.child.span)?;
@@ -131,14 +148,7 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, create: &input::Create)
         ));
     }
     let link = &create.foreign_key;
-    let foreign = field(child, &link.field, &link.span)?;
-    if link.model != child.name
-        || link.via.is_some()
-        || foreign.kind != FieldKind::Reference
-        || foreign.references.as_ref() != Some(&parent.name)
-    {
-        return Err(error(&link.span, "子项外键必须直接指向当前父模型"));
-    }
+    let foreign = child_foreign_key(child, parent, link)?;
     let insert_parent = insert(&create.parent, parent, &parents, target, Some(nested))?;
     let result = crate::command_result::created(catalog, parent, &insert_parent, &create.result)?;
     Ok(Create {

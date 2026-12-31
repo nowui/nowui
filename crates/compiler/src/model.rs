@@ -121,6 +121,9 @@ fn check_values(model: &Model, field: &Field) -> Result<()> {
     if field.references.is_some() && field.kind != FieldKind::Reference {
         return Err(error(&field.span, "只有外键可以指定关联模型"));
     }
+    if field.kind == FieldKind::Reference && field.default.is_some() {
+        return Err(error(&field.span, "外键不支持创建默认值"));
+    }
     // 不能把系统列改标为普通瞬时来绕过身份核对。
     let system = SYSTEM_FIELDS.into_iter().find(|(name, column, kind)| {
         field.name == *name || field.column == *column || field.kind == *kind
@@ -287,6 +290,9 @@ fn check_model(model: &Model) -> Result<()> {
                     .ok_or_else(|| error(field_span, "条件唯一须使用本模型的持久字段"))?;
                 if !field.nullable {
                     return Err(error(field_span, "条件唯一的空值判断必须引用可空字段"));
+                }
+                if field.kind == FieldKind::Reference {
+                    return Err(error(field_span, "条件唯一暂不支持对可空外键判空"));
                 }
                 Some(field_id.as_str())
             }

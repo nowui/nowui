@@ -21,9 +21,9 @@ impl ReadBudget {
     }
 }
 
-fn valid_scalar(column: &Field, value: &Value) -> bool {
+fn valid_scalar(column: &Field, nullable_path: bool, value: &Value) -> bool {
     if value.is_null() {
-        return column.nullable;
+        return nullable_path || column.nullable;
     }
     match column.kind {
         // 只接受整数类型的 JSON 数字。小数、指数或溢出被解析为浮点时不能再转回整数。
@@ -31,25 +31,32 @@ fn valid_scalar(column: &Field, value: &Value) -> bool {
             .as_i64()
             .is_some_and(|n| input::integer_range(column).contains(&n)),
         FieldKind::Boolean => value.is_boolean(),
-        _ => false,
+        // 其余关联标量沿用目标列的字符串编码，包括 UUID、版本和时间。
+        _ => value.is_string(),
     }
 }
 
 // 每个投影按实际来源解析一次，按公开名在各行核值。可空列也必须有键。
 pub(super) fn check_scalars<'a>(
     plan: &ApiPlan,
+    source: &str,
     projection: &[Projection],
     rows: impl Iterator<Item = &'a Value> + Clone,
 ) -> Result<()> {
+    let base = model(plan, source)?;
     for output in projection {
         let table = model(plan, &output.field.model)?;
         let column = field(table, &output.field.field)?;
-        if !matches!(column.kind, FieldKind::Integer | FieldKind::Boolean) {
+        if output.field.via.is_none()
+            && !matches!(column.kind, FieldKind::Integer | FieldKind::Boolean)
+        {
             continue;
         }
+        let nullable_path = super::read::relation(base, table, output.field.via.as_deref())?
+            .is_some_and(|fk| fk.nullable);
         for row in rows.clone() {
             let value = row.get(&output.name).ok_or(Error::Database)?;
-            if !valid_scalar(column, value) {
+            if !valid_scalar(column, nullable_path, value) {
                 return Err(Error::Database);
             }
         }

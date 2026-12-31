@@ -1,6 +1,6 @@
 //! 小数投影与更新共用固定小数位校验，金额按模型内的永久身份关联币种。
-use super::{Error, Result, field, model};
-use nowui_ir::{ApiPlan, DecimalSpec, Field, FieldKind, FieldRef, Model, Projection};
+use super::{Error, Result};
+use nowui_ir::{DecimalSpec, Field, FieldKind, FieldRef, Model, Projection};
 use std::collections::HashSet;
 
 pub(super) fn validate_field(table: &Model, column: &Field) -> Result<()> {
@@ -31,17 +31,16 @@ pub(super) fn currency_id(column: &Field) -> Option<&str> {
     Some(&column.decimal.as_ref()?.currency.as_ref()?.field_id)
 }
 
-fn source<'a>(plan: &'a ApiPlan, reference: &FieldRef) -> Result<&'a Field> {
-    field(model(plan, &reference.model)?, &reference.field)
-}
-
-pub(super) fn projection(plan: &ApiPlan, fields: &[Projection]) -> Result<()> {
+pub(super) fn projection<'a>(
+    fields: &[Projection],
+    resolve: impl Fn(&FieldRef) -> Result<&'a Field>,
+) -> Result<()> {
     // 一个模型可经两个外键指向不同行。相同币种字段沿另一角色投影，不能给本行金额配对。
     let mut available = HashSet::new();
     let mut required = Vec::new();
     for output in fields {
         let reference = &output.field;
-        let column = source(plan, reference)?;
+        let column = resolve(reference)?;
         if column.kind == FieldKind::Currency {
             available.insert((&reference.model, &reference.via, column.id.as_str()));
         }

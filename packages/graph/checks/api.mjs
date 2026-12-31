@@ -1127,6 +1127,60 @@ test("wherePresent 按使用顺序编号，原输入、别名声明和传参处�
   }
 })
 
+test("同一目标列经两个外键展示，只有可空路径需要读取原键判空", async () => {
+  await using copy = await mkdtempDisposable(join(target, "via-"))
+  const inventory = copyInventory(copy.path, "apps/reads")
+  const model = join(inventory, "model/item.ts")
+  const item = join(inventory, "api/web/item")
+  const row = join(item, "response/list-row.ts")
+  const page = join(item, "filtered-page.ts")
+  const request = join(item, "request/filtered-page.ts")
+  writeFileSync(model, read(model).replace("groupId: Field.reference(() => Group)", `groupId: Field.reference(() => Group, { nullable: true }),
+  /** @nowuiId ${randomUUID()} */
+  backupId: Field.reference(() => Group)`))
+  writeFileSync(row, read(row).replace("export class", `export const backupName = Field.via(Item.fields.backupId, Group.fields.groupName)
+
+export class`).replace("  groupName,", "  groupName,\n  backupName,"))
+  writeFileSync(page, read(page).replaceAll("ItemWebReadRow", "ItemWebListRow")
+    .replace("response/read.js", "response/list-row.js").replace(/^ +\.where\(row => row\.groupId .*\n/m, ""))
+  writeFileSync(request, read(request).replace(/^ +groupId: .*\n/m, ""))
+  const plan = compile(join(copy.path, "apps/reads"))
+  const { id: operationId, action } = plan.operations.find(op => op.name === "itemWebFilteredPage")
+  const [op] = query(plan, { operationId }).results
+  const [primary, backup] = op.uses.filter(u => u.join)
+  assert.equal(primary.field.id, backup.field.id)
+  assert.equal(primary.field.nullable, false)
+  assert.equal(primary.join.to.id, backup.join.to.id)
+  assert.deepEqual(primary.join.projection.nullCheck, { fieldId: primary.join.from.id, permission: "read" })
+  assert.equal(backup.join.projection.nullCheck, undefined)
+  for (const [use, key, output, nullable] of [
+    [primary, "groupId", "groupName", true], [backup, "backupId", "backupName", false],
+  ]) {
+    const { from, to, projection } = use.join
+    assert.deepEqual([from.name, use.output, use.permission], [key, output, "read"])
+    assert.deepEqual([projection.required, projection.nullable, projection.keyPermission], [true, nullable, "join"])
+    assert.deepEqual(projection.rowModelIds, { from: op.origin.model.id, to: use.field.modelId })
+    assert.deepEqual(from.targetKey, { modelId: to.modelId, fieldId: to.id })
+    const [column, position] = query(plan, { modelId: from.modelId, fieldId: from.id }, { span: use.span }).results
+    assert.deepEqual(column.projectionSites.map(s => s.use), [use])
+    assert.deepEqual(position.sites.map(s => s.use), [use])
+    assert.ok(!op.uses.some(u => u.output && u.field.id === from.id))
+  }
+  assert.equal(op.execution.reason, "no-trace-requested")
+  const projected = primary.field
+  const [column] = query(plan, { modelId: projected.modelId, fieldId: projected.id }).results
+  assert.deepEqual(column.projectionSites.map(s => s.use), [primary, backup])
+  const link = action.projection.find(p => p.name === primary.output)
+  link.name = backup.output
+  assert.throws(() => new ApiGraph(plan), /名称不能重复/)
+  link.name = primary.output
+  link.optional = true
+  assert.throws(() => new ApiGraph(plan), /必须返回键/)
+  delete link.optional
+  Object.assign(link.field, { model: action.model, field: primary.join.from.name, via: null })
+  assert.throws(() => new ApiGraph(plan), /可空外键/)
+})
+
 test("分页候选逐项对应原条件，筛选外键只使用本行，必填与可空分别核对", async () => {
   await using dir = await mkdtempDisposable(join(target, "filtered-"))
   const plan = compile(join(sample, "apps/reads"))

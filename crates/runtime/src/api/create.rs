@@ -202,6 +202,7 @@ pub(super) fn validate(plan: &ApiPlan, c: &Create) -> Result<()> {
         || c.foreign_key.model != c.child.model
         || c.foreign_key.via.is_some()
         || fk.kind != FieldKind::Reference
+        || fk.nullable
         || fk.references.as_ref() != Some(&c.parent.model)
     {
         return Err(Error::Plan);

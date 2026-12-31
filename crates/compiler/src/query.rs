@@ -44,14 +44,33 @@ fn resolve_field<'a>(base: &Model, target: &'a Model, source: &FieldRef) -> Resu
     field(target, &source.field, &source.span)
 }
 
-/// 同一行可以有多种币种。既要核对币种字段的永久身份，也要经过同一外键角色。
-pub fn check_currencies(catalog: &Catalog, projection: &[Projection]) -> Result<()> {
+// 可空外键目前只用作分页展示的关联路径，不把它当作普通 UUID 列使用。
+pub fn check_value_use(column: &Field, span: &SourceSpan) -> Result<()> {
+    if column.kind == FieldKind::Reference && column.nullable {
+        return Err(error(span, "可空外键当前只支持通过 Field.via 关联展示"));
+    }
+    Ok(())
+}
+
+/// 源码编译和重读都要先解析实际列。金额与币种还必须沿同一外键角色。
+pub fn check_projection<'a>(
+    projection: &[Projection],
+    span: &SourceSpan,
+    resolve: impl Fn(&FieldRef) -> Result<&'a Field>,
+) -> Result<()> {
+    if !(1..=32).contains(&projection.len()) {
+        return Err(error(span, "读取需要 1 至 32 个投影字段"));
+    }
+    let mut names = HashSet::new();
     let mut currencies = HashSet::new();
     let mut amounts = Vec::new();
     for output in projection {
+        if !crate::valid_name(&output.name) || !names.insert(&output.name) {
+            return Err(error(&output.span, "投影名称须为 1 至 63 字节且不能重复"));
+        }
         let source = &output.field;
-        let model = catalog.model(&source.model, &source.span)?;
-        let definition = field(model, &source.field, &source.span)?;
+        let definition = resolve(source)?;
+        check_value_use(definition, &source.span)?;
         if definition.kind == FieldKind::Currency {
             currencies.insert((&definition.id, &source.via));
         }
@@ -82,9 +101,6 @@ pub fn projection(
     }
     let mut projection = Vec::new();
     for output in &response.fields {
-        if output.name.len() > 63 {
-            return Err(error(&output.span, "投影名称不能超过 63 字节"));
-        }
         let column = output
             .source
             .as_ref()
@@ -92,21 +108,21 @@ pub fn projection(
         if output.optional {
             return Err(error(&output.span, "投影不能省略字段"));
         }
-        let (_, field) = resolve(catalog, model, column)?;
         projection.push(Projection {
             name: output.name.clone(),
-            field,
+            field: reference(model, column)?,
             span: output.span.clone(),
         });
     }
-    if projection.is_empty() {
-        return Err(error(&response.span, "读取投影不能为空"));
-    }
-    check_currencies(catalog, &projection)?;
+    check_projection(&projection, &response.span, |source| {
+        let target = catalog.model(&source.model, &source.span)?;
+        resolve_field(model, target, source)
+    })?;
     Ok(projection)
 }
 
 pub fn check_order_type(field: &Field, span: &SourceSpan) -> Result<()> {
+    check_value_use(field, span)?;
     if matches!(field.kind, FieldKind::Decimal | FieldKind::Currency) {
         return Err(error(span, "当前不支持按小数或币种排序"));
     }
@@ -185,6 +201,7 @@ fn check_page_order<'a>(
 
 fn check_filter(base: &Model, filter: &Filter, column: &Field) -> Result<()> {
     let source = &filter.field;
+    check_value_use(column, &source.span)?;
     if matches!(column.kind, FieldKind::Decimal | FieldKind::Currency) {
         return Err(error(&source.span, "当前不支持用小数或币种字段筛选"));
     }
@@ -311,6 +328,11 @@ pub fn check_plan<'a>(
         return Err(error(&op.execute, "分页须由根操作直接执行"));
     }
     check_page(&query.page, &op.execute)?;
+    check_projection(&query.projection, &op.execute, |source| {
+        let target = model(&source.model)
+            .ok_or_else(|| error(&source.span, "分页投影目标须属于当前模块"))?;
+        resolve_field(base, target, source)
+    })?;
     if let Some(extra) = query.filters.get(62) {
         return Err(error(
             &extra.span,

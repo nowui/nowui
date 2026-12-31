@@ -137,6 +137,12 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 按模型和字段身份查 `orderSites`，可以找到普通分页和有界列表中使用该列排序的位置。`direction` 表示排序方向，可空排序键的 `nulls` 为 `last`。执行记录不保存行值，核对某次请求的实际顺序还需要同次响应。
 
+## 从普通分页查关联展示
+
+用源外键、目标主键或目标字段的身份查询 `projectionSites`。同一目标字段可以经不同外键展示，沿 `join.from` 和 `join.to` 区分路径。`join.projection.nullable` 表示整条路径是否可空。`nullCheck` 指出判断外键是否为空所需的读取权限。它不会把外键加入响应。
+
+这些位置只能说明查询需要哪些权限。执行记录没有逐行授权依据时，不能据此判断某一行的关联是否存在或可见。
+
 ## 从普通分页查关联存在条件
 
 用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按根操作查 `uses`，或用 `paging.span` 反查该页的投影、筛选、关联和排序。沿每处 `exists.span` 可单查这次 `whereExists` 使用的外键和谓词。比较式和字段各有原行，分别保存在 `span` 和 `reference`。

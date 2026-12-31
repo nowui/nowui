@@ -236,6 +236,10 @@ pub fn check_plan(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
         }
         ReadBound::Limit { .. } => {}
     }
+    for item in &query.projection {
+        let source = &item.field;
+        query::check_value_use(predicate::direct(model, source)?, &source.span)?;
+    }
     check_order(model, query, &op.span, &op.execute, &op.service_calls)
 }
 

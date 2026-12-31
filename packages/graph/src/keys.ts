@@ -35,7 +35,7 @@ function hasOnly(value: unknown, names: string[]): value is Record<string, unkno
 function nullField(predicate: Record<string, unknown>, fields: Fields) {
   if (predicate.kind !== "isNull" || typeof predicate.fieldId !== "string") return
   const field = fields.get(predicate.fieldId)
-  if (field?.nullable && !isSystem(field)) return field
+  if (field?.nullable && field.kind !== "reference" && !isSystem(field)) return field
 }
 
 // 外层是集合。内部按列序比较，不能按字段名、目标模型或 UUID 排序。
@@ -68,7 +68,7 @@ export function keyGroups(value: Record<string, unknown>, modelId: string, field
         const predicate = record(group.predicate)
         condition = nullField(predicate, fields)
         if (name !== "unique" || !condition || !hasOnly(predicate, ["kind", "fieldId", "span", "fieldSpan"])) {
-          throw new Error("条件唯一只支持判断本模型的可空持久字段是否为空")
+          throw new Error("条件唯一的判空须指向本模型的可空持久字段，暂不支持可空外键")
         }
         result.push({ ...source, kind: "partialUnique", predicate: {
           kind: "isNull", field: condition, span: location(predicate.span), fieldSpan: location(predicate.fieldSpan),

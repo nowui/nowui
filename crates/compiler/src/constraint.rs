@@ -164,6 +164,9 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
                 let span = input.rule.map_or(&op.span, |rule| &rule.source_span);
                 error(span, "找不到请求输入的原字段")
             })?;
+            if field.kind == FieldKind::Reference && !matches!(op.action, Action::Query(_)) {
+                return Err(error(&op.span, "创建和更新不能从请求直接写入外键"));
+            }
             if let Some(rule) = input.rule {
                 check(field, rule)?;
             }
