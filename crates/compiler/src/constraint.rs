@@ -48,6 +48,60 @@ pub fn check_key(key: &Assignment) -> Result<()> {
     Ok(())
 }
 
+/// 只有这三种用途允许局部限制。计划核验与差异比较共用同一份映射。
+pub struct Input<'a> {
+    pub path: String,
+    pub model: &'a str,
+    pub field: &'a str,
+    pub optional: bool,
+    pub rule: Option<&'a InputConstraint>,
+}
+
+pub fn inputs(action: &Action) -> Vec<Input<'_>> {
+    let mut inputs = Vec::new();
+    match action {
+        Action::Query(q) => {
+            for f in &q.filters {
+                inputs.push(Input {
+                    path: f.input.clone(),
+                    model: &f.field.model,
+                    field: &f.field.field,
+                    optional: true,
+                    rule: f.input_constraint.as_deref(),
+                });
+            }
+        }
+        Action::Command(c) => {
+            for a in &c.set {
+                inputs.push(Input {
+                    path: format!("{}.{}", c.items, a.input),
+                    model: &c.model,
+                    field: &a.field,
+                    optional: true,
+                    rule: a.input_constraint.as_deref(),
+                });
+            }
+        }
+        Action::Create(c) => {
+            let parent = &c.parent.items;
+            let child = format!("{parent}.{}", c.child.items);
+            for (prefix, insert) in [(parent, &c.parent), (&child, &c.child)] {
+                for v in &insert.values {
+                    inputs.push(Input {
+                        path: format!("{prefix}.{}", v.input),
+                        model: &insert.model,
+                        field: &v.field,
+                        optional: v.optional,
+                        rule: v.input_constraint.as_deref(),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+    inputs
+}
+
 /// 比较或生成候选时也要独立核对计划中的绑定，不能只依据 buildId。
 pub fn check_plan(plan: &ApiPlan) -> Result<()> {
     let fields: HashMap<_, _> = plan
@@ -59,37 +113,18 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
                 .map(|f| ((m.name.as_str(), f.name.as_str()), f))
         })
         .collect();
-    let verify = |model: &str, name: &str, rule: Option<&InputConstraint>| {
-        let Some(rule) = rule else { return Ok(()) };
-        let field = fields
-            .get(&(model, name))
-            .ok_or_else(|| error(&rule.source_span, "找不到请求限制的原字段"))?;
-        check(field, rule)
-    };
     for op in &plan.operations {
+        for input in inputs(&op.action) {
+            let Some(rule) = input.rule else { continue };
+            let field = fields
+                .get(&(input.model, input.field))
+                .ok_or_else(|| error(&rule.source_span, "找不到请求限制的原字段"))?;
+            check(field, rule)?;
+        }
         match &op.action {
-            Action::Query(q) => {
-                for f in &q.filters {
-                    verify(
-                        &f.field.model,
-                        &f.field.field,
-                        f.input_constraint.as_deref(),
-                    )?;
-                }
-            }
-            Action::Create(c) => {
-                for insert in [&c.parent, &c.child] {
-                    for v in &insert.values {
-                        verify(&insert.model, &v.field, v.input_constraint.as_deref())?;
-                    }
-                }
-            }
             Action::Command(c) => {
                 check_key(&c.key)?;
                 check_key(&c.version)?;
-                for v in &c.set {
-                    verify(&c.model, &v.field, v.input_constraint.as_deref())?;
-                }
             }
             Action::Delete(d) => {
                 check_key(&d.key)?;
@@ -99,7 +134,7 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
                 ReadBound::One { key } | ReadBound::KeySet { key, .. } => check_key(key)?,
                 ReadBound::Limit { .. } => {}
             },
-            Action::AggregateQuery(_) | Action::GroupedQuery(_) => {}
+            _ => {}
         }
     }
     Ok(())

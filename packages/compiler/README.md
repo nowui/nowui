@@ -118,6 +118,20 @@ target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --sco
 
 分页候选目前支持布尔等值和文本筛选、单跳非空外键关联、主键收尾的稳定排序。批准范围不能缺少可选输入和总数。差异检查保留筛选方式、关联两端、投影和排序的永久来源，即使公开类型相同也能复核。
 
+## 只收紧当前请求的字段
+
+直接在原模型字段上调用一次 `.with(...)`。允许缺项时，在末尾加 `.optional()`。以下三处分别来自独立工程的筛选、创建和更新请求。
+
+| 输入路径 | 请求声明 | 实际限制 |
+| --- | --- | --- |
+| `groupName` | `Group.fields.groupName.with({ maxLength: 40 }).optional()` | 可省略。筛选最多 40 个 Unicode 标量值，响应仍允许 80 个 |
+| `groups.items.name` | `Item.fields.itemName.with({ maxLength: 40 })` | 创建子项时必填，最多 40 个 Unicode 标量值 |
+| `items.adjustment` | `Item.fields.adjustment.with({ min: -4, max: 8, nullable: false }).optional()` | 更新可省略。传入时只能是 −4 至 8 的整数，不能为 `null` |
+
+未设置的边界沿用原字段。不得放宽任一侧、形成空区间或把非空字段改成可空。`nullable: false` 单独排除空值。省略更新字段时不赋值。创建操作的 `adjustment` 仍允许 −8 至 12 或 `null`，缺省取 0。输入限制不能保证旧数据也满足收紧后的范围，响应仍须直接投影原字段。
+
+计划只在相应用途的 `inputConstraint` 中记录显式设置。`fieldId` 绑定模型字段，`sourceSpan` 指向请求中引用的列名，`span` 指向 `with` 的参数对象。外层 `inputSpan` 指向执行表达式中的取值处。普通 `diff` 用 `inputConstraints` 按输入路径比较有效值域，忽略源码偏移。仅收紧请求不会改变表结构。`diff --scopes` 按实际批准的输入输出核对交付差异。
+
 ## 核对普通整数和布尔字段
 
 `Item` 用 `Field.integer({ min: -8, max: 12, nullable: true, default: 0 })` 声明 `adjustment`，用 `Field.boolean({ nullable: true, default: false })` 声明 `reviewed`。两个输入在创建和更新合同中都用原字段的 `.optional()`。

@@ -766,6 +766,93 @@ test("请求的局部约束保留原字段、约束对象和实际用途三处�
   assert.equal(update.version.inputConstraint, undefined)
 })
 
+test("局部约束差异只比较有效输入，不改变模型、输出或其他操作", t => {
+  const copy = copyProject(t, ["apps/writes"])
+  const directory = join(copy, "modules/inventory/api/web")
+  const writes = join(copy, "apps/writes")
+  for (const [project, file, path, settings, inherited] of [
+    [copy, "item/request/list.ts", "groupName", "{ maxLength: 40 }", "{ maxLength: 80 }"],
+    [writes, "group/request/create.ts", "groups.items.name", "{ maxLength: 40 }", "{ maxLength: 80 }"],
+    [copy, "item/request/update.ts", "items.adjustment", "{ min: -4, max: 8, nullable: false }", "{ min: -8, max: 12 }"],
+  ]) {
+    const target = join(directory, file)
+    const source = readFileSync(target, "utf8")
+    const current = plan(project)
+    writeFileSync(target, source.replace(".with(" + settings + ")", ""))
+    const original = plan(project)
+    writeFileSync(target, "\n" + source.replace(settings, inherited))
+    assert.deepEqual(changes(copy, original, plan(project)), [])
+    writeFileSync(target, source)
+    const report = compare(copy, original, current)
+    assert.equal(report.migration.structureChanged, false)
+    assert.deepEqual(report.migration.proposals, [])
+    assert.deepEqual(report.changes.map(c => c.aspect), ["inputConstraints"])
+    const [{ before, after, id, operationIds }] = report.changes
+    assert.deepEqual(operationIds, [id])
+    assert.equal(before[path].fieldId, after[path].fieldId)
+    assert.equal(after[path].optional, project !== writes)
+    if (path === "items.adjustment") {
+      const limits = field => [field.min, field.max, field.nullable]
+      assert.deepEqual(limits(before[path]), [-8, 12, true])
+      assert.deepEqual(limits(after[path]), [-4, 8, false])
+    } else {
+      assert.deepEqual([before[path].maxLength, after[path].maxLength], [80, 40])
+    }
+    if (id === page.operationId) {
+      const delivery = compareScopes(copy, original, current, approval(original, [page]), approval(current, [page]))
+      assert.deepEqual(delivery.changes.map(c => c.aspect), ["contract"])
+      const [change] = delivery.changes
+      assert.deepEqual(change.before.output, change.after.output)
+      assert.equal(change.after.input.fields[1].maxLength, 40)
+    }
+  }
+})
+
+test("编写时和正式编译都拒绝放宽、错源、错误顺序和不能证明的响应收紧", async t => {
+  const copy = copyProject(t)
+  const directory = "modules/inventory/api/web/item/"
+  const file = directory + "request/update.ts"
+  const original = readFileSync(join(copy, file), "utf8")
+  const settings = "{ min: -4, max: 8, nullable: false }"
+  await using session = new Compiler({ tsconfig: join(copy, "tsconfig.json"), entry: "src/main.ts" })
+  for (const [from, to, marked, reason] of [
+    [settings, "{ min: -9 }", "{ min: -9 }", /上下限/],
+    [settings, "{ max: 13 }", "{ max: 13 }", /上下限/],
+    [settings, "{ min: 5, max: 4 }", "{ min: 5, max: 4 }", /上下限/],
+    [settings, "{ nullable: false, maxLength: 4 }", "{ nullable: false, maxLength: 4 }", /maxLength/],
+    [settings, "{ min: 1.0000000000000001 }", "1.0000000000000001", /十进制整数/],
+    [settings, "{}", "{}", /至少一项/],
+    ["fields.adjustment", "fields.quantity", "quantity", /必须来自/],
+    [".with(" + settings + ").optional()", ".optional().with(" + settings + ")", "Item.fields.adjustment.optional()", /末尾/],
+    [settings + ").optional()", settings + ")", "adjustment: Item.fields.adjustment.with(" + settings + ")", /须可选/],
+  ]) {
+    const text = original.replace(from, to)
+    const { diagnostics } = await session.analyze({ revision: to, edits: [{ file, text }] })
+    const [error] = diagnostics
+    assert.equal(error.span.file, file)
+    assert.equal(text.slice(error.span.start, error.span.end), marked)
+    assert.match(error.message, reason)
+    if (to === "{ max: 13 }") {
+      writeFileSync(join(copy, file), text)
+      const [actual] = failure(copy, "source").diagnostics
+      assert.deepEqual([actual.code, actual.span, actual.message], [error.code, error.span, error.message])
+      writeFileSync(join(copy, file), original)
+    }
+  }
+  const list = join(copy, directory, "request/list.ts")
+  const source = readFileSync(list, "utf8")
+  writeFileSync(list, source.replace("maxLength: 40", "nullable: true"))
+  const [widened] = failure(copy, "source").diagnostics
+  assert.equal(resolve(copy, widened.span.file), list)
+  assert.match(readFileSync(list, "utf8").slice(widened.span.start, widened.span.end), /nullable|true/)
+  writeFileSync(list, source.replace("maxLength: 40", "maxLength: 81"))
+  assert.match(failure(copy, "source").diagnostics[0].message, /原文本上限/)
+  writeFileSync(list, source)
+  const row = join(copy, directory, "response/list-row.ts")
+  writeFileSync(row, readFileSync(row, "utf8").replace("Item.fields.itemName", "Item.fields.itemName.with({ maxLength: 40 })"))
+  assert.match(failure(copy, "source").diagnostics[0].message, /响应必须直接投影/)
+})
+
 test("分页候选只交付完整公开路径、可空性、总数精度和实际页长限制", t => {
   const copy = copyProject(t)
   const before = plan(copy)
