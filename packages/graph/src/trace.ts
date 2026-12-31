@@ -75,6 +75,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const statements = list(trace.statements)
   if (statements.length !== sqlCount) return gap("sql-count-mismatch")
   const driverCallCount = measured(trace.driverCallCount)
+  const groupCount = measured(trace.groupCount)
   const check = verification(trace, sqlCount > 0 || (driverCallCount ?? 0) > 0)
   if (!check) return gap("verification-conflict")
 
@@ -85,6 +86,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const outcomes = query ? ["read", "rejected", "failed"] : ["committed", "rolledBack", "unknown", "rejected", "failed"]
   if (!outcomes.includes(outcome)) return gap("outcome-mismatch")
   if (outcome === "rejected" && sqlCount !== 0) return gap("unexpected-sql")
+  if (!query && groupCount !== null && (groupCount < sqlCount || groupCount > inputCount ||
+    outcome === "committed" && groupCount !== sqlCount)) return gap("group-count-mismatch")
   if (query && sqlCount > (grouped ? 3 : 1)) return { ...gap("unexpected-read-count"), sqlCount }
   if (query && outcome === "read" && (inputCount !== 1 || sqlCount !== 1 && !(grouped && sqlCount === 3))) {
     return { ...gap("incomplete-read"), sqlCount }
@@ -132,6 +135,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     } else {
       const assignments = writeColumns(target, kind, columns)
       if (!assignments || !inputIndexes.length) return gap("assignment-not-found")
+      if (observed.rowCount !== null && (observed.rowCount < matchedIndexes.length ||
+        outcome === "committed" && observed.rowCount !== matchedIndexes.length)) return gap("row-count-mismatch")
       const group = new Set(inputIndexes)
       for (const index of inputIndexes) {
         if (index >= inputCount || seen.has(index)) return gap("invalid-input-index")
@@ -163,7 +168,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses))
   return {
     kind: "execution" as const, traceId: text(trace.traceId), outcome, inputCount,
-    ...check, driverCallCount, groupCount: measured(trace.groupCount),
+    ...check, driverCallCount, groupCount,
     resultCount, responseBytes: measured(trace.responseBytes),
     ...(originals && { inputPaths: originals }), ...(item && { item }),
     sqlCount, sqlScope: "top-level-business-statements", statements: linked,

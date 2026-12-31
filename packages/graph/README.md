@@ -87,7 +87,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - 父项用 `[i]`，子项用 `[i,j]`，删除和更新用 `[i]`，下标从零开始。创建的 `execution.inputPaths` 来自本次记录。原项与语句通过 inputIndexes 关联，不能根据名称或数据库返回顺序配对。
 - 静态 `creation` 标明父子数组、合计上限、两处执行点和返回声明。`uses` 分开标出生成主键、派生路径、父键传递、子项外键、输入赋值和父键读取。删除按原键和旧版本过滤。创建、删除的模型授权仍需另查，声明恢复要求不证明回执能力已交付。
 - `execution.item` 给出原项下标、所属父项、实际语句、命中和事务效果。字段来源区分 input、create-default、generated-key 和 derived-key。显式 false、零和 null 都是已提供的输入。只追踪是否赋值，不记录实际键或输入值。声明的创建默认值见 `field.createDefault`，显式 null 与无默认值分开。
-- 路径已核实且没有对应语句时为 not-executed。没有路径依据时报告缺口。命中后可能整批回滚，提交未知时不重发。
+- 派生值的 `keySource` 指向父项下标和生成主键的字段身份。路径已核实且没有对应语句时为 not-executed。没有路径依据时报告缺口。
+- `matched` 为 true 表示该项已核对。只有完整返回的行都已核对，才能把其余项标为 false。驱动未读完或核对中断时，未确认的项为 null。命中后可能整批回滚，提交未知时不重发。
 
 ## 从分组结果核对查询工作量
 
