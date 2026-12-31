@@ -1,6 +1,5 @@
 import { relative, sep } from "node:path"
 import * as ts from "typescript/ast"
-import { bounded } from "./bounded.js"
 import { check, location } from "./source.js"
 import { call, identity, type Reader } from "./syntax.js"
 
@@ -27,23 +26,30 @@ function contract(reader: Reader, type: ts.TypeNode | undefined, expected: ts.Id
   const name = type.typeName
   const declaration = reader.bindings.declaration(name)
   check(declaration && ts.isClassDeclaration(declaration.parent) &&
-    declaration === reader.bindings.declaration(expected), name, "转调签名必须与根查询引用同一份输入和输出合同")
+    declaration === reader.bindings.declaration(expected), name, "转调签名必须与根操作引用同一份合同")
   reader.bindings.local(name)
   checkSource(reader, declaration, name)
   checkReferences(reader, declaration.parent)
   return name
 }
 
-function forward(body: ts.Block) {
+function forward(body: ts.Block, query: boolean) {
   const [first, extra] = body.statements
-  if (!first || !ts.isReturnStatement(first) || !first.expression) return
-  check(!extra, extra ?? body, "服务转调只允许直接返回调用结果")
+  if (!first) return
+  if (query) {
+    if (!ts.isReturnStatement(first) || !first.expression) return
+    check(!extra, extra ?? body, "查询转调只允许直接返回调用结果")
+    return call(first.expression, 1)
+  }
+  if (!ts.isExpressionStatement(first) || !ts.isCallExpression(first.expression) ||
+    !ts.isIdentifier(first.expression.expression)) return
+  check(!extra, extra ?? body, "无输出命令只能同步调用一次服务")
   return call(first.expression, 1)
 }
 
 export function service(reader: Reader, body: ts.Block, input: ts.Identifier,
-  request: ts.Identifier, response: ts.Identifier) {
-  let invocation = forward(body)
+  request: ts.Identifier, response?: ts.Identifier) {
+  let invocation = forward(body, !!response)
   if (!invocation) return
   const { bindings } = reader
   const { workspace } = bindings
@@ -61,7 +67,7 @@ export function service(reader: Reader, body: ts.Block, input: ts.Identifier,
     if (!serviceCalls.length) {
       check(exported && workspace.directImport(target, fn), target,
         "请从直接依赖的公开子路径具名导入服务函数")
-      for (const ref of [request, response]) {
+      for (const ref of response ? [request, response] : [request]) {
         check(workspace.directImport(ref, fn), ref, "须从同一服务提供方直接导入合同")
       }
     } else {
@@ -76,7 +82,9 @@ export function service(reader: Reader, body: ts.Block, input: ts.Identifier,
       ts.isIdentifier(parameter.name) && !parameter.initializer && !parameter.questionToken &&
       !parameter.dotDotDotToken, fn, "同步服务须声明一个具名必填参数")
     const source = contract(reader, parameter.type, request, parameter)
-    const result = contract(reader, fn.type, response, fn)
+    if (!response) check(fn.type?.kind === ts.SyntaxKind.VoidKeyword, fn.type ?? fn,
+      "无输出命令的服务须显式声明返回 void")
+    const result = response && contract(reader, fn.type, response, fn)
     bindings.usedFunctions.add(fn)
     serviceCalls.push({
       serviceId: exported ? identity(fn) : null, moduleId: provider.identity.id, name: fn.name.text,
@@ -84,10 +92,9 @@ export function service(reader: Reader, body: ts.Block, input: ts.Identifier,
       parameter: location(parameter.name),
     })
     input = parameter.name
-    invocation = forward(fn.body)
+    invocation = forward(fn.body, !!response)
     if (!invocation) {
-      const query = bounded(reader, fn.body, input, result)
-      return { request: bindings.local(source), serviceCalls, ...query }
+      return { request: bindings.local(source), serviceCalls, body: fn.body, input, response: result }
     }
   }
 }

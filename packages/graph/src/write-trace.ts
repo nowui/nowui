@@ -30,11 +30,12 @@ export function inputPaths(plan: Creation, total: number, raw: unknown) {
 
 /** 语句中的列是本组实际赋值的列。创建缺项采用模型默认值，更新缺项保持原值。 */
 export function writeColumns(target: ReturnType<typeof operation>, kind: string, columns: string[]) {
-  if (!columns.length || new Set(columns).size !== columns.length) return null
+  const provided = new Set(columns)
+  if (!columns.length || provided.size !== columns.length) return null
   if (kind === "update" && target.origin.kind === "command") {
-    const fields = new Map(target.uses.filter(u => u.role === "write").map(u => [u.field.name, u.path]))
-    if (columns.some(name => !fields.has(name))) return null
-    return { paths: columns.map(name => fields.get(name)!), execute: target.origin.execute }
+    const fields = target.uses.filter(u => u.role === "write" && provided.has(u.field.name))
+    if (fields.length !== columns.length || fields.some((u, i) => u.field.name !== columns[i])) return null
+    return { paths: fields.map(u => u.path), execute: target.origin.execute }
   }
   if (kind === "delete" && target.origin.kind === "delete") {
     if (columns.length !== target.uses.length || target.uses.some((u, i) => u.field.name !== columns[i])) return null
@@ -81,6 +82,7 @@ export function writeItem(
   const fields = uses.filter(use => statement.paths.includes(use.path) || statement.defaulted?.includes(use.path))
     .map(use => ({
       path: use.path, fieldId: use.field.id,
+      ...(use.permission && { permission: use.permission }),
       ...(use.keySource && { keySource: { fieldId: use.keySource.id, inputIndex: path[0]! } }),
       source: statement.defaulted?.includes(use.path) ? "create-default" : use.input ? "input"
         : use.keySource ? "derived-key" : "generated-key",

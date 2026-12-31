@@ -199,7 +199,9 @@ pub struct Command {
     pub set: Vec<Assignment>,
     pub key: Assignment,
     pub version: Assignment,
-    pub recovery: Recovery,
+    /// null 表示普通命令，receipt 只表示声明了回执要求。两者都须保护同一次提交。
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub recovery: Option<Recovery>,
     pub span: SourceSpan,
 }
 

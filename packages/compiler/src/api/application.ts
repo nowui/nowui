@@ -110,7 +110,7 @@ export async function readApplication(project: Project, root: string, entry: str
   for (const declarations of scopes.values()) {
     for (const node of declarations) {
       if (ts.isFunctionDeclaration(node)) {
-        check(bindings.usedFunctions.has(node), node, "仅支持用作关联条件或同步查询转调的具名函数")
+        check(bindings.usedFunctions.has(node), node, "仅支持用作关联条件或同步服务转调的具名函数")
       }
     }
   }

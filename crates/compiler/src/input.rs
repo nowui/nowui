@@ -217,7 +217,8 @@ pub struct Command {
     pub set: Vec<Assignment>,
     pub guards: Vec<Assignment>,
     pub span: SourceSpan,
-    pub recovery: Recovery,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub recovery: Option<Recovery>,
 }
 
 #[derive(Deserialize)]

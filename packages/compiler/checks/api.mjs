@@ -426,8 +426,9 @@ test("跨包查询只交付根操作，转调保留真实的声明、参数来�
   const { copy, project, caller, provider, fragment } = serviceProject(t)
   const baseline = plan(project)
   assert.deepEqual(baseline, plan(join(sample, "apps/services")))
-  assert.equal(baseline.operations.length, 1)
-  const [operation] = baseline.operations
+  const queries = baseline.operations.filter(op => op.action.kind === "boundedQuery")
+  assert.equal(queries.length, 1)
+  const [operation] = queries
   const [call] = operation.serviceCalls
   assert.equal(operation.name, "itemWebLookup")
   assert.equal(operation.moduleId, baseline.assembly.groups[0].moduleId)
@@ -450,7 +451,7 @@ test("跨包查询只交付根操作，转调保留真实的声明、参数来�
   ].join("\n")).replace("input.ids", "keys.ids")
   writeFileSync(provider, nested)
   const forwarded = plan(project)
-  const [first, second] = forwarded.operations[0].serviceCalls
+  const [first, second] = forwarded.operations.find(op => op.id === operation.id).serviceCalls
   assert.equal(first.serviceId, call.serviceId)
   assert.equal(second.serviceId, null)
   for (const [site, expected] of [
@@ -645,4 +646,70 @@ test("交付差异区分公开类型、同形字段来源和批准范围，未�
   const replaced = delivery(plan(project))
   assert.deepEqual(replaced.changes.map(c => c.aspect), ["bound", "order", "output"])
   for (const change of replaced.changes) assert.deepEqual(change.operationIds, [keys.operationId])
+})
+
+test("同步更新只经一个根命令执行，原批次、主键与版本都须来自同一行", t => {
+  const { copy, project, fragment } = serviceProject(t)
+  const baseline = plan(project)
+  assert.deepEqual(baseline.operations.map(op => op.name), ["itemWebLookup", "itemWebChange"])
+  const [lookup, change] = baseline.operations
+  const [hop] = change.serviceCalls
+  assert.equal(change.serviceCalls.length, 1)
+  assert.equal(change.moduleId, lookup.moduleId)
+  assert.equal(hop.moduleId, lookup.serviceCalls[0].moduleId)
+  assert.equal(fragment(hop.call), "changeItems(input)")
+  assert.equal(fragment(change.execute), "execute")
+  const update = change.action
+  assert.equal(update.kind, "command")
+  assert.equal(update.recovery, null)
+  assert.deepEqual([update.minItems, update.maxItems, fragment(update.span)], [1, 100, "input.items"])
+  assert.deepEqual(update.set.map(item => [item.field, fragment(item.inputSpan)]),
+    [["quantity", "item.quantity"], ["memo", "item.memo"]])
+  assert.deepEqual([update.key, update.version].map(g => fragment(g.span)),
+    ["row.itemId === item.itemId", "row.version === item.version"])
+  candidate(t, baseline, approval(baseline, [service, {
+    operationId: change.id, input: ["items.itemId", "items.version", "items.quantity", "items.memo"], output: [],
+  }]), /只支持有界读取/)
+
+  const caller = join(copy, "modules/reader/api/web/item/change.ts")
+  const provider = join(copy, "modules/inventory/service/changes.ts")
+  for (const [path, from, to, code, marked] of [
+    [caller, "changeItems(input)", "changeItems({ items: [] })", "NUI1001", "{ items: [] }"],
+    [caller, "changeItems(input)", "changeItems(input)\n    changeItems(input)", "NUI1001", "changeItems(input)"],
+    [caller, "execute(input)", 'recovery: "receipt", execute(input)', "NUI1001", '"receipt"'],
+    [provider, "row.version === item.version", "row.version === row.version", "NUI1001", "row"],
+    [provider, "row.version === item.version", "row.itemId === item.itemId", "NUI2001", "row.itemId === item.itemId"],
+    [provider, "minItems: 1", "minItems: 0", "NUI2001", "items: Field.array(ItemChangeRow, { minItems: 0 })"],
+  ]) {
+    const original = readFileSync(path, "utf8")
+    writeFileSync(path, original.replace(from, to))
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(error.code, code, error.message)
+    assert.equal(resolve(project, error.span.file), path)
+    assert.equal(fragment(error.span), marked)
+    writeFileSync(path, original)
+  }
+  const query = join(copy, "modules/reader/api/web/item/lookup.ts")
+  writeFileSync(query, 'import { changeItems } from "@sample/inventory/service/changes"\n' +
+    readFileSync(query, "utf8").replace("return lookupItems(input)", "changeItems({ items: [] })\n    return lookupItems(input)"))
+  const [effect] = failure(project, "source").diagnostics
+  assert.equal(resolve(project, effect.span.file), provider)
+  assert.equal(fragment(effect.span), "db.update")
+  assert.equal(fragment(effect.related[0].span), "changeItems")
+})
+
+test("普通更新与回执声明分开比较，计划缺失恢复字段时不推定为普通命令", t => {
+  const copy = copyProject(t)
+  const before = plan(copy)
+  const update = join(copy, "modules/inventory/api/web/item/update.ts")
+  writeFileSync(update, readFileSync(update, "utf8").replace('  recovery: "receipt",\n', ""))
+  const after = plan(copy)
+  const delta = changes(copy, before, after)
+  assert.deepEqual(delta.map(change => [change.aspect, change.before, change.after]), [["recovery", "receipt", null]])
+  const action = after.operations.find(op => op.action.kind === "command").action
+  delete action.recovery
+  after.buildId = createHash("sha256").update(JSON.stringify({ ...after, buildId: "" })).digest("hex")
+  const result = diff(copy, before, after)
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /missing field .*recovery/)
 })

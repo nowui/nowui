@@ -98,7 +98,7 @@ export class ApiGraph {
     for (const raw of list(data.operations)) {
       const data = record(raw)
       const calls = serviceCalls(data.serviceCalls)
-      // 授权和执行记录仍属于根操作，模型由实际执行查询的包提供。
+      // 授权和执行记录仍属于根操作，模型由实际读写它的包提供。
       const modelModuleId = calls[0]?.moduleId ?? text(data.moduleId)
       const models = required(byModule.get(modelModuleId))
       const entry: Operation = operation(data, models)
@@ -150,12 +150,12 @@ export class ApiGraph {
           this.#bind({ role: "groupStep", operation: op, step }, span)
         }
       }
-      // 有界查询将根输入原样透传。实参、形参都能反查最终使用主键的条件。
-      const inputs = bounded ? calls.flatMap(service => [service.argument, service.parameter]) : []
+      // 原样传参时，每次调用都能反查输入最终用于筛选、版本匹配还是赋值。
+      const inputs = calls.flatMap(service => [service.call, service.argument, service.parameter])
       for (const use of entry.uses) {
         this.#bind({ role: "use", operation: op, use }, use.span, use.field.span,
           use.reference, use.input?.span, use.join?.from.span, use.join?.to.span, use.keySource?.span,
-          bounded?.resultSpan, bounded && op.execute,
+          bounded?.resultSpan, (bounded || entry.batch) && op.execute, entry.batch?.span,
           bounded?.bound.kind === "limit" && use.role === "order" ? bounded.bound.span : undefined,
           ...(use.input ? inputs : []),
           use.insert === "insertParent" ? create?.parent.execute : use.insert === "insertChild" ? create?.child.execute : undefined,

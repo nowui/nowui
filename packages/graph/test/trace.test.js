@@ -55,6 +55,13 @@ test("按分组的原项核对命中和赋值，不把命中或提交未知当�
   assert.equal(result.sqlCount, 2)
   assert.deepEqual(result.statements[0].paths, ["action.set[1]"])
   assert.deepEqual(result.statements[0].matchedIndexes, [0, 2])
+  const first = execution(target, "build", rollback, [0]).item
+  assert.equal(first.matched, true)
+  assert.equal(first.effect, "rolledBack")
+  assert.deepEqual(first.fields.map(field => field.path), ["action.set[1]"])
+  assert.equal(writeColumns(target, "update", ["count", "title"]), null)
+  const denied = { ...rollback, outcome: "rejected", sqlCount: 0, statements: [] }
+  assert.equal(execution(target, "build", denied, [0]).item.kind, "not-executed")
   assert.equal(execution(target, "build", { ...rollback, outcome: "committed" }).reason, "incomplete-commit")
   const unknown = structuredClone(rollback)
   unknown.statements[1].matchedIndexes = [1]
