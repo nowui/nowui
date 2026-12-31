@@ -27,29 +27,35 @@ pub fn compile(
     }
 
     let row = grouped::response(catalog, &q.selected, &op.execute)?;
-    if row.fields.len() != 3 {
-        return Err(error(&row.span, "分组投影只包含分组键、计数和合计各一项"));
+    let mut key_output = None;
+    let mut count = None;
+    let mut total = None;
+    for output in &row.fields {
+        match (&output.source, &output.computed) {
+            (Some(source), None) if key_output.is_none() => {
+                if source.model != model.name || source.field != key.name || source.via.is_some() {
+                    return Err(error(&source.span, "分组投影必须直接返回原分组键"));
+                }
+                key_output = Some(output);
+            }
+            (None, Some(Computed::Count)) if count.is_none() => count = Some(output),
+            (None, Some(Computed::Sum { column })) if total.is_none() => {
+                total = Some((output, grouped::sum_column(model, column)?));
+            }
+            _ => {
+                return Err(error(
+                    &output.span,
+                    "分组投影只允许分组键、计数和合计各一项",
+                ));
+            }
+        }
     }
-    let key_output = row
-        .fields
-        .iter()
-        .find(|p| p.source.is_some())
-        .ok_or_else(|| error(&row.span, "投影缺少分组键"))?;
-    key_output.check_source(key, &model.name, false, &key_output.span)?;
-    let count = row
-        .fields
-        .iter()
-        .find(|p| matches!(p.computed, Some(Computed::Count)))
-        .ok_or_else(|| error(&row.span, "投影缺少 Field.count() 计数"))?;
-    let (total, column) = row
-        .fields
-        .iter()
-        .find_map(|p| match &p.computed {
-            Some(Computed::Sum { column }) => Some((p, column)),
-            _ => None,
-        })
-        .ok_or_else(|| error(&row.span, "投影缺少 Field.sum(...) 合计"))?;
-    let sum = grouped::sum_column(model, column)?;
+    let (Some(key_output), Some(count), Some((total, sum))) = (key_output, count, total) else {
+        return Err(error(
+            &row.span,
+            "分组投影须同时声明分组键、Field.count() 和 Field.sum(...)",
+        ));
+    };
 
     let first = &q.sum_order;
     if first.projection != q.selected

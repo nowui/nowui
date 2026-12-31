@@ -195,6 +195,29 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/exists/tsconfi
 
 汇总包含按关联键分组的计数和非空整数合计。本地 `Map` 用于按原父键对齐，缺项必须返回声明的错误。编译器逐步检查实际绑定，拒绝丢弃的新查询、回调中的额外操作和逐组查库。计划中的 `sites` 可反查各处使用位置。授权范围、读取快照与实际 SQL 数量由运行时核验。
 
+### 按合计取全局前几组
+
+```sh
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/totals/tsconfig.json src/main.ts
+```
+
+`itemWebTopGroups` 省略 `request`，用 `execute()` 返回 `{ list: top }`。投影 `ItemTotals` 只声明原分组键、`Field.count()` 和 `Field.sum(Item.fields.quantity)`。调用按以下顺序完成。
+
+```ts
+const top = db.select(ItemTotals)
+  .from(Item)
+  .where(qualifies)
+  .groupBy(item => item.groupId)
+  .orderBy(item => db.value(item, ItemTotals.fields.totalQuantity), "desc")
+  .orderBy(item => item.groupId, "asc")
+  .limit(10)
+  .list()
+```
+
+当前按单个非空外键分组，合计来源限本模型的非空普通整数。先按投影中的同一合计降序，再按分组键升序打破并列。全局上限为 1 至 100 的整数常量。输出数组须允许空集，容量须覆盖上限。示例最多返回十组，每组一行。
+
+计划 `aggregateQuery` 记录条件、分组键、计数、合计、排序与上限的源码位置。计数与合计按非空 Int64 核对，传输使用十进制字符串。执行端须先核权，在数据库内分组、排序和限量，按原精度检查合计范围。编译器只核对声明和来源，未开放此类查询的客户端候选。
+
 ## 单独核对批量创建和删除
 
 ```sh
