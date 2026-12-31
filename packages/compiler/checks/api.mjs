@@ -605,23 +605,25 @@ test("候选拒绝错版本、未选操作、缺失或重复的批准路径及�
   candidate(t, writes, approval(writes, [{ operationId: writes.operations[0].id, input: [], output: [] }]), /回执/)
 })
 
+function compareScopes(copy, before, after, scope, approved) {
+  const args = ["diff"]
+  for (const [name, contents] of Object.entries({ before, after, scope, approved })) {
+    const path = join(copy, name + ".json")
+    writeFileSync(path, JSON.stringify(contents))
+    if (name === "scope") args.push("--scopes")
+    args.push(path)
+  }
+  const result = spawnSync(compiler, args, { encoding: "utf8", timeout: 30_000 })
+  assert.equal(result.status, 0, result.stderr)
+  return JSON.parse(result.stdout)
+}
+
 test("交付差异区分公开类型、同形字段来源和批准范围，未交付的操作只影响构建版本", t => {
   const copy = copyProject(t, ["apps/reads"])
   const project = join(copy, "apps/reads")
   const before = plan(project)
   const scope = approval(before, [keys])
-  function delivery(after, approved = approval(after, [keys])) {
-    const args = ["diff"]
-    for (const [name, contents] of Object.entries({ before, after, scope, approved })) {
-      const path = join(copy, name + ".json")
-      writeFileSync(path, JSON.stringify(contents))
-      if (name === "scope") args.push("--scopes")
-      args.push(path)
-    }
-    const result = spawnSync(compiler, args, { encoding: "utf8", timeout: 30_000 })
-    assert.equal(result.status, 0, result.stderr)
-    return JSON.parse(result.stdout)
-  }
+  const delivery = (after, approved = approval(after, [keys])) => compareScopes(copy, before, after, scope, approved)
   const expanded = delivery(before, approval(before, [keys, top]))
   assert.equal(expanded.previousBuildId, expanded.buildId)
   assert.notEqual(expanded.previousCandidateId, expanded.candidateId)
@@ -712,4 +714,78 @@ test("普通更新与回执声明分开比较，计划缺失恢复字段时不�
   const result = diff(copy, before, after)
   assert.equal(result.status, 2)
   assert.match(result.stderr, /missing field .*recovery/)
+})
+
+const page = {
+  operationId: "5a4ad79f-40a8-48f1-aaac-c04481beb2d2",
+  input: ["pageIndex", "pageSize", "enabled", "groupName"],
+  output: ["list.itemId", "list.name", "list.groupName", "list.quantity", "list.memo", "list.version", "total"],
+}
+
+test("分页候选只交付完整公开路径、可空性、总数精度和实际页长限制", t => {
+  const copy = copyProject(t)
+  const before = plan(copy)
+  const scope = approval(before, [page])
+  const value = candidate(t, before, scope)
+  assert.doesNotMatch(JSON.stringify(value), /groupId|itemName|itemWebUpdate|groupWebList|"filter"|"orderBy"|"via"/)
+  const [{ input, output }] = value.operations
+  assert.deepEqual(input, {
+    kind: "page", minPageIndex: 1, defaultPageIndex: 1, maxPageIndex: Number.MAX_SAFE_INTEGER,
+    minPageSize: 1, defaultPageSize: 20, maxPageSize: 100, maxOffset: 100000,
+    fields: [
+      { name: "enabled", kind: "boolean", nullable: false, optional: true },
+      { name: "groupName", kind: "text", nullable: false, maxLength: 80, optional: true },
+    ],
+  })
+  assert.deepEqual(output.total, { name: "total", kind: "int64", nullable: false, min: "0" })
+  assert.deepEqual(output.fields.map(f => f.name), ["itemId", "name", "groupName", "quantity", "memo", "version"])
+  assert.deepEqual(output.fields[4], { name: "memo", kind: "text", nullable: true, maxLength: 200 })
+  for (const changed of [
+    { input: page.input.slice(1) }, { input: page.input.slice(0, 3) },
+    { output: page.output.slice(0, -1) }, { output: [...page.output, "list.groupId"] },
+  ]) candidate(t, before, approval(before, [{ ...page, ...changed }]), /分页|批准/)
+
+  const file = join(copy, "modules/inventory/api/web/item/request/list.ts")
+  const source = readFileSync(file, "utf8")
+  const setOptions = options => writeFileSync(file, source.replace("}) {}", "}, " + options + ") {}"))
+  setOptions("{ maxPageSize: 10, defaultPageSize: 5 }")
+  const after = plan(copy)
+  const approved = approval(after, [page])
+  const [updated] = candidate(t, after, approved).operations
+  assert.deepEqual([updated.input.defaultPageSize, updated.input.maxPageSize, updated.output.maxItems], [5, 10, 10])
+  assert.deepEqual(compareScopes(copy, before, after, scope, approved).changes.map(c => c.aspect),
+    ["contract", "defaultPageSize", "maxPageSize"])
+  setOptions("{ maxPageSize: 10 }")
+  const [invalid] = failure(copy, "source").diagnostics
+  assert.equal(invalid.code, "NUI2001")
+  assert.equal(resolve(copy, invalid.span.file), file)
+  assert.match(invalid.message, /默认值/)
+})
+
+test("分页公开形状未变时，关联两端换身份或筛选条件变化仍需复核", t => {
+  const copy = copyProject(t)
+  const before = plan(copy)
+  const scope = approval(before, [page])
+  const changes = () => {
+    const after = plan(copy)
+    const report = compareScopes(copy, before, after, scope, approval(after, [page]))
+    for (const change of report.changes) assert.deepEqual(change.operationIds, [page.operationId])
+    return report.changes
+  }
+  const directory = join(copy, "modules/inventory")
+  for (const [model, id, end] of [
+    ["item", "50575f87-8175-4e56-b56f-340125b753de", 0],
+    ["group", "9f47d38a-4e00-48e7-9929-eff06dd38027", 1],
+  ]) {
+    const file = join(directory, "model", model + ".ts")
+    const original = readFileSync(file, "utf8")
+    writeFileSync(file, original.replace(id, "5d28de10-3bd7-41d7-a7a8-89e81bd6d0ae"))
+    const delta = changes()
+    assert.deepEqual(delta.map(change => change.aspect), ["filter", "order", "output"])
+    assert.equal(delta[0].before[1].source.join[end], id)
+    writeFileSync(file, original)
+  }
+  const file = join(directory, "api/web/item/list.ts")
+  writeFileSync(file, readFileSync(file, "utf8").replace(".includes(name)", " === name"))
+  assert.deepEqual(changes().map(change => change.aspect), ["filter"])
 })

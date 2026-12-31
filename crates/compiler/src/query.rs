@@ -100,6 +100,21 @@ pub fn stable_order(
 pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -> Result<Query> {
     let model = catalog.model(&query.model, &op.execute)?;
     let request = catalog.contract(op.request()?, "Request.page", &op.span)?;
+    let mut page = Page {
+        default_page_size: 20,
+        max_page_size: 100,
+        span: op.execute.clone(),
+    };
+    if let Some(options) = &request.page {
+        page.default_page_size = options.default_page_size.unwrap_or(page.default_page_size);
+        page.max_page_size = options.max_page_size;
+        if !(1..=100).contains(&page.max_page_size)
+            || !(1..=page.max_page_size).contains(&page.default_page_size)
+        {
+            return Err(error(&options.span, "页长须满足 1 ≤ 默认值 ≤ 上限 ≤ 100")
+                .suggest("上限低于 20 时，请在同一处给出不超过上限的 defaultPageSize。"));
+        }
+    }
     if query.selected != query.response {
         return Err(error(
             &op.execute,
@@ -121,7 +136,7 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
         let parameter = request.parameter(&condition.input, &condition.input_span)?;
         parameter.check_source(definition, &field.model, true, &condition.input_span)?;
         if !used.insert(&parameter.name)
-            || matches!(parameter.name.as_str(), "pageIndex" | "pageSize")
+            || matches!(parameter.name.as_str(), "pageIndex" | "pageSize" | "cursor")
         {
             return Err(error(
                 &condition.input_span,
@@ -152,10 +167,6 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
         projection,
         filters,
         order_by,
-        page: Page {
-            default_page_size: 20,
-            max_page_size: 100,
-            span: op.execute.clone(),
-        },
+        page,
     })
 }

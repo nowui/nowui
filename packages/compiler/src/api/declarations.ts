@@ -101,6 +101,18 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
   return { ...field, source, optional: false }
 }
 
+function pageOptions(reader: Reader, node: ts.Node) {
+  const options = object(node, ["defaultPageSize", "maxPageSize"])
+  const max = options.get("maxPageSize")
+  const initial = options.get("defaultPageSize")
+  check(max, node, "调整页长时须给出 maxPageSize")
+  return {
+    maxPageSize: reader.limit(max.value),
+    defaultPageSize: initial && reader.limit(initial.value),
+    span: location(node),
+  }
+}
+
 export function readClass(reader: Reader, node: ts.ClassDeclaration) {
   const clause = node.heritageClauses?.[0]
   check(node.name && node.members.length === 0 && !node.typeParameters &&
@@ -108,8 +120,11 @@ export function readClass(reader: Reader, node: ts.ClassDeclaration) {
     clause.types.length === 1, node, "数据合同必须是直接继承 SDK 工厂的具名空类")
   const base = clause.types[0]!
   check(ts.isExpressionWithTypeArguments(base) && !base.typeArguments, base, "不支持额外类型参数")
-  const invocation = call(base.expression, 1)
+  const invocation = call(base.expression)
   const factory = reader.bindings.sdk(invocation.expression)
+  const settings = invocation.arguments[1]
+  const page = factory === "Request.page" && settings ? pageOptions(reader, settings) : undefined
+  call(invocation, page ? 2 : 1)
   const entries = [...object(invocation.arguments[0]!)]
   const name = node.name.text
   const span = location(node.name)
@@ -119,7 +134,7 @@ export function readClass(reader: Reader, node: ts.ClassDeclaration) {
   }
   check(["Request", "Request.page", "Response"].includes(factory), base, "未知合同类型")
   const fields = entries.map(([key, { node, value }]) => contractField(reader, key, node, value, factory === "Response"))
-  return { kind: "contract" as const, contract: { name, span, factory, fields } }
+  return { kind: "contract" as const, contract: { name, span, factory, fields, page } }
 }
 
 export function readLink(reader: Reader, name: string, node: ts.Node) {
