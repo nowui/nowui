@@ -509,6 +509,7 @@ fn index(plan: &ApiPlan) -> Index {
                     ("maxPageSize", json!(query.page.max_page_size)),
                 ]);
                 if !query.exists.is_empty() {
+                    let parent = &usage.models[base.as_str()].id;
                     let parent_key = usage.primary(op, base);
                     let groups = query
                         .exists
@@ -516,6 +517,7 @@ fn index(plan: &ApiPlan) -> Index {
                         .map(|group| {
                             let child = &group.foreign_key.model;
                             json!({
+                                "parentModelId": parent,
                                 "parentKey": parent_key,
                                 "foreignKey": usage.reference(op, child, &group.foreign_key),
                                 "conditions": usage.conditions(op, child, &group.conditions),

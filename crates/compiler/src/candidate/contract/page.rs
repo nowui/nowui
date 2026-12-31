@@ -20,6 +20,23 @@ pub(super) struct PageInput<'a> {
     fields: Vec<InputField<'a>>,
 }
 
+fn related_model<'a>(plan: &'a ApiPlan, base: &Model, name: &str) -> Result<&'a Model, String> {
+    let model = plan
+        .models
+        .iter()
+        .find(|m| m.module_id == base.module_id && m.name == name)
+        .ok_or("找不到同一模块内的分页关联模型")?;
+    super::reject_conditional_keys(model)?;
+    if !model
+        .fields
+        .iter()
+        .any(|f| f.kind == FieldKind::PrimaryKey && !f.nullable)
+    {
+        return Err("分页关联缺少目标主键".into());
+    }
+    Ok(model)
+}
+
 fn source<'a>(
     plan: &'a ApiPlan,
     base: &'a Model,
@@ -37,20 +54,7 @@ fn source<'a>(
         {
             return Err("分页关联必须沿已确认的非空外键".into());
         }
-        let model = plan
-            .models
-            .iter()
-            .find(|m| m.module_id == base.module_id && m.name == reference.model)
-            .ok_or("找不到分页关联目标")?;
-        super::reject_conditional_keys(model)?;
-        if !model
-            .fields
-            .iter()
-            .any(|f| f.kind == FieldKind::PrimaryKey && !f.nullable)
-        {
-            return Err("分页关联缺少目标主键".into());
-        }
-        model
+        related_model(plan, base, &reference.model)?
     } else if reference.model == base.name {
         base
     } else {
@@ -114,15 +118,16 @@ pub(in crate::candidate) fn page<'a>(
     query: &'a nowui_ir::Query,
     scope: &Selection,
 ) -> Result<Contract<'a>, String> {
-    if !query.exists.is_empty() {
-        return Err("尚未核准 whereExists 的客户端交付范围，不能省略存在条件".into());
-    }
     let base = plan
         .models
         .iter()
         .find(|m| m.name == query.model && m.module_id == op.module_id)
         .ok_or("找不到分页所属模型")?;
     super::reject_conditional_keys(base)?;
+    // read_plan 已逐组核对关联和条件。交付时还须核对每个参与模型的候选范围。
+    for group in &query.exists {
+        related_model(plan, base, &group.foreign_key.model)?;
+    }
     let page = &query.page;
     if !(1..=100).contains(&page.max_page_size)
         || !(1..=page.max_page_size).contains(&page.default_page_size)

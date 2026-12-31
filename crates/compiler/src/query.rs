@@ -223,25 +223,9 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
     let response = catalog.contract(&query.response, "Response", &op.span)?;
     let projection = projection(catalog, model, response)?;
 
-    // 先为可选筛选预留位置，再按调用顺序计算必需条件。不能把同一行的条件拆开。
-    let mut count = filters.len();
-    for group in &query.exists {
-        let child = catalog.model(&group.foreign_key.model, &group.foreign_key.span)?;
-        predicate::relation(
-            model,
-            child,
-            &group.foreign_key,
-            &group.conditions,
-            &group.span,
-        )?;
-        count += group.conditions.len();
-        if count > 64 {
-            return Err(error(
-                &group.span,
-                "分页筛选和关联存在条件合计最多支持 64 项",
-            ));
-        }
-    }
+    predicate::check_exists(model, filters.len(), &query.exists, |key| {
+        catalog.model(&key.model, &key.span)
+    })?;
     if let Some(extra) = query.order_by.get(32) {
         return Err(error(&extra.span, "分页排序最多支持 32 项"));
     }

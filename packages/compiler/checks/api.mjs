@@ -1492,8 +1492,14 @@ function existsProject(t) {
   return { copy, project, file, source: readFileSync(file, "utf8") }
 }
 
-test("关联存在调用逐组保留条件、来源和分页，不向未核准的客户端交付", t => {
-  const { copy, project } = existsProject(t)
+const existsQueries = [
+  "e779a076-c786-43c8-8562-b61a6e552eae", "fba990ab-ae7e-456a-9431-f83512439cdb",
+].map(operationId => ({
+  operationId, input: ["pageIndex", "pageSize"], output: ["list.groupId", "list.name", "total"],
+}))
+
+test("关联存在条件只保留在计划中，两个查询分别批准同形的公开分页字段", t => {
+  const { project } = existsProject(t)
   const baseline = plan(project)
   assert.deepEqual(baseline, plan(join(sample, "apps/exists")))
   const [same, separate] = baseline.operations
@@ -1515,11 +1521,26 @@ test("关联存在调用逐组保留条件、来源和分页，不向未核准�
     }
   }
 
-  const scope = approval(baseline, [{
-    operationId: same.id, input: ["pageIndex", "pageSize"], output: ["list.groupId", "list.name", "total"],
-  }])
-  candidate(t, baseline, scope, /whereExists/)
-  compareScopes(copy, baseline, baseline, scope, scope, /whereExists/)
+  const delivered = candidate(t, baseline, approval(baseline, existsQueries))
+  assert.deepEqual(delivered.operations.map(op => op.operationId), [same.id, separate.id])
+  assert.doesNotMatch(JSON.stringify(delivered), /exists|conditions|enabled|quantity|foreignKey|groupName|fieldId|modelId/)
+  for (const op of delivered.operations) {
+    assert.equal(op.input.kind, "page")
+    assert.deepEqual(op.input.fields, [])
+    assert.deepEqual(op.output, {
+      kind: "page", name: "list", maxItems: 100,
+      fields: [
+        { name: "groupId", kind: "uuid", nullable: false },
+        { name: "name", kind: "text", nullable: false, maxLength: 80 },
+      ],
+      total: { name: "total", kind: "int64", nullable: false, min: "0" },
+    })
+    assert.equal(op.errors.length, 7)
+  }
+  const [first] = existsQueries
+  const subset = candidate(t, baseline, approval(baseline, [first]))
+  assert.deepEqual(subset.operations, [delivered.operations[0]])
+  candidate(t, baseline, approval(baseline, [{ ...first, input: [...first.input, "enabled"] }]), /未声明的输入/)
 })
 
 test("关联存在的差异按主外键、比较值和同项分组核对，忽略位置变化", t => {
@@ -1529,8 +1550,11 @@ test("关联存在的差异按主外键、比较值和同项分组核对，忽�
   const field = (model, name) => baseline.models.find(m => m.name === model).fields.find(f => f.name === name).id
   function delta(text) {
     writeFileSync(file, text)
-    const result = compare(copy, baseline, plan(project))
+    const next = plan(project)
+    const result = compare(copy, baseline, next)
     assert.equal(result.migration.structureChanged, false)
+    const scoped = compareScopes(copy, baseline, next, approval(baseline, existsQueries), approval(next, existsQueries))
+    assert.deepEqual(scoped.changes, result.changes)
     return result.changes
   }
 
@@ -1538,7 +1562,9 @@ test("关联存在的差异按主外键、比较值和同项分组核对，忽�
   const [changed] = delta(source.replace("quantity > 0", "quantity === 7"))
   assert.deepEqual([changed.id, changed.aspect, changed.operationIds], [same.id, "exists", [same.id]])
   const [group] = changed.after
+  assert.equal(group.parentModelId, baseline.models.find(m => m.name === "Group").id)
   assert.equal(group.parentKey, field("Group", "groupId"))
+  assert.equal(group.foreignKey.modelId, baseline.models.find(m => m.name === "Item").id)
   assert.equal(group.foreignKey.fieldId, field("Item", "groupId"))
   const term = group.conditions[1]
   assert.deepEqual([term.source.fieldId, term.comparison, term.value], [field("Item", "quantity"), "equal", 7])
@@ -1548,8 +1574,38 @@ test("关联存在的差异按主外键、比较值和同项分组核对，忽�
     .replace(".whereExists(", ".whereExists(Item.fields.groupId, active)\n      .whereExists(")
   const [regrouped] = delta(split)
   assert.equal(regrouped.aspect, "exists")
+  assert.deepEqual(regrouped.before.map(g => g.conditions.length), [2])
   assert.deepEqual(regrouped.after.map(g => g.conditions.length), [1, 1])
   assert.deepEqual(regrouped.after.flatMap(g => g.conditions), regrouped.before[0].conditions)
+})
+
+test("关联存在的计划重读拒绝空条件组、跨模型和超限，交付比较按实际使用的外键身份核对", t => {
+  const { copy, project } = existsProject(t)
+  const baseline = plan(project)
+  const scope = approval(baseline, existsQueries)
+  for (const [edit, reason] of [
+    [g => { g.conditions = [] }, /1 至 64/],
+    [g => { g.foreignKey.field = "itemId" }, /指向父模型/],
+    [g => { g.conditions[0].field.model = "Group" }, /当前模型/],
+    [g => { g.conditions = Array(64).fill(g.conditions[0]) }, /合计最多支持 64/],
+  ]) {
+    const next = structuredClone(baseline)
+    edit(next.operations[1].action.exists[0])
+    next.buildId = createHash("sha256").update(JSON.stringify({ ...next, buildId: "" })).digest("hex")
+    candidate(t, next, approval(next, existsQueries), reason)
+  }
+  const child = baseline.models.find(m => m.name === "Item")
+  const file = resolve(project, child.span.file)
+  const foreign = child.fields.find(f => f.name === "groupId")
+  const replacementFieldId = "4fbace7e-dd22-41a7-9db4-6d5271f135d6"
+  writeFileSync(file, readFileSync(file, "utf8").replace(foreign.id, replacementFieldId))
+  const updated = plan(project)
+  const delivery = compareScopes(copy, baseline, updated, scope, approval(updated, existsQueries))
+  assert.deepEqual(delivery.changes.map(c => c.id), existsQueries.map(op => op.operationId))
+  for (const change of delivery.changes) {
+    assert.equal(change.aspect, "exists")
+    for (const group of change.after) assert.equal(group.foreignKey.fieldId, replacementFieldId)
+  }
 })
 
 test("无筛选分页拒绝空请求类，关联谓词必须可判定，必需和可选条件共用上限", t => {
