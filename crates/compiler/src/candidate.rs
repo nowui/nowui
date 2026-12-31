@@ -9,7 +9,7 @@ use contract::Query;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Target {
+pub(crate) enum Target {
     Web,
     App,
 }
@@ -35,15 +35,15 @@ struct Selection {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate<'a> {
-    format_version: u32,
-    candidate_id: String,
-    provider_application_id: &'a str,
-    consumer_project_id: &'a str,
-    target: &'a Target,
+    pub(crate) format_version: u32,
+    pub(crate) candidate_id: String,
+    pub(crate) provider_application_id: &'a str,
+    pub(crate) consumer_project_id: &'a str,
+    pub(crate) target: &'a Target,
     build_id: &'a str,
-    max_request_bytes: u32,
-    max_response_bytes: u32,
-    operations: Vec<Query<'a>>,
+    pub(crate) max_request_bytes: u32,
+    pub(crate) max_response_bytes: u32,
+    pub(crate) operations: Vec<Query<'a>>,
 }
 
 // 先按永久身份、选用成员、实际公开导入确认根操作。目录只核对声明的目标端。

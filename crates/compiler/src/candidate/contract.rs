@@ -8,8 +8,8 @@ use std::collections::HashSet;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Query<'a> {
-    operation_id: &'a str,
+pub(crate) struct Query<'a> {
+    pub(crate) operation_id: &'a str,
     name: &'a str,
     kind: &'static str,
     input: Input<'a>,
