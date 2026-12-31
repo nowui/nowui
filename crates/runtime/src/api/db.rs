@@ -2,6 +2,7 @@ use deadpool_postgres::{Hook, HookError, Manager, Object, Pool, Runtime};
 use nowui_ir::{Field, FieldKind};
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio_postgres::{
@@ -28,23 +29,40 @@ pub(super) struct Target {
     name: String,
     user: String,
     observed: OnceLock<String>,
+    changed: AtomicBool,
 }
 
 impl Target {
+    pub fn changed(&self) -> bool {
+        self.changed.load(Ordering::Acquire)
+    }
+
+    // 一旦任一物理连接见到另一目标或不安全的环境，旧池不能自动改认新节点。
+    fn accept(&self, identity: String, valid: bool) -> Result<String> {
+        if !valid || self.observed.get_or_init(|| identity.clone()) != &identity {
+            self.changed.store(true, Ordering::Release);
+        }
+        if self.changed() {
+            return Err(Error::Protection);
+        }
+        Ok(identity)
+    }
+
     pub async fn verify(&self, client: &tokio_postgres::Client) -> Result<String> {
+        if self.changed() {
+            return Err(Error::Protection);
+        }
         let row = client
-            .query_one(
+            .query_opt(
                 include_str!("environment.sql"),
                 &[&self.schema, &self.name, &self.user],
             )
             .await?;
-        let identity: String = row.try_get(0)?;
-        if !row.try_get::<_, bool>(1)?
-            || self.observed.get_or_init(|| identity.clone()) != &identity
-        {
+        let Some(row) = row else {
+            self.changed.store(true, Ordering::Release);
             return Err(Error::Protection);
-        }
-        Ok(identity)
+        };
+        self.accept(row.try_get(0)?, row.try_get(1)?)
     }
 }
 
@@ -68,6 +86,7 @@ impl Database {
             name: self.name,
             user: self.user,
             observed: OnceLock::new(),
+            changed: AtomicBool::new(false),
         });
         let check = target.clone();
         let pool = Pool::builder(Manager::new(config, NoTls))
@@ -102,6 +121,9 @@ impl Lease {
     }
     pub fn client(&mut self) -> &mut Object {
         self.0.as_mut().expect("连接仍在使用")
+    }
+    pub fn shared(&self) -> &tokio_postgres::Client {
+        self.0.as_ref().expect("连接仍在使用")
     }
     pub fn is_open(&self) -> bool {
         self.0.as_ref().is_some_and(|client| !client.is_closed())
@@ -194,5 +216,27 @@ impl Bindings {
             .iter()
             .map(|(v, t)| (v.as_ref() as &(dyn ToSql + Sync), t.clone()))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_target_stops_old_and_new_connections_in_the_pool() {
+        let target = Arc::new(Target {
+            name: "db".into(),
+            user: "role".into(),
+            schema: "nu_test".into(),
+            observed: OnceLock::new(),
+            changed: AtomicBool::new(false),
+        });
+        let other = target.clone();
+        assert!(target.accept("first".into(), true).is_ok());
+        assert!(other.accept("first".into(), true).is_ok());
+        assert_eq!(other.accept("second".into(), true), Err(Error::Protection));
+        assert!(target.changed());
+        assert_eq!(target.accept("first".into(), true), Err(Error::Protection));
     }
 }

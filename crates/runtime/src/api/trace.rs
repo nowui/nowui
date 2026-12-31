@@ -1,4 +1,4 @@
-use super::db::Bindings;
+use super::{admission::Failure, db::Bindings};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -10,11 +10,14 @@ pub struct Trace {
     pub outcome: Outcome,
     #[serde(flatten)]
     pub(super) verification: Verification,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) protection_failure: Option<Failure>,
     pub input_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_paths: Option<Vec<Vec<usize>>>,
     pub sql_count: usize,
     pub driver_call_count: usize,
+    pub protection_check_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,10 +115,12 @@ impl Trace {
             trace_id: uuid::Uuid::new_v4().to_string(),
             outcome: Outcome::Rejected,
             verification: Verification::NotReached,
+            protection_failure: None,
             input_count: 0,
             input_paths: None,
             sql_count: 0,
             driver_call_count: 0,
+            protection_check_count: 0,
             group_count: None,
             result_count: None,
             response_bytes: None,
@@ -163,6 +168,24 @@ mod tests {
     }
 
     #[test]
+    fn later_revocation_preserves_the_original_decision_without_claiming_rollback() {
+        let mut trace = Trace::start("build", "operation");
+        trace.verification = Verification::Checked {
+            verification_id: "report".into(),
+            verification_allowed: true,
+        };
+        trace.protection_failure = Some(Failure::GuardUnconfirmed);
+        trace.outcome = Outcome::Failed;
+        let record = serde_json::to_value(trace).unwrap();
+        assert_eq!(record["verificationStatus"], "checked");
+        assert_eq!(record["verificationId"], "report");
+        assert_eq!(record["verificationAllowed"], true);
+        assert_eq!(record["protectionFailure"], "guardUnconfirmed");
+        assert_eq!(record["outcome"], "failed");
+        assert!(record.get("resultCount").is_none());
+    }
+
+    #[test]
     fn counts_actual_parameters_and_omits_unfinished_rows() {
         let mut args = Bindings::default();
         args.push(false, Type::BOOL);
@@ -176,6 +199,7 @@ mod tests {
         assert_eq!(statement["bindingElementCount"], 4);
         assert!(statement.get("rowCount").is_none());
         assert_eq!(pending["driverCallCount"], 0);
+        assert_eq!(pending["protectionCheckCount"], 0);
         trace.rows(0);
         assert_eq!(trace.statements[0].row_count, Some(0));
     }

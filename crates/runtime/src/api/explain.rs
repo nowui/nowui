@@ -1,7 +1,5 @@
 //! 仅供隔离样本显式调用。只读事务中解释一段生成语句，不接收外部 SQL。
-use super::{
-    Api, Error, Grant, MAX_REQUEST_BYTES, Result, Trace, db::Lease, input, trace::Verification,
-};
+use super::{Api, Error, Grant, MAX_REQUEST_BYTES, Result, Trace, input, trace::Verification};
 use nowui_ir::Action;
 use serde_json::{Value, json};
 use tokio_postgres::IsolationLevel;
@@ -65,8 +63,8 @@ impl Api {
             std::str::from_utf8(body).map_err(|_| Error::Input)?,
         )?;
         let mut trace = Trace::start(&self.plan.build_id, &op.id);
-        let _admission = self.authorize(op, &mut trace).await?;
-        let mut conn = Lease::acquire(&self.pool).await?;
+        let admission = self.authorize(op, &mut trace).await?;
+        let mut conn = admission.acquire(&self.pool, &mut trace).await?;
         let tx = conn
             .client()
             .build_transaction()
@@ -102,6 +100,7 @@ impl Api {
         let mut plans = Vec::new();
         let mut remaining = 256;
         for target in targets {
+            admission.check(&mut trace)?;
             let sql = format!("EXPLAIN ({options}) {}", target.sql);
             let row = tx.query_typed_one(&sql, &target.args.params()).await?;
             let plan: Value = row.try_get(0)?;
@@ -110,6 +109,7 @@ impl Api {
         }
         tx.rollback().await?;
         conn.release();
+        admission.check(&mut trace)?;
         let Verification::Checked {
             verification_id, ..
         } = trace.verification

@@ -36,9 +36,12 @@ target/debug/nowui-server serve plan.json private.json grants.json
 运行 `target/debug/nowui-server verify plan.json private.json` 做切换前检查。它在目标库使用只读、可重复读快照，只查计划中的模型和关联对象。标准输出为一条可交给 Graph 的 JSON。必要保护缺失或无法取得完整证据时退出码非零。该命令不修改数据库，也不会把现有表登记成可信基线。
 
 - `init` 只在本轮新建表的事务里写入部署记录。表和列按永久身份映射，主外键、检查约束、唯一索引、触发器、权限和目标连接环境来自实际系统目录。
-- `serve` 先核对启动条件，随后每两秒独立复核。运行记录中的 `verificationId` 关联标准错误流的核对报告。报告含 `buildId`、`targetDigest`、`checkedAt`、`snapshot`、`blockedOperations` 和 `models`。模型分别说明 `newWritesProtected`、`existingRowsValidated` 和 `differences`。触发器修订变化或启动与切换时，还会按关联检查是否存在孤立引用。报告不含请求值、连接凭据、函数正文或触发器参数。
+- `serve` 先核对启动条件，每轮结束两秒后开始下一轮复核。运行记录中的 `verificationId` 关联标准错误流的核对报告。报告含 `buildId`、`targetDigest`、`checkedAt`、`snapshot`、`blockedOperations` 和 `models`。模型分别说明 `newWritesProtected`、`existingRowsValidated` 和 `differences`。触发器修订变化或启动与切换时，还会按关联检查是否存在孤立引用。报告不含请求值、连接凭据、函数正文或触发器参数。
 - 每轮检查使用一条独立连接。先对计划内表取得 `SHARE UPDATE EXCLUSIVE` 锁，再建立快照。业务查询和普通写入仍可并发。复核交接时先等待在途执行结束，再释放旧锁。连接失效、证据过期或保护条件变化时，相关请求返回 503 `DATABASE_UNVERIFIED`。业务 SQL 不扫描系统目录。
-- 目前限单实例隔离验收。该锁会与并发建索引、部分维护操作和另一实例的同类锁冲突。写节点或实例启动时间改变时暂停准入，需另行核实部署。此入口不执行生产迁移或主备切换。
+- 报告有效期为 4 秒。复核从等待本进程在途请求结束到取得新报告共限 6 秒。复核失败不恢复旧报告。保护中断后重查存量外键。任一物理连接核实目标摘要变更或连接环境不合格时，整池停止准入并关闭，不能自动改认新目标。
+- 服务在获取业务连接后、执行各组写入前和交付读取结果前复查状态。根写入通过逐项核对与编码后，用原保护连接在 1 秒内确认核验事务的开始时间和快照，随后再次检查准入。确认失败不发送提交。回滚得到确认才记 `rolledBack`，提交发出后失去确认记 `unknown`，不得自动重发。
+- 目前限单实例隔离验收。每个进程的池最多 5 条连接，其中业务并发上限为 4。另一实例的同类锁、并发建索引、普通 VACUUM 和 ANALYZE 都可能与保护锁互相等待。总连接预算须合计所有进程和维护、迁移及恢复预留。
+- 保护确认与提交使用不同连接，两者之间仍可能断连。目标变化只能在被观察到后撤销。部署侧仍须隔离旧写节点，限制结构变更权限，协调维护、旧实例排空及重新核验。当前实现不能证明跨节点持续保护或双副本平稳交接。
 
 请求从进入服务到数据库准入只记录实际到达的位置。旧记录若既无状态也无报告编号，原因未知。状态、编号和放行结论互相矛盾时应报告证据冲突，不从 HTTP 状态码补推。
 
@@ -47,6 +50,18 @@ target/debug/nowui-server serve plan.json private.json grants.json
 | `notReached` | 尚未尝试取得准入报告，例如身份无操作授权 | 不附编号和准入结论 |
 | `unavailable` | 已进入准入，但等待超时、没有报告、已过期或保护连接失效 | 不附编号和准入结论 |
 | `checked` | 已按有效报告核对本次操作 | 同时记录 `verificationId` 和布尔值 `verificationAllowed`。报告阻断操作时为 `false`。此处放行后仍可能因字段授权或输入错误拒绝 |
+
+### 如何定位保护失效
+
+请求观察到失效时记录 `protectionFailure`。原报告已放行后发生失效，保留入口的 `checked`、报告编号和 `verificationAllowed: true`，最终交付或提交依据 `outcome` 判断。进入准入时报告已不可用则记 `unavailable`，不附报告编号。没有失效字段也不能推断全程有效。
+
+| 原因 | 观察位置 |
+| --- | --- |
+| `guardClosed`、`guardUnconfirmed` | 保护连接已关闭，或提交前无法确认原保护事务 |
+| `expired`、`targetChanged` | 旧报告已过期，或发现连接目标或执行环境不符合要求 |
+| `refreshTimeout`、`refreshFailed` | 复核超过时限，或未能完成核验 |
+
+标准错误流的 `kind: "protectionInvalidated"` 事件单独保存。按 `buildId` 及非空的 `previousVerificationId` 关联旧报告，记录 `reason` 和 `observedAtUnixMs`。观察时间无法证明断连的精确时刻，缺失报告编号时不能据相邻记录补填。
 
 ## 单键、键集合与限量读取
 
@@ -84,6 +99,7 @@ target/debug/nowui-server serve plan.json private.json grants.json
 | 位置 | 口径 |
 | --- | --- |
 | `driverCallCount` | 实际发起的业务查询或更新驱动调用次数。独立于顶层语句数 `sqlCount`。两者均不含连接管理、准入和事务控制 |
+| `protectionCheckCount` | 本次根操作发起的提交前保护确认次数。读请求和确认前因冲突回滚为 0，发起后即使超时也计 1。与业务语句分开统计，不含池管理、周期复核、事务控制，也不能据此推算网络往返。旧记录缺失时未知 |
 | `groupCount` | 分组查询取本页父键数，排除翻页多读的一项。更新取授权后实际形成的列组合数，中途冲突时可能有尚未执行的组。普通分页省略 |
 | `resultCount` | 实际交付的主列表条数或单行命中数。无返回值的已提交命令为 0。失败省略 |
 | `responseBytes` | HTTP 层构造的响应体字节数，包含错误正文，204 为 0。不含头部，不证明送达 |

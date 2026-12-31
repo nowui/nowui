@@ -6,7 +6,8 @@ use tokio_postgres::{Transaction, types::Type};
 use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
-    db::{Bindings, BoundSql, Lease},
+    admission::Admission,
+    db::{Bindings, BoundSql},
     field, input, model, output,
     trace::Statement,
 };
@@ -290,24 +291,30 @@ impl Api {
         &self,
         groups: Vec<Write>,
         result: Option<Created<'_>>,
+        admission: &Admission,
         trace: &mut Trace,
     ) -> Result<Option<Vec<u8>>> {
         if groups.is_empty() || groups.len() > MAX_GROUPS {
             return Err(Error::Limit);
         }
         trace.group_count = Some(groups.len());
-        let mut conn = Lease::acquire(&self.pool).await?;
+        let mut conn = admission.acquire(&self.pool, trace).await?;
         let tx = conn.client().transaction().await?;
         trace.outcome = Outcome::Failed;
         let applied = async {
             for group in groups {
+                admission.check(trace)?;
                 group.apply(&tx, trace).await?;
             }
-            let Some(created) = result else {
-                return Ok((None, 0));
+            let response = match result {
+                Some(created) => {
+                    let count = created.ids.len();
+                    (Some(created.encode()?), count)
+                }
+                None => (None, 0),
             };
-            let count = created.ids.len();
-            Ok((Some(created.encode()?), count))
+            admission.confirm(trace).await?;
+            Ok(response)
         }
         .await;
         let (bytes, count) = match applied {
