@@ -13,6 +13,19 @@ const SYSTEM_FIELDS: [(&str, &str, FieldKind); 3] = [
     ("updatedAt", "updated_at", FieldKind::UpdatedAt),
 ];
 
+// 读入计划时已逐列核对身份和约束。旧表可能只有版本列，只有交付候选时要求完整布局。
+pub fn has_current_system_fields(model: &Model) -> bool {
+    let Some((ordinary, system)) = model.fields.split_last_chunk::<{ SYSTEM_FIELDS.len() }>()
+    else {
+        return false;
+    };
+    !ordinary.iter().any(|f| f.kind.is_system())
+        && system
+            .iter()
+            .zip(SYSTEM_FIELDS)
+            .all(|(field, (_, _, kind))| field.kind == kind && field.span == model.span)
+}
+
 /// 标识符只来自具名声明，物理名最长 63 字节，避免 PostgreSQL 截断后撞名。
 fn physical_name(name: &str, span: &SourceSpan) -> Result<String> {
     let mut result = String::new();
@@ -108,19 +121,21 @@ fn check_values(model: &Model, field: &Field) -> Result<()> {
     if field.references.is_some() && field.kind != FieldKind::Reference {
         return Err(error(&field.span, "只有外键可以指定关联模型"));
     }
-    if field.kind.is_system() {
-        let identity = SYSTEM_FIELDS.iter().any(|(name, column, kind)| {
-            field.kind == *kind
-                && field.name == *name
-                && field.column == *column
-                && field.id == format!("{}/{name}", model.id)
-        });
-        if !identity || field.nullable {
-            return Err(error(
-                &field.span,
-                "系统字段必须由所属模型派生，不能更改身份、列名或约束",
-            ));
-        }
+    // 不能把系统列改标为普通瞬时来绕过身份核对。
+    let system = SYSTEM_FIELDS.into_iter().find(|(name, column, kind)| {
+        field.name == *name || field.column == *column || field.kind == *kind
+    });
+    if let Some((name, column, kind)) = system
+        && (field.kind != kind
+            || field.name != name
+            || field.column != column
+            || field.id != format!("{}/{name}", model.id)
+            || field.nullable)
+    {
+        return Err(error(
+            &field.span,
+            "系统字段必须由所属模型派生，不能更改身份、列名或约束",
+        ));
     }
     if field.kind == FieldKind::Decimal {
         let spec = field

@@ -46,20 +46,18 @@ function parseJson(text: string, exact = false) {
   }
 }
 
-// 正式编译与 Lint 共用检查入口，只消费机器可读诊断。失败时不交付构建标识。
-function lintApi(tsconfig: string, entry: string) {
-  const result = spawnSync("nowui-compiler", ["--diagnostics=json", tsconfig, entry], {
+// API 和候选共用正式编译器的结构化诊断。配置问题可能没有源码位置。
+function runCompiler(...args: string[]) {
+  const result = spawnSync("nowui-compiler", ["--diagnostics=json", ...args], {
     encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000,
   })
   if (result.error) throw result.error
-  if (result.status === 0) {
-    const plan = record(parseJson(result.stdout, true))
-    return {
-      scope: "api", complete: true, revision: text(plan.revision), buildId: text(plan.buildId),
-      diagnostics: [], truncated: false, omitted: 0,
-    }
-  }
-  if (result.stdout || !result.stderr || result.signal) throw new Error("API 编译未返回有效诊断")
+  if (result.status === 0 && result.stderr) throw new Error("编译器成功退出但含错误输出")
+  return result
+}
+
+function compilerFailure(scope: "api" | "candidate", result: ReturnType<typeof runCompiler>) {
+  if (result.stdout || !result.stderr || result.signal) throw new Error("编译器未返回有效诊断")
   const report = record(parseJson(result.stderr))
   const { kind } = report
   const source = kind === "source" && result.status === 1
@@ -72,7 +70,17 @@ function lintApi(tsconfig: string, entry: string) {
     throw new Error("编译器未返回完整的诊断状态")
   }
   process.exitCode = result.status
-  return { scope: "api", complete: false, kind, diagnostics, truncated, omitted }
+  return { scope, complete: false, kind, diagnostics, truncated, omitted }
+}
+
+function lintApi(tsconfig: string, entry: string) {
+  const result = runCompiler(tsconfig, entry)
+  if (result.status !== 0) return compilerFailure("api", result)
+  const plan = record(parseJson(result.stdout, true))
+  return {
+    scope: "api", complete: true, revision: text(plan.revision), buildId: text(plan.buildId),
+    diagnostics: [], truncated: false, omitted: 0,
+  }
 }
 
 // 仅在构建侧调用正式的候选投影。Graph 离线复核这次核对的输入，不启动编译器。
@@ -80,15 +88,8 @@ async function lintCandidate(planPath: string, scopePath: string, candidatePath:
   const plan = await readArtifact(planPath)
   const scope = await readArtifact(scopePath)
   const actual = await readArtifact(candidatePath)
-  const result = spawnSync("nowui-compiler", ["candidate", planPath, scopePath], {
-    encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000,
-  })
-  if (result.error) throw result.error
-  if (result.status !== 0 || result.stderr) {
-    process.exitCode = 2
-    return { scope: "candidate", kind: result.status === 2 ? "configuration" : "tool",
-      complete: false, diagnostics: [], error: result.stderr.trim() || "正式候选检查未完成" }
-  }
+  const result = runCompiler("candidate", planPath, scopePath)
+  if (result.status !== 0) return compilerFailure("candidate", result)
   if (await readArtifact(planPath) !== plan || await readArtifact(scopePath) !== scope ||
     await readArtifact(candidatePath) !== actual) {
     throw new Error("核对期间编译计划、批准范围或候选发生了变化")

@@ -1,5 +1,8 @@
 //! 从同一份正式计划裁取候选。批准范围由构建侧提供，不能作为运行时授权。
-use crate::{digest, model::uuid_v4};
+use crate::{
+    digest,
+    model::{has_current_system_fields, uuid_v4},
+};
 use nowui_ir::{Action, ApiPlan, Operation};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -111,6 +114,14 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
     }
     if scope.operations.is_empty() {
         return Err("未提供获准操作".into());
+    }
+    for model in &plan.models {
+        if !has_current_system_fields(model) {
+            return Err(format!(
+                "{} 的系统字段须在模型末尾依次为 version、createdAt、updatedAt，源码位置须与模型一致",
+                model.name
+            ));
+        }
     }
     let mut selections = HashMap::new();
     for selection in &scope.operations {

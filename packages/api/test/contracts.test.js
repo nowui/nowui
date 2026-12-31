@@ -145,6 +145,24 @@ test("精确值无损往返，传输只接受唯一编码，整数保留原始�
   ]) assert.throws(() => read.decodeOutput(invalid), TypeError)
 })
 
+test("固定小数位覆盖纯小数和整数边界，币种不得省略或自动转换", () => {
+  const response = Response({
+    fraction: Field.decimal({ precision: 3, scale: 3 }),
+    amount: Field.decimal({ precision: 2, scale: 0, currency: "unit" }),
+    unit: Field.currency()
+  })
+  const read = api.query({ response, execute: unexpected })
+  const valid = { fraction: "-0.010", amount: "99", unit: "USD" }
+  const value = read.decodeOutput(JSON.stringify(valid))
+  assert.equal(value.fraction.toString(), "-0.01")
+  assert.equal(value.amount.toString(), "99")
+  assert.equal(value.unit, "USD")
+  for (const patch of [
+    { fraction: "1.000" }, { fraction: "-0.000" }, { amount: "100" }, { amount: "99.0" },
+    { amount: 99 }, { unit: undefined }, { unit: "usd" }, { unit: "USD " }
+  ]) assert.throws(() => read.decodeOutput(JSON.stringify({ ...valid, ...patch })), TypeError)
+})
+
 test("游标分页只接受游标合同，局部上限不能小于默认值", () => {
   assert.throws(() => Request.page({}, { maxPageSize: 5 }), RangeError)
   const request = Request.cursorPage({}, { maxPageSize: 5, defaultPageSize: 2 })

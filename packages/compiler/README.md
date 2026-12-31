@@ -94,7 +94,7 @@ target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --sco
 
 第二条命令向标准输出写一份供 SDK 生成器使用的候选 JSON。批准的输入和输出路径必须与该操作全部公开字段一致。无输入时声明 `input: []`。单行输出按 `item.itemId` 等路径列出，即使未命中时整个 `item` 为 `null`。路径指公开别名，不能用内部列名代替。核对模块、根操作和应用直接导入的公开集合后，再用 `api/web/` 或 `api/app/` 核对目标端。
 
-候选支持单键、主键集合、全局限量读取和普通分页查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数、正 64 位版本、日期、钟点、本地日期时间和瞬时。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项、导出冲突及命令。
+候选支持单键、主键集合、全局限量读取和普通分页查询，包含经服务转调的主键集合。单键和键集均必填。输出支持小写规范 UUID、限长文本、布尔值、安全整数、枚举、有符号长整数、正 64 位版本、日期、钟点、本地日期时间、瞬时、精确小数和币种。列表给出实际可返回的最大数量。生成时拒绝未选操作、缺失或重复的批准项、导出冲突及命令。
 
 候选按计划顺序交付，`candidateId` 是将自身置空后按原字段顺序紧凑序列化的 UTF-8 JSON 的 SHA-256 小写十六进制摘要。摘要仅供核对内容。编译器无法从提供方计划证明实际消费工程、调用身份、行权限或线上准入。生成候选不会发布或签发凭据。
 
@@ -172,7 +172,8 @@ target/debug/nowui-compiler candidate target/values.plan.json values-scope.json
 ## 核对精确小数和金额
 
 ```sh
-target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/decimals/tsconfig.json src/main.ts
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/decimals/tsconfig.json src/main.ts > target/decimals.plan.json
+target/debug/nowui-compiler candidate target/decimals.plan.json decimals-scope.json
 ```
 
 `DecimalSample` 用 `Field.decimal({ precision: 6, scale: 6 })` 声明普通小数。金额用 `Field.decimal({ precision: 18, scale: 2, currency: "currencyCode" })`，同一模型中的 `currencyCode` 用 `Field.currency()` 声明。两个字段的声明顺序不限。
@@ -180,6 +181,14 @@ target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/decimals/tscon
 总位数 `precision` 为 1 至 1000，小数位数 `scale` 为 0 至总位数。整数部分最多占 `precision - scale` 位。两者相等时仍可表示 `"0.000001"` 这样的纯小数。JSON 用固定小数位的十进制字符串，零位时省略小数点。币种用三个大写英文字母。禁止用浮点、特殊值或隐式舍入代替原值。
 
 从 `price` 的投影回查 `amount`，再从 `decimal.currency.fieldId` 找到原币种字段。`span` 指向模型中的币种名字符串。同一行必须投影这个字段，可以另取别名 `unit`。沿外键读取时，金额和币种必须经过同一外键。服务端还须在查询前分别核准两个字段的读取权限。
+
+### 核对金额的公开投影
+
+`decimals-scope.json` 只批准当前构建的查询 `decimalSampleWebList`，输入为 `[]`。输出须列出 `list.sampleId`、`list.fraction`、`list.price`、`list.unit`、`list.secondPrice`、`list.version`、`list.createdAt` 和 `list.updatedAt`。最多返回 10 项。每列都要显式批准，系统时间以非空 `instant` 交付，服务端按原列分别核对读取权限。
+
+候选只支持本行直接投影的小数和币种。两笔金额均为 `decimal`，保留 `precision: 18`、`scale: 2` 和 `currency: "unit"`。`unit` 是币种列的公开名，同一原币种字段只允许一个公开名。普通小数 `fraction` 的总位数和小数位数均为 6，省略 `currency`。客户端用同版 `@nowui/core` 的 `Decimal` 解析，按声明位数无损回编码并逐字核对原文。
+
+`diff --scopes` 在 `contract` 中比较精度、小数位数和公开币种名。构建侧的 `output` 按 `source.fieldId` 核对实际来源，金额另带 `source.currencyFieldId`。即使两个公开字段类型完全相同，互换金额列或系统时间列也会显示来源变化。内部身份不会进入客户端候选。
 
 ### 局部更新金额
 
@@ -200,7 +209,7 @@ db.update(DecimalSample, input.items)
 
 编译器要求直接取同一原项中对应字段的值。两列精度相同也不能互换。只更新一笔金额时允许省略币种，执行器须核对原币种。显式提交相同币种不强制补传另一笔金额。实际换币时，两笔非空金额都须显式提供，金额数值相同也要按字段是否出现分别判断。执行器须在同一事务中按目标集合核权、锁定并核对原值和版本，按每项实际字段写入。
 
-`diff` 的操作属性 `write` 只列出声明的赋值。`currencyChecks` 按金额字段 ID 指向币种字段 ID，供核对可能依赖的原值。实际换币、实际写入列和授权结果须查执行证据。小数与币种暂不支持创建赋值、筛选、排序、计算、聚合或客户端候选。
+`diff` 的操作属性 `write` 只列出声明的赋值。`currencyChecks` 按金额字段 ID 指向币种字段 ID，供核对可能依赖的原值。实际换币、实际写入列和授权结果须查执行证据。小数与币种暂不支持创建赋值、筛选、排序、计算或聚合。命令不进入客户端候选。
 
 ### 命令结果
 
@@ -303,7 +312,7 @@ target/debug/nowui-compiler candidate target/calendar.plan.json calendar-scope.j
 
 本次构建的 `calendar-scope.json` 只批准 `calendarSampleWebList`，输入为 `[]`，输出须列全 `list.calendarId`、`list.day`、`list.clock` 和 `list.local`。候选的 `maxItems` 取查询上限 10。每列保留公开名、类型和可空性。客户端用同版 `@nowui/core` 的 `DateOnly`、`TimeOnly`、`LocalDateTime` 解析并核对规范回编码与原文完全一致，防止自动补位掩盖精度缺失。
 
-`diff --scopes` 将类型和可空性变化记入 `contract`，将同类型字段换源记入 `output`。外键值和瞬时只支持本表直接投影。系统时间投影仍不生成候选。分页查询的主模型或关联模型含条件唯一约束时，也会拒绝生成。
+`diff --scopes` 将类型和可空性变化记入 `contract`，将同类型字段换源记入 `output`。外键值与瞬时（包括系统时间）只支持本表直接投影。分页查询的主模型或关联模型含条件唯一约束时，拒绝生成候选。
 
 ### 只读的版本和系统时间
 

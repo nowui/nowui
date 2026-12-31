@@ -36,6 +36,11 @@ export function booleanValue(value: unknown, path: string) {
   return value
 }
 
+export function currency(value: unknown, path: string) {
+  if (typeof value !== "string" || !/^[A-Z]{3}$/.test(value)) invalid(path, "需要三位大写币种代码")
+  return value
+}
+
 export function isText(value: unknown): value is string {
   return typeof value === "string" && value.isWellFormed() && !value.includes("\0")
 }

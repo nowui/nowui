@@ -1004,6 +1004,75 @@ test("普通小数保留位数，两笔金额按同一币种查投影别名、�
   reject((m, action) => action.set[0].field = "createdAt", /系统字段/)
 })
 
+test("小数候选只按直接投影核对精度、共用币种别名和两列系统时间", async () => {
+  await using copy = await mkdtempDisposable(join(target, "decimal-"))
+  const inventory = copyInventory(copy.path, "apps/decimals")
+  const root = join(copy.path, "apps/decimals")
+  const plan = compile(root)
+  const { buildId, revision } = plan
+  const operationId = "5d2254d3-c07d-4d18-b845-9bfe89013fe8"
+  const output = ["sampleId", "fraction", "price", "unit", "secondPrice", "version", "createdAt", "updatedAt"]
+  const selection = { operationId, input: [], output: output.map(name => "list." + name) }
+  const scope = { providerApplicationId: "f51c18b2-afe6-4527-81f6-f5fc2cd4ee25",
+    consumerProjectId: randomUUID(), target: "web", buildId, operations: [selection] }
+  const [file, approved, actual] = ["plan", "scope", "candidate"].map(name => join(copy.path, name + ".json"))
+  writeFileSync(file, JSON.stringify(plan))
+  writeFileSync(approved, JSON.stringify(scope))
+  writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+  const check = lintCandidate(file, approved, actual, 0)
+  const { target: client, consumerProjectId, candidateId } = check.candidate
+  const roots = [{ operationId }, { operationId: plan.operations.find(op => op.action.kind === "command").id }]
+  const [op, excluded] = new ApiGraph(plan, check).query({ revision, buildId, roots,
+    candidate: { target: client, consumerProjectId, candidateId } }).results
+  assert.equal(excluded.reason, "operation-not-in-candidate")
+  assert.equal(op.execution.reason, "no-trace-requested")
+  const fields = op.candidate.contract.output.fields
+  assert.deepEqual(fields.map(f => f.name), output)
+  assert.ok(fields.every(f => f.nullable === false))
+  assert.deepEqual(fields[1], { name: "fraction", kind: "decimal", nullable: false, precision: 6, scale: 6 })
+  const reads = op.candidate.output.map(p => op.uses.find(u => u.path === p.source))
+  assert.ok(reads.every(u => u.permission === "read" && !u.join && u.field.modelId === op.origin.model.id))
+  assert.deepEqual(fields[3], { name: "unit", kind: "currency", nullable: false })
+  for (const i of [2, 4]) {
+    assert.deepEqual(fields[i], { name: output[i], kind: "decimal", nullable: false,
+      precision: 18, scale: 2, currency: "unit" })
+    assert.deepEqual(reads[i].currencyPaths, [reads[3].path])
+    assert.equal(reads[i].field.decimal.currency.fieldId, reads[3].field.id)
+  }
+  for (const i of [6, 7]) {
+    assert.deepEqual(fields[i], { name: output[i], kind: "instant", nullable: false })
+    assert.equal(reads[i].field.id, op.origin.model.id + "/" + output[i])
+  }
+
+  // 只在隔离副本中验证离线核对，不向候选添加私有字段或推测行值。
+  for (const [i, change] of [[1, { currency: "unit" }], [2, { precision: 17 }], [4, { scale: 3 }],
+    [2, { currency: "currencyCode" }], [4, { currency: "price" }], [3, { fieldId: reads[3].field.id }],
+    [6, { kind: "createdAt" }], [7, { nullable: true }]]) {
+    const altered = structuredClone(check)
+    Object.assign(altered.candidate.operations[0].output.fields[i], change)
+    altered.evidenceId = digest([plan, altered.approval, altered.candidate])
+    assert.throws(() => new ApiGraph(plan, altered), /候选/)
+  }
+  const row = join(inventory, "api/web/decimal-sample/list.ts")
+  const original = read(row)
+  const unit = "  unit: DecimalSample.fields.currencyCode,"
+  writeFileSync(row, original.replace(unit, unit + "\n  otherUnit: DecimalSample.fields.currencyCode,"))
+  const duplicate = compile(root)
+  writeFileSync(file, JSON.stringify(duplicate))
+  selection.output.push("list.otherUnit")
+  writeFileSync(approved, JSON.stringify({ ...scope, buildId: duplicate.buildId }))
+  const refusal = lintCandidate(file, approved, actual, 2)
+  assert.equal(refusal.kind, "configuration")
+  assert.equal(refusal.diagnostics[0].code, "NUI9002")
+  assert.equal(refusal.diagnostics[0].span, null)
+  writeFileSync(row, original.replace(unit, ""))
+  const { status, output: failure } = lintApi(join(root, "tsconfig.json"))
+  assert.equal(status, 1)
+  assert.equal(failure.kind, "source")
+  const { file: source, start, end } = failure.diagnostics[0].span
+  assert.equal(read(join(root, source)).slice(start, end), "amount")
+})
+
 test("更新结果从返回、主键收集、读回和排序位置反查同版键与新版本", () => {
   const root = join(sample, "apps/decimals")
   const plan = compile(root)

@@ -105,6 +105,16 @@ function fieldOf(value: unknown): Field {
   const { kind, nullable } = value
   check(typeof nullable === "boolean", "缺少字段可空性")
   const common = ["name", "kind", "nullable"]
+  if (kind === "decimal") {
+    const precision = integer(value.precision, "precision", 1, 1000)
+    const scale = integer(value.scale, "scale", 0, precision)
+    if (Object.hasOwn(value, "currency")) {
+      exact(value, ...common, "precision", "scale", "currency")
+      return { name, kind, nullable, precision, scale, currency: nameOf(value.currency) }
+    }
+    exact(value, ...common, "precision", "scale")
+    return { name, kind, nullable, precision, scale }
+  }
   if (kind === "enum") {
     exact(value, ...common, "values")
     return { name, kind, nullable, values: enumValues(value.values) }
@@ -130,7 +140,7 @@ function fieldOf(value: unknown): Field {
     return { name, kind, nullable, min }
   }
   exact(value, ...common)
-  check(kind === "uuid" || kind === "version" || kind === "boolean" || isCalendarKind(kind), "不支持此字段类型")
+  check(kind === "uuid" || kind === "version" || kind === "boolean" || kind === "currency" || isCalendarKind(kind), "不支持此字段类型")
   if (kind === "version") check(!nullable, "版本字段不可空")
   return { name, kind, nullable }
 }
@@ -141,7 +151,14 @@ function outputOf(value: unknown, input: Input): Output {
   const { kind } = value
   check(Array.isArray(value.fields) && value.fields.length > 0 && value.fields.length <= 64, "输出字段数无效")
   const fields = value.fields.map(fieldOf)
-  check(new Set(fields.map(field => field.name)).size === fields.length, "输出字段重复")
+  const columns = new Map(fields.map(field => [field.name, field]))
+  check(columns.size === fields.length, "输出字段重复")
+  // 编译器已核实币种的持久字段身份。客户端只按同一行的公开别名绑定，允许币种后置。
+  for (const field of fields) {
+    if (field.kind !== "decimal" || field.currency === undefined) continue
+    const unit = columns.get(field.currency)
+    check(unit?.kind === "currency" && !unit.nullable, "金额需要同一行明确的币种列")
+  }
   if (input.kind === "page") {
     exact(value, "kind", "name", "maxItems", "fields", "total")
     check(kind === "page" && name === "list" && value.maxItems === input.maxPageSize, "分页结果形状或上限不符")
