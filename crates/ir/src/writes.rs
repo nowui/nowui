@@ -9,8 +9,8 @@ pub struct Create {
     pub parent: Insert,
     /// 原子项路径为 parent.items[i].child.items[j]，保留所属父项及字段出现性。
     pub child: Insert,
-    /// 跨所有父项累计检查。子项总数为零时跳过子表写入。
-    pub max_children: u32,
+    /// 所有父项与子项合计不得超过该上限。子项总数为零时跳过子表写入。
+    pub max_total_items: u32,
     /// 父表文本列由常量前缀和本项生成键拼接。
     pub path: KeyPrefix,
     /// 子表外键只取所属父项的生成键。
