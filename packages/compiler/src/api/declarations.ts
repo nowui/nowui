@@ -55,13 +55,30 @@ function modelField(reader: Reader, name: string, node: ts.Node, value: ts.Node)
   }
 }
 
-function contractField(reader: Reader, name: string, node: ts.Node, value: ts.Node) {
+function contractField(reader: Reader, name: string, node: ts.Node, value: ts.Node, response: boolean) {
   const field = { name, span: location(node) }
   if (ts.isCallExpression(value)) {
     const invocation = call(value)
     if (ts.isPropertyAccessExpression(invocation.expression) && invocation.expression.name.text === "optional") {
       const { receiver } = method(value, "optional", 0)
       return { ...field, source: reader.direct(receiver), optional: true }
+    }
+    if (response) {
+      const factory = reader.bindings.sdk(invocation.expression)
+      if (factory === "Field.sum") {
+        const column = reader.direct(call(value, 1).arguments[0]!)
+        return { ...field, computed: { kind: "sum", column } }
+      }
+      if (factory === "Field.array") {
+        const args = call(value, 2).arguments
+        const row = reader.bindings.local(args[0]!)
+        const limit = object(args[1]!, ["maxItems"]).get("maxItems")
+        check(limit, args[1]!, "预览数组须声明 maxItems")
+        return { ...field, computed: { kind: "preview", row, limit: reader.limit(limit.value) } }
+      }
+      check(["Field.int64", "Field.count", "Field.boolean"].includes(factory), value, "当前不支持此投影工厂")
+      call(value, 0)
+      return { ...field, computed: { kind: factory.slice("Field.".length) } }
     }
     const args = reader.sdkCall(value, "Field.array", 2)
     const settings = options(args[1], ["minItems", "maxItems"])
@@ -90,7 +107,7 @@ export function readClass(reader: Reader, node: ts.ClassDeclaration) {
     return { kind: "model" as const, model: { id: identity(node), name, span, fields } }
   }
   check(["Request", "Request.page", "Response"].includes(factory), base, "未知合同类型")
-  const fields = entries.map(([key, { node, value }]) => contractField(reader, key, node, value))
+  const fields = entries.map(([key, { node, value }]) => contractField(reader, key, node, value, factory === "Response"))
   return { kind: "contract" as const, contract: { name, span, factory, fields } }
 }
 

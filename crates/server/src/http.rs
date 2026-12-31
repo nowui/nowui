@@ -22,7 +22,11 @@ use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 type Reply = Response<Full<Bytes>>;
 
 fn json_reply(status: StatusCode, body: Value) -> Reply {
-    let mut reply = Response::new(Full::new(Bytes::from(body.to_string())));
+    encoded_reply(status, body.to_string().into_bytes())
+}
+
+fn encoded_reply(status: StatusCode, bytes: Vec<u8>) -> Reply {
+    let mut reply = Response::new(Full::new(Bytes::from(bytes)));
     *reply.status_mut() = status;
     reply
         .headers_mut()
@@ -36,6 +40,7 @@ fn failure(error: Error) -> Reply {
         Error::Input => (S::BAD_REQUEST, "INVALID_INPUT"),
         Error::Limit => (S::PAYLOAD_TOO_LARGE, "LIMIT"),
         Error::Forbidden => (S::FORBIDDEN, "FORBIDDEN"),
+        Error::Declared(code) => return json_reply(S::CONFLICT, json!({"code":code})),
         Error::Conflict => (S::CONFLICT, "CONFLICT"),
         Error::Protection => (S::SERVICE_UNAVAILABLE, "DATABASE_UNVERIFIED"),
         Error::Busy => (S::SERVICE_UNAVAILABLE, "OVERLOADED"),
@@ -94,7 +99,7 @@ async fn execute(
     })?
     .to_bytes();
     match server.api.execute(grant, &body, trace).await? {
-        Some(output) => Ok(json_reply(StatusCode::OK, output)),
+        Some(output) => Ok(encoded_reply(StatusCode::OK, output)),
         None => {
             let mut response = Response::new(Full::new(Bytes::new()));
             *response.status_mut() = StatusCode::NO_CONTENT;

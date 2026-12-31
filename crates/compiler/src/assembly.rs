@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use nowui_ir::{Action, ApiPlan, Assembly, Operation, SourceSpan};
 
-use crate::{Catalog, Result, command, error, input, model, query};
+use crate::{Catalog, Result, command, error, grouped, input, model, query};
 
 fn check_packages(assembly: &Assembly, ids: &mut HashSet<String>) -> Result<()> {
     model::register(ids, &assembly.application.id, &assembly.application.span)?;
@@ -41,6 +41,9 @@ fn compile_module(
         let id = model::register(ids, &op.id, &op.span)?;
         let action = match &op.action {
             input::Action::Query(q) => Action::Query(query::compile(&catalog, op, q)?),
+            input::Action::GroupedQuery(q) => {
+                Action::GroupedQuery(Box::new(grouped::compile(&catalog, op, q)?))
+            }
             input::Action::Command(c) => Action::Command(command::compile(&catalog, op, c)?),
         };
         available.insert(
@@ -71,8 +74,12 @@ fn compile_module(
                 return Err(error(&member.span, "集合成员的身份与实际声明不符"));
             }
             if group.selected_at.is_some() {
+                if let Action::GroupedQuery(q) = &operation.action {
+                    required.push(q.child_model.clone());
+                }
                 required.push(match &operation.action {
                     Action::Query(q) => q.model.clone(),
+                    Action::GroupedQuery(q) => q.model.clone(),
                     Action::Command(c) => c.model.clone(),
                 });
                 plan.operations.push(operation);

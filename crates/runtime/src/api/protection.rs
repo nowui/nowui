@@ -267,6 +267,9 @@ impl Api {
             .operations
             .iter()
             .filter(|op| match &op.action {
+                Action::GroupedQuery(q) => {
+                    blocked.contains(&q.model) || blocked.contains(&q.child_model)
+                }
                 Action::Query(q) => {
                     blocked.contains(&q.model)
                         || q.projection

@@ -137,6 +137,7 @@ impl<'a> Update<'a> {
             );
             trace.record(Statement {
                 kind: "update",
+                condition_indexes: None,
                 columns: mask.iter().map(|&i| self.columns[i].name.clone()).collect(),
                 input_indexes: changes.iter().map(|r| r.index).collect(),
                 matched_indexes: Vec::new(),

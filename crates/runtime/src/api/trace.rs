@@ -30,8 +30,26 @@ pub enum Outcome {
 pub struct Statement {
     pub kind: &'static str,
     pub columns: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition_indexes: Option<Vec<usize>>,
     pub input_indexes: Vec<usize>,
     pub matched_indexes: Vec<usize>,
+}
+
+impl Statement {
+    pub(super) fn read(
+        kind: &'static str,
+        columns: Vec<String>,
+        condition_indexes: Vec<usize>,
+    ) -> Self {
+        Self {
+            kind,
+            columns,
+            condition_indexes: Some(condition_indexes),
+            input_indexes: vec![],
+            matched_indexes: vec![],
+        }
+    }
 }
 
 impl Trace {

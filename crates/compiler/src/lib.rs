@@ -1,6 +1,7 @@
 mod assembly;
 mod command;
 pub mod evolution;
+mod grouped;
 mod input;
 mod model;
 mod query;
@@ -56,6 +57,14 @@ fn field<'a>(model: &'a Model, name: &str, span: &SourceSpan) -> Result<&'a Fiel
         .iter()
         .find(|field| field.name == name)
         .ok_or_else(|| error(span, format!("模型 {} 没有字段 {name}", model.name)))
+}
+
+impl input::Operation {
+    fn request(&self) -> Result<&str> {
+        self.request
+            .as_deref()
+            .ok_or_else(|| error(&self.span, "缺少请求合同"))
+    }
 }
 
 impl input::Contract {

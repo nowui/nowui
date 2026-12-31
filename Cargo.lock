@@ -412,10 +412,15 @@ dependencies = [
 name = "nowui-runtime"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "deadpool-postgres",
+ "futures-util",
+ "getrandom",
+ "hmac",
  "nowui-ir",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-postgres",
  "uuid",

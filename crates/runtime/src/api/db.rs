@@ -120,12 +120,12 @@ impl Drop for Lease {
 }
 
 type Parameter = dyn ToSql + Send + Sync;
-#[derive(Default)]
-pub struct Bindings(Vec<(Box<Parameter>, Type)>);
+#[derive(Default, Clone)]
+pub struct Bindings(Vec<(Arc<Parameter>, Type)>);
 
 impl Bindings {
     pub fn push(&mut self, value: impl ToSql + Send + Sync + 'static, kind: Type) -> String {
-        self.0.push((Box::new(value), kind));
+        self.0.push((Arc::new(value), kind));
         format!("${}", self.0.len())
     }
 
