@@ -1891,6 +1891,10 @@ test("条件唯一拒绝非空列、捕获、非严格比较与额外条件，�
   assert.deepEqual(valid.diagnostics, [])
 })
 
+const values = [{
+  operationId: "d545b60f-89dd-4fd5-9733-f09799140b96", input: [], output: ["list.valueId", "list.status", "list.delta"],
+}]
+
 test("枚举键按原字面量定位，同形字段换来源时按身份追溯，长整数保留精度和可空性", t => {
   const copy = copyProject(t, ["apps/values"])
   const project = join(copy, "apps/values")
@@ -1910,8 +1914,21 @@ test("枚举键按原字面量定位，同形字段换来源时按身份追溯�
   assert.equal(status.field.field, "state")
   assert.equal(text(status.span), "status: ValueSample.fields.state")
   assert.equal(text(status.field.span), "state")
-  const scope = [{ operationId: operation.id, input: [], output: ["list.valueId", "list.status", "list.delta"] }]
-  candidate(t, baseline, approval(baseline, scope), /枚举字段/)
+  const approved = approval(baseline, values)
+  const projected = candidate(t, baseline, approved)
+  assert.equal(projected.formatVersion, 1)
+  const [query] = projected.operations
+  assert.deepEqual(query.input, { kind: "none" })
+  assert.deepEqual(query.output, {
+    name: "list", kind: "list", maxItems: 10,
+    fields: [
+      { name: "valueId", kind: "uuid", nullable: false },
+      { name: "status", kind: "enum", nullable: false, values: ["A", "a", "甲", "😀"] },
+      { name: "delta", kind: "int64", nullable: true, min: "-9223372036854775808" },
+    ],
+  })
+  assert.doesNotMatch(JSON.stringify(projected), /"state"|enumValues|\.ts"|fieldId|sourceSpan/)
+  candidate(t, baseline, approval(baseline, [{ ...values[0], output: ["list.valueId", "list.state", "list.delta"] }]), /输出/)
 
   const modelSource = readFileSync(file(model.span), "utf8")
   const rowSource = readFileSync(file(status.span), "utf8")
@@ -1920,18 +1937,23 @@ test("枚举键按原字面量定位，同形字段换来源时按身份追溯�
     'Model({\n  /** @nowuiId ' + other + ' */\n  phase: Field.enum(["A", "a", "甲", "😀"]),\n'))
   const original = plan(project)
   writeFileSync(file(status.span), rowSource.replace("fields.state", "fields.phase"))
-  const changed = compare(copy, original, plan(project))
+  const retargeted = plan(project)
+  const changed = compare(copy, original, retargeted)
   assert.equal(changed.migration.structureChanged, false)
   assert.deepEqual(changed.changes.map(c => c.aspect), ["output"])
   const [output] = changed.changes
   assert.equal(output.before.find(p => p.name === "status").source.fieldId, state.id)
   assert.equal(output.after.find(p => p.name === "status").source.fieldId, other)
+  const delivered = compareScopes(copy, original, retargeted, approval(original, values), approval(retargeted, values))
+  assert.deepEqual(delivered.changes, [output])
 
-  writeFileSync(file(status.span), rowSource.replace("fields.state", "fields.delta"))
+  writeFileSync(file(status.span), rowSource)
   writeFileSync(file(model.span), modelSource.replace("Field.int64({ nullable: true })", "Field.int64()"))
   const required = plan(project)
   assert.equal(required.models[0].fields.find(f => f.id === delta.id).nullable, false)
-  candidate(t, required, approval(required, scope), /Int64/)
+  const [difference] = compareScopes(copy, baseline, required, approved, approval(required, values)).changes
+  assert.equal(difference.aspect, "contract")
+  assert.deepEqual(difference.after.output.fields[2], { ...query.output.fields[2], nullable: false })
 })
 
 test("枚举换序和等价转义不改变值域，换键仍须核对旧数据、任务和消费者", t => {
@@ -1950,11 +1972,20 @@ test("枚举换序和等价转义不改变值域，换键仍须核对旧数据�
   const same = compare(copy, baseline, reordered)
   assert.deepEqual(same.changes, [])
   assert.equal(same.migration.structureChanged, false)
+  const scope = approval(baseline, values)
+  const delivery = after => compareScopes(copy, baseline, after, scope, approval(after, values))
+  candidate(t, reordered, scope, /构建版本/)
+  const reorderedScope = delivery(reordered)
+  assert.notEqual(reorderedScope.previousCandidateId, reorderedScope.candidateId)
+  assert.deepEqual(reorderedScope.changes, [])
 
   const added = edit('["A", "a", "甲", "😀", "é", "e\\u0301"]')
   const expanded = compare(copy, baseline, added)
   assert.equal(expanded.migration.proposals[0].kind, "enumValuesAdded")
   assert.equal(expanded.changes[0].after.length, 6)
+  const [addition] = delivery(added).changes
+  assert.equal(addition.aspect, "contract")
+  assert.deepEqual(addition.after.output.fields[1].values, ["A", "a", "e\u0301", "é", "甲", "😀"])
   const replaced = edit('["A", "B", "甲", "😀"]')
   const result = compare(copy, baseline, replaced, testEvidence(copy, baseline))
   assert.deepEqual(result.changes.map(c => [c.id, c.aspect, c.operationIds]), [
@@ -1965,6 +1996,15 @@ test("枚举换序和等价转义不改变值域，换键仍须核对旧数据�
   assert.equal(result.migration.structureChanged, true)
   assert.equal(result.migration.proposals[0].kind, "enumValuesRemoved")
   assert.ok(result.migration.blockers.includes("manualResolutionRequired"))
+  const [replacement] = delivery(replaced).changes
+  assert.equal(replacement.aspect, "contract")
+  assert.deepEqual(replacement.before.output.fields[1].values, result.changes[0].before)
+  assert.deepEqual(replacement.after.output.fields[1].values, result.changes[0].after)
+
+  // U+E000 在 UTF-8 下排在补充平面之前，按 JS 默认 UTF-16 码元排序会反过来。
+  const special = edit(JSON.stringify(["😀", "\ue000", 'a"b', "a\\b", "a\nb"]))
+  const [query] = candidate(t, special, approval(special, values)).operations
+  assert.deepEqual(query.output.fields[1].values, ["a\nb", 'a"b', "a\\b", "\ue000", "😀"])
 })
 
 test("枚举拒绝空键、解码后重复的键、非法文本和计算值，错误定位到原项", async () => {

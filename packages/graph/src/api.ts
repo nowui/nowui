@@ -298,7 +298,7 @@ export class ApiGraph {
       if (group.selectedAt && !this.#operations.has(member.id)) throw new Error("已选用的操作缺少执行计划")
     }
     if (candidateCheck !== undefined) {
-      this.#candidate = candidateIndex(data, candidateCheck, application.id, this.#operations)
+      this.#candidate = candidateIndex(data, candidateCheck, application.id, this.#operations, this.#models)
     }
   }
 

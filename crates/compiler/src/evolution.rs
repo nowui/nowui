@@ -687,9 +687,9 @@ fn index(plan: &ApiPlan) -> Index {
                 entry.properties.insert("max", json!(max));
             }
             if field.kind == FieldKind::Enum {
-                let mut keys: Vec<_> = field.enum_values.iter().map(|v| &v.key).collect();
-                keys.sort_unstable();
-                entry.properties.insert("enumValues", json!(keys));
+                entry
+                    .properties
+                    .insert("enumValues", json!(crate::model::enum_keys(field)));
             }
             if let Some(spec) = &field.decimal {
                 entry.properties.insert(

@@ -6,7 +6,9 @@ import { errors, type Field, type Input, type Output } from "./client.js"
 import { maxBytes } from "./json.js"
 
 type Candidate = ReturnType<typeof candidate>
-const types = { uuid: "string", text: "string", integer: "number", boolean: "boolean", version: "bigint" }
+const types = {
+  uuid: "string", text: "string", integer: "number", boolean: "boolean", version: "bigint", int64: "bigint"
+}
 
 function inputType(input: Input) {
   if (input.kind === "none") return "Readonly<Record<string, never>>"
@@ -20,7 +22,10 @@ function inputType(input: Input) {
 }
 
 function fieldType(field: Field) {
-  return `readonly ${field.name}: ${types[field.kind]}${field.nullable ? " | null" : ""}`
+  const type = field.kind === "enum"
+    ? field.values.map(value => JSON.stringify(value)).join(" | ")
+    : types[field.kind]
+  return `readonly ${field.name}: ${type}${field.nullable ? " | null" : ""}`
 }
 
 function outputType(output: Output) {

@@ -56,7 +56,7 @@ struct Output<'a> {
 struct Field<'a> {
     name: &'a str,
     #[serde(flatten)]
-    value: Value,
+    value: Value<'a>,
 }
 
 #[derive(Serialize)]
@@ -65,7 +65,7 @@ struct Field<'a> {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-enum Value {
+enum Value<'a> {
     Uuid {
         nullable: bool,
     },
@@ -84,6 +84,10 @@ enum Value {
     },
     Boolean {
         nullable: bool,
+    },
+    Enum {
+        nullable: bool,
+        values: Vec<&'a str>,
     },
     Int64 {
         nullable: bool,
@@ -123,12 +127,12 @@ fn text_length(field: &nowui_ir::Field) -> Result<u32, String> {
         .ok_or("缺少可核实的文本长度上限".into())
 }
 
-fn fields<'a, 'm>(
+fn fields<'a>(
     projection: &'a [Projection],
     result: &str,
     scope: &Selection,
     total: bool,
-    resolve: impl Fn(&FieldRef) -> Result<&'m nowui_ir::Field, String>,
+    resolve: impl Fn(&FieldRef) -> Result<&'a nowui_ir::Field, String>,
 ) -> Result<Vec<Field<'a>>, String> {
     let mut paths: HashSet<_> = scope.output.iter().map(String::as_str).collect();
     if !(1..=32).contains(&projection.len())
@@ -171,8 +175,14 @@ fn fields<'a, 'm>(
             FieldKind::Instant | FieldKind::CreatedAt | FieldKind::UpdatedAt => {
                 return Err("瞬时字段尚未核准客户端交付".into());
             }
-            FieldKind::Enum => return Err("枚举字段尚未核准客户端交付".into()),
-            FieldKind::Int64 => return Err("模型的 Int64 字段尚未核准客户端交付".into()),
+            FieldKind::Enum => Value::Enum {
+                nullable,
+                values: crate::model::enum_keys(field),
+            },
+            FieldKind::Int64 => Value::Int64 {
+                nullable,
+                min: "-9223372036854775808",
+            },
             FieldKind::Decimal | FieldKind::Currency => {
                 return Err("小数和币种字段尚未核准客户端交付".into());
             }

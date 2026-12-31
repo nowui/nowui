@@ -71,6 +71,17 @@ pub(crate) fn integer_bounds(field: &Field) -> Result<(i64, i64)> {
     Ok((min, max))
 }
 
+/// 原计划按声明顺序定位字面量。公开值域和结构比较都按 UTF-8 字节序排列，保留原文。
+pub fn enum_keys(field: &Field) -> Vec<&str> {
+    let mut keys: Vec<_> = field
+        .enum_values
+        .iter()
+        .map(|value| value.key.as_str())
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
 fn check_values(model: &Model, field: &Field) -> Result<()> {
     if field.kind == FieldKind::Integer {
         let (min, max) = integer_bounds(field)?;
