@@ -1,0 +1,197 @@
+use super::{
+    Api, Error, Result,
+    db::{Bindings, Lease},
+    input, model, primary_key,
+};
+use nowui_ir::{
+    Action, ApiPlan, Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model,
+    quote_identifier as quote,
+};
+use serde_json::{Value, value::RawValue};
+use std::collections::HashSet;
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 63 && !name.contains('\0')
+}
+
+pub fn validate(plan: &ApiPlan) -> Result<()> {
+    let mut operations = HashSet::new();
+    if plan.build_id.is_empty() || plan.models.is_empty() {
+        return Err(Error::Plan);
+    }
+    for table in &plan.models {
+        if !valid_name(&table.table) || table.fields.len() > 64 {
+            return Err(Error::Plan);
+        }
+        for column in &table.fields {
+            if !valid_name(&column.column) || column.max_length.is_some_and(|n| n > 4096) {
+                return Err(Error::Plan);
+            }
+        }
+        for kind in [FieldKind::PrimaryKey, FieldKind::Version] {
+            if table.fields.iter().filter(|f| f.kind == kind).count() != 1 {
+                return Err(Error::Plan);
+            }
+        }
+    }
+    for op in &plan.operations {
+        if !operations.insert(&op.id) {
+            return Err(Error::Plan);
+        }
+        match &op.action {
+            Action::Query(q) => {
+                let mut names = HashSet::new();
+                if q.projection.is_empty()
+                    || q.projection.len() > 32
+                    || q.order_by.is_empty()
+                    || q.projection
+                        .iter()
+                        .any(|p| !valid_name(&p.name) || !names.insert(&p.name))
+                {
+                    return Err(Error::Plan);
+                }
+            }
+            Action::Command(c) if c.set.is_empty() || c.set.len() > 32 => return Err(Error::Plan),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn definition(field: &Field) -> Result<String> {
+    let name = quote(&field.column);
+    let kind = match field.kind {
+        FieldKind::Text => format!(
+            "text CHECK (char_length({name}) <= {})",
+            field.max_length.ok_or(Error::Plan)?
+        ),
+        FieldKind::PrimaryKey | FieldKind::Reference => {
+            let primary = if field.kind == FieldKind::PrimaryKey {
+                " PRIMARY KEY"
+            } else {
+                ""
+            };
+            format!("uuid{primary}")
+        }
+        FieldKind::Integer => {
+            let min = field
+                .min
+                .unwrap_or(-MAX_SAFE_INTEGER)
+                .max(-MAX_SAFE_INTEGER);
+            format!("bigint CHECK ({name} BETWEEN {min} AND {MAX_SAFE_INTEGER})")
+        }
+        FieldKind::Version => format!("bigint DEFAULT 1 CHECK ({name} > 0)"),
+        FieldKind::Boolean => "boolean".to_owned(),
+    };
+    let default = match field.default {
+        Some(FieldDefault::Boolean(true)) => " DEFAULT true",
+        Some(FieldDefault::Boolean(false)) => " DEFAULT false",
+        Some(FieldDefault::Null) => " DEFAULT NULL",
+        None => "",
+    };
+    let required = if field.nullable { "" } else { " NOT NULL" };
+    Ok(format!("{name} {kind}{default}{required}"))
+}
+
+fn table_sql(table: &Model) -> Result<String> {
+    let fields = table
+        .fields
+        .iter()
+        .map(definition)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(format!(
+        "CREATE TABLE {} ({})",
+        quote(&table.table),
+        fields.join(", ")
+    ))
+}
+
+async fn seed(tx: &tokio_postgres::Transaction<'_>, table: &Model, rows: &RawValue) -> Result<()> {
+    let items: Vec<&RawValue> = serde_json::from_str(rows.get()).map_err(|_| Error::Input)?;
+    if items.len() > 4096 {
+        return Err(Error::Limit);
+    }
+    let mut columns = vec![Vec::new(); table.fields.len()];
+    for row in items {
+        let input::Object(mut values) = input::object(row.get())?;
+        for (i, field) in table.fields.iter().enumerate() {
+            let raw = values.remove(&field.name).ok_or(Error::Input)?;
+            columns[i].push(input::value(field, raw)?);
+        }
+        if !values.is_empty() {
+            return Err(Error::Input);
+        }
+    }
+    let mut bindings = Bindings::default();
+    let mut params = Vec::new();
+    for (field, values) in table.fields.iter().zip(columns.iter()) {
+        let refs: Vec<&Value> = values.iter().collect();
+        params.push(bindings.array(field, &refs)?);
+    }
+    let names: Vec<_> = table.fields.iter().map(|f| quote(&f.column)).collect();
+    let sql = format!(
+        "INSERT INTO {} ({}) SELECT * FROM unnest({})",
+        quote(&table.table),
+        names.join(", "),
+        params.join(", ")
+    );
+    tx.query_typed(&sql, &bindings.params()).await?;
+    Ok(())
+}
+
+impl Api {
+    /// 仅供隔离验收显式调用。一次事务内初始化空 schema，已有对象不得覆盖。
+    pub async fn initialize(&self, fixtures: &str) -> Result<()> {
+        let input::Object(mut rows) = input::object(fixtures)?;
+        let mut conn = Lease::acquire(&self.pool).await?;
+        let tx = conn.client().transaction().await?;
+        tx.batch_execute("CREATE TABLE __nowui_build (build_id text PRIMARY KEY)")
+            .await?;
+        tx.execute(
+            "INSERT INTO __nowui_build VALUES ($1)",
+            &[&self.plan.build_id],
+        )
+        .await?;
+        for table in &self.plan.models {
+            tx.batch_execute(&table_sql(table)?).await?;
+            seed(&tx, table, rows.remove(&table.name).ok_or(Error::Input)?).await?;
+        }
+        if !rows.is_empty() {
+            return Err(Error::Input);
+        }
+        // 所有表建好后再核对外键，避免依赖声明顺序。
+        for table in &self.plan.models {
+            for fk in table
+                .fields
+                .iter()
+                .filter(|f| f.kind == FieldKind::Reference)
+            {
+                let target = model(&self.plan, fk.references.as_deref().ok_or(Error::Plan)?)?;
+                let sql = format!(
+                    "ALTER TABLE {} ADD FOREIGN KEY ({}) REFERENCES {} ({})",
+                    quote(&table.table),
+                    quote(&fk.column),
+                    quote(&target.table),
+                    quote(&primary_key(target)?.column)
+                );
+                tx.batch_execute(&sql).await?;
+            }
+        }
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        conn.release();
+        Ok(())
+    }
+
+    pub async fn verify_build(&self) -> Result<()> {
+        let mut conn = Lease::acquire(&self.pool).await?;
+        let row = conn
+            .client()
+            .query_one("SELECT build_id FROM __nowui_build", &[])
+            .await?;
+        if row.try_get::<_, &str>(0)? != self.plan.build_id {
+            return Err(Error::Plan);
+        }
+        conn.release();
+        Ok(())
+    }
+}

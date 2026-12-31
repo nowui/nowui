@@ -1,0 +1,30 @@
+# NowUI Server 联调入口
+
+服务只监听本机回环地址。每次启动装入编译器产出的一份 ApiPlan 和服务端授予的权限，客户端不能提交计划、SQL 或授权范围。
+
+## HTTP
+
+- `POST /api/{operationId}`。路径参数为声明中 `@nowuiId` 的 UUID 字符串。请求头为 `Content-Type: application/json`、`Authorization: Bearer <token>`、`X-NowUI-Build: <编译产物标识>`。一次请求只调用一个操作。
+- 请求体直接采用操作输入对象。主外键为小写带连字符的规范 UUID 字符串，`version` 与 `total` 为十进制字符串。页码从 1 开始，页长默认 20，最多 100。请求体最多 256 KiB，更新最多 100 项。未提供的列保持不变，显式 `null` 只写入可空列。
+- 查询成功返回 200 和 `{"list":[...],"total":"3"}`，无输出的命令提交成功返回 204。服务端以 `X-NowUI-Trace` 响应头关联执行记录。
+- 失败返回 JSON 对象，唯一字段为字符串 `code`。400 `INVALID_INPUT`，403 `FORBIDDEN`，409 `CONFLICT` 或 `BUILD_MISMATCH`，413 `LIMIT`，503 `OVERLOADED` 或 `COMMIT_UNKNOWN`，500 `EXECUTION_FAILED`。提交未知时不得重发。
+- 执行记录从服务进程标准输出按 JSON Lines 读取。每条包含 `buildId`、`operationId`、`traceId`、`outcome`、`inputCount`、`sqlCount`、`statements`。每条语句包含 `kind`（`page` 或 `update`）、`columns`（模型字段名数组）、`inputIndexes`（原项下标，从 0 开始）、`matchedIndexes`（已按键和版本核验的原项下标）。`outcome` 为 `read`、`committed`、`rolledBack`、`rejected`、`unknown` 或 `failed`。语句命中与事务提交分开判断。统计范围是已向驱动发起的顶层业务 SQL，不含事务控制，不推断库内访问和网络往返。
+
+## 独立验收
+
+运行时组为每轮准备一个以 `nu_` 开头的新空 PostgreSQL schema 和独立的受限配置文件。不同测试进程不可共享一组可写数据。验收工程提供以下两个不含凭据的 JSON 文件。
+
+1. `seed.json` 是按模型名分组的数组对象。每行用模型字段名，提供所有列，包括十进制字符串 `version`。例如 `{"Group":[{"groupId":"20000000-0000-4000-8000-000000000001","groupName":"甲","treePath":"/g1","version":"1"}],"Item":[{"itemId":"10000000-0000-4000-8000-000000000001","groupId":"20000000-0000-4000-8000-000000000001","itemName":"甲一","quantity":1,"memo":null,"enabled":false,"version":"1"}]}`。只写合成数据。建议成功、冲突回滚和并发争用分别使用不同目标键。
+2. `grants.json` 是按测试身份别名分组的操作授权。每个身份的值是授权数组。每项有 `operationId`、`rows`、`read`、`filter`、`order`、`join`、`write`。操作用永久 UUID。行范围按模型列出主键，如 `{"Item":["10000000-0000-4000-8000-000000000001"],"Group":["20000000-0000-4000-8000-000000000001"]}`。其余五项为 `模型名.字段名` 字符串数组，缺项无权限。查询需要全部投影的 read、实际筛选的 filter、排序的 order 和关联两侧键的 join。更新需要主键和版本的 filter 及本项实际写入列的 write。不同权限路径不能拼接。
+
+运行时组使用权限为 0600 的本机配置，字段为 `port`（HTTP，0 表示自动分配）、`database`（含 `port`、`name`、`user`、`password`、`schema`）、`buildId`、`tokens`（测试身份别名到独立随机 64 位十六进制字符串的映射）。配置只供本机服务使用。
+
+```sh
+cargo build -p nowui-server
+target/debug/nowui-server init plan.json private.json seed.json
+target/debug/nowui-server serve plan.json private.json grants.json
+```
+
+初始化在指定空 schema 中建表和写样本，失败整体回滚，不清表。服务将实际地址写到标准错误流。黑箱测试只需 `NOWUI_API_URL`（如 `http://127.0.0.1:端口`，不含路径）、`NOWUI_API_BUILD`、`NOWUI_API_TOKEN`。切换身份由验收运行器注入对应令牌，不通过 HTTP 自报身份。运行时组负责数据库和服务生命周期，测试工程无需访问数据库或持有数据库凭据。
+
+分页偏移至多 100000 行，超过返回 413。版本从 1 开始。更新成功只返回提交确认，需用授权查询复核实际效果。
