@@ -990,19 +990,38 @@ test("交付差异区分公开类型、同形字段来源和批准范围，未�
   const before = plan(project)
   const scope = approval(before, [keys])
   const delivery = (after, approved = approval(after, [keys])) => compareScopes(copy, before, after, scope, approved)
-  const expanded = delivery(before, approval(before, [keys, top]))
+  const impact = (approved, ...affectedOperationIds) => ({
+    providerApplicationId: approved.providerApplicationId,
+    consumerProjectId: approved.consumerProjectId,
+    target: approved.target,
+    affectedOperationIds,
+  })
+  const both = approval(before, [keys, top])
+  const expanded = delivery(before, both)
   assert.equal(expanded.previousBuildId, expanded.buildId)
   assert.notEqual(expanded.previousCandidateId, expanded.candidateId)
   assert.deepEqual(expanded.changes.map(c => [c.id, c.aspect]), [[top.operationId, "presence"]])
-  const moved = delivery(before, { ...scope, consumerProjectId: before.assembly.project.id })
+  assert.deepEqual(expanded.previousScope, impact(scope))
+  assert.deepEqual(expanded.scope, impact(both, top.operationId))
+  const removed = compareScopes(copy, before, before, both, scope)
+  assert.deepEqual(removed.previousScope, impact(both, top.operationId))
+  assert.deepEqual(removed.scope, impact(scope))
+  const otherConsumer = { ...scope, consumerProjectId: before.assembly.project.id }
+  const moved = delivery(before, otherConsumer)
   assert.deepEqual(moved.changes.map(c => c.aspect), ["consumerProjectId"])
+  assert.deepEqual(moved.previousScope, impact(scope, keys.operationId))
+  assert.deepEqual(moved.scope, impact(otherConsumer, keys.operationId))
 
   const directory = join(copy, "modules/inventory")
   const first = join(directory, "api/web/item/top.ts")
   writeFileSync(first, readFileSync(first, "utf8").replace(".limit(10)", ".limit(9)"))
-  const other = delivery(plan(project))
+  const newBuild = plan(project)
+  compareScopes(copy, before, newBuild, scope, scope, /构建版本/)
+  const other = delivery(newBuild)
   assert.notEqual(other.previousBuildId, other.buildId)
   assert.deepEqual(other.changes, [])
+  assert.deepEqual(other.previousScope, impact(scope))
+  assert.deepEqual(other.scope, impact(scope))
 
   const model = join(directory, "model/item.ts")
   const source = readFileSync(model, "utf8")
@@ -1010,9 +1029,13 @@ test("交付差异区分公开类型、同形字段来源和批准范围，未�
   const narrowed = delivery(plan(project))
   assert.deepEqual(narrowed.changes.map(c => c.aspect), ["contract"])
   assert.equal(narrowed.changes[0].after.output.fields[1].maxLength, 40)
+  assert.deepEqual(narrowed.previousScope, impact(scope, keys.operationId))
+  assert.deepEqual(narrowed.scope, impact(scope, keys.operationId))
   writeFileSync(model, source.replace("7a90c4b7-f723-45c0-940c-f895a17741a2", "5e382c5c-95ac-442a-a14e-fe1df8ee21d8"))
   const replaced = delivery(plan(project))
   assert.deepEqual(replaced.changes.map(c => c.aspect), ["bound", "order", "output"])
+  assert.deepEqual(replaced.previousScope, replaced.scope)
+  assert.deepEqual(replaced.scope.affectedOperationIds, [keys.operationId])
   for (const change of replaced.changes) assert.deepEqual(change.operationIds, [keys.operationId])
 })
 
@@ -1313,7 +1336,12 @@ test("普通更新与回执声明分开比较，计划缺失恢复字段时不�
   const after = plan(copy)
   const delta = changes(copy, before, after)
   assert.deepEqual(delta.map(change => [change.aspect, change.before, change.after]), [["recovery", "receipt", null]])
-  const action = after.operations.find(op => op.action.kind === "command").action
+  const { id, action } = after.operations.find(op => op.action.kind === "command")
+  const selection = {
+    operationId: id, kind: "command", output: [],
+    input: [action.key, action.version, ...action.set].map(field => `${action.items}.${field.input}`),
+  }
+  compareScopes(copy, after, before, approval(after, [selection]), approval(before, [selection]), /回执/)
   delete action.recovery
   after.buildId = createHash("sha256").update(JSON.stringify({ ...after, buildId: "" })).digest("hex")
   const result = diff(copy, before, after)
