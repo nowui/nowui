@@ -162,6 +162,10 @@ async function lint(args: string[]) {
   })
   const { Compiler } = await import("@nowui/compiler")
   await using compiler = new Compiler({ tsconfig, entry })
+  // 跨包草稿只能改入口已加载的源码。先让同一会话建立文件范围，诊断只交付草稿版。
+  if (edits.some(edit => edit.file.startsWith("../"))) {
+    await compiler.analyze({ revision: revision === "disk" ? "base" : "disk" })
+  }
   const { diagnostics } = await compiler.analyze({ revision, edits })
   const failed = diagnostics.some(item => item.severity === "error")
   if (failed) process.exitCode = 1

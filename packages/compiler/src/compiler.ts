@@ -1,10 +1,10 @@
-import { dirname, resolve } from "node:path"
+import { resolve } from "node:path"
 import { API, type Snapshot, type SyntheticProjectId } from "typescript/async"
 import { createFileSystemLayer } from "typescript/fs"
 import { checkApplication } from "./api/check.js"
 import { readDiagnostics, type Diagnostic } from "./diagnostics.js"
 import type { SourceFacts } from "./facts.js"
-import { createProject, sourcePath } from "./project.js"
+import { createProject, projectPaths, sourcePath } from "./project.js"
 import { readFacts } from "./symbols.js"
 
 export interface CompilerOptions {
@@ -63,9 +63,10 @@ export class Compiler {
   #closed = false
 
   constructor({ tsconfig, entry }: CompilerOptions) {
-    this.#config = resolve(tsconfig)
-    this.#root = dirname(this.#config)
-    this.#entry = sourcePath(this.#root, entry)
+    const paths = projectPaths(tsconfig, entry)
+    this.#config = paths.config
+    this.#root = paths.root
+    this.#entry = paths.entry
     this.#api = new API({ cwd: this.#root, runExternalCode: false })
   }
 

@@ -136,6 +136,52 @@ test("实际工程换目录后计划一致，配置与语义变更分别使旧�
   assert.match(repeated.stderr, /update\.ts:\d+:\d+ .*行键与旧版本/)
 })
 
+test("祖先目录别名不改变编译计划和编写时的跨包源码位置", async t => {
+  const copy = copyProject(t, ["apps/totals"])
+  const alias = copy + "-alias"
+  symlinkSync(copy, alias, "junction")
+  t.after(() => rmSync(alias))
+  const project = join(copy, "apps/totals")
+  const linked = join(alias, "apps/totals")
+  const baseline = compile(project)
+  assert.equal(baseline.status, 0, baseline.stderr)
+  const result = compile(linked)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout, baseline.stdout)
+
+  await using editor = new Compiler({ tsconfig: join(linked, "tsconfig.json"), entry: "src/main.ts" })
+  const initial = await editor.analyze({ revision: "initial" })
+  assert.deepEqual(initial.diagnostics, [])
+  const file = JSON.parse(baseline.stdout).operations[0].span.file
+  const path = resolve(project, file)
+  const text = readFileSync(path, "utf8").replace(".limit(10)", ".limit(101)")
+  const draft = await editor.analyze({ revision: "draft", edits: [{ file, text }] })
+  assert.equal(draft.diagnostics[0].span.file, file)
+  writeFileSync(path, text)
+  assert.deepEqual(draft.diagnostics, failure(project, "source").diagnostics)
+})
+
+test("配置文件链接保留应用归属，内存入口不要求已落盘", async t => {
+  const copy = copyProject(t, ["apps/totals"])
+  const project = join(copy, "apps/totals")
+  const baseline = plan(project)
+  const tsconfig = join(project, "tsconfig.json")
+  const shared = join(copy, "shared.json")
+  writeFileSync(shared, readFileSync(tsconfig))
+  rmSync(tsconfig)
+  assert.equal(failure(project, "configuration").diagnostics[0].code, "NUI9002")
+  symlinkSync(shared, tsconfig, "file")
+  assert.deepEqual(plan(project), baseline)
+
+  const entry = "src/draft.ts"
+  await using editor = new Compiler({ tsconfig, entry })
+  const draft = await editor.analyze({ revision: "draft", edits: [{ file: entry, text: "export const value = 1" }] })
+  assert.deepEqual(draft.diagnostics, [])
+  assert.equal(draft.facts.declarations[0].span.file, entry)
+  rmSync(join(project, "src/main.ts"))
+  assert.equal(failure(project, "configuration").diagnostics[0].code, "NUI9002")
+})
+
 test("区分原字段改名和同名换身份，缺少发布与部署证据时阻断迁移", t => {
   const copy = copyProject(t)
   const baseline = plan(copy)

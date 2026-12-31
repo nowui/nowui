@@ -4,6 +4,8 @@
 
 比较启用与停用时，`config` 和 `disabledConfig` 分别指向两个版本的配置文件。
 
+正式编译与编辑会话都以配置文件所在目录的实际路径为工程根。经目录链接打开同一工程时，跨包引用和源码位置保持一致。配置文件本身若是链接，入口仍相对于放置链接的目录解析。
+
 ```sh
 pnpm install --frozen-lockfile
 pnpm --filter @nowui/compiler run build

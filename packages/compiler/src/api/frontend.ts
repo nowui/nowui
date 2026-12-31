@@ -1,8 +1,8 @@
 import { stat } from "node:fs/promises"
-import { dirname, resolve } from "node:path"
+import { resolve } from "node:path"
 import { API, type Program } from "typescript/async"
 import { readDiagnostics, type Diagnostic } from "../diagnostics.js"
-import { createProject, sourcePath } from "../project.js"
+import { createProject, projectPaths } from "../project.js"
 import { readApplication } from "./application.js"
 import { ApiError, ConfigurationError } from "./source.js"
 import { compilerVersion } from "./version.js"
@@ -22,18 +22,18 @@ async function report(kind: Kind, errors: Diagnostic[], root: string, program?: 
   return { kind, diagnostics, truncated: omitted > 0, omitted }
 }
 
-async function readInput(config: string, file: string) {
-  const root = dirname(config)
-  let entry: string
+async function readInput(tsconfig: string, file: string) {
+  let paths
   try {
-    entry = sourcePath(root, file)
-    for (const path of [config, entry]) {
+    paths = projectPaths(tsconfig, file)
+    for (const path of [paths.config, paths.entry]) {
       if (!(await stat(path)).isFile()) throw new Error(`不是普通文件：${path}`)
     }
   } catch (error) {
     throw new ConfigurationError(String(error))
   }
 
+  const { root, config, entry } = paths
   await using api = new API({ cwd: root, runExternalCode: false })
   const { snapshot, id } = await createProject(api, config, entry)
   const project = snapshot.getProject(id)
@@ -56,7 +56,7 @@ try {
   const [, , expectedVersion, config, entry] = process.argv
   if (expectedVersion !== compilerVersion) throw new Error("TypeScript 前端与 Rust 编译器版本不一致")
   if (!config || !entry) throw new ConfigurationError("需要 tsconfig 路径和相对入口")
-  const input = await readInput(resolve(config), entry)
+  const input = await readInput(config, entry)
   process.stdout.write(JSON.stringify(input))
 } catch (error) {
   const config = error instanceof ConfigurationError
