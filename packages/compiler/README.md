@@ -6,6 +6,7 @@
 pnpm install --frozen-lockfile
 pnpm --filter @nowui/compiler run build
 cargo build --locked -p nowui-compiler
+export PATH="$PWD/target/debug:$PATH"
 target/debug/nowui-compiler ../nowui-test/tsconfig.json src/main.ts > target/enabled.json
 target/debug/nowui-compiler ../nowui-test/apps/disabled/tsconfig.json src/main.ts > target/disabled.json
 target/debug/nowui-compiler diff target/enabled.json target/disabled.json
@@ -13,13 +14,49 @@ target/debug/nowui-compiler diff target/enabled.json target/disabled.json
 
 编译成功时标准输出为一份 `ApiPlan`。失败时退出码非零，诊断写到标准错误。保存候选版本时请使用新路径，确认成功后再交付。Node 只执行框架自己的前端，业务代码只参与官方 TypeScript 绑定和检查。
 
+## 安装到独立工具目录
+
+先完成上述构建。以下命令创建一个新工具目录，安装同版的 Rust 命令、npm 包及其 TypeScript 依赖。请将工具放在受信任的位置，与被分析的工程分开。
+
+```sh
+tool="$(mktemp -d)"
+mkdir "$tool/bin"
+cp target/debug/nowui-compiler "$tool/bin/"
+pnpm --filter @nowui/compiler pack --pack-destination "$tool"
+(
+  cd "$tool"
+  printf '%s\n' '{"private":true,"dependencies":{"@nowui/compiler":"file:./nowui-compiler-0.0.1.tgz"}}' > package.json
+  pnpm install --ignore-workspace --ignore-scripts
+)
+export PATH="$tool/bin:$PATH"
+"$tool/bin/nowui-compiler" --diagnostics=json ../nowui-test/tsconfig.json src/main.ts
+```
+
+同平台迁移时保留 `bin/`、`node_modules/` 及其内部链接，并把新目录的 `bin` 放到编辑器与 Lint 的 PATH 首位。Rust 根据自身位置加载工具目录内的 `@nowui/compiler`。Cargo 默认构建目录 `target/<profile>/` 使用工作区根清单中的同版直接依赖。自定义产物目录请先按上面布局安装。前端与 Rust 双向校验版本，缺少依赖或版本不一致时停止检查。
+
+## 供 Lint 和编辑器使用的诊断
+
+```sh
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/tsconfig.json src/main.ts
+```
+
+此选项只改变失败时的输出格式。成功退出 0，标准输出仍是同一份计划。失败时标准输出为空，标准错误为一份 JSON 对象。
+
+| 字段 | 含义 |
+| --- | --- |
+| `kind` | `source` 表示源码错误，退出 1。`configuration` 表示配置或输入文件无效，`tool` 表示工具故障，均退出 2 |
+| `diagnostics` | 每条含 `code`、`severity`、`message`、`suggestion` 和 `span`。区间相对配置目录，按 UTF-16 码元计数，左闭右开。无法定位时为 `null` |
+| `truncated`、`omitted` | 仅交付前 32 条主诊断。截断时为 `true` 和未显示的条数，否则为 `false` 和 0 |
+
+先处理 TypeScript 报出的错误，再进行 API 绑定与 Rust 语义检查。后两步遇到第一个阻断项停止，修复后需重新检查。工具中断、结果无效或进程无法启动时，调用方应保留检查未完成的状态。
+
 ## 如何核对结果
 
 - 从工程根部的 `src/main.ts` 默认导出一次 `application({ operations: [...] })`。模块用 `api.operations([操作])` 具名导出集合，调用方通过直接依赖和 `exports` 公开子路径使用它。包在 `package.json` 中声明 `nowui.id`。应用、操作、模型和持久字段在声明旁写 `@nowuiId` UUIDv4，复制声明需要新身份。
 - `assembly.imports` 记录实际模块路径。`assembly.groups` 记录集合定义、成员和选用位置。`selectedAt` 为 `null` 表示只看到声明。`operations` 与 `models` 只交付选中的操作和所需模型。实际权限和执行情况须由服务端另行核验。
 - 路径相对应用配置目录。`revision` 覆盖编译选项、源码、模块元数据与 SDK 类型声明。`buildId` 是清空该字段后用 Rust 按结构定义顺序紧凑序列化整个计划所得的 SHA-256 十六进制摘要。该值用于核对内容，不能认证发布者。
 - `diff` 先核对两份计划与各自的标识。`changes` 按永久身份比较，保留变化项、前后值、源码位置和受影响的 `operationIds`。`presence` 只说明两版中是否可见。仅凭缺失不能决定删除数据、解除权限或迁移旧意图。需要结合提供方和消费方发布记录复核。
-- `Compiler.analyze()` 对 API 入口的内存草稿运行与正式编译共用的检查。`NUI1001` 定位不受支持的声明、绑定或表达式，`NUI2001` 定位 Rust 校验出的身份、装配或数据语义问题。先修复当前阻断项，再检查后续问题。Rust 调试产物使用工作区 `target/debug` 或 `CARGO_TARGET_DIR` 指定的目标目录。
+- `Compiler.analyze()` 对 API 入口的内存草稿运行与正式编译共用的检查。`NUI1001` 定位不受支持的声明、绑定或表达式，`NUI2001` 定位 Rust 校验出的身份、装配或数据语义问题。
 
 ## 分组查询支持范围
 
@@ -31,7 +68,7 @@ target/debug/nowui-compiler diff target/enabled.json target/disabled.json
 
 ```sh
 pnpm --filter @nowui/compiler run test
-NOWUI_TEST=../nowui-test node --test packages/compiler/checks/api.mjs
+PATH="$PWD/target/debug:$PATH" NOWUI_TEST=../nowui-test node --test packages/compiler/checks/api.mjs
 ```
 
 第一条核对源码分析和增量编辑。第二条读取实际的独立工程，修改仅发生在临时副本或内存中。它核对跨目录构建、合同变化、选用范围、版本条件和诊断，不连接数据库。

@@ -4,7 +4,8 @@ import { check, fail, location } from "./source.js"
 
 export function identity(node: ts.Node): string {
   const tags = ts.getJSDocTags(node).filter(tag => tag.tagName.text === "nowuiId")
-  check(tags.length === 1, node, "声明前需要且只能有一个 @nowuiId UUIDv4")
+  check(tags.length === 1, node, "声明前需要且只能有一个 @nowuiId UUIDv4",
+    "在声明前的 JSDoc 中保留原身份。新增声明请使用未占用的 UUIDv4。")
   return ts.getTextOfJSDocComment(tags[0]?.comment)?.trim().toLowerCase() ?? ""
 }
 
@@ -103,7 +104,8 @@ export class Reader {
 
   parameter(node: ts.Node, parameter: ts.Identifier) {
     check(ts.isIdentifier(node) && this.bindings.symbol(node) === this.bindings.symbol(parameter),
-      node, `必须使用当前回调参数 ${parameter.text}，不能使用捕获值`)
+      node, `必须使用当前回调参数 ${parameter.text}，不能使用捕获值`,
+      `将这一处引用改为当前作用域中绑定的 ${parameter.text}。`)
   }
 
   member(node: ts.Node, parameter: ts.Identifier) {

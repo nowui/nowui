@@ -101,7 +101,7 @@ impl<'a> Select<'a> {
     // 先限制参与关联、统计、分页的记录。重复引用同一外键只连接一次。
     fn scope(&mut self, alias: &str, model: &Model) -> Result<()> {
         let keys: Vec<_> = self.grant.keys(model)?.iter().cloned().collect();
-        let list = self.bindings.push(keys, Type::UUID_ARRAY);
+        let list = self.bindings.push_array(keys, Type::UUID_ARRAY);
         let pk = quote(&primary_key(model)?.column);
         self.conditions.push(format!("{alias}.{pk} = ANY({list})"));
         Ok(())
@@ -243,7 +243,9 @@ impl Api {
             "page",
             projection.fields,
             condition_indexes,
+            &select.bindings,
         ));
+        trace.driver_call_count += 1;
         let mut rows = pin!(
             conn.client()
                 .query_typed_raw(&sql, select.bindings.params())
@@ -252,13 +254,16 @@ impl Api {
         let mut budget = ReadBudget::default();
         let mut list = Vec::new();
         let mut total = None;
+        let mut returned = 0;
         while let Some(row) = rows.try_next().await? {
+            returned += 1;
             total = Some(row.try_get::<_, i64>(0)?);
             let item = budget.row(&row, 1)?;
             if !item.is_null() {
                 list.push(item);
             }
         }
+        trace.rows(returned);
         conn.release();
         let total = total.ok_or(Error::Database)?;
         Ok(json!({"list":list,"total":total.to_string()}))

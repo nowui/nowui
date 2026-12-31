@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio_postgres::Client;
 
-use super::{Api, Error, Result, Trace, db::Lease, model, primary_key};
+use super::{Api, Error, Result, Trace, db::Lease, model, primary_key, trace::Verification};
 
 type Catalog = BTreeMap<String, Value>;
 
@@ -42,16 +42,28 @@ pub(super) struct Admission {
     report: Report,
 }
 
-impl Admission {
-    pub fn authorize(&self, operation: &Operation, trace: &mut Trace) -> Result<()> {
-        trace.verification_id = Some(self.report.verification_id.clone());
-        if !self.guard.is_open()
-            || self.expires <= Instant::now()
-            || self.report.blocked_operations.contains(&operation.id)
-        {
+impl Api {
+    // 持有读锁直到业务完成，复核交接期间不能丢失本次所用的保护。
+    pub(super) async fn authorize(
+        &self,
+        operation: &Operation,
+        trace: &mut Trace,
+    ) -> Result<tokio::sync::RwLockReadGuard<'_, Option<Admission>>> {
+        trace.verification = Verification::Unavailable;
+        let admission = self.admission.read().await;
+        let active = admission.as_ref().ok_or(Error::Protection)?;
+        if !active.guard.is_open() || active.expires <= Instant::now() {
             return Err(Error::Protection);
         }
-        Ok(())
+        let allowed = !active.report.blocked_operations.contains(&operation.id);
+        trace.verification = Verification::Checked {
+            verification_id: active.report.verification_id.clone(),
+            verification_allowed: allowed,
+        };
+        if !allowed {
+            return Err(Error::Protection);
+        }
+        Ok(admission)
     }
 }
 

@@ -33,13 +33,20 @@ export type Rule = Scalar
   | { kind: "via", reference: Column<string | null, "reference">, target: Column<unknown> }
   | { kind: "count" }
   | { kind: "sum", source: Numeric, nullable: boolean }
+  | { kind: "min" | "max", source: Comparable, nullable: boolean }
 
 type Numeric = Column<number | bigint | Decimal | null, "integer" | "int64" | "decimal">
+export type SortKey = string | number | bigint | Decimal | DateOnly | Instant | TimeOnly | LocalDateTime | null
+type Comparable = Column<SortKey, Scalar["kind"]>
 type Total<T> = T extends number ? bigint : T extends bigint | Decimal ? Decimal : null
 type Kind = Rule["kind"]
 type Tighten<K> = { nullable?: false } & (K extends "text" ? { maxLength?: number } :
   K extends "integer" ? Bounds : {})
 declare const value: unique symbol
+
+export function isScalar(rule: Rule): rule is Scalar {
+  return !["array", "object", "variant", "via", "sum", "count", "min", "max"].includes(rule.kind)
+}
 
 export class Column<T, K extends Kind = Kind, Optional extends boolean = false, Default extends boolean = boolean> {
   declare readonly [value]: T
@@ -62,8 +69,7 @@ export class Column<T, K extends Kind = Kind, Optional extends boolean = false, 
 
   with<const Settings extends Tighten<K>>(settings: Settings) {
     const original = this.rule
-    if (original.kind === "array" || original.kind === "object" ||
-        original.kind === "variant" || original.kind === "via" || original.kind === "sum" || original.kind === "count") throw new TypeError("只能收紧标量字段")
+    if (!isScalar(original)) throw new TypeError("只能收紧标量字段")
     for (const key of Object.keys(settings)) {
       if (key === "nullable" || (key === "maxLength" && original.kind === "text")) continue
       if (original.kind === "integer" && (key === "min" || key === "max")) continue
@@ -111,6 +117,15 @@ export const systemFields = Object.freeze({
   updatedAt: new Column<Instant, "updatedAt">({ kind: "updatedAt" }, false)
 })
 export const maxBatchItems = 100
+
+function extremum<K extends "min" | "max">(kind: K) {
+  return <Source extends Comparable, const O extends { nullable?: true } = {}>(source: Source, options?: O) => {
+    const rule = source.rule
+    if (!isScalar(rule) || rule.kind === "boolean") throw new TypeError("极值需要可比较字段")
+    const nullable = Boolean(rule.nullable || options?.nullable)
+    return new Column<Nullable<Source[typeof value], O>, K>({ kind, source, nullable }, false)
+  }
+}
 
 export const Field = Object.freeze({
   primaryKey() {
@@ -203,6 +218,9 @@ export const Field = Object.freeze({
   count() {
     return new Column<bigint, "count">({ kind: "count" }, false)
   },
+
+  min: extremum("min"),
+  max: extremum("max"),
 
   sum<Source extends Numeric, const O extends { nullable?: true } = {}>(source: Source, options?: O) {
     const rule = source.rule

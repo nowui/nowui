@@ -39,10 +39,12 @@ pub fn register(ids: &mut HashSet<String>, id: &str, span: &SourceSpan) -> Resul
             _ => b.is_ascii_hexdigit(),
         });
     if !valid {
-        return Err(error(span, "@nowuiId 必须是 UUIDv4"));
+        return Err(error(span, "@nowuiId 必须是 UUIDv4")
+            .suggest("核对原声明的身份。新增独立声明时分配未使用的 UUIDv4。"));
     }
     if !ids.insert(id.clone()) {
-        return Err(error(span, format!("@nowuiId {id} 已用于其他声明")));
+        return Err(error(span, format!("@nowuiId {id} 已用于其他声明"))
+            .suggest("查找重复身份。移动声明时只保留一处，复制新声明时分配新的 UUIDv4。"));
     }
     Ok(id)
 }

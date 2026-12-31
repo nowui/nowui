@@ -3,7 +3,7 @@ import { join, relative, resolve, sep } from "node:path"
 import * as ts from "typescript/ast"
 import type { Program } from "typescript/async"
 import type { SourceSpan } from "../facts.js"
-import { check, fail, location } from "./source.js"
+import { check, ConfigurationError, fail, location } from "./source.js"
 
 interface Metadata {
   name: string
@@ -46,7 +46,13 @@ export class Workspace {
     let owner = this.packages.get(directory)
     if (!owner) {
       const path = join(directory, "package.json")
-      const metadata: Metadata = JSON.parse(await readFile(path, "utf8"))
+      let metadata: Metadata
+      try {
+        metadata = JSON.parse(await readFile(path, "utf8"))
+        if (!metadata || typeof metadata !== "object") throw new Error()
+      } catch {
+        throw new ConfigurationError(`无法读取有效的工程清单 ${this.path(path)}`)
+      }
       const { name, version, nowui } = metadata
       check(typeof name === "string" && name && typeof version === "string" && version &&
         typeof nowui?.id === "string", source, `${this.path(path)} 须声明 name、version 和 nowui.id`)
