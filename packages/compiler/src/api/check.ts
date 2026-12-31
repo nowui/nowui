@@ -32,6 +32,6 @@ export async function checkApplication(project: Project, root: string, entry: st
     return await validate(JSON.stringify(await readApplication(project, root, entry)))
   } catch (error) {
     if (!(error instanceof ApiError)) throw error
-    return [{ code: error.code, severity: "error", span: error.span, message: error.reason }]
+    return [error.diagnostic]
   }
 }

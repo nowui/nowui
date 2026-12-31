@@ -40,7 +40,11 @@ pub fn compile(
         match column.kind {
             FieldKind::PrimaryKey if key.is_none() => key = Some(guard.clone()),
             FieldKind::Version if version.is_none() => version = Some(guard.clone()),
-            _ => return Err(error(&guard.span, "行键与旧版本必须各核对一次")),
+            _ => {
+                return Err(error(&guard.span, "行键与旧版本必须各核对一次").suggest(
+                    "在 where 中分别比较当前行与输入项的主键和 version，用 && 连接两个条件。",
+                ));
+            }
         }
     }
     let key = key.ok_or_else(|| error(&op.execute, "缺少主键条件"))?;
