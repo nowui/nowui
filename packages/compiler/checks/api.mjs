@@ -2289,6 +2289,40 @@ test("两笔金额按公开别名共用一个币种，系统时间逐列核准�
   }
 })
 
+test("当前候选要求完整有序的系统列及模型位置，旧表仍可核对时间回填", t => {
+  const baseline = plan(join(sample, "apps/decimals"))
+  function revised(change) {
+    const after = structuredClone(baseline)
+    const query = after.operations.find(op => op.id === decimals.operationId).action
+    change(after.models[0].fields, query.projection)
+    after.buildId = createHash("sha256").update(JSON.stringify({ ...after, buildId: "" })).digest("hex")
+    return after
+  }
+  const moved = revised(fields => { fields.at(-1).span = fields[0].span })
+  const swapped = revised(fields => { fields.push(fields.splice(-2, 1)[0]) })
+  const missing = revised((fields, output) => {
+    fields.pop()
+    output.pop()
+  })
+  for (const changed of [moved, swapped, missing]) {
+    const output = changed === missing ? decimals.output.slice(0, -1) : decimals.output
+    candidate(t, changed, approval(changed, [{ ...decimals, output }]), /系统字段/)
+  }
+
+  const old = revised((fields, output) => {
+    fields.splice(-2)
+    output.splice(-2)
+  })
+  const report = compare(copyProject(t), old, baseline)
+  assert.ok(report.migration.blockers.includes("manualResolutionRequired"))
+  for (const name of ["createdAt", "updatedAt"]) {
+    const index = report.changes.findIndex(c => c.id === baseline.models[0].id + "/" + name)
+    const proposal = report.migration.proposals.find(p => p.changeIndex === index)
+    assert.equal(proposal.requiresRule, true)
+    assert.match(proposal.prerequisite, /历史来源和回填规则/)
+  }
+})
+
 test("同形金额和系统时间互换来源只改变来源差异，币种改名则两处合同都改变", t => {
   const copy = copyProject(t, ["apps/decimals"])
   const project = join(copy, "apps/decimals")

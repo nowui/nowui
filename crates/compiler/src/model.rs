@@ -13,6 +13,19 @@ const SYSTEM_FIELDS: [(&str, &str, FieldKind); 3] = [
     ("updatedAt", "updated_at", FieldKind::UpdatedAt),
 ];
 
+// 读入计划时已逐列核对身份和约束。旧表可能只有版本列，只有交付候选时要求完整布局。
+pub fn has_current_system_fields(model: &Model) -> bool {
+    let Some((ordinary, system)) = model.fields.split_last_chunk::<{ SYSTEM_FIELDS.len() }>()
+    else {
+        return false;
+    };
+    !ordinary.iter().any(|f| f.kind.is_system())
+        && system
+            .iter()
+            .zip(SYSTEM_FIELDS)
+            .all(|(field, (_, _, kind))| field.kind == kind && field.span == model.span)
+}
+
 /// 标识符只来自具名声明，物理名最长 63 字节，避免 PostgreSQL 截断后撞名。
 fn physical_name(name: &str, span: &SourceSpan) -> Result<String> {
     let mut result = String::new();
