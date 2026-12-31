@@ -130,7 +130,7 @@ function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[])
   if (field.name !== key.field) throw new Error("有界查询的条件未指向当前模型主键")
   const span = location(key.span)
   uses.push({
-    role: "filter", path: "action.bound.key", field, span, ...requestInput(field, key),
+    role: "filter", permission: "filter", path: "action.bound.key", field, span, ...requestInput(field, key),
     operator: bound.kind === "one" ? "equal" : "includes",
   })
   if (bound.kind === "one") return { kind: "one" as const, span }
@@ -229,6 +229,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
       role, path, span: location(item.span), reference: location(ref.span),
       field: required(target.fields.get(text(ref.field))),
     }
+    if (kind === "boundedQuery") use.permission = role
     if (ref.via != null) {
       if (kind === "boundedQuery") throw new Error("有界查询的投影和排序需要当前模型的直接字段")
       use.join = { from: required(base.fields.get(text(ref.via))), to: required(target.key) }

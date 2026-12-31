@@ -209,6 +209,72 @@ test("条件唯一从比较、字段访问和声明回查，空值条件不改�
   assert.ok(!operation.uses.some(use => use.role === "filter"))
 })
 
+test("含条件唯一的读取候选只交付本行外键和可空瞬时值，目标主键改换身份后旧核对失效", async () => {
+  await using copy = await mkdtempDisposable(join(target, "runs-"))
+  const inventory = copyInventory(copy.path, "apps/runs")
+  const root = join(copy.path, "apps/runs")
+  const plan = compile(root)
+  const { buildId, revision } = plan
+  const operationId = "4175c880-208f-429a-b091-5d255ac5a63f"
+  const selection = { operationId, input: [], output: ["list.runId", "list.groupId", "list.endedAt"] }
+  const scope = { providerApplicationId: "189c1e48-049e-4ff9-9ab0-f1eded7d754c",
+    consumerProjectId: randomUUID(), target: "web", buildId, operations: [selection] }
+  const [file, approved, actual] = ["plan", "scope", "candidate"].map(name => join(copy.path, name + ".json"))
+  writeFileSync(file, JSON.stringify(plan))
+  writeFileSync(approved, JSON.stringify(scope))
+  writeFileSync(actual, execFileSync("nowui-compiler", ["candidate", file, approved]))
+  const check = lintCandidate(file, approved, actual, 0)
+  const { candidateId, target: client, consumerProjectId } = check.candidate
+  const roots = [{ operationId }]
+  const report = new ApiGraph(plan, check).query({ revision, buildId, roots,
+    candidate: { candidateId, target: client, consumerProjectId } })
+  const [op] = report.results
+  assert.equal(report.authorization, "requirements-only")
+  assert.equal(op.protection.reason, "static-only")
+  assert.deepEqual(op.candidate.contract, { input: { kind: "none" }, output: {
+    kind: "list", name: "list", maxItems: 10, fields: [
+      { name: "runId", kind: "uuid", nullable: false }, { name: "groupId", kind: "uuid", nullable: false },
+      { name: "endedAt", kind: "instant", nullable: true },
+    ],
+  } })
+  assert.deepEqual(op.uses.map(u => [u.field.name, u.permission]), [
+    ["runId", "read"], ["groupId", "read"], ["endedAt", "read"], ["runId", "order"],
+  ])
+  assert.ok(op.uses.every(u => !u.join && u.field.modelId === op.origin.model.id))
+  const [, foreign, time] = op.candidate.output.map(path => op.uses.find(u => u.path === path.source))
+  const [parent, source] = query(plan, foreign.field.targetKey,
+    { modelId: foreign.field.modelId, fieldId: foreign.field.id }).results
+  assert.equal(parent.fields[0].kind, "primaryKey")
+  assert.equal(parent.origin.moduleId, foreign.field.moduleId)
+  assert.notEqual(parent.fields[0].id, foreign.field.id)
+  assert.equal(source.keyGroups[0].predicate.field.id, time.field.id)
+
+  // 仅核对篡改后的结构有无矛盾。这些副本不是正式候选。
+  for (const change of [
+    (p, output) => output.fields[2].nullable = false,
+    (p, output) => output.fields[2].kind = "localDateTime",
+    (p, output) => output.fields[1].targetKey = foreign.field.targetKey,
+    p => p.operations[0].action.orderBy[0].direction = "desc",
+    p => p.operations[0].action.orderBy[0].field.field = "groupId",
+    p => p.operations[0].action.resultMaxItems = 1,
+    p => p.models.find(m => m.id === parent.origin.id).fields[0].nullable = true,
+  ]) {
+    const altered = structuredClone(plan)
+    const evidence = structuredClone(check)
+    change(altered, evidence.candidate.operations[0].output)
+    evidence.evidenceId = digest([altered, evidence.approval, evidence.candidate])
+    assert.throws(() => new ApiGraph(altered, evidence), /类型|可空性|主键/)
+  }
+  const declaration = join(inventory, "model/group.ts")
+  const replacement = randomUUID()
+  writeFileSync(declaration, read(declaration).replace(parent.fields[0].id, replacement))
+  const next = compile(root)
+  const [changed] = query(next, ...roots).results
+  assert.equal(changed.uses[1].field.id, foreign.field.id)
+  assert.equal(changed.uses[1].field.targetKey.fieldId, replacement)
+  assert.throws(() => new ApiGraph(next, check), /证据已变化/)
+})
+
 test("条件唯一需要本次核验的键和空值条件，全表唯一、缺失和未匹配分开报告", () => {
   const plan = compile(join(sample, "apps/runs"))
   const model = plan.models.find(m => m.name === "GroupRun")

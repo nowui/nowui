@@ -146,8 +146,13 @@ export class ApiGraph {
     for (const entry of this.#models.values()) {
       const models = required(byModule.get(entry.origin.moduleId))
       for (const field of entry.fields.values()) {
-        if (!field.references) continue
+        if (field.kind !== "reference") {
+          if (field.references) throw new Error("只有外键可以引用目标模型")
+          continue
+        }
+        if (!field.references) throw new Error("外键缺少同模块目标模型")
         const to = required(models.get(field.references)).key
+        if (to.nullable || to.references) throw new Error("外键目标必须是本模块模型的非空主键")
         field.targetKey = { modelId: to.modelId, fieldId: to.id }
         this.#bind({ role: "foreignKey", from: field, to }, field.span, to.span)
       }
