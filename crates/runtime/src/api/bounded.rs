@@ -264,7 +264,7 @@ impl Api {
         }
         trace.rows(list.len());
         conn.release();
-        output::check_scalars(&self.plan, &q.projection, list.iter())?;
+        output::check_scalars(&self.plan, &q.model, &q.projection, list.iter())?;
 
         let value = if matches!(q.bound, ReadBound::One { .. } | ReadBound::UniqueOne { .. }) {
             list.pop().unwrap_or(Value::Null)

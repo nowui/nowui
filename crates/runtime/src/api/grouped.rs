@@ -400,11 +400,13 @@ impl Api {
                 .await?;
             output::check_scalars(
                 &self.plan,
+                &q.model,
                 &q.projection,
                 parents.iter().map(|(_, row)| row),
             )?;
             output::check_scalars(
                 &self.plan,
+                &q.child_model,
                 &q.preview.projection,
                 groups.values().flat_map(|group| group.items.iter()),
             )?;
