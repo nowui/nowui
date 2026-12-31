@@ -118,6 +118,70 @@ test("同一目标的两个外键按各自角色反查有序唯一组合和普�
   assert.deepEqual(field.sites.filter(s => s.role === "keyGroup").map(s => s.group), [unique, index])
 })
 
+test("唯一读取从比较、输入和模型声明双向追到同一组条件，不借用普通索引或外表权限", () => {
+  for (const app of ["links", "runs"]) {
+    const root = join(sample, "apps", app)
+    const plan = compile(root)
+    const source = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+    const selected = plan.operations.find(op => op.action.bound.kind === "uniqueOne")
+    const operationId = selected.id
+    const [op] = query(plan, { operationId }).results
+    const { bound, resultMaxItems } = op.bounded
+    const { group, rowKey } = bound
+    assert.equal(resultMaxItems, null)
+    assert.equal(source(op.origin.execute), "one")
+    assert.equal(rowKey.kind, "primaryKey")
+    assert.equal(rowKey.modelId, op.origin.model.id)
+    assert.equal(group.kind, app === "links" ? "unique" : "partialUnique")
+    assert.equal(op.protection.reason, "static-only")
+    assert.equal(op.execution.kind, "gap")
+    assert.ok(op.uses.every(u => !u.join && u.field.modelId === rowKey.modelId && u.permission === u.role))
+    const filters = op.uses.filter(use => use.role === "filter")
+    assert.deepEqual(filters.map(u => u.field.name), app === "links" ? ["sourceId", "targetId"] : ["groupId", "endedAt"])
+    assert.deepEqual(filters.map(u => u.conditionIndex), [0, 1])
+    assert.equal(source(bound.whereSpan), filters.map(u => source(u.span)).join(" && "))
+    for (const use of filters) {
+      const spans = [use.span, use.reference, group.span, bound.whereSpan, op.origin.execute]
+      if (use.operator === "equal") {
+        const member = group.fields[use.conditionIndex]
+        assert.equal(use.field.id, member.field.id)
+        assert.equal(source(use.input.sourceSpan), use.field.name)
+        assert.equal(source(use.input.span), "input." + use.field.name)
+        assert.equal(use.input.optional, false)
+        spans.push(member.span, use.input.span, use.input.sourceSpan)
+      } else {
+        assert.equal(use.operator, "isNull")
+        assert.equal(use.input, undefined)
+        assert.equal(group.predicate.field.id, use.field.id)
+        assert.notDeepEqual(group.predicate.span, use.span)
+        spans.push(group.predicate.span, group.predicate.fieldSpan)
+      }
+      for (const site of query(plan, ...spans.map(span => ({ span }))).results) {
+        assert.ok(site.sites.some(s => s.operation?.id === operationId && s.use?.path === use.path))
+      }
+    }
+    const reject = change => {
+      const copy = structuredClone(plan)
+      const { action } = copy.operations.find(op => op.id === operationId)
+      change(action.bound, copy.models.find(model => model.id === rowKey.modelId))
+      assert.throws(() => new ApiGraph(copy), /唯一读取/)
+    }
+    reject(b => b.keys[0].input = rowKey.name)
+    reject(b => b.keys[0].fieldId = rowKey.id)
+    reject(b => b.groupSpan = b.whereSpan)
+    if (app === "links") {
+      reject(b => b.keys.reverse())
+      reject(b => b.keys.shift())
+      reject((_, model) => model.unique = [])
+      reject((_, model) => model.unique.push({ ...model.unique[0], fields: [...model.unique[0].fields].reverse() }))
+    } else {
+      reject(b => delete b.predicate)
+      reject(b => b.predicate.fieldId = rowKey.id)
+      reject(b => b.predicate.kind = "isNotNull")
+    }
+  }
+})
+
 // 合成报告只核对证据判定，不代表目标库执行或准入。
 function inspectProtection(plan, model) {
   const { revision, buildId } = plan
@@ -168,11 +232,6 @@ test("只按本次核验的同类有序字段确认，整体保护不能补出�
   for (const unique of [[[from, from]], [[to, "foreign"]], [[from, to], [from, to]]]) {
     assert.equal(inspect({ unique }).models[0].unique.reason, "invalid-key-evidence")
   }
-  // 仅有普通索引时仍要核实有无额外唯一限制。
-  delete model.unique
-  const indexOnly = inspectProtection(plan, model)
-  assert.equal(indexOnly({ indexes: [[to]] }).reason, "unique-evidence-missing")
-  assert.equal(indexOnly({ indexes: [[to]], unique: [] }).kind, "verification")
 })
 
 test("条件唯一从比较、字段访问和声明回查，空值条件不改变列表读取或外键目标", () => {

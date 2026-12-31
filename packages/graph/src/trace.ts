@@ -237,6 +237,11 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       if ("kind" in source) return source
       // 有界列表和全局合计没有额外预读行。只在两项都有实测值时比对。
       if (aggregate && observed.rowCount !== null && observed.rowCount > aggregate.limit) return gap("row-count-mismatch")
+      // 即使交付条数缺失，实际读出多行也不能作为 one 成功返回的证据。
+      if ((bounded?.bound.kind === "one" || bounded?.bound.kind === "uniqueOne") &&
+        outcome === "read" && observed.rowCount !== null && observed.rowCount > 1) {
+        return gap("row-count-mismatch")
+      }
       if ((bounded || aggregate) && outcome === "read" && resultCount !== null && observed.rowCount !== null &&
         resultCount !== observed.rowCount) return gap("result-count-mismatch")
       linked.push({ ...observed, ...source })

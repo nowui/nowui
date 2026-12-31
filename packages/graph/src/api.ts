@@ -175,6 +175,7 @@ export class ApiGraph {
       if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
       if (calls.length) {
         if (entry.variant) throw new Error("互斥命令不支持服务转调")
+        if (entry.bounded?.bound.kind === "uniqueOne") throw new Error("按唯一组合读取不支持服务转调")
         if (entry.result) throw new Error("服务转调的命令不支持返回结果")
         entry.serviceCalls = calls
         this.#assembly.registerCalls(op, calls)
@@ -203,8 +204,12 @@ export class ApiGraph {
           readBack?.inputKeySpan, readBack?.keySpan, readBack?.execute)
       }
       const bounded = entry.bounded
+      const unique = bounded?.bound.kind === "uniqueOne" ? bounded.bound : undefined
       if (bounded) {
-        this.#bind({ role: "bound", operation: op }, bounded.bound.span)
+        const bound = bounded.bound
+        if (bound.kind === "uniqueOne") {
+          this.#bind({ role: "bound", operation: op }, bound.whereSpan, bound.group.span, bound.rowKey.span)
+        } else this.#bind({ role: "bound", operation: op }, bound.span)
         this.#bind({ role: "result", operation: op }, bounded.resultSpan)
       }
       const create = "creation" in entry ? entry.creation : undefined
@@ -269,13 +274,19 @@ export class ApiGraph {
         if (use.role === "filter" && !result) use.conditionIndex = conditionIndex++
         const site: FieldSite = { role: "use", operation: op, use }
         const branch = use.branchIndex === undefined ? undefined : entry.variant?.branches[use.branchIndex]
-        if (use.field.system || use.inputConstraint || branch || result) {
+        if (use.field.system || use.inputConstraint || use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
           const owner = required(this.#models.get(use.field.modelId))
           required(owner.details.get(use.field.id)).items.push(site)
         }
+        // 条件按声明键序编号。判空是最后一项，没有请求参数。
+        const proof = use.role === "filter" ? unique : undefined
+        const member = use.conditionIndex === undefined ? undefined : proof?.group.fields[use.conditionIndex]
+        const predicate = proof?.group.kind === "partialUnique" && use.operator === "isNull" ? proof.group.predicate : undefined
         this.#bind(site, use.span, use.field.span,
-          use.reference, use.input?.span, use.inputConstraint?.sourceSpan, use.inputConstraint?.span,
+          use.reference, use.input?.span, use.input?.sourceSpan, use.inputConstraint?.sourceSpan, use.inputConstraint?.span,
+          proof?.whereSpan, proof?.group.span, member?.span,
+          predicate?.span, predicate?.fieldSpan,
           use.join?.from.span, use.join?.to.span, use.keySource?.span,
           use.exists?.span, use.exists && use.role === "join" ? models.get(use.field.model)?.origin.span : undefined,
           op.kind === "query" ? entry.paging?.span : undefined,
