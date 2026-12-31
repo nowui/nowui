@@ -1,6 +1,8 @@
 //! 请求只收紧本次输入。模型默认值、输出和其他操作仍使用原字段。
 use crate::{Result, error, model};
-use nowui_ir::{Action, ApiPlan, Assignment, Field, FieldKind, InputConstraint, ReadBound};
+use nowui_ir::{
+    Action, ApiPlan, Assignment, Command, Field, FieldKind, InputConstraint, ReadBound,
+};
 use std::collections::HashMap;
 
 pub fn check(field: &Field, rule: &InputConstraint) -> Result<()> {
@@ -57,7 +59,26 @@ pub struct Input<'a> {
     pub rule: Option<&'a InputConstraint>,
 }
 
-pub fn inputs(action: &Action) -> Vec<Input<'_>> {
+/// 普通增量更新允许省略赋值。互斥命令中，选定分支后整组必填。
+pub fn update_inputs<'a>(command: &'a Command, source: Option<&str>) -> Vec<Input<'a>> {
+    let items = match source {
+        Some(name) => format!("{name}.{}", command.items),
+        None => command.items.clone(),
+    };
+    command
+        .set
+        .iter()
+        .map(|a| Input {
+            path: format!("{items}.{}", a.input),
+            model: &command.model,
+            field: &a.field,
+            optional: source.is_none(),
+            rule: a.input_constraint.as_deref(),
+        })
+        .collect()
+}
+
+pub fn filter_and_create_inputs(action: &Action) -> Vec<Input<'_>> {
     let mut inputs = Vec::new();
     match action {
         Action::Query(q) => {
@@ -68,17 +89,6 @@ pub fn inputs(action: &Action) -> Vec<Input<'_>> {
                     field: &f.field.field,
                     optional: true,
                     rule: f.input_constraint.as_deref(),
-                });
-            }
-        }
-        Action::Command(c) => {
-            for a in &c.set {
-                inputs.push(Input {
-                    path: format!("{}.{}", c.items, a.input),
-                    model: &c.model,
-                    field: &a.field,
-                    optional: true,
-                    rule: a.input_constraint.as_deref(),
                 });
             }
         }
@@ -114,17 +124,20 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
         })
         .collect();
     for op in &plan.operations {
-        for input in inputs(&op.action) {
-            let Some(rule) = input.rule else { continue };
-            let field = fields
-                .get(&(input.model, input.field))
-                .ok_or_else(|| error(&rule.source_span, "找不到请求限制的原字段"))?;
-            check(field, rule)?;
-        }
+        let mut parameters = filter_and_create_inputs(&op.action);
         match &op.action {
             Action::Command(c) => {
                 check_key(&c.key)?;
                 check_key(&c.version)?;
+                parameters.extend(update_inputs(c, None));
+            }
+            Action::VariantCommand(v) => {
+                for branch in &v.branches {
+                    let c = &branch.command;
+                    check_key(&c.key)?;
+                    check_key(&c.version)?;
+                    parameters.extend(update_inputs(c, Some(&v.source)));
+                }
             }
             Action::Delete(d) => {
                 check_key(&d.key)?;
@@ -135,6 +148,13 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
                 ReadBound::Limit { .. } => {}
             },
             _ => {}
+        }
+        for input in parameters {
+            let Some(rule) = input.rule else { continue };
+            let field = fields
+                .get(&(input.model, input.field))
+                .ok_or_else(|| error(&rule.source_span, "找不到请求限制的原字段"))?;
+            check(field, rule)?;
         }
     }
     Ok(())

@@ -18,6 +18,15 @@ pub fn batch<'a>(
     span: &SourceSpan,
 ) -> Result<Batch<'a>> {
     let request = catalog.contract(op.request()?, "Request", &op.span)?;
+    request_batch(catalog, request, items, span)
+}
+
+pub fn request_batch<'a>(
+    catalog: &'a Catalog,
+    request: &'a input::Contract,
+    items: &str,
+    span: &SourceSpan,
+) -> Result<Batch<'a>> {
     let parameter = request.parameter(items, span)?;
     let array = parameter
         .array
@@ -123,16 +132,23 @@ pub fn compile(
     op: &input::Operation,
     command: &input::Command,
 ) -> Result<Command> {
-    let model = catalog.model(&command.model, &command.span)?;
     let input = batch(catalog, op, &command.items, &command.span)?;
+    update(catalog, command, input, &op.execute, true)
+}
+
+pub fn update(
+    catalog: &Catalog,
+    command: &input::Command,
+    input: Batch<'_>,
+    execute: &SourceSpan,
+    optional: bool,
+) -> Result<Command> {
+    let model = catalog.model(&command.model, &command.span)?;
     let row = input.row;
     let mut used = HashSet::new();
-    let (key, version) = guards(model, row, &command.guards, &mut used, &op.execute)?;
+    let (key, version) = guards(model, row, &command.guards, &mut used, execute)?;
     if !(1..=32).contains(&command.set.len()) {
-        return Err(error(
-            &op.execute,
-            "当前执行目标的 set 需要 1 至 32 个可写列",
-        ));
+        return Err(error(execute, "当前执行目标的 set 需要 1 至 32 个可写列"));
     }
     let mut columns = HashSet::new();
     let mut set = command.set.clone();
@@ -147,8 +163,14 @@ pub fn compile(
             ));
         }
         let input = row.parameter(&assignment.input, &assignment.input_span)?;
+        if !optional && input.optional {
+            return Err(error(
+                &input.span,
+                "互斥分支的赋值字段必须提供，可空字段允许传 null",
+            ));
+        }
         assignment.input_constraint =
-            input.check_source(column, &model.name, true, &assignment.input_span)?;
+            input.check_source(column, &model.name, optional, &assignment.input_span)?;
         check_nullable_amount(model, column, &assignment.span)?;
         if !columns.insert(&column.id) || !used.insert(&input.name) {
             return Err(error(&assignment.span, "写入列和输入须一一对应"));

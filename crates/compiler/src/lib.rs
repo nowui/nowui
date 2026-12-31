@@ -13,6 +13,7 @@ mod model;
 mod predicate;
 mod query;
 mod service;
+mod variant;
 
 use nowui_ir::{ApiPlan, Field, InputConstraint, Model, SourceSpan};
 use sha2::{Digest, Sha256};

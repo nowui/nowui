@@ -173,6 +173,18 @@ function requestSource(reader: Reader, expression: ts.Node, optional: boolean) {
   return { source, optional, constraint }
 }
 
+function variant(reader: Reader, value: ts.Node) {
+  const [tag, branches] = call(value, 2).arguments
+  check(tag && ts.isStringLiteral(tag) && tag.text.length > 0, tag ?? value, "判别字段名必须是非空字符串字面量")
+  const members = object(branches!)
+  check(members.size === 2, branches!, "当前互斥命令需要两个具名分支")
+  const choices = [...members].map(([name, entry]) => {
+    check(ts.isPropertyAssignment(entry.node) && name !== "__proto__", entry.node, "请直接声明分支键和对应的请求类")
+    return { name, span: location(entry.node.name), request: reader.bindings.local(entry.value) }
+  })
+  return { tag: tag.text, tagSpan: location(tag), span: location(value), branches: choices }
+}
+
 function contractField(reader: Reader, name: string, node: ts.Node, value: ts.Node, response: boolean) {
   const field = { name, span: location(node) }
   if (ts.isCallExpression(value)) {
@@ -187,6 +199,10 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
       }
     }
     const factory = reader.bindings.sdk(invocation.expression)
+    if (factory === "Field.variant") {
+      check(!response, value, "Field.variant 仅可用于请求")
+      return { ...field, variant: variant(reader, value) }
+    }
     if (factory === "Field.array") {
       const args = invocation.arguments
       check(args.length === 1 || args.length === 2, value, "数组需要元素定义和可选的数量限制")

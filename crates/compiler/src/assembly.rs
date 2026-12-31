@@ -59,6 +59,9 @@ fn compile_module(
                 Action::GroupedQuery(Box::new(grouped::compile(catalog, op, q)?))
             }
             input::Action::Command(c) => Action::Command(command::compile(catalog, op, c)?),
+            input::Action::VariantCommand(c) => {
+                Action::VariantCommand(Box::new(crate::variant::compile(catalog, op, c)?))
+            }
             input::Action::Create(c) => Action::Create(Box::new(create::compile(catalog, op, c)?)),
             input::Action::Delete(d) => Action::Delete(command::delete(catalog, op, d)?),
         };
@@ -103,6 +106,7 @@ fn compile_module(
                         required.extend([q.model.clone(), q.child_model.clone()])
                     }
                     Action::Command(c) => required.push(c.model.clone()),
+                    Action::VariantCommand(c) => required.push(c.branches[0].command.model.clone()),
                     Action::Create(c) => {
                         required.extend([c.parent.model.clone(), c.child.model.clone()])
                     }
