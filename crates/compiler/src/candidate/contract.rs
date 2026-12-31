@@ -92,6 +92,10 @@ struct Branch<'a> {
 )]
 enum Output<'a> {
     Void,
+    Object {
+        name: &'a str,
+        fields: Vec<Field<'a>>,
+    },
     NullableObject {
         name: &'a str,
         fields: Vec<Field<'a>>,
@@ -364,8 +368,8 @@ pub(super) fn bounded<'a>(
     query: &'a BoundedQuery,
     scope: &Selection,
 ) -> Result<Contract<'a>, String> {
-    if query.on_missing.is_some() {
-        return Err("暂不提供必须命中单行的客户端候选".into());
+    if !query.valid_on_missing(&op.span, &op.execute, &op.service_calls) {
+        return Err("未命中错误须来自本次按主键读取单行的根操作".into());
     }
     let provider = op
         .service_calls
@@ -433,9 +437,14 @@ pub(super) fn bounded<'a>(
             max_items,
             fields,
         },
+        None if query.on_missing.is_some() => Output::Object { name, fields },
         None => Output::NullableObject { name, fields },
     };
-    Ok(contract(op, Kind::Query, input, output))
+    let mut candidate = contract(op, Kind::Query, input, output);
+    if let Some(missing) = &query.on_missing {
+        candidate.errors.push(&missing.code);
+    }
+    Ok(candidate)
 }
 
 fn direct_fields<'a>(
