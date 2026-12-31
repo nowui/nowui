@@ -1583,6 +1583,118 @@ test("游标交付差异追溯主外键和合计来源，预览改名、限量�
   assert.equal(sources[2].after.foreignKey.fieldId, foreignFieldId)
 })
 
+function filteredPage(t) {
+  const copy = copyProject(t, ["apps/reads"])
+  const project = join(copy, "apps/reads")
+  const baseline = plan(project)
+  const op = baseline.operations.find(o => o.name === "itemWebFilteredPage")
+  const file = resolve(project, op.span.file)
+  const request = join(copy, "modules/inventory/api/web/item/request/filtered-page.ts")
+  return { copy, project, baseline, op, file, request }
+}
+
+test("分页逐项保留必填与可选筛选的实际位置，旧批准不能扩大到新操作", t => {
+  const { project, baseline, op, file, request } = filteredPage(t)
+  const text = span => readFileSync(resolve(project, span.file), "utf8").slice(span.start, span.end)
+  const fields = op.action.filters
+  assert.deepEqual(fields.map(f => [f.input, f.required, text(f.span), text(f.inputSpan), text(f.field.span)]), [
+    ["groupId", true, "where", "input.groupId", "row.groupId"],
+    ["enabled", true, "where", "input.enabled", "row.enabled"],
+    ["memo", undefined, "wherePresent", "input.memo", "row.memo"],
+  ])
+  assert.ok(fields.every(f => f.operator === "equal" && f.field.model === "Item" && f.field.via === null))
+  assert.deepEqual(candidate(t, baseline, approval(baseline, [one, keys, top])).operations.map(o => o.operationId),
+    [one, keys, top].map(o => o.operationId))
+  const scope = { operationId: op.id, input: ["pageIndex", "pageSize", "groupId", "enabled", "memo"], output: [...list, "total"] }
+  candidate(t, baseline, approval(baseline, [scope]), /必填/)
+  // 只保留一个可空条件，不能依赖前面的必填条件替它阻断交付。
+  writeFileSync(file, readFileSync(file, "utf8").replace(/^ +\.where\(.*\)\n/gm, ""))
+  writeFileSync(request, readFileSync(request, "utf8").replace(/^  (groupId|enabled): .*\n/gm, ""))
+  const nullable = plan(project)
+  candidate(t, nullable, approval(nullable, [{ ...scope, input: ["pageIndex", "pageSize", "memo"] }]), /可空/)
+})
+
+test("分页差异区分可省略和可空，排除 null 不改变模型与读回", t => {
+  const { copy, project, baseline, op, file, request } = filteredPage(t)
+  const source = readFileSync(file, "utf8")
+  const contract = readFileSync(request, "utf8")
+  writeFileSync(request, contract.replace("memo.optional()", "memo.with({ nullable: false }).optional()"))
+  const narrower = plan(project)
+  const report = compare(copy, baseline, narrower)
+  assert.equal(report.migration.structureChanged, false)
+  assert.deepEqual(report.changes.map(c => [c.id, c.aspect]), [[op.id, "inputConstraints"]])
+  const [{ before, after }] = report.changes
+  assert.deepEqual([before.memo.optional, before.memo.nullable, after.memo.optional, after.memo.nullable],
+    [true, true, true, false])
+
+  writeFileSync(request, contract.replace("fields.enabled,", "fields.enabled.optional(),"))
+  writeFileSync(file, source.replace("where(row => row.enabled === input.enabled)",
+    "wherePresent(input.enabled, (row, enabled) => row.enabled === enabled)"))
+  const delta = changes(copy, baseline, plan(project))
+  assert.deepEqual(delta.map(c => c.aspect), ["filter", "inputConstraints"])
+  assert.deepEqual([delta[0].before[1].required, delta[0].after[1].required], [true, false])
+  assert.deepEqual([delta[1].before.enabled.optional, delta[1].after.enabled.optional], [false, true])
+  const target = baseline.models.find(m => m.name === "Group")
+  assert.deepEqual(delta[0].before[0].source.reference,
+    { modelId: target.id, fieldId: target.fields.find(f => f.kind === "primaryKey").id })
+
+  writeFileSync(request, contract.replace("memo.optional()", "memo"))
+  writeFileSync(file, source.replace("wherePresent(input.memo, (row, memo) => row.memo === memo)",
+    "where(row => row.memo === input.memo)"))
+  const required = changes(copy, baseline, plan(project)).find(c => c.aspect === "inputConstraints")
+  assert.deepEqual([required.after.memo.optional, required.after.memo.nullable], [false, true])
+})
+
+test("分页编写时和正式编译都拒绝跳过必填项、捕获及错源", async t => {
+  const { project, op, file } = filteredPage(t)
+  const original = readFileSync(file, "utf8")
+  const enabled = "where(row => row.enabled === input.enabled)"
+  await using compiler = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  assert.deepEqual((await compiler.analyze({ revision: "base" })).diagnostics, [])
+  for (const [from, to, fragment] of [
+    [enabled, "wherePresent(input.enabled, (row, enabled) => row.enabled === enabled)", "wherePresent"],
+    ["wherePresent(input.memo, (row, memo) => row.memo === memo)", "where(row => row.memo === input.memo)", "where"],
+    ["row.memo === memo", "row.memo === input.memo", "input.memo"],
+    ["row.groupId", "row.itemId", "input.groupId"],
+    [enabled, enabled + "." + enabled, "input.enabled"],
+    ["row.enabled === input.enabled", "row.enabled === true", "true"],
+  ]) {
+    const text = original.replace(from, to)
+    const { diagnostics } = await compiler.analyze({ revision: to, edits: [{ file: op.span.file, text }] })
+    const [error] = diagnostics
+    assert.equal(error.span.file, op.span.file)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment, error.message)
+    if (fragment === "wherePresent") {
+      writeFileSync(file, text)
+      const [formal] = failure(project, "source").diagnostics
+      assert.deepEqual([formal.code, formal.span, formal.message], [error.code, error.span, error.message])
+      writeFileSync(file, original)
+    }
+  }
+})
+
+test("重读分页计划不接受删改必填性、重复输入、可空包含或超限", t => {
+  const { copy, baseline, op } = filteredPage(t)
+  for (const [edit, reason] of [
+    [filters => { delete filters[1].required }, /wherePresent/],
+    [filters => { [filters[0], filters[1]] = [filters[1], filters[0]] }, /位置/],
+    [filters => { filters[2].operator = "includes" }, /严格等值/],
+    [filters => { filters[2].input = "enabled" }, /重复/],
+    [filters => { filters[0].input = "pageIndex" }, /公共分页字段/],
+    [filters => { filters[1].inputSpan = filters[0].inputSpan }, /位置/],
+    [filters => { filters.push(...Array(60).fill(filters[0])) }, /64 个字段/],
+    [filters => { filters[0].field.via = "groupId" }, /关联键/],
+  ]) {
+    const revised = structuredClone(baseline)
+    edit(revised.operations.find(o => o.id === op.id).action.filters)
+    revised.buildId = createHash("sha256").update(JSON.stringify({ ...revised, buildId: "" })).digest("hex")
+    const result = diff(copy, baseline, revised)
+    assert.equal(result.status, 2, result.stderr)
+    assert.equal(result.stdout, "")
+    assert.match(result.stderr, reason)
+  }
+})
+
 test("分页候选只交付完整公开路径、可空性、总数精度和实际页长限制", t => {
   const copy = copyProject(t)
   const before = plan(copy)
