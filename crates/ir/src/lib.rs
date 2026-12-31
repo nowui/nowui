@@ -1,0 +1,194 @@
+//! 编译器、Server 和 Graph 共用的 API 计划。计划内按模型名和字段名引用，
+//! 跨版本核对使用声明的永久身份。table 和 column 为原名转换的单数 snake_case，
+//! 不附加前后缀，保持未加引号的原值。生成 SQL 时逐个引用标识符，包括保留字。
+use serde::{Deserialize, Serialize};
+
+/// Field.integer 使用 PostgreSQL bigint 存储，取值仍受 JavaScript 安全整数范围约束。
+pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// 只用于已验证计划中的单个 PostgreSQL 标识符。数据值始终通过参数绑定。
+pub fn quote_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApiPlan {
+    /// 服务端、客户端和执行证据共同核对的编译产物标识。
+    pub build_id: String,
+    /// 同版 SourceFacts 的输入版本。
+    pub revision: String,
+    pub max_request_bytes: u32,
+    pub models: Vec<Model>,
+    pub operations: Vec<Operation>,
+}
+
+/// 相对 tsconfig 所在目录，UTF-16 码元偏移，左闭右开。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceSpan {
+    pub file: String,
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub table: String,
+    pub fields: Vec<Field>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Field {
+    pub id: String,
+    pub name: String,
+    pub column: String,
+    pub kind: FieldKind,
+    /// reference 指向的模型名。
+    pub references: Option<String>,
+    pub nullable: bool,
+    pub max_length: Option<u32>,
+    pub min: Option<i64>,
+    pub default: Option<FieldDefault>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldKind {
+    PrimaryKey,
+    Reference,
+    Text,
+    Integer,
+    Boolean,
+    Version,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldDefault {
+    Null,
+    Boolean(bool),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Operation {
+    pub id: String,
+    pub name: String,
+    pub span: SourceSpan,
+    /// 查询的 page 或命令的 execute 调用位置。
+    pub execute: SourceSpan,
+    pub action: Action,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Action {
+    Query(Query),
+    Command(Command),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Query {
+    pub model: String,
+    pub projection: Vec<Projection>,
+    pub filters: Vec<Filter>,
+    pub order_by: Vec<OrderBy>,
+    pub page: Page,
+}
+
+/// 直接字段属于查询模型。关联字段沿查询模型的 via 外键指向 model.field。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldRef {
+    pub model: String,
+    pub field: String,
+    pub via: Option<String>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Projection {
+    pub name: String,
+    pub field: FieldRef,
+    pub span: SourceSpan,
+}
+
+/// 仅输入缺项才跳过该条件，多个条件取交集。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Filter {
+    pub input: String,
+    pub input_span: SourceSpan,
+    pub field: FieldRef,
+    pub operator: Operator,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Operator {
+    Equal,
+    Includes,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderBy {
+    pub field: FieldRef,
+    pub direction: Direction,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Direction {
+    Asc,
+    Desc,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Page {
+    pub default_page_size: u32,
+    pub max_page_size: u32,
+    pub span: SourceSpan,
+}
+
+/// 同一批在一个事务中执行。key 与 version 同时匹配，每项只写实际提供的 set 列。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Command {
+    pub model: String,
+    pub items: String,
+    pub min_items: u32,
+    pub max_items: u32,
+    pub set: Vec<Assignment>,
+    pub key: Assignment,
+    pub version: Assignment,
+    pub recovery: Recovery,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Assignment {
+    pub field: String,
+    pub input: String,
+    pub input_span: SourceSpan,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Recovery {
+    Receipt,
+}

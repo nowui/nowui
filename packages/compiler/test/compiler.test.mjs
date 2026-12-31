@@ -46,3 +46,50 @@ test("项目不能通过 strict 子选项放宽参数、空值、可选属性和
   assert.deepEqual(diagnostics.map(item => item.code), ["TS7006", "TS2322", "TS2375", "TS2322"])
   assert.deepEqual(diagnostics.map(({ span }) => text.slice(span.start, span.end)), ["input", "name", "data", "first"])
 })
+
+test("重导出改向、删除和恢复依赖后，未编辑的调用方与全量分析一致", async () => {
+  await using compiler = new Compiler(options)
+  const initial = await compiler.analyze({ revision: "initial" })
+  const redirect = { file: "barrel.ts", text: 'export { input as value } from "./other.js"' }
+  const checks = [
+    { revision: "redirect", text: 'export const input = "abc"', errors: ["TS2322"] },
+    { revision: "missing", text: null, errors: ["TS2307"] },
+    { revision: "invalid", text: "export const input = ;", errors: ["TS1109"] },
+    { revision: "repaired", text: "export const input = 1", errors: [] },
+  ]
+  for (const { revision, text, errors } of checks) {
+    const change = { file: "other.ts", text }
+    const edits = revision === "redirect" ? [redirect, change] : [change]
+    const incremental = await compiler.analyze({ revision, edits })
+    await using fresh = new Compiler(options)
+    const full = await fresh.analyze({ revision, edits: [redirect, change] })
+    assert.deepEqual(incremental, full)
+    assert.deepEqual(incremental.diagnostics.map(d => d.code), errors)
+    const { declarations, references } = incremental.facts
+    const input = declarations.find(item => item.name === "input")
+    if (text === null) {
+      assert.equal(input, undefined)
+      assert.equal(references.length, 1) // 只有同名形参的读取仍能解析。
+    } else {
+      assert.equal(input.span.file, "other.ts")
+      assert.equal(references.filter(item => item.target === input.id).length, 4)
+    }
+  }
+  assert.equal(initial.facts.declarations.find(item => item.name === "input").span.file, "source.ts")
+})
+
+test("TSX 同一绑定跨批次读取，保留每处源码位置", async () => {
+  await using compiler = new Compiler({ tsconfig, entry: "view.tsx" })
+  const reads = Array.from({ length: 150 }, () => "<View value={value} />").join(",\n")
+  const text = `declare function View(props: {value:number}): any
+const value = 1
+const views = [${reads}]`
+  const edits = [{ file: "view.tsx", text }]
+  await assert.rejects(compiler.analyze({ revision: "x".repeat(257), edits }), /256/)
+  const { facts, diagnostics } = await compiler.analyze({ revision: "tsx", edits })
+  assert.deepEqual(diagnostics, [])
+  const target = facts.declarations.find(item => item.name === "View")
+  const uses = facts.references.filter(ref => ref.target === target.id)
+  assert.equal(new Set(uses.map(ref => ref.span.start)).size, 150)
+  assert.ok(uses.every(({ span }) => text.slice(span.start, span.end) === "View"))
+})
