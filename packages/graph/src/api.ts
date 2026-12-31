@@ -38,6 +38,8 @@ type Operation = ReturnType<typeof operation> & {
 
 type Projection = CandidateProjection & { consumer?: ConsumerPage }
 
+const missingSites = ["declarationSpan", "responseSpan", "bindingSpan", "testSpan", "failSpan"] as const
+
 type Site =
   | AssemblySite
   | { role: "application"; id: string; span: SourceSpan }
@@ -54,6 +56,7 @@ type Site =
   | { role: "commandResult"; operation: OperationOrigin; result: NonNullable<Operation["result"]> }
   | FieldSite
   | { role: "groupStep"; operation: OperationOrigin; step: string; declaredError?: string }
+  | { role: "onMissing"; operation: OperationOrigin; step: typeof missingSites[number]; declaredError: string }
   | { role: "createStep"; operation: OperationOrigin; step: string }
   | { role: "branch"; operation: OperationOrigin; source: string; tag: string; branch: VariantBranch }
 
@@ -215,6 +218,12 @@ export class ApiGraph {
             bound.kind === "uniqueSet" ? bound.itemsSpan : undefined)
         } else this.#bind({ role: "bound", operation: op }, bound.span)
         this.#bind({ role: "result", operation: op }, bounded.resultSpan)
+        if (bounded.onMissing) {
+          for (const step of missingSites) {
+            this.#bind({ role: "onMissing", operation: op, step, declaredError: bounded.onMissing.code },
+              bounded.onMissing[step])
+          }
+        }
       }
       const create = "creation" in entry ? entry.creation : undefined
       if (create) {

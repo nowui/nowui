@@ -173,6 +173,14 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const query = target.origin.kind === "query" || target.origin.kind === "groupedQuery" || !!bounded || !!aggregate
   const grouped = "grouped" in target ? target.grouped : undefined
   const create = "creation" in target ? target.creation : undefined
+  const declaredError = trace.declaredError
+  if (declaredError !== undefined) {
+    if (typeof declaredError !== "string" || bounded?.bound.kind !== "one" || declaredError !== bounded.onMissing?.code ||
+      outcome !== "failed" || sqlCount !== 1 || trace.resultCount !== undefined || protectionFailure) {
+      return gap("declared-error-mismatch")
+    }
+    if (check.verificationStatus !== "checked") return gap("declared-error-unverified")
+  }
   if (query && trace.resultCheck !== undefined) return gap("unexpected-result-check")
   if (inputPath && query) return gap("not-a-write")
   const outcomes = query ? ["read", "rejected", "failed"] : ["committed", "rolledBack", "unknown", "rejected", "failed"]
@@ -216,7 +224,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (bounded) {
     const error = checkBoundedRead(bounded, outcome, inputCount, sqlCount, resultCount)
     if (error) return error
-    if (bounded.bound.kind === "uniqueSet" && driverCallCount !== null && driverCallCount !== sqlCount) {
+    if ((bounded.bound.kind === "uniqueSet" || bounded.onMissing) &&
+      driverCallCount !== null && driverCallCount !== sqlCount) {
       return gap("driver-count-mismatch")
     }
   } else if (query && outcome === "read" && (inputCount !== 1 || sqlCount !== 1 && !(grouped && sqlCount === 3))) {
@@ -238,6 +247,19 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     if (query) {
       const source = readSource(target, index, observed, item.conditionIndexes)
       if ("kind" in source) return source
+      // 零行也可能随后发生故障。只有记录中的声明错误、主键条件和完整零行观察一致才能归因。
+      if (declaredError !== undefined) {
+        const { conditions } = source
+        if (observed.rowCount === null || conditions.kind === "gap" && conditions.reason === "conditions-unrecorded") {
+          return gap("declared-error-unverified")
+        }
+        if (observed.rowCount !== 0 || conditions.kind === "gap" || conditions.missingRequired) {
+          return gap("declared-error-mismatch")
+        }
+      }
+      if (bounded?.onMissing && outcome === "read" && (observed.rowCount === 0 || resultCount === 0)) {
+        return gap("result-count-mismatch")
+      }
       // 有界列表和全局合计没有额外预读行。只在两项都有实测值时比对。
       if (aggregate && observed.rowCount !== null && observed.rowCount > aggregate.limit) return gap("row-count-mismatch")
       // 每个原始键至多匹配一行。即使交付条数缺失，驱动返回的行数也不能超过输入上限。
@@ -297,6 +319,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     kind: "execution" as const, traceId: text(trace.traceId), outcome, inputCount,
     ...check, ...(protectionFailure && { protectionFailure }), driverCallCount, protectionCheckCount, groupCount,
     resultCount, responseBytes, ...evidence,
+    ...(declaredError !== undefined && { declaredError }),
     ...(target.variant && { branchIndex: branch?.index ?? null }),
     ...(target.variant && branch && invalidInputIndex !== undefined && {
       invalidInputIndex, invalidInputPath: `${target.variant.source}.${branch.batch.items}[${invalidInputIndex}]`,

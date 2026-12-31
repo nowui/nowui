@@ -982,7 +982,7 @@ test("从有界读取的交付和执行位置查回别名、必要条件、排�
   const plan = compile(root)
   const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
   const bounded = plan.operations.filter(op => op.action.kind === "boundedQuery")
-  assert.deepEqual(bounded.map(op => op.action.bound.kind).sort(), ["keySet", "limit", "one"])
+  assert.deepEqual(bounded.map(op => op.action.bound.kind).sort(), ["keySet", "limit", "one", "one"])
   for (const { id, execute, action } of bounded) {
     const [op, result, call] = query(plan, { operationId: id }, { span: action.resultSpan }, { span: execute }).results
     const { bound, resultSpan, resultMaxItems } = op.bounded
@@ -1012,9 +1012,39 @@ test("从有界读取的交付和执行位置查回别名、必要条件、排�
       assert.equal(snippet(filter.input.span), "input." + action.bound.key.input)
       assert.deepEqual(filter.span, bound.span)
       if (bound.kind === "keySet") assert.deepEqual([bound.minItems, bound.maxItems], [0, 100])
+      else assert.equal(op.bounded.resultNullable, !action.onMissing)
     }
     assert.equal(op.execution.reason, "no-trace-requested")
   }
+})
+
+test("必须命中的单行查询能从错误声明、响应字段和实际分支位置反查，不能借用旧查询", () => {
+  const root = join(sample, "apps/reads")
+  const plan = compile(root)
+  const operationId = "a3ab3fba-66d0-439d-845b-67989aa852b3"
+  const { action } = plan.operations.find(op => op.id === operationId)
+  const expected = {
+    declarationSpan: '"ITEM_NOT_FOUND"', responseSpan: "item: Field.object(ItemWebReadRow)",
+    bindingSpan: "item", testSpan: "item === null", failSpan: 'api.fail("ITEM_NOT_FOUND")',
+  }
+  const steps = Object.keys(expected)
+  const [op, ...positions] = query(plan, { operationId }, ...steps.map(step => ({ span: action.onMissing[step] }))).results
+  assert.equal(op.bounded.resultNullable, false)
+  assert.equal(op.bounded.onMissing.code, "ITEM_NOT_FOUND")
+  for (const [index, step] of steps.entries()) {
+    const { file, start, end } = op.bounded.onMissing[step]
+    assert.equal(read(join(root, file)).slice(start, end), expected[step])
+    const site = positions[index].sites.find(s => s.role === "onMissing")
+    assert.deepEqual([site.operation.id, site.step, site.declaredError], [operationId, step, op.bounded.onMissing.code])
+  }
+  assert.equal(op.execution.reason, "no-trace-requested")
+  for (const other of plan.operations.filter(o => o.id !== operationId && o.action.bound)) {
+    other.action.onMissing = action.onMissing
+    assert.throws(() => new ApiGraph(plan), /未命中分支/)
+    delete other.action.onMissing
+  }
+  action.onMissing.responseSpan = action.resultSpan
+  assert.throws(() => new ApiGraph(plan), /响应字段/)
 })
 
 test("分页按原位置区分必填和可空筛选，语句只证明条件是否采用", async () => {
