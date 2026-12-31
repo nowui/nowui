@@ -21,7 +21,31 @@ test("从入口解析路径映射和重导出，按实际绑定区分同名参�
     main.indexOf("read"), main.indexOf("read\n"), main.indexOf("read +"), main.lastIndexOf("read"),
   ])
   assert.ok(uses.every(({ span }) => main.slice(span.start, span.end) === "read"))
+  assert.deepEqual(facts.coverage.map(c => [c.file, c.status, c.referenceCount]), [
+    ["barrel.ts", "checked", 1], ["main.ts", "checked", 4], ["source.ts", "checked", 0],
+  ])
   assert.deepEqual(JSON.parse(JSON.stringify(facts)), facts)
+})
+
+test("文件有未解析引用时保留已知绑定与覆盖修订，不能证明零引用", async () => {
+  await using compiler = new Compiler(options)
+  const text = "const known = 1\nconst result = known + missing"
+  const file = "main.ts"
+  const { facts, diagnostics } = await compiler.analyze({ revision: "draft", edits: [{ file, text }] })
+  assert.deepEqual(diagnostics.map(error => error.code), ["TS2304"])
+  assert.equal(facts.references[0].target, facts.declarations.find(item => item.name === "known").id)
+  assert.deepEqual(facts.coverage, [{
+    revision: "draft", producer: "@nowui/compiler", file, version: 1, status: "incomplete", referenceCount: 1,
+  }])
+  const suppressed = await compiler.analyze({
+    revision: "suppressed", edits: [{ file, text: '// @ts-ignore\nimport "./missing.js"' }],
+  })
+  assert.deepEqual(suppressed.diagnostics, [])
+  assert.equal(suppressed.facts.coverage[0].status, "incomplete")
+  const empty = await compiler.analyze({ revision: "empty", edits: [{ file, text: "" }] })
+  assert.deepEqual(empty.facts.coverage, [{
+    revision: "empty", producer: "@nowui/compiler", file, version: 1, status: "checked", referenceCount: 0,
+  }])
 })
 
 test("同版编辑被拒绝且不污染基线，包括已经被替换的旧版本", async () => {
