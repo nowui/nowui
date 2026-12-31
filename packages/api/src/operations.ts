@@ -1,5 +1,6 @@
 import type { DateOnly, Decimal, Instant, LocalDateTime, TimeOnly } from "@nowui/core"
-import { decodeOutput, encodeInput, type Input, type Output } from "./input.js"
+import type { Rule } from "./fields.js"
+import { branchArrays, decodeOutput, encodeInput, type Input, type Output } from "./input.js"
 
 type Kind = "query" | "command"
 type Recovery = "receipt" | undefined
@@ -24,6 +25,7 @@ export class Operation<K extends Kind = Kind, I = unknown, O = unknown,
   readonly errors: Readonly<E>
   readonly recovery: R
   readonly #input: Input | undefined
+  readonly #branchArrays: readonly Rule[]
   readonly #output: Output | undefined
 
   constructor(kind: K, input: Input | undefined, output: Output | undefined, errors: E, recovery: R) {
@@ -32,6 +34,7 @@ export class Operation<K extends Kind = Kind, I = unknown, O = unknown,
     }
     this.kind = kind
     this.#input = input
+    this.#branchArrays = kind === "command" && input && !output && !recovery ? branchArrays(input) : []
     this.#output = output
     this.errors = Object.freeze(errors)
     this.recovery = recovery
@@ -39,7 +42,7 @@ export class Operation<K extends Kind = Kind, I = unknown, O = unknown,
   }
 
   encodeInput(input: I): string {
-    return encodeInput(this.kind, this.#input, input)
+    return encodeInput(this.kind, this.#input, input, this.#branchArrays)
   }
 
   decodeOutput(body: string): O {

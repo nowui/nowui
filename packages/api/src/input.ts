@@ -22,10 +22,12 @@ class Codec {
   #remainingItems: number
   #remainingText = maxBytes
   readonly #direction: Direction
+  readonly #branchArrays: readonly Rule[]
 
-  constructor(direction: Direction) {
+  constructor(direction: Direction, arrays: readonly Rule[] = []) {
     this.#direction = direction
     this.#remainingItems = direction === "response" ? maxResponseItems : maxBatchItems
+    this.#branchArrays = arrays
   }
 
   read(contract: Input | Output | undefined, raw: unknown, path: string, depth = 1, tag?: string) {
@@ -102,11 +104,37 @@ class Codec {
       rows.push("rule" in item ? this.#field(item.rule, raw, location, depth + 1)
         : this.read(item, raw, location, depth + 1))
     }
-    if (this.#direction === "command" && depth === 2 && "fields" in item) {
+    if (this.#direction === "command" && (depth === 2 || this.#branchArrays.includes(rule)) && "fields" in item) {
       checkDirectWrites(item, rows, path)
     }
     return Object.freeze(rows)
   }
+}
+
+// 只有根命令的两个分支都直接承载同一主键的更新行时，才对这些数组检查重复目标。
+// 实际赋值由编译器核对。普通嵌套数组即使带键和版本，也可能允许重复引用。
+export function branchArrays(request: Input): Rule[] {
+  const [source, ...others] = Object.values(request.fields)
+  if (!source || others.length || source.isOptional || source.rule.kind !== "variant") return []
+  const [first, second, ...more] = Object.values(source.rule.branches)
+  if (!first || !second || more.length) return []
+  const left = branchBatch(first)
+  const right = branchBatch(second)
+  if (!left || !right || left.key !== right.key) return []
+  return [left.array, right.array]
+}
+
+function branchBatch(branch: Contract<"request">) {
+  const [batch, ...extra] = Object.values(branch.fields)
+  if (!batch || extra.length || batch.isOptional || batch.rule.kind !== "array") return
+  const { item, minItems } = batch.rule
+  if (!minItems || !("fields" in item) || item.role !== "request") return
+  const fields = Object.values(item.fields)
+  if (fields.length < 3 || fields.some(f => f.isOptional || !isScalar(f.rule) ||
+      f.kind === "reference" || f.kind === "createdAt" || f.kind === "updatedAt")) return
+  const [key, ...others] = fields.filter(f => f.kind === "primaryKey")
+  if (!key || others.length || fields.filter(f => f.kind === "version").length !== 1) return
+  return { key, array: batch.rule }
 }
 
 // 当前直接映射由编译器保证：主键和版本必填，增量输入与 set 一一对应。
@@ -132,8 +160,8 @@ function checkDirectWrites(item: Contract<"request" | "response">, rows: unknown
   }
 }
 
-export function encodeInput(kind: "query" | "command", request: Input | undefined, value: unknown): string {
-  const body = JSON.stringify(new Codec(kind).read(request, value, "input"))
+export function encodeInput(kind: "query" | "command", request: Input | undefined, value: unknown, arrays: readonly Rule[]) {
+  const body = JSON.stringify(new Codec(kind, arrays).read(request, value, "input"))
   checkSize(body)
   return body
 }
