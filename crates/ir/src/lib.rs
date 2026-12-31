@@ -1,6 +1,15 @@
 //! 编译器、Server 和 Graph 共用的 API 计划。计划内按模型名和字段名引用，
-//! 跨版本核对使用声明的永久身份。数据库只使用 table 和 column 指定的物理名。
+//! 跨版本核对使用声明的永久身份。table 和 column 为原名转换的单数 snake_case，
+//! 不附加前后缀，保持未加引号的原值。生成 SQL 时逐个引用标识符，包括保留字。
 use serde::{Deserialize, Serialize};
+
+/// Field.integer 使用 PostgreSQL bigint 存储，取值仍受 JavaScript 安全整数范围约束。
+pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// 只用于已验证计划中的单个 PostgreSQL 标识符。数据值始终通过参数绑定。
+pub fn quote_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -44,7 +53,7 @@ pub struct Field {
     pub references: Option<String>,
     pub nullable: bool,
     pub max_length: Option<u32>,
-    pub min: Option<i32>,
+    pub min: Option<i64>,
     pub default: Option<FieldDefault>,
     pub span: SourceSpan,
 }
