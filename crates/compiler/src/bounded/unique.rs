@@ -192,6 +192,7 @@ pub fn check_plan(model: &Model, op: &Operation, query: &BoundedQuery) -> Result
     if where_span.file != op.execute.file
         || op.span.file != op.execute.file
         || where_span.end > op.execute.start
+        || (keys.len() == 1 && predicate.is_none() && keys[0].span != *where_span)
     {
         return Err(error(where_span, "唯一键条件须属于本次 one 读取"));
     }
