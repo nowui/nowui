@@ -1,5 +1,5 @@
 //! 在同一授权范围内筛选、分组、排序并限制返回的组数。
-use super::{Aggregate, Condition, Direction, SourceSpan};
+use super::{Aggregate, Condition, Direction, FieldRef, SourceSpan};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,6 +13,9 @@ pub struct AggregateQuery {
     pub key_name: String,
     pub key_span: SourceSpan,
     pub count_span: SourceSpan,
+    /// 按投影声明顺序保留每次极值运算。同一列的最小值和最大值各占一项。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extrema: Vec<Extremum>,
     /// 先按同一合计降序，再按同一分组键升序。
     pub order_by: [AggregateOrderBy; 2],
     pub limit: u32,
@@ -20,6 +23,24 @@ pub struct AggregateQuery {
     pub result: String,
     pub result_span: SourceSpan,
     pub result_max_items: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Extremum {
+    pub kind: ExtremumKind,
+    pub name: String,
+    /// 原列决定结果的值域和可空性。field.span 指向引用的字段名。
+    pub field: FieldRef,
+    /// 响应中的整个属性声明。
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtremumKind {
+    Min,
+    Max,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
