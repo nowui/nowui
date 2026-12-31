@@ -181,6 +181,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --samples samples.jsonl \
 
 - `kind: "explain"` 只描述独立样本。核对 `protection` 确认报告与目标。缺报告、错目标或核验冲突时只保留样本自身的记录，不能证明来自预期数据库。样本换版、操作或核验编号不符及同号内容冲突会返回缺口。
 - `preparation` 是为采样先执行的读取，`plans` 是目标语句。按各项 `execute` 回查原行，`paths` 对应计划字段用途。采样预览时先取父页和汇总。准备和目标的语句数与驱动调用数分别取各自记录，不计入 HTTP 请求。
+- `aggregate` 只分析一条全局合计语句，无准备读取。`plans[0].aggregateSource` 给出同版分组键、合计、排序来源和限量位置。实际排序方法、空间和限量前后的行数须分别查对应的采样节点，未采集时保持未知。
 - `nodes` 以 `planIndex` 对应目标语句，`parentIndex` 指向同一样本中的父节点。每份样本最多 256 个节点，每页至多 32 个。续查时把 `nextOffset` 作为起点的 `offset`。
 - `metrics` 保留 PostgreSQL 的节点类型和计量名称。估算行数看 `Plan Rows`。只有 `analyzed` 为真时才查 `Actual Rows` 与 `Actual Loops`。更新仅估算，不代表命中、写入或提交。排序空间单位为 kB，临时块读写另列。父子节点的累计值不能直接相加。缺测值保留未知。
 - 对照固定页长和每组预览上限的不同基数时，按各自样本分查父页、汇总和预览。响应字节只取对应 HTTP 请求的完整记录。独立样本不能证明该请求的库内行为、物理往返或额外开销。

@@ -108,14 +108,17 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
   const before = list(sample.preparation)
   const targets = list(sample.plans)
   const preparationSqlCount = measured(sample.preparationSqlCount)
+  const preparationDriverCallCount = measured(sample.preparationDriverCallCount)
   const explainSqlCount = measured(sample.explainSqlCount)
   if (preparationSqlCount !== null && preparationSqlCount !== before.length ||
     explainSqlCount !== null && explainSqlCount !== targets.length) return gap("sample-count-mismatch")
 
   const { kind } = target.origin
   if (analyzed) {
-    if (kind !== "query" && kind !== "groupedQuery" || targets.length !== 1 || inputCount !== 1 ||
+    const supported = kind === "query" || kind === "groupedQuery" || kind === "aggregateQuery"
+    if (!supported || targets.length !== 1 || inputCount !== 1 ||
       before.length > (kind === "groupedQuery" ? 2 : 0)) return gap("sample-stage-mismatch")
+    if (kind === "aggregateQuery" && preparationDriverCallCount) return gap("sample-count-mismatch")
   } else if (kind !== "command" || !target.batch || inputCount < target.batch.minItems ||
     inputCount > target.batch.maxItems || before.length || !targets.length || targets.length > inputCount) {
     return gap("estimate-mismatch")
@@ -139,7 +142,11 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
     if (analyzed) {
       const source = readSource(target, before.length, observed, item.conditionIndexes)
       if ("kind" in source) return source
-      plans.push({ ...observed, ...source })
+      // 排序表达式和上限来自同版声明，排序方法和实际行数只读样本节点。
+      const aggregateSource = "aggregate" in target && target.aggregate
+        ? { ...target.aggregate, orderBy: target.uses.filter(use => use.role === "order") }
+        : undefined
+      plans.push({ ...observed, ...source, ...(aggregateSource && { aggregateSource }) })
     } else {
       const source = writeColumns(target, observed.kind, observed.columns)
       if (!source || !observed.inputIndexes.length) return gap("estimate-mismatch")
@@ -153,7 +160,7 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
   if (!analyzed && seen.size !== inputCount) return gap("incomplete-estimate")
   return {
     kind: "explain" as const, sampleId, verificationId, analyzed, inputCount,
-    preparationSqlCount, preparationDriverCallCount: measured(sample.preparationDriverCallCount), preparation,
+    preparationSqlCount, preparationDriverCallCount, preparation,
     explainSqlCount, explainDriverCallCount: measured(sample.explainDriverCallCount), plans,
     nodes: nodesOf(targets, analyzed),
   }
