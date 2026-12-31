@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import { align, emptyPage, indexTotals } from "./alignment.js"
-import { existence } from "./exists.js"
+import { existence } from "./predicate.js"
 import { constant, key, member, ordered, select, Statements, typedFunction } from "./group-syntax.js"
 import { check, location } from "./source.js"
 import { arrow, call, literal, method, object, type Reader } from "./syntax.js"

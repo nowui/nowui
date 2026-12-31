@@ -75,9 +75,10 @@ export function ordered(reader: Reader, source: ts.Expression) {
     orderBy.push({ expression: step.args[0]!, direction, span: step.span })
     source = step.receiver
   }
+  const terms = orderBy.reverse()
   return {
-    source,
-    bind: (model: string) => orderBy.toReversed().map(({ expression, direction, span }) =>
+    source, terms,
+    bind: (model: string) => terms.map(({ expression, direction, span }) =>
       ({ field: key(reader, expression, model), direction, span })),
   }
 }

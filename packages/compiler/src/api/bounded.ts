@@ -1,4 +1,5 @@
 import * as ts from "typescript/ast"
+import { aggregate } from "./aggregate.js"
 import { constant, ordered, returned, select, Statements } from "./group-syntax.js"
 import { check, location } from "./source.js"
 import { arrow, method, object, type Reader } from "./syntax.js"
@@ -16,10 +17,16 @@ function readChain(reader: Reader, expression: ts.Expression, input: ts.Identifi
     check(!input, input ?? expression, "全局限量读取尚不支持附加输入，请省略 request")
     const limit = method(end.receiver, "limit", 1)
     const order = ordered(reader, limit.receiver)
-    const { model, row } = select(reader, order.source)
     const count = limit.args[0]!
+    if (invokes(order.source, "groupBy")) {
+      return {
+        kind: "aggregateQuery", ...aggregate(reader, order), execute: end.span,
+        limit: reader.limit(count), limitSpan: location(count),
+      }
+    }
+    const { model, row } = select(reader, order.source)
     return {
-      model, selected: row, orderBy: order.bind(model), execute: end.span,
+      kind: "boundedQuery", model, selected: row, orderBy: order.bind(model), execute: end.span,
       bound: { kind: "limit", limit: reader.limit(count), span: location(count) },
     }
   }
@@ -47,7 +54,7 @@ function readChain(reader: Reader, expression: ts.Expression, input: ts.Identifi
     inputSpan: location(source), span: location(body),
   }
   return {
-    model, selected: row, orderBy: order.bind(model), execute: end.span,
+    kind: "boundedQuery", model, selected: row, orderBy: order.bind(model), execute: end.span,
     bound: { kind: one ? "one" : "keySet", key: condition },
   }
 }
@@ -65,8 +72,7 @@ export function bounded(reader: Reader, body: ts.Block, input: ts.Identifier | u
   return {
     execute,
     action: {
-      kind: "boundedQuery", ...query,
-      response: reader.bindings.local(response), result: name, resultSpan: location(value),
+      ...query, response: reader.bindings.local(response), result: name, resultSpan: location(value),
     },
   }
 }

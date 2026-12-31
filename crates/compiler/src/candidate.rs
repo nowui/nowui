@@ -145,6 +145,9 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
             Action::Query(q) if op.service_calls.is_empty() => {
                 contract::page(plan, op, q, selection)?
             }
+            Action::AggregateQuery(_) => {
+                return Err("分组限量查询尚未核准客户端交付范围".into());
+            }
             Action::Command(nowui_ir::Command {
                 recovery: Some(_), ..
             })

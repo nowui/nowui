@@ -1,8 +1,8 @@
 //! 父页、合计和每组预览必须使用同一关联角色及同一可见子集。
 use crate::{
     Catalog, Result, error,
-    exists::{self, direct},
     input::{self, Computed},
+    predicate::{self, direct},
 };
 use nowui_ir::{
     Aggregate, FieldKind, FieldRef, GroupedQuery, Model, OrderBy, Page, Preview, Projection,
@@ -17,6 +17,15 @@ fn column(model: &Model, source: &input::Column) -> Result<FieldRef> {
         span: source.span.clone(),
     };
     direct(model, &reference)?;
+    Ok(reference)
+}
+
+pub fn sum_column(model: &Model, source: &input::Column) -> Result<FieldRef> {
+    let reference = column(model, source)?;
+    let field = direct(model, &reference)?;
+    if field.kind != FieldKind::Integer || field.nullable {
+        return Err(error(&source.span, "合计仅支持当前模型的非空普通整数列"));
+    }
     Ok(reference)
 }
 
@@ -47,7 +56,7 @@ fn order(model: &Model, terms: &[OrderBy], site: &SourceSpan) -> Result<()> {
 }
 
 fn check_child(parent: &Model, child: &Model, q: &input::GroupedQuery) -> Result<()> {
-    let foreign = exists::check(
+    let foreign = predicate::relation(
         parent,
         child,
         &q.foreign_key,
@@ -62,7 +71,7 @@ fn check_child(parent: &Model, child: &Model, q: &input::GroupedQuery) -> Result
     order(child, &q.preview_order, &q.preview_span)
 }
 
-fn response<'a>(
+pub fn response<'a>(
     catalog: &'a Catalog,
     name: &str,
     span: &SourceSpan,
@@ -152,12 +161,7 @@ pub fn compile(
                         count_name = Some(target.name.clone())
                     }
                     Some(Computed::Sum { column: col }) if sum.is_none() => {
-                        let reference = column(child, col)?;
-                        let field = direct(child, &reference)?;
-                        if field.kind != FieldKind::Integer || field.nullable {
-                            return Err(error(&col.span, "合计仅支持当前子模型的非空整数列"));
-                        }
-                        sum = Some((target.name.clone(), reference));
+                        sum = Some((target.name.clone(), sum_column(child, col)?));
                     }
                     _ => return Err(error(&mapping.span, "计数与合计各需一处 Int64 输出")),
                 }

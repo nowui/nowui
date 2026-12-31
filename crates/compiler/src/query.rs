@@ -3,7 +3,7 @@ use nowui_ir::{
 };
 use std::collections::HashSet;
 
-use crate::{Catalog, Result, error, exists, field, input};
+use crate::{Catalog, Result, error, field, input, predicate};
 
 /// 投影、筛选和排序逐次校验。同名外键不能跨模型借用。
 fn resolve<'a>(
@@ -186,7 +186,7 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
     let mut count = filters.len();
     for group in &query.exists {
         let child = catalog.model(&group.foreign_key.model, &group.foreign_key.span)?;
-        exists::check(
+        predicate::relation(
             model,
             child,
             &group.foreign_key,

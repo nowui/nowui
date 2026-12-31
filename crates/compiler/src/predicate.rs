@@ -1,4 +1,4 @@
-//! 一次 whereExists 的所有条件必须指向同一子模型的同一行。
+//! 同一个筛选函数的条件必须引用当前模型的同一行。
 use crate::{Result, error, field};
 use nowui_ir::{
     Comparison, Condition, Field, FieldKind, FieldRef, MAX_SAFE_INTEGER, Model, PredicateValue,
@@ -12,7 +12,7 @@ pub fn direct<'a>(model: &'a Model, source: &FieldRef) -> Result<&'a Field> {
     field(model, &source.field, &source.span)
 }
 
-pub fn check<'a>(
+pub fn relation<'a>(
     parent: &Model,
     child: &'a Model,
     foreign_key: &FieldRef,
@@ -29,11 +29,16 @@ pub fn check<'a>(
             "关联存在条件需要指向父模型的非空外键",
         ));
     }
+    check(child, conditions, span)?;
+    Ok(foreign)
+}
+
+pub fn check(model: &Model, conditions: &[Condition], span: &SourceSpan) -> Result<()> {
     if !(1..=64).contains(&conditions.len()) {
-        return Err(error(span, "关联存在条件需要 1 至 64 项可验证的子项条件"));
+        return Err(error(span, "筛选函数需要 1 至 64 项可验证的条件"));
     }
     for term in conditions {
-        let field = direct(child, &term.field)?;
+        let field = direct(model, &term.field)?;
         let supported = match (field.kind, term.comparison, term.value) {
             (FieldKind::Boolean, Comparison::Equal, PredicateValue::Boolean(_)) => true,
             (
@@ -50,5 +55,5 @@ pub fn check<'a>(
             ));
         }
     }
-    Ok(foreign)
+    Ok(())
 }
