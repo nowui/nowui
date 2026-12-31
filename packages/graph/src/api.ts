@@ -6,7 +6,7 @@ import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import type { KeyGroup } from "./keys.js"
 import { maxRoots, page, spanKey, type Page } from "./locations.js"
-import { model, operation, required, type ApiUse, type FieldOrigin, type OperationOrigin } from "./operation.js"
+import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type OperationOrigin } from "./operation.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
 import { collectRecords, execution } from "./trace.js"
 
@@ -20,7 +20,7 @@ export interface ApiQuery {
     | { operationId: string; sampleId: string; verificationId: string }
     | { serviceId: string }
     | { moduleId: string }
-    | { modelId: string; fieldId?: string; verificationId?: string }
+    | { modelId: string; fieldId?: string; enumKey?: string; verificationId?: string }
     | { span: SourceSpan }
   ) & { offset?: string })[]
 }
@@ -32,6 +32,7 @@ type Site =
   | { role: "application"; id: string; span: SourceSpan }
   | { role: "model"; declaration: OperationOrigin["model"] }
   | { role: "field"; declaration: FieldOrigin }
+  | { role: "enumValue"; declaration: EnumValue }
   | { role: "foreignKey"; from: FieldOrigin; to: FieldOrigin }
   | { role: "keyGroup"; group: KeyGroup; memberIndex?: number }
   | { role: "keyPredicate"; group: Extract<KeyGroup, { kind: "partialUnique" }> }
@@ -63,7 +64,7 @@ type ApiResult =
   | (Page & { kind: "module"; module: Membership["group"]["module"]; sites: AssemblySite[] })
   | (Page & { kind: "sites"; sites: Site[] })
   | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; keyGroups: KeyGroup[];
-      protection: Verification })
+      enumValues?: EnumValue[]; protection: Verification })
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
@@ -109,6 +110,9 @@ export class ApiGraph {
         if (fieldIds.has(field.id)) throw new Error("不同模型不能共用持久字段身份")
         fieldIds.add(field.id)
         this.#bind({ role: "field", declaration: field }, field.span)
+        for (const member of entry.details.get(field.id)?.enumValues?.values() ?? []) {
+          this.#bind({ role: "enumValue", declaration: member }, member.span)
+        }
       }
       for (const group of entry.keyGroups) {
         this.#bind({ role: "keyGroup", group }, group.span)
@@ -251,6 +255,9 @@ export class ApiGraph {
         if (keys.filter(key => key in root).length !== 1) throw new Error("请指定一个操作、Service、模型、包或源码位置")
         if ("traceId" in root && !("operationId" in root)) throw new Error("核对追踪号需要根操作身份")
         if ("fieldId" in root && !("modelId" in root)) throw new Error("字段查询需要所属模型身份")
+        if ("enumKey" in root && (!("fieldId" in root) || !root.fieldId || typeof root.enumKey !== "string")) {
+          throw new Error("枚举查询需要所属模型、字段身份和文本键")
+        }
         if ("sampleId" in root) {
           if (!("operationId" in root) || "traceId" in root || "inputPath" in root) {
             throw new Error("独立采样需要根操作，不能同时指定请求追踪号或原项")
@@ -281,21 +288,23 @@ export class ApiGraph {
       if ("modelId" in root) {
         const entry = this.#models.get(text(root.modelId))
         if (!entry) return { kind: "gap" as const, reason: "model-not-found" }
-        const field = root.fieldId === undefined ? undefined : entry.byId.get(text(root.fieldId))
-        if (root.fieldId !== undefined && !field) return { kind: "gap", reason: "field-not-found" }
-        const fields = field ? [field] : [...entry.fields.values()]
-        const groups = field ? entry.keyGroups.filter(group =>
-          group.fields.some(member => member.field === field) ||
-          group.kind === "partialUnique" && group.predicate.field === field) : entry.keyGroups
+        const details = root.fieldId === undefined ? undefined : entry.details.get(text(root.fieldId))
+        if (root.fieldId !== undefined && !details) return { kind: "gap", reason: "field-not-found" }
+        // 值域是声明依据，按字段独立定位，不把全部合法键复制到每个投影或执行记录。
+        const member = root.enumKey === undefined ? undefined : details?.enumValues?.get(root.enumKey)
+        if (root.enumKey !== undefined && !member) return { kind: "gap", reason: "enum-key-not-found" }
+        const items = member ? [member.field, member] : details?.items ?? [...entry.fields.values(), ...entry.keyGroups]
         const id = root.verificationId
         const verified = id ? protection(buildId, targetDigest, id, checks.get(id), [entry])
           : { kind: "gap" as const, reason: "static-only" }
-        const part = verifiedPage([...fields, ...groups], root.offset,
-          [revision, buildId, "model", root.modelId, root.fieldId, id, targetDigest], verified, events)
+        const basis = [revision, buildId, "model", root.modelId, root.fieldId, id, targetDigest]
+        if (member) basis.push(member.key)
+        const part = verifiedPage(items, root.offset, basis, verified, events)
         if (!part) return stale
         return { kind: "model" as const, origin: entry.origin,
           fields: part.items.filter(item => "column" in item),
           keyGroups: part.items.filter(item => "fields" in item),
+          ...(details?.enumValues && { enumValues: part.items.filter(item => "key" in item) }),
           protection: part.protection, ...part.next }
       }
       if ("moduleId" in root) {
