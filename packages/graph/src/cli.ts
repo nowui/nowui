@@ -9,7 +9,7 @@ const usage = [
   "nowui lint --tsconfig <文件> --entry <入口> --revision <版本> [--edits <草稿 JSON>]",
   "nowui lint --api --tsconfig <文件> --entry <入口>",
   "nowui graph --facts <SourceFacts 文件> --query <JSON>",
-  "nowui graph --plan <ApiPlan 文件> [--traces <服务端 JSONL>] --query <JSON>",
+  "nowui graph --plan <ApiPlan 文件> [--traces <服务端 JSONL>] [--reports <核对报告 JSONL>] --query <JSON>",
 ]
 
 function required(value: string | undefined, name: string): string {
@@ -83,7 +83,7 @@ async function graph(args: string[]) {
     args,
     options: {
       facts: { type: "string" }, plan: { type: "string" },
-      traces: { type: "string" }, query: { type: "string" },
+      traces: { type: "string" }, reports: { type: "string" }, query: { type: "string" },
     },
   })
   const input = required(values.query, "query")
@@ -93,14 +93,15 @@ async function graph(args: string[]) {
     if (values.facts) throw new Error("请仅选用一种编译产物")
     const index = new ApiGraph(parseJson(await readArtifact(values.plan)))
     const logs = values.traces ? await readArtifact(values.traces) : ""
-    return index.query(query, traceRecords(logs))
+    const reports = values.reports ? await readArtifact(values.reports) : ""
+    return index.query(query, records(logs), records(reports))
   }
-  if (values.traces) throw new Error("查询执行记录需要 --plan")
+  if (values.traces || values.reports) throw new Error("查询执行记录或核对报告需要 --plan")
   const facts = parseJson(await readArtifact(required(values.facts, "facts")))
   return new SourceGraph(facts).query(query)
 }
 
-function* traceRecords(logs: string) {
+function* records(logs: string) {
   for (const line of logs.matchAll(/[^\r\n]+/g)) yield parseJson(line[0])
 }
 

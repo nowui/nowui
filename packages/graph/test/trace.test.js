@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { collectTraces, execution } from "../dist/trace.js"
+import { protection } from "../dist/protection.js"
+import { collectRecords, execution } from "../dist/trace.js"
 
 // 仅验证记录核对规则。合成反例不能作为数据库执行或性能证据。
 const target = {
@@ -41,6 +42,31 @@ test("记录缺失、版本错配、次数不符和同一追踪号冲突都不�
   assert.equal(execution(target, "new", rollback).reason, "trace-mismatch")
   const bad = { ...rollback, sqlCount: 1 }
   assert.equal(execution(target, "build", bad).reason, "sql-count-mismatch")
-  const traces = collectTraces(new Set(["attempt"]), [rollback, bad])
+  const traces = collectRecords("traceId", new Set(["attempt"]), [rollback, bad])
   assert.equal(execution(target, "build", traces.get("attempt")).reason, "conflicting-trace")
+})
+
+test("同次核对分别检查目标、物理映射、写入与存量，未执行不能断言已放行", () => {
+  const model = { origin: { id: "model", table: "t" }, fields: new Map([["x", { id: "field", column: "x" }]]) }
+  const item = {
+    modelId: "model", table: "t", fields: { field: "x" }, newWritesProtected: true,
+    existingRowsValidated: true, differences: [],
+  }
+  const report = {
+    verificationId: "check", buildId: "build", targetDigest: "db", checkedAt: "then", snapshot: "s",
+    models: [item], blockedOperations: [],
+  }
+  const inspect = (change, sqlCount = 0) => protection("build", "db", "check", { ...report, ...change },
+    [model], { operationId: "op", sqlCount })
+  assert.equal(inspect({}).admission, "unconfirmed")
+  assert.equal(inspect({ verificationId: "next" }).reason, "report-mismatch")
+  assert.equal(inspect({ targetDigest: "other" }).reason, "target-mismatch")
+  assert.equal(inspect({ models: [{ ...item, fields: { another: "x" } }] }).reason, "column-mismatch")
+  const blocked = {
+    blockedOperations: ["op"],
+    models: [{ ...item, existingRowsValidated: false, differences: ["存量未验证"] }],
+  }
+  assert.equal(inspect(blocked).admission, "blocked")
+  assert.equal(inspect(blocked).models[0].newWritesProtected, true)
+  assert.equal(inspect(blocked, 1).reason, "admission-conflict")
 })

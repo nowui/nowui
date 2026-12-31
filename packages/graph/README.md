@@ -43,6 +43,23 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - `execution` 按构建、操作和追踪号核对。statements 的 paths 对应 uses 的 path。inputIndexes 是本次请求的原项下标，matchedIndexes 是核对成功的原项。回滚时即使命中也不能算提交。unknown 仍需核对。sqlCount 只计交给驱动的顶层业务 SQL，库内工作、事务控制和网络往返不在此范围。
 - 反查源码时，把起点换成 `{"span":{"file":"src/main.ts","start":20,"end":24}}`。用同版原文和项目相对路径，按 UTF-16 码元左闭右开定位。没有对应源码时只交付位置，不能借当前文件还原旧代码。
 
+## 核对数据库保护
+
+从获准核对的目标部署记录取 `targetDigest`，提供同版执行记录和运行时输出的核对报告。每行一份 JSON，不混入普通服务日志。
+
+```sh
+node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --reports reports.jsonl \
+  --query '{"revision":"输入版本","buildId":"构建标识","targetDigest":"预期目标摘要","roots":[{"operationId":"操作身份","traceId":"追踪号"},{"modelId":"模型身份","verificationId":"核对标识"}]}'
+```
+
+操作只采用对应追踪号携带的 verificationId，再核对目标、构建、模型、表和每列身份。模型起点可单独查该次快照，不推断请求执行。省略核对标识时仅给出静态模型及字段声明。
+
+- `protection` 分开列出新写入保护、存量验证和差异。报告的 snapshot 和 checkedAt 属于数据库准入核对，不能当作业务查询快照或当前保护状态。
+- `admission` 取值为 executed 时有同次业务 SQL 证据。blocked 表示报告已阻断该操作。报告未阻断但请求未发出 SQL 时为 unconfirmed，不能排除复核连接失效或过期。单查报告时为 snapshot-only。
+- 未提供目标、构建不符、列映射不符、报告冲突或缺失均返回缺口。不按时间邻近或相同表名补证。
+
+## 普通源码与查询限额
+
 普通源码查询使用 `graph --facts facts.json --query '{"revision":"输入版本","roots":[{"id":"快照内声明标识"}]}'`。facts.json 取自 `Compiler.analyze` 的 facts，也支持上面的 span 起点。快照内标识不能跨版本使用。
 
 一次提交 1 到 32 个起点，每项最多返回 32 个位置或使用点。原起点带上 `offset` 为返回的 `nextOffset` 即可继续，保持版本和证据不变。查询 JSON 上限 256 KiB，每个本地证据文件上限 16 MiB。未找到、版本不符及证据冲突分别返回缺口。空页只能说明已提供范围内的查询结果。
