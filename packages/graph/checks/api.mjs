@@ -48,6 +48,26 @@ test("从操作查到应用、集合和跨包导入，停用只留下声明", ()
   }
 })
 
+test("从分组结果和预览取值位置反查共享条件、分组键、汇总与稳定排序", () => {
+  const plan = compile(sample)
+  const operation = plan.operations.find(op => op.action.kind === "groupedQuery")
+  const { sites, conditions, preview, aggregate } = operation.action
+  const [op, result, lookup] = query(plan, { operationId: operation.id }, { span: sites.result },
+    { span: sites.lookupPreview }).results
+  assert.equal(op.grouped.preview.limit, preview.limit)
+  assert.equal(op.grouped.aggregate.sumName, aggregate.sumName)
+  assert.deepEqual(op.uses.filter(use => use.role === "filter").map(use => use.value), conditions.map(c => c.value))
+  for (const position of [result, lookup]) {
+    const uses = position.sites.filter(site => site.role === "use").map(site => site.use)
+    assert.deepEqual(uses.filter(use => use.role === "filter").map(use => use.span), conditions.map(c => c.span))
+    assert.deepEqual(uses.filter(use => use.role === "order" && use.stages.includes("groupPreview"))
+      .map(use => use.reference), preview.orderBy.map(order => order.field.span))
+  }
+  assert.deepEqual(op.uses.filter(use => use.role === "aggregate").map(use => use.reference),
+    [aggregate.key.span, aggregate.sum.span])
+  assert.equal(op.execution.reason, "no-trace-requested")
+})
+
 test("同名模块改换身份后撤下旧绑定，重复选用的草稿精确指向第二处引用", async () => {
   const baseline = compile(sample)
   await using copy = await mkdtempDisposable(join(target, "graph-"))

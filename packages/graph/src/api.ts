@@ -1,7 +1,9 @@
-import type { Declaration, SourceSpan } from "@nowui/compiler"
+import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, type AssemblySite } from "./assembly.js"
-import { count, flag, list, location, record, text } from "./evidence.js"
+import { count, list, record, text } from "./evidence.js"
+import { consumers } from "./grouped.js"
 import { maxRoots, page, spanKey } from "./locations.js"
+import { model, operation, required, type ApiUse, type FieldOrigin, type OperationOrigin } from "./operation.js"
 import { protection } from "./protection.js"
 import { collectRecords, execution } from "./trace.js"
 
@@ -17,37 +19,6 @@ export interface ApiQuery {
   ) & { offset?: number })[]
 }
 
-interface FieldOrigin extends Declaration {
-  moduleId: string
-  modelId: string
-  model: string
-  column: string
-  kind: string
-  nullable: boolean
-  references: string | null
-}
-
-interface OperationOrigin extends Declaration {
-  moduleId: string
-  kind: "query" | "command"
-  model: Declaration & { moduleId: string; table: string }
-  execute: SourceSpan
-}
-
-/** 每条关系指向本次 IR 的使用位置，权限用途只描述执行所需的条件。 */
-export interface ApiUse {
-  role: "read" | "filter" | "order" | "write" | "key" | "version"
-  path: string
-  span: SourceSpan
-  field: FieldOrigin
-  reference?: SourceSpan
-  join?: { from: FieldOrigin; to: FieldOrigin }
-  input?: { name: string; span: SourceSpan }
-  output?: string
-  operator?: string
-  direction?: string
-}
-
 type Site =
   | AssemblySite
   | { role: "application"; id: string; span: SourceSpan }
@@ -55,96 +26,7 @@ type Site =
   | { role: "field"; declaration: FieldOrigin }
   | { role: "operation" | "execute" | "source" | "page" | "batch"; operation: OperationOrigin }
   | { role: "use"; operation: OperationOrigin; use: ApiUse }
-
-function declaration(value: Record<string, unknown>): Declaration {
-  return { id: text(value.id), name: text(value.name), span: location(value.span) }
-}
-
-function input(value: Record<string, unknown>) {
-  return { name: text(value.input), span: location(value.inputSpan) }
-}
-
-function model(value: Record<string, unknown>) {
-  const origin = { ...declaration(value), moduleId: text(value.moduleId), table: text(value.table) }
-  const fields = new Map<string, FieldOrigin>()
-  let key: FieldOrigin | undefined
-  for (const item of list(value.fields)) {
-    const data = record(item)
-    const field = {
-      ...declaration(data), moduleId: origin.moduleId, modelId: origin.id, model: origin.name,
-      column: text(data.column), kind: text(data.kind), nullable: flag(data.nullable),
-      references: data.references === null ? null : text(data.references),
-    }
-    if (fields.has(field.name)) throw new Error("模型中的字段名重复")
-    fields.set(field.name, field)
-    if (data.kind === "primaryKey") key = field
-  }
-  return { origin, fields, key }
-}
-
-function required<T>(value: T | undefined): T {
-  if (!value) throw new Error("当前计划无法定位所引用的模型或字段")
-  return value
-}
-
-function operation(value: Record<string, unknown>, models: Map<string, ReturnType<typeof model>>) {
-  const action = record(value.action)
-  const base = required(models.get(text(action.model)))
-  const kind = action.kind
-  if (kind !== "query" && kind !== "command") throw new Error("无法解释此操作种类")
-  const origin: OperationOrigin = {
-    ...declaration(value), moduleId: text(value.moduleId), kind, model: base.origin, execute: location(value.execute),
-  }
-  const uses: ApiUse[] = []
-  if (kind === "command") {
-    function assign(raw: unknown, role: "key" | "version" | "write", path: string) {
-      const item = record(raw)
-      uses.push({
-        role, path, span: location(item.span), input: input(item),
-        field: required(base.fields.get(text(item.field))),
-      })
-    }
-    assign(action.key, "key", "action.key")
-    assign(action.version, "version", "action.version")
-    list(action.set).forEach((item, i) => assign(item, "write", `action.set[${i}]`))
-    const batch = {
-      span: location(action.span), items: text(action.items), minItems: count(action.minItems),
-      maxItems: count(action.maxItems), recovery: text(action.recovery),
-    }
-    return { origin, uses, batch }
-  }
-
-  // 展示、按需筛选和排序各保留一次使用，关联两侧的键都需要 join 权限。
-  function read(raw: unknown, role: "read" | "filter" | "order", path: string) {
-    const item = record(raw)
-    const ref = record(item.field)
-    const target = required(models.get(text(ref.model)))
-    const use: ApiUse = {
-      role, path, span: location(item.span), reference: location(ref.span),
-      field: required(target.fields.get(text(ref.field))),
-    }
-    if (ref.via != null) {
-      use.join = { from: required(base.fields.get(text(ref.via))), to: required(target.key) }
-      if (use.join.from.references !== target.origin.name) throw new Error("关联目标与外键引用不符")
-    } else if (target !== base) throw new Error("跨模型读取缺少关联依据")
-    if (role === "read") use.output = text(item.name)
-    if (role === "filter") {
-      use.input = input(item)
-      use.operator = text(item.operator)
-    }
-    if (role === "order") use.direction = text(item.direction)
-    uses.push(use)
-  }
-  list(action.projection).forEach((item, i) => read(item, "read", `action.projection[${i}]`))
-  list(action.filters).forEach((item, i) => read(item, "filter", `action.filters[${i}]`))
-  list(action.orderBy).forEach((item, i) => read(item, "order", `action.orderBy[${i}]`))
-  const pagination = record(action.page)
-  const paging = {
-    span: location(pagination.span), defaultPageSize: count(pagination.defaultPageSize),
-    maxPageSize: count(pagination.maxPageSize),
-  }
-  return { origin, uses, paging }
-}
+  | { role: "groupStep"; operation: OperationOrigin; step: string }
 
 /** 一份已获准读取的 ApiPlan 对应一个索引。无需加载业务代码或访问数据库。 */
 export class ApiGraph {
@@ -204,9 +86,20 @@ export class ApiGraph {
       this.#bind({ role: "source", operation: op }, op.model.span)
       if (entry.paging) this.#bind({ role: "page", operation: op }, entry.paging.span)
       if (entry.batch) this.#bind({ role: "batch", operation: op }, entry.batch.span)
+      const group = "grouped" in entry ? entry.grouped : undefined
+      if (group) {
+        const { child, aggregate, preview, sites } = group
+        this.#bind({ role: "source", operation: op }, child.span)
+        this.#bind({ role: "groupStep", operation: op, step: "aggregate" }, aggregate.span)
+        this.#bind({ role: "groupStep", operation: op, step: "preview" }, preview.span)
+        for (const [step, span] of Object.entries(sites)) {
+          this.#bind({ role: "groupStep", operation: op, step }, span)
+        }
+      }
       for (const use of entry.uses) {
         this.#bind({ role: "use", operation: op, use }, use.span, use.field.span,
-          use.reference, use.input?.span, use.join?.from.span, use.join?.to.span)
+          use.reference, use.input?.span, use.join?.from.span, use.join?.to.span,
+          ...(group ? consumers(group, use) : []))
       }
     }
     for (const { group, member } of this.#assembly.members.values()) {

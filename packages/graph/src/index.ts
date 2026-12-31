@@ -134,4 +134,5 @@ export class SourceGraph {
   }
 }
 
-export { ApiGraph, type ApiQuery, type ApiUse } from "./api.js"
+export { ApiGraph, type ApiQuery } from "./api.js"
+export type { ApiUse } from "./operation.js"
