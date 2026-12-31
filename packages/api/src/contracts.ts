@@ -24,6 +24,8 @@ type RequiredFields = Readonly<Record<string, Column<unknown>>>
 
 export function Model<F extends RequiredFields>(fields: F) {
   if (Object.hasOwn(fields, "version")) throw new TypeError("不能覆盖系统版本字段")
+  const keys = Object.values(fields).filter(field => field.rule.kind === "primaryKey")
+  if (keys.length !== 1) throw new TypeError("模型必须声明一个主键")
   return define("model", { ...fields, version })
 }
 

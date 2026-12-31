@@ -12,7 +12,7 @@ interface Selection<Row, Output> {
 // 直接映射的可选列读出时可能为 undefined。编译器检查来源和实际缺项。
 type Changes<M extends Model> = {
   [K in keyof InstanceType<M> & keyof M["fields"] as
-    M["fields"][K]["rule"]["kind"] extends "primaryKey" | "version" ? never : K]?:
+    M["fields"][K]["rule"]["kind"] extends "primaryKey" | "version" | "reference" ? never : K]?:
       InstanceType<M>[K] | undefined
 }
 

@@ -1,4 +1,5 @@
 import type { Contract, Page } from "./contracts.js"
+import { encodeInput } from "./input.js"
 
 type PageRequest = Contract<"pageRequest">
 type Request = Contract<"request">
@@ -10,7 +11,12 @@ function query<Input extends PageRequest, Row extends Response>(definition: {
   execute(input: InstanceType<Input>): Page<InstanceType<Row>>
 }) {
   const { request, response } = definition
-  return Object.freeze({ kind: "query" as const, request, response })
+  return Object.freeze({
+    kind: "query" as const, request, response,
+    encodeInput(input: PageInput<InstanceType<Input>>) {
+      return encodeInput(request, input)
+    }
+  })
 }
 
 function command<Input extends Request>(definition: {
@@ -19,7 +25,12 @@ function command<Input extends Request>(definition: {
   execute(input: InstanceType<Input>): undefined
 }) {
   const { request, recovery } = definition
-  return Object.freeze({ kind: "command" as const, request, recovery })
+  return Object.freeze({
+    kind: "command" as const, request, recovery,
+    encodeInput(input: InstanceType<Input>) {
+      return encodeInput(request, input)
+    }
+  })
 }
 
 export const api = Object.freeze({ query, command })

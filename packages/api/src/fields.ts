@@ -4,7 +4,7 @@ type Rule =
   | { kind: "primaryKey" }
   | { kind: "version" }
   | { kind: "reference", target: () => Contract<"model"> }
-  | { kind: "text", maxLength: number, nullable?: boolean, default?: string | null }
+  | { kind: "text", maxLength: number, nullable?: boolean, default?: null }
   | { kind: "integer", min?: number }
   | { kind: "boolean", default?: boolean }
   | { kind: "array", item: Contract<"request">, minItems: number, maxItems: number }
@@ -55,7 +55,7 @@ export const Field = Object.freeze({
   text<N extends boolean = false>(options: {
     maxLength: number
     nullable?: N
-    default?: string | (N extends true ? null : never)
+    default?: N extends true ? null : never
   }) {
     if (!Number.isSafeInteger(options.maxLength) || options.maxLength < 1) {
       throw new RangeError("文本长度上限必须是正的安全整数")
@@ -76,7 +76,7 @@ export const Field = Object.freeze({
   },
 
   array<Item extends Contract<"request">>(
-    item: Item, { minItems = 0, maxItems = maxBatchItems } = {}
+    item: Item, { minItems = 0, maxItems = maxBatchItems }: { minItems?: number, maxItems?: number } = {}
   ) {
     if (!Number.isSafeInteger(minItems) || !Number.isSafeInteger(maxItems) ||
         minItems < 0 || minItems > maxItems || maxItems > maxBatchItems) {
