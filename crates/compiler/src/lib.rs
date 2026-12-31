@@ -1,4 +1,5 @@
 mod assembly;
+mod bounded;
 mod command;
 mod create;
 pub mod diagnostic;

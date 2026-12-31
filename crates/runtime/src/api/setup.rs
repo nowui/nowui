@@ -4,8 +4,8 @@ use super::{
     input, model, primary_key,
 };
 use nowui_ir::{
-    Action, ApiPlan, Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Page, Projection,
-    quote_identifier as quote,
+    Action, ApiPlan, BoundedQuery, Field, FieldDefault, FieldKind, MAX_SAFE_INTEGER, Model, Page,
+    Projection, ReadBound, quote_identifier as quote,
 };
 use serde_json::{Value, value::RawValue};
 use std::collections::HashSet;
@@ -27,6 +27,61 @@ fn valid_projection(fields: &[Projection], extra: &[&str]) -> bool {
             .map(|p| p.name.as_str())
             .chain(extra.iter().copied())
             .all(|name| valid_name(name) && names.insert(name))
+}
+
+fn validate_bound(plan: &ApiPlan, query: &BoundedQuery) -> Result<()> {
+    let table = model(plan, &query.model)?;
+    let pk = primary_key(table)?;
+    if !valid_name(&query.result)
+        || !valid_projection(&query.projection, &[])
+        || query.order_by.len() > 32
+    {
+        return Err(Error::Plan);
+    }
+    for reference in query
+        .projection
+        .iter()
+        .map(|p| &p.field)
+        .chain(query.order_by.iter().map(|o| &o.field))
+    {
+        if reference.model != table.name || reference.via.is_some() {
+            return Err(Error::Plan);
+        }
+        super::field(table, &reference.field)?;
+    }
+    let last = query.order_by.last();
+    if last.is_some_and(|term| term.field.field != pk.name) {
+        return Err(Error::Plan);
+    }
+    let capacity = |required| {
+        query
+            .result_max_items
+            .is_some_and(|n| (required..=input::MAX_ITEMS as u32).contains(&n))
+    };
+    let valid = match &query.bound {
+        ReadBound::One { key } => {
+            key.field == pk.name
+                && valid_name(&key.input)
+                && last.is_none()
+                && query.result_max_items.is_none()
+        }
+        ReadBound::KeySet {
+            key,
+            min_items,
+            max_items,
+        } => {
+            key.field == pk.name
+                && valid_name(&key.input)
+                && *max_items > 0
+                && min_items <= max_items
+                && capacity(*max_items)
+        }
+        ReadBound::Limit { limit, .. } => last.is_some() && *limit > 0 && capacity(*limit),
+    };
+    if !valid {
+        return Err(Error::Plan);
+    }
+    Ok(())
 }
 
 pub fn validate(plan: &ApiPlan) -> Result<()> {
@@ -71,6 +126,7 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
             return Err(Error::Plan);
         }
         match &op.action {
+            Action::BoundedQuery(q) => validate_bound(plan, q)?,
             Action::Query(q) => {
                 if !valid_page(&q.page)
                     || !valid_projection(&q.projection, &[])

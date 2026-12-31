@@ -61,6 +61,7 @@ pub struct Parameter {
     pub name: String,
     pub span: SourceSpan,
     pub array: Option<Array>,
+    pub keys: Option<KeyArray>,
     pub source: Option<Column>,
     pub computed: Option<Computed>,
     #[serde(default)]
@@ -74,7 +75,15 @@ pub enum Computed {
     Boolean,
     Count,
     Sum { column: Column },
-    Preview { row: String, limit: u32 },
+    NullableObject { row: String },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyArray {
+    pub column: Column,
+    pub min_items: u32,
+    pub max_items: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -110,10 +119,31 @@ pub struct Operation {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
     Query(Query),
+    BoundedQuery(Box<BoundedQuery>),
     GroupedQuery(Box<GroupedQuery>),
     Command(Command),
     Create(Box<Create>),
     Delete(Delete),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoundedQuery {
+    pub model: String,
+    pub selected: String,
+    pub order_by: Vec<OrderBy>,
+    pub bound: ReadBound,
+    pub response: String,
+    pub result: String,
+    pub result_span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ReadBound {
+    One { key: Assignment },
+    KeySet { key: Assignment },
+    Limit { limit: u32, span: SourceSpan },
 }
 
 #[derive(Deserialize)]

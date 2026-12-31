@@ -16,7 +16,7 @@ export interface FieldOrigin extends Declaration {
 
 export interface OperationOrigin extends Declaration {
   moduleId: string
-  kind: "query" | "groupedQuery" | "command" | "create" | "delete"
+  kind: "query" | "boundedQuery" | "groupedQuery" | "command" | "create" | "delete"
   model: Declaration & { moduleId: string; table: string }
   execute: SourceSpan
 }
@@ -45,6 +45,33 @@ function declaration(value: Record<string, unknown>): Declaration {
 
 function input(value: Record<string, unknown>) {
   return { name: text(value.input), span: location(value.inputSpan) }
+}
+
+function paging(raw: unknown) {
+  const page = record(raw)
+  return {
+    span: location(page.span), defaultPageSize: count(page.defaultPageSize),
+    maxPageSize: count(page.maxPageSize),
+  }
+}
+
+// 唯一性来自主键条件。即使 limit 为 1，返回的仍是列表。
+function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[]) {
+  const bound = record(raw)
+  if (bound.kind === "limit") {
+    return { kind: "limit" as const, limit: count(bound.limit), span: location(bound.span) }
+  }
+  if (bound.kind !== "one" && bound.kind !== "keySet") throw new Error("无法定位查询的读取范围")
+  const key = record(bound.key)
+  const field = required(base.key)
+  if (field.name !== key.field) throw new Error("有界查询的条件未指向当前模型主键")
+  const span = location(key.span)
+  uses.push({
+    role: "filter", path: "action.bound.key", field, span, input: input(key),
+    operator: bound.kind === "one" ? "equal" : "includes",
+  })
+  if (bound.kind === "one") return { kind: "one" as const, span }
+  return { kind: "keySet" as const, span, minItems: count(bound.minItems), maxItems: count(bound.maxItems) }
 }
 
 export function model(value: Record<string, unknown>) {
@@ -76,7 +103,8 @@ export function required<T>(value: T | undefined): T {
 export function operation(value: Record<string, unknown>, models: Map<string, ReturnType<typeof model>>) {
   const action = record(value.action)
   const kind = action.kind
-  if (kind !== "query" && kind !== "groupedQuery" && kind !== "command" && kind !== "create" && kind !== "delete") {
+  if (kind !== "query" && kind !== "boundedQuery" && kind !== "groupedQuery" &&
+    kind !== "command" && kind !== "create" && kind !== "delete") {
     throw new Error("无法解释此操作种类")
   }
   const base = required(models.get(text(kind === "create" ? record(action.parent).model : action.model)))
@@ -106,14 +134,9 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     return { origin, uses, batch }
   }
 
-  const pagination = record(action.page)
-  const paging = {
-    span: location(pagination.span), defaultPageSize: count(pagination.defaultPageSize),
-    maxPageSize: count(pagination.maxPageSize),
-  }
   if (kind === "groupedQuery") {
     const child = required(models.get(text(action.childModel)))
-    return { origin, paging, ...grouped(action, base, child) }
+    return { origin, paging: paging(action.page), ...grouped(action, base, child) }
   }
 
   // 展示、按需筛选和排序各保留一次使用，关联两侧的键都需要 join 权限。
@@ -126,6 +149,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
       field: required(target.fields.get(text(ref.field))),
     }
     if (ref.via != null) {
+      if (kind === "boundedQuery") throw new Error("有界查询的投影和排序需要当前模型的直接字段")
       use.join = { from: required(base.fields.get(text(ref.via))), to: required(target.key) }
       if (use.join.from.references !== target.origin.name) throw new Error("关联目标与外键引用不符")
     } else if (target !== base) throw new Error("跨模型读取缺少关联依据")
@@ -138,7 +162,15 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     uses.push(use)
   }
   list(action.projection).forEach((item, i) => read(item, "read", `action.projection[${i}]`))
-  list(action.filters).forEach((item, i) => read(item, "filter", `action.filters[${i}]`))
+  if (kind === "query") list(action.filters).forEach((item, i) => read(item, "filter", `action.filters[${i}]`))
   list(action.orderBy).forEach((item, i) => read(item, "order", `action.orderBy[${i}]`))
-  return { origin, uses, paging }
+  if (kind === "boundedQuery") {
+    const bounded = {
+      bound: readBound(action.bound, base, uses),
+      result: text(action.result), resultSpan: location(action.resultSpan),
+      resultMaxItems: action.resultMaxItems === null ? null : count(action.resultMaxItems),
+    }
+    return { origin, uses, bounded }
+  }
+  return { origin, uses, paging: paging(action.page) }
 }

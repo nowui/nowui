@@ -81,6 +81,22 @@ target/debug/nowui-compiler diff previous.json candidate.json --evidence evidenc
 
 `blocked` 表示存在 `blockers`。已有数据却缺账本会报告 `existingDataWithoutLedger`，禁止自动建立基线。部署快照不能补齐账本。即使输入一致，`reviewRequired` 仍需独立授权的执行器按 `executorChecks` 加锁、核对原件和实际目录，验证并发回填、切换和恢复条件。编译器不执行 DDL，不授予清退或回退权限。
 
+## 单独核对有界读取
+
+```sh
+target/debug/nowui-compiler ../nowui-test/apps/reads/tsconfig.json src/main.ts
+```
+
+从 `db.select(Row).from(Item)` 开始，在一条链内完成读取。用 `const` 接收结果并直接返回对应的响应字段。当前只支持单模型直接投影。计划在 `boundedQuery.bound` 中记录选择依据，`resultMaxItems` 单独表示响应数组容量。
+
+| 读取方式 | 编译检查与结果 |
+| --- | --- |
+| `.where(row => row.itemId === input.itemId).one()` | 请求键与行键必须来自同一完整主键。响应字段用 `Field.object(Row, { nullable: true })`。未命中返回 `null`，多行须报错 |
+| `.where(row => input.ids.includes(row.itemId)).list()` | `ids` 用 `Field.array(Item.fields.itemId, { maxItems: 100 })` 声明。空集匹配零行，重复键不扩行。仅限制外键无法证明明细有界 |
+| `.orderBy(row => row.quantity, "desc").orderBy(row => row.itemId, "asc").limit(10).list()` | 省略 `request` 并使用 `execute()`。全局上限为 1 至 100 的整数常量，末项必须是主键。`limit(1)` 仍返回列表 |
+
+列表字段用 `Field.array(Row)`，必须允许空集，容量须覆盖声明的最大结果。显式声明排序时须用主键收尾。授权范围、多行冲突及实际数据库读取由运行时核验。
+
 ## 分组查询支持范围
 
 游标查询按父模型主键排序。一个具名函数用同一子项的布尔相等、整数相等或大于条件做筛选，可用 `&&` 连接。父页按关联存在入选，空页直接返回。汇总和预览复用同一页内键集合和原筛选函数。子项排序以主键收尾，`takePer` 与响应数组的上限必须相同，范围为 1 至 100。

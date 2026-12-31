@@ -24,7 +24,7 @@ type Site =
   | { role: "application"; id: string; span: SourceSpan }
   | { role: "model"; declaration: OperationOrigin["model"] }
   | { role: "field"; declaration: FieldOrigin }
-  | { role: "operation" | "execute" | "source" | "page" | "batch"; operation: OperationOrigin }
+  | { role: "operation" | "execute" | "source" | "page" | "batch" | "bound" | "result"; operation: OperationOrigin }
   | { role: "use"; operation: OperationOrigin; use: ApiUse }
   | { role: "groupStep"; operation: OperationOrigin; step: string }
   | { role: "createStep"; operation: OperationOrigin; step: string }
@@ -104,6 +104,11 @@ export class ApiGraph {
       this.#bind({ role: "source", operation: op }, op.model.span)
       if (entry.paging) this.#bind({ role: "page", operation: op }, entry.paging.span)
       if (entry.batch) this.#bind({ role: "batch", operation: op }, entry.batch.span)
+      const bounded = "bounded" in entry ? entry.bounded : undefined
+      if (bounded) {
+        this.#bind({ role: "bound", operation: op }, bounded.bound.span)
+        this.#bind({ role: "result", operation: op }, bounded.resultSpan)
+      }
       const create = "creation" in entry ? entry.creation : undefined
       if (create) {
         this.#bind({ role: "source", operation: op }, create.child.model.span)
@@ -126,6 +131,8 @@ export class ApiGraph {
       for (const use of entry.uses) {
         this.#bind({ role: "use", operation: op, use }, use.span, use.field.span,
           use.reference, use.input?.span, use.join?.from.span, use.join?.to.span, use.keySource?.span,
+          bounded?.resultSpan, bounded && op.execute,
+          bounded?.bound.kind === "limit" && use.role === "order" ? bounded.bound.span : undefined,
           use.insert === "insertParent" ? create?.parent.execute : use.insert === "insertChild" ? create?.child.execute : undefined,
           ...(group ? consumers(group, use) : []))
       }

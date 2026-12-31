@@ -6,7 +6,9 @@ mod migration;
 pub use evidence::Evidence;
 pub use migration::Migration;
 
-use nowui_ir::{Action, ApiPlan, FieldKind, FieldRef, Model, OrderBy, Projection, SourceSpan};
+use nowui_ir::{
+    Action, ApiPlan, FieldKind, FieldRef, Model, OrderBy, Projection, ReadBound, SourceSpan,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -219,6 +221,34 @@ fn index(plan: &ApiPlan) -> Index {
                     ("order", usage.order(op, base, &query.order_by)),
                     ("defaultPageSize", json!(query.page.default_page_size)),
                     ("maxPageSize", json!(query.page.max_page_size)),
+                ]);
+            }
+            Action::BoundedQuery(query) => {
+                let base = query.model.as_str();
+                let bound = match &query.bound {
+                    ReadBound::One { key } => json!({
+                        "kind": "one", "input": key.input,
+                        "fieldId": usage.field(op, base, &key.field)
+                    }),
+                    ReadBound::KeySet {
+                        key,
+                        min_items,
+                        max_items,
+                    } => json!({
+                        "kind": "keySet", "input": key.input,
+                        "fieldId": usage.field(op, base, &key.field),
+                        "minItems": min_items, "maxItems": max_items
+                    }),
+                    ReadBound::Limit { limit, .. } => json!({"kind": "limit", "limit": limit}),
+                };
+                entry.properties.extend([
+                    ("kind", json!("boundedQuery")),
+                    ("model", json!(usage.models[base].id)),
+                    ("bound", bound),
+                    ("output", usage.projection(op, base, &query.projection)),
+                    ("order", usage.order(op, base, &query.order_by)),
+                    ("result", json!(query.result)),
+                    ("resultMaxItems", json!(query.result_max_items)),
                 ]);
             }
             Action::GroupedQuery(query) => {

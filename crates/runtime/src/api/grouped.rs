@@ -1,11 +1,11 @@
 //! 游标分页只先取父页，再一次汇总、一次取预览。三个阶段共享条件、授权与只读快照。
 use futures_util::TryStreamExt;
 use nowui_ir::{
-    ApiPlan, Comparison, Direction, Field, FieldKind, FieldRef, GroupedQuery, Model, OrderBy,
-    PredicateValue, Projection, quote_identifier as quote,
+    ApiPlan, Comparison, Direction, FieldKind, GroupedQuery, Model, PredicateValue, Projection,
+    quote_identifier as quote,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::pin::pin;
 use tokio_postgres::{IsolationLevel, Transaction, types::Type};
 use uuid::Uuid;
@@ -14,37 +14,12 @@ use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
     db::{Bindings, BoundSql, Lease},
-    field, input, model,
+    input, model,
     output::{self, ReadBudget},
     primary_key,
-    read::{ProjectionSql, direction, page_size},
+    read::{ProjectionSql, direct, direction, order, page_size},
     trace::Statement,
 };
-
-fn direct<'a>(model: &'a Model, source: &FieldRef, usage: &BTreeSet<String>) -> Result<&'a Field> {
-    if source.model != model.name || source.via.is_some() {
-        return Err(Error::Plan);
-    }
-    let column = field(model, &source.field)?;
-    allow(usage, model, column)?;
-    Ok(column)
-}
-
-fn order(model: &Model, terms: &[OrderBy], grant: &Grant, alias: &str) -> Result<String> {
-    if terms.last().ok_or(Error::Plan)?.field.field != primary_key(model)?.name {
-        return Err(Error::Plan);
-    }
-    let mut parts = Vec::new();
-    for term in terms {
-        let column = direct(model, &term.field, &grant.order)?;
-        let direction = direction(term.direction);
-        parts.push(format!(
-            "{alias}.{} {direction} NULLS LAST",
-            quote(&column.column)
-        ));
-    }
-    Ok(parts.join(", "))
-}
 
 fn project(
     model: &Model,

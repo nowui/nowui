@@ -76,6 +76,18 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - `execution` 按构建、操作和追踪号核对。statements 的 paths 对应 uses 的 path。inputIndexes 是本次请求的原项下标，matchedIndexes 是核对成功的原项。回滚时即使命中也不能算提交。unknown 仍需核对。sqlCount 只计交给驱动的顶层业务 SQL，库内工作、事务控制和网络往返不在此范围。
 - 反查源码时，把起点换成 `{"span":{"file":"src/main.ts","start":20,"end":24}}`。用同版原文和项目相对路径，按 UTF-16 码元左闭右开定位。没有对应源码时只交付位置，不能借当前文件还原旧代码。
 
+## 从返回字段查单行、键集和限量读取
+
+独立读取应用使用 `../nowui-test/apps/reads/tsconfig.json` 和入口 `src/main.ts`。按操作查询后，取 `bounded.resultSpan` 或 `origin.execute` 作为源码起点，可反查投影别名、原模型字段、条件与排序。授权按原字段检查。三个读取方式都不计算总数。
+
+| `bounded.bound.kind` | 读取依据 | 同版执行记录 |
+| --- | --- | --- |
+| one | 完整主键等值，单行可空 | `inputCount` 为 1，交付 `resultCount` 为 0 或 1 |
+| keySet | 主键集合，保留输入下限、上限和可选排序 | `inputCount` 按原始键数计。空集获准后零 SQL，非空集一条。重复键不增加结果行 |
+| limit | 稳定排序和数量上限。按常量位置可查排序来源 | `inputCount` 为 1，交付列表不超过上限。取一条也不表示唯一命中 |
+
+按键查询只有语句实际记录 `conditionIndexes: [0]` 才能证明采用条件。限量查询没有此条件。执行记录只提供本次计数，无法据此确认哪些键重复、缺失或受权限限制。响应数组容量 `resultMaxItems` 与实际交付条数分开，失败或缺少记录时不补零。
+
 ## 从原项查创建和删除
 
 独立写入应用使用 `../nowui-test/apps/writes/tsconfig.json` 和同一入口 `src/main.ts`。用该应用实际生成的计划和同一构建的记录查询。例如第二个父项的第一个子项用下列起点。

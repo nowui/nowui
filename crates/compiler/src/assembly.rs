@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use nowui_ir::{Action, ApiPlan, Assembly, Operation, SourceSpan};
 
-use crate::{Catalog, Result, command, create, error, grouped, input, model, query};
+use crate::{Catalog, Result, bounded, command, create, error, grouped, input, model, query};
 
 fn check_packages(assembly: &Assembly, ids: &mut HashSet<String>) -> Result<()> {
     model::register(ids, &assembly.application.id, &assembly.application.span)?;
@@ -41,6 +41,9 @@ fn compile_module(
         let id = model::register(ids, &op.id, &op.span)?;
         let action = match &op.action {
             input::Action::Query(q) => Action::Query(query::compile(&catalog, op, q)?),
+            input::Action::BoundedQuery(q) => {
+                Action::BoundedQuery(Box::new(bounded::compile(&catalog, op, q)?))
+            }
             input::Action::GroupedQuery(q) => {
                 Action::GroupedQuery(Box::new(grouped::compile(&catalog, op, q)?))
             }
@@ -78,6 +81,7 @@ fn compile_module(
             if group.selected_at.is_some() {
                 match &operation.action {
                     Action::Query(q) => required.push(q.model.clone()),
+                    Action::BoundedQuery(q) => required.push(q.model.clone()),
                     Action::GroupedQuery(q) => {
                         required.extend([q.model.clone(), q.child_model.clone()])
                     }

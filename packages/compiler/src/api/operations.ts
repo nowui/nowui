@@ -1,6 +1,7 @@
 import * as ts from "typescript/ast"
 import { check, location } from "./source.js"
 import { create } from "./create.js"
+import { bounded } from "./bounded.js"
 import { grouped } from "./grouped.js"
 import { arrow, call, identity, literal, method, object, parameters, type Reader } from "./syntax.js"
 
@@ -119,30 +120,29 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   const execute = config.get("execute")?.value
   const response = config.get("response")?.value
   const recovery = config.get("recovery")?.value
-  check(request && execute && ts.isMethodDeclaration(execute) && execute.body && ts.isBlock(execute.body),
-    invocation, "请声明 request 和 execute 方法")
+  check(execute && ts.isMethodDeclaration(execute) && execute.body && ts.isBlock(execute.body),
+    invocation, "请声明 execute 方法")
   if (isQuery) check(response && !recovery, invocation, "查询须声明 response 且不允许 recovery")
-  const [input] = parameters(execute, 1)
+  const [input] = parameters(execute, request ? 1 : 0)
   const errors = config.get("errors")?.value
-  if (isQuery && ts.isCallExpression(request)) {
+  const declaration = { id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name) }
+  if (isQuery && request && ts.isCallExpression(request)) {
     check(errors, invocation, "分组查询必须声明结果缺失的错误")
-    return {
-      id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name),
-      ...grouped(reader, input!, execute.body, request, response!, errors),
-    }
+    return { ...declaration, ...grouped(reader, input!, execute.body, request, response!, errors) }
   }
   check(!errors, errors ?? invocation, "当前操作尚不支持自定义错误")
-  const operation = {
-    id: identity(statement), name, request: reader.bindings.local(request),
-    span: location(statement.declarationList.declarations[0]!.name),
+  const operation = { ...declaration, request: request && reader.bindings.local(request) }
+  if (isQuery && response && ts.isIdentifier(response)) {
+    return { ...operation, ...bounded(reader, execute.body, input, response) }
   }
-  if (!isQuery && response) return { ...operation, ...create(reader, input!, execute.body, response, recovery) }
+  check(input, invocation, "此操作需要声明 request 和对应的 execute 参数")
+  if (!isQuery && response) return { ...operation, ...create(reader, input, execute.body, response, recovery) }
   const [step, extra] = execute.body.statements
   check(step && !extra, extra ?? execute.body, "此处只支持一条查询、更新或删除链")
   if (isQuery) {
     check(ts.isReturnStatement(step) && step.expression, step, "查询必须返回分页结果")
-    return { ...operation, ...query(reader, input!, step.expression, response!) }
+    return { ...operation, ...query(reader, input, step.expression, response!) }
   }
   check(ts.isExpressionStatement(step), step, "无输出命令须直接执行更新或删除链")
-  return { ...operation, ...command(reader, input!, step.expression, recovery) }
+  return { ...operation, ...command(reader, input, step.expression, recovery) }
 }

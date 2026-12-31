@@ -38,7 +38,10 @@ impl<'de> Deserialize<'de> for Object<'de> {
     }
 }
 
-struct Items<'a>(Vec<&'a str>);
+pub(super) struct Items<'a> {
+    rows: Vec<&'a str>,
+    pub count: usize,
+}
 
 impl<'de> Deserialize<'de> for Items<'de> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
@@ -46,7 +49,7 @@ impl<'de> Deserialize<'de> for Items<'de> {
         impl<'de> Visitor<'de> for Rows {
             type Value = Items<'de>;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("写入数组")
+                f.write_str("输入数组")
             }
 
             fn visit_seq<A: SeqAccess<'de>>(
@@ -54,13 +57,15 @@ impl<'de> Deserialize<'de> for Items<'de> {
                 mut seq: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut rows = Vec::new();
+                let mut count = 0;
                 while let Some(row) = seq.next_element::<&RawValue>()? {
-                    // 保留一个额外位置识别超限，数组再长也不会继续扩容。
-                    if rows.len() <= MAX_ITEMS {
+                    // 超出容量时只计数，不再扩容。重复键也占用输入预算。
+                    count += 1;
+                    if count <= MAX_ITEMS {
                         rows.push(row.get());
                     }
                 }
-                Ok(Items(rows))
+                Ok(Items { rows, count })
             }
         }
         d.deserialize_seq(Rows)
@@ -72,7 +77,9 @@ pub fn split<'a>(action: &Action, body: &'a str) -> Result<Vec<&'a str>> {
         Action::Command(c) => (&c.items, c.min_items, c.max_items),
         Action::Create(c) => (&c.parent.items, c.parent.min_items, c.parent.max_items),
         Action::Delete(c) => (&c.items, c.min_items, c.max_items),
-        Action::Query(_) | Action::GroupedQuery(_) => return Ok(vec![body]),
+        Action::Query(_) | Action::GroupedQuery(_) | Action::BoundedQuery(_) => {
+            return Ok(vec![body]);
+        }
     };
     let Object(fields) = object(body)?;
     let raw = fields
@@ -87,14 +94,23 @@ pub fn split<'a>(action: &Action, body: &'a str) -> Result<Vec<&'a str>> {
 }
 
 pub fn items(raw: &RawValue, min: u32, max: u32) -> Result<Vec<&str>> {
-    let Items(rows) = serde_json::from_str(raw.get()).map_err(|_| Error::Input)?;
-    if rows.len() > MAX_ITEMS {
-        return Err(Error::Limit);
+    Items::parse(raw)?.checked(min, max)
+}
+
+impl<'a> Items<'a> {
+    pub fn parse(raw: &'a RawValue) -> Result<Self> {
+        serde_json::from_str(raw.get()).map_err(|_| Error::Input)
     }
-    if !(min..=max).contains(&(rows.len() as u32)) {
-        return Err(Error::Input);
+
+    pub fn checked(self, min: u32, max: u32) -> Result<Vec<&'a str>> {
+        if self.count > MAX_ITEMS {
+            return Err(Error::Limit);
+        }
+        if !(min..=max).contains(&(self.count as u32)) {
+            return Err(Error::Input);
+        }
+        Ok(self.rows)
     }
-    Ok(rows)
 }
 
 pub fn object(text: &str) -> Result<Object<'_>> {
@@ -171,6 +187,17 @@ mod tests {
             items(serde_json::from_str(&text).unwrap(), 0, 100),
             Err(Error::Limit)
         );
+    }
+
+    #[test]
+    fn counts_repeated_keys_before_applying_global_and_field_limits() {
+        let id = "ad1a850c-7f01-4c31-b21b-40ecb2a32243";
+        for (count, expected) in [(100, Error::Input), (101, Error::Limit)] {
+            let body = serde_json::to_string(&vec![id; count]).unwrap();
+            let keys = Items::parse(serde_json::from_str(&body).unwrap()).unwrap();
+            assert_eq!(keys.count, count);
+            assert_eq!(keys.checked(0, 99), Err(expected));
+        }
     }
 
     #[test]

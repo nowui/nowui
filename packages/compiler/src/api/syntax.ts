@@ -92,7 +92,7 @@ export class Reader {
 
   limit(node: ts.Node) {
     const value = ts.isIdentifier(node) ? this.constants.get(this.bindings.local(node)) : literal(node)
-    check(typeof value === "number" && value > 0 && value <= 0xffff_ffff, node, "预览数量必须是正整数常量")
+    check(typeof value === "number" && value > 0 && value <= 0xffff_ffff, node, "数量上限必须是正整数常量")
     return value
   }
 
