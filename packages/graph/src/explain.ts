@@ -1,4 +1,5 @@
 import { count, flag, list, record, text } from "./evidence.js"
+import { currencyCheck } from "./currency-trace.js"
 import type { operation } from "./operation.js"
 import { measured, readSource, statement } from "./trace.js"
 import { writeColumns } from "./write-trace.js"
@@ -120,7 +121,7 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
       before.length > (kind === "groupedQuery" ? 2 : 0)) return gap("sample-stage-mismatch")
     if (kind === "aggregateQuery" && preparationDriverCallCount) return gap("sample-count-mismatch")
   } else if (kind !== "command" || !target.batch || inputCount < target.batch.minItems ||
-    inputCount > target.batch.maxItems || before.length || !targets.length || targets.length > inputCount) {
+    inputCount > target.batch.maxItems || before.length || !targets.length || targets.length > inputCount + 1) {
     return gap("estimate-mismatch")
   }
 
@@ -135,10 +136,19 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
 
   const seen = new Set<number>()
   const plans = []
+  let preRead: ReturnType<typeof currencyCheck>
   for (const raw of targets) {
     const item = record(record(raw).statement)
     const observed = statement(item)
-    if (observed.rowCount !== null || observed.matchedIndexes.length) return gap("sample-result-conflict")
+    if (observed.rowCount !== null || observed.matchedIndexes.length || item.currencyChecks !== undefined) {
+      return gap("sample-result-conflict")
+    }
+    if (!analyzed && !plans.length && observed.kind === "currencyCheck") {
+      preRead = currencyCheck(target, observed, undefined, inputCount, "estimate")
+      if (!preRead) return gap("estimate-mismatch")
+      plans.push(preRead.statement)
+      continue
+    }
     if (analyzed) {
       const source = readSource(target, before.length, observed, item.conditionIndexes)
       if ("kind" in source) return source
@@ -150,8 +160,12 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
     } else {
       const source = writeColumns(target, observed.kind, observed.columns)
       if (!source || !observed.inputIndexes.length) return gap("estimate-mismatch")
+      if (!preRead && target.uses.some(use => use.currencyRead && source.paths.includes(use.path))) {
+        return gap("incomplete-estimate")
+      }
       for (const i of observed.inputIndexes) {
         if (i >= inputCount || seen.has(i)) return gap("invalid-input-index")
+        if (preRead && !preRead.agrees(i, source.paths)) return gap("estimate-mismatch")
         seen.add(i)
       }
       plans.push({ ...observed, ...source })

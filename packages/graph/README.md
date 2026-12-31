@@ -182,6 +182,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --samples samples.jsonl \
 - `kind: "explain"` 只描述独立样本。核对 `protection` 确认报告与目标。缺报告、错目标或核验冲突时只保留样本自身的记录，不能证明来自预期数据库。样本换版、操作或核验编号不符及同号内容冲突会返回缺口。
 - `preparation` 是为采样先执行的读取，`plans` 是目标语句。按各项 `execute` 回查原行，`paths` 对应计划字段用途。采样预览时先取父页和汇总。准备和目标的语句数与驱动调用数分别取各自记录，不计入 HTTP 请求。
 - `aggregate` 只分析一条全局合计语句，无准备读取。`plans[0].aggregateSource` 给出同版分组键、合计、排序来源和限量位置。实际排序方法、空间和限量前后的行数须分别查对应的采样节点，未采集时保持未知。
+- 金额更新在 `plans` 中依次估算 `currencyCheck` 和各组 `update`。同一原项可先核对再赋值，不能在两个更新组重复。估算不提供实际命中、`currencyChecks` 或提交结果。
 - `nodes` 以 `planIndex` 对应目标语句，`parentIndex` 指向同一样本中的父节点。每份样本最多 256 个节点，每页至多 32 个。续查时把 `nextOffset` 作为起点的 `offset`。
 - `metrics` 保留 PostgreSQL 的节点类型和计量名称。估算行数看 `Plan Rows`。只有 `analyzed` 为真时才查 `Actual Rows` 与 `Actual Loops`。更新仅估算，不代表命中、写入或提交。排序空间单位为 kB，临时块读写另列。父子节点的累计值不能直接相加。缺测值保留未知。
 - 对照固定页长和每组预览上限的不同基数时，按各自样本分查父页、汇总和预览。响应字节只取对应 HTTP 请求的完整记录。独立样本不能证明该请求的库内行为、物理往返或额外开销。
@@ -228,6 +229,12 @@ node packages/graph/dist/cli.js graph --plan links.plan.json --reports reports.j
 - 从上述位置或两侧投影反查 `currencyProjection`。本例 `price` 和 `secondPrice` 分别来源于 `amount` 和 `secondAmount`，共用的 `unit` 来源于 `currencyCode`。金额用途的 `currencyPaths` 指向同一读取阶段、同一关联角色下的币种用途。各列都须单独取得读取权限。
 - 从任一声明、币种引用、赋值或原项取值位置查 `currencyUpdate`。`binding` 说明字段关系，`amountWrite` 和 `currencyWrite` 仅在命令允许赋值时出现。只改金额也要读取原币种。币种可变时，按模型查所有共用金额，包括未列入 `set` 的金额。赋值用途上的 `currencyRead` 给出原币种字段、所需的 read 权限及共用金额数。
 - 用同版操作和追踪号核对语句中的源字段名、列序和 `paths`。声明和语句无法证明实际金额、币种、编码或是否发生舍入。零条业务 SQL 不能定位缺少哪项权限。
+
+查询更新原项时，给出 `operationId`、`traceId` 和 `inputPath: [i]`。
+
+- 首条 `currencyCheck` 计入业务 SQL 和驱动调用，赋值分组数另计。它的 `paths` 指向行键和旧版本，`reads` 给出所核对的币种字段。`execution.item.currencyCheck.matched` 只说明预读时键和版本的匹配结果。
+- `currencyChecks` 按原下标和币种字段身份列出该组提交的列及赋值路径。`retained` 表示未传币种，`same` 表示显式同币种，`changed` 表示换币并给出全部共用金额，`incomplete` 表示换币缺项。已查无匹配时保留显式空数组，缺证为 `null`。
+- 实发更新查 `execution.item.statementIndex` 和 `fields`，事务终态查 `execution.outcome`。预读后整批回滚且未发更新时，原项仍是 `not-executed`。仅凭提交列不能断定币种变化。
 
 对照编译器 `diff` 的前后构建，按字段身份及各自的 `beforeSpan`、`afterSpan` 查询。`decimal` 变化要分别看小数位和可用整数位，两者任一减少都可能损失存量精度。放宽时仍需核对旧读者、固定小数位编码和回退。`currencyFieldId` 变化要核实存量组合、在途写入及消费者。迁移提议不能证明已完成存量检查或执行。
 

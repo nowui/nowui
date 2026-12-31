@@ -1,4 +1,5 @@
 import type { creation } from "./creation.js"
+import type { currencyCheck } from "./currency-trace.js"
 import type { ApiUse, operation } from "./operation.js"
 
 type Creation = ReturnType<typeof creation>["creation"]
@@ -67,6 +68,7 @@ interface Statement {
 export function writeItem(
   path: readonly number[], total: number, paths: number[][] | undefined,
   statements: Statement[], outcome: string, uses: ApiUse[],
+  preRead?: ReturnType<typeof currencyCheck>,
 ) {
   const index = paths
     ? paths.findIndex(p => p.length === path.length && p.every((value, i) => value === path[i]))
@@ -74,8 +76,12 @@ export function writeItem(
   if (index < 0 || index >= total) return { kind: "gap" as const, reason: "input-not-found" }
   const statementIndex = statements.findIndex(s => s.inputIndexes.includes(index))
   const statement = statements[statementIndex]
-  const parent = paths && path.length === 2 ? { parentInputIndex: path[0] } : {}
-  if (!statement) return { kind: "not-executed" as const, inputIndex: index, ...parent }
+  const origin = {
+    inputIndex: index,
+    ...(paths && path.length === 2 && { parentInputIndex: path[0] }),
+    ...(uses.some(use => use.currencyRead) && { currencyCheck: preRead?.item(index) ?? null }),
+  }
+  if (!statement) return { kind: "not-executed" as const, ...origin }
   // 驱动可能未读完，或虽已收到行，核对键及值时中断。此时不能断言剩下的项没有命中。
   const verified = statement.matchedIndexes.includes(index)
   const complete = statement.rowCount === statement.matchedIndexes.length
@@ -88,7 +94,7 @@ export function writeItem(
         : use.keySource ? "derived-key" : "generated-key",
     }))
   return {
-    kind: "write" as const, inputIndex: index, ...parent, statementIndex, fields,
+    kind: "write" as const, ...origin, statementIndex: preRead ? statementIndex + 1 : statementIndex, fields,
     matched: verified || complete ? verified : null,
     effect: outcome === "committed" ? "committed" : outcome === "rolledBack" ? "rolledBack" : "unknown",
   }

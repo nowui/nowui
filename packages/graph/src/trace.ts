@@ -1,4 +1,5 @@
 import type { ApiUse, operation } from "./operation.js"
+import { currencyCheck } from "./currency-trace.js"
 import { count, list, record, text } from "./evidence.js"
 import { groupSet } from "./keys.js"
 import { failureReason } from "./protection.js"
@@ -151,8 +152,18 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const outcomes = query ? ["read", "rejected", "failed"] : ["committed", "rolledBack", "unknown", "rejected", "failed"]
   if (!outcomes.includes(outcome)) return gap("outcome-mismatch")
   if (outcome === "rejected" && sqlCount !== 0) return gap("unexpected-sql")
-  if (!query && groupCount !== null && (groupCount < sqlCount || groupCount > inputCount ||
-    outcome === "committed" && groupCount !== sqlCount)) return gap("group-count-mismatch")
+  if (target.batch && sqlCount && (inputCount < target.batch.minItems || inputCount > target.batch.maxItems)) {
+    return gap("input-count-mismatch")
+  }
+  // 原币种预读计入业务 SQL，但不占用赋值组和更新命中的原项。
+  const first = !query && sqlCount ? record(statements[0]) : undefined
+  const preRead = first?.kind === "currencyCheck" ? currencyCheck(target, statement(first), first.currencyChecks,
+    inputCount, sqlCount > 1 ? "beforeUpdate" : "checkOnly") : undefined
+  if (first?.kind === "currencyCheck" && !preRead) return gap("currency-check-mismatch")
+  if (preRead && driverCallCount !== null && driverCallCount !== sqlCount) return gap("driver-count-mismatch")
+  const writes = preRead ? sqlCount - 1 : sqlCount
+  if (!query && groupCount !== null && (groupCount < writes || groupCount > inputCount ||
+    outcome === "committed" && groupCount !== writes)) return gap("group-count-mismatch")
   if (query && sqlCount > (grouped ? 3 : 1)) return { ...gap("unexpected-read-count"), sqlCount }
   if (aggregate && resultCount !== null && (outcome !== "read" || resultCount > aggregate.limit)) {
     return gap("result-count-mismatch")
@@ -163,10 +174,6 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   } else if (query && outcome === "read" && (inputCount !== 1 || sqlCount !== 1 && !(grouped && sqlCount === 3))) {
     return { ...gap("incomplete-read"), sqlCount }
   }
-  if (target.batch && sqlCount && (inputCount < target.batch.minItems || inputCount > target.batch.maxItems)) {
-    return gap("input-count-mismatch")
-  }
-
   if (trace.inputPaths !== undefined && !create) return gap("unexpected-input-paths")
   const originals = create && trace.inputPaths !== undefined ? inputPaths(create, inputCount, trace.inputPaths) : undefined
   if (originals === null) return gap("invalid-input-paths")
@@ -175,7 +182,9 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const matched = new Set<number>()
   const linked = []
   for (const [index, raw] of statements.entries()) {
+    if (preRead && index === 0) continue
     const item = record(raw)
+    if (item.kind === "currencyCheck" || item.currencyChecks !== undefined) return gap("unexpected-currency-check")
     const observed = statement(item)
     if (query) {
       const source = readSource(target, index, observed, item.conditionIndexes)
@@ -194,6 +203,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       const group = new Set(inputIndexes)
       for (const index of inputIndexes) {
         if (index >= inputCount || seen.has(index)) return gap("invalid-input-index")
+        if (preRead && !preRead.agrees(index, assignments.paths)) return gap("currency-write-mismatch")
         if (originals) {
           const path = originals[index]!
           if (kind === "insertParent" && path.length !== 1) return gap("parent-path-mismatch")
@@ -218,12 +228,12 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     if (resultCount !== expected) return gap("result-count-mismatch")
   }
   const item = inputPath && (create && !originals ? gap("input-paths-unrecorded")
-    : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses))
+    : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses, preRead))
   return {
     kind: "execution" as const, traceId: text(trace.traceId), outcome, inputCount,
     ...check, ...(protectionFailure && { protectionFailure }), driverCallCount, protectionCheckCount, groupCount,
     resultCount, responseBytes: measured(trace.responseBytes),
     ...(originals && { inputPaths: originals }), ...(item && { item }),
-    sqlCount, sqlScope: "top-level-business-statements", statements: linked,
+    sqlCount, sqlScope: "top-level-business-statements", statements: preRead ? [preRead.statement, ...linked] : linked,
   }
 }
