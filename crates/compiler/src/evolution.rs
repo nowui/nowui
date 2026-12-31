@@ -645,10 +645,18 @@ fn index(plan: &ApiPlan) -> Index {
                 });
                 if !query.extrema.is_empty() {
                     let extrema = query.extrema.iter().map(|item| {
+                        // 每个极值都来自某一行，继承原列值域。多行合计仍按 Int64 核对。
+                        let field = usage.column(base, &item.field.field);
+                        let (min, max) = crate::model::integer_bounds(field)
+                            .expect("已校验分组极值原列的整数范围");
+                        let mut source = usage.reference(op, base, &item.field);
+                        source["nullable"] = json!(field.nullable);
+                        source["min"] = json!(min);
+                        source["max"] = json!(max);
                         json!({
                             "kind": item.kind,
                             "name": item.name,
-                            "source": usage.reference(op, base, &item.field),
+                            "source": source,
                         })
                     });
                     output["extrema"] = Value::Array(extrema.collect());

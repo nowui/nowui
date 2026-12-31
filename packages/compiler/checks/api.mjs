@@ -2485,6 +2485,41 @@ test("分组极值按声明保留两次聚合，交换运算或替换原列身�
   assert.deepEqual(affected[0].after.extrema.map(e => e.source.fieldId), [replacementFieldId, replacementFieldId])
 })
 
+test("分组极值继承原列的有效整数范围，列的上下限不约束多行合计", t => {
+  const { copy, project, file, source, after } = extremaProject(t)
+  const [op] = after.operations
+  const model = after.models.find(m => m.name === op.action.model)
+  const path = resolve(project, model.span.file)
+  const original = readFileSync(path, "utf8")
+  function withBounds(settings) {
+    writeFileSync(path, original.replace("min: -8, max: 12, nullable: true", settings))
+    return plan(project)
+  }
+  function aggregateChange(before, next) {
+    const affected = changes(copy, before, next).filter(c => c.id === op.id)
+    assert.deepEqual(affected.map(c => c.aspect), ["aggregate"])
+    return affected[0]
+  }
+  const required = withBounds("min: -8, max: 12")
+  const nullability = aggregateChange(required, after)
+  for (const { source } of nullability.before.extrema) assert.equal(source.nullable, false)
+  for (const { source } of nullability.after.extrema) assert.equal(source.nullable, true)
+
+  writeFileSync(file, source.replace("Field.sum(Item.fields.quantity)", "Field.sum(Item.fields.adjustment)"))
+  const bounded = withBounds("min: -8, max: 12, nullable: true")
+  const unbounded = withBounds("nullable: true")
+  const range = aggregateChange(bounded, unbounded)
+  assert.deepEqual(range.before.sum, range.after.sum)
+  assert.ok(!("min" in range.after.sum) && !("max" in range.after.sum))
+  for (const { source } of range.before.extrema) assert.deepEqual([source.min, source.max], [-8, 12])
+  for (const { source } of range.after.extrema) {
+    assert.equal(source.fieldId, range.after.sum.fieldId)
+    assert.deepEqual([source.min, source.max], [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER])
+  }
+  const explicit = withBounds(`min: ${Number.MIN_SAFE_INTEGER}, max: ${Number.MAX_SAFE_INTEGER}, nullable: true`)
+  assert.deepEqual(changes(copy, unbounded, explicit), [])
+})
+
 test("分组极值拒绝越界、错列、投影位置重叠和另行排序", t => {
   const { project, file, source, after } = extremaProject(t)
   for (const [edit, reason] of [
