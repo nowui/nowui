@@ -130,12 +130,24 @@ pub fn integer(raw: &RawValue) -> Result<i64> {
         .ok_or(Error::Input)
 }
 
-pub fn version(raw: &RawValue) -> Result<i64> {
-    let text: String = serde_json::from_str(raw.get()).map_err(|_| Error::Input)?;
+// 十进制字符串必须能按原文往返，拒绝正号、前导零和负零。
+pub(super) fn int64(text: &str) -> Result<i64> {
     text.parse::<i64>()
         .ok()
-        .filter(|n| *n > 0 && n.to_string() == text)
+        .filter(|n| n.to_string() == text)
         .ok_or(Error::Input)
+}
+
+fn string(raw: &RawValue) -> Result<String> {
+    serde_json::from_str(raw.get()).map_err(|_| Error::Input)
+}
+
+pub fn version(raw: &RawValue) -> Result<i64> {
+    let value = int64(&string(raw)?)?;
+    if value <= 0 {
+        return Err(Error::Input);
+    }
+    Ok(value)
 }
 
 pub fn key(text: &str) -> Result<uuid::Uuid> {
@@ -177,17 +189,30 @@ pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
             .map_err(|_| Error::Input),
         FieldKind::Version => Ok(version(raw)?.into()),
         FieldKind::Reference | FieldKind::PrimaryKey => {
-            let text: String = serde_json::from_str(raw.get()).map_err(|_| Error::Input)?;
+            let text = string(raw)?;
             key(&text)?;
             Ok(text.into())
         }
+        // 保持与写入回读的 JSON 编码一致，绑定参数时才转换为驱动类型。
+        FieldKind::Int64 => {
+            let text = string(raw)?;
+            int64(&text)?;
+            Ok(text.into())
+        }
         FieldKind::Instant => {
-            let text: String = serde_json::from_str(raw.get()).map_err(|_| Error::Input)?;
+            let text = string(raw)?;
             instant(&text)?;
             Ok(text.into())
         }
+        FieldKind::Enum => {
+            let text = string(raw)?;
+            if !field.enum_values.iter().any(|v| v.key == text) {
+                return Err(Error::Input);
+            }
+            Ok(text.into())
+        }
         FieldKind::Text => {
-            let s: String = serde_json::from_str(raw.get()).map_err(|_| Error::Input)?;
+            let s = string(raw)?;
             if s.contains('\0') || s.chars().count() > field.max_length.ok_or(Error::Plan)? as usize
             {
                 return Err(Error::Input);
@@ -200,6 +225,29 @@ pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_int64_and_positive_version_have_distinct_ranges() {
+        for n in [i64::MIN, -1, 0, 1, i64::MAX] {
+            assert_eq!(int64(&n.to_string()), Ok(n));
+            let raw = RawValue::from_string(format!(r#""{n}""#)).unwrap();
+            assert_eq!(version(&raw), if n > 0 { Ok(n) } else { Err(Error::Input) });
+        }
+        for text in [
+            "",
+            "-0",
+            "01",
+            "-01",
+            "+1",
+            "1e2",
+            "1.0",
+            " 1",
+            "9223372036854775808",
+            "-9223372036854775809",
+        ] {
+            assert_eq!(int64(text), Err(Error::Input));
+        }
+    }
+
     #[test]
     fn rejects_noncanonical_or_invalid_instants() {
         for value in [

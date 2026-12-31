@@ -118,6 +118,18 @@ target/debug/nowui-compiler diff previous.plan.json target/reads.plan.json --sco
 
 分页候选目前支持布尔等值和文本筛选、单跳非空外键关联、主键收尾的稳定排序。批准范围不能缺少可选输入和总数。差异检查保留筛选方式、关联两端、投影和排序的永久来源，即使公开类型相同也能复核。
 
+## 核对枚举与有符号长整数
+
+```sh
+target/debug/nowui-compiler --diagnostics=json ../nowui-test/apps/values/tsconfig.json src/main.ts
+```
+
+示例将 `state: Field.enum(["A", "a", "甲", "😀"])` 投影为 `status`。从 `projection` 的公开名沿 `field` 回到原模型字段，再核对所属模块、模型和字段的永久身份。该字段的 `enumValues` 按源码顺序列出每个允许的 `key` 和字面量的 `span`，不能据此判断某一行的实际值。
+
+枚举键使用非空字符串字面量。解码后区分大小写，保留 Unicode 原形，拒绝重复键、孤立代理码元和 U+0000。仅换序或等价转义不会改变结构摘要。`diff` 用 `enumValuesAdded` 提醒核实旧消费者。删除或替换键产生 `enumValuesRemoved`，须先核对存量、在途任务、旧写入者及所有消费者，明确处置规则。
+
+`delta: Field.int64({ nullable: true })` 的非空值为 −2⁶³ 至 2⁶³−1 的整数，TypeScript 使用 `bigint`，JSON 使用规范十进制字符串。零传 `"0"`，空值传 `null`。声明不指定 `nullable` 时要求非空。枚举和长整数当前仅支持可空时默认 `null`，含这两类模型字段的投影暂不生成客户端候选。实际数据的范围和编码由运行时另验。
+
 ## 核对模型的唯一组合与普通索引
 
 ```sh

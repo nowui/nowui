@@ -2,7 +2,7 @@ import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { count, flag, list, location, record, text } from "./evidence.js"
 import { aggregateQuery, childScope, grouped } from "./grouped.js"
 import { creation } from "./creation.js"
-import { keyGroups } from "./keys.js"
+import { keyGroups, type KeyGroup } from "./keys.js"
 
 export interface FieldOrigin extends Declaration {
   moduleId: string
@@ -14,6 +14,43 @@ export interface FieldOrigin extends Declaration {
   references: string | null
   targetKey?: { modelId: string; fieldId: string }
   createDefault?: null | boolean
+}
+
+/** 键只在所属字段内有意义。位置随源码版本变化，不能用数组下标识别成员。 */
+export interface EnumValue {
+  field: FieldOrigin
+  key: string
+  span: SourceSpan
+}
+
+interface FieldDetails {
+  items: (FieldOrigin | EnumValue | KeyGroup)[]
+  enumValues?: Map<string, EnumValue>
+}
+
+function fieldDetails(field: FieldOrigin, raw: unknown): FieldDetails {
+  const items: FieldDetails["items"] = [field]
+  if (field.kind !== "enum") {
+    if (raw !== undefined) throw new Error("非枚举字段不能携带枚举成员")
+    return { items }
+  }
+  const byKey = new Map<string, EnumValue>()
+  for (const item of list(raw)) {
+    const value = record(item)
+    const key = value.key
+    if (typeof key !== "string" || !key.length || !key.isWellFormed() || key.includes("\0") || byKey.has(key)) {
+      throw new Error("枚举声明需要非空、不重复的合法文本键")
+    }
+    const span = location(value.span)
+    if (span.file !== field.span.file || span.start < field.span.start || span.end > field.span.end) {
+      throw new Error("枚举键的位置不在所属字段声明内")
+    }
+    const member = { field, key, span }
+    byKey.set(key, member)
+    items.push(member)
+  }
+  if (!byKey.size) throw new Error("枚举字段缺少值域")
+  return { enumValues: byKey, items }
 }
 
 export interface OperationOrigin extends Declaration {
@@ -91,6 +128,7 @@ export function model(value: Record<string, unknown>) {
   const origin = { ...declaration(value), moduleId: text(value.moduleId), table: text(value.table) }
   const fields = new Map<string, FieldOrigin>()
   const byId = new Map<string, FieldOrigin>()
+  const details = new Map<string, FieldDetails>()
   let key: FieldOrigin | undefined
   for (const item of list(value.fields)) {
     const data = record(item)
@@ -105,13 +143,20 @@ export function model(value: Record<string, unknown>) {
     if (fields.has(field.name) || byId.has(field.id)) throw new Error("模型中的字段名或身份重复")
     fields.set(field.name, field)
     byId.set(field.id, field)
+    details.set(field.id, fieldDetails(field, data.enumValues))
     if (data.kind === "primaryKey") {
       if (key) throw new Error("模型只能有一个主键")
       key = field
     }
   }
   if (!key) throw new Error("模型缺少主键")
-  return { origin, fields, key, byId, keyGroups: keyGroups(value, origin.id, byId, key.id) }
+  const groups = keyGroups(value, origin.id, byId, key.id)
+  // 值域可能跨多页，建索引时排好字段、成员和约束，续读只取本页。
+  for (const group of groups) {
+    for (const { field } of group.fields) required(details.get(field.id)).items.push(group)
+    if (group.kind === "partialUnique") required(details.get(group.predicate.field.id)).items.push(group)
+  }
+  return { origin, fields, key, byId, details, keyGroups: groups }
 }
 
 export function required<T>(value: T | undefined): T {

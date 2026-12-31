@@ -40,6 +40,8 @@ pub struct Field {
     pub name: String,
     pub span: SourceSpan,
     pub kind: FieldKind,
+    #[serde(default)]
+    pub enum_values: Vec<nowui_ir::EnumValue>,
     pub references: Option<String>,
     #[serde(default)]
     pub nullable: bool,

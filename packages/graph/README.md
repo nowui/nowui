@@ -208,6 +208,18 @@ node packages/graph/dist/cli.js graph --plan links.plan.json --reports reports.j
 
 仅在 `endedAt` 为空的行中核对 `groupId` 唯一。核验按 `isNull` 与本模型的可空字段身份匹配。若同列改为全表唯一，查 `unique.additional` 和 `partialUnique.unconfirmed`。条件唯一不能证明全表唯一、充当外键目标或作为 `.one()` 的依据。
 
+### 从枚举键查到投影和语句
+
+用 `../nowui-test/apps/values/tsconfig.json` 和 `src/main.ts` 生成计划。沿用同一构建的 `revision` 和 `buildId`。以下为 `roots` 中的一个起点。
+
+```json
+{"modelId":"模型身份","fieldId":"枚举字段身份","enumKey":"甲"}
+```
+
+1. 指定 `fieldId` 查该字段声明的 `enumValues`，和字段、组合共用分页。加上 `enumKey` 精确查一个成员。成员按所属模块、模型、字段和解码后的键识别，大小写和 Unicode 原样保留。同名异源的键不会合并。当前定义缺少该键时返回 `enum-key-not-found`。
+2. 用成员的 `span` 查字符串字面量，`enumValue.declaration.field.span` 指向声明。再查字段声明上的 `use`，可从 `ValueSample.state` 追到投影别名 `status`。反查投影时，`use.span` 指向整项，`use.reference` 指向源字段引用。删除一个键前还须核对旧数据、任务及其他消费者。
+3. 用操作身份和追踪号查本次执行。语句的 `columns` 按源字段名和顺序核对，沿 `paths` 查同版投影。合法键集合不能证明返回了哪个键。`delta` 声明为可空 `int64`，实际是否返回 null、是否无损编码须另验。Graph 不读取响应行值，也不能单凭列名证明同名列的来源或驱动编码。
+
 ## 核对数据库保护
 
 从获准核对的目标部署记录取 `targetDigest`，提供同版执行记录和运行时输出的核对报告。每行一份 JSON，不混入普通服务日志。

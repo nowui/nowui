@@ -424,6 +424,7 @@ dependencies = [
  "getrandom",
  "hmac",
  "nowui-ir",
+ "postgres-protocol",
  "serde",
  "serde_json",
  "sha2",

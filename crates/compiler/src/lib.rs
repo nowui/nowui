@@ -154,7 +154,7 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
         return Err("计划与 buildId 不匹配，不能用于比较".into());
     }
     for model in &plan.models {
-        model::check_groups(model).map_err(|diagnostic| diagnostic.message)?;
+        model::check_model(model).map_err(|diagnostic| diagnostic.message)?;
     }
     plan.build_id = id;
     Ok(plan)

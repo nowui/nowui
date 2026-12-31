@@ -144,7 +144,7 @@ impl Drop for Lease {
 // 查询和写入后的逐项核对共用同一编码。显式指定 UTC，保留六位微秒和 SQL NULL。
 pub(super) fn json_value(column: &str, field: &Field) -> String {
     match field.kind {
-        FieldKind::Version => format!("{column}::text"),
+        FieldKind::Version | FieldKind::Int64 => format!("{column}::text"),
         FieldKind::Instant => {
             format!(r#"to_char({column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#)
         }
@@ -164,6 +164,22 @@ type Parameter = dyn ToSql + Send + Sync;
 pub struct Bindings {
     values: Vec<(Arc<Parameter>, Type)>,
     elements: usize,
+}
+
+// 只把显式的可空值绑定为 SQL NULL，错误类型或解析失败不能丢成空值。
+fn parse_strings<T>(
+    field: &Field,
+    values: &[&Value],
+    parse: impl Fn(&str) -> Result<T>,
+) -> Result<Vec<Option<T>>> {
+    values
+        .iter()
+        .map(|value| match value {
+            Value::Null if field.nullable => Ok(None),
+            Value::String(text) => parse(text).map(Some),
+            _ => Err(Error::Input),
+        })
+        .collect()
 }
 
 impl Bindings {
@@ -212,22 +228,16 @@ impl Bindings {
                 values.iter().map(|v| v.as_bool()).collect::<Vec<_>>(),
                 Type::BOOL_ARRAY,
             ),
-            FieldKind::Instant => {
-                let times = values
-                    .iter()
-                    .map(|value| match value {
-                        Value::Null if field.nullable => Ok(None),
-                        Value::String(text) => super::input::instant(text).map(Some),
-                        _ => Err(Error::Input),
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                self.push_array(times, Type::TIMESTAMPTZ_ARRAY)
-            }
-            FieldKind::Text => self.push_array(
-                values
-                    .iter()
-                    .map(|v| v.as_str().map(str::to_owned))
-                    .collect::<Vec<_>>(),
+            FieldKind::Instant => self.push_array(
+                parse_strings(field, values, super::input::instant)?,
+                Type::TIMESTAMPTZ_ARRAY,
+            ),
+            FieldKind::Int64 => self.push_array(
+                parse_strings(field, values, super::input::int64)?,
+                Type::INT8_ARRAY,
+            ),
+            FieldKind::Text | FieldKind::Enum => self.push_array(
+                parse_strings(field, values, |s| Ok(s.to_owned()))?,
                 Type::TEXT_ARRAY,
             ),
         })

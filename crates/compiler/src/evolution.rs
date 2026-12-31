@@ -506,6 +506,11 @@ fn index(plan: &ApiPlan) -> Index {
         for field in &model.fields {
             let entry = item(&mut index, "field", &field.id, &field.span);
             entry.operations = usage.affected.remove(field.id.as_str()).unwrap_or_default();
+            if field.kind == FieldKind::Enum {
+                let mut keys: Vec<_> = field.enum_values.iter().map(|v| &v.key).collect();
+                keys.sort_unstable();
+                entry.properties.insert("enumValues", json!(keys));
+            }
             entry.properties.extend([
                 ("name", json!(field.name)),
                 ("column", json!(field.column)),

@@ -1245,3 +1245,103 @@ test("条件唯一拒绝非空列、捕获、非严格比较与额外条件，�
   const valid = await session.analyze({ revision: "indexed", edits: [{ file, text: indexed }] })
   assert.deepEqual(valid.diagnostics, [])
 })
+
+test("枚举键按原字面量定位，同形字段换来源时按身份追溯，长整数保留精度和可空性", t => {
+  const copy = copyProject(t, ["apps/values"])
+  const project = join(copy, "apps/values")
+  const baseline = plan(project)
+  assert.deepEqual(baseline, plan(join(sample, "apps/values")))
+  const [model] = baseline.models
+  const [operation] = baseline.operations
+  const state = model.fields.find(f => f.name === "state")
+  const delta = model.fields.find(f => f.name === "delta")
+  const file = span => resolve(project, span.file)
+  const text = span => readFileSync(file(span), "utf8").slice(span.start, span.end)
+  assert.deepEqual([state.kind, state.nullable, delta.kind, delta.nullable], ["enum", false, "int64", true])
+  assert.deepEqual(state.enumValues.map(v => v.key), ["A", "a", "甲", "😀"])
+  for (const value of state.enumValues) assert.equal(text(value.span), JSON.stringify(value.key))
+  for (const field of model.fields) assert.equal("enumValues" in field, field === state)
+  const status = operation.action.projection.find(p => p.name === "status")
+  assert.equal(status.field.field, "state")
+  assert.equal(text(status.span), "status: ValueSample.fields.state")
+  assert.equal(text(status.field.span), "state")
+  const scope = [{ operationId: operation.id, input: [], output: ["list.valueId", "list.status", "list.delta"] }]
+  candidate(t, baseline, approval(baseline, scope), /枚举字段/)
+
+  const modelSource = readFileSync(file(model.span), "utf8")
+  const rowSource = readFileSync(file(status.span), "utf8")
+  const other = "ab949af6-f207-4231-b507-e646fa34caf1"
+  writeFileSync(file(model.span), modelSource.replace("Model({\n",
+    'Model({\n  /** @nowuiId ' + other + ' */\n  phase: Field.enum(["A", "a", "甲", "😀"]),\n'))
+  const original = plan(project)
+  writeFileSync(file(status.span), rowSource.replace("fields.state", "fields.phase"))
+  const changed = compare(copy, original, plan(project))
+  assert.equal(changed.migration.structureChanged, false)
+  assert.deepEqual(changed.changes.map(c => c.aspect), ["output"])
+  const [output] = changed.changes
+  assert.equal(output.before.find(p => p.name === "status").source.fieldId, state.id)
+  assert.equal(output.after.find(p => p.name === "status").source.fieldId, other)
+
+  writeFileSync(file(status.span), rowSource.replace("fields.state", "fields.delta"))
+  writeFileSync(file(model.span), modelSource.replace("Field.int64({ nullable: true })", "Field.int64()"))
+  const required = plan(project)
+  assert.equal(required.models[0].fields.find(f => f.id === delta.id).nullable, false)
+  candidate(t, required, approval(required, scope), /Int64/)
+})
+
+test("枚举换序和等价转义不改变值域，换键仍须核对旧数据、任务和消费者", t => {
+  const copy = copyProject(t, ["apps/values"])
+  const project = join(copy, "apps/values")
+  const baseline = plan(project)
+  const state = baseline.models[0].fields.find(f => f.kind === "enum")
+  const file = resolve(project, state.span.file)
+  const source = readFileSync(file, "utf8")
+  function edit(keys) {
+    writeFileSync(file, source.replace('["A", "a", "甲", "😀"]', keys))
+    return plan(project)
+  }
+  const reordered = edit('["\\uD83D\\uDE00", "甲", "a", "\\x41"]')
+  assert.notEqual(reordered.buildId, baseline.buildId)
+  const same = compare(copy, baseline, reordered)
+  assert.deepEqual(same.changes, [])
+  assert.equal(same.migration.structureChanged, false)
+
+  const added = edit('["A", "a", "甲", "😀", "é", "e\\u0301"]')
+  const expanded = compare(copy, baseline, added)
+  assert.equal(expanded.migration.proposals[0].kind, "enumValuesAdded")
+  assert.equal(expanded.changes[0].after.length, 6)
+  const replaced = edit('["A", "B", "甲", "😀"]')
+  const result = compare(copy, baseline, replaced, testEvidence(copy, baseline))
+  assert.deepEqual(result.changes.map(c => [c.id, c.aspect, c.operationIds]), [
+    [state.id, "enumValues", [baseline.operations[0].id]],
+  ])
+  assert.deepEqual(result.changes[0].before, ["A", "a", "甲", "😀"])
+  assert.deepEqual(result.changes[0].after, ["A", "B", "甲", "😀"])
+  assert.equal(result.migration.structureChanged, true)
+  assert.equal(result.migration.proposals[0].kind, "enumValuesRemoved")
+  assert.ok(result.migration.blockers.includes("manualResolutionRequired"))
+})
+
+test("枚举拒绝空键、解码后重复的键、非法文本和计算值，错误定位到原项", async () => {
+  const project = join(sample, "apps/values")
+  await using session = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  const base = await session.analyze({ revision: "base" })
+  assert.deepEqual(base.diagnostics, [])
+  const file = base.facts.declarations.find(d => d.name === "ValueSample").span.file
+  const source = readFileSync(resolve(project, file), "utf8")
+  for (const [revision, key, reason] of [
+    ["empty", '""', /不能为空/],
+    ["duplicate", '"\\x41"', /重复/],
+    ["surrogate", '"\\ud800"', /代理码元/],
+    ["zero", '"\\u0000"', /U\+0000/],
+    ["expression", '"b" + "c"', /字面量/],
+  ]) {
+    const text = source.replace('"a"', key)
+    const { diagnostics } = await session.analyze({ revision, edits: [{ file, text }] })
+    assert.equal(diagnostics.length, 1, revision)
+    const [error] = diagnostics
+    assert.match(error.message, reason)
+    assert.equal(error.span.file, file)
+    assert.equal(text.slice(error.span.start, error.span.end), key)
+  }
+})

@@ -217,7 +217,10 @@ impl Api {
                 Value::String(s) if field.kind == FieldKind::Instant => {
                     select.bindings.push(input::instant(&s)?, Type::TIMESTAMPTZ)
                 }
-                Value::String(s) if field.kind == FieldKind::Text => {
+                Value::String(s) if field.kind == FieldKind::Int64 => {
+                    select.bindings.push(input::int64(&s)?, Type::INT8)
+                }
+                Value::String(s) if matches!(field.kind, FieldKind::Text | FieldKind::Enum) => {
                     select.bindings.push(s, Type::TEXT)
                 }
                 Value::Bool(b) => select.bindings.push(b, Type::BOOL),

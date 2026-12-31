@@ -1,4 +1,4 @@
-// 用已安装 SDK 的独立工程核对真实编译输出。只在临时副本改变身份。
+// 用已安装 SDK 的独立工程核对真实编译输出。只在临时副本改变声明。
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
@@ -506,19 +506,93 @@ test("独立写入应用从按原项展开和返回位置查到生成键，删�
   assert.equal(insert.execution.reason, "no-trace-requested")
 })
 
-test("同名模块改换身份后撤下旧绑定，重复选用的草稿精确指向第二处引用", async () => {
-  const baseline = compile(sample)
-  await using copy = await mkdtempDisposable(join(target, "graph-"))
-  for (const path of ["modules/inventory", entry, "package.json", "tsconfig.json"]) {
-    cpSync(join(sample, path), join(copy.path, path), { recursive: true, filter: file => !file.endsWith("node_modules") })
+function copyInventory(destination, app) {
+  for (const path of ["modules/inventory", app, "package.json", "tsconfig.json"]) {
+    cpSync(join(sample, path), join(destination, path), { recursive: true, filter: file => !file.endsWith("node_modules") })
   }
-  const modules = join(copy.path, "node_modules")
+  const modules = join(destination, "node_modules")
   mkdirSync(join(modules, "@sample"), { recursive: true })
   for (const name of ["@nowui", "@types"]) {
     symlinkSync(join(sample, "node_modules", name), join(modules, name), "junction")
   }
-  const folder = join(copy.path, "modules/inventory")
+  const folder = join(destination, "modules/inventory")
   symlinkSync(folder, join(modules, "@sample/inventory"), "junction")
+  return folder
+}
+
+test("枚举键按所属字段反查到投影别名，语句只核对记录的列序", () => {
+  const root = join(sample, "apps/values")
+  const plan = compile(root)
+  const { revision, buildId } = plan
+  const { id: operationId } = plan.operations[0]
+  const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  const [result] = query(plan, { operationId }).results
+  const projection = result.uses.filter(use => use.role === "read")
+  const [, status, delta] = projection
+  assert.deepEqual(projection.map(use => use.output), ["valueId", "status", "delta"])
+  assert.equal(snippet(status.reference), "state")
+  assert.match(snippet(status.span), /^status:/)
+  assert.equal(status.field.kind, "enum")
+  assert.equal(delta.field.kind, "int64")
+  assert.equal(delta.field.nullable, true)
+  assert.ok(!("createDefault" in delta.field))
+  const origin = { modelId: status.field.modelId, fieldId: status.field.id }
+  const [domain, alias, declaration] = query(plan, origin, { span: status.span }, { span: status.field.span }).results
+  const keys = ["A", "a", "甲", "😀"]
+  assert.deepEqual(domain.enumValues.map(item => item.key).sort(), keys.toSorted())
+  for (const site of [alias, declaration]) assert.deepEqual(site.sites.find(s => s.role === "use").use, status)
+  for (const member of domain.enumValues) {
+    assert.equal(JSON.parse(snippet(member.span)), member.key)
+    const [position, identity] = query(plan, { span: member.span }, { ...origin, enumKey: member.key }).results
+    assert.deepEqual(position.sites, [{ role: "enumValue", declaration: member }])
+    assert.deepEqual(identity.enumValues, [member])
+    assert.deepEqual(member.field, status.field)
+  }
+  // 故意夹带额外数据，检查反查结果不会回传行值或推断驱动编码。
+  const traceId = "synthetic"
+  const trace = { traceId, buildId, operationId, inputCount: 1, sqlCount: 1, outcome: "read", resultCount: 1 }
+  const statement = { kind: "limit", inputIndexes: [], matchedIndexes: [], conditionIndexes: [], rowCount: 1,
+    values: ["private"], encoding: "unverified" }
+  const graph = new ApiGraph(plan)
+  const inspect = columns => graph.query({ revision, buildId, roots: [{ operationId, traceId }] },
+    [{ ...trace, statements: [{ ...statement, columns }] }]).results[0].execution
+  const [observed] = inspect(["valueId", "state", "delta"]).statements
+  assert.deepEqual(observed.paths, projection.map(use => use.path))
+  assert.ok(!("values" in observed || "encoding" in observed || "enumValues" in observed))
+  assert.equal(inspect(["valueId", "status", "delta"]).reason, "projection-mismatch")
+})
+
+test("两个枚举共用同一键时，删除一处不会借用另一处的声明或投影", async () => {
+  await using copy = await mkdtempDisposable(join(target, "enum-"))
+  const folder = copyInventory(copy.path, "apps/values")
+  const root = join(copy.path, "apps/values")
+  const source = join(folder, "model/value-sample.ts")
+  const otherId = randomUUID()
+  const original = read(source).replace(/  state: .+/, `$&
+  /** @nowuiId ${otherId} */
+  status: Field.enum(["A", "a"]),`)
+  writeFileSync(source, original)
+  const before = compile(root)
+  const { id: modelId, fields } = before.models.find(m => m.name === "ValueSample")
+  const byName = name => ({ modelId, fieldId: fields.find(f => f.name === name).id, enumKey: "A" })
+  const roots = [byName("state"), byName("status")]
+  const [state, status] = query(before, ...roots).results
+  assert.notDeepEqual(state.enumValues[0].span, status.enumValues[0].span)
+  const [sourceSites, otherSites] = query(before, { span: state.fields[0].span }, { span: status.fields[0].span }).results
+  assert.equal(sourceSites.sites.find(s => s.use)?.use.output, "status")
+  assert.ok(!otherSites.sites.some(s => s.use))
+  writeFileSync(source, original.replace('status: Field.enum(["A", "a"])', 'status: Field.enum(["a"])'))
+  const after = compile(root)
+  const [unchanged, removed] = query(after, ...roots).results
+  assert.equal(unchanged.enumValues[0].field.id, state.fields[0].id)
+  assert.equal(removed.reason, "enum-key-not-found")
+  assert.equal(new ApiGraph(after).query({ ...before, roots }).results[0].reason, "revision-mismatch")
+})
+
+test("同名模块改换身份后撤下旧绑定，重复选用的草稿精确指向第二处引用", async () => {
+  const baseline = compile(sample)
+  await using copy = await mkdtempDisposable(join(target, "graph-"))
+  const folder = copyInventory(copy.path, entry)
   const manifest = join(folder, "package.json")
   const data = JSON.parse(read(manifest))
   const old = data.nowui.id
