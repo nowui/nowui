@@ -28,17 +28,20 @@ fn physical_name(name: &str, span: &SourceSpan) -> Result<String> {
     Ok(result)
 }
 
-pub fn register(ids: &mut HashSet<String>, id: &str, span: &SourceSpan) -> Result<String> {
-    let id = id.to_ascii_lowercase();
+pub(crate) fn uuid_v4(id: &str) -> bool {
     let bytes = id.as_bytes();
-    let valid = bytes.len() == 36
+    bytes.len() == 36
         && bytes[14] == b'4'
         && matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
         && bytes.iter().enumerate().all(|(i, b)| match i {
             8 | 13 | 18 | 23 => *b == b'-',
             _ => b.is_ascii_hexdigit(),
-        });
-    if !valid {
+        })
+}
+
+pub fn register(ids: &mut HashSet<String>, id: &str, span: &SourceSpan) -> Result<String> {
+    let id = id.to_ascii_lowercase();
+    if !uuid_v4(&id) {
         return Err(error(span, "@nowuiId 必须是 UUIDv4")
             .suggest("核对原声明的身份。新增独立声明时分配未使用的 UUIDv4。"));
     }

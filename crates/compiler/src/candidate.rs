@@ -1,0 +1,169 @@
+//! 从同一份正式计划裁取候选。批准范围由构建侧提供，不能作为运行时授权。
+use crate::{digest, model::uuid_v4};
+use nowui_ir::{Action, ApiPlan, Operation};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+mod contract;
+use contract::Query;
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Target {
+    Web,
+    App,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Scope {
+    provider_application_id: String,
+    consumer_project_id: String,
+    target: Target,
+    build_id: String,
+    operations: Vec<Selection>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Selection {
+    operation_id: String,
+    input: Vec<String>,
+    output: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Candidate<'a> {
+    format_version: u32,
+    candidate_id: String,
+    provider_application_id: &'a str,
+    consumer_project_id: &'a str,
+    target: &'a Target,
+    build_id: &'a str,
+    max_request_bytes: u32,
+    max_response_bytes: u32,
+    operations: Vec<Query<'a>>,
+}
+
+// 先按永久身份、选用成员、实际公开导入确认根操作。目录只核对声明的目标端。
+fn check_target(plan: &ApiPlan, op: &Operation, target: &Target) -> Result<(), String> {
+    let assembly = &plan.assembly;
+    let module = assembly
+        .modules
+        .iter()
+        .find(|m| m.id == op.module_id)
+        .ok_or("没有操作所属模块")?;
+    let group = assembly
+        .groups
+        .iter()
+        .find(|g| {
+            g.module_id == op.module_id
+                && g.selected_at.is_some()
+                && g.members.iter().any(|member| {
+                    member.id == op.id && member.name == op.name && member.declaration == op.span
+                })
+        })
+        .ok_or("操作未由提供方应用选用")?;
+    let public = assembly.imports.iter().any(|site| {
+        let Some(path) = site.specifier.strip_prefix(&module.name) else {
+            return false;
+        };
+        !site.reexport
+            && site.consumer_id == assembly.project.id
+            && site.provider_id == module.id
+            && site.span.file == assembly.application.span.file
+            && site.target == group.span.file
+            && (path == "/api" || path.starts_with("/api/"))
+    });
+    if !public {
+        return Err("需要应用从所属模块的公开 API 入口直接导入操作集合".into());
+    }
+    let prefix = module
+        .manifest
+        .strip_suffix("package.json")
+        .ok_or("缺少模块清单来源")?;
+    let folder = match target {
+        Target::Web => "api/web/",
+        Target::App => "api/app/",
+    };
+    if !op
+        .span
+        .file
+        .strip_prefix(prefix)
+        .is_some_and(|file| file.starts_with(folder))
+    {
+        return Err("操作的声明目标与批准目标不符".into());
+    }
+    Ok(())
+}
+
+pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>, String> {
+    if scope.provider_application_id != plan.assembly.application.id
+        || scope.build_id != plan.build_id
+    {
+        return Err("批准范围与提供方应用或构建版本不符".into());
+    }
+    if !uuid_v4(&scope.consumer_project_id)
+        || scope.consumer_project_id != scope.consumer_project_id.to_ascii_lowercase()
+    {
+        return Err("须显式指定消费工程的规范小写 UUIDv4".into());
+    }
+    if scope.operations.is_empty() {
+        return Err("未提供获准操作".into());
+    }
+    let mut selections = HashMap::new();
+    for selection in &scope.operations {
+        if selections
+            .insert(&selection.operation_id, selection)
+            .is_some()
+        {
+            return Err("批准范围重复列出了同一操作".into());
+        }
+    }
+
+    // 依正式计划顺序交付。批准清单调序不改变候选版本。
+    let mut operations = Vec::new();
+    let mut names = HashSet::from([
+        "request",
+        "InputOf",
+        "OutputOf",
+        "ErrorOf",
+        "isApiError",
+        "then",
+    ]);
+    for op in &plan.operations {
+        let Some(selection) = selections.remove(&op.id) else {
+            continue;
+        };
+        let query = match &op.action {
+            Action::BoundedQuery(q) => q,
+            Action::Command(_) | Action::Create(_) => {
+                return Err("回执命令缺少独立核对能力和授权，禁止交付".into());
+            }
+            _ => return Err("当前候选只支持有界读取".into()),
+        };
+        check_target(plan, op, &scope.target)?;
+        if !names.insert(&op.name) || !contract::public_name(&op.name) {
+            return Err("公开操作名冲突或不能安全导出".into());
+        }
+        operations.push(contract::query(plan, op, query, selection)?);
+    }
+    if !selections.is_empty() {
+        return Err("批准范围含未选用或不存在的操作".into());
+    }
+
+    let mut candidate = Candidate {
+        format_version: 1,
+        candidate_id: String::new(),
+        provider_application_id: &scope.provider_application_id,
+        consumer_project_id: &scope.consumer_project_id,
+        target: &scope.target,
+        build_id: &plan.build_id,
+        max_request_bytes: plan.max_request_bytes,
+        max_response_bytes: 256 * 1024,
+        operations,
+    };
+    candidate.candidate_id = digest(&candidate)?;
+    Ok(candidate)
+}

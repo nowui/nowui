@@ -52,6 +52,19 @@ fn write(value: &impl serde::Serialize) -> Result<(), Failure> {
 }
 
 fn run(args: &[OsString]) -> Result<(), Failure> {
+    if args.first().is_some_and(|command| command == "candidate") {
+        let [_, plan, scope] = args else {
+            return Err(Failure::configuration(
+                "用法：nowui-compiler candidate <编译计划> <批准范围>",
+            ));
+        };
+        let plan = read_plan(plan)?;
+        let scope = serde_json::from_slice(&read_file(scope)?)
+            .map_err(|e| Failure::configuration(format!("批准范围无效：{e}")))?;
+        let candidate =
+            nowui_compiler::candidate::project(&plan, &scope).map_err(Failure::configuration)?;
+        return write(&candidate);
+    }
     if args.first().is_some_and(|command| command == "diff") {
         let evidence = match args {
             [_, _, _] => nowui_compiler::evolution::Evidence::default(),
