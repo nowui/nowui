@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { errors, type Field, type Filter, type Input, type Output, type Page } from "./client.js"
 import { maxBytes, parseBody } from "./json.js"
-import { integer } from "./wire.js"
+import { integer, isText } from "./wire.js"
 
 function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message)
@@ -77,12 +77,34 @@ function inputOf(value: unknown): Input {
   return { kind, name, minItems: integer(value.minItems, "minItems", 0, maxItems), maxItems }
 }
 
+function enumValues(values: unknown): string[] {
+  check(Array.isArray(values) && values.length > 0, "枚举至少需要一个键")
+  // 按编译器的 UTF-8 字节顺序核对。JS 默认排序使用 UTF-16 码元。
+  let previous: Buffer | undefined
+  for (const key of values) {
+    check(isText(key) && key.length > 0, "枚举键必须为非空合法文本")
+    const bytes = Buffer.from(key)
+    check(!previous || previous.compare(bytes) < 0, "枚举键必须按 UTF-8 升序且不能重复")
+    previous = bytes
+  }
+  return values
+}
+
 function fieldOf(value: unknown): Field {
   object(value)
   const name = nameOf(value.name)
   const { kind, nullable } = value
   check(typeof nullable === "boolean", "缺少字段可空性")
   const common = ["name", "kind", "nullable"]
+  if (kind === "enum") {
+    exact(value, ...common, "values")
+    return { name, kind, nullable, values: enumValues(value.values) }
+  }
+  if (kind === "int64") {
+    exact(value, ...common, "min")
+    check(value.min === "-9223372036854775808", "长整数下界与当前协议不符")
+    return { name, kind, nullable, min: value.min }
+  }
   if (kind === "text") {
     exact(value, ...common, "maxLength")
     return { name, kind, nullable, maxLength: integer(value.maxLength, "maxLength", 1) }
@@ -100,6 +122,7 @@ function fieldOf(value: unknown): Field {
   }
   exact(value, ...common)
   check(kind === "uuid" || kind === "version" || kind === "boolean", "不支持此字段类型")
+  if (kind === "version") check(!nullable, "版本字段不可空")
   return { name, kind, nullable }
 }
 

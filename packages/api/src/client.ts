@@ -20,6 +20,8 @@ export type Input =
 
 export type Field = { name: string, nullable: boolean } & (
   | { kind: "uuid" | "version" | "boolean" }
+  | { kind: "enum", values: string[] }
+  | { kind: "int64", min: "-9223372036854775808" }
   | { kind: "integer", min: number, max?: number }
   | { kind: "text", maxLength: number }
 )
@@ -96,7 +98,7 @@ function encode(input: Input, value: unknown): Encoded {
 }
 
 function int64(value: unknown, name: string, min: bigint) {
-  if (typeof value !== "string" || !/^(0|[1-9]\d{0,18})$/.test(value)) invalid(name, "整数编码无效")
+  if (typeof value !== "string" || !/^(0|-?[1-9]\d{0,18})$/.test(value)) invalid(name, "整数编码无效")
   const number = BigInt(value)
   if (number < min || number > 9223372036854775807n) invalid(name, "整数越界")
   return number
@@ -106,6 +108,10 @@ function scalar(field: Field, value: unknown) {
   if (value === null && field.nullable) return null
   switch (field.kind) {
     case "uuid": return key(value, field.name)
+    case "enum":
+      if (typeof value !== "string" || !field.values.includes(value)) invalid(field.name, "枚举键无效")
+      return value
+    case "int64": return int64(value, field.name, BigInt(field.min))
     case "integer": return integer(value, field.name, field.min, field.max)
     case "boolean": return booleanValue(value, field.name)
     case "text": return text(value, field.name, field.maxLength)
