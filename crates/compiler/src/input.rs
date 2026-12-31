@@ -29,6 +29,8 @@ pub struct Model {
     pub name: String,
     pub span: SourceSpan,
     pub fields: Vec<Field>,
+    pub unique: Vec<nowui_ir::KeyGroup>,
+    pub indexes: Vec<nowui_ir::KeyGroup>,
 }
 
 #[derive(Deserialize)]

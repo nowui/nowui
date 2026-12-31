@@ -30,6 +30,91 @@ function query(plan, ...roots) {
   return new ApiGraph(plan).query({ revision: plan.revision, buildId: plan.buildId, roots })
 }
 
+test("同一目标的两个外键按各自角色反查有序唯一组合和普通索引", () => {
+  const root = join(sample, "apps/links")
+  const plan = compile(root)
+  const snippet = ({ file, start, end }) => read(join(root, file)).slice(start, end)
+  const link = plan.models.find(m => m.name === "GroupLink")
+  const group = plan.models.find(m => m.name === "Group")
+  const parent = group.fields.find(f => f.kind === "primaryKey")
+  const source = link.fields.find(f => f.name === "sourceId")
+  const target = link.fields.find(f => f.name === "targetId")
+  const modelId = link.id
+  const [all, from, to, inbound, wrong] = query(plan, { modelId }, { modelId, fieldId: source.id },
+    { modelId, fieldId: target.id }, { span: parent.span }, { modelId, fieldId: parent.id }).results
+  assert.equal(all.protection.reason, "static-only")
+  assert.equal(wrong.reason, "field-not-found")
+  assert.deepEqual(all.fields.filter(f => f.kind === "primaryKey").map(f => f.name), ["linkId"])
+  assert.deepEqual(from.keyGroups.map(g => g.kind), ["unique"])
+  assert.deepEqual(to.keyGroups.map(g => g.kind), ["unique", "index"])
+  assert.deepEqual(inbound.sites.filter(s => s.role === "foreignKey").map(s => s.from.id), [source.id, target.id])
+  for (const item of [from, to]) {
+    assert.deepEqual(item.fields[0].targetKey, { modelId: group.id, fieldId: parent.id })
+  }
+  const [unique, index] = all.keyGroups
+  assert.equal(snippet(unique.span), "[fields.sourceId, fields.targetId]")
+  assert.deepEqual(unique.fields.map(member => snippet(member.span)), ["fields.sourceId", "fields.targetId"])
+  assert.equal(snippet(index.span), "[fields.targetId]")
+  const [definition, member, field] = query(plan, { span: unique.span }, { span: unique.fields[1].span },
+    { span: target.span }).results
+  assert.deepEqual(definition.sites[0].group, unique)
+  assert.equal(member.sites[0].memberIndex, 1)
+  assert.deepEqual(field.sites.filter(s => s.role === "keyGroup").map(s => s.group), [unique, index])
+})
+
+test("只按本次核验的同类有序字段确认，整体保护不能补出某个组合", () => {
+  const plan = compile(join(sample, "apps/links"))
+  const { revision, buildId } = plan
+  const model = plan.models.find(m => m.name === "GroupLink")
+  const modelId = model.id
+  const [from, to] = model.unique[0].fields.map(m => m.fieldId)
+  const graph = new ApiGraph(plan)
+  // 合成报告只核对证据判定，不代表目标库执行或准入。
+  const verificationId = "check"
+  const report = { buildId, verificationId, targetDigest: "db", snapshot: "s", checkedAt: "then", blockedOperations: [] }
+  const inspect = (changes, index = graph) => {
+    const item = {
+      modelId, table: model.table, fields: Object.fromEntries(model.fields.map(f => [f.id, f.column])),
+      newWritesProtected: true, existingRowsValidated: true, differences: [], ...changes,
+    }
+    const request = { revision, buildId, targetDigest: "db", roots: [{ modelId, verificationId }] }
+    return index.query(request, [], [{ ...report, models: [item] }]).results[0].protection
+  }
+  assert.equal(inspect({}).reason, "unique-evidence-missing")
+  assert.equal(inspect({}).models[0].unique.reason, "key-groups-unrecorded")
+  const verified = inspect({ unique: [[from, to]], indexes: [[to]] }).models[0]
+  assert.deepEqual(verified.unique.matched, [[from, to]])
+  assert.deepEqual(verified.indexes.matched, [[to]])
+  assert.ok(!("indexDifferences" in verified))
+  const indexDifferences = ["普通索引缺失"]
+  const costOnly = inspect({ unique: [[from, to]], indexes: [], indexDifferences })
+  assert.equal(costOnly.kind, "verification")
+  assert.equal(costOnly.models[0].newWritesProtected, true)
+  assert.equal(costOnly.models[0].existingRowsValidated, true)
+  assert.deepEqual(costOnly.models[0].indexes.unconfirmed, [[to]])
+  assert.deepEqual(costOnly.models[0].indexDifferences, indexDifferences)
+  assert.deepEqual(costOnly.models[0].differences, [])
+  assert.equal(inspect({ unique: [[from, to]] }).models[0].indexes.reason, "key-groups-unrecorded")
+  const conflict = inspect({ unique: [], indexes: [[from, to]] })
+  assert.equal(conflict.reason, "inconsistent-protection")
+  assert.ok(!("admission" in conflict))
+  const missing = conflict.models[0]
+  assert.deepEqual(missing.unique.unconfirmed, [[from, to]])
+  assert.deepEqual(missing.indexes.additional, [[from, to]])
+  assert.deepEqual(missing.indexes.unconfirmed, [[to]])
+  const reversed = inspect({ unique: [[to, from]] }).models[0]
+  assert.deepEqual(reversed.unique.matched, [])
+  assert.deepEqual(reversed.unique.additional, [[to, from]])
+  for (const unique of [[[from, from]], [[to, "foreign"]], [[from, to], [from, to]]]) {
+    assert.equal(inspect({ unique }).models[0].unique.reason, "invalid-key-evidence")
+  }
+  // 仅有普通索引时仍要核实有无额外唯一限制。
+  delete model.unique
+  const indexOnly = new ApiGraph(plan)
+  assert.equal(inspect({ indexes: [[to]] }, indexOnly).reason, "unique-evidence-missing")
+  assert.equal(inspect({ indexes: [[to]], unique: [] }, indexOnly).kind, "verification")
+})
+
 test("从操作查到应用、集合和跨包导入，停用只留下声明", () => {
   const enabled = compile(sample)
   const lint = lintApi(join(sample, "tsconfig.json"))

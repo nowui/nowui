@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio_postgres::Client;
 
-use super::{Api, Error, Result, db::Lease, model, primary_key};
+use super::{Api, Error, Result, db::Lease, keys::Keys, model, primary_key};
 
 type Catalog = BTreeMap<String, Value>;
 
@@ -30,6 +30,10 @@ struct Protection {
     model_id: String,
     table: String,
     fields: BTreeMap<String, String>,
+    #[serde(flatten)]
+    keys: Keys,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    index_differences: Vec<String>,
     new_writes_protected: bool,
     existing_rows_validated: bool,
     differences: Vec<String>,
@@ -64,7 +68,7 @@ fn compare(model: &Model, expected: &Value, actual: &Value) -> Protection {
             ("f", "外键"),
             ("c", "检查约束"),
             ("n", "非空约束"),
-            ("u", "额外唯一约束"),
+            ("u", "唯一约束"),
             ("x", "排斥约束"),
             ("t", "约束触发器"),
         ] {
@@ -98,6 +102,20 @@ fn compare(model: &Model, expected: &Value, actual: &Value) -> Protection {
             }
         }
     }
+    let keys = Keys::observed(model, expected, actual);
+    let declared = Keys::declared(model);
+    if keys.unique.is_none() {
+        differences.push("无法核实唯一约束的实际键列".into());
+    } else if keys.unique != declared.unique {
+        differences.push("实际生效的唯一约束键列与声明不符".into());
+    }
+    // 普通索引的覆盖情况单独报告，不能由此推断唯一性或写入失效。
+    let mut index_differences = Vec::new();
+    if keys.indexes.is_none() {
+        index_differences.push("无法核实普通索引的实际键列".into());
+    } else if keys.indexes != declared.indexes {
+        index_differences.push("普通索引键列与声明不符，需核对执行成本".into());
+    }
     let new_writes_protected = differences.is_empty();
     if actual["validated"] != true {
         differences.push("存量约束未验证".into());
@@ -106,6 +124,8 @@ fn compare(model: &Model, expected: &Value, actual: &Value) -> Protection {
         model_id: model.id.clone(),
         table: model.table.clone(),
         fields,
+        keys,
+        index_differences,
         new_writes_protected,
         existing_rows_validated: differences.is_empty(),
         differences,
@@ -143,8 +163,12 @@ impl Api {
         let target = self.target.verify(tx.client()).await?;
         let catalog = self.catalog(tx.client()).await?;
         if catalog.len() != self.plan.models.len()
-            || catalog.values().any(|t| {
-                t["validated"] != true
+            || self.plan.models.iter().any(|model| {
+                let Some(t) = catalog.get(&model.table) else {
+                    return true;
+                };
+                Keys::observed(model, t, t) != Keys::declared(model)
+                    || t["validated"] != true
                     || t["partition"] != false
                     || t["policies"] != false
                     || t["permissions"][1] != true

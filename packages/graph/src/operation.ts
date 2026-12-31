@@ -2,6 +2,7 @@ import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { count, flag, list, location, record, text } from "./evidence.js"
 import { aggregateQuery, childScope, grouped } from "./grouped.js"
 import { creation } from "./creation.js"
+import { keyGroups } from "./keys.js"
 
 export interface FieldOrigin extends Declaration {
   moduleId: string
@@ -11,6 +12,7 @@ export interface FieldOrigin extends Declaration {
   kind: string
   nullable: boolean
   references: string | null
+  targetKey?: { modelId: string; fieldId: string }
   createDefault?: null | boolean
 }
 
@@ -88,6 +90,7 @@ function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[])
 export function model(value: Record<string, unknown>) {
   const origin = { ...declaration(value), moduleId: text(value.moduleId), table: text(value.table) }
   const fields = new Map<string, FieldOrigin>()
+  const byId = new Map<string, FieldOrigin>()
   let key: FieldOrigin | undefined
   for (const item of list(value.fields)) {
     const data = record(item)
@@ -99,11 +102,16 @@ export function model(value: Record<string, unknown>) {
     if (data.default !== null) {
       field.createDefault = data.default === "null" ? null : flag(record(data.default).boolean)
     }
-    if (fields.has(field.name)) throw new Error("模型中的字段名重复")
+    if (fields.has(field.name) || byId.has(field.id)) throw new Error("模型中的字段名或身份重复")
     fields.set(field.name, field)
-    if (data.kind === "primaryKey") key = field
+    byId.set(field.id, field)
+    if (data.kind === "primaryKey") {
+      if (key) throw new Error("模型只能有一个主键")
+      key = field
+    }
   }
-  return { origin, fields, key }
+  if (!key) throw new Error("模型缺少主键")
+  return { origin, fields, key, byId, keyGroups: keyGroups(value, origin.id, byId, key.id) }
 }
 
 export function required<T>(value: T | undefined): T {

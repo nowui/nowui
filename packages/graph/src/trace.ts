@@ -1,11 +1,13 @@
 import type { ApiUse, operation } from "./operation.js"
 import { count, list, record, text } from "./evidence.js"
+import { groupSet } from "./keys.js"
 import { failureReason } from "./protection.js"
 import { inputPaths, writeColumns, writeItem } from "./write-trace.js"
 
 /** 只保留本次要查的记录。重复投递只取一次，同一身份内容冲突则停止归因。 */
 export function collectRecords(key: "traceId" | "verificationId" | "sampleId", ids: Set<string>, records: Iterable<unknown>) {
   const found = new Map<string, Record<string, unknown> | null>()
+  const compare = key === "verificationId" ? groupSet : undefined
   if (!ids.size) return found
   for (const raw of records) {
     const trace = record(raw)
@@ -13,7 +15,7 @@ export function collectRecords(key: "traceId" | "verificationId" | "sampleId", i
     if (!ids.has(id)) continue
     const previous = found.get(id)
     if (previous === undefined) found.set(id, trace)
-    else if (previous && JSON.stringify(previous) !== JSON.stringify(trace)) found.set(id, null)
+    else if (previous && JSON.stringify(previous, compare) !== JSON.stringify(trace, compare)) found.set(id, null)
   }
   return found
 }

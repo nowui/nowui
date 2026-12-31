@@ -1,5 +1,6 @@
 //! 由授权方提供一次发布核对的只读资料。匹配只能证明输入相互一致。
-use nowui_ir::ApiPlan;
+use super::key_groups;
+use nowui_ir::{ApiPlan, KeyGroup, Model};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -51,17 +52,62 @@ struct Protection {
     model_id: String,
     table: String,
     fields: BTreeMap<String, String>,
+    unique: Option<Vec<Vec<String>>>,
+    indexes: Option<Vec<Vec<String>>>,
+    #[serde(default)]
+    index_differences: Vec<String>,
     new_writes_protected: bool,
     existing_rows_validated: bool,
     differences: Vec<String>,
 }
 
-impl Verification {
-    fn covers(&self, previous: &ApiPlan) -> bool {
-        let mut pending: BTreeMap<_, _> = previous.models.iter().map(|m| (&m.id, m)).collect();
-        for report in &self.models {
-            let Some(model) = pending.remove(&report.model_id) else {
+fn matches_groups(groups: &[KeyGroup], confirmed: &[Vec<String>]) -> bool {
+    let mut actual: Vec<_> = confirmed.iter().map(Vec::as_slice).collect();
+    actual.sort_unstable();
+    actual.into_iter().eq(key_groups(groups))
+}
+
+fn known_index_fields(model: &Model, keys: &[Vec<String>]) -> bool {
+    for key in keys {
+        if key.is_empty() {
+            return false;
+        }
+        for id in key {
+            if !model.fields.iter().any(|field| &field.id == id) {
                 return false;
+            }
+        }
+    }
+    true
+}
+
+impl Verification {
+    fn check_models(
+        &self,
+        previous: &ApiPlan,
+        blockers: &mut Vec<&'static str>,
+    ) -> BTreeMap<&str, Vec<&str>> {
+        let mut pending: BTreeMap<_, _> = previous.models.iter().map(|m| (&m.id, m)).collect();
+        let mut differences: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut protected = !pending.is_empty() && self.blocked_operations.is_empty();
+        let mut index_unknown = false;
+        let mut index_review = false;
+        for report in &self.models {
+            if !report.index_differences.is_empty() {
+                differences
+                    .entry(&report.model_id)
+                    .or_default()
+                    .extend(report.index_differences.iter().map(String::as_str));
+            }
+            let Some(model) = pending.remove(&report.model_id) else {
+                protected = false;
+                continue;
+            };
+            // 无组合声明的模型沿用原有表列核对范围。声明任一类后，两类都需要核查。
+            let grouped = !model.unique.is_empty() || !model.indexes.is_empty();
+            let unique = match &report.unique {
+                Some(keys) => matches_groups(&model.unique, keys),
+                None => !grouped,
             };
             if model.table != report.table
                 || model.fields.len() != report.fields.len()
@@ -69,14 +115,35 @@ impl Verification {
                     .fields
                     .iter()
                     .any(|f| report.fields.get(&f.id) != Some(&f.column))
+                || !unique
                 || !report.new_writes_protected
                 || !report.existing_rows_validated
                 || !report.differences.is_empty()
             {
-                return false;
+                protected = false;
+            }
+            // 普通索引只影响访问成本。没有记录与查过但未匹配，分别交给执行器复核。
+            match &report.indexes {
+                None if grouped => index_unknown = true,
+                Some(keys) if !known_index_fields(model, keys) => index_unknown = true,
+                Some(keys) if !matches_groups(&model.indexes, keys) => index_review = true,
+                _ => {}
             }
         }
-        pending.is_empty() && !previous.models.is_empty() && self.blocked_operations.is_empty()
+        if !protected || !pending.is_empty() {
+            blockers.push("protectionUnconfirmed");
+        }
+        if index_unknown
+            || pending
+                .values()
+                .any(|m| !m.unique.is_empty() || !m.indexes.is_empty())
+        {
+            blockers.push("indexCoverageUnknown");
+        }
+        if index_review || !differences.is_empty() {
+            blockers.push("indexCostReviewRequired");
+        }
+        differences
     }
 }
 
@@ -89,6 +156,8 @@ pub struct Basis<'a> {
     verification_id: Option<&'a str>,
     checked_at: Option<&'a str>,
     snapshot: Option<&'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    index_differences: BTreeMap<&'a str, Vec<&'a str>>,
 }
 
 fn is_digest(value: &str) -> bool {
@@ -126,8 +195,11 @@ impl Evidence {
             }
         }
         let report = self.verification.as_ref();
-        match report {
-            None => blockers.push("missingVerification"),
+        let index_differences = match report {
+            None => {
+                blockers.push("missingVerification");
+                BTreeMap::new()
+            }
             Some(v) => {
                 if v.verification_id.trim().is_empty()
                     || v.checked_at.trim().is_empty()
@@ -137,11 +209,9 @@ impl Evidence {
                 {
                     blockers.push("verificationMismatch");
                 }
-                if !v.covers(previous) {
-                    blockers.push("protectionUnconfirmed");
-                }
+                v.check_models(previous, blockers)
             }
-        }
+        };
         Basis {
             data_state: &self.data_state,
             target_digest: target,
@@ -149,6 +219,7 @@ impl Evidence {
             verification_id: report.map(|r| r.verification_id.as_str()),
             checked_at: report.map(|r| r.checked_at.as_str()),
             snapshot: report.map(|r| r.snapshot.as_str()),
+            index_differences,
         }
     }
 }

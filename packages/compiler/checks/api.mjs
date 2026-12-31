@@ -166,13 +166,11 @@ test("区分原字段改名和同名换身份，缺少发布与部署证据时�
   assert.ok(migration.unsupported.includes("decimalPrecision"))
 })
 
-test("账本与快照须分别匹配上版结构、目标库和已选范围", t => {
-  const copy = copyProject(t)
-  const baseline = plan(copy)
+function testEvidence(copy, baseline) {
   const { previousStructureDigest } = compare(copy, baseline, baseline).migration
   // 仅验证输入合同的对照样本，不作为实际部署或存量核对记录。
   const targetDigest = "a".repeat(64)
-  const evidence = {
+  return {
     dataState: "present",
     targetDigest,
     ledger: {
@@ -189,6 +187,12 @@ test("账本与快照须分别匹配上版结构、目标库和已选范围", t 
       })),
     },
   }
+}
+
+test("账本与快照须分别匹配上版结构、目标库和已选范围", t => {
+  const copy = copyProject(t)
+  const baseline = plan(copy)
+  const evidence = testEvidence(copy, baseline)
   assert.equal(compare(copy, baseline, baseline, evidence).migration.status, "reviewRequired")
   evidence.ledger.structureDigest = "c".repeat(64)
   evidence.verification.targetDigest = "d".repeat(64)
@@ -973,4 +977,151 @@ test("分组限量在编辑时拒绝同形的其他投影、不稳定排序和�
   }
   const fixed = await session.analyze({ revision: "fixed", edits: [{ file, text: source }] })
   assert.deepEqual(fixed.diagnostics, [])
+})
+
+function linksProject(t) {
+  const copy = copyProject(t, ["apps/links"])
+  const project = join(copy, "apps/links")
+  const file = join(copy, "modules/inventory/model/group-link.ts")
+  const source = readFileSync(file, "utf8")
+  const baseline = plan(project)
+  const links = baseline.models.find(m => m.name === "GroupLink")
+  const sourceId = links.fields.find(f => f.name === "sourceId").id
+  const targetId = links.fields.find(f => f.name === "targetId").id
+  return { copy, project, file, source, baseline, links, sourceId, targetId }
+}
+
+test("同一目标的两个外键按本模型字段身份和声明键序区分，外层组合换序无结构差异", t => {
+  const { copy, project, file, source, baseline, links, sourceId, targetId } = linksProject(t)
+  assert.deepEqual(baseline, plan(join(sample, "apps/links")))
+  assert.deepEqual(baseline.models.map(m => m.name).sort(), ["Group", "GroupLink"])
+  const group = baseline.models.find(m => m.name === "Group")
+  assert.ok(!("unique" in group) && !("indexes" in group))
+  const [pair] = links.unique
+  assert.deepEqual(pair.fields.map(f => f.fieldId), [sourceId, targetId])
+  assert.deepEqual(links.indexes.map(g => g.fields.map(f => f.fieldId)), [[targetId]])
+  const fragment = span => source.slice(span.start, span.end)
+  assert.equal(fragment(pair.span), "[fields.sourceId, fields.targetId]")
+  assert.deepEqual(pair.fields.map(f => fragment(f.span)), ["fields.sourceId", "fields.targetId"])
+  function compileChange(text) {
+    writeFileSync(file, text)
+    return plan(project)
+  }
+
+  const reverse = source.replace("fields.sourceId, fields.targetId", "fields.targetId, fields.sourceId")
+  const reversed = compare(copy, baseline, compileChange(reverse))
+  assert.equal(reversed.migration.structureChanged, true)
+  assert.deepEqual(reversed.changes.map(c => c.aspect), ["unique"])
+  assert.deepEqual(reversed.changes[0].after, [[targetId, sourceId]])
+  assert.deepEqual(reversed.changes[0].operationIds, [baseline.operations[0].id])
+  assert.deepEqual(reversed.migration.proposals.map(p => [p.kind, p.requiresRule]), [["uniqueChanged", true]])
+
+  const first = compileChange(source.replace("[[fields.targetId]]", "[[fields.sourceId], [fields.targetId]]"))
+  const second = compileChange(source.replace("[[fields.targetId]]", "[[fields.targetId], [fields.sourceId]]"))
+  const reordered = compare(copy, first, second)
+  assert.deepEqual(reordered.changes, [])
+  assert.equal(reordered.migration.structureChanged, false)
+  const indexChange = compare(copy, baseline, first)
+  assert.deepEqual(indexChange.migration.proposals.map(p => [p.kind, p.requiresRule]), [["indexesChanged", false]])
+
+  const replacement = "9cf360ff-4d2b-4cb6-8e41-81466bc3a1fe"
+  const recreated = compileChange(source.replace(targetId, replacement))
+  const related = changes(copy, baseline, recreated).filter(change => change.id === links.id)
+  assert.deepEqual(related.map(c => [c.aspect, c.after]), [["indexes", [[replacement]]], ["unique", [[sourceId, replacement]]]])
+  const swapped = compileChange(source.replace(/unique:|indexes:/g, label => label === "unique:" ? "indexes:" : "unique:"))
+  assert.deepEqual(changes(copy, baseline, swapped).map(c => c.aspect), ["indexes", "unique"])
+
+  const query = resolve(project, baseline.operations[0].span.file)
+  writeFileSync(query, readFileSync(query, "utf8").replace("fields.targetId", "fields.destinationId"))
+  const renamed = compileChange(source.replaceAll("targetId", "destinationId"))
+  assert.deepEqual(changes(copy, baseline, renamed).map(c => [c.id, c.aspect]), [[targetId, "column"], [targetId, "name"]])
+})
+
+test("唯一保护、普通索引覆盖和访问成本分别核对，缺项不能当作已查明为空", t => {
+  const { copy, baseline, links, sourceId, targetId } = linksProject(t)
+  const evidence = testEvidence(copy, baseline)
+  const report = evidence.verification.models.find(m => m.modelId === links.id)
+  const migration = () => compare(copy, baseline, baseline, evidence).migration
+  assert.deepEqual(migration().blockers, ["protectionUnconfirmed", "indexCoverageUnknown"])
+  report.indexes = [[targetId]]
+  const groupId = baseline.models.find(m => m.name === "Group").fields.find(f => f.name === "groupId").id
+  for (const unique of [[], [[targetId]], [[targetId, sourceId]], [[sourceId, groupId]],
+    [[sourceId, targetId], [sourceId, targetId]]]) {
+    report.unique = unique
+    assert.deepEqual(migration().blockers, ["protectionUnconfirmed"])
+  }
+  report.unique = [[sourceId, targetId]]
+  assert.equal(migration().status, "reviewRequired")
+  report.indexDifferences = ["普通索引定义改变"]
+  const cost = migration()
+  assert.deepEqual(cost.blockers, ["indexCostReviewRequired"])
+  assert.deepEqual(cost.basis.indexDifferences, { [links.id]: report.indexDifferences })
+  report.differences = ["额外唯一约束"]
+  assert.deepEqual(migration().blockers, ["protectionUnconfirmed", "indexCostReviewRequired"])
+  report.differences = []
+  delete report.indexDifferences
+  delete report.indexes
+  assert.deepEqual(migration().blockers, ["indexCoverageUnknown"])
+  report.indexes = [[groupId]]
+  assert.deepEqual(migration().blockers, ["indexCoverageUnknown"])
+  for (const indexes of [[], [[sourceId]]]) {
+    report.indexes = indexes
+    assert.deepEqual(migration().blockers, ["indexCostReviewRequired"])
+  }
+  report.newWritesProtected = false
+  assert.deepEqual(migration().blockers, ["protectionUnconfirmed", "indexCostReviewRequired"])
+})
+
+test("组合成员必须绑定到本模型的回调参数，错误精确指向成员或内层数组", async () => {
+  const project = join(sample, "apps/links")
+  await using session = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  const base = await session.analyze({ revision: "base" })
+  assert.deepEqual(base.diagnostics, [])
+  const file = base.facts.declarations.find(d => d.name === "GroupLink").span.file
+  const source = readFileSync(resolve(project, file), "utf8")
+  const conditional = "{ fields: [fields.sourceId], where: row => row.sourceId === row.targetId }"
+  const nullable = "  /** @nowuiId 580cfa34-4293-4ac6-bdcb-761f913fb96d */\n  label: Field.text({ maxLength: 40, nullable: true }),\n"
+  for (const [revision, text, fragment, reason] of [
+    ["external", 'import { Item } from "./item.js"\n' + source.replace("fields.sourceId", "Item.fields.groupId"),
+      "Item.fields.groupId", /回调参数/],
+    ["access", source.replace("fields.sourceId", 'fields["sourceId"]'), 'fields["sourceId"]', /回调参数/],
+    ["spread", source.replace("fields.targetId", "...[fields.targetId]"), "...[fields.targetId]", /回调参数/],
+    ["duplicate", source.replace("fields.targetId", "fields.sourceId"), "fields.sourceId", /重复使用字段/],
+    ["pair", source.replace("[[fields.targetId]]", "[[fields.targetId], [fields.targetId]]"),
+      "[fields.targetId]", /重复相同顺序/],
+    ["primary", source.replace("[[fields.targetId]]", "[[fields.linkId]]"), "[fields.linkId]", /重复相同顺序/],
+    ["unique", source.replace("[[fields.targetId]]", "[[fields.sourceId, fields.targetId]]"),
+      "[fields.sourceId, fields.targetId]", /重复相同顺序/],
+    ["partial", source.replace("[fields.sourceId, fields.targetId]", conditional), conditional, /条件唯一/],
+    ["nullable", source.replace("Model({\n", "Model({\n" + nullable).replace("fields.sourceId", "fields.label"),
+      "fields.label", /可空字段/],
+  ]) {
+    const { diagnostics } = await session.analyze({ revision, edits: [{ file, text }] })
+    assert.equal(diagnostics.length, 1, revision)
+    const [error] = diagnostics
+    assert.equal(error.span.file, file)
+    assert.match(error.message, reason)
+    assert.equal(text.slice(error.span.start, error.span.end), fragment, revision)
+    if (["duplicate", "pair", "unique"].includes(revision)) assert.equal(error.span.start, text.lastIndexOf(fragment))
+  }
+  const alias = source.replace("[[fields.targetId]]", "[[fields.targetId], [fields.targetId, fields.sourceId]]")
+    .replaceAll("fields", "columns")
+  const valid = await session.analyze({ revision: "alias", edits: [{ file, text: alias }] })
+  assert.deepEqual(valid.diagnostics, [])
+})
+
+test("当前 PostgreSQL 目标允许 32 个索引键，超过时指出第一个多余的成员", t => {
+  const { project, file, source } = linksProject(t)
+  const names = Array.from({ length: 33 }, (_, i) => "n" + i)
+  const columns = names.map((name, i) =>
+    "  /** @nowuiId 425b400d-69e8-4bd4-8599-" + String(i).padStart(12, "0") + " */\n  " + name + ": Field.integer(),\n")
+  const withIndex = count => source.replace("Model({\n", "Model({\n" + columns.join(""))
+    .replace("[[fields.targetId]]", "[[" + names.slice(0, count).map(name => "fields." + name).join(", ") + "]]")
+  writeFileSync(file, withIndex(32))
+  assert.equal(plan(project).models.find(m => m.name === "GroupLink").indexes[0].fields.length, 32)
+  const text = withIndex(33)
+  writeFileSync(file, text)
+  const [error] = failure(project, "source").diagnostics
+  assert.match(error.message, /PostgreSQL.*32/)
+  assert.equal(text.slice(error.span.start, error.span.end), "fields.n32")
 })

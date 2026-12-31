@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use nowui_ir::{Field, FieldKind, MAX_SAFE_INTEGER, Model, SourceSpan};
 
@@ -50,6 +50,63 @@ pub fn register(ids: &mut HashSet<String>, id: &str, span: &SourceSpan) -> Resul
             .suggest("查找重复身份。移动声明时只保留一处，复制新声明时分配新的 UUIDv4。"));
     }
     Ok(id)
+}
+
+pub fn check_groups(model: &Model) -> Result<()> {
+    if model.unique.is_empty() && model.indexes.is_empty() {
+        return Ok(());
+    }
+    let fields: HashMap<_, _> = model
+        .fields
+        .iter()
+        .filter(|f| f.kind != FieldKind::Version)
+        .map(|f| (&f.id, f))
+        .collect();
+    // 主键和无条件唯一组合已经提供相同键序的索引。
+    let mut seen = HashSet::new();
+    if let Some(primary) = model
+        .fields
+        .iter()
+        .find(|f| f.kind == FieldKind::PrimaryKey)
+    {
+        seen.insert(vec![primary.id.as_str()]);
+    }
+    for group in model.unique.iter().chain(&model.indexes) {
+        if group.fields.is_empty() {
+            return Err(error(&group.span, "字段组合不能为空"));
+        }
+        if let Some(extra) = group.fields.get(32) {
+            return Err(error(
+                &extra.span,
+                "当前 PostgreSQL 目标每组最多支持 32 个键字段",
+            ));
+        }
+        let mut members = Vec::new();
+        for member in &group.fields {
+            let field = fields
+                .get(&member.field_id)
+                .ok_or_else(|| error(&member.span, "组合成员须属于本模型的持久字段"))?;
+            if field.nullable {
+                return Err(error(
+                    &member.span,
+                    "当前组合不支持可空字段，无法核实空值语义",
+                ));
+            }
+            let id = member.field_id.as_str();
+            if members.contains(&id) {
+                return Err(error(&member.span, "同一组合不能重复使用字段"));
+            }
+            members.push(id);
+        }
+        if !seen.insert(members) {
+            return Err(error(
+                &group.span,
+                "主键、唯一组合和普通索引不能重复相同顺序的字段组合",
+            )
+            .suggest("保留主键和需要的唯一约束，删除同序重复声明。"));
+        }
+    }
+    Ok(())
 }
 
 pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<Model>> {
@@ -134,14 +191,18 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
             default: None,
             span: model.span.clone(),
         });
-        result.push(Model {
+        let compiled = Model {
             module_id: module.module_id.clone(),
             id,
             name: model.name.clone(),
             table,
             fields,
+            unique: model.unique.clone(),
+            indexes: model.indexes.clone(),
             span: model.span.clone(),
-        });
+        };
+        check_groups(&compiled)?;
+        result.push(compiled);
     }
     Ok(result)
 }

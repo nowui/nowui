@@ -116,6 +116,32 @@ export function pageOptions(reader: Reader, invocation: ts.CallExpression) {
   }
 }
 
+function keyGroups(reader: Reader, callback: ts.Node, columns: Map<string, string>) {
+  const { params, body } = arrow(callback, 1)
+  const parameter = reader.bindings.symbol(params[0]!)
+  const options = object(body, ["unique", "indexes"])
+  function groups(kind: "unique" | "indexes") {
+    const list = options.get(kind)?.value
+    if (!list) return []
+    check(ts.isArrayLiteralExpression(list), list, "请直接用数组列出字段组合")
+    return list.elements.map(group => {
+      if (kind === "unique") check(!ts.isObjectLiteralExpression(group), group,
+        "当前尚不支持条件唯一约束", "请保留原有约束语义，不能省略条件改为全表唯一。")
+      check(ts.isArrayLiteralExpression(group) && group.elements.length, group, "每个组合必须是非空字段数组")
+      const fields = group.elements.map(member => {
+        check(ts.isPropertyAccessExpression(member) && !member.questionDotToken &&
+          ts.isIdentifier(member.expression) && reader.bindings.symbol(member.expression) === parameter,
+          member, "组合成员必须直接读取本模型回调参数的字段")
+        const fieldId = columns.get(reader.bindings.symbol(member.name))
+        check(fieldId, member, "组合成员没有绑定到本模型的持久字段")
+        return { fieldId, span: location(member) }
+      })
+      return { fields, span: location(group) }
+    })
+  }
+  return { unique: groups("unique"), indexes: groups("indexes") }
+}
+
 export function readClass(reader: Reader, node: ts.ClassDeclaration) {
   const clause = node.heritageClauses?.[0]
   check(node.name && node.members.length === 0 && !node.typeParameters &&
@@ -126,15 +152,25 @@ export function readClass(reader: Reader, node: ts.ClassDeclaration) {
   const invocation = call(base.expression)
   const factory = reader.bindings.sdk(invocation.expression)
   const page = factory === "Request.page" ? pageOptions(reader, invocation) : undefined
-  if (!page) call(invocation, 1)
+  const constraints = factory === "Model" ? invocation.arguments[1] : undefined
+  if (!page) call(invocation, constraints ? 2 : 1)
   const entries = [...object(invocation.arguments[0]!)]
   if (page) check(entries.length, invocation, "没有自定义筛选时不能声明空分页请求类",
     "在操作中直接写 request: Request.page({})，如已配置页长，请保留第二个参数。")
   const name = node.name.text
   const span = location(node.name)
   if (factory === "Model") {
-    const fields = entries.map(([key, { node, value }]) => modelField(reader, key, node, value))
-    return { kind: "model" as const, model: { id: identity(node), name, span, fields } }
+    const columns = new Map<string, string>()
+    const fields = entries.map(([key, { node, value }]) => {
+      const field = modelField(reader, key, node, value)
+      if (constraints) {
+        check(ts.isPropertyAssignment(node), node, "请直接声明持久字段")
+        columns.set(reader.bindings.symbol(node.name), field.id)
+      }
+      return field
+    })
+    const groups = constraints ? keyGroups(reader, constraints, columns) : { unique: [], indexes: [] }
+    return { kind: "model" as const, model: { id: identity(node), name, span, fields, ...groups } }
   }
   check(["Request", "Request.page", "Response"].includes(factory), base, "未知合同类型")
   const fields = entries.map(([key, { node, value }]) => contractField(reader, key, node, value, factory === "Response"))

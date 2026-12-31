@@ -4,6 +4,7 @@ import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./
 import { count, list, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
+import type { KeyGroup } from "./keys.js"
 import { maxRoots, page, spanKey, type Page } from "./locations.js"
 import { model, operation, required, type ApiUse, type FieldOrigin, type OperationOrigin } from "./operation.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
@@ -19,7 +20,7 @@ export interface ApiQuery {
     | { operationId: string; sampleId: string; verificationId: string }
     | { serviceId: string }
     | { moduleId: string }
-    | { modelId: string; verificationId?: string }
+    | { modelId: string; fieldId?: string; verificationId?: string }
     | { span: SourceSpan }
   ) & { offset?: string })[]
 }
@@ -31,6 +32,8 @@ type Site =
   | { role: "application"; id: string; span: SourceSpan }
   | { role: "model"; declaration: OperationOrigin["model"] }
   | { role: "field"; declaration: FieldOrigin }
+  | { role: "foreignKey"; from: FieldOrigin; to: FieldOrigin }
+  | { role: "keyGroup"; group: KeyGroup; memberIndex?: number }
   | { role: "operation" | "execute" | "source" | "page" | "batch" | "bound" | "result"; operation: OperationOrigin }
   | { role: "use"; operation: OperationOrigin; use: ApiUse }
   | { role: "groupStep"; operation: OperationOrigin; step: string }
@@ -58,7 +61,8 @@ type ApiResult =
   | { kind: "declaration"; membership: Membership; execution: { kind: "gap"; reason: string } }
   | (Page & { kind: "module"; module: Membership["group"]["module"]; sites: AssemblySite[] })
   | (Page & { kind: "sites"; sites: Site[] })
-  | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; protection: Verification })
+  | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; keyGroups: KeyGroup[];
+      protection: Verification })
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
@@ -88,6 +92,7 @@ export class ApiGraph {
     const { application } = this.#assembly.context
     this.#bind({ role: "application", ...application }, application.span)
     const byModule = new Map<string, Map<string, ReturnType<typeof model>>>()
+    const fieldIds = new Set<string>()
     for (const raw of list(data.models)) {
       const entry = model(record(raw))
       if (this.#models.has(entry.origin.id)) throw new Error("模型身份重复")
@@ -100,7 +105,26 @@ export class ApiGraph {
       models.set(entry.origin.name, entry)
       this.#bind({ role: "model", declaration: entry.origin }, entry.origin.span)
       for (const field of entry.fields.values()) {
+        if (fieldIds.has(field.id)) throw new Error("不同模型不能共用持久字段身份")
+        fieldIds.add(field.id)
         this.#bind({ role: "field", declaration: field }, field.span)
+      }
+      for (const group of entry.keyGroups) {
+        this.#bind({ role: "keyGroup", group }, group.span)
+        group.fields.forEach(({ field, span }, memberIndex) => {
+          this.#bind({ role: "keyGroup", group, memberIndex }, field.span, span)
+        })
+      }
+    }
+
+    // 模型声明顺序任意。等全部入选模型登记后，再按所属模块解析每个外键角色。
+    for (const entry of this.#models.values()) {
+      const models = required(byModule.get(entry.origin.moduleId))
+      for (const field of entry.fields.values()) {
+        if (!field.references) continue
+        const to = required(models.get(field.references)).key
+        field.targetKey = { modelId: to.modelId, fieldId: to.id }
+        this.#bind({ role: "foreignKey", from: field, to }, field.span, to.span)
       }
     }
 
@@ -221,6 +245,7 @@ export class ApiGraph {
         const keys = ["operationId", "serviceId", "span", "moduleId", "modelId"]
         if (keys.filter(key => key in root).length !== 1) throw new Error("请指定一个操作、Service、模型、包或源码位置")
         if ("traceId" in root && !("operationId" in root)) throw new Error("核对追踪号需要根操作身份")
+        if ("fieldId" in root && !("modelId" in root)) throw new Error("字段查询需要所属模型身份")
         if ("sampleId" in root) {
           if (!("operationId" in root) || "traceId" in root || "inputPath" in root) {
             throw new Error("独立采样需要根操作，不能同时指定请求追踪号或原项")
@@ -251,13 +276,20 @@ export class ApiGraph {
       if ("modelId" in root) {
         const entry = this.#models.get(text(root.modelId))
         if (!entry) return { kind: "gap" as const, reason: "model-not-found" }
+        const field = root.fieldId === undefined ? undefined : entry.byId.get(text(root.fieldId))
+        if (root.fieldId !== undefined && !field) return { kind: "gap", reason: "field-not-found" }
+        const fields = field ? [field] : [...entry.fields.values()]
+        const groups = field ? entry.keyGroups.filter(g => g.fields.some(m => m.field === field)) : entry.keyGroups
         const id = root.verificationId
         const verified = id ? protection(buildId, targetDigest, id, checks.get(id), [entry])
           : { kind: "gap" as const, reason: "static-only" }
-        const part = verifiedPage([...entry.fields.values()], root.offset,
-          [revision, buildId, "model", root.modelId, id, targetDigest], verified, events)
+        const part = verifiedPage([...fields, ...groups], root.offset,
+          [revision, buildId, "model", root.modelId, root.fieldId, id, targetDigest], verified, events)
         if (!part) return stale
-        return { kind: "model" as const, origin: entry.origin, fields: part.items, protection: part.protection, ...part.next }
+        return { kind: "model" as const, origin: entry.origin,
+          fields: part.items.filter(item => "column" in item),
+          keyGroups: part.items.filter(item => "fields" in item),
+          protection: part.protection, ...part.next }
       }
       if ("moduleId" in root) {
         const entry = this.#assembly.modules.get(text(root.moduleId))

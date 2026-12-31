@@ -1,4 +1,6 @@
 import { count, flag, list, record, text } from "./evidence.js"
+import { keyEvidence } from "./keys.js"
+import type { model } from "./operation.js"
 
 export function failureReason(value: unknown) {
   if (value === "guardClosed" || value === "guardUnconfirmed" || value === "expired" ||
@@ -35,10 +37,7 @@ export function* reportsOnly(records: Iterable<unknown>, buildId: string,
   }
 }
 
-interface Model {
-  origin: { id: string; table: string }
-  fields: ReadonlyMap<string, { id: string; column: string }>
-}
+type Model = ReturnType<typeof model>
 
 interface Request {
   operationId: string
@@ -65,6 +64,8 @@ export function protection(
   const pending = new Map(dependencies.map(model => [model.origin.id, model]))
   const models = []
   const seen = new Set<string>()
+  let missingUnique = false
+  let inconsistent = false
   for (const raw of list(report.models)) {
     const item = record(raw)
     const modelId = text(item.modelId)
@@ -83,25 +84,38 @@ export function protection(
     const newWritesProtected = flag(item.newWritesProtected)
     const existingRowsValidated = flag(item.existingRowsValidated)
     const differences = list(item.differences).map(text)
-    if (newWritesProtected && existingRowsValidated && differences.length) return gap("inconsistent-protection")
-    models.push({ modelId, table: model.origin.table, newWritesProtected, existingRowsValidated, differences })
+    const indexDifferences = item.indexDifferences === undefined ? undefined : list(item.indexDifferences).map(text)
+    const unique = keyEvidence(item.unique, "unique", model.keyGroups, model.byId)
+    const indexes = keyEvidence(item.indexes, "index", model.keyGroups, model.byId)
+    // 普通索引差异只用于核对访问成本。必要的唯一组合必须另有同序证据。
+    if (newWritesProtected && existingRowsValidated && differences.length) inconsistent = true
+    if (unique.kind === "gap") {
+      if (unique.reason === "invalid-key-evidence" || model.keyGroups.length) missingUnique = true
+    } else if ((newWritesProtected || existingRowsValidated) && (unique.unconfirmed.length || unique.additional.length)) {
+      inconsistent = true
+    }
+    models.push({ modelId, table: model.origin.table, newWritesProtected, existingRowsValidated, differences,
+      unique, indexes, ...(indexDifferences && { indexDifferences }) })
   }
   if (pending.size) return gap("model-not-verified")
   const snapshot = {
     kind: "verification" as const, verificationId, targetDigest,
     checkedAt: text(report.checkedAt), snapshot: text(report.snapshot), models,
   }
+  // 保留原报告中的声明和逐组比对，缺证或矛盾时不发出准入结论。
+  if (inconsistent) return { ...snapshot, ...gap("inconsistent-protection") }
+  if (missingUnique) return { ...snapshot, ...gap("unique-evidence-missing") }
   if (!request) return { ...snapshot, admission: "snapshot-only" as const }
 
   const blocked = list(report.blockedOperations).includes(request.operationId)
   const unsafe = models.some(model => !model.newWritesProtected || !model.existingRowsValidated)
   if ("sample" in request) {
-    if (blocked || unsafe) return gap("admission-conflict")
+    if (blocked || unsafe) return { ...snapshot, ...gap("admission-conflict") }
     return { ...snapshot, admission: "snapshot-only" as const }
   }
   const contradictsReport = request.verificationAllowed !== undefined && request.verificationAllowed !== !blocked
   if (unsafe && !blocked || blocked && request.sqlCount > 0 || contradictsReport) {
-    return gap("admission-conflict")
+    return { ...snapshot, ...gap("admission-conflict") }
   }
   // 只有核对标识的历史记录不能单凭正常报告证明当时获准。
   const admission = blocked ? "blocked" : request.sqlCount > 0 ? "executed"

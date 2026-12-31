@@ -4,6 +4,7 @@ import { protection, reportsOnly } from "../dist/protection.js"
 import { inputPaths, writeColumns, writeItem } from "../dist/write-trace.js"
 import { collectRecords, execution } from "../dist/trace.js"
 import { explain } from "../dist/explain.js"
+import { keyEvidence, keyGroups } from "../dist/keys.js"
 
 // 仅验证记录核对规则。合成反例不能作为数据库执行或性能证据。
 const target = {
@@ -193,8 +194,31 @@ test("回滚后仍区分明确未命中、返回不完整和核对中断，矛�
   assert.equal(inspect().reason, "group-count-mismatch")
 })
 
+test("主键和两类组合共用同序去重，每组最多 32 列", () => {
+  const span = { file: "model.ts", start: 1, end: 2 }
+  const ids = Array.from({ length: 33 }, (_, i) => String(i))
+  const fields = new Map(ids.map(id => [id, { id }]))
+  const group = keys => ({ span, fields: keys.map(fieldId => ({ fieldId, span })) })
+  const read = (unique, indexes) => keyGroups({ unique: unique.map(group), indexes: indexes.map(group) }, "m", fields, "0")
+  assert.throws(() => read([["0"]], []), /相同列序/)
+  assert.throws(() => read([], [["0"]]), /相同列序/)
+  assert.throws(() => read([["1", "2"]], [["1", "2"]]), /相同列序/)
+  assert.equal(read([["1", "2"]], [["2", "1"], ["2"]]).length, 3)
+  assert.equal(read([ids.slice(0, 32)], []).length, 1)
+  assert.throws(() => read([], [ids]), /32 列/)
+  assert.equal(keyEvidence([ids], "index", [], fields).reason, "invalid-key-evidence")
+})
+
+test("同一报告的外层组合换序仍可复用，组内顺序改变则冲突", () => {
+  const report = unique => ({ verificationId: "check", models: [{ unique }] })
+  const first = report([["b", "a"], ["c"]])
+  const compare = groups => collectRecords("verificationId", new Set(["check"]), [first, report(groups)]).get("check")
+  assert.equal(compare([["c"], ["b", "a"]]), first)
+  assert.equal(compare([["a", "b"], ["c"]]), null)
+})
+
 test("同次核对分别检查目标、物理映射、写入与存量，未执行不能断言已放行", () => {
-  const model = { origin: { id: "model", table: "t" }, fields: new Map([["x", { id: "field", column: "x" }]]) }
+  const model = { origin: { id: "model", table: "t" }, fields: new Map([["x", { id: "field", column: "x" }]]), keyGroups: [] }
   const item = {
     modelId: "model", table: "t", fields: { field: "x" }, newWritesProtected: true,
     existingRowsValidated: true, differences: [],
@@ -215,11 +239,14 @@ test("同次核对分别检查目标、物理映射、写入与存量，未执�
   assert.equal(inspect({ models: [{ ...item, fields: { another: "x" } }] }).reason, "column-mismatch")
   const blocked = {
     blockedOperations: ["op"],
-    models: [{ ...item, existingRowsValidated: false, differences: ["存量未验证"] }],
+    models: [{ ...item, existingRowsValidated: false, differences: ["存量未验证"], indexDifferences: ["普通索引缺失"] }],
   }
   assert.equal(inspect(blocked).admission, "blocked")
   assert.equal(inspect(blocked).models[0].newWritesProtected, true)
-  assert.equal(inspect(blocked, 1).reason, "admission-conflict")
+  const conflict = inspect(blocked, 1)
+  assert.equal(conflict.reason, "admission-conflict")
+  assert.deepEqual(conflict.models[0].differences, ["存量未验证"])
+  assert.deepEqual(conflict.models[0].indexDifferences, ["普通索引缺失"])
 })
 
 test("区分未进入准入、报告不可用与已核对，旧记录不推断原因", () => {
