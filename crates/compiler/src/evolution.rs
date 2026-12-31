@@ -1,5 +1,11 @@
 //! 比较已校验的两版计划，只说明可见差异和需要复核的操作。
 //! 上版缺失不能证明首次创建，本版缺失不能证明可以删除物理数据。
+mod evidence;
+mod migration;
+
+pub use evidence::Evidence;
+pub use migration::Migration;
+
 use nowui_ir::{Action, ApiPlan, FieldKind, FieldRef, Model, OrderBy, Projection, SourceSpan};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -7,10 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Evolution {
+pub struct Evolution<'a> {
     pub previous_build_id: String,
     pub build_id: String,
     pub changes: Vec<Change>,
+    pub migration: Migration<'a>,
 }
 
 #[derive(Serialize)]
@@ -78,6 +85,28 @@ impl<'a> Usage<'a> {
             json!([foreign, target])
         });
         json!({"fieldId":self.field(op, &source.model, &source.field),"join":key})
+    }
+
+    fn insert(&mut self, op: &str, insert: &nowui_ir::Insert) -> Value {
+        let model = &insert.model;
+        let values: Vec<_> = insert
+            .values
+            .iter()
+            .map(|source| {
+                json!({
+                    "fieldId": self.field(op, model, &source.field),
+                    "input": source.input, "optional": source.optional
+                })
+            })
+            .collect();
+        let key = self.field(op, model, &insert.key);
+        json!({
+            "model": self.models[model.as_str()].id,
+            "items": insert.items,
+            "limits": [insert.min_items, insert.max_items],
+            "key": key,
+            "values": values
+        })
     }
 
     fn projection(&mut self, op: &str, model: &str, fields: &[Projection]) -> Value {
@@ -245,6 +274,41 @@ fn index(plan: &ApiPlan) -> Index {
                     ("error", json!(query.missing_error)),
                 ]);
             }
+            Action::Create(create) => {
+                let path = json!({
+                    "fieldId": usage.field(op, &create.parent.model, &create.path.field),
+                    "prefix": create.path.prefix,
+                });
+                let link = usage.reference(op, &create.child.model, &create.foreign_key);
+                entry.properties.extend([
+                    ("kind", json!("create")),
+                    ("parent", usage.insert(op, &create.parent)),
+                    ("child", usage.insert(op, &create.child)),
+                    ("maxTotalItems", json!(create.max_total_items)),
+                    ("path", path),
+                    ("foreignKey", link),
+                    (
+                        "output",
+                        json!({"items":create.result,"key":create.parent.key}),
+                    ),
+                    ("recovery", json!(create.recovery)),
+                ]);
+            }
+            Action::Delete(delete) => {
+                let guard = [&delete.key, &delete.version].map(|item| {
+                    json!({
+                        "input": item.input,
+                        "fieldId": usage.field(op, &delete.model, &item.field),
+                    })
+                });
+                entry.properties.extend([
+                    ("kind", json!("delete")),
+                    ("model", json!(usage.models[delete.model.as_str()].id)),
+                    ("input", json!({"items":delete.items,"required":[delete.key.input, delete.version.input]})),
+                    ("limits", json!([delete.min_items,delete.max_items])),
+                    ("guard", json!(guard)),
+                ]);
+            }
             Action::Command(command) => {
                 let base = &command.model;
                 let mut assignment = |a: &nowui_ir::Assignment| json!({"input":a.input, "fieldId":usage.field(op, base, &a.field)});
@@ -296,7 +360,11 @@ fn index(plan: &ApiPlan) -> Index {
     index
 }
 
-pub fn compare(previous: &ApiPlan, next: &ApiPlan) -> Evolution {
+pub fn compare<'a>(
+    previous: &ApiPlan,
+    next: &ApiPlan,
+    evidence: &'a Evidence,
+) -> Result<Evolution<'a>, String> {
     let before = index(previous);
     let after = index(next);
     let mut changes = Vec::new();
@@ -343,9 +411,11 @@ pub fn compare(previous: &ApiPlan, next: &ApiPlan) -> Evolution {
             }
         }
     }
-    Evolution {
+    let migration = migration::plan(previous, next, &before, &after, &changes, evidence)?;
+    Ok(Evolution {
         previous_build_id: previous.build_id.clone(),
         build_id: next.build_id.clone(),
         changes,
-    }
+        migration,
+    })
 }

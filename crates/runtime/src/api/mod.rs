@@ -1,5 +1,6 @@
 //! 只执行编译器提供的 ApiPlan。所有输入值经校验后以参数传入 PostgreSQL。
 mod access;
+mod create;
 mod cursor;
 mod db;
 mod explain;
@@ -44,7 +45,7 @@ type Result<T> = std::result::Result<T, Error>;
 impl From<tokio_postgres::Error> for Error {
     fn from(error: tokio_postgres::Error) -> Self {
         match error.code().map(|code| code.code()) {
-            Some("40P01" | "40001") => Error::Conflict,
+            Some("40P01" | "40001" | "23503") => Error::Conflict,
             Some("55P03" | "57014") => Error::Busy,
             _ => Error::Database,
         }
@@ -129,16 +130,26 @@ impl Api {
             &operation.action,
             std::str::from_utf8(body).map_err(|_| Error::Input)?,
         )?;
-        trace.input_count = rows.len();
+        // 创建数组在原项展开后才知道父子合计，提前被拦截时不能只记父项数。
+        if !matches!(operation.action, Action::Create(_)) {
+            trace.input_count = rows.len();
+        }
         let work = self.budget.run(&rows, |rows| async {
             let _admission = self.authorize(operation, trace).await?;
             let page = match &operation.action {
                 Action::GroupedQuery(query) => self.grouped(query, grant, rows[0], trace).await?,
                 Action::Query(query) => self.page(query, grant, rows[0], trace).await?,
                 Action::Command(command) => {
-                    self.update(command, grant, rows, trace).await?;
-                    trace.result_count = Some(0);
-                    return Ok(None);
+                    let groups = self.updates(command, grant, rows)?;
+                    return self.write(groups, None, trace).await;
+                }
+                Action::Delete(command) => {
+                    let group = self.delete(command, grant, rows)?;
+                    return self.write(vec![group], None, trace).await;
+                }
+                Action::Create(command) => {
+                    let (groups, keys) = create::prepare(&self.plan, command, grant, rows, trace)?;
+                    return self.write(groups, Some(keys), trace).await;
                 }
             };
             let bytes = output::encode(&page)?;

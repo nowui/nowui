@@ -85,9 +85,13 @@ impl Api {
                         .await?,
                 ],
             ),
-            Action::Command(cmd) if stage == "update" => {
-                (false, self.update_sql(cmd, grant, &rows)?)
-            }
+            Action::Command(cmd) if stage == "update" => (
+                false,
+                self.updates(cmd, grant, &rows)?
+                    .into_iter()
+                    .map(|write| write.query)
+                    .collect(),
+            ),
             _ => return Err(Error::Input),
         };
         let options = if analyzed {

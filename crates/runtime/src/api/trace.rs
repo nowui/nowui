@@ -11,6 +11,8 @@ pub struct Trace {
     #[serde(flatten)]
     pub(super) verification: Verification,
     pub input_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_paths: Option<Vec<Vec<usize>>>,
     pub sql_count: usize,
     pub driver_call_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -65,6 +67,24 @@ pub struct Statement {
 }
 
 impl Statement {
+    pub(super) fn write(
+        kind: &'static str,
+        columns: Vec<String>,
+        input_indexes: Vec<usize>,
+        args: &Bindings,
+    ) -> Self {
+        Self {
+            kind,
+            columns,
+            condition_indexes: None,
+            input_indexes,
+            matched_indexes: Vec::new(),
+            parameter_count: args.parameter_count(),
+            binding_element_count: args.element_count(),
+            row_count: None,
+        }
+    }
+
     pub(super) fn read(
         kind: &'static str,
         columns: Vec<String>,
@@ -93,6 +113,7 @@ impl Trace {
             outcome: Outcome::Rejected,
             verification: Verification::NotReached,
             input_count: 0,
+            input_paths: None,
             sql_count: 0,
             driver_call_count: 0,
             group_count: None,

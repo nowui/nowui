@@ -1,22 +1,28 @@
-use nowui_ir::{Command, FieldKind};
+use nowui_ir::{Assignment, Command, Delete, FieldKind, Model, SourceSpan};
 use std::collections::HashSet;
 
 use crate::{Catalog, Result, error, field, input};
 
-const MAX_BATCH_ITEMS: u32 = 100;
+pub const MAX_BATCH_ITEMS: u32 = 100;
 
-pub fn compile(
-    catalog: &Catalog,
+pub struct Batch<'a> {
+    pub row: &'a input::Contract,
+    pub min: u32,
+    pub max: u32,
+}
+
+pub fn batch<'a>(
+    catalog: &'a Catalog,
     op: &input::Operation,
-    command: &input::Command,
-) -> Result<Command> {
-    let model = catalog.model(&command.model, &command.span)?;
+    items: &str,
+    span: &SourceSpan,
+) -> Result<Batch<'a>> {
     let request = catalog.contract(op.request()?, "Request", &op.span)?;
-    let parameter = request.parameter(&command.items, &command.span)?;
+    let parameter = request.parameter(items, span)?;
     let array = parameter
         .array
         .as_ref()
-        .ok_or_else(|| error(&parameter.span, "集合更新需要数组输入"))?;
+        .ok_or_else(|| error(&parameter.span, "批量命令需要数组输入"))?;
     let max_items = array.max_items.unwrap_or(MAX_BATCH_ITEMS);
     if request.fields.len() != 1
         || array.min_items == 0
@@ -29,10 +35,23 @@ pub fn compile(
         ));
     }
     let row = catalog.contract(&array.row, "Request", &parameter.span)?;
-    let mut used = HashSet::new();
+    Ok(Batch {
+        row,
+        min: array.min_items,
+        max: max_items,
+    })
+}
+
+fn guards<'a>(
+    model: &Model,
+    row: &'a input::Contract,
+    conditions: &[Assignment],
+    used: &mut HashSet<&'a String>,
+    site: &SourceSpan,
+) -> Result<(Assignment, Assignment)> {
     let mut key = None;
     let mut version = None;
-    for guard in &command.guards {
+    for guard in conditions {
         let column = field(model, &guard.field, &guard.span)?;
         let input = row.parameter(&guard.input, &guard.input_span)?;
         input.check_source(column, &model.name, false, &guard.input_span)?;
@@ -47,8 +66,42 @@ pub fn compile(
             }
         }
     }
-    let key = key.ok_or_else(|| error(&op.execute, "缺少主键条件"))?;
-    let version = version.ok_or_else(|| error(&op.execute, "缺少旧版本条件"))?;
+    let key = key.ok_or_else(|| error(site, "缺少主键条件"))?;
+    let version = version.ok_or_else(|| error(site, "缺少旧版本条件"))?;
+    Ok((key, version))
+}
+
+pub fn delete(
+    catalog: &Catalog,
+    op: &input::Operation,
+    deletion: &input::Delete,
+) -> Result<Delete> {
+    let model = catalog.model(&deletion.model, &deletion.span)?;
+    let input = batch(catalog, op, &deletion.items, &deletion.span)?;
+    let mut used = HashSet::new();
+    let (key, version) = guards(model, input.row, &deletion.guards, &mut used, &op.execute)?;
+    input.row.check_used(&used)?;
+    Ok(Delete {
+        model: model.name.clone(),
+        items: deletion.items.clone(),
+        min_items: input.min,
+        max_items: input.max,
+        key,
+        version,
+        span: deletion.span.clone(),
+    })
+}
+
+pub fn compile(
+    catalog: &Catalog,
+    op: &input::Operation,
+    command: &input::Command,
+) -> Result<Command> {
+    let model = catalog.model(&command.model, &command.span)?;
+    let input = batch(catalog, op, &command.items, &command.span)?;
+    let row = input.row;
+    let mut used = HashSet::new();
+    let (key, version) = guards(model, row, &command.guards, &mut used, &op.execute)?;
     if !(1..=32).contains(&command.set.len()) {
         return Err(error(
             &op.execute,
@@ -76,9 +129,9 @@ pub fn compile(
     row.check_used(&used)?;
     Ok(Command {
         model: model.name.clone(),
-        items: parameter.name.clone(),
-        min_items: array.min_items,
-        max_items,
+        items: command.items.clone(),
+        min_items: input.min,
+        max_items: input.max,
         set: command.set.clone(),
         key,
         version,

@@ -1,5 +1,5 @@
-use nowui_ir::{Command, Field, FieldKind, Model, quote_identifier as quote};
-use serde_json::Value;
+use nowui_ir::{Command, Delete, Field, FieldKind, Model, quote_identifier as quote};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tokio_postgres::{Transaction, types::Type};
 
@@ -7,18 +7,31 @@ use super::{
     Api, Error, Grant, Outcome, Result, Trace,
     access::allow,
     db::{Bindings, BoundSql, Lease},
-    field, input, model,
+    field, input, model, output,
     trace::Statement,
 };
 
-struct Change {
-    index: usize,
-    key: uuid::Uuid,
-    version: i64,
-    values: Vec<Value>,
+pub(super) struct Change {
+    pub index: usize,
+    pub key: uuid::Uuid,
+    pub version: i64,
+    pub values: Vec<Value>,
 }
 
-type Groups = BTreeMap<Vec<usize>, Vec<Change>>;
+pub(super) type Groups = BTreeMap<Vec<usize>, Vec<Change>>;
+pub(super) const MAX_GROUPS: usize = 16;
+
+// query 只包含本组实际写入的列。expected 与数据库回读结果按主键一一匹配。
+pub(super) struct Write {
+    pub query: BoundSql,
+    pub expected: Vec<Change>,
+}
+
+pub(super) struct Created<'a> {
+    pub result: &'a str,
+    pub key: &'a str,
+    pub ids: Vec<uuid::Uuid>,
+}
 
 struct Update<'a> {
     model: &'a Model,
@@ -94,7 +107,7 @@ impl<'a> Update<'a> {
                 version,
                 values,
             });
-            if groups.len() > 16 {
+            if groups.len() > MAX_GROUPS {
                 return Err(Error::Limit);
             }
         }
@@ -134,90 +147,184 @@ impl<'a> Update<'a> {
             names.join(", "),
             returning.join(", ")
         );
-        let statement = Statement {
-            kind: "update",
-            condition_indexes: None,
-            columns: mask.iter().map(|&i| self.columns[i].name.clone()).collect(),
-            input_indexes: changes.iter().map(|r| r.index).collect(),
-            matched_indexes: Vec::new(),
-            parameter_count: bindings.parameter_count(),
-            binding_element_count: bindings.element_count(),
-            row_count: None,
-        };
+        let statement = Statement::write(
+            "update",
+            mask.iter().map(|&i| self.columns[i].name.clone()).collect(),
+            changes.iter().map(|r| r.index).collect(),
+            &bindings,
+        );
         Ok(BoundSql {
             sql,
             args: bindings,
             statement,
         })
     }
+}
 
-    async fn apply(&self, tx: &Transaction<'_>, groups: Groups, trace: &mut Trace) -> Result<()> {
-        for (mask, changes) in groups {
-            let batch = self.statement(&mask, &changes)?;
-            trace.record(batch.statement);
-            trace.driver_call_count += 1;
-            let rows = tx.query_typed(&batch.sql, &batch.args.params()).await?;
-            trace.rows(rows.len());
-            let mut expected: HashMap<_, _> = changes.iter().map(|r| (r.key, r)).collect();
-            let statement = trace.statements.last_mut().ok_or(Error::Plan)?;
-            for row in rows {
-                let id: uuid::Uuid = row.try_get(0)?;
-                let original = expected.remove(&id).ok_or(Error::Conflict)?;
-                if row.try_get::<_, i64>(1)? != original.version + 1
-                    || row.try_get::<_, Value>(2)?.as_array() != Some(&original.values)
-                {
-                    return Err(Error::Conflict);
-                }
-                statement.matched_indexes.push(original.index);
-            }
-            statement.matched_indexes.sort_unstable();
-            if !expected.is_empty() {
+impl Created<'_> {
+    fn encode(self) -> Result<Vec<u8>> {
+        let keys: Vec<_> = self
+            .ids
+            .into_iter()
+            .map(|id| json!({(self.key):id.to_string()}))
+            .collect();
+        output::encode(&json!({(self.result):keys}))
+    }
+}
+
+impl Write {
+    async fn apply(self, tx: &Transaction<'_>, trace: &mut Trace) -> Result<()> {
+        let query = self.query;
+        trace.record(query.statement);
+        trace.driver_call_count += 1;
+        let rows = tx.query_typed(&query.sql, &query.args.params()).await?;
+        trace.rows(rows.len());
+        let mut expected: HashMap<_, _> = self
+            .expected
+            .into_iter()
+            .map(|change| (change.key, change))
+            .collect();
+        let statement = trace.statements.last_mut().ok_or(Error::Plan)?;
+        for row in rows {
+            let id: uuid::Uuid = row.try_get(0)?;
+            let original = expected.remove(&id).ok_or(Error::Conflict)?;
+            if row.try_get::<_, i64>(1)? != original.version
+                || row.try_get::<_, Value>(2)?.as_array() != Some(&original.values)
+            {
                 return Err(Error::Conflict);
             }
+            statement.matched_indexes.push(original.index);
+        }
+        statement.matched_indexes.sort_unstable();
+        if !expected.is_empty() {
+            return Err(Error::Conflict);
         }
         Ok(())
     }
 }
 
 impl Api {
-    pub(super) fn update_sql(
+    pub(super) fn updates(
         &self,
         cmd: &Command,
         grant: &Grant,
         items: &[&str],
-    ) -> Result<Vec<BoundSql>> {
+    ) -> Result<Vec<Write>> {
         let update = Update::new(model(&self.plan, &cmd.model)?, cmd)?;
-        update
-            .groups(cmd, grant, items)?
-            .into_iter()
-            .map(|(mask, changes)| update.statement(&mask, &changes))
-            .collect()
+        let mut writes = Vec::new();
+        for (mask, mut changes) in update.groups(cmd, grant, items)? {
+            // 先绑定旧版本，再按更新后的版本核对 RETURNING。
+            let query = update.statement(&mask, &changes)?;
+            for change in &mut changes {
+                change.version += 1;
+            }
+            writes.push(Write {
+                query,
+                expected: changes,
+            });
+        }
+        Ok(writes)
     }
 
-    pub(super) async fn update(
+    pub(super) fn delete(&self, cmd: &Delete, grant: &Grant, items: &[&str]) -> Result<Write> {
+        let table = model(&self.plan, &cmd.model)?;
+        if !grant.delete.contains(&table.name) {
+            return Err(Error::Forbidden);
+        }
+        let allowed = grant.keys(table)?;
+        let key = field(table, &cmd.key.field)?;
+        let version = field(table, &cmd.version.field)?;
+        allow(&grant.filter, table, key)?;
+        allow(&grant.filter, table, version)?;
+        let mut seen = HashSet::new();
+        let mut expected = Vec::new();
+        for (index, raw) in items.iter().enumerate() {
+            let input::Object(mut row) = input::object(raw)?;
+            let id = input::value(key, row.remove(&cmd.key.input).ok_or(Error::Input)?)?;
+            let id = input::key(id.as_str().ok_or(Error::Input)?)?;
+            let old = input::version(row.remove(&cmd.version.input).ok_or(Error::Input)?)?;
+            if !row.is_empty() || !seen.insert(id) {
+                return Err(Error::Input);
+            }
+            if !allowed.contains(&id) {
+                return Err(Error::Forbidden);
+            }
+            expected.push(Change {
+                index,
+                key: id,
+                version: old,
+                values: Vec::new(),
+            });
+        }
+        let mut args = Bindings::default();
+        let keys = args.push_array(expected.iter().map(|r| r.key).collect(), Type::UUID_ARRAY);
+        let versions = args.push_array(
+            expected.iter().map(|r| r.version).collect(),
+            Type::INT8_ARRAY,
+        );
+        let pk = quote(&key.column);
+        let old = quote(&version.column);
+        let sql = format!(
+            "DELETE FROM {} AS t USING unnest({keys}, {versions}) AS s(k,v)
+                  WHERE t.{pk}=s.k AND t.{old}=s.v
+                  RETURNING t.{pk}, t.{old}, '[]'::json",
+            quote(&table.table)
+        );
+        let statement = Statement::write(
+            "delete",
+            vec![key.name.clone(), version.name.clone()],
+            (0..items.len()).collect(),
+            &args,
+        );
+        Ok(Write {
+            query: BoundSql {
+                sql,
+                args,
+                statement,
+            },
+            expected,
+        })
+    }
+
+    pub(super) async fn write(
         &self,
-        cmd: &Command,
-        grant: &Grant,
-        items: &[&str],
+        groups: Vec<Write>,
+        result: Option<Created<'_>>,
         trace: &mut Trace,
-    ) -> Result<()> {
-        let update = Update::new(model(&self.plan, &cmd.model)?, cmd)?;
-        let groups = update.groups(cmd, grant, items)?;
+    ) -> Result<Option<Vec<u8>>> {
+        if groups.is_empty() || groups.len() > MAX_GROUPS {
+            return Err(Error::Limit);
+        }
         trace.group_count = Some(groups.len());
         let mut conn = Lease::acquire(&self.pool).await?;
         let tx = conn.client().transaction().await?;
         trace.outcome = Outcome::Failed;
-        if let Err(error) = update.apply(&tx, groups, trace).await {
-            tx.rollback().await?;
-            conn.release();
-            trace.outcome = Outcome::RolledBack;
-            return Err(error);
+        let applied = async {
+            for group in groups {
+                group.apply(&tx, trace).await?;
+            }
+            let Some(created) = result else {
+                return Ok((None, 0));
+            };
+            let count = created.ids.len();
+            Ok((Some(created.encode()?), count))
         }
-        // 提交发出后，超时或断线都不能再把它当作已回滚。
+        .await;
+        let (bytes, count) = match applied {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                tx.rollback().await?;
+                conn.release();
+                trace.outcome = Outcome::RolledBack;
+                return Err(error);
+            }
+        };
+        // 只交付已确认提交的结果。提交发出后，超时或断线均不能视为已回滚。
         trace.outcome = Outcome::Unknown;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-        trace.outcome = Outcome::Committed;
         conn.release();
-        Ok(())
+        trace.result_count = Some(count);
+        trace.outcome = Outcome::Committed;
+        Ok(bytes)
     }
 }

@@ -145,6 +145,18 @@ fn compare(model: &Model, expected: &Value, actual: &Value) -> Protection {
 }
 
 impl Api {
+    fn write_blocked(&self, blocked: &BTreeSet<String>, name: &str) -> bool {
+        blocked.contains(name)
+            || self.plan.models.iter().any(|m| {
+                m.fields.iter().any(|f| {
+                    f.references.as_deref().is_some_and(|target| {
+                        (m.name == name && blocked.contains(target))
+                            || (target == name && blocked.contains(&m.name))
+                    })
+                })
+            })
+    }
+
     async fn catalog(&self, client: &Client) -> Result<Catalog> {
         let names: Vec<_> = self.plan.models.iter().map(|m| m.table.as_str()).collect();
         let rows = client.query(include_str!("catalog.sql"), &[&names]).await?;
@@ -270,7 +282,7 @@ impl Api {
         for (model, result) in self.plan.models.iter().zip(&models) {
             if !result.differences.is_empty() {
                 trigger_revisions.remove(&model.name);
-                blocked.insert(&model.name);
+                blocked.insert(model.name.clone());
             }
         }
         // 一个操作依赖根模型与实际引用的关联模型。写入也依赖引用方的外键保护。
@@ -290,20 +302,12 @@ impl Api {
                         || q.filters.iter().any(|p| blocked.contains(&p.field.model))
                         || q.order_by.iter().any(|p| blocked.contains(&p.field.model))
                 }
-                Action::Command(c) => {
-                    blocked.contains(&c.model)
-                        || self
-                            .plan
-                            .models
-                            .iter()
-                            .filter(|m| m.name == c.model)
-                            .flat_map(|m| &m.fields)
-                            .any(|f| {
-                                f.references
-                                    .as_ref()
-                                    .is_some_and(|name| blocked.contains(name))
-                            })
+                Action::Create(c) => {
+                    self.write_blocked(&blocked, &c.parent.model)
+                        || self.write_blocked(&blocked, &c.child.model)
                 }
+                Action::Command(c) => self.write_blocked(&blocked, &c.model),
+                Action::Delete(c) => self.write_blocked(&blocked, &c.model),
             })
             .map(|o| o.id.clone())
             .collect();

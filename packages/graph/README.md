@@ -23,7 +23,7 @@ API Lint 调用正式编译器的 `--diagnostics=json`，在标准输出交付�
 
 检查工作区源码用 `lint --tsconfig "$config" --entry src/main.ts --revision "$revision"`，版本由工作区提供。加 `--edits edits.json` 可检查未保存的修改。文件是编译器的编辑数组，每项提供相对配置目录的 file 及全文 text，删除用 null。诊断中的 span 对应本轮草稿。草稿不写回，也不产生正式构建标识。
 
-用以下命令在本地复核。独立工程检查使用临时副本，覆盖选用与停用、身份变化、分组来源、正式编译与草稿的位置、多个错误及截断。无需数据库。
+用以下命令在本地复核。独立工程检查使用临时副本，覆盖选用与停用、身份变化、分组来源、创建和删除、正式编译与草稿的位置、多个错误及截断。无需数据库。
 
 ```sh
 pnpm --filter @nowui/graph run test
@@ -75,6 +75,19 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - `origin` 给出声明和执行位置。`uses` 中每项的 path 从该操作开始，分别追到投影、条件、排序、键、版本和赋值。join 保留两侧的键。筛选和写入按实际出现的输入参与，键和版本用于匹配。静态结果只描述所需用途，不能证明某个身份已获准。实际行范围和拒绝原因需要另查获准的授权或响应证据。
 - `execution` 按构建、操作和追踪号核对。statements 的 paths 对应 uses 的 path。inputIndexes 是本次请求的原项下标，matchedIndexes 是核对成功的原项。回滚时即使命中也不能算提交。unknown 仍需核对。sqlCount 只计交给驱动的顶层业务 SQL，库内工作、事务控制和网络往返不在此范围。
 - 反查源码时，把起点换成 `{"span":{"file":"src/main.ts","start":20,"end":24}}`。用同版原文和项目相对路径，按 UTF-16 码元左闭右开定位。没有对应源码时只交付位置，不能借当前文件还原旧代码。
+
+## 从原项查创建和删除
+
+独立写入应用使用 `../nowui-test/apps/writes/tsconfig.json` 和同一入口 `src/main.ts`。用该应用实际生成的计划和同一构建的记录查询。例如第二个父项的第一个子项用下列起点。
+
+```json
+{"operationId":"操作身份","traceId":"追踪号","inputPath":[1,0]}
+```
+
+- 父项用 `[i]`，子项用 `[i,j]`，删除和更新用 `[i]`，下标从零开始。创建的 `execution.inputPaths` 来自本次记录。原项与语句通过 inputIndexes 关联，不能根据名称或数据库返回顺序配对。
+- 静态 `creation` 标明父子数组、合计上限、两处执行点和返回声明。`uses` 分开标出生成主键、派生路径、父键传递、子项外键、输入赋值和父键读取。删除按原键和旧版本过滤。创建、删除的模型授权仍需另查，声明恢复要求不证明回执能力已交付。
+- `execution.item` 给出原项下标、所属父项、实际语句、命中和事务效果。字段来源区分 input、create-default、generated-key 和 derived-key。显式 false、零和 null 都是已提供的输入。只追踪是否赋值，不记录实际键或输入值。声明的创建默认值见 `field.createDefault`，显式 null 与无默认值分开。
+- 路径已核实且没有对应语句时为 not-executed。没有路径依据时报告缺口。命中后可能整批回滚，提交未知时不重发。
 
 ## 从分组结果核对查询工作量
 

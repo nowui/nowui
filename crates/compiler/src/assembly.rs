@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use nowui_ir::{Action, ApiPlan, Assembly, Operation, SourceSpan};
 
-use crate::{Catalog, Result, command, error, grouped, input, model, query};
+use crate::{Catalog, Result, command, create, error, grouped, input, model, query};
 
 fn check_packages(assembly: &Assembly, ids: &mut HashSet<String>) -> Result<()> {
     model::register(ids, &assembly.application.id, &assembly.application.span)?;
@@ -45,6 +45,8 @@ fn compile_module(
                 Action::GroupedQuery(Box::new(grouped::compile(&catalog, op, q)?))
             }
             input::Action::Command(c) => Action::Command(command::compile(&catalog, op, c)?),
+            input::Action::Create(c) => Action::Create(Box::new(create::compile(&catalog, op, c)?)),
+            input::Action::Delete(d) => Action::Delete(command::delete(&catalog, op, d)?),
         };
         available.insert(
             id.clone(),
@@ -74,14 +76,17 @@ fn compile_module(
                 return Err(error(&member.span, "集合成员的身份与实际声明不符"));
             }
             if group.selected_at.is_some() {
-                if let Action::GroupedQuery(q) = &operation.action {
-                    required.push(q.child_model.clone());
+                match &operation.action {
+                    Action::Query(q) => required.push(q.model.clone()),
+                    Action::GroupedQuery(q) => {
+                        required.extend([q.model.clone(), q.child_model.clone()])
+                    }
+                    Action::Command(c) => required.push(c.model.clone()),
+                    Action::Create(c) => {
+                        required.extend([c.parent.model.clone(), c.child.model.clone()])
+                    }
+                    Action::Delete(d) => required.push(d.model.clone()),
                 }
-                required.push(match &operation.action {
-                    Action::Query(q) => q.model.clone(),
-                    Action::GroupedQuery(q) => q.model.clone(),
-                    Action::Command(c) => c.model.clone(),
-                });
                 plan.operations.push(operation);
             }
         }

@@ -1,5 +1,6 @@
 import type { ApiUse, operation } from "./operation.js"
 import { count, list, record, text } from "./evidence.js"
+import { inputPaths, writeColumns, writeItem } from "./write-trace.js"
 
 /** 只保留本次要查的记录。重复投递只取一次，同一身份内容冲突则停止归因。 */
 export function collectRecords(key: "traceId" | "verificationId", ids: Set<string>, records: Iterable<unknown>) {
@@ -63,7 +64,8 @@ function conditions(filters: ApiUse[], indexes: unknown, grouped: boolean) {
 }
 
 /** SQL 次数仅取自运行时记录。命中项按原下标关联，事务终态单独返回。 */
-export function execution(target: ReturnType<typeof operation>, buildId: string, trace: Record<string, unknown> | null | undefined) {
+export function execution(target: ReturnType<typeof operation>, buildId: string,
+  trace: Record<string, unknown> | null | undefined, inputPath?: readonly number[]) {
   if (trace === undefined) return gap("trace-not-found")
   if (trace === null) return gap("conflicting-trace")
   if (trace.buildId !== buildId || trace.operationId !== target.origin.id) return gap("trace-mismatch")
@@ -76,8 +78,10 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const check = verification(trace, sqlCount > 0 || (driverCallCount ?? 0) > 0)
   if (!check) return gap("verification-conflict")
 
-  const query = target.origin.kind !== "command"
+  const query = target.origin.kind === "query" || target.origin.kind === "groupedQuery"
   const grouped = "grouped" in target ? target.grouped : undefined
+  const create = "creation" in target ? target.creation : undefined
+  if (inputPath && query) return gap("not-a-write")
   const outcomes = query ? ["read", "rejected", "failed"] : ["committed", "rolledBack", "unknown", "rejected", "failed"]
   if (!outcomes.includes(outcome)) return gap("outcome-mismatch")
   if (outcome === "rejected" && sqlCount !== 0) return gap("unexpected-sql")
@@ -89,8 +93,11 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     return gap("input-count-mismatch")
   }
 
+  if (trace.inputPaths !== undefined && !create) return gap("unexpected-input-paths")
+  const originals = create && trace.inputPaths !== undefined ? inputPaths(create, inputCount, trace.inputPaths) : undefined
+  if (originals === null) return gap("invalid-input-paths")
+  if (create && !originals && sqlCount) return gap("input-paths-unrecorded")
   const filters = target.uses.filter(use => use.role === "filter")
-  const writes = new Map(target.uses.filter(use => use.role === "write").map(use => [use.field.name, use.path]))
   const seen = new Set<number>()
   const matched = new Set<number>()
   const linked = []
@@ -100,7 +107,6 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     const columns = list(statement.columns).map(text)
     const inputIndexes = list(statement.inputIndexes).map(count)
     const matchedIndexes = list(statement.matchedIndexes).map(count)
-    const paths: string[] = []
     const observed = {
       kind, columns, inputIndexes, matchedIndexes,
       parameterCount: measured(statement.parameterCount),
@@ -117,41 +123,49 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       if (columns.length !== selected.length || columns.some((name, i) => name !== selected[i]?.field.name)) {
         return gap("projection-mismatch")
       }
-      for (const use of selected) paths.push(use.path)
       const execute = grouped && stage === "groupTotals" ? grouped.aggregate.span
         : grouped && stage === "groupPreview" ? grouped.preview.span : target.origin.execute
       linked.push({
-        ...observed, paths, execute,
+        ...observed, paths: selected.map(use => use.path), execute,
         conditions: conditions(filters, statement.conditionIndexes, !!grouped),
       })
     } else {
-      if (kind !== "update" || !columns.length || columns.length !== new Set(columns).size || !inputIndexes.length) {
-        return gap("invalid-update")
-      }
-      for (const name of columns) {
-        const path = writes.get(name)
-        if (!path) return gap("assignment-not-found")
-        paths.push(path)
-      }
+      const assignments = writeColumns(target, kind, columns)
+      if (!assignments || !inputIndexes.length) return gap("assignment-not-found")
       const group = new Set(inputIndexes)
       for (const index of inputIndexes) {
         if (index >= inputCount || seen.has(index)) return gap("invalid-input-index")
+        if (originals) {
+          const path = originals[index]!
+          if (kind === "insertParent" && path.length !== 1) return gap("parent-path-mismatch")
+          if (kind === "insertChild" && (path.length !== 2 || !matched.has(path[0]!))) {
+            return gap("child-path-mismatch")
+          }
+        }
         seen.add(index)
       }
       for (const index of matchedIndexes) {
         if (!group.has(index) || matched.has(index)) return gap("invalid-match")
         matched.add(index)
       }
-      linked.push({ ...observed, paths })
+      linked.push({ ...observed, ...assignments })
     }
   }
   if (outcome === "committed" && (!inputCount || matched.size !== inputCount)) {
     return gap("incomplete-commit")
   }
+  const resultCount = measured(trace.resultCount)
+  if (outcome === "committed" && resultCount !== null) {
+    const expected = originals?.filter(path => path.length === 1).length ?? 0
+    if (resultCount !== expected) return gap("result-count-mismatch")
+  }
+  const item = inputPath && (create && !originals ? gap("input-paths-unrecorded")
+    : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses))
   return {
     kind: "execution" as const, traceId: text(trace.traceId), outcome, inputCount,
     ...check, driverCallCount, groupCount: measured(trace.groupCount),
-    resultCount: measured(trace.resultCount), responseBytes: measured(trace.responseBytes),
+    resultCount, responseBytes: measured(trace.responseBytes),
+    ...(originals && { inputPaths: originals }), ...(item && { item }),
     sqlCount, sqlScope: "top-level-business-statements", statements: linked,
   }
 }

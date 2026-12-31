@@ -3,12 +3,14 @@
 //! 不附加前后缀，保持未加引号的原值。生成 SQL 时逐个引用标识符，包括保留字。
 mod assembly;
 mod grouped;
+mod writes;
 
 pub use assembly::{Application, Assembly, GroupMember, ImportSite, OperationGroup, Package};
 pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
 };
 use serde::{Deserialize, Serialize};
+pub use writes::{Create, CreateSites, Delete, Insert, InsertValue, KeyPrefix};
 
 /// Field.integer 使用 PostgreSQL bigint 存储，取值仍受 JavaScript 安全整数范围约束。
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
@@ -104,6 +106,8 @@ pub enum Action {
     Query(Query),
     GroupedQuery(Box<GroupedQuery>),
     Command(Command),
+    Create(Box<Create>),
+    Delete(Delete),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

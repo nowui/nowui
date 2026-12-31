@@ -9,7 +9,7 @@ export class Statements {
 
   next() {
     const statement = this.block.statements[this.#index++]
-    check(statement, this.block, "分组读取缺少后续步骤或返回值")
+    check(statement, this.block, "缺少后续步骤或返回值")
     return statement
   }
 

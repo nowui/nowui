@@ -1,0 +1,247 @@
+//! 只比较两版已选模型的声明。缺失可能源自停用模块，不产生删除指令。
+use super::{
+    Change, Index,
+    evidence::{Basis, Evidence},
+};
+use nowui_ir::{ApiPlan, MAX_SAFE_INTEGER};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Migration<'a> {
+    status: &'static str,
+    scope: &'static str,
+    previous_structure_digest: String,
+    target_structure_digest: String,
+    structure_changed: bool,
+    basis: Basis<'a>,
+    blockers: Vec<&'static str>,
+    proposals: Vec<Proposal>,
+    executor_checks: Vec<&'static str>,
+    unsupported: [&'static str; 1],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Proposal {
+    /// 下标指向同一报告的 changes，复用永久身份、前后值、位置和受影响的操作。
+    change_index: usize,
+    kind: &'static str,
+    before: Option<Location>,
+    after: Option<Location>,
+    conflicting_id: Option<String>,
+    requires_rule: bool,
+    prerequisite: &'static str,
+}
+
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+struct Location {
+    table: String,
+    column: Option<String>,
+}
+
+struct Structure<'a> {
+    digest: String,
+    by_id: BTreeMap<&'a str, Location>,
+    by_location: BTreeMap<Location, &'a str>,
+}
+
+impl<'a> Structure<'a> {
+    fn read(plan: &'a ApiPlan, index: &Index) -> Result<Self, String> {
+        let mut by_id = BTreeMap::new();
+        let mut by_location = BTreeMap::new();
+        for model in &plan.models {
+            let table = (&model.id, None);
+            let columns = model.fields.iter().map(|f| (&f.id, Some(f.column.clone())));
+            for (id, column) in std::iter::once(table).chain(columns) {
+                let location = Location {
+                    table: model.table.clone(),
+                    column,
+                };
+                if by_id.insert(id.as_str(), location.clone()).is_some()
+                    || by_location.insert(location, id.as_str()).is_some()
+                {
+                    return Err("模型或字段的永久身份、物理位置重复，不能比较结构".into());
+                }
+            }
+        }
+
+        // 与 diff 使用相同的身份、所属模型和外键目标。排除路径、逻辑名称和代码顺序。
+        let mut objects = BTreeMap::new();
+        for ((entity, id), item) in index {
+            if !matches!(*entity, "field" | "model") {
+                continue;
+            }
+            let mut definition = item.properties.clone();
+            definition.remove("file");
+            definition.remove("name");
+            if definition.get("kind").and_then(Value::as_str) == Some("integer")
+                && definition.get("min").is_some_and(Value::is_null)
+            {
+                definition.insert("min", Value::from(-MAX_SAFE_INTEGER));
+            }
+            objects.insert(id, definition);
+        }
+        Ok(Self {
+            digest: crate::digest(&objects)?,
+            by_id,
+            by_location,
+        })
+    }
+}
+
+fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
+    if !matches!(change.entity, "model" | "field") {
+        return None;
+    }
+    let (before, after) = (&change.before, &change.after);
+    let tightened = match change.aspect {
+        "min" => {
+            let old = before.as_i64().unwrap_or(-MAX_SAFE_INTEGER);
+            let new = after.as_i64().unwrap_or(-MAX_SAFE_INTEGER);
+            if old == new {
+                return None;
+            }
+            new > old
+        }
+        // 转换字段类型时，长度属性也可能出现或消失。由类型转换单独阻断。
+        "maxLength" if before.is_null() || after.is_null() => return None,
+        "maxLength" => after.as_u64() < before.as_u64(),
+        "nullable" => after == false,
+        _ => false,
+    };
+    Some(match change.aspect {
+        "file" | "name" => return None,
+        "presence" if after.is_null() => (
+            "notInTarget",
+            true,
+            "核实停用、移动、拆分及历史消费者，单独审批旧数据的保留与清退。",
+        ),
+        "presence"
+            if change.entity == "field"
+                && after["nullable"] == false
+                && after["default"].is_null() =>
+        {
+            (
+                "newInTarget",
+                true,
+                "先确认是否已有数据。新增必填列须逐项核实取值来源并给出回填规则。",
+            )
+        }
+        "presence" => (
+            "newInTarget",
+            false,
+            "确认历史未占用此身份和位置，核实已有数据应如何解释。",
+        ),
+        "table" | "column" => (
+            "rename",
+            false,
+            "确认同一永久身份的物理映射，核对旧版本读写、全部依赖和名称占用。",
+        ),
+        "default" => (
+            "defaultChanged",
+            false,
+            "核对所有创建入口的缺省语义，禁止用新默认值改写存量。",
+        ),
+        "min" | "maxLength" | "nullable" if tightened => (
+            "constraintTightened",
+            true,
+            "授权预检越界值与空值，核对仍在写入的入口。存在冲突时须先明确处置规则。",
+        ),
+        "min" | "maxLength" | "nullable" => (
+            "constraintRelaxed",
+            false,
+            "核对旧读者是否能接纳扩大的值域，并单独验证回退条件。",
+        ),
+        "model" | "provider" => (
+            "ownershipChanged",
+            true,
+            "先明确原归属、新归属及每项数据的迁移映射。",
+        ),
+        _ => (
+            "conversionRequired",
+            true,
+            "类型或关联变化须明确转换和冲突规则，并检查关联约束与索引。",
+        ),
+    })
+}
+
+pub(super) fn plan<'a>(
+    previous: &ApiPlan,
+    next: &ApiPlan,
+    old: &Index,
+    new: &Index,
+    changes: &[Change],
+    evidence: &'a Evidence,
+) -> Result<Migration<'a>, String> {
+    let source = Structure::read(previous, old)?;
+    let target = Structure::read(next, new)?;
+    let mut blockers = Vec::new();
+    let basis = evidence.check(previous, &source.digest, &mut blockers);
+    if previous.assembly.project.id != next.assembly.project.id
+        || previous.assembly.application.id != next.assembly.application.id
+    {
+        blockers.push("applicationScopeChanged");
+    }
+
+    let mut proposals = Vec::new();
+    for (change_index, change) in changes.iter().enumerate() {
+        let Some((mut kind, mut requires_rule, mut prerequisite)) = classify(change) else {
+            continue;
+        };
+        let id = change.id.as_str();
+        let before = source.by_id.get(id);
+        let after = target.by_id.get(id);
+        let conflict = after
+            .and_then(|loc| source.by_location.get(loc))
+            .or_else(|| before.and_then(|loc| target.by_location.get(loc)))
+            .filter(|other| **other != id);
+        if conflict.is_some() && matches!(change.aspect, "presence" | "table" | "column") {
+            kind = "sameNameReplacement";
+            requires_rule = true;
+            prerequisite = "同名位置对应不同永久身份，须隔离并核实双方来源，禁止直接复用。";
+        }
+        proposals.push(Proposal {
+            change_index,
+            kind,
+            before: before.cloned(),
+            after: after.cloned(),
+            conflicting_id: conflict.map(|id| id.to_string()),
+            requires_rule,
+            prerequisite,
+        });
+    }
+    if proposals.iter().any(|p| p.requires_rule) {
+        blockers.push("manualResolutionRequired");
+    }
+    let structure_changed = source.digest != target.digest;
+    let mut executor_checks = vec![
+        "独立授权后加锁，重新核对库、模式、唯一写节点、发布账本、迁移原件摘要与实际目录。",
+        "核对模块依赖、旧版读写者、在途任务和恢复点，分别验证前进与回退路径。",
+    ];
+    if structure_changed {
+        executor_checks.extend([
+            "确认原项转换规则后先扩展，按键与版本分批回填，核实并发冲突及实际提交结果。",
+            "核对约束、索引、触发器和存量覆盖。中断后核实事务回滚或非事务进度。",
+            "验证新旧版本读写和恢复演练后再评估切换，旧结构清退须另行授权。",
+        ]);
+    }
+    Ok(Migration {
+        status: if blockers.is_empty() {
+            "reviewRequired"
+        } else {
+            "blocked"
+        },
+        scope: "selectedModels",
+        previous_structure_digest: source.digest,
+        target_structure_digest: target.digest,
+        structure_changed,
+        basis,
+        blockers,
+        proposals,
+        executor_checks,
+        unsupported: ["decimalPrecision"],
+    })
+}

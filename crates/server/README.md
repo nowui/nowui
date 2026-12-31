@@ -94,3 +94,13 @@ target/debug/nowui-server explain plan.json private.json grants.json "$identity"
 - `page`、`parentPage`、`groupTotals`、`groupPreview` 分别采样普通页、首屏父页、汇总和预览。每次只分析目标阶段。汇总和预览在同一只读快照先取得真实页内键，预览还先核对实际展开量。空页没有后续阶段。
 - `update` 复用批量更新的校验、分组和绑定，逐组只取估算计划，不执行更新。所有采样在只读事务中进行，最后回滚。正常请求不触发采样。
 - 标准错误流给出本次准入报告。标准输出为独立的 `kind: "explain"` 样本，含 `sampleId`、构建、操作和核验编号、`inputCount`、`analyzed`、准备读取 `preparation` 和 `plans`。每个计划含语句元数据 `statement` 和提取后的节点树 `root`。只保留已知节点类型和必要数值，不保留条件正文或原计划。估算行数和实际行数区分读取，不能拿采样替代某次用户调用的执行记录。
+
+## 主子创建和按版本删除
+
+独立写入应用也只使用原有 `POST /api/{operationId}`，一次操作一个授权。以下约定限隔离联调，尚未提供跨进程回执核对能力。提交结果未知时不能重发，也不能据此发布承诺恢复的应用。
+
+- 创建示例传 `{"groups":[{"name":"同名","items":[{"name":"甲","quantity":0}]},{"name":"同名","items":[]}]}`。父子合计最多 100 项，子数组必传，可为空。成功返回 200，`groups` 数组按输入父项顺序各含一个 `groupId`。同名父项仍分配不同主键。
+- 创建操作的授权需要 `rows: {}`、`create: ["Group","Item"]`、`read: ["Group.groupId"]`、`join: ["Group.groupId","Item.groupId"]`。`write` 需要 `Group.groupName`、`Group.treePath`、`Item.groupId`、`Item.itemName`、`Item.quantity` 及实际提供的 `Item.enabled`、`Item.memo`。生成的主键和版本不能由输入赋值。
+- 删除示例的 `items` 数组逐项提供 `itemId` 和旧 `version`。操作授权需要 `delete: ["Item"]`、`rows.Item` 中的获准主键以及 `filter: ["Item.itemId","Item.version"]`。成功返回 204，重复目标拒绝，漏匹配时整批回滚。
+- 创建的 `inputCount` 为父子合计。`inputPaths` 先列出每个父项 `[i]`，再按父项和子项输入顺序列出 `[i,j]`。上例为 `[[0],[1],[0,0]]`。语句的 `inputIndexes` 和 `matchedIndexes` 都指向这张表，不记录实际键。删除直接按原项下标记录。
+- `insertParent` 和 `insertChild` 的 `columns` 依次为生成的主键、路径或外键、按声明顺序实际赋值的字段。缺项留给创建默认值，显式空值、零和假值参与对应列写入。分组数为父子合计的实际列组合数。创建结果数为交付的父键数。`delete` 的列依次为主键和版本。

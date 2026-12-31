@@ -1,5 +1,5 @@
 import type { SourceSpan } from "@nowui/compiler"
-import { assembly, checkSelection, type AssemblySite } from "./assembly.js"
+import { assembly, checkSelection, type AssemblySite, type Membership } from "./assembly.js"
 import { count, list, record, text } from "./evidence.js"
 import { consumers } from "./grouped.js"
 import { maxRoots, page, spanKey } from "./locations.js"
@@ -12,7 +12,7 @@ export interface ApiQuery {
   buildId: string
   targetDigest?: string
   roots: readonly ((
-    | { operationId: string; traceId?: string }
+    | { operationId: string; traceId?: string; inputPath?: readonly number[] }
     | { moduleId: string }
     | { modelId: string; verificationId?: string }
     | { span: SourceSpan }
@@ -27,6 +27,22 @@ type Site =
   | { role: "operation" | "execute" | "source" | "page" | "batch"; operation: OperationOrigin }
   | { role: "use"; operation: OperationOrigin; use: ApiUse }
   | { role: "groupStep"; operation: OperationOrigin; step: string }
+  | { role: "createStep"; operation: OperationOrigin; step: string }
+
+type Verification = ReturnType<typeof protection> | { kind: "notReached" | "unavailable" }
+type ApiResult =
+  | { kind: "gap"; reason: string }
+  | { kind: "declaration"; membership: Membership; execution: { kind: "gap"; reason: string } }
+  | { kind: "module"; module: Membership["group"]["module"]; sites: AssemblySite[]; nextOffset?: number }
+  | { kind: "sites"; sites: Site[]; nextOffset?: number }
+  | { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; protection: Verification; nextOffset?: number }
+  | (ReturnType<typeof operation> & {
+      kind: "operation"
+      membership: Membership
+      execution: ReturnType<typeof execution>
+      protection: Verification
+      nextOffset?: number
+    })
 
 /** 一份已获准读取的 ApiPlan 对应一个索引。无需加载业务代码或访问数据库。 */
 export class ApiGraph {
@@ -75,9 +91,11 @@ export class ApiGraph {
       const base = required(models.get(op.model.name))
       const dependencies = new Set([base])
       for (const use of entry.uses) dependencies.add(required(models.get(use.field.model)))
-      if (op.kind === "command") {
-        for (const field of base.fields.values()) {
-          if (field.references) dependencies.add(required(models.get(field.references)))
+      if (op.kind === "command" || op.kind === "create" || op.kind === "delete") {
+        for (const owner of [...dependencies]) {
+          for (const field of owner.fields.values()) {
+            if (field.references) dependencies.add(required(models.get(field.references)))
+          }
         }
       }
       this.#dependencies.set(op.id, [...dependencies])
@@ -86,6 +104,15 @@ export class ApiGraph {
       this.#bind({ role: "source", operation: op }, op.model.span)
       if (entry.paging) this.#bind({ role: "page", operation: op }, entry.paging.span)
       if (entry.batch) this.#bind({ role: "batch", operation: op }, entry.batch.span)
+      const create = "creation" in entry ? entry.creation : undefined
+      if (create) {
+        this.#bind({ role: "source", operation: op }, create.child.model.span)
+        this.#bind({ role: "createStep", operation: op, step: "parent" }, create.parent.span, create.parent.execute)
+        this.#bind({ role: "createStep", operation: op, step: "child" }, create.child.span, create.child.execute)
+        for (const [step, span] of Object.entries(create.sites)) {
+          this.#bind({ role: "createStep", operation: op, step }, span)
+        }
+      }
       const group = "grouped" in entry ? entry.grouped : undefined
       if (group) {
         const { child, aggregate, preview, sites } = group
@@ -98,7 +125,8 @@ export class ApiGraph {
       }
       for (const use of entry.uses) {
         this.#bind({ role: "use", operation: op, use }, use.span, use.field.span,
-          use.reference, use.input?.span, use.join?.from.span, use.join?.to.span,
+          use.reference, use.input?.span, use.join?.from.span, use.join?.to.span, use.keySource?.span,
+          use.insert === "insertParent" ? create?.parent.execute : use.insert === "insertChild" ? create?.child.execute : undefined,
           ...(group ? consumers(group, use) : []))
       }
     }
@@ -129,6 +157,11 @@ export class ApiGraph {
         const keys = ["operationId", "span", "moduleId", "modelId"]
         if (keys.filter(key => key in root).length !== 1 || "traceId" in root && !("operationId" in root) ||
           "verificationId" in root && !("modelId" in root)) throw new Error("请指定一个操作、模型、包或源码位置")
+        if ("inputPath" in root && (!("traceId" in root) || !Array.isArray(root.inputPath) ||
+          root.inputPath.length < 1 || root.inputPath.length > 2 ||
+          root.inputPath.some((i: unknown) => typeof i !== "number" || !Number.isSafeInteger(i) || i < 0))) {
+          throw new Error("原项查询需要追踪号及一至两个从零开始的输入下标")
+        }
         if ("traceId" in root && this.#operations.has(root.operationId)) wanted.add(text(root.traceId))
         if ("verificationId" in root && this.#models.has(root.modelId)) verifications.add(text(root.verificationId))
       }
@@ -138,7 +171,7 @@ export class ApiGraph {
       if (trace?.buildId === buildId && typeof trace.verificationId === "string") verifications.add(trace.verificationId)
     }
     const checks = collectRecords("verificationId", verifications, reports)
-    const results = roots.map((root: ApiQuery["roots"][number]) => {
+    const results = roots.map((root: ApiQuery["roots"][number]): ApiResult => {
       if (revision !== this.#revision) return { kind: "gap" as const, reason: "revision-mismatch" }
       if (buildId !== this.#buildId) return { kind: "gap" as const, reason: "build-mismatch" }
       const offset = root.offset ?? 0
@@ -171,9 +204,9 @@ export class ApiGraph {
       const entry = required(this.#operations.get(root.operationId))
       const { items, next } = page(entry.uses, offset)
       const observed = root.traceId
-        ? execution(entry, buildId, records.get(root.traceId))
+        ? execution(entry, buildId, records.get(root.traceId), root.inputPath)
         : { kind: "gap" as const, reason: "no-trace-requested" }
-      const verify = () => {
+      const verify = (): Verification => {
         if (observed.kind === "gap") return root.traceId ? observed : { kind: "gap" as const, reason: "static-only" }
         const { verificationStatus, verificationAllowed, verificationId, sqlCount } = observed
         if (verificationStatus === "notReached" || verificationStatus === "unavailable") {
