@@ -634,13 +634,23 @@ fn index(plan: &ApiPlan) -> Index {
                 let aggregate = &query.aggregate;
                 let key = usage.projected_source(op, base, &aggregate.key);
                 let sum = usage.reference(op, base, &aggregate.sum);
-                let output = json!({
+                let mut output = json!({
                     "keyName": query.key_name,
                     "key": key,
                     "countName": aggregate.count_name,
                     "sumName": aggregate.sum_name,
                     "sum": sum,
                 });
+                if !query.extrema.is_empty() {
+                    let extrema = query.extrema.iter().map(|item| {
+                        json!({
+                            "kind": item.kind,
+                            "name": item.name,
+                            "source": usage.reference(op, base, &item.field),
+                        })
+                    });
+                    output["extrema"] = Value::Array(extrema.collect());
+                }
                 let order = query.order_by.each_ref().map(|term| {
                     let source = match term.kind {
                         AggregateOrderKind::Sum => &sum,

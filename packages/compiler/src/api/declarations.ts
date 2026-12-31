@@ -221,9 +221,10 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
       return { ...field, array: { row: reader.bindings.local(args[0]!), minItems, maxItems } }
     }
     if (response) {
-      if (factory === "Field.sum") {
+      if (factory === "Field.sum" || factory === "Field.min" || factory === "Field.max") {
         const column = reader.direct(call(value, 1).arguments[0]!)
-        return { ...field, computed: { kind: "sum", column } }
+        if (factory === "Field.sum") return { ...field, computed: { kind: "sum", column } }
+        return { ...field, computed: { kind: "extremum", operation: factory.slice("Field.".length), column } }
       }
       if (factory === "Field.object") {
         const args = invocation.arguments
