@@ -1,4 +1,5 @@
 import { list, record, text } from "./evidence.js"
+import { commandInputs } from "./candidate-command.js"
 import { integerRange } from "./constraints.js"
 import { digest } from "./locations.js"
 import type { ApiUse, model, operation } from "./operation.js"
@@ -34,16 +35,21 @@ function checkEnum(use: ApiUse, raw: unknown, models: Models) {
 // 同一个币种允许被多个金额共用。按同版投影路径和原字段核对公开别名，不依赖声明先后。
 function checkDecimal(use: ApiUse, item: Record<string, unknown>, currency?: ApiUse) {
   const spec = use.field.decimal
-  if (!spec || use.role !== "read" || use.join ||
+  if (!spec || (use.role !== "read" && use.role !== "write") || use.join ||
     item.precision !== spec.precision || item.scale !== spec.scale) {
-    throw new Error("小数候选须直接读取原行并保留总位数和小数位数")
+    throw new Error("小数候选须直接对应原列并保留总位数和小数位数")
   }
   const keys = ["name", "kind", "nullable", "precision", "scale"]
   if (spec.currency) {
     keys.push("currency")
-    if (!currency || currency.join || currency.field.id !== spec.currency.fieldId ||
-      use.currencyPaths?.length !== 1 || use.currencyPaths[0] !== currency.path) {
+    if (!currency || currency.join || currency.field.id !== spec.currency.fieldId || currency.role !== use.role) {
       throw new Error("金额候选须引用同一行原币种的唯一公开别名")
+    }
+    if (use.role === "read" && (use.currencyPaths?.length !== 1 || use.currencyPaths[0] !== currency.path)) {
+      throw new Error("金额候选须对应唯一的币种投影")
+    }
+    if (use.role === "write" && (use.currencyRead?.field !== currency.field || use.field.nullable)) {
+      throw new Error("金额候选缺少原币种读取依据或使用了可空金额")
     }
   }
   if (Object.keys(item).some(key => !keys.includes(key))) throw new Error("小数候选含多余字段")
@@ -68,8 +74,8 @@ function checkField(use: ApiUse, item: Record<string, unknown>, models: Models, 
   if ("precision" in item || "scale" in item || "currency" in item) throw new Error("只有小数候选能声明精度和币种")
   if ((kind === "instant" || kind === "currency") && use.join) throw new Error("瞬时值和币种候选须直接读取原行")
   if (["uuid", "instant", "dateOnly", "timeOnly", "localDateTime", "currency", "version"].includes(kind)) {
-    if (use.role !== "read" || Object.keys(item).some(key => !["name", "kind", "nullable"].includes(key))) {
-      throw new Error("键、时间、币种和版本候选只能包含输出名称、类型和可空性")
+    if (use.role === "filter" || Object.keys(item).some(key => !["name", "kind", "nullable"].includes(key))) {
+      throw new Error("键、时间、币种和版本候选的值合同只能包含名称、类型和可空性")
     }
     return
   }
@@ -106,10 +112,12 @@ function checkPartialRead(entry: ReturnType<typeof operation>, models: Models) {
 
 function link(entry: ReturnType<typeof operation>, approved: Record<string, unknown>, contract: Record<string, unknown>,
   models: Models) {
+  const command = entry.origin.kind === "command"
   checkPartialRead(entry, models)
   const input = record(contract.input)
   const output = record(contract.output)
-  const inputs = new Map(entry.uses.filter(u => u.role === "filter" && u.input).map(u => [u.input!.name, u]))
+  const inputs = command ? commandInputs(entry, contract) :
+    new Map(entry.uses.filter(u => u.role === "filter" && u.input).map(u => [u.input!.name, u]))
   const outputs = new Map<string, ApiUse>()
   const currencies = new Set<string>()
   for (const use of entry.uses) {
@@ -131,12 +139,18 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
       if (!use) throw new Error("候选字段重复或没有同版用途")
       if (use.role === "filter" && item.optional !== use.input?.optional) throw new Error("候选筛选的可省略性不符")
       const currency = typeof item.currency === "string" ? uses.get(prefix + item.currency) : undefined
-      checkField(use, item, models, currency)
+      if (command && use.input) {
+        // 批量输入的 optional 已按守卫或赋值核对。字段值合同与返回投影共用。
+        const { optional, ...value } = item
+        checkField(use, value, models, currency)
+      } else checkField(use, item, models, currency)
       remaining.delete(path)
     }
     if (remaining.size) throw new Error("候选缺少同版用途对应的字段")
   }
-  if (entry.paging) {
+  if (command) {
+    checkFields(input.fields, inputs, text(input.name) + ".")
+  } else if (entry.paging) {
     if (input.kind !== "page") throw new Error("分页候选缺少对应的输入合同")
     checkFields(input.fields, inputs)
     const total = record(output.total)
@@ -146,7 +160,7 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
     if (input.kind !== "none" || output.kind !== "list" || output.name !== entry.bounded.result ||
       output.maxItems !== entry.bounded.bound.limit) throw new Error("限量读取候选与输入、结果或条数上限不符")
   }
-  checkFields(output.fields, outputs, text(output.name) + ".")
+  if (!command || entry.result) checkFields(output.fields, outputs, text(output.name) + ".")
   function paths(selection: unknown, uses: Map<string, ApiUse>, pageFields: string[]) {
     const names = list(selection).map(text)
     if (names.length !== uses.size + pageFields.length || new Set(names).size !== names.length) {
@@ -160,7 +174,8 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
     })
   }
   return {
-    contract: structuredClone({ input, output }),
+    contract: structuredClone(command ? { kind: "command" as const, recovery: null, input, output,
+      errors: list(contract.errors).map(text) } : { input, output }),
     input: paths(approved.input, inputs, entry.paging ? ["pageIndex", "pageSize"] : []),
     output: paths(approved.output, outputs, entry.paging ? [text(record(output.total).name)] : []),
   }
@@ -198,7 +213,10 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
     const id = text(contract.operationId)
     const entry = operations.get(id)
     const selection = approved.get(id)
-    if (!selection || !entry || entry.origin.name !== contract.name || contract.kind !== "query" ||
+    if (!selection || !entry || entry.origin.name !== contract.name) throw new Error("候选无法关联获准的根操作")
+    if (entry.origin.kind === "command") {
+      if (selection.kind !== "command" || contract.kind !== "command") throw new Error("根命令须有明确的写入批准")
+    } else if ("kind" in selection || contract.kind !== "query" || "recovery" in contract ||
       entry.origin.kind !== "boundedQuery" && entry.origin.kind !== "query") {
       throw new Error("候选无法关联获准的根查询")
     }

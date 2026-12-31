@@ -104,6 +104,15 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
 - `candidate.input` 和 `candidate.output` 按批准路径给出来源。分页参数和总数都指向 action.page。其他 source 对应 `uses[].path`，可核对别名、关联两端、实际筛选和独立排序用途。内部模型、字段及原行只供获准的构建侧核查，不能交给客户端。
 - `candidate-only` 只说明该候选与指定范围一致。核对摘要不能证明批准方身份、实际发布、用户授权、调用或送达。请从可信来源取得检查文件。候选查询不接收执行记录或核验报告。
 
+### 普通更新的离线合同
+
+普通集合更新须单独批准根操作，在批准项中显式指定 `kind: "command"` 和每个输入、输出路径。读取批准不含写入权限。仅核对 `recovery: null` 的普通命令，创建、互斥分支、删除和声明回执的命令不能生成这份候选。
+
+- 沿 `candidate.input[].source` 找到 `uses`。主键和旧版本是必填的相等条件，各需 `filter`。其余项对应可选赋值，只有实际提交的列才需写入。跨包时由根操作承接授权和事务，沿 `serviceCalls` 查实际提供字段和执行点的模块。
+- 金额的 `currency` 指向同一输入行的币种公开名。沿 `currencyRead` 核实原币种的独立读取要求。客户端不能推算旧值。是否实际读取、更新和提交，须另查同版执行记录。
+- `void` 只约定确认完成。`list` 按原主键升序读回主键和新版本，条数受输入批次上限约束。结果投影、读回筛选和排序分别核权。读回再次使用的主键不增加输入路径。
+- `COMMIT_UNKNOWN` 表示提交结果仍待核实。候选不能证明已执行、未提交或可跨进程恢复，不能据此重发命令。
+
 ## 从一次操作反查原行
 
 使用编译器实际输出的 plan.json 和获准查看的 Server JSON Lines 记录。把示例占位值替换为计划里的 revision、buildId、操作永久身份和响应头 X-NowUI-Trace。只查编译结果时省略 traceId 与 --traces。

@@ -37,6 +37,7 @@ export function batchCommand(action: Record<string, unknown>, base: Model, kind:
     uses.push({
       role, path: prefix + "." + path, span: location(item.span), field, ...source,
       permission: role === "write" ? "write" : "filter",
+      ...(kind === "command" && branchIndex === undefined && role !== "write" && { operator: "equal" }),
       ...(branchIndex !== undefined && { branchIndex }),
     })
   }
