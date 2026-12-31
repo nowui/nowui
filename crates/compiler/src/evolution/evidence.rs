@@ -1,5 +1,6 @@
 //! 由授权方提供一次发布核对的只读资料。匹配只能证明输入相互一致。
-use nowui_ir::ApiPlan;
+use super::key_groups;
+use nowui_ir::{ApiPlan, KeyGroup};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -51,9 +52,24 @@ struct Protection {
     model_id: String,
     table: String,
     fields: BTreeMap<String, String>,
+    unique: Option<Vec<Vec<String>>>,
+    indexes: Option<Vec<Vec<String>>>,
     new_writes_protected: bool,
     existing_rows_validated: bool,
     differences: Vec<String>,
+}
+
+fn matches_groups(groups: &[KeyGroup], report: Option<&[Vec<String>]>, required: bool) -> bool {
+    let Some(confirmed) = report else {
+        // 只有模型未声明任何一类组合时，才可沿用原有的表列核对范围。
+        return !required;
+    };
+    let mut actual: Vec<_> = confirmed.iter().collect();
+    actual.sort_unstable();
+    actual
+        .into_iter()
+        .map(|group| group.as_slice())
+        .eq(key_groups(groups))
 }
 
 impl Verification {
@@ -63,8 +79,11 @@ impl Verification {
             let Some(model) = pending.remove(&report.model_id) else {
                 return false;
             };
+            let grouped = !model.unique.is_empty() || !model.indexes.is_empty();
             if model.table != report.table
                 || model.fields.len() != report.fields.len()
+                || !matches_groups(&model.unique, report.unique.as_deref(), grouped)
+                || !matches_groups(&model.indexes, report.indexes.as_deref(), grouped)
                 || model
                     .fields
                     .iter()

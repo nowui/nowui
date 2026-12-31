@@ -119,6 +119,11 @@ fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
             true,
             "核实停用、移动、拆分及历史消费者，单独审批旧数据的保留与清退。",
         ),
+        "presence" if change.entity == "model" && after.get("unique").is_some() => (
+            "newInTarget",
+            true,
+            "核实历史归属、重复组合和旧写入者。新写入保护和存量合规须在目标库分别验证。",
+        ),
         "presence"
             if change.entity == "field"
                 && after["nullable"] == false
@@ -139,6 +144,16 @@ fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
             "rename",
             false,
             "确认同一永久身份的物理映射，核对旧版本读写、全部依赖和名称占用。",
+        ),
+        "unique" => (
+            "uniqueChanged",
+            true,
+            "按前后字段身份和键序核实重复组合、旧写入者及额外误拒。在目标库验证唯一保护和存量合规，撤除保护须另行授权。",
+        ),
+        "indexes" => (
+            "indexesChanged",
+            false,
+            "核对普通索引的键序、有效状态和访问成本。不得用于证明唯一性，旧索引清退须另行授权。",
         ),
         "default" => (
             "defaultChanged",

@@ -9,8 +9,8 @@ pub use migration::Migration;
 pub use projection::{Delivery, compare_candidates};
 
 use nowui_ir::{
-    Action, ApiPlan, Condition, FieldKind, FieldRef, Model, OrderBy, Projection, ReadBound,
-    SourceSpan,
+    Action, ApiPlan, Condition, FieldKind, FieldRef, KeyGroup, Model, OrderBy, Projection,
+    ReadBound, SourceSpan,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -162,6 +162,22 @@ impl<'a> Usage<'a> {
                 .collect(),
         )
     }
+}
+
+/// 组与组之间无先后关系，组内的字段必须保持实际列序。
+fn key_groups(groups: &[KeyGroup]) -> Vec<Vec<&str>> {
+    let mut keys: Vec<_> = groups
+        .iter()
+        .map(|group| {
+            group
+                .fields
+                .iter()
+                .map(|member| member.field_id.as_str())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    keys.sort_unstable();
+    keys
 }
 
 fn index(plan: &ApiPlan) -> Index {
@@ -440,6 +456,11 @@ fn index(plan: &ApiPlan) -> Index {
             ("table", json!(model.table)),
             ("provider", json!(model.module_id)),
         ]);
+        for (kind, groups) in [("unique", &model.unique), ("indexes", &model.indexes)] {
+            if !groups.is_empty() {
+                entry.properties.insert(kind, json!(key_groups(groups)));
+            }
+        }
         for field in &model.fields {
             let entry = item(&mut index, "field", &field.id, &field.span);
             entry.operations = usage.affected.remove(field.id.as_str()).unwrap_or_default();
