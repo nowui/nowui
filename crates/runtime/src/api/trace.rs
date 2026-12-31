@@ -67,6 +67,24 @@ pub struct Statement {
 }
 
 impl Statement {
+    pub(super) fn write(
+        kind: &'static str,
+        columns: Vec<String>,
+        input_indexes: Vec<usize>,
+        args: &Bindings,
+    ) -> Self {
+        Self {
+            kind,
+            columns,
+            condition_indexes: None,
+            input_indexes,
+            matched_indexes: Vec::new(),
+            parameter_count: args.parameter_count(),
+            binding_element_count: args.element_count(),
+            row_count: None,
+        }
+    }
+
     pub(super) fn read(
         kind: &'static str,
         columns: Vec<String>,

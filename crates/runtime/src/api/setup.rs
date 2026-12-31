@@ -99,6 +99,18 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
                     return Err(Error::Plan);
                 }
             }
+            Action::Create(c) => super::create::validate(plan, c)?,
+            Action::Delete(c) => {
+                let target = model(plan, &c.model)?;
+                if !(1..=100).contains(&c.max_items)
+                    || !(1..=c.max_items).contains(&c.min_items)
+                    || primary_key(target)?.name != c.key.field
+                    || super::field(target, &c.version.field)?.kind != FieldKind::Version
+                    || c.key.input == c.version.input
+                {
+                    return Err(Error::Plan);
+                }
+            }
             Action::Command(c) if c.set.is_empty() || c.set.len() > 32 => return Err(Error::Plan),
             _ => {}
         }

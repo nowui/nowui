@@ -9,7 +9,7 @@ use super::{Error, Result};
 
 pub const MAX_ITEMS: usize = 100;
 
-// 仅允许输入对象、更新数组、行对象和标量。原文切片在字段类型确定前不转浮点数。
+// 只读取合同声明的对象、数组和标量。原文切片在字段类型确定前不转浮点数。
 pub struct Object<'a>(pub BTreeMap<String, &'a RawValue>);
 
 impl<'de> Deserialize<'de> for Object<'de> {
@@ -46,7 +46,7 @@ impl<'de> Deserialize<'de> for Items<'de> {
         impl<'de> Visitor<'de> for Rows {
             type Value = Items<'de>;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("更新数组")
+                f.write_str("写入数组")
             }
 
             fn visit_seq<A: SeqAccess<'de>>(
@@ -55,10 +55,10 @@ impl<'de> Deserialize<'de> for Items<'de> {
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut rows = Vec::new();
                 while let Some(row) = seq.next_element::<&RawValue>()? {
-                    if rows.len() >= MAX_ITEMS {
-                        return Err(de::Error::custom("更新项过多"));
+                    // 保留一个额外位置识别超限，数组再长也不会继续扩容。
+                    if rows.len() <= MAX_ITEMS {
+                        rows.push(row.get());
                     }
-                    rows.push(row.get());
                 }
                 Ok(Items(rows))
             }
@@ -68,16 +68,30 @@ impl<'de> Deserialize<'de> for Items<'de> {
 }
 
 pub fn split<'a>(action: &Action, body: &'a str) -> Result<Vec<&'a str>> {
-    let Action::Command(command) = action else {
-        return Ok(vec![body]);
+    let (name, min, max) = match action {
+        Action::Command(c) => (&c.items, c.min_items, c.max_items),
+        Action::Create(c) => (&c.parent.items, c.parent.min_items, c.parent.max_items),
+        Action::Delete(c) => (&c.items, c.min_items, c.max_items),
+        Action::Query(_) | Action::GroupedQuery(_) => return Ok(vec![body]),
     };
     let Object(fields) = object(body)?;
     let raw = fields
-        .get(&command.items)
+        .get(name)
         .filter(|_| fields.len() == 1)
         .ok_or(Error::Input)?;
+    let rows = items(raw, min, max)?;
+    if rows.is_empty() {
+        return Err(Error::Input);
+    }
+    Ok(rows)
+}
+
+pub fn items(raw: &RawValue, min: u32, max: u32) -> Result<Vec<&str>> {
     let Items(rows) = serde_json::from_str(raw.get()).map_err(|_| Error::Input)?;
-    if !(command.min_items..=command.max_items).contains(&(rows.len() as u32)) || rows.is_empty() {
+    if rows.len() > MAX_ITEMS {
+        return Err(Error::Limit);
+    }
+    if !(min..=max).contains(&(rows.len() as u32)) {
         return Err(Error::Input);
     }
     Ok(rows)
@@ -147,6 +161,18 @@ pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nested_arrays_can_be_empty_but_not_silently_truncated() {
+        let empty = serde_json::from_str("[]").unwrap();
+        assert_eq!(items(empty, 0, 100), Ok(vec![]));
+        assert_eq!(items(empty, 1, 100), Err(Error::Input));
+        let text = serde_json::to_string(&vec![0; 102]).unwrap();
+        assert_eq!(
+            items(serde_json::from_str(&text).unwrap(), 0, 100),
+            Err(Error::Limit)
+        );
+    }
+
     #[test]
     fn keys_are_canonical_before_lookup() {
         let valid = "ad1a850c-7f01-4c31-b21b-40ecb2a32243";
