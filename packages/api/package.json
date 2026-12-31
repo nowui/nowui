@@ -2,7 +2,9 @@
   "name": "@nowui/api",
   "version": "0.0.1",
   "type": "module",
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -12,5 +14,11 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test"
+  },
+  "peerDependencies": {
+    "@nowui/core": "0.0.1"
+  },
+  "devDependencies": {
+    "@nowui/core": "workspace:0.0.1"
   }
 }

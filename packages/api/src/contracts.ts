@@ -1,10 +1,19 @@
-import { Field, version, type Column, type Fields, type Values } from "./fields.js"
+import { Field, systemFields, type Column, type Fields, type Values } from "./fields.js"
 
-type Role = "model" | "request" | "pageRequest" | "response"
+type Role = "model" | "request" | "pageRequest" | "cursorRequest" | "response"
+type RequiredFields = Readonly<Record<string, Column<unknown>>>
+type SystemFields = typeof systemFields
+type KeyGroup<F extends RequiredFields> = readonly [F[keyof F], ...F[keyof F][]]
+
+type Constraints<F extends RequiredFields> = {
+  unique?: readonly (KeyGroup<F> | { fields: KeyGroup<F>, where: (row: Values<F>) => boolean })[]
+  indexes?: readonly KeyGroup<F>[]
+}
 
 export interface Contract<R extends Role, F extends Fields = Fields, Data extends object = object> {
   readonly role: R
   readonly fields: Readonly<F>
+  readonly page?: Readonly<{ maxPageSize: number, defaultPageSize: number }>
   new(): Data
 }
 
@@ -20,40 +29,76 @@ function define<R extends Role, F extends Fields>(role: R, fields: F): Contract<
   return Declaration as Contract<R, F, Values<F>>
 }
 
-type RequiredFields = Readonly<Record<string, Column<unknown>>>
-
-export function Model<F extends RequiredFields>(fields: F) {
-  if (Object.hasOwn(fields, "version")) throw new TypeError("不能覆盖系统版本字段")
-  const keys = Object.values(fields).filter(field => field.rule.kind === "primaryKey")
-  if (keys.length !== 1) throw new TypeError("模型必须声明一个主键")
-  return define("model", { ...fields, version })
+export function Model<F extends RequiredFields>(
+  fields: F & { [K in keyof SystemFields]?: never },
+  constraints?: (fields: Readonly<F>) => Constraints<F>
+) {
+  const columns = Object.values(fields)
+  if (Object.keys(systemFields).some(key => Object.hasOwn(fields, key))) {
+    throw new TypeError("不能覆盖系统字段")
+  }
+  if (columns.filter(field => field.kind === "primaryKey").length !== 1) {
+    throw new TypeError("模型必须声明一个主键")
+  }
+  for (const field of columns) {
+    if (field.isOptional || ["object", "array", "variant", "via"].includes(field.kind)) {
+      throw new TypeError("模型需要持久化标量字段")
+    }
+    const rule = field.rule
+    if (rule.kind === "decimal" && rule.currency !== undefined && fields[rule.currency]?.kind !== "currency") {
+      throw new TypeError("金额必须指向同一模型的币种字段")
+    }
+  }
+  // 仅保存声明，编译器从源码检查集合成员、where 及其可下推性。
+  const model = define<"model", F & SystemFields>("model", { ...fields, ...systemFields })
+  return Object.assign(model, { constraints })
 }
 
 function request<F extends Fields>(fields: F) {
   return define("request", fields)
 }
 
-function pageRequest<F extends Fields>(fields: F) {
-  if (Object.hasOwn(fields, "pageIndex") || Object.hasOwn(fields, "pageSize")) {
+type PageOptions = { maxPageSize: number, defaultPageSize?: number }
+
+function pageOptions(fields: Fields, { maxPageSize = 100, defaultPageSize = 20 }: PageOptions = { maxPageSize: 100 }) {
+  if (["pageIndex", "pageSize", "cursor"].some(key => Object.hasOwn(fields, key))) {
     throw new TypeError("不能覆盖公共分页字段")
   }
-  return define("pageRequest", {
-    ...fields,
-    pageIndex: Field.integer({ min: 1 }),
-    pageSize: Field.integer({ min: 1 })
-  })
+  if (!Number.isSafeInteger(maxPageSize) || !Number.isSafeInteger(defaultPageSize) ||
+      defaultPageSize < 1 || defaultPageSize > maxPageSize || maxPageSize > 100) {
+    throw new RangeError("分页默认值与上限必须满足 1 ≤ 默认值 ≤ 上限 ≤ 100")
+  }
+  return { page: Object.freeze({ maxPageSize, defaultPageSize }) }
 }
 
-export const Request = Object.freeze(Object.assign(request, { page: pageRequest }))
+function pageRequest<F extends Fields>(fields: F, options?: PageOptions) {
+  const metadata = pageOptions(fields, options)
+  return Object.assign(define("pageRequest", {
+    ...fields, pageIndex: Field.integer({ min: 1 }), pageSize: Field.integer({ min: 1 })
+  }), metadata)
+}
 
-function response<F extends RequiredFields>(fields: F) {
+function cursorRequest<F extends Fields>(fields: F, options?: PageOptions) {
+  const metadata = pageOptions(fields, options)
+  return Object.assign(define("cursorRequest", {
+    ...fields, cursor: Field.text({ maxLength: 4096 }).optional(), pageSize: Field.integer({ min: 1 })
+  }), metadata)
+}
+
+export const Request = Object.freeze(Object.assign(request, { page: pageRequest, cursorPage: cursorRequest }))
+
+function response<F extends RequiredFields>(fields: keyof F extends never ? never : F) {
+  if (!Object.keys(fields).length) throw new TypeError("响应不能为空，只需确认时省略 response")
   return define("response", fields)
 }
 
 function pageResponse<Row extends Contract<"response">>(row: Row) {
-  return Object.freeze({ row })
+  return response({ list: Field.array(row), total: Field.int64() })
 }
 
-export const Response = Object.freeze(Object.assign(response, { page: pageResponse }))
+function cursorResponse<Row extends Contract<"response">>(row: Row) {
+  return response({ list: Field.array(row), next: Field.text({ maxLength: 4096, nullable: true }) })
+}
 
+export const Response = Object.freeze(Object.assign(response, { page: pageResponse, cursorPage: cursorResponse }))
 export type Page<Row> = { readonly list: readonly Row[], readonly total: bigint }

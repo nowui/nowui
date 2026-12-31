@@ -1,0 +1,99 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { Decimal, Instant } from "@nowui/core"
+import { api, Field, Model, Request, Response } from "@nowui/api"
+
+function unexpected() {
+  assert.fail("SDK 不应执行声明中的回调")
+}
+
+test("关系延迟绑定，字段收紧不改变创建默认值，系统字段受保护", () => {
+  class Entry extends Model({
+    entryId: Field.primaryKey(),
+    parentId: Field.reference(() => Entry, { nullable: true }),
+    label: Field.text({ maxLength: 20, nullable: true, default: null }),
+    state: Field.enum(["active", "closed"], { default: "active" })
+  }, unexpected) {}
+  const field = Entry.fields.label
+  const limited = field.with({ maxLength: 3, nullable: false })
+  assert.equal(field.rule.maxLength, 20)
+  assert.equal(field.rule.default, null)
+  assert.equal(limited.hasDefault, false)
+  assert.equal(limited.rule.nullable, false)
+  assert.throws(() => limited.with({ maxLength: 4 }), RangeError)
+  assert.throws(() => Field.integer({ min: 1 }).with({ min: 0 }), RangeError)
+  assert.throws(() => Field.enum(["active", "active"]), TypeError)
+  assert.throws(() => Field.enum(["active"], { default: "missing" }), TypeError)
+  assert.throws(() => Model({ key: Field.primaryKey(), createdAt: Field.instant() }), TypeError)
+  assert.throws(() => Model({ key: Field.primaryKey(), price: Field.decimal({ precision: 3, scale: 1, currency: "code" }) }), TypeError)
+})
+
+test("空输入、确认和带结果的命令分别检查，拒绝宽响应", () => {
+  const ack = api.command({ execute: unexpected })
+  assert.equal(ack.encodeInput({}), "{}")
+  assert.equal(ack.decodeOutput(""), undefined)
+  assert.throws(() => ack.encodeInput({ extra: true }), /合同外/)
+  assert.throws(() => ack.decodeOutput("{}"), /只确认/)
+  const response = Response({ state: Field.enum(["active", "closed"]) })
+  const result = api.command({ response, errors: ["INCOMPLETE"], execute: unexpected })
+  assert.equal(result.decodeOutput('{"state":"closed"}').state, "closed")
+  assert.throws(() => result.decodeOutput('{"state":"active","hidden":0}'), /合同外/)
+  assert.throws(() => result.decodeOutput('{"state":"other"}'), /枚举/)
+  assert.throws(() => result.decodeOutput('{}'), /缺少/)
+  assert.throws(() => Response({}), /不能为空/)
+})
+
+test("互斥分支和对象逐层校验，数组嵌套共用输入预算", () => {
+  const labels = Request({ values: Field.array(Field.text({ maxLength: 10 }), { minItems: 1 }) })
+  const id = Request({ value: Field.integer() })
+  const request = Request({
+    source: Field.variant("kind", { labels, id }),
+    details: Field.object(labels, { nullable: true })
+  })
+  const submit = api.command({ request, execute: unexpected })
+  const source = { kind: "labels", values: ["一", "二"] }
+  assert.deepEqual(JSON.parse(submit.encodeInput({ source, details: null })), { source, details: null })
+  for (const invalid of [{ ...source, value: 0 }, { kind: "id" }, { kind: "unknown" }, { kind: "labels", values: [] }]) {
+    assert.throws(() => submit.encodeInput({ source: invalid, details: null }), /input.source/)
+  }
+  assert.throws(() => submit.encodeInput({ source, details: { values: Array(99).fill("文") } }), /数组项数/)
+})
+
+test("精确值无损往返，传输只接受唯一编码，整数保留原始语法", () => {
+  const fields = {
+    count: Field.int64(), rate: Field.decimal({ precision: 4, scale: 2 }),
+    at: Field.instant(), rank: Field.integer()
+  }
+  const read = api.query({ request: Request(fields), response: Response(fields), execute: unexpected })
+  const input = {
+    count: -9223372036854775808n, rate: Decimal.parse("1.2").value,
+    at: Instant.parse("2028-02-29T09:30:00.000001+08:00").value, rank: 1
+  }
+  const body = read.encodeInput(input)
+  assert.equal(body, '{"count":"-9223372036854775808","rate":"1.20","at":"2028-02-29T01:30:00.000001Z","rank":1}')
+  const output = read.decodeOutput(body)
+  assert.equal(output.count, input.count)
+  assert.equal(output.rate.compare(input.rate), 0)
+  assert.equal(output.at.compare(input.at), 0)
+  assert.ok(Object.isFrozen(output))
+  for (const rate of ["1.201", "100", "-9999"]) {
+    assert.throws(() => read.encodeInput({ ...input, rate: Decimal.parse(rate).value }), /超出精度/)
+  }
+  for (const invalid of [
+    body.replace("1.20", "1.2"), body.replace("1.20", "01.20"),
+    body.replace(".000001Z", ".1Z"), body.replace("-922", "-0922"),
+    body.replace('"rank":1', '"rank":1.0000000000000001'),
+    body.replace('"rank":1', '"rank":1,"\\u0072ank":2')
+  ]) assert.throws(() => read.decodeOutput(invalid), TypeError)
+})
+
+test("游标分页只接受游标合同，局部上限不能小于默认值", () => {
+  assert.throws(() => Request.page({}, { maxPageSize: 5 }), RangeError)
+  const request = Request.cursorPage({}, { maxPageSize: 5, defaultPageSize: 2 })
+  const response = Response.cursorPage(Response({ name: Field.text({ maxLength: 10 }) }))
+  const read = api.query({ request, response, execute: unexpected })
+  assert.equal(read.encodeInput({}), "{}")
+  assert.throws(() => read.encodeInput({ pageSize: 6 }), /页长/)
+  assert.throws(() => read.encodeInput({ pageIndex: 1 }), /合同外/)
+  assert.equal(read.decodeOutput('{"list":[],"next":null}').next, null)
+})
