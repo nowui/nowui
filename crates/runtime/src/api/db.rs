@@ -1,7 +1,8 @@
-use deadpool_postgres::{Manager, Object, Pool, Runtime};
+use deadpool_postgres::{Hook, HookError, Manager, Object, Pool, Runtime};
 use nowui_ir::{Field, FieldKind};
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio_postgres::{
     Config, NoTls,
@@ -22,8 +23,33 @@ pub struct Database {
     schema: String,
 }
 
+pub(super) struct Target {
+    schema: String,
+    name: String,
+    user: String,
+    observed: OnceLock<String>,
+}
+
+impl Target {
+    pub async fn verify(&self, client: &tokio_postgres::Client) -> Result<String> {
+        let row = client
+            .query_one(
+                include_str!("environment.sql"),
+                &[&self.schema, &self.name, &self.user],
+            )
+            .await?;
+        let identity: String = row.try_get(0)?;
+        if !row.try_get::<_, bool>(1)?
+            || self.observed.get_or_init(|| identity.clone()) != &identity
+        {
+            return Err(Error::Protection);
+        }
+        Ok(identity)
+    }
+}
+
 impl Database {
-    pub(super) fn pool(self) -> Result<Pool> {
+    pub(super) fn pool(self) -> Result<(Pool, Arc<Target>)> {
         if !self.schema.starts_with("nu_")
             || self.schema.len() > 63
             || !self
@@ -34,16 +60,35 @@ impl Database {
             return Err(Error::Plan);
         }
         let mut config = Config::new();
-        config.host("127.0.0.1").port(self.port).user(self.user).password(self.password)
-            .dbname(self.name).connect_timeout(Duration::from_secs(3))
+        config.host("127.0.0.1").port(self.port).user(&self.user).password(self.password)
+            .dbname(&self.name).connect_timeout(Duration::from_secs(3))
             .options(format!("-c search_path={} -c statement_timeout=5000 -c lock_timeout=2000 -c idle_in_transaction_session_timeout=6000", self.schema));
-        Pool::builder(Manager::new(config, NoTls))
-            .max_size(CONNECTIONS)
+        let target = Arc::new(Target {
+            schema: self.schema,
+            name: self.name,
+            user: self.user,
+            observed: OnceLock::new(),
+        });
+        let check = target.clone();
+        let pool = Pool::builder(Manager::new(config, NoTls))
+            // 为准入检查单独预留一条连接，业务执行器仍只接纳原有并发量。
+            .max_size(CONNECTIONS + 1)
+            .post_create(Hook::async_fn(move |connection, _| {
+                let target = check.clone();
+                Box::pin(async move {
+                    target
+                        .verify(connection)
+                        .await
+                        .map(|_| ())
+                        .map_err(|_| HookError::message("连接环境无法确认"))
+                })
+            }))
             .runtime(Runtime::Tokio1)
             .wait_timeout(Some(Duration::from_millis(200)))
             .create_timeout(Some(Duration::from_secs(4)))
             .build()
-            .map_err(|_| Error::Plan)
+            .map_err(|_| Error::Plan)?;
+        Ok((pool, target))
     }
 }
 
@@ -57,6 +102,9 @@ impl Lease {
     }
     pub fn client(&mut self) -> &mut Object {
         self.0.as_mut().expect("连接仍在使用")
+    }
+    pub fn is_open(&self) -> bool {
+        self.0.as_ref().is_some_and(|client| !client.is_closed())
     }
     pub fn release(mut self) {
         drop(self.0.take());

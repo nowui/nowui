@@ -7,6 +7,8 @@ pub struct Trace {
     pub operation_id: String,
     pub trace_id: String,
     pub outcome: Outcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_id: Option<String>,
     pub input_count: usize,
     pub sql_count: usize,
     pub statements: Vec<Statement>,
@@ -39,6 +41,7 @@ impl Trace {
             operation_id: operation_id.into(),
             trace_id: uuid::Uuid::new_v4().to_string(),
             outcome: Outcome::Rejected,
+            verification_id: None,
             input_count: 0,
             sql_count: 0,
             statements: Vec::new(),
