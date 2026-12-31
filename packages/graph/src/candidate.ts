@@ -1,6 +1,7 @@
 import { list, record, text } from "./evidence.js"
 import { commandInputs } from "./candidate-command.js"
 import { integerRange } from "./constraints.js"
+import { commandErrors, queryErrors } from "./error-codes.js"
 import { digest } from "./locations.js"
 import type { ApiUse, model, operation } from "./operation.js"
 
@@ -16,11 +17,6 @@ export type CandidateProjection = CandidateRoot & ReturnType<typeof link> & {
 }
 
 type Models = ReadonlyMap<string, ReturnType<typeof model>>
-
-const queryErrors = [
-  "INVALID_INPUT", "LIMIT", "FORBIDDEN", "BUILD_MISMATCH", "DATABASE_UNVERIFIED", "OVERLOADED", "EXECUTION_FAILED",
-]
-const commandErrors = [...queryErrors, "CONFLICT", "COMMIT_UNKNOWN"]
 
 // 原声明允许换序，候选按 Rust 的 UTF-8 字节序严格递增。直接核对本字段已登记的键。
 function checkEnum(use: ApiUse, raw: unknown, models: Models) {
