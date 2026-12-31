@@ -88,16 +88,16 @@ function command<Res extends Output, Req extends Input | undefined = undefined,
     execute(...args: Args<NoInfer<Req>>): InstanceType<NoInfer<Res>>
   }
 ): Operation<"command", Public<Submitted<Req>>, Public<InstanceType<Res>>, E, R>
-// 函数类型通常允许少传形参。声明了锁的命令必须明确接收第二个参数。
-function command<Req extends Contract<"request">, Name extends string,
-    Run extends LockedExecute<InstanceType<NoInfer<Req>>, NoInfer<Name>>>(
+// Run 只检查形参数量。输入由 request 推导，锁键在映射返回后才确定。
+function command<Req extends Contract<"request">, Name extends string, Key extends string,
+    Run extends (input: never, locked: never) => undefined>(
   definition: {
     request: Req
-    locks: LockSelectors<InstanceType<NoInfer<Req>>, Name>
+    locks: LockSelectors<InstanceType<NoInfer<Req>>, Name, Key>
     response?: never
     recovery?: never
     errors?: never
-    execute: Run
+    execute: LockedExecute<InstanceType<NoInfer<Req>>, NoInfer<Name>, NoInfer<Key>> & Run
   } & (Parameters<Run>["length"] extends 2 ? unknown : never)
 ): Operation<"command", Public<Submitted<Req>>, void, readonly [], undefined>
 function command(definition: {
