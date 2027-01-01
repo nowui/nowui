@@ -1,0 +1,114 @@
+import * as ts from "typescript/ast"
+import { SymbolFlags, type Project } from "typescript/async"
+import { ApiError, check, location } from "./api/source.js"
+import { object } from "./api/syntax.js"
+import { batches } from "./symbols.js"
+
+// 类型导入参与类型检查，但不会把另一份页面声明注册到当前应用。
+export function importsValues(statement: ts.ImportDeclaration | ts.ExportDeclaration) {
+  if (ts.isExportDeclaration(statement)) {
+    const clause = statement.exportClause
+    return !statement.isTypeOnly && (!clause || !ts.isNamedExports(clause) || clause.elements.some(e => !e.isTypeOnly))
+  }
+  const clause = statement.importClause
+  if (!clause) return true
+  if (ts.isTypeOnlyImportDeclaration(clause)) return false
+  const bindings = clause.namedBindings
+  return !!clause.name || !bindings || ts.isNamespaceImport(bindings) || bindings.elements.some(e => !e.isTypeOnly)
+}
+
+export async function original(project: Project, node: ts.Identifier) {
+  const symbol = ts.isShorthandPropertyAssignment(node.parent)
+    ? await project.checker.getShorthandAssignmentValueSymbol(node.parent)
+    : await project.checker.getSymbolAtLocation(node)
+  const target = symbol && symbol.flags & SymbolFlags.Alias ? await project.checker.getAliasedSymbol(symbol) : symbol
+  return target?.valueDeclaration?.resolve()
+}
+
+async function checkSetup(project: Project, property: ts.ObjectLiteralElementLike) {
+  let fn: ts.Node | undefined = property
+  if (ts.isPropertyAssignment(property)) fn = property.initializer
+  if (ts.isShorthandPropertyAssignment(property)) fn = property.name
+  if (ts.isIdentifier(fn)) {
+    fn = await original(project, fn)
+    if (fn && ts.isVariableDeclaration(fn)) {
+      check(ts.isVariableDeclarationList(fn.parent) && (fn.parent.flags & ts.NodeFlags.Const), property, "setup 必须绑定到确定的函数")
+      fn = fn.initializer
+    }
+  }
+  check(fn && (ts.isMethodDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) ||
+    ts.isFunctionDeclaration(fn)) && fn.body && !fn.asteriskToken &&
+    !fn.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword), property, "setup 必须是可定位的同步函数")
+}
+
+function checkRoute(route: ts.Expression) {
+  const fields = object(route, ["path", "params"])
+  const path = fields.get("path")?.value
+  check(path && ts.isStringLiteral(path) && path.text.startsWith("/"), path ?? route, "请直接声明以 / 开头的路由字符串")
+  const params = fields.get("params")?.value
+  if (params) {
+    const entries = object(params)
+    check(entries.size, params, "无参路由请省略 params")
+    for (const { value } of entries.values()) {
+      check(ts.isStringLiteral(value) && value.text === "string", value, "路由参数须直接声明为 string")
+    }
+  }
+  return { path, params }
+}
+
+async function checkPage(project: Project, call: ts.CallExpression) {
+  const declaration = call.parent
+  check(ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name) &&
+    ts.isVariableDeclarationList(declaration.parent) && (declaration.parent.flags & ts.NodeFlags.Const) &&
+    ts.isVariableStatement(declaration.parent.parent) && ts.isSourceFile(declaration.parent.parent.parent),
+    call, "请用模块顶层具名常量直接声明页面")
+  const options = call.arguments[0]
+  check(!call.questionDotToken && !call.typeArguments && call.arguments.length === 1 &&
+    options && ts.isObjectLiteralExpression(options), call, "请用 page 直接声明页面，由 route 推导参数")
+  let route
+  let setup
+  for (const property of options.properties) {
+    check("name" in property && property.name && ts.isIdentifier(property.name), property, "请直接声明页面属性，不能展开或计算属性名")
+    if (property.name.text === "setup") {
+      check(!setup, property, "不能重复声明 setup")
+      setup = property
+    } else {
+      check(!route && property.name.text === "route" && ts.isPropertyAssignment(property), property, "请直接声明页面路由")
+      route = checkRoute(property.initializer)
+    }
+  }
+  check(setup, options, "请声明 setup")
+  await checkSetup(project, setup)
+  return { declaration, route }
+}
+
+export async function checkPages(project: Project, sdk: string, files: Iterable<ts.SourceFile>) {
+  const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
+  const paths = new Map<string, ts.StringLiteral>()
+  for (const source of files) {
+    for (const nodes of batches(source)) {
+      const uses = nodes.filter(node => ts.isIdentifier(node) && !ts.isImportSpecifier(node.parent) &&
+        !ts.isExportSpecifier(node.parent) && !ts.isTypeNode(node.parent))
+      if (!uses.length) continue
+      const symbols = await project.checker.getSymbolAtLocation(uses)
+      for (const [index, symbol] of symbols.entries()) {
+        if (!symbol) continue
+        const target = symbol.flags & SymbolFlags.Alias ? await project.checker.getAliasedSymbol(symbol) : symbol
+        if (target.name !== "page") continue
+        const factory = await target.valueDeclaration?.resolve()
+        if (!factory || !ts.isFunctionDeclaration(factory) || factory.getSourceFile().fileName !== sdk) continue
+        const node = uses[index]!
+        const call = node.parent
+        check(ts.isCallExpression(call) && call.expression === node, node, "请具名导入并直接调用 page")
+        const { declaration, route } = await checkPage(project, call)
+        if (!route) continue
+        const previous = paths.get(route.path.text)
+        if (previous) throw new ApiError(location(route.path), "当前端的页面路径重复", "请为可寻址页面声明不同的路径。",
+          [new ApiError(location(previous), "同一路径首次声明在此处").diagnostic])
+        paths.set(route.path.text, route.path)
+        pages.set(declaration, route)
+      }
+    }
+  }
+  return pages
+}

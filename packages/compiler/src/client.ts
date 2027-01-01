@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto"
 import { dirname, relative, resolve, sep } from "node:path"
 import * as ts from "typescript/ast"
-import { JsxEmit, ModuleKind, ModuleResolutionKind, SymbolFlags, type Project } from "typescript/async"
+import { JsxEmit, ModuleKind, ModuleResolutionKind, type Project } from "typescript/async"
 import { ApiError, check, ConfigurationError, location, paths } from "./api/source.js"
 import { Workspace } from "./api/workspace.js"
 import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
 import { initialReads, checkCycles, type Edge } from "./initialization.js"
 import type { ClientFacts } from "./facts.js"
+import { checkPages, importsValues, original } from "./pages.js"
 import { projectFiles } from "./symbols.js"
 
 const sdkVersion = "0.0.1"
@@ -16,12 +17,6 @@ function directSdk(dependency: string | undefined) {
   return dependency === sdkVersion || dependency?.startsWith("file:")
 }
 
-async function original(project: Project, node: ts.Identifier) {
-  const symbol = await project.checker.getSymbolAtLocation(node)
-  const target = symbol && symbol.flags & SymbolFlags.Alias ? await project.checker.getAliasedSymbol(symbol) : symbol
-  return target?.valueDeclaration?.resolve()
-}
-
 // 独立 TSX 文件仍可做普通类型分析。已指明本端 JSX 环境时，错误的应用入口也要诊断。
 export function clientEntry(project: Project, root: string, entry: string) {
   if (entry === resolve(root, "src/main.tsx")) return true
@@ -29,7 +24,8 @@ export function clientEntry(project: Project, root: string, entry: string) {
   return entry.endsWith(".tsx") && (sdk === "@nowui/web" || sdk === "@nowui/app")
 }
 
-async function checkRoot(project: Project, entry: ts.SourceFile, sdk: string) {
+async function checkRoot(project: Project, entry: ts.SourceFile, sdk: string,
+  pages: Awaited<ReturnType<typeof checkPages>>) {
   const defaults = entry.statements.filter(ts.isExportAssignment)
   const root = defaults[0]
   check(root && defaults.length === 1 && !root.isExportEquals, root ?? entry, "请在入口默认导出一次 application()")
@@ -48,15 +44,9 @@ async function checkRoot(project: Project, entry: ts.SourceFile, sdk: string) {
     check(ts.isPropertyAccessExpression(route) && !route.questionDotToken && route.name.text === "route" &&
       ts.isIdentifier(route.expression), route, "请直接引用页面的 route")
     const page = await original(project, route.expression)
-    check(page && ts.isVariableDeclaration(page) && ts.isIdentifier(page.name) &&
-      ts.isVariableDeclarationList(page.parent) && (page.parent.flags & ts.NodeFlags.Const) &&
-      paths.has(page.getSourceFile()), route, "路由须来自具名页面常量")
-    const init = page.initializer
-    check(init && ts.isCallExpression(init) && !init.questionDotToken && ts.isIdentifier(init.expression) &&
-      init.arguments.length === 1 && ts.isObjectLiteralExpression(init.arguments[0]!), route, "请使用 page 直接声明路由页面")
-    const factory = await original(project, init.expression)
-    check(factory && ts.isFunctionDeclaration(factory) && factory.name?.text === "page" &&
-      factory.getSourceFile().fileName === sdk, route, "路由须来自本端 SDK 的 page")
+    check(page && ts.isVariableDeclaration(page) && ts.isIdentifier(page.name) && pages.has(page),
+      route, "请引用本端具名页面的直接路由，嵌入页不能作为入口")
+    check(!pages.get(page)?.params, route, "入口页面不能要求路由参数")
     routes.push({ name, span: location(route), declaration: location(page.name) })
   }
   check(routes.some(route => route.name === "initialRoute"), options, "须指定 initialRoute")
@@ -108,6 +98,7 @@ async function validate(project: Project, root: string, entry: string, files: Fi
   const target = sdk === "@nowui/web" ? "web" : "app"
   const workspace = new Workspace(root, program)
   const graph = new Map<string, Edge[]>()
+  const dependencies = new Map<string, string[]>()
   const identities = new Map<string, string>()
   for (const { source, file } of files.values()) {
     paths.set(source, file)
@@ -136,6 +127,8 @@ async function validate(project: Project, root: string, entry: string, files: Fi
     const shared = area === "shared"
     const edges: Edge[] = []
     graph.set(source.fileName, edges)
+    const values: string[] = []
+    dependencies.set(source.fileName, values)
     for (const statement of source.statements) {
       if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
       const at = statement.moduleSpecifier
@@ -164,6 +157,7 @@ async function validate(project: Project, root: string, entry: string, files: Fi
           check(subpath.split("/")[0] === partition, at, "公开子路径与实际端不符")
         }
       }
+      if (importsValues(statement)) values.push(file)
       if (reads.has(statement)) edges.push({ at, target: file })
     }
   }
@@ -182,7 +176,13 @@ async function validate(project: Project, root: string, entry: string, files: Fi
     jsxFiles.push(file)
   }
   check(jsxDeclaration, main, "未找到本端 JSX 类型入口")
-  const entryFacts = await checkRoot(project, main, sdkFile)
+  const selected = new Set<string>([entry])
+  for (const file of selected) {
+    for (const dependency of dependencies.get(file) ?? []) selected.add(dependency)
+  }
+  const sources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
+  const pages = await checkPages(project, sdkFile, sources)
+  const entryFacts = await checkRoot(project, main, sdkFile, pages)
   checkCycles(graph)
   const abi = await sdkAbi(project, main, sdk, sdkFile, declaration, jsxDeclaration)
   return {
