@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { dirname, relative, resolve, sep } from "node:path"
 import * as ts from "typescript/ast"
 import { JsxEmit, ModuleKind, ModuleResolutionKind, SymbolFlags, type Project } from "typescript/async"
@@ -5,7 +6,7 @@ import { ApiError, check, location, paths } from "./api/source.js"
 import { Workspace } from "./api/workspace.js"
 import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
 import { initialReads, checkCycles, type Edge } from "./initialization.js"
-import type { SourceSpan } from "./facts.js"
+import type { ClientFacts } from "./facts.js"
 import { projectFiles } from "./symbols.js"
 
 const sdkVersion = "0.0.1"
@@ -30,7 +31,7 @@ async function checkRoot(project: Project, entry: ts.SourceFile, sdk: string) {
     call.arguments.length === 1, call, "请直接默认导出 application({ initialRoute })")
   const options = call.arguments[0]!
   check(ts.isObjectLiteralExpression(options), options, "入口参数须为对象")
-  const routes: { name: string, span: SourceSpan, declaration: SourceSpan }[] = []
+  const routes: ClientFacts["routes"][number][] = []
   for (const property of options.properties) {
     check(ts.isPropertyAssignment(property) && ts.isIdentifier(property.name), property, "请直接声明入口路由")
     const name = property.name.text
@@ -58,11 +59,34 @@ async function checkRoot(project: Project, entry: ts.SourceFile, sdk: string) {
   return { entry: location(call), routes }
 }
 
-async function validate(project: Project, root: string, entry: string) {
+type Files = Awaited<ReturnType<typeof projectFiles>>
+
+// 只取本次程序加载的声明，目录移动不改变摘要，同版本声明改变必须能区分。
+async function sdkAbi(project: Project, entry: ts.SourceFile, sdk: string, file: string,
+  declaration: string, jsxDeclaration: string) {
+  const { program } = project
+  check(file.endsWith("/" + declaration), entry, "SDK 声明路径与实际解析不符")
+  const directory = file.slice(0, -declaration.length)
+  const names = (await program.getSourceFileNames()).filter(name => name.startsWith(directory)).sort()
+  const hash = createHash("sha256")
+  const loaded = new Set<string>()
+  for (const name of names) {
+    const source = await program.getSourceFile(name)
+    check(source?.isDeclarationFile, entry, "SDK 必须提供类型声明")
+    const path = name.slice(directory.length)
+    check(!loaded.has(path), entry, "SDK 声明路径重复")
+    loaded.add(path)
+    hash.update(JSON.stringify([sdk + "/" + path, source.text]))
+  }
+  check(declaration !== jsxDeclaration && loaded.has(declaration) && loaded.has(jsxDeclaration), entry,
+    "本端 SDK 及 JSX 类型入口须实际加载")
+  return hash.digest("hex")
+}
+
+async function validate(project: Project, root: string, entry: string, files: Files) {
   const { program } = project
   const config = program.getCompilerOptions()
   const sdk = config.jsxImportSource
-  const files = await projectFiles(root, project)
   const main = [...files.values()].find(item => item.source.fileName === entry)?.source
   if (!main) throw new Error("当前程序缺少入口源码")
   paths.set(main, relative(root, entry).split(sep).join("/"))
@@ -153,22 +177,24 @@ async function validate(project: Project, root: string, entry: string) {
   check(jsxDeclaration, main, "未找到本端 JSX 类型入口")
   const entryFacts = await checkRoot(project, main, sdkFile)
   checkCycles(graph)
+  const abi = await sdkAbi(project, main, sdk, sdkFile, declaration, jsxDeclaration)
   return {
     ...entryFacts, target, application, packages, imports: workspace.imports,
     sdk: {
-      name: sdk, version: sdkVersion, declaration, references,
+      name: sdk, version: sdkVersion, abi, declaration, references,
       jsxImportSource: sdk, jsxRuntime: sdk + "/jsx-runtime", jsxDeclaration, jsxFiles,
     },
   } as const
 }
 
 // 在当前快照的 TypeScript 诊断通过后使用。只核入口与可达依赖，不生成 API 计划。
-type ClientCheck = { client: Awaited<ReturnType<typeof validate>>, diagnostics: [] } |
+export type ClientSource = Omit<ClientFacts, "revision">
+type ClientCheck = { client: ClientSource, diagnostics: [] } |
   { client?: never, diagnostics: [Diagnostic] }
 
-export async function checkClient(project: Project, root: string, entry: string): Promise<ClientCheck> {
+export async function checkClient(project: Project, root: string, entry: string, files?: Files): Promise<ClientCheck> {
   try {
-    return { client: await validate(project, root, entry), diagnostics: [] }
+    return { client: await validate(project, root, entry, files ?? await projectFiles(root, project)), diagnostics: [] }
   } catch (error) {
     if (error instanceof ApiError) return { diagnostics: [error.diagnostic] }
     throw error

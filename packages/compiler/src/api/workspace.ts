@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises"
 import { join, relative, resolve, sep } from "node:path"
 import * as ts from "typescript/ast"
 import type { Program } from "typescript/async"
-import type { SourceSpan } from "../facts.js"
+import type { ImportSite } from "../facts.js"
 import { check, ConfigurationError, fail, location } from "./source.js"
 
 interface Metadata {
@@ -22,15 +22,6 @@ interface Package {
   directory: string
   metadata: Metadata
   identity: { id: string, name: string, version: string, manifest: string }
-}
-
-export interface ImportSite {
-  consumerId: string
-  providerId: string
-  specifier: string
-  target: string
-  reexport: boolean
-  span: SourceSpan
 }
 
 export class Workspace {

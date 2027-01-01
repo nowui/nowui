@@ -61,7 +61,10 @@ export async function initialReads(project: Project, files: ts.SourceFile[]) {
         while (declaration && !ts.isImportDeclaration(declaration)) declaration = declaration.parent
         if (declaration) reads.add(declaration)
       }
-      if (!ts.isCallExpression(node.parent) || node.parent.expression !== node) continue
+      // 命名空间成员也可能直接调用跨文件函数，需要沿成员本身的声明继续追查。
+      let callee: ts.Node = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : node
+      while (ts.isParenthesizedExpression(callee.parent)) callee = callee.parent
+      if (!ts.isCallExpression(callee.parent) || callee.parent.expression !== callee) continue
       const actual = alias ? await checker.getAliasedSymbol(symbol) : symbol
       const declaration = await actual?.valueDeclaration?.resolve()
       if (!declaration) continue

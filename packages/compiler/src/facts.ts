@@ -54,6 +54,48 @@ export interface ConsumerFacts {
   readonly calls: readonly ConsumerCall[]
 }
 
+interface ClientPackage {
+  readonly id: string
+  readonly name: string
+  readonly version: string
+  readonly manifest: string
+}
+
+export interface ImportSite {
+  readonly consumerId: string
+  readonly providerId: string
+  readonly specifier: string
+  readonly target: string
+  readonly reexport: boolean
+  readonly span: SourceSpan
+}
+
+export interface ClientFacts {
+  readonly revision: string
+  readonly target: "web" | "app"
+  readonly entry: SourceSpan
+  readonly routes: readonly {
+    readonly name: "initialRoute" | "loginRoute"
+    readonly span: SourceSpan
+    readonly declaration: SourceSpan
+  }[]
+  readonly application: ClientPackage
+  readonly packages: readonly ClientPackage[]
+  readonly imports: readonly ImportSite[]
+  readonly sdk: {
+    readonly name: "@nowui/web" | "@nowui/app"
+    readonly version: string
+    // 同一快照内按包内路径排序，依次对 [包名及子路径, 声明文本] 的 JSON 字节计算 SHA-256。
+    readonly abi: string
+    readonly declaration: string
+    readonly references: readonly Pick<ImportSite, "consumerId" | "span" | "reexport">[]
+    readonly jsxImportSource: string
+    readonly jsxRuntime: string
+    readonly jsxDeclaration: string
+    readonly jsxFiles: readonly string[]
+  }
+}
+
 export interface SourceFacts {
   readonly revision: string
   readonly declarations: readonly Declaration[]
@@ -61,4 +103,6 @@ export interface SourceFacts {
   readonly coverage?: readonly ReferenceCoverage[]
   // 缺少消费证据时省略，不能据此断定没有使用。
   readonly consumer?: ConsumerFacts
+  // 仅在本次客户端入口及其可达依赖核对通过时提供，不证明运行或交付。
+  readonly client?: ClientFacts
 }
