@@ -214,11 +214,17 @@ impl CollectionQuery {
                 return Err((&term.span, "整组查询的等值条件与字段或输入位置不一致"));
             }
         }
-        for output in [&self.key, &self.version, &self.member] {
+        // 直接投影以原字段名结尾。集合版本字段位于调用内部，末尾至少还有右括号。
+        for (output, direct) in [
+            (&self.key, true),
+            (&self.version, false),
+            (&self.member, true),
+        ] {
             if !contains(&output.span, &output.field.span)
                 || output.field.span.start == output.span.start
+                || (output.field.span.end == output.span.end) != direct
             {
-                return Err((&output.field.span, "整组响应原列须位于对应投影属性中"));
+                return Err((&output.field.span, "直接投影与集合版本调用的原列位置不符"));
             }
         }
         let declarations = [
