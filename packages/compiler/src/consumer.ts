@@ -2,19 +2,47 @@ import { createHash } from "node:crypto"
 import { open, readdir, readFile, realpath } from "node:fs/promises"
 import { join } from "node:path"
 import * as ts from "typescript/ast"
-import type { Project, Symbol as Binding } from "typescript/async"
+import type { API, Project, Symbol as Binding } from "typescript/async"
 import type { ConsumerCall, ConsumerFacts, SourceSpan } from "./facts.js"
 
-const packageName = "@project/api"
+export const apiPackage = "@project/api"
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 function digest(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex")
 }
 
+export type ClientInstallation = { api: API, target: "web" | "app", projectId: string }
+type Mapping = {
+  candidateId: string
+  operations: readonly { name: string, kind?: string }[]
+}
+
+// 从实际安装入口核对本包静态依赖闭包。只解析代码，不执行导入或据此认定批准有效。
+async function completePackage(api: API, files: Map<string, Buffer>) {
+  const reached = new Set(["index.js"])
+  for (const name of reached) {
+    const bytes = files.get(name)
+    if (!bytes) return false
+    await using parsed = await api.createSourceFile(name, new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+    for (const statement of parsed.sourceFile.statements) {
+      if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
+      const path = statement.moduleSpecifier
+      if (!path) continue
+      if (!ts.isStringLiteral(path)) return false
+      if (path.text === "@nowui/api-host" || path.text === "@nowui/core") continue
+      if (!path.text.startsWith("./")) return false
+      reached.add(path.text.slice(2))
+    }
+  }
+  return ["client.js", "body.js", "wire.js", "authorization.js", "json.js"].every(name => reached.has(name)) &&
+    [...files.keys()].every(name => reached.has(name))
+}
+
 // 只采集实际安装的本包文件，不执行入口，也不沿依赖或符号链接读取外部内容。
-async function installedFiles(directory: string) {
-  const files = []
+async function installedFiles(directory: string, map: Mapping, client?: ClientInstallation) {
+  const scripts = new Map<string, Buffer>()
+  const files: { name: string, sha256: string }[] = []
   const entries = await readdir(directory, { withFileTypes: true })
   if (entries.some(file => !file.isFile())) return
   for (const name of entries.map(file => file.name).sort()) {
@@ -27,20 +55,36 @@ async function installedFiles(directory: string) {
     if (!stat.isFile() || !stat.size || stat.size > 16 * 1024 * 1024) return
     const bytes = await file.readFile()
     if (bytes.length !== stat.size) return
+    if (client && name.endsWith(".js")) scripts.set(name, bytes)
+    if (client && name === "api-contract.json") {
+      const contract = JSON.parse(bytes.toString("utf8"))
+      if (contract?.formatVersion !== 1 || contract.candidateId !== map.candidateId ||
+        !Array.isArray(contract.operations) || contract.operations.length !== map.operations.length ||
+        map.operations.some(({ name, kind }, index) => contract.operations[index]?.name !== name ||
+          contract.operations[index].kind !== (kind ?? "query"))) return
+    }
     if (name === "package.json") {
       // 打包可改变空白。仅忽略字符串外的空白，避免重复属性在解析时悄悄覆盖。
       const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-      const compact = JSON.stringify(JSON.parse(raw))
+      const manifest = JSON.parse(raw)
+      const entry = manifest?.exports?.["."]
+      if (client && (manifest.name !== apiPackage || manifest.type !== "module" ||
+        entry?.types !== "./index.d.ts" || entry?.import !== "./index.js")) return
+      const compact = JSON.stringify(manifest)
       if (raw.replace(/"(?:[^"\\]|\\.)*"|\s+/g, s => s.startsWith('"') ? s : "") !== compact) return
       files.push({ name, sha256: digest(Buffer.from(compact)) })
     } else files.push({ name, sha256: digest(bytes) })
+  }
+  if (client) {
+    if (!["README.md", "package.json", "api-contract.json"].every(name => files.some(f => f.name === name)) ||
+      !await completePackage(client.api, scripts)) return
   }
   return files
 }
 
 // 同一快照只读一次本工程安装的声明与同目录映射。附加材料缺失不抹去已定位的源码调用。
-async function installed(root: string, source: ts.SourceFile) {
-  const directory = await realpath(join(root, "node_modules", packageName))
+async function installed(root: string, source: ts.SourceFile, client?: ClientInstallation) {
+  const directory = await realpath(join(root, "node_modules", apiPackage))
   if (await realpath(source.fileName) !== join(directory, "index.d.ts") ||
     await realpath(join(directory, "api-map.json")) !== join(directory, "api-map.json")) return
   const [manifest, declaration, mapping] = await Promise.all([
@@ -53,8 +97,11 @@ async function installed(root: string, source: ts.SourceFile) {
   const consumerProjectId = project?.nowui?.id
   const map = JSON.parse(mapping.toString("utf8"))
   if (typeof consumerProjectId !== "string" || !uuid.test(consumerProjectId) ||
-    typeof project.dependencies?.[packageName] !== "string" || map?.consumerProjectId !== consumerProjectId ||
+    typeof project.dependencies?.[apiPackage] !== "string" || map?.consumerProjectId !== consumerProjectId ||
     !Array.isArray(map.operations) || !map.operations.length) return
+  if (client && (map.target !== client.target || consumerProjectId !== client.projectId ||
+    !uuid.test(map.providerApplicationId) || !/^[0-9a-f]{64}$/.test(map.buildId) ||
+    !/^[0-9a-f]{64}$/.test(map.candidateId))) return
   const operations = new Map<string, string>()
   const ids = new Set<string>()
   for (const item of map.operations) {
@@ -63,7 +110,7 @@ async function installed(root: string, source: ts.SourceFile) {
     operations.set(item.name, item.operationId)
     ids.add(item.operationId)
   }
-  const files = await installedFiles(directory).catch(() => undefined)
+  const files = await installedFiles(directory, map, client).catch(() => undefined)
   return {
     path: source.path, operations,
     installation: { consumerProjectId, declarationSha256: digest(declaration), mapSha256: digest(mapping),
@@ -142,15 +189,16 @@ class Consumer {
   }
 }
 
-export async function readConsumer(root: string, { program }: Project, files: Iterable<{ source: ts.SourceFile }>) {
+export async function readConsumer(root: string, { program }: Project, files: Iterable<{ source: ts.SourceFile }>,
+  client?: ClientInstallation) {
   const imports = new Set<ts.ImportSpecifier>()
   let path: string | undefined
   let complete = true
   for (const { source } of files) {
     for (const specifier of source.imports) {
-      if (!ts.isStringLiteral(specifier) || specifier.text !== packageName) continue
+      if (!ts.isStringLiteral(specifier) || specifier.text !== apiPackage) continue
       const resolved = await program.getResolvedModuleFromModuleSpecifier(specifier)
-      if (!resolved?.isExternalLibraryImport || resolved.packageId?.name !== packageName ||
+      if (!resolved?.isExternalLibraryImport || resolved.packageId?.name !== apiPackage ||
         resolved.packageId.subModuleName !== "index.d.ts" || (path && path !== resolved.resolvedFileName)) {
         return new Consumer(undefined, imports, false)
       }
@@ -169,6 +217,6 @@ export async function readConsumer(root: string, { program }: Project, files: It
   }
   if (!path) return
   const declaration = await program.getSourceFile(path)
-  const api = declaration && await installed(root, declaration).catch(() => undefined)
-  return new Consumer(api, imports, complete && !!api)
+  const api = declaration && await installed(root, declaration, client).catch(() => undefined)
+  return new Consumer(api, imports, complete && !!api && (!client || !!api.installation.files))
 }

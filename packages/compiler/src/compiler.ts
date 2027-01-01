@@ -123,13 +123,13 @@ export class Compiler {
         let checked: Awaited<ReturnType<typeof checkClient>> | undefined
         if (!safe.some(item => item.severity === "error")) {
           if (clientEntry(project, this.#root, this.#entry)) {
-            checked = await checkClient(project, this.#root, this.#entry, files, next.catalogEdits)
+            checked = await checkClient(this.#api, revision, project, this.#root, this.#entry, files, next.catalogEdits)
             safe.push(...checked.diagnostics)
           } else {
             safe.push(...await checkApplication(project, this.#root, this.#entry))
           }
         }
-        const sources = await readFacts(this.#root, project, revision, safe, files)
+        const sources = checked?.sources ?? await readFacts(this.#root, project, revision, safe, files)
         const changed = await checked?.verify?.()
         if (changed) safe.push(changed)
         const client = !changed && checked?.client
