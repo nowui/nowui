@@ -142,9 +142,22 @@ test("计数步进和数组长度按实际绑定判定，括号不改变遍历�
   const { config, root, entry } = projectPaths(tsconfig, "main.ts")
   const source = `
     const values: readonly number[] = []
-    const limit = { length: 2 }
+    const limit = { length: 2, map(f: () => void) { f() } }
+    const end = values["length"]
+    values["map"](() => 1)
+    limit["map"](() => {})
+    for (let i = 0; i < end; ++i) {}
+    for (let i = 0; i <= values.length - 1; i++) {}
+    for (let i = end - 1; i >= 0; i--) {}
+    for (let i = 0; i < values["length"] && values.at(i); ++i) {}
     for (let i = 0; (i < (values.length)); i = (i + 1)) {}
     for (let i = 0; i < limit.length; ++i) {}
+    for (let i = 0; i < values.length && i < 1; ++i) {}
+    for (let i = 0; i === 0 && i < end; ++i) {}
+    for (let i = 0; i < values.length || i < 2; ++i) {}
+    let size = values.length
+    size = 1
+    for (let i = 0; i < size; ++i) {}
     for (let i = 0, j = 2; i < values.length; i = j + 1) {}
     let i = 0
     while (i < values.length) { let i = 0; i++; break }
@@ -154,5 +167,12 @@ test("计数步进和数组长度按实际绑定判定，括号不改变遍历�
   const project = snapshot.getProject(id)
   const file = await project.program.getSourceFile(entry)
   const { iterations } = await checkClientCalls(project, "", [file])
-  assert.deepEqual([...iterations].map(loop => loop.getStart()), [source.indexOf("for (")])
+  assert.deepEqual([...iterations].map(loop => loop.getText()), [
+    'values["map"]',
+    "for (let i = 0; i < end; ++i) {}",
+    "for (let i = 0; i <= values.length - 1; i++) {}",
+    "for (let i = end - 1; i >= 0; i--) {}",
+    'for (let i = 0; i < values["length"] && values.at(i); ++i) {}',
+    "for (let i = 0; (i < (values.length)); i = (i + 1)) {}",
+  ])
 })
