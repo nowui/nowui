@@ -3,6 +3,7 @@ pub mod diff;
 pub mod focus;
 pub mod handoff;
 pub mod layout;
+pub mod list;
 pub mod native;
 pub mod resume;
 pub mod text;
