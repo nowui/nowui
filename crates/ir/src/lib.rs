@@ -6,6 +6,7 @@ mod assembly;
 mod bounded;
 mod digest;
 mod grouped;
+mod relation;
 mod service_lock;
 mod writes;
 
@@ -21,6 +22,7 @@ pub use digest::digest;
 pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
 };
+pub use relation::Relation;
 use serde::{Deserialize, Serialize};
 pub use writes::{
     CommandResult, Create, CreateSites, Delete, DeleteLock, Insert, InsertValue, KeyPrefix,
@@ -81,6 +83,14 @@ pub struct ApiPlan {
     /// 以下仅包含应用选中的操作及实际依赖的模型。
     pub models: Vec<Model>,
     pub operations: Vec<Operation>,
+}
+
+impl ApiPlan {
+    fn model_by_id(&self, module_id: &str, model_id: &str) -> Option<&Model> {
+        self.models
+            .iter()
+            .find(|m| m.module_id == module_id && m.id == model_id)
+    }
 }
 
 /// 相对 tsconfig 所在目录，UTF-16 码元偏移，左闭右开。
