@@ -41,10 +41,14 @@ struct LaunchBinding: Sendable {
 final class LaunchProbe: Sendable {
     typealias Authority = @MainActor @Sendable (LaunchBinding, FirstFrame.Stamp, UInt64) -> Data?
     let binding: LaunchBinding
+    fileprivate let record: LaunchRecord
     @MainActor private var authority: Authority?
 
-    @MainActor init(_ binding: LaunchBinding, authority: @escaping Authority) {
+    @MainActor init(_ binding: LaunchBinding, record: consuming LaunchRecord,
+                    authority: @escaping Authority) throws {
+        guard binding.namespace == record.namespace, record.exclusive else { throw LaunchRecord.Failure.denied }
         self.binding = binding
+        self.record = record
         self.authority = authority
     }
 
@@ -63,24 +67,29 @@ final class LaunchProbe: Sendable {
         }
     }
 
-    @MainActor func cancel() { authority = nil }
+    @MainActor func cancel() {
+        authority = nil
+        record.end()
+    }
+
+    /// 票据交写前保留 probe，确认不明时仍能在原锁下只读核对。
+    func inspect() throws -> Data { try record.inspect() }
 
     @MainActor func confirms(_ stamp: FirstFrame.Stamp, revision: UInt64, original: Data) -> Bool {
-        guard binding.matches(stamp), let check = authority else { return false }
+        guard binding.matches(stamp), let check = authority, record.exclusive else { return false }
         authority = nil
-        return check(binding, stamp, revision) == original
+        return check(binding, stamp, revision) == original && record.exclusive
     }
 }
 
 extension FirstFrame.Observation {
     /// next 必须来自同一受信方的 State::health。后台写入时逐次核本票的原窗、资格和连续性。
     /// 确认不明时只重读核实，不解除探测期限制。
-    consuming func persist(to record: LaunchRecord, next: Data,
-                           current: (borrowing Self) -> Bool) throws -> LaunchProbe.Confirmation? {
+    consuming func persist(next: Data, current: (borrowing Self) -> Bool) throws -> LaunchProbe.Confirmation? {
         try binding.check(step, revision: revision, previous: previous, next: next)
-        try record.replace(expected: previous, next: next) { current(self) }
+        try probe.record.replace(expected: previous, next: next) { current(self) }
         guard step == .afterFrame else { return nil }
-        guard try record.inspect() == next else { throw LaunchRecord.Failure.changed }
+        guard try probe.inspect() == next else { throw LaunchRecord.Failure.changed }
         // Rust 已逐字节核对 advance 的结果，修订溢出时不会写入。
         return .init(probe: probe, stamp: stamp, revision: revision + 1, original: next)
     }
