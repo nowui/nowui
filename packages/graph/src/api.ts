@@ -24,6 +24,7 @@ import { migrationEvidence, switchEvidence, type MigrationEvidence, type SwitchE
 import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type FieldSite,
   type OperationOrigin } from "./operation.js"
 import { pageReader, type BindPageObservation, type BindRelatedPageObservation, type PageScope } from "./page-observation.js"
+import { passwordBatchReader, type BindPasswordBatch } from "./password-batch.js"
 import { passwordReader, type BindPasswordAttempt, type PasswordScope } from "./password-attempt.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
 import { checkProjectionEnd, checkSensitiveSites } from "./sensitive.js"
@@ -659,6 +660,12 @@ export class ApiGraph {
   /** 仅供独立获准的认证宿主使用。普通查询、回执和工具没有尝试核对资格。 */
   bindPasswordAttempt(scope: PasswordScope, bind: BindPasswordAttempt) {
     return passwordReader(scope, this.#assembly.context.application.id, this.#buildId,
+      this.#authentication.get(scope.operationId), bind)
+  }
+
+  /** 同一口令根的独立汇总观察。只返回库存与采样，不能用作单次裁决。 */
+  bindPasswordBatch(scope: PasswordScope, bind: BindPasswordBatch) {
+    return passwordBatchReader(scope, this.#assembly.context.application.id, this.#buildId,
       this.#authentication.get(scope.operationId), bind)
   }
 
