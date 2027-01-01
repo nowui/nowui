@@ -466,6 +466,8 @@ test("同一函数逐项调用不同的实参，区分注册、改绑和实际�
     function relay(f?: () => void) { if (!f) return; const run = f; [1, 2].map(() => run()) }
     function wrapper(g: () => void) { relay(g) }
     function indirect() { wrapper(read) }
+    const action = read
+    const handlers = [read, (read), action as () => void]
     function wrapped() { (once)((read)) }
   `
   await using api = new API({ cwd: root, runExternalCode: false })
@@ -481,6 +483,11 @@ test("同一函数逐项调用不同的实参，区分注册、改绑和实际�
     { setup: [], row: [], render: [], event: [], lifecycle: [root] })
   const cut = span => source.slice(span.start, span.end)
   const [site] = await inspect(normal)
+  const event = file.statements.at(-2).declarationList.declarations[0].initializer.elements
+  const [events] = await checkEvaluation(project, new Set(), iterations, callbacks, requests,
+    { setup: [], row: [], render: [], event, lifecycle: [] })
+  assert.deepEqual(events.origins.map(o => o.handlerReferences?.map(cut)), [undefined, ["read"], ["action", "read"]])
+  assert.equal(events.origins[2].handlerReferences[1].start, source.indexOf("read\n    const handlers"))
   assert.deepEqual(site.origins.map(o => o.via.map(cut)), [["once(read)", "f()"]])
   const [plain, invocation] = site.origins[0].via
   assert.equal(plain.calleeSpan, undefined)

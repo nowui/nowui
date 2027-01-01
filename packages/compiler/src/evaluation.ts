@@ -12,7 +12,7 @@ type Edge = { call: ts.CallExpression, from?: Edge, argument?: ts.Expression }
 type Work = { node: ts.Node, from?: Edge, row?: ts.Node }
 
 // 定义函数和传递引用都不会运行函数体。只追实际调用、直接返回的 render 及其可定位的绑定。
-async function body(project: Project, node: ts.Node) {
+async function body(project: Project, node: ts.Node, references?: SourceSpan[]) {
   const seen = new Set<ts.Node>()
   while (!seen.has(node) && paths.has(node.getSourceFile())) {
     seen.add(node)
@@ -28,6 +28,7 @@ async function body(project: Project, node: ts.Node) {
       if (!ts.isIdentifier(name)) break
       const declaration = await original(project, name)
       if (!declaration) break
+      references?.push(location(name))
       node = declaration
     }
   }
@@ -96,9 +97,12 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
   const graph = new Map<ts.Node, Step[]>()
   const eager = new Set<ts.Node>()
   const repeated = new Set<ts.Node>()
+  // 在原有的符号解析中保留事件入口的绑定，不再为每个下游请求逐个查询。
+  const handlers = new Map<ts.Node, SourceSpan[]>()
+  if (sites.size) for (const root of roots.event) handlers.set(root, [])
 
   async function resolve(node: ts.Node) {
-    if (!bodies.has(node)) bodies.set(node, await body(project, node))
+    if (!bodies.has(node)) bodies.set(node, await body(project, node, handlers.get(node)))
     return bodies.get(node)
   }
 
@@ -186,7 +190,10 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
         if (site) {
           if (loop || kind === "row") reject(call, from, "不能按行分别发起请求", loop ?? root, true)
           if (evaluating) reject(call, from, "页面或组件求值时不能发起请求", root)
-          site.origins.push({ kind, span: location(root), via: trace(from).map(callSite) })
+          const refs = kind === "event" && handlers.get(root)
+          const origin = { kind, span: location(root), via: trace(from).map(callSite) }
+          site.origins.push(refs && refs.length && (refs.length > 1 || refs[0]!.end !== root.end)
+            ? { ...origin, handlerReferences: refs } : origin)
           continue
         }
         const edge = { call, ...(from && { from }) }
@@ -196,7 +203,7 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
   }
   for (const kind of ["row", "setup", "render", "lifecycle", "event"] as const) {
     if (!sites.size && (kind === "event" || kind === "lifecycle")) continue
-    for (const root of roots[kind]) await walk(kind, root)
+    for (const root of kind === "event" ? handlers.keys() : roots[kind]) await walk(kind, root)
   }
   return [...sites.values()]
 }

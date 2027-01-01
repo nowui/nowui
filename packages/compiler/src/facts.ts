@@ -279,6 +279,8 @@ export interface RequestSite {
   readonly origins: readonly {
     readonly kind: "setup" | "render" | "row" | "lifecycle" | "event"
     readonly span: SourceSpan
+    // 事件表达式末端不足以定位实际处理器时，依次给出原引用和常量转交处的引用。
+    readonly handlerReferences?: readonly SourceSpan[]
     // 每跳保留完整调用。起点不能标识被调符号时另给其引用，只有实际转交的具名回调才给实参来源。
     readonly via: readonly (SourceSpan & {
       readonly calleeSpan?: SourceSpan
