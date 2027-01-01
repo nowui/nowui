@@ -3,7 +3,7 @@ import type { Project } from "typescript/async"
 import { ApiError, location, paths } from "./api/source.js"
 import type { RequestSite, SourceSpan } from "./facts.js"
 import { original } from "./pages.js"
-import { ungroup } from "./symbols.js"
+import { ungroup, wrapped } from "./symbols.js"
 
 type Origin = RequestSite["origins"][number]
 type Step = { call: ts.CallExpression, target: ts.Expression, row?: ts.Node }
@@ -20,7 +20,7 @@ async function body(project: Project, node: ts.Node) {
       ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return node.asteriskToken ? undefined : node.body
     if (ts.isPropertyAssignment(node)) node = node.initializer
     else if (ts.isShorthandPropertyAssignment(node)) node = node.name
-    else if (ts.isParenthesizedExpression(node)) node = node.expression
+    else if (wrapped(node)) node = node.expression
     else if (ts.isVariableDeclaration(node) && node.initializer &&
       ts.isVariableDeclarationList(node.parent) && node.parent.flags & ts.NodeFlags.Const) node = node.initializer
     else {
@@ -41,8 +41,8 @@ function trace(edge?: Edge) {
 
 // 只用已经沿 TS 绑定走过的调用和转交实参。括号和接收者都不能代替被调标识符。
 function reference(expression: ts.Expression) {
-  const value = ungroup(expression)
-  const name = ts.isPropertyAccessExpression(value) ? value.name : value
+  while (wrapped(expression)) expression = expression.expression
+  const name = ts.isPropertyAccessExpression(expression) ? expression.name : expression
   if (ts.isIdentifier(name)) return location(name)
 }
 

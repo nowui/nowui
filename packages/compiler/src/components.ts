@@ -2,6 +2,7 @@ import * as ts from "typescript/ast"
 import { IndexKind, isUnionType, TypeFlags, SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { check, fail, location, paths } from "./api/source.js"
 import type { ComponentProperty, ComponentSite, ComponentSpread, SourceSpan } from "./facts.js"
+import { wrapped } from "./symbols.js"
 
 export type Element = ts.JsxElement | ts.JsxSelfClosingElement
 type Mark = { overriddenBy?: SourceSpan, uncertain?: true }
@@ -24,8 +25,7 @@ export function hasLabel(text: string) {
 
 // 只检查直接字面量，不改变原表达式的位置，也不求值动态名称或翻译。
 export function checkLiteralLabel(value: ts.Node, message = "辅助名称须为有效的非空白文字") {
-  while (ts.isParenthesizedExpression(value) || ts.isSatisfiesExpression(value) ||
-    ts.isAssertionExpression(value) || ts.isNonNullExpression(value)) value = value.expression
+  while (wrapped(value)) value = value.expression
   if (ts.isStringLiteralLikeNode(value) || ts.isJsxText(value)) {
     check(value.text.isWellFormed() && hasLabel(value.text), value, message)
     return value

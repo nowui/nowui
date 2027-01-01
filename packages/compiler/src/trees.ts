@@ -4,7 +4,7 @@ import { check, location } from "./api/source.js"
 import type { Element } from "./components.js"
 import type { SourceSpan, TreeSite } from "./facts.js"
 import { checkRowParameter, collectionSource, listInput, literalKey } from "./lists.js"
-import { isArrayMember, memberName, ungroup } from "./symbols.js"
+import { isArrayMember, memberName, ungroup, wrapped } from "./symbols.js"
 
 interface Uses {
   references: ReadonlyMap<Binding, readonly ts.Node[]>
@@ -12,12 +12,6 @@ interface Uses {
 }
 const writes = new Set(["copyWithin", "fill", "pop", "push", "reverse", "shift", "sort", "splice", "unshift"])
 type Pending = Map<ts.Identifier, "array" | "item">
-
-// 括号和类型标注不改变原接收者，数组方法仍按内层成员核实。
-function wrapped(node: ts.Node) {
-  return ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) ||
-    ts.isSatisfiesExpression(node) || ts.isAssertionExpression(node)
-}
 
 // 只进入已在标准库核实的数组回调。reduce 的首参是累积值，行和原数组各后移一位。
 function followCallback(pending: Pending, method: string, argument: ts.Expression) {

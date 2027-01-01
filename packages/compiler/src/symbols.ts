@@ -1,6 +1,7 @@
 import { relative, sep } from "node:path"
 import {
   getNameOfDeclaration,
+  isAssertionExpression,
   isAssignmentOperator,
   isBinaryExpression,
   isCallExpression,
@@ -12,11 +13,13 @@ import {
   isIdentifier,
   isInterfaceDeclaration,
   isImportSpecifier,
+  isNonNullExpression,
   isParenthesizedExpression,
   isPrivateIdentifier,
   isPropertyAccessExpression,
   isShorthandPropertyAssignment,
   isReturnStatement,
+  isSatisfiesExpression,
   isStringLiteral,
   isVariableDeclaration,
   SyntaxKind,
@@ -31,6 +34,12 @@ import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan
 
 const arrayCallbacks = new Set(["map", "flatMap", "forEach", "filter", "some", "every",
   "find", "findIndex", "findLast", "findLastIndex", "reduce", "reduceRight"])
+
+// 这些外壳在运行时不改变原值的身份，原节点仍用于定位。
+export function wrapped(node: Node) {
+  return isParenthesizedExpression(node) || isNonNullExpression(node) ||
+    isSatisfiesExpression(node) || isAssertionExpression(node)
+}
 
 // 括号不改变调用和计数变量的绑定。原节点仍用于定位。
 export function ungroup(expression: Expression) {
