@@ -60,6 +60,9 @@ impl<'a> Page<'a> {
 pub enum Source<'a> {
     Page(&'a PageSite),
     Content(&'a Content),
+    Row(&'a Container),
+    Column(&'a Container),
+    Expanded(&'a Container),
     Text(&'a Text),
     Button(&'a Button),
     Setting {
@@ -77,6 +80,7 @@ impl<'a> Source<'a> {
         match self {
             Self::Page(p) => &p.declaration,
             Self::Content(c) => &c.tag_span,
+            Self::Row(c) | Self::Column(c) | Self::Expanded(c) => &c.tag_span,
             Self::Text(t) => &t.value_span,
             Self::Button(b) => &b.tag_span,
             Self::Setting { property, .. } => &property.name_span,
@@ -140,13 +144,6 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
     let mut pages = Vec::new();
     let mut next = 1;
     for (page, (route, site, content)) in std::iter::once(first).chain(second).enumerate() {
-        if content.layout.is_some() {
-            return Err(Failure {
-                reason: Reason::Instruction,
-                page,
-                reference: None,
-            });
-        }
         let mut sources = Vec::new();
         let start = next;
         let mut assign = |source| {
@@ -157,7 +154,9 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         };
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
-        let body = if let Some(button) = &content.button {
+        let body = if let Some(layout) = &content.layout {
+            codec::Body::Layout(lower_layout(layout, &mut assign))
+        } else if let Some(button) = &content.button {
             codec::Body::Button(lower_button(button, &mut assign))
         } else if let (Some(read), Some(param)) = (&content.reference, &site.parameter) {
             codec::Body::Parameter {
@@ -177,10 +176,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
                 content
                     .texts
                     .iter()
-                    .map(|text| codec::Text {
-                        reference: assign(Source::Text(text)),
-                        value: text.value.clone(),
-                    })
+                    .map(|text| lower_text(text, &mut assign))
                     .collect(),
             )
         };
@@ -203,6 +199,34 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         target,
         pages,
     })
+}
+
+fn lower_text<'a>(text: &'a Text, assign: &mut impl FnMut(Source<'a>) -> u32) -> codec::Text {
+    codec::Text {
+        reference: assign(Source::Text(text)),
+        value: text.value.clone(),
+    }
+}
+
+fn lower_layout<'a>(
+    layout: &'a Layout,
+    assign: &mut impl FnMut(Source<'a>) -> u32,
+) -> codec::Layout {
+    // 先为容器定位，再沿源码顺序进入直接子项。相同正文也保留每次使用。
+    let mut container = |node: &'a Container, source| codec::Container {
+        reference: assign(source),
+        children: node
+            .children
+            .iter()
+            .map(|child| lower_layout(child, assign))
+            .collect(),
+    };
+    match layout {
+        Layout::Row(c) => codec::Layout::Row(container(c, Source::Row(c))),
+        Layout::Column(c) => codec::Layout::Column(container(c, Source::Column(c))),
+        Layout::Expanded(c) => codec::Layout::Expanded(container(c, Source::Expanded(c))),
+        Layout::Text(t) => codec::Layout::Text(lower_text(t, assign)),
+    }
 }
 
 fn lower_button<'a>(
