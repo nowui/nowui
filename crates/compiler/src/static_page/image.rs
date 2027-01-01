@@ -1,7 +1,7 @@
 //! 按本次构建和独立目标核对静态图片原件。工程清单不能签发许可。
 use super::{Binding, CheckedPlan, Error, Plan, Project, Target, render};
 use crate::{Failure, valid_digest};
-use nowui_ir::client::{ImageEntry, ImageUse, StaticImage};
+use nowui_ir::client::{ImageEntry, ImageResources, ImageUse, StaticImage};
 
 /// 由独立安装记录固定的逻辑成员。即使两份素材同字节，也要分别核对。
 #[derive(PartialEq, Eq)]
@@ -40,8 +40,15 @@ fn unavailable() -> Failure {
     Failure::configuration("静态图片的公开分发许可、安装或原件不符")
 }
 
+struct Selection<'a> {
+    kind: &'static str,
+    resources: &'a ImageResources,
+    source: &'a ImageUse,
+    fallback: Option<&'a ImageUse>,
+}
+
 fn selected<'a>(
-    image: &'a StaticImage,
+    image: &Selection<'a>,
     usage: &ImageUse,
     member: &Member<'_>,
 ) -> Result<&'a ImageEntry, Failure> {
@@ -51,7 +58,8 @@ fn selected<'a>(
         .entries
         .iter()
         .find(|entry| {
-            usage.name == entry.name
+            entry.kind == image.kind
+                && usage.name == entry.name
                 && entry.name == member.name
                 && entry.file == member.file
                 && entry.file.ends_with(".svg")
@@ -131,6 +139,23 @@ pub(crate) fn with_originals<'a, T: Eq, R>(
     assets: &'a impl Assets<T>,
     prepare: impl FnOnce(Originals<'_>) -> Result<R, Failure>,
 ) -> Result<R, Failure> {
+    let selection = Selection {
+        kind: "image",
+        resources: &image.resources,
+        source: &image.source,
+        fallback: image.fallback.as_ref(),
+    };
+    with_selected(build_id, selection, target, approval, assets, prepare)
+}
+
+fn with_selected<'a, T: Eq, R>(
+    build_id: &str,
+    image: Selection<'a>,
+    target: T,
+    approval: &Approval<'_, T>,
+    assets: &'a impl Assets<T>,
+    prepare: impl FnOnce(Originals<'_>) -> Result<R, Failure>,
+) -> Result<R, Failure> {
     if approval.target != target
         || approval.build_id != build_id
         || !(1..=(1_u64 << 53) - 1).contains(&approval.generation)
@@ -138,9 +163,9 @@ pub(crate) fn with_originals<'a, T: Eq, R>(
     {
         return Err(unavailable());
     }
-    let source = selected(image, &image.source, &approval.source)?;
-    let fallback = match (&image.fallback, &approval.fallback) {
-        (Some(site), Some(member)) => Some((site, member, selected(image, site, member)?)),
+    let source = selected(&image, image.source, &approval.source)?;
+    let fallback = match (image.fallback, &approval.fallback) {
+        (Some(site), Some(member)) => Some((site, member, selected(&image, site, member)?)),
         (None, None) => None,
         _ => return Err(unavailable()),
     };
@@ -165,7 +190,7 @@ pub(crate) fn with_originals<'a, T: Eq, R>(
         }
         Ok(Original { entry, svg })
     };
-    let source = read(&image.source, &approval.source, source)?;
+    let source = read(image.source, &approval.source, source)?;
     let fallback = fallback
         .map(|(site, member, entry)| read(site, member, entry))
         .transpose()?;
@@ -173,4 +198,58 @@ pub(crate) fn with_originals<'a, T: Eq, R>(
     let output = prepare(Originals { source, fallback })?;
     check()?;
     Ok(output)
+}
+
+/// 浏览器独立单色图标在不透明 Page.surface 上使用 boundary.base 的布局框。
+/// 宽高单位为 CSS 像素，须来自实际布局，不能用原件尺寸或采样像素代替。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserMask {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 仅准备未发布的根页。宿主须为同一目标、原成员和展示框独立核准单色遮罩、
+/// 公开分发、实际承载面与方向环境，无法证明时 Assets::current 必须返回 None。
+/// 安装和展示仍须复核本次批准、代次与目标能力。
+pub fn prepare_icon(
+    plan: &CheckedPlan,
+    palette: &[u8],
+    frame: BrowserMask,
+    approval: &Approval<'_, BrowserMask>,
+    assets: &impl Assets<BrowserMask>,
+) -> Result<Project, Failure> {
+    let Plan::WebDocument {
+        build_id, document, ..
+    } = plan.plan()
+    else {
+        return Err(Failure::configuration("独立图标仅支持浏览器文档"));
+    };
+    let icon = document
+        .body
+        .icon
+        .as_deref()
+        .ok_or_else(|| Failure::configuration("页面没有独立图标"))?;
+    if ![frame.width, frame.height]
+        .into_iter()
+        .all(|n| (1..=4096).contains(&n))
+    {
+        return Err(Failure::configuration(
+            "浏览器图标的展示宽高须在 1 至 4096 之间",
+        ));
+    }
+    let selection = Selection {
+        kind: "icon",
+        resources: &icon.resources,
+        source: &icon.source,
+        fallback: None,
+    };
+    with_selected(build_id, selection, frame, approval, assets, |originals| {
+        render(
+            plan,
+            Target::Browser,
+            palette,
+            Some(Binding::Icon(frame, originals)),
+        )
+        .map_err(Failure::from)
+    })
 }
