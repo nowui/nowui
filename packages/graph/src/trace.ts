@@ -111,7 +111,7 @@ export function statement(raw: Record<string, unknown>) {
   }
 }
 
-function controlledUpdate(target: ReturnType<typeof operation>) {
+export function controlledUpdate(target: ReturnType<typeof operation>) {
   if (target.origin.kind !== "command" || "serviceCalls" in target || target.result ||
     target.uses.some(use => use.role === "write" && (use.field.kind === "currency" || use.field.decimal?.currency))) {
     return false
