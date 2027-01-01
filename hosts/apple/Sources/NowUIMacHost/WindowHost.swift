@@ -36,6 +36,9 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private let installation: @MainActor () -> TextInstallation?
     private var mounting = false
     private var state: StatePage?
+    private var launchInstallation: TextInstallation?
+    private weak var launchWindow: NSWindow?
+    var firstFrame: FirstFrame? { mounting || closed ? nil : state?.firstFrame }
     private var cancelled = false
     public private(set) var dirty = false
     public private(set) var closed = false
@@ -66,6 +69,15 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         _ = focus()
     }
 
+    /// 仅在初次安装前由受信宿主选定。失败或结束后不得把同窗再用作另一轮启动。
+    func observeLaunch(_ expected: TextInstallation) throws {
+        guard !closed, !mounting, !cancelled, !dirty, state == nil, launchInstallation == nil,
+              let window = controller.window, let editor, editor.window === window,
+              window.contentView === editor else { throw TextFailure.unavailable }
+        launchWindow = window
+        launchInstallation = expected
+    }
+
     /// 由应用显式展示本窗，构造和挂载页面不会改变桌面焦点。
     public func show() {
         guard !closed else { return }
@@ -74,8 +86,8 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     /// 只接受原生准入核过的单页静态正文。失败保留原内容和未提交编辑。
     public func mountTexts(manifest: [UInt8], page: [UInt8]) throws {
-        guard !mounting, !closed, !dirty, state == nil, let lifetime, let window = controller.window,
-              editor?.hasMarkedText() != true else { throw TextFailure.unavailable }
+        guard launchInstallation == nil, !mounting, !closed, !dirty, state == nil, let lifetime,
+              let window = controller.window, editor?.hasMarkedText() != true else { throw TextFailure.unavailable }
         mounting = true
         defer { mounting = false }
         let original = window.contentView
@@ -102,8 +114,15 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
               editor?.hasMarkedText() != true else { throw TextFailure.unavailable }
         mounting = true
         defer { mounting = false }
+        if launchInstallation != nil {
+            let original = launchWindow
+            launchWindow = nil
+            guard original === window, let editor, window.contentView === editor,
+                  editor.window === window else { throw TextFailure.unavailable }
+        }
         cancelled = false
         guard let approved = installation(), !cancelled, !closed else { throw TextFailure.unavailable }
+        if let launchInstallation, launchInstallation != approved { throw TextFailure.unavailable }
         let candidate = try StatePage(window: window, lifetime: lifetime, display: display, gap: gap,
             manifest: manifest, page: page, approval: approved, report: report) { [weak self, weak window] in
             guard let self, !closed, let window, let revision = environment(), installation() == approved, !cancelled,
@@ -111,9 +130,10 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
                   editor?.hasMarkedText() != true else { return nil }
             return revision
         }
+        if launchInstallation != nil, window.contentView !== editor { throw TextFailure.unavailable }
         state = candidate
         do {
-            try candidate.render()
+            try candidate.render(observe: launchInstallation)
             guard !closed, state === candidate else { throw TextFailure.unavailable }
         } catch {
             candidate.close()
@@ -144,6 +164,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     public func endState() {
         cancelled = true
+        launchWindow = nil
         let previous = state
         state = nil
         previous?.close()

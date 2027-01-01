@@ -3,11 +3,116 @@ import AppKit
 import CNowUI
 import NowUITexts
 
+/// 仅限受信启动观察。正式采用还需同一启动的安装、许可和持久记录。
+@MainActor
+final class FirstFrame {
+    struct Stamp: Equatable {
+        let installation: TextInstallation
+        let window, windowGeneration, display, mount, environment, revision: UInt64
+    }
+    enum Step { case mounted, drawn, afterFrame }
+
+    private weak var root: StateRoot?
+    private let stamp: Stamp
+    private var validate: (@MainActor () -> Bool)?
+    private var checking = false
+    private var painting = false
+    private var drewLabel = false
+    private var drewButton = false
+    private var next: Step? = .mounted
+
+    init(_ root: StateRoot, _ stamp: Stamp, validate: @escaping @MainActor () -> Bool) {
+        self.root = root
+        self.stamp = stamp
+        self.validate = validate
+    }
+
+    func cancel() {
+        next = nil
+        validate = nil
+    }
+
+    private func current() -> Bool {
+        guard !checking, let validate else { cancel(); return false }
+        checking = true
+        defer { checking = false }
+        guard let root, root.watch === self, let window = root.window,
+              window.contentView === root, window.isVisible, !window.isMiniaturized,
+              validate(), self.validate != nil, window.isVisible, !window.isMiniaturized else {
+            cancel()
+            return false
+        }
+        return true
+    }
+
+    func take(_ step: Step) -> Stamp? {
+        guard !painting, !checking else { cancel(); return nil }
+        guard step == next, current(), let root else { return nil }
+        next = nil
+        switch step {
+        case .mounted:
+            next = .drawn
+        case .drawn:
+            // 同一次同步请求内核齐两控件。窗口绘制可能跳过未失效的子视图。
+            painting = true
+            root.window?.display()
+            if validate != nil && !drewLabel { root.label.display() }
+            if validate != nil && !drewButton { root.button.display() }
+            painting = false
+            guard drewLabel, drewButton, current() else { cancel(); return nil }
+            RunLoop.main.perform { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.current() else { return }
+                    self.next = .afterFrame
+                }
+            }
+        case .afterFrame:
+            cancel()
+        }
+        return stamp
+    }
+
+    fileprivate func drawn(_ view: NSView, _ dirty: NSRect) {
+        guard painting, validate != nil, NSGraphicsContext.current?.isDrawingToScreen == true,
+              !view.bounds.isEmpty, dirty.contains(view.bounds), !view.isHiddenOrHasHiddenAncestor,
+              let root, view.superview === root, root.watch === self,
+              let window = view.window, window.isVisible, window.contentView === root else { return }
+        if view === root.label { drewLabel = true }
+        if view === root.button { drewButton = true }
+    }
+}
+
 /// 控件可能被 AppKit 单独保留，最后一个控件释放后才归还窗口通道。
-private final class Caption: NSTextField { var lifetime: ControlLifetime? }
-private final class Action: NSButton { var lifetime: ControlLifetime? }
+private final class Caption: NSTextField {
+    var lifetime: ControlLifetime?
+    override func draw(_ dirtyRect: NSRect) {
+        let watch = (superview as? StateRoot)?.watch
+        super.draw(dirtyRect)
+        watch?.drawn(self, dirtyRect)
+    }
+}
+private final class Action: NSButton {
+    var lifetime: ControlLifetime?
+    override func draw(_ dirtyRect: NSRect) {
+        let watch = (superview as? StateRoot)?.watch
+        super.draw(dirtyRect)
+        watch?.drawn(self, dirtyRect)
+    }
+}
 
 final class StateRoot: NSView {
+    weak var watch: FirstFrame?
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window { watch?.cancel() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func willRemoveSubview(_ subview: NSView) {
+        if subview === label || subview === button { watch?.cancel() }
+        super.willRemoveSubview(subview)
+    }
+
     let label: NSTextField
     let button: NSButton
     let installedSize: NSSize
@@ -31,6 +136,7 @@ final class StateRoot: NSView {
     required init?(coder: NSCoder) { nil }
 
     func suspend() {
+        watch?.cancel()
         button.target = nil
         button.action = nil
         button.isEnabled = false

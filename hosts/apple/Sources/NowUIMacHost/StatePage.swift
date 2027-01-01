@@ -17,6 +17,7 @@ final class StatePage: NSObject {
     private var last: NowuiStateFrame
     private(set) var rendering = false
     private var mount: UInt64 = 0
+    private(set) var firstFrame: FirstFrame?
     private(set) var root: StateRoot?
     private static let size = UInt32(MemoryLayout<NowuiStateFrame>.stride)
 
@@ -51,6 +52,7 @@ final class StatePage: NSObject {
 
     func close() {
         guard let page = handle else { return }
+        firstFrame?.cancel()
         handle = nil
         pending?.suspend()
         root?.suspend()
@@ -59,7 +61,7 @@ final class StatePage: NSObject {
     }
 
     @objc private func click(_ sender: NSButton) {
-        guard !rendering, sender === root?.button, sender.isEnabled, handle != nil,
+        guard firstFrame == nil, !rendering, sender === root?.button, sender.isEnabled, handle != nil,
               let window, window.contentView === root, sender.window === window else { return }
         do { try render(click: true) }
         catch {
@@ -85,10 +87,38 @@ final class StatePage: NSObject {
               button.isEnabled == enabled, handle != nil else { throw TextFailure.invalid }
     }
 
-    func render(click: Bool = false) throws {
-        guard !rendering, let window, let original = window.contentView, let page = handle else {
+    private func observe(_ candidate: StateRoot, _ installation: TextInstallation,
+                         _ frame: NowuiStateFrame, _ data: [UInt8]) {
+        let stamp = FirstFrame.Stamp(installation: installation, window: frame.target.window,
+            windowGeneration: frame.target.generation, display: frame.display, mount: frame.mount,
+            environment: frame.environment, revision: frame.revision)
+        let bytes = Array(data.prefix(Int(frame.title.offset + frame.title.length)))
+        let watch = FirstFrame(candidate, stamp) { [weak self, weak candidate, weak window] in
+            guard let self, !rendering, let candidate, let window,
+                  handle != nil, (try? environmentID()) == stamp.environment,
+                  root === candidate, self.window === window,
+                  window.contentView === candidate, candidate.window === window,
+                  candidate.bounds == NSRect(origin: .zero, size: candidate.installedSize),
+                  candidate.subviews.count == 2, candidate.alphaValue > 0,
+                  candidate.button.alphaValue > 0, candidate.label.alphaValue > 0,
+                  last.mount == stamp.mount, last.revision == stamp.revision else { return false }
+            do {
+                try candidate.confirm(last, data: bytes)
+                try checkButton(candidate.button, enabled: true)
+                return true
+            } catch { return false }
+        }
+        firstFrame = watch
+        candidate.watch = watch
+        candidate.needsDisplay = true
+    }
+
+    func render(click: Bool = false, observe installation: TextInstallation? = nil) throws {
+        guard !rendering, !click || firstFrame == nil, let window,
+              let original = window.contentView, let page = handle else {
             throw TextFailure.unavailable
         }
+        firstFrame?.cancel()
         rendering = true
         defer { rendering = false }
         let bounds = original.bounds
@@ -151,6 +181,9 @@ final class StatePage: NSObject {
                 try verify(candidate)
                 try candidate.confirm(frame, data: data)
                 try checkButton(candidate.button, enabled: true)
+                if let installation {
+                    observe(candidate, installation, frame, data)
+                }
             }
         } catch {
             candidate.suspend()
