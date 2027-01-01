@@ -1,6 +1,10 @@
 //! 仅接收按目标与用途核准、离线自足且无执行能力的静态 SVG。浏览器还要求允许直接公开打开。
-use super::{Error, File, Target, image::Originals, quoted};
-use nowui_ir::client::{ImageUse, StaticImage};
+use super::{
+    Error, File, Target,
+    image::{BrowserMask, Originals},
+    quoted,
+};
+use nowui_ir::client::{ImageUse, StaticIcon, StaticImage};
 
 struct Assets<'a, 'b> {
     primary: String,
@@ -269,3 +273,62 @@ Page({
   primaryReady(event) { primary(this, event, "loaded") },
   primaryFailed(event) { primary(this, event, "failed") },
   data: { backup: false, "#;
+
+pub(super) fn browser_icon<'a>(
+    icon: &'a StaticIcon,
+    frame: BrowserMask,
+    originals: &Originals<'_>,
+    mut css: File,
+    files: &mut Vec<File>,
+) -> Result<(), Error<'a>> {
+    let source = originals.source();
+    let path = format!("/images/{}.svg", source.entry.sha256);
+    let mut page = File::new(
+        "app/page.jsx",
+        r#"export default function Home(){return <main className="root"><"#,
+    );
+    page.mark("icon", &icon.tag_span, "span");
+    page.contents.push_str(r#" className="icon" "#);
+    match (&icon.decorative, &icon.accessibility_label) {
+        (Some(s), None) => page.mark("decorative", s, r#"aria-hidden="true""#),
+        (None, Some(a)) if !a.value.contains(['\0', '\r']) => {
+            page.contents.push_str(r#"role="img" aria-label={"#);
+            page.mark("accessibilityLabel", &a.value_span, &quoted(&a.value));
+            page.contents.push('}');
+        }
+        _ => {
+            return Err(Error {
+                span: icon
+                    .accessibility_label
+                    .as_ref()
+                    .map_or(&icon.tag_span, |a| &a.value_span),
+                reason: "当前图标的辅助语义无法原样交付",
+            });
+        }
+    }
+    page.contents.push_str(" /></main>}");
+    // 只有支持遮罩时才填充前景色，避免在无此能力的环境中出现实心矩形。
+    css.contents.push_str(&format!(
+        ".icon{{display:block;width:{}px;height:{}px}}",
+        frame.width, frame.height
+    ));
+    css.contents.push_str(
+        "@supports (mask-image:none) and (mask-mode:alpha){.icon{background-color:currentColor;mask-image:url(",
+    );
+    css.mark("source", &icon.source.span, &quoted(&path));
+    // 强制配色下仅图标遮罩保留系统前景，页面其余元素继续由系统调整。
+    css.contents.push_str(
+        ");mask-mode:alpha;mask-position:center;mask-size:contain;mask-repeat:no-repeat}\
+         @media (forced-colors:active){.root{background-color:Canvas}\
+         .icon{forced-color-adjust:none;color:CanvasText;background-color:CanvasText}}}",
+    );
+    if source.entry.directional {
+        css.mark(
+            "directional",
+            &source.entry.directional_span,
+            ".icon:dir(rtl){transform:scaleX(-1)}",
+        );
+    }
+    files.extend([page, css, File::new(format!("public{path}"), source.svg)]);
+    Ok(())
+}

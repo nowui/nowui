@@ -108,6 +108,7 @@ pub(super) fn prepare_show<T>(
 }
 
 enum Binding<'a> {
+    Icon(image::BrowserMask, image::Originals<'a>),
     Image(image::Originals<'a>),
     Show(&'a str),
     Rows { build: &'a str, budget: u32 },
@@ -161,7 +162,9 @@ fn render<'a>(
             });
         }
     };
-    if let Some(icon) = &content.icon {
+    if let Some(icon) = &content.icon
+        && !matches!(binding, Some(Binding::Icon(..)))
+    {
         return Err(Error {
             span: &icon.tag_span,
             reason: "独立图标尚未核实目标展示条件",
@@ -219,6 +222,7 @@ fn render<'a>(
         palette_json,
         target,
         button.is_some() || content.state.is_some(),
+        content.icon.is_some(),
     )
     .ok_or(Error {
         span: theme.span.as_ref().unwrap_or(&origin.entry),
@@ -243,6 +247,16 @@ export default function Root({children}){return <html><body>{children}</body></h
             ));
             if content.list.is_some() {
                 css.push_str(".rows{margin:0;padding:0;list-style:none}.rows>.leaf:empty{min-block-size:1lh}");
+            }
+            if let (Some(icon), Some(Binding::Icon(frame, originals))) = (&content.icon, &binding) {
+                picture::browser_icon(
+                    icon,
+                    *frame,
+                    originals,
+                    File::new("app/base.css", css),
+                    &mut files,
+                )?;
+                return Ok(Project::new(plan, files));
             }
             files.push(File::new("app/base.css", css));
             if let (Some(image), Some(Binding::Image(originals))) = (&content.image, &binding) {
@@ -322,7 +336,13 @@ fn quoted(value: &str) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-fn stylesheet(theme: &Theme, raw: &[u8], target: Target, button: bool) -> Option<String> {
+fn stylesheet(
+    theme: &Theme,
+    raw: &[u8],
+    target: Target,
+    button: bool,
+    icon: bool,
+) -> Option<String> {
     #[derive(Deserialize)]
     struct Palette<'a> {
         algorithm: &'a str,
@@ -341,6 +361,23 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, button: bool) -> Option
         focus: Ink<'a>,
         #[serde(borrow)]
         solid: Solid<'a>,
+        #[serde(borrow)]
+        boundary: Option<Boundary<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct Boundary<'a> {
+        base: &'a str,
+        #[serde(borrow)]
+        checks: Vec<Contrast<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct Contrast<'a> {
+        foreground: &'a str,
+        background: &'a str,
+        usage: &'a str,
+        minimum: u8,
+        ratio: f64,
+        passed: bool,
     }
     #[derive(Deserialize)]
     struct Solid<'a> {
@@ -387,6 +424,22 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, button: bool) -> Option
             "{selector}{{background-color:{bg};color:{ink};--brand:{};}}",
             p.brand
         );
+        if icon {
+            let boundary = mode.boundary?;
+            if !color(boundary.base)
+                || !boundary.checks.iter().any(|check| {
+                    check.foreground == boundary.base
+                        && check.background == bg
+                        && check.usage == "boundary"
+                        && check.minimum == 3
+                        && check.passed
+                        && check.ratio >= 3.0
+                })
+            {
+                return None;
+            }
+            css.push_str(&format!(".icon{{color:{}}}", boundary.base));
+        }
         if button {
             let fg = mode.solid.foreground;
             let b = mode.solid.background;
