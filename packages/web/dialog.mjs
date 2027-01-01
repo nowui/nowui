@@ -15,7 +15,7 @@ export function webDialogWindow(document, current) {
   }
   const allowed = button => authorized(button) && !button.disabled
   const dialogs = dialogWindow({
-    current: allowed,
+    current: button => allowed(button) && (!active || active.mounted()),
     location: () => "mounted",
     focus(button, signal, ready) {
       if (!ready()) return false
@@ -47,17 +47,20 @@ export function webDialogWindow(document, current) {
 
     const listeners = new AbortController()
     const { signal } = listeners
+    const mounted = () => box.open && box.isConnected && box.ownerDocument === document
     function close(restore) {
       if (signal.aborted) return
       listeners.abort()
       // close() 可能在返回前就把焦点送回原入口。迟到的 close 事件不参与结算。
-      const moved = active.moved
-      if (!restore || moved) trigger.disabled = true
-      if (box.open) box.close()
-      if (moved && restore && authorized(trigger)) trigger.disabled = false
+      const moved = active.moved || !mounted()
+      if (box.open) {
+        if (!restore || moved) trigger.disabled = true
+        box.close()
+        if (moved && restore && authorized(trigger)) trigger.disabled = false
+      }
       active = undefined
       const focused = document.activeElement
-      if (focused && focused !== trigger && focused !== document.body) dialogs.focusChanged()
+      if (moved || (focused && focused !== trigger && focused !== document.body)) dialogs.focusChanged()
       return ticket.closed()
     }
 
@@ -65,20 +68,18 @@ export function webDialogWindow(document, current) {
       if (signal.aborted) return
       const show = next.open === true && bound(next)
       const restore = allowed(trigger)
-      if (!restore || !show) return close(restore)
+      if (!restore || !show || !mounted()) return close(restore)
       props = next
     }
 
     function bind(node, event, button, decide) {
       node.addEventListener(event, e => {
         e.preventDefault()
-        if (box.open && button && !button.disabled && box.contains(button)) decide()
+        if (mounted() && button && !button.disabled && box.contains(button)) decide()
       }, { signal })
     }
-    if (confirm) bind(confirm, "click", confirm, ticket.confirm)
-    if (cancel) bind(cancel, "click", cancel, ticket.cancel)
-    bind(box, "cancel", cancel, ticket.cancel)
-    active = { close }
+    // beforetoggle 中关停时浏览器还可能继续进场。等 showModal 返回再结算本次挂载。
+    active = { mounted }
     try {
       box.showModal()
     } catch (error) {
@@ -86,8 +87,16 @@ export function webDialogWindow(document, current) {
       close(allowed(trigger))
       throw error
     }
-    if (box.open && allowed(trigger) && !signal.aborted) return Object.freeze({ update })
-    close(false)
+    const restore = allowed(trigger)
+    if (!restore || !mounted()) {
+      close(restore)
+      return
+    }
+    active.close = close
+    if (confirm) bind(confirm, "click", confirm, ticket.confirm)
+    if (cancel) bind(cancel, "click", cancel, ticket.cancel)
+    bind(box, "cancel", cancel, ticket.cancel)
+    return Object.freeze({ update })
   }
 
   return Object.freeze({
@@ -99,7 +108,7 @@ export function webDialogWindow(document, current) {
     stop() {
       stopped = true
       dialogs.stop()
-      active?.close(false)
+      active?.close?.(false)
     }
   })
 }

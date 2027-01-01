@@ -3,7 +3,7 @@ import test from "node:test"
 import { webDialogWindow } from "./dialog.mjs"
 
 // 复现浏览器 close() 同步回焦、close 事件另行到达的顺序。
-function fixture() {
+function fixture(check) {
   const focused = []
   const document = { body: {} }
   class Button extends EventTarget {
@@ -38,7 +38,10 @@ function fixture() {
   const box = new Box(), confirm = new Button(), cancel = new Button()
   const trigger = new Button()
   document.activeElement = trigger
-  const window = webDialogWindow(document, button => document.current === button)
+  const window = webDialogWindow(document, button => {
+    check?.(box)
+    return document.current === button
+  })
   document.current = trigger
   return { window, document, trigger, focused, box, confirm, cancel, Button }
 }
@@ -105,4 +108,50 @@ test("主动转焦后不抢回焦点，原按钮仍可独立激活", async () =>
   assert.equal(clicks, 0)
   trigger.click()
   assert.equal(clicks, 1)
+})
+
+test("进场被取消、脱离文档或同步退出，不占用弹层或停用有效入口", async () => {
+  for (const mode of ["prevent", "disconnect", "sync-close"]) {
+    const { window, trigger, box, confirm } = fixture()
+    const show = box.showModal.bind(box)
+    box.showModal = () => {
+      if (mode === "prevent") return
+      if (mode === "disconnect") { box.isConnected = false; return }
+      show()
+      box.close()
+    }
+    const open = () => window.open(trigger, { box, confirm }, { open: true, onConfirm: assert.fail })
+    assert.equal(open(), undefined)
+    assert(!trigger.disabled)
+    box.isConnected = true
+    box.showModal = show
+    assert.equal(await open().update({ open: false }), "trigger")
+  }
+})
+
+test("beforetoggle 关停后原生继续挂载也不留层、不交决定", () => {
+  const { window, trigger, box, confirm, focused } = fixture()
+  const show = box.showModal.bind(box)
+  box.showModal = () => { window.stop(); show() }
+  assert.equal(window.open(trigger, { box, confirm }, { open: true, onConfirm: assert.fail }), undefined)
+  assert(!box.open)
+  assert.deepEqual(focused, [])
+})
+
+test("已展示的弹层脱离文档后不消费决定或确认回焦", async () => {
+  for (const duringCheck of [false, true]) {
+    let remove = false, decisions = 0
+    const { window, trigger, box, confirm, focused } = fixture(node => {
+      if (remove) node.isConnected = false
+    })
+    const view = window.open(trigger, { box, confirm }, { open: true, onConfirm: () => decisions++ })
+    if (duringCheck) remove = true
+    else box.isConnected = false
+    confirm.click()
+    assert.equal(decisions, 0)
+    assert.equal(await view.update({ open: false }), "stale")
+    assert(!box.open)
+    assert(!trigger.disabled)
+    assert.deepEqual(focused, [])
+  }
 })
