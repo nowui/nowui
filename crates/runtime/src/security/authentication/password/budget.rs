@@ -1,7 +1,7 @@
 use super::{Cost, Error, Passwords, Result};
 use cpu_time::ThreadTime;
 use std::{
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -26,6 +26,11 @@ pub struct Usage {
     pub working_kib: u64,
     pub peak_kib: u64,
     pub waiting: Duration,
+    /// 批量解析回调次数及实际请求的去重引用数，不代表网络往返。
+    pub resolution_calls: u64,
+    pub requested_records: u64,
+    pub migration_busy: u64,
+    pub batch_timeouts: u64,
     pub busy: u64,
     pub timed_out: u64,
 }
@@ -53,6 +58,22 @@ impl Usage {
 impl Meter {
     pub(super) fn snapshot(&self) -> Usage {
         *self.0.lock().expect("口令成本计数不可用")
+    }
+
+    pub(super) fn resolution(&self, count: usize) {
+        let mut usage = self.0.lock().expect("口令成本计数不可用");
+        usage.resolution_calls += 1;
+        usage.requested_records += count as u64;
+    }
+
+    pub(super) fn migration_busy(&self) -> Error {
+        self.0.lock().expect("口令成本计数不可用").migration_busy += 1;
+        Error::Unavailable
+    }
+
+    pub(super) fn batch_timeout(&self) -> Error {
+        self.0.lock().expect("口令成本计数不可用").batch_timeouts += 1;
+        Error::Unavailable
     }
 
     pub(super) fn begin(&self, job: Job, cost: Cost) -> Run<'_> {
@@ -108,6 +129,14 @@ impl Passwords {
         &self,
         run: impl FnOnce(&Meter) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.work_with_permit(None, run).await
+    }
+
+    pub(super) async fn work_with_permit<T: Send + 'static>(
+        &self,
+        permit: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+        run: impl FnOnce(&Meter) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let start = Instant::now();
         let slot = self.slots.clone().try_acquire_owned().map_err(|_| {
             let mut usage = self.meter.0.lock().expect("口令成本计数不可用");
@@ -120,6 +149,7 @@ impl Passwords {
         let mut worker = tokio::task::JoinSet::new();
         worker.spawn_blocking(move || {
             let _slot = slot;
+            let _migration = permit;
             let wait = start.elapsed();
             {
                 let mut usage = meter.0.lock().expect("口令成本计数不可用");
