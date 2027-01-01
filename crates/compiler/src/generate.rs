@@ -92,6 +92,14 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                     Plan::WebDocument { document, .. } => &document.body,
                     Plan::AppNavigation { root, .. } => &root.content,
                 };
+                if let Some(input) = content.state.as_ref().and_then(|s| s.input.as_ref())
+                    && error.reason == nowui_client::native::Reason::Capability
+                {
+                    return Failure::from(static_page::Error {
+                        span: &input.tag_span,
+                        reason: "原生目标尚不支持独立文本输入",
+                    });
+                }
                 if let Some(icon) = &content.icon
                     && error.reason == nowui_client::native::Reason::Capability
                 {

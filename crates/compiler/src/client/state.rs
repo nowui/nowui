@@ -1,8 +1,8 @@
-//! 核对同页初始化、正文读取和唯一点击更新的顺序与来源。
+//! 核对同页初始化、正文读取和唯一更新方式的顺序与来源。
 use super::{Input, inside, literal};
 use nowui_ir::{
     SourceSpan,
-    client::{StateText, StringState},
+    client::{StateButton, StateInput, StateText, StringState},
 };
 
 // 允许字符串转义，源码中的引号及原文不可短于其解码结果。
@@ -43,9 +43,57 @@ impl Input {
     }
 
     pub(super) fn valid_state(&self, state: &StringState) -> bool {
+        self.valid_state_read(
+            &state.span,
+            &state.import_span,
+            &state.binding_span,
+            &state.setter_span,
+            (&state.initial, &state.initial_span),
+            &state.text,
+        ) && match (&state.button, &state.input) {
+            (Some(button), None) => self.valid_state_button(state, button),
+            (None, Some(editor)) => self.valid_state_input(state, editor),
+            _ => false,
+        }
+    }
+
+    fn valid_state_input(&self, state: &StringState, input: &StateInput) -> bool {
+        let root = &self.page.root;
+        let update = &input.update;
+        let prop = |span: &SourceSpan, inner: &SourceSpan| {
+            inside(&input.span, span)
+                && input.tag_span.end < span.start
+                && span.end < input.span.end
+                && inside(span, inner)
+                && span.start < inner.start
+                && inner.end < span.end
+        };
+        state.initial.is_empty()
+            && state.initial_span.end.checked_sub(state.initial_span.start) == Some(2)
+            && root.tag_span.end < input.span.start
+            && input.span.end <= state.text.span.start
+            && inside(&root.span, &input.span)
+            && inside(&input.span, &input.tag_span)
+            && input.span.start < input.tag_span.start
+            && self.imported(&input.span, &input.import_span)
+            && prop(&input.value_span, &input.read_span)
+            && prop(&input.change_span, &input.handler_span)
+            && (input.value_span.end <= input.change_span.start
+                || input.change_span.end <= input.value_span.start)
+            && inside(&input.handler_span, &input.parameter_span)
+            && input.parameter_span.end < update.span.start
+            && inside(&input.handler_span, &update.span)
+            && update.span.end == input.handler_span.end
+            && inside(&update.span, &update.setter_span)
+            && update.span.start == update.setter_span.start
+            && update.setter_span.end < update.argument_span.start
+            && inside(&update.span, &update.argument_span)
+            && update.argument_span.end < update.span.end
+    }
+
+    fn valid_state_button(&self, state: &StringState, button: &StateButton) -> bool {
         let root = &self.page.root;
         let text = &state.text;
-        let button = &state.button;
         let update = &button.update;
         let click = text.span.end <= button.span.start
             && inside(&root.span, &button.span)
@@ -67,14 +115,6 @@ impl Input {
             && inside(&update.span, &update.value_span)
             && update.value_span.end < update.span.end
             && quoted(&update.value_span, &update.value);
-        self.valid_state_read(
-            &state.span,
-            &state.import_span,
-            &state.binding_span,
-            &state.setter_span,
-            (&state.initial, &state.initial_span),
-            text,
-        ) && click
-            && write
+        click && write
     }
 }

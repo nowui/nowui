@@ -1,9 +1,12 @@
 //! 单次点击只把本页的一个字符串状态设为固定值，正文与参数均不作为代码解释。
 use super::{Error, File, Target, quoted};
-use nowui_ir::client::StringState;
+use nowui_ir::client::{StateButton, StringState};
 
-pub(super) fn check(s: &StringState, target: Target) -> Result<(), Error<'_>> {
-    let b = &s.button;
+pub(super) fn check<'a>(
+    s: &'a StringState,
+    b: &'a StateButton,
+    target: Target,
+) -> Result<(), Error<'a>> {
     for (value, span) in [
         (&s.initial, &s.initial_span),
         (&b.value, &b.value_span),
@@ -25,8 +28,7 @@ pub(super) fn check(s: &StringState, target: Target) -> Result<(), Error<'_>> {
     Ok(())
 }
 
-pub(super) fn browser(s: &StringState, files: &mut Vec<File>) {
-    let b = &s.button;
+pub(super) fn browser(s: &StringState, b: &StateButton, files: &mut Vec<File>) {
     files.push(File::new(
         "app/page.jsx",
         r#"import Action from "./Action"
@@ -74,8 +76,7 @@ export default function Action() {
     files.push(js)
 }
 
-pub(super) fn wechat(s: &StringState, files: &mut Vec<File>) {
-    let b = &s.button;
+pub(super) fn wechat(s: &StringState, b: &StateButton, files: &mut Vec<File>) {
     files.push(File::new("app.json", r#"{"pages":["pages/home/index"]}"#));
     files.push(File::new("pages/home/index.json", "{}"));
     let mut wxml = File::new(

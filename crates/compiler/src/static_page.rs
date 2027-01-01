@@ -231,8 +231,16 @@ fn render<'a>(
             });
         }
     }
-    if let Some(state) = &content.state {
-        state::check(state, target)?;
+    let state = content.state.as_deref();
+    if let Some(input) = state.and_then(|s| s.input.as_deref()) {
+        return Err(Error {
+            span: &input.tag_span,
+            reason: "当前目标尚不支持独立文本输入",
+        });
+    }
+    let state_button = state.and_then(|s| s.button.as_deref().map(|button| (s, button)));
+    if let Some((s, button)) = state_button {
+        state::check(s, button, target)?;
     }
     if route != "/" {
         return Err(Error {
@@ -251,7 +259,7 @@ fn render<'a>(
         theme,
         palette_json,
         target,
-        button.is_some() || content.state.is_some(),
+        button.is_some() || state_button.is_some(),
         content.icon.is_some(),
     )
     .ok_or(Error {
@@ -261,7 +269,7 @@ fn render<'a>(
     if let Some(tree) = content.layout.as_deref() {
         layout::style(tree, target, &mut css);
     }
-    if content.state.is_some() && matches!(target, Target::Browser) {
+    if state_button.is_some() && matches!(target, Target::Browser) {
         // 正文换行时也要给按钮的键盘焦点环留出页面底色。
         css.push_str(
             ".root>span+button{display:block;max-inline-size:100%;margin-block-start:6px}",
@@ -297,8 +305,8 @@ export default function Root({children}){return <html><body>{children}</body></h
                 show::browser(view, build, &mut files);
                 return Ok(Project::new(plan, files));
             }
-            if let Some(s) = &content.state {
-                state::browser(s, &mut files);
+            if let Some((s, button)) = state_button {
+                state::browser(s, button, &mut files);
                 return Ok(Project::new(plan, files));
             }
             if let Some(button) = button {
@@ -335,8 +343,8 @@ export default function Root({children}){return <html><body>{children}</body></h
                 show::wechat(s, build, &mut files);
                 return Ok(Project::new(plan, files));
             }
-            if let Some(s) = &content.state {
-                state::wechat(s, &mut files);
+            if let Some((s, button)) = state_button {
+                state::wechat(s, button, &mut files);
                 return Ok(Project::new(plan, files));
             }
             if let Some(button) = button {

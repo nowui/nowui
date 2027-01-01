@@ -34,16 +34,68 @@ export function stateBinding(root: ts.JsxElement, prefix: readonly ts.Statement[
   return { ...binding, initial }
 }
 
+function inputAction(input: ts.JsxSelfClosingElement) {
+  const props = new Map<string, { attr: ts.JsxAttribute, value: ts.Expression }>()
+  for (const attr of input.attributes.properties) {
+    check(ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name) &&
+      (attr.name.text === "value" || attr.name.text === "onChange") && !props.has(attr.name.text),
+      attr, "独立 Input 只支持直接声明 value 和 onChange")
+    const expr = attr.initializer
+    check(expr && ts.isJsxExpression(expr) && !expr.dotDotDotToken && expr.expression, attr, "请直接提供属性表达式")
+    props.set(attr.name.text, { attr, value: expr.expression })
+  }
+  const value = props.get("value"), change = props.get("onChange")
+  check(value && change, input, "Input 需要同时声明受控值和变更处理器")
+  const read = value.value, handler = change.value
+  check(ts.isIdentifier(read), read, "输入值须直接读取本次状态")
+  check(ts.isArrowFunction(handler) && !handler.modifiers?.length && handler.parameters.length === 1,
+    handler, "变更处理器须用同步单参箭头函数")
+  const param = handler.parameters[0]!
+  check(ts.isIdentifier(param.name) && !param.initializer && !param.dotDotDotToken && !param.questionToken,
+    param, "请直接绑定本次变更参数")
+  const update = handler.body
+  check(ts.isCallExpression(update) && !update.questionDotToken && ts.isIdentifier(update.expression) &&
+    update.arguments.length === 1, update, "变更时须直接调用一次状态更新函数")
+  const argument = update.arguments[0]!
+  check(ts.isIdentifier(argument), argument, "请直接传递本次变更参数")
+  return { read, parameter: param.name, argument, invoked: update.expression, fields: {
+    valueSpan: location(value.attr), readSpan: location(read), changeSpan: location(change.attr),
+    handlerSpan: location(handler), parameterSpan: location(param.name),
+    update: { span: location(update), setterSpan: location(update.expression), argumentSpan: location(argument) },
+  } }
+}
+
 export async function lowerState(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
   state: StateSite, sdk: string) {
-  const { value, setter, initial, id } = stateBinding(root, prefix, state)
-  const [text, button, extra] = children(root)
+  const { value, setter, initial, id, call } = stateBinding(root, prefix, state)
+  const [first, second, extra] = children(root)
   check(!extra, extra ?? root, "不能跳过其他子项")
-  check(text && ts.isJsxElement(text) && button && ts.isJsxElement(button), text ?? root, "需要依次直接声明 Text 和 Button")
+  const input = first && ts.isJsxSelfClosingElement(first) ? first : undefined
+  const text = input ? second : first
+  check(text && ts.isJsxElement(text), text ?? root, "状态页须用 Text 直接回显状态")
   const [expr, tail] = text.children
   check(!tail && expr && ts.isJsxExpression(expr) && !expr.dotDotDotToken && expr.expression &&
     ts.isIdentifier(expr.expression), tail ?? expr ?? text, "正文只支持直接读取状态标识符")
-  const { click, handler, go: update } = inlineAction(button)
+  const init = {
+    span: state.span, importSpan: await imported(project, id, sdk),
+    initial: initial.text, initialSpan: state.initialSpan, bindingSpan: state.bindings[0]!, setterSpan: state.bindings[1]!,
+  }
+  const expressionSpan = location(expr.expression)
+  if (input) {
+    check(initial.text === "" && initial.end - initial.getStart() === 2, initial, "独立 Input 只支持空字符串初值")
+    check(!call.questionDotToken && !call.typeArguments?.length, call, "请直接初始化文本状态")
+    const action = inputAction(input)
+    const [bound, display, write, invoked, read, parameter, argument] = await project.checker.getSymbolAtLocation([
+      value, expr.expression, setter, action.invoked, action.read, action.parameter, action.argument,
+    ])
+    check(bound && read === bound, action.read, "输入值未绑定本次状态")
+    check(display === bound, expr.expression, "正文读取未绑定本次状态")
+    check(write && invoked === write, action.invoked, "更新函数未绑定本次状态")
+    check(parameter && parameter === argument, action.argument, "实参须为本次变更参数")
+    return { init, text, expressionSpan, input, fields: action.fields }
+  }
+  check(second && ts.isJsxElement(second), second ?? root, "需要依次直接声明 Text 和 Button")
+  const { click, handler, go: update } = inlineAction(second)
   check(ts.isIdentifier(update.expression) && !update.questionDotToken && update.arguments.length === 1,
     update, "请直接调用本次状态的更新函数")
   const argument = update.arguments[0]
@@ -54,10 +106,8 @@ export async function lowerState(project: Project, root: ts.JsxElement, prefix: 
   ])
   check(bound && read === bound, expr.expression, "正文读取未绑定本次状态")
   check(write && invoked === write, update.expression, "更新函数未绑定本次状态")
-  return {
-    span: state.span, importSpan: await imported(project, id, sdk),
-    initial: initial.text, initialSpan: state.initialSpan, bindingSpan: state.bindings[0]!, setterSpan: state.bindings[1]!,
-    text, expressionSpan: location(expr.expression), button, clickSpan: location(click), handlerSpan: location(handler),
+  return { init, text, expressionSpan, button: second, fields: {
+    clickSpan: location(click), handlerSpan: location(handler),
     update: { span: location(update), setterSpan: location(update.expression), value: argument.text, valueSpan: location(argument) },
-  }
+  } }
 }
