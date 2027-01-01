@@ -6,6 +6,8 @@ use nowui_ir::{ApiPlan, Field, FieldKind, Model, quote_identifier as quote};
 use serde_json::Value;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
+mod extension;
+
 pub struct MigrationOwner<'a> {
     api: &'a Api,
     client: Client,
@@ -239,6 +241,21 @@ impl Api {
         before: &Report,
         next_plan: &ApiPlan,
     ) -> Result<Report> {
+        let (locked, next) = self.deployment_target(tx, before, next_plan).await?;
+        let expected =
+            expected_objects(locked.objects.clone(), &self.plan.models, &next.plan.models)?;
+        if next.deployment_catalog(tx).await? != expected {
+            return Err(Error::Protection);
+        }
+        next.publish(tx, before, locked, expected).await
+    }
+
+    async fn deployment_target<'a>(
+        &self,
+        tx: &Transaction<'_>,
+        before: &'a Report,
+        next_plan: &ApiPlan,
+    ) -> Result<(&'a Locked, Api)> {
         let locked = before.locked.as_ref().ok_or(Error::Protection)?;
         if self.collection_version.is_some()
             || !self.delete_locks.is_empty()
@@ -260,7 +277,6 @@ impl Api {
         {
             return Err(Error::Plan);
         }
-        let expected = expected_objects(locked.objects.clone(), &self.plan.models, &plan.models)?;
         self.target
             .verify_owner_target(tx.client(), &locked.owner, false)
             .await?;
@@ -275,16 +291,26 @@ impl Api {
             return Err(Error::Protection);
         }
         let next = Api::configured(plan, vec![], None, self.pool.clone(), self.target.clone())?;
-        let observed = next.catalog(tx.client(), true).await?;
-        if serde_json::to_value(observed).map_err(|_| Error::Protection)? != expected {
-            return Err(Error::Protection);
-        }
+        Ok((locked, next))
+    }
+
+    async fn deployment_catalog(&self, tx: &Transaction<'_>) -> Result<Value> {
+        serde_json::to_value(self.catalog(tx.client(), true).await?).map_err(|_| Error::Protection)
+    }
+
+    async fn publish(
+        &self,
+        tx: &Transaction<'_>,
+        before: &Report,
+        locked: &Locked,
+        expected: Value,
+    ) -> Result<Report> {
         let updated = tx
             .execute(
                 "UPDATE __nowui_build SET build_id=$1, objects=$2
              WHERE build_id=$3 AND target=$4 AND objects=$5",
                 &[
-                    &next.plan.build_id,
+                    &self.plan.build_id,
                     &expected,
                     &before.build_id,
                     &before.target_digest(),
@@ -295,7 +321,7 @@ impl Api {
         if updated != 1 {
             return Err(Error::Protection);
         }
-        let report = next
+        let report = self
             .inspect_target(tx.client(), None, before.target_digest().to_owned())
             .await?;
         if self.target.changed() || !report.protection_complete() || report.index_cost_changed() {
