@@ -185,6 +185,14 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 - 派生值的 `keySource` 指向父项下标和生成主键的字段身份。路径已核实且没有对应语句时为 not-executed。没有路径依据时报告缺口。
 - `matched` 为 true 表示该项已核对。只有完整返回的行都已核对，才能把其余项标为 false。驱动未读完或核对中断时，未确认的项为 null。命中后可能整批回滚，提交未知时不重发。
 
+### 从整组读取查范围与版本
+
+从操作的 `collection` 查看范围外键、父主键、唯一组和成员上限。沿 `uses` 中的 `collectionVersion` 回到划定范围的外键，沿成员投影回到另一条外键。`requirements` 列出同一份授权所需的用途。读取要求的编辑资格不会产生写入点。
+
+用实际追踪号核对 `collection` 语句。两项筛选共同确定父行和成员范围。空组会从数据库返回一行，交付的成员数为零。父项未命中时数据库返回零行，还要核对本操作实际记录的声明错误。
+
+核验报告中的 `collectionVersion` 说明哪些关系和写入口受保护。`newWritesProtected` 与 `existingScopesValidated` 分别表示新写入的保护和现有父项的版本覆盖情况。具体版本值、两次写入之间的变化及其他应用的覆盖情况都需要独立证据。
+
 ### 从删除项查共同锁
 
 按 `lockId` 查锁声明及使用它的操作，按外键身份查哪些原项提供了候选键。同一目标主键可以对应多个外键角色。核对 `action.lock` 时，要同时确认源外键和目标主键。声明只说明计划保护什么，批准范围须沿同版核验报告的 `deleteLocks` 独立确认。
