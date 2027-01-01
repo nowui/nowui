@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { channel } from "node:diagnostics_channel"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
@@ -13,6 +14,26 @@ import { createProject, projectPaths } from "../dist/project.js"
 const tsconfig = fileURLToPath(new URL("../fixtures/tsconfig.json", import.meta.url))
 const main = readFileSync(new URL("../fixtures/main.ts", import.meta.url), "utf8")
 const options = { tsconfig, entry: "main.ts" }
+
+test("下一版未收到响应时子进程退出，分析失败且不能再使用旧快照", async t => {
+  await using compiler = new Compiler(options)
+  const starts = channel("tracing:child_process.spawn:end")
+  let child
+  const capture = event => {
+    if (event.process.spawnargs[1] === "--api") child = event.process
+  }
+  starts.subscribe(capture)
+  try {
+    await compiler.analyze({ revision: "before" })
+  } finally {
+    starts.unsubscribe(capture)
+  }
+  // 在下一笔请求送达前结束本次进程的输入。即使进程正常退出，请求也没有应答。
+  const pipe = child.stdin
+  t.mock.method(pipe, "write", () => { pipe.end(); return true }, { times: 1 })
+  await assert.rejects(compiler.analyze({ revision: "edit" }), /TypeScript 子进程已退出/)
+  await assert.rejects(compiler.analyze({ revision: "next" }), /会话已关闭/)
+})
 
 test("从入口解析路径映射和重导出，按实际绑定区分同名参数与两处外层读取", async () => {
   await using compiler = new Compiler(options)

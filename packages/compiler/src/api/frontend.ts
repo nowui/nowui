@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises"
 import { resolve } from "node:path"
-import { API, type Program } from "typescript/async"
+import type { API, Program } from "typescript/async"
+import { TypeScriptSession } from "../session.js"
 import { checkClient, clientEntry } from "../client.js"
 import { readDiagnostics, type Diagnostic } from "../diagnostics.js"
 import { lowerClient } from "../lower-client.js"
@@ -38,7 +39,11 @@ async function readInput(tsconfig: string, file: string, includePalette: boolean
   }
 
   const { root, config, entry } = paths
-  await using api = new API({ cwd: root, runExternalCode: false })
+  await using session = new TypeScriptSession(root)
+  return await session.run(api => readProject(api, root, config, entry, includePalette))
+}
+
+async function readProject(api: API, root: string, config: string, entry: string, includePalette: boolean) {
   const { snapshot, id } = await createProject(api, config, entry)
   const project = snapshot.getProject(id)
   if (!project) throw new Error("入口工程未加载")
