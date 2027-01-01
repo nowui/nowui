@@ -878,6 +878,15 @@ test("容量按在线与回执核对分开，未记录和已放行均不能证�
   assert.equal(lookup.sqlCount, 0)
   assert.deepEqual(lookup.connection, connection)
   const full = { role: "online", decision: "full" }
+  assert.equal(inspect({ capacity: full }).inputCountScope, "processed")
+  const missing = { ...early }
+  delete missing.inputCount
+  assert.equal(execution(receipt, "build", { ...missing, capacity: full }).reason, "capacity-stage-mismatch")
+  assert.equal(execution(receipt, "build", missing).inputCount, null)
+  assert.equal(inspect({ inputCount: 1 }).inputCount, 1)
+  for (const patch of [{ inputCount: 1 }, { inputPaths: [] }, { branchIndex: 0 }, { invalidInputIndex: 0 }]) {
+    assert.equal(inspect({ capacity: full, ...patch }).reason, "capacity-stage-mismatch")
+  }
   for (const invalid of [null, {}, { ...full, detail: "extra" }, { ...full, role: "other" }, { ...full, decision: "other" }]) {
     assert.equal(inspect({ capacity: invalid }).reason, "invalid-capacity")
   }
