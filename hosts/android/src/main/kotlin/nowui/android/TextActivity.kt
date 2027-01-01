@@ -97,25 +97,52 @@ abstract class TextActivity : Activity() {
         val callback = back ?: return
         back = null
         onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback)
-        page?.translationX = 0f
+        callback.root.translationX = 0f
     }
 
     // 每次恢复或换页均新建回调。手势预览只改变位移，不能提前关闭或提交。
     private inner class Back(val root: ScrollView) : OnBackAnimationCallback {
+        // 按下和抬起可能分发给不同的回调。每次预览只由收到开始事件的原页确认。
+        private var preview: Any? = null
+        private var confirming = false
+
+        private fun current() = back === this && page === root && resumed &&
+            !isFinishing && !isDestroyed && !isChangingConfigurations
+
+        override fun onBackStarted(event: BackEvent) {
+            if (!current()) return
+            preview = Any()
+            root.translationX = 0f
+        }
+
         override fun onBackProgressed(event: BackEvent) {
-            if (back !== this) return
+            if (preview == null || !current()) return
             val direction = if (event.swipeEdge == BackEvent.EDGE_RIGHT) -1 else 1
             root.translationX = direction * root.width * event.progress * 0.1f
         }
 
         override fun onBackCancelled() {
+            preview = null
             if (back === this) root.translationX = 0f
         }
 
         override fun onBackInvoked() {
-            if (back !== this || isFinishing || isDestroyed) return
-            cancelBack()
-            finishAfterTransition()
+            val started = preview ?: return
+            if (confirming || !current()) return
+            confirming = true
+            try {
+                val approved = currentInstallation()
+                if (preview !== started || !current()) return
+                preview = null
+                if (approved == null || approved != installation) {
+                    withdrawTexts()
+                    return
+                }
+                cancelBack()
+                finishAfterTransition()
+            } finally {
+                confirming = false
+            }
         }
     }
 }
