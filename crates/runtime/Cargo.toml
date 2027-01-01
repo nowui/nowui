@@ -7,8 +7,11 @@ rust-version.workspace = true
 
 [features]
 migration = []
+security-openssl = ["dep:openssl", "dep:zeroize"]
 
 [dependencies]
+openssl = { version = "=0.10.83", optional = true }
+zeroize = { version = "=1.9.2", optional = true }
 nowui-ir = { path = "../ir" }
 deadpool-postgres = "=0.15.0"
 postgres-protocol = "=0.6.13"

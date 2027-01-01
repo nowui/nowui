@@ -5,3 +5,6 @@ mod batch;
 pub use batch::{BatchExecutor, BatchLimits, Rejection};
 
 pub mod api;
+
+#[cfg(feature = "security-openssl")]
+pub(crate) mod security;
