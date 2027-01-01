@@ -51,4 +51,29 @@ func launchBindingChecksTheOriginalPresentation() throws {
     #expect(!launch.matches(stamp(original, 4, 9, 6)))
     #expect(!launch.matches(stamp(original, 4, 5, 9)))
 }
+
+@Test @MainActor
+func launchApprovalIsBoundBeforeObservationAndUsedOnce() throws {
+    let id = String(repeating: "b", count: 64)
+    let installation = try #require(TextInstallation(generation: 1, manifestSHA256: [UInt8](repeating: 2, count: 32),
+                                                     buildID: id, sdkABI: id, theme: id))
+    let binding = LaunchBinding(namespace: [UInt8](repeating: 3, count: 32), serial: 4,
+                                installation: installation, window: 5, windowGeneration: 6, display: 7)
+    let stamp = FirstFrame.Stamp(installation: installation, window: 5, windowGeneration: 6, display: 7,
+                                 mount: 8, environment: 9, revision: 1)
+    let approved = Data([1, 2])
+    func probe() -> LaunchProbe {
+        LaunchProbe(binding) { launch, frame, revision in
+            launch.serial == binding.serial && frame == stamp && revision == 10 ? approved : nil
+        }
+    }
+    let pending = probe()
+    #expect(pending.confirms(stamp, revision: 10, original: approved))
+    #expect(!pending.confirms(stamp, revision: 10, original: approved))
+    #expect(!probe().confirms(stamp, revision: 9, original: approved))
+    #expect(!probe().confirms(stamp, revision: 10, original: Data([2])))
+    let stopped = probe()
+    stopped.cancel()
+    #expect(!stopped.confirms(stamp, revision: 10, original: approved))
+}
 #endif

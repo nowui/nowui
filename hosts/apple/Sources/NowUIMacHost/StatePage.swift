@@ -60,6 +60,13 @@ final class StatePage: NSObject {
         nowui_state_release(page)
     }
 
+    func finishLaunch(_ proof: consuming LaunchProbe.Confirmation) throws {
+        guard let watch = firstFrame, !rendering, handle != nil,
+              watch.accepts(proof), firstFrame === watch else { throw TextFailure.unavailable }
+        root?.watch = nil
+        firstFrame = nil
+    }
+
     @objc private func click(_ sender: NSButton) {
         guard firstFrame == nil, !rendering, sender === root?.button, sender.isEnabled, handle != nil,
               let window, window.contentView === root, sender.window === window else { return }
@@ -87,13 +94,13 @@ final class StatePage: NSObject {
               button.isEnabled == enabled, handle != nil else { throw TextFailure.invalid }
     }
 
-    private func observe(_ candidate: StateRoot, _ binding: LaunchBinding,
+    private func observe(_ candidate: StateRoot, _ probe: LaunchProbe,
                          _ frame: NowuiStateFrame, _ data: [UInt8]) {
-        let stamp = FirstFrame.Stamp(installation: binding.installation, window: frame.target.window,
+        let stamp = FirstFrame.Stamp(installation: probe.binding.installation, window: frame.target.window,
             windowGeneration: frame.target.generation, display: frame.display, mount: frame.mount,
             environment: frame.environment, revision: frame.revision)
         let bytes = Array(data.prefix(Int(frame.title.offset + frame.title.length)))
-        let watch = FirstFrame(candidate, binding, stamp) { [weak self, weak candidate, weak window] in
+        let watch = FirstFrame(candidate, probe, stamp) { [weak self, weak candidate, weak window] in
             guard let self, !rendering, let candidate, let window,
                   handle != nil, (try? environmentID()) == stamp.environment,
                   root === candidate, self.window === window,
@@ -113,7 +120,7 @@ final class StatePage: NSObject {
         candidate.needsDisplay = true
     }
 
-    func render(click: Bool = false, observe binding: LaunchBinding? = nil) throws {
+    func render(click: Bool = false, observe probe: LaunchProbe? = nil) throws {
         guard !rendering, !click || firstFrame == nil, let window,
               let original = window.contentView, let page = handle else {
             throw TextFailure.unavailable
@@ -181,8 +188,8 @@ final class StatePage: NSObject {
                 try verify(candidate)
                 try candidate.confirm(frame, data: data)
                 try checkButton(candidate.button, enabled: true)
-                if let binding {
-                    observe(candidate, binding, frame, data)
+                if let probe {
+                    observe(candidate, probe, frame, data)
                 }
             }
         } catch {

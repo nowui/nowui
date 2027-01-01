@@ -13,15 +13,16 @@ final class FirstFrame {
     enum Step: Sendable { case mounted, drawn, afterFrame }
 
     struct Observation: ~Copyable, Sendable {
-        let binding: LaunchBinding
+        let probe: LaunchProbe
+        var binding: LaunchBinding { probe.binding }
         let stamp: Stamp
         let step: Step
         let previous: Data
         let revision: UInt64
 
-        fileprivate init(_ binding: LaunchBinding, _ stamp: Stamp, _ step: Step,
+        fileprivate init(_ probe: LaunchProbe, _ stamp: Stamp, _ step: Step,
                          _ previous: Data, _ revision: UInt64) {
-            self.binding = binding
+            self.probe = probe
             self.stamp = stamp
             self.step = step
             self.previous = previous
@@ -30,7 +31,7 @@ final class FirstFrame {
     }
 
     private weak var root: StateRoot?
-    private let binding: LaunchBinding
+    private let probe: LaunchProbe
     private let stamp: Stamp
     private var validate: (@MainActor () -> Bool)?
     private var checking = false
@@ -39,9 +40,9 @@ final class FirstFrame {
     private var drewButton = false
     private var next: Step? = .mounted
 
-    init(_ root: StateRoot, _ binding: LaunchBinding, _ stamp: Stamp, validate: @escaping @MainActor () -> Bool) {
+    init(_ root: StateRoot, _ probe: LaunchProbe, _ stamp: Stamp, validate: @escaping @MainActor () -> Bool) {
         self.root = root
-        self.binding = binding
+        self.probe = probe
         self.stamp = stamp
         self.validate = validate
     }
@@ -49,6 +50,7 @@ final class FirstFrame {
     func cancel() {
         next = nil
         validate = nil
+        probe.cancel()
     }
 
     private func current() -> Bool {
@@ -68,7 +70,7 @@ final class FirstFrame {
     func take(_ step: Step, previous: Data, revision: UInt64) -> Observation? {
         guard !painting, !checking else { cancel(); return nil }
         guard step == next, revision != 0, !previous.isEmpty, previous.count <= NOWUI_MAX_BYTES,
-              binding.matches(stamp), current(), let root else { return nil }
+              probe.binding.matches(stamp), current(), let root else { return nil }
         next = nil
         switch step {
         case .mounted:
@@ -88,9 +90,16 @@ final class FirstFrame {
                 }
             }
         case .afterFrame:
-            cancel()
+            break // 已取完三步。保留原挂载检查，等待后台写入确认。
         }
-        return Observation(binding, stamp, step, previous, revision)
+        return Observation(probe, stamp, step, previous, revision)
+    }
+
+    func accepts(_ proof: borrowing LaunchProbe.Confirmation) -> Bool {
+        guard proof.belongs(to: probe, stamp: stamp), next == nil, !painting, current() else { return false }
+        defer { cancel() }
+        // 授权回调可能同步撤下原根，须在返回后再次核实。
+        return proof.authorized() && current()
     }
 
     fileprivate func drawn(_ view: NSView, _ dirty: NSRect) {
