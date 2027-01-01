@@ -36,13 +36,17 @@ function trace(edge?: Edge) {
   return via.reverse()
 }
 
-function steps(block: ts.Node) {
+function steps(block: ts.Node, iterations: Set<ts.Node>) {
   const calls: Step[] = []
   function visit(node: ts.Node, row?: ts.Node) {
     if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return
     if (ts.isCallExpression(node)) calls.push({ call: node, ...(row && { row }) })
-    const iteration = ts.isForOfStatement(node) || ts.isForInStatement(node)
-    for (const child of node.childrenIter()) visit(child, iteration && node.statement === child ? node : row)
+    const iteration = ts.isForOfStatement(node) || ts.isForInStatement(node) ||
+      ((ts.isForStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) && iterations.has(node))
+    for (const child of node.childrenIter()) {
+      const repeated = iteration && (node.statement === child || (ts.isForStatement(node) && node.incrementor === child))
+      visit(child, repeated ? node : row)
+    }
   }
   visit(block)
   return calls
@@ -68,7 +72,7 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
       seen.add(block)
       let calls = graph.get(block)
       if (!calls) {
-        calls = steps(block)
+        calls = steps(block, iterations)
         graph.set(block, calls)
       }
       for (const step of calls) {

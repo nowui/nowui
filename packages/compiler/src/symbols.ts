@@ -23,7 +23,11 @@ const arrayCallbacks = new Set(["map", "flatMap", "forEach", "filter", "some", "
   "find", "findIndex", "findLast", "findLastIndex", "reduce", "reduceRight"])
 
 export async function isArrayCallback(project: Project, symbol: TypeScriptSymbol) {
-  if (!arrayCallbacks.has(symbol.name) || !symbol.valueDeclaration) return false
+  return arrayCallbacks.has(symbol.name) && isArrayMember(project, symbol)
+}
+
+export async function isArrayMember(project: Project, symbol: TypeScriptSymbol) {
+  if (!symbol.valueDeclaration) return false
   const owner = (await symbol.valueDeclaration.resolve())?.parent
   return !!owner && isInterfaceDeclaration(owner) &&
     (owner.name.text === "Array" || owner.name.text === "ReadonlyArray") &&
