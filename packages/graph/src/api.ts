@@ -237,9 +237,12 @@ export class ApiGraph {
       } else if (this.#sensitive) {
         const bound = entry.bounded?.bound
         const order = entry.uses.filter(use => use.role === "order")
-        if (calls.length || bound?.kind !== "limit" || bound.limit < 1 || bound.limit > 100 ||
+        const limited = bound?.kind === "limit" && bound.limit >= 1 && bound.limit <= 100
+        const exactPage = op.kind === "query" && entry.uses.some(use => use.protectedInput) &&
+          entry.uses.every(use => !use.join && !use.exists)
+        if (calls.length || !(limited || exactPage) ||
           order.length !== 1 || order[0]?.field !== base.key) {
-          throw new Error("受保护计划只支持直接根更新或按本表主键排序的限量根查询")
+          throw new Error("受保护计划只支持直接根更新或按本表主键排序的限量、精确分页根查询")
         }
       }
       const dependencies = new Set([base])

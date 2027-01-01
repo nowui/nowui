@@ -150,3 +150,30 @@ test("正式编译器不可用时检查未完成，不能伪造源码错误", ()
   assert.ok(output.error)
   assert.ok(!("buildId" in output))
 })
+
+test("参数和文件读取失败不回显原始参数或路径", () => {
+  const marker = "private-input-marker"
+  for (const args of [["lint", "--" + marker], ["graph", "--facts", marker, "--query", "{}"]]) {
+    const result = spawnSync(process.execPath, [join(dist, "cli.js"), ...args], { encoding: "utf8" })
+    assert.equal(result.status, 2)
+    assert.ok(JSON.parse(result.stdout || result.stderr).error)
+    assert.ok(!(result.stdout + result.stderr).includes(marker))
+  }
+})
+
+test("结构化配置诊断仅转交定位字段，不携带异常原文和附加数据", { skip: process.platform === "win32" }, async () => {
+  await using dir = await mkdtempDisposable(join(dist, "diagnostics-"))
+  const marker = "private-input-marker"
+  const item = { code: "NUI9002", severity: "error", message: marker, suggestion: "检查配置",
+    span: { file: "main.ts", start: 0, end: 1, extra: marker }, extra: marker }
+  const report = { kind: "configuration", diagnostics: [{ ...item, related: [item] }], truncated: false, omitted: 0 }
+  await writeFile(join(dir.path, "nowui-compiler"), "#!/bin/sh\necho '" + JSON.stringify(report) + "' >&2\nexit 2\n", { mode: 0o700 })
+  const result = spawnSync(process.execPath, [join(dist, "cli.js"), "lint", "--api",
+    "--tsconfig", "tsconfig.json", "--entry", "main.ts"], { encoding: "utf8", env: { ...process.env, PATH: dir.path } })
+  assert.equal(result.status, 2)
+  assert.ok(!result.stdout.includes(marker))
+  const output = JSON.parse(result.stdout)
+  assert.equal(output.kind, report.kind)
+  assert.equal(output.diagnostics[0].code, item.code)
+  assert.deepEqual(output.diagnostics[0].related[0].span, { file: "main.ts", start: 0, end: 1 })
+})

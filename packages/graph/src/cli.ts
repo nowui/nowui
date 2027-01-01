@@ -4,7 +4,7 @@ import { open } from "node:fs/promises"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { ApiGraph, SourceGraph } from "./index.js"
-import { checkReportKeys, count, flag, list, record, text } from "./evidence.js"
+import { checkReportKeys, count, flag, list, location, record, text } from "./evidence.js"
 import { digest } from "./locations.js"
 
 const usage = [
@@ -16,8 +16,10 @@ const usage = [
   "nowui graph --plan <编译计划> --candidate-check <候选核对结果> [--facts <消费 SourceFacts> --generated <生成目录>] --query <JSON>",
 ]
 
+class CliError extends Error {}
+
 function required(value: string | undefined, name: string): string {
-  if (!value?.trim()) throw new Error(`缺少 --${name}`)
+  if (!value?.trim()) throw new CliError(`缺少 --${name}`)
   return value
 }
 
@@ -61,7 +63,7 @@ function parseJson(text: string, exact = false) {
     return JSON.parse(text, exact ? exactNumber : undefined)
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
-    throw new Error("无法解析 JSON，请检查输入是否完整")
+    throw new CliError("无法解析 JSON，请检查输入是否完整")
   }
 }
 
@@ -71,22 +73,34 @@ function runCompiler(...args: string[]) {
     encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000,
   })
   if (result.error) throw result.error
-  if (result.status === 0 && result.stderr) throw new Error("编译器成功退出但含错误输出")
+  if (result.status === 0 && result.stderr) throw new CliError("编译器成功退出但含错误输出")
   return result
 }
 
+// 只转交正式诊断字段，工具和配置异常可能包含本地路径或输入片段。
+function diagnostic(raw: unknown, source: boolean): object {
+  const item = record(raw)
+  const related = item.related === undefined ? undefined : list(item.related).map(info => diagnostic(info, source))
+  return {
+    code: text(item.code), severity: text(item.severity),
+    span: item.span === null ? null : location(item.span),
+    message: source ? text(item.message) : "编译器未能完成检查，请核对工具和工程配置。",
+    suggestion: text(item.suggestion), related,
+  }
+}
+
 function compilerFailure(scope: "api" | "candidate", result: ReturnType<typeof runCompiler>) {
-  if (result.stdout || !result.stderr || result.signal) throw new Error("编译器未返回有效诊断")
+  if (result.stdout || !result.stderr || result.signal) throw new CliError("编译器未返回有效诊断")
   const report = record(parseJson(result.stderr))
   const { kind } = report
   const source = kind === "source" && result.status === 1
   const failure = (kind === "configuration" || kind === "tool") && result.status === 2
-  if (!source && !failure) throw new Error("编译器的诊断种类与退出状态不一致")
-  const diagnostics = list(report.diagnostics)
+  if (!source && !failure) throw new CliError("编译器的诊断种类与退出状态不一致")
+  const diagnostics = list(report.diagnostics).map(item => diagnostic(item, source))
   const truncated = flag(report.truncated)
   const omitted = count(report.omitted)
   if (truncated !== (omitted > 0) || !diagnostics.length && !truncated) {
-    throw new Error("编译器未返回完整的诊断状态")
+    throw new CliError("编译器未返回完整的诊断状态")
   }
   process.exitCode = result.status
   return { scope, complete: false, kind, diagnostics, truncated, omitted }
@@ -111,7 +125,7 @@ async function lintCandidate(planPath: string, scopePath: string, candidatePath:
   if (result.status !== 0) return compilerFailure("candidate", result)
   if (await readArtifact(planPath) !== plan || await readArtifact(scopePath) !== scope ||
     await readArtifact(candidatePath) !== actual) {
-    throw new Error("核对期间编译计划、批准范围或候选发生了变化")
+    throw new CliError("核对期间编译计划、批准范围或候选发生了变化")
   }
   if (result.stdout !== actual.trim()) {
     process.exitCode = 1
@@ -128,7 +142,7 @@ function failedCheck(scope: string, error: unknown) {
   process.exitCode = 2
   return {
     scope, kind: "tool", complete: false, diagnostics: [],
-    error: error instanceof Error ? error.message : "检查未完成",
+    error: error instanceof CliError ? error.message : "检查未完成，请核对参数、输入文件和编译器是否可用",
   }
 }
 
@@ -143,14 +157,14 @@ async function lint(args: string[]) {
   })
   if (values.plan !== undefined || values.scope !== undefined || values.candidate !== undefined) {
     if (values.api || values.tsconfig !== undefined || values.entry !== undefined ||
-      values.revision !== undefined || values.edits !== undefined) throw new Error("候选核对仅接收计划、批准范围和实际候选")
+      values.revision !== undefined || values.edits !== undefined) throw new CliError("候选核对仅接收计划、批准范围和实际候选")
     return lintCandidate(required(values.plan, "plan"), required(values.scope, "scope"), required(values.candidate, "candidate"))
   }
   const tsconfig = required(values.tsconfig, "tsconfig")
   const entry = required(values.entry, "entry")
   if (values.api) {
     if (values.revision !== undefined || values.edits !== undefined) {
-      throw new Error("正式 API 版本由编译器按磁盘输入确定，检查草稿请用 --revision 和 --edits")
+      throw new CliError("正式 API 版本由编译器按磁盘输入确定，检查草稿请用 --revision 和 --edits")
     }
     return lintApi(tsconfig, entry)
   }
@@ -171,7 +185,7 @@ async function lint(args: string[]) {
   if (failed) process.exitCode = 1
   return {
     revision, scope: "source", complete: !failed, ...(failed ? { kind: "source" } : {}),
-    diagnostics, truncated: false, omitted: 0,
+    diagnostics: diagnostics.map(item => diagnostic(item, true)), truncated: false, omitted: 0,
   }
 }
 
@@ -189,13 +203,13 @@ async function graph(args: string[]) {
   if (Buffer.byteLength(input) > 256 * 1024) throw new RangeError("查询超过 256 KiB")
   const query = parseJson(input)
   if (values.generated !== undefined && (!values.plan || !values.facts || !values["candidate-check"])) {
-    throw new Error("核对生成件需要计划、候选核对结果和消费源码事实")
+    throw new CliError("核对生成件需要计划、候选核对结果和消费源码事实")
   }
   if (values.plan) {
     const checked = values["candidate-check"]
-    if (values.facts && !checked) throw new Error("请仅选用一种编译产物")
+    if (values.facts && !checked) throw new CliError("请仅选用一种编译产物")
     if (checked !== undefined && (values.traces || values.reports || values.samples)) {
-      throw new Error("候选不能与执行记录、独立采样或准入报告混用")
+      throw new CliError("候选不能与执行记录、独立采样或准入报告混用")
     }
     const consumer = values.facts === undefined ? undefined : await consumerEvidence(values.facts, values.generated)
     const index = new ApiGraph(parseJson(await readArtifact(values.plan), true),
@@ -207,7 +221,7 @@ async function graph(args: string[]) {
     return index.query(query, records(logs, "trace"), records(reports, "report"), records(samples, "sample"))
   }
   if (values.traces || values.reports || values.samples || values["candidate-check"] !== undefined) {
-    throw new Error("查询候选、执行记录、独立采样或核对报告需要 --plan")
+    throw new CliError("查询候选、执行记录、独立采样或核对报告需要 --plan")
   }
   const facts = parseJson(await readArtifact(required(values.facts, "facts")))
   return new SourceGraph(facts).query(query)
@@ -233,12 +247,12 @@ async function main() {
   }
   if (command === "graph") return graph(args)
   if (command === "--help") return { usage }
-  throw new Error("请使用 nowui --help 查看调用方式")
+  throw new CliError("请使用 nowui --help 查看调用方式")
 }
 
 try {
   console.log(JSON.stringify(await main()))
 } catch (error) {
-  console.error(JSON.stringify({ error: error instanceof Error ? error.message : "执行失败" }))
+  console.error(JSON.stringify({ error: error instanceof Error && !("code" in error) ? error.message : "请核对参数和本地文件" }))
   process.exitCode = 2
 }
