@@ -35,6 +35,15 @@ int main(void) {
                             NULL, 0, &row, sizeof(row), 1, &rows) == NOWUI_UNVERIFIED);
     assert(rows == 42 && row.reference == 0);
 
+    const uint8_t instant[] = "2024-02-29T23:59:59.123456Z";
+    const uint8_t invalid[] = "2023-02-29T23:59:59.123456Z";
+    const uint8_t millis[] = "2024-02-29T23:59:59.123Z";
+    assert(nowui_check_instant(instant, sizeof(instant) - 1) == NOWUI_OK);
+    assert(nowui_check_instant(invalid, sizeof(invalid) - 1) == NOWUI_ENCODING);
+    assert(nowui_check_instant(millis, sizeof(millis) - 1) == NOWUI_ENCODING);
+    assert(nowui_check_instant(instant, sizeof(instant)) == NOWUI_ENCODING);
+    assert(nowui_check_instant(NULL, sizeof(instant) - 1) == NOWUI_ARGUMENT);
+
     uint32_t anchor, focus;
     assert(nowui_selection(NOWUI_VERSION, bytes, 5, 3, 1, &anchor, &focus) == NOWUI_OK);
     assert(anchor == 5 && focus == 1);
