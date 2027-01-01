@@ -41,7 +41,7 @@ test("仅用交付声明推导本端页面、导航及 TSX", () => {
     }}))
     writeFileSync(join(dir.path, "check.tsx"), `
 import { application, page, navigate, Page, Text, Button, type Element, t, type Message } from "${sdk}"
-import { Icon, Image, Input, Switch, Form, FormItem, type Resource } from "${sdk}"
+import { Icon, Image, Input, Switch, Form, FormItem, List, type Resource } from "${sdk}"
 import { type Resource as ForeignResource } from "@nowui/${other}"
 import { PageSection, Row, Column, Expanded, ScrollView, Divider } from "${sdk}"
 import { Text as ForeignText, type Element as ForeignElement, type Message as ForeignMessage } from "@nowui/${other}"
@@ -156,6 +156,30 @@ const checkedText = <Input checked />
 const defaults = { defaultValue: title }
 // @ts-expect-error 展开不能提供第二个初值
 const conflicting = <Input {...defaults} value={title} onChange={() => {}} />
+declare const rows: readonly { id: string, rank: number, optional?: string, nil: string | null }[]
+const list = <List items={rows} rowKey="id">{row => {
+  // @ts-expect-error 行只读
+  row.id = title
+  return <Text>{row.id.toUpperCase()}</Text>
+}}</List>
+// @ts-expect-error 排序序号不作字符串行键
+const byRank = <List items={rows} rowKey="rank">{row => caption}</List>
+// @ts-expect-error 可选字段无法保证每项存在
+const byOptional = <List items={rows} rowKey="optional">{row => caption}</List>
+// @ts-expect-error 行键不可为 null
+const byNullable = <List items={rows} rowKey="nil">{row => caption}</List>
+declare const mixedRows: readonly ({ id: string } | { id: number })[]
+// @ts-expect-error 联合行的每个分支都须有字符串键
+const byMixed = <List items={mixedRows} rowKey="id">{row => caption}</List>
+declare const dynamic: readonly ({ id: string } | Record<string, string>)[]
+// @ts-expect-error 任意字典不能证明具名键
+const byDynamic = <List items={dynamic} rowKey="id">{row => caption}</List>
+// @ts-expect-error 渲染函数必须接收行
+const ignored = <List items={rows} rowKey="id">{() => caption}</List>
+// @ts-expect-error 不提供第二个下标参数
+const indexed = <List items={rows} rowKey="id">{(row, index?: number) => caption}</List>
+// @ts-expect-error 行渲染返回本端元素
+const plain = <List items={rows} rowKey="id">{row => row.id}</List>
 const layout = <ScrollView>
   <Column>
     <PageSection><Row><Expanded>{content}</Expanded>{blocked}</Row></PageSection>

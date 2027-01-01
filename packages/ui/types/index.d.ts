@@ -147,3 +147,19 @@ export declare function Switch(props: Editor & (BoundOnly | {
   value?: never
   onChange: (checked: boolean) => void
 })): Element
+
+type Dictionary<R> = R extends unknown
+  ? string extends keyof R ? true : number extends keyof R ? true : false
+  : never
+type RowKey<R> = true extends Dictionary<R> ? never : {
+  [K in keyof R & string]-?: K extends "" ? never
+    : [R[K]] extends [never] ? never
+    : unknown extends R[K] ? never
+    : [R[K]] extends [string] ? K : never
+}[keyof R & string]
+
+export declare function List<R extends object, Render extends (row: Readonly<NoInfer<R>>) => Element>(props: {
+  items: readonly R[]
+  rowKey: NoInfer<RowKey<R>>
+  children: Render & (Parameters<Render>["length"] extends 1 ? unknown : never)
+}): Element
