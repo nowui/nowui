@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "node ../ui/build.mjs",
-    "test": "node --test ../ui/test.mjs keyboard.test.mjs",
+    "test": "node --test ../ui/test.mjs keyboard.test.mjs bitmaps.test.mjs",
     "prepack": "pnpm run build"
   }
 }
