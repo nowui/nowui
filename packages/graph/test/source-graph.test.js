@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { createHash } from "node:crypto"
 import { locateNativeFailure } from "../dist/native.js"
 import { locateGenerated } from "../dist/generated.js"
-import { showSources } from "../dist/show.js"
+import { showGenerated, showSources } from "../dist/show.js"
 import { SourceGraph } from "@nowui/graph"
 
 const field = { id: "field", name: "id", span: { file: "model.ts", start: 6, end: 8 } }
@@ -924,7 +924,7 @@ test("拒绝错配请求、被覆盖或不确定的事件、冒用求值路径�
   }
 })
 
-test("首显只返回位置和用途，查询、安装及回填任一处失效须重新核对", () => {
+function showFixture() {
   const facts = callFacts(), { client, revision, consumer } = facts
   const { application, entry, sdk, theme, target } = client
   const at = (start, end) => ({ file: entry.file, start, end })
@@ -968,6 +968,9 @@ test("首显只返回位置和用途，查询、安装及回填任一处失效�
   const encode = data => Buffer.from(JSON.stringify(data))
   const sources = facts.coverage.map(({ file }) => ({ file, length: 410, sha256: hash(file) }))
   const source = { entry, sdk, theme, application, sources, initialRoute: client.routes[0] }
+  const projection = { candidateId: "", operations: [{ operationId: call.operationId }] }
+  projection.candidateId = hash(encode(projection))
+  query.candidateId = projection.candidateId
   const root = { ...body, texts: [], show }
   const input = encode({ kind: "client", target, ...source, page: { ...page, path: "/", root } })
   const plan = { kind: "webDocument", buildId: "", origin: { ...source, compilerVersion: "test", revision: hash(input) },
@@ -982,8 +985,16 @@ test("首显只返回位置和用途，查询、安装及回填任一处失效�
     input: [{ path: "id", span: field.span }], output: [{ path: "row.text", span: read }] }
   const api = { query: () => ({ results: [{ kind: "operation", origin: call, candidate }] }) }
   const controller = new AbortController()
-  let basis = { target, revision, providerRevision: "api", buildId: plan.buildId, sources,
+  const basis = { target, revision, providerRevision: "api", buildId: plan.buildId, sources,
     installation: consumer.installation, signal: controller.signal }
+  return { graph, api, files, basis, facts, controller, call, projection, show, hash, encode }
+}
+
+test("首显只返回位置和用途，查询、安装及回填任一处失效须重新核对", () => {
+  const fixture = showFixture()
+  const { graph, api, files, facts, controller, call } = fixture
+  const { input } = files, { revision } = facts
+  let basis = fixture.basis
   const open = () => showSources(graph, api, files, () => basis)
   assert.equal(showSources(graph, api, files, () => undefined), undefined)
   const first = open(), mapped = first()
@@ -1011,6 +1022,48 @@ test("首显只返回位置和用途，查询、安装及回填任一处失效�
     { ...facts.coverage[0], version: 2, replaces: 1, referenceCount: references.length }] }))
   assert.equal(open()(), undefined)
   assert.ok(graph.query({ revision, roots: [{ span: call.span }] }).results[0].bindings.some(b => b.kind === "clientCall"))
+})
+
+test("首显生成位置只认同一宿主、安装和模板，普通入口不得复用", () => {
+  const { graph, api, files, basis, call, projection, show, hash, encode } = showFixture()
+  const host = { target: "browser", signal: basis.signal, clientBuild: basis.buildId, operationId: call.operationId,
+    frontend: files.input, candidate: encode(projection), show: encode(show) }
+  const path = "app/Read.jsx"
+  const generated = new Map([path, "app/page.jsx", "app/layout.jsx", "app/base.css", "package.json",
+    "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"].map(name => [name, Buffer.from(name)]))
+  const sites = [["state", show.span], ["initial", show.initialSpan], ["update", show.update.setterSpan],
+    ["show", show.hookSpan], ["operation", call.operationSpan], ["query", call.span], ["read", show.text.expressionSpan]]
+    .map(([kind, span], start) => ({ kind, span, start, end: start + 1 }))
+  const sourceMap = encode({ buildId: basis.buildId, target: host.target, files: [...generated].map(([name, bytes]) =>
+    ({ path: name, sha256: hash(bytes), sites: name === path ? sites : [] })) })
+  const current = { ...basis, sourceMapSha256: hash(sourceMap) }
+  const data = { ...files, host, sourceMap, generated }
+  const read = showGenerated(graph, api, data, () => current)
+  for (const site of sites) {
+    assert.deepEqual(read({ span: site.span }), [{ path, ...site }])
+    assert.deepEqual(read({ path, offset: site.start }), [{ path, ...site }])
+  }
+  const root = { span: call.span }
+  assert.throws(() => locateGenerated(graph, { ...current, target: host.target }, data, root))
+  for (const change of [{ signal: new AbortController().signal }, { candidate: encode({ ...projection, operations: [] }) },
+    { show: encode({ ...show, update: { ...show.update, field: "other" } }) }, { target: "wechat" }]) {
+    assert.equal(showGenerated(graph, api, { ...data, host: { ...host, ...change } }, () => current)(root), undefined)
+  }
+  const wrong = { ...current, sourceMapSha256: hash(files.plan) }
+  assert.equal(showGenerated(graph, api, data, () => wrong)(root), undefined)
+  const extra = JSON.parse(sourceMap)
+  extra.files.push({ path: "extra.js", sha256: hash(""), sites: [] })
+  const added = { ...data, sourceMap: encode(extra), generated: new Map(generated).set("extra.js", Buffer.alloc(0)) }
+  const changed = { ...current, sourceMapSha256: hash(added.sourceMap) }
+  assert.equal(showGenerated(graph, api, added, () => changed)(root), undefined)
+  let checks = 0
+  const late = showGenerated(graph, api, data, () => ++checks === 3 ? undefined : current)
+  assert.equal(late(root), undefined)
+  generated.get("app/base.css")[0]++
+  assert.equal(read(root), undefined)
+  generated.get("app/base.css")[0]--
+  assert.equal(read(root), undefined)
+  assert.deepEqual(showGenerated(graph, api, data, () => current)(root), [{ path, ...sites[5] }])
 })
 
 test("生成位置按同版文件字节反查，同文保留各自来源，模板无映射", () => {

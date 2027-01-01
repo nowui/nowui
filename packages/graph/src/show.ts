@@ -2,6 +2,7 @@ import type { ConsumerFacts } from "@nowui/compiler"
 import { isDeepStrictEqual as equal } from "node:util"
 import type { ApiGraph, SourceGraph } from "./index.js"
 import { clientPlan, hash, read, stateRead, type SourceBasis } from "./artifact.js"
+import { matchGenerated, type GeneratedQuery } from "./generated.js"
 import { singleCallInstalled } from "./client.js"
 import { list, location, record, text } from "./evidence.js"
 
@@ -15,7 +16,18 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw new Error("首显来源与本次编写、安装或投影不符")
 }
 
-function locate(graph: SourceGraph, api: ApiGraph, basis: Basis, files: { plan: Uint8Array; input: Uint8Array }) {
+type Files = { plan: Uint8Array; input: Uint8Array }
+type ShowHost = {
+  target: "browser" | "wechat"
+  signal: AbortSignal
+  clientBuild: string
+  operationId: string
+  frontend: Uint8Array
+  candidate: Uint8Array
+  show: Uint8Array
+}
+
+function locate(graph: SourceGraph, api: ApiGraph, basis: Basis, files: Files, host?: ShowHost) {
   const web = basis.target === "web"
   const artifact = clientPlan(graph, basis, web, files.plan)
   const { plan, origin, bindings, target } = artifact
@@ -36,6 +48,15 @@ function locate(graph: SourceGraph, api: ApiGraph, basis: Basis, files: { plan: 
     equal(b.page.route?.pathSpan, page.pathSpan) && equal(b.page.hooks, [{ name: "onShow", span: hook.span }])))
 
   const input = record(query.input), operationId = text(query.operationId)
+  if (host) {
+    // 从宿主持有的紧凑原件重算整份候选身份，后续还须命中已核安装。
+    const candidate = read(host.candidate)
+    check(host.target === (web ? "browser" : "wechat") && host.clientBuild === basis.buildId &&
+      host.operationId === operationId && Buffer.compare(host.frontend, files.input) === 0 &&
+      Buffer.compare(host.show, Buffer.from(JSON.stringify(show))) === 0 &&
+      candidate.candidateId === query.candidateId &&
+      hash(JSON.stringify({ ...candidate, candidateId: "" })) === candidate.candidateId)
+  }
   const call = site("call", query.span), request = site("request", query.requestSpan)
   const operation = site("operation", query.operationSpan), argument = site("input", input.span)
   const inputName = site("inputName", input.nameSpan)
@@ -90,8 +111,8 @@ function locate(graph: SourceGraph, api: ApiGraph, basis: Basis, files: { plan: 
 }
 
 // 受信宿主仅在原批准与实际安装代次仍有效时返回同一份基准。重授须重新绑定。
-export function showSources(graph: SourceGraph, api: ApiGraph, files: { plan: Uint8Array; input: Uint8Array },
-  current: () => (Basis & { signal: AbortSignal }) | undefined) {
+function bind<B extends Basis & { signal: AbortSignal }, A extends unknown[], R>(current: () => B | undefined,
+  inspect: (basis: Omit<B, "signal">, signal: AbortSignal, ...args: A) => R) {
   try {
     const original = current()
     if (!original || !(original.signal instanceof AbortSignal) || original.signal.aborted) return
@@ -103,10 +124,10 @@ export function showSources(graph: SourceGraph, api: ApiGraph, files: { plan: Ui
       const { signal: live, ...now } = original
       return live === signal && equal(now, basis) && !signal.aborted
     }
-    return () => {
+    return (...args: A) => {
       try {
         if (active()) {
-          const result = locate(graph, api, basis, files)
+          const result = inspect(basis, signal, ...args)
           if (active()) return result
         }
       } catch {
@@ -117,4 +138,41 @@ export function showSources(graph: SourceGraph, api: ApiGraph, files: { plan: Ui
   } catch {
     return
   }
+}
+
+export function showSources(graph: SourceGraph, api: ApiGraph, files: Files,
+  current: () => (Basis & { signal: AbortSignal }) | undefined) {
+  return bind(current, basis => locate(graph, api, basis, files))
+}
+
+// 同一端构建可以有不同模板。独立核本次映射及宿主实持的三份原件，只返回生成位置。
+export function showGenerated(graph: SourceGraph, api: ApiGraph,
+  files: Files & { host: ShowHost; sourceMap: Uint8Array; generated: ReadonlyMap<string, Uint8Array> },
+  current: () => (Basis & { signal: AbortSignal; sourceMapSha256: string }) | undefined) {
+  return bind(current, (basis, signal, query: GeneratedQuery) => {
+    const { host, sourceMap, generated } = files
+    check(host.signal === signal && hash(sourceMap) === basis.sourceMapSha256)
+    const { client } = locate(graph, api, basis, files, host)
+    function site(kind: string, from = kind) {
+      const original = client.find(item => item.kind === from)
+      check(original)
+      return { kind, span: original.span }
+    }
+    const state = site("state"), initial = site("initial"), update = site("update", "setter")
+    const show = site("show", "onShow"), operation = site("operation")
+    const call = site("query", "call"), display = site("read")
+    const paths = new Map<string, typeof client>()
+    if (basis.target === "web") {
+      paths.set("app/Read.jsx", [state, initial, update, show, operation, call, display])
+      paths.set("app/base.css", [])
+      paths.set("app/layout.jsx", [])
+      paths.set("app/page.jsx", [])
+    } else {
+      paths.set("pages/home/index.js", [update, operation, state, initial, show, call])
+      paths.set("pages/home/index.wxml", [display])
+      for (const path of ["app.js", "app.json", "app.wxss", "pages/home/index.json"]) paths.set(path, [])
+    }
+    return matchGenerated({ target: host.target, buildId: basis.buildId }, read(sourceMap), generated,
+      { sites: [...paths.values()].flat(), files: paths, layout: false, complete: true }, query)
+  })
 }

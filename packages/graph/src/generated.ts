@@ -8,6 +8,8 @@ import { spanKey } from "./locations.js"
 
 type Basis = SourceBasis & { target: "browser" | "wechat" }
 type Site = { kind: string; span: SourceSpan; field?: SourceSpan }
+export type GeneratedQuery = { path: string; offset: number } | { span: SourceSpan }
+type Expected = { sites: Site[]; files: Map<string, Site[]> | undefined; layout: boolean; complete?: boolean }
 type Position = { path: string; start: number; end: number }
 const templates = new Set(["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"])
 
@@ -105,13 +107,20 @@ function sources(artifact: Artifact, web: boolean) {
 /** 宿主传入已独立核验的映射摘要和本次完整生成文件。只定位生成源码，不证明打包或运行。 */
 export function locateGenerated(graph: SourceGraph, basis: Basis,
   files: { plan: Uint8Array; sourceMap: Uint8Array; generated: ReadonlyMap<string, Uint8Array> },
-  query: { path: string; offset: number } | { span: SourceSpan }) {
+  query: GeneratedQuery) {
   const web = basis.target === "browser"
   const artifact = clientArtifact(graph, basis, web, files)
-  const { map } = artifact
+  return matchGenerated(basis, artifact.map, files.generated, sources(artifact, web), query)
+}
+
+// 只匹配已核对来源的文件和区间。首显与普通生成物分别核准其来源。
+export function matchGenerated(basis: Pick<Basis, "buildId" | "target">, map: Record<string, unknown>,
+  generated: ReadonlyMap<string, Uint8Array>, expected: Expected, query: GeneratedQuery) {
+  const web = basis.target === "browser"
   only(map, ["buildId", "target", "files"])
   check((web || basis.target === "wechat") && map.target === basis.target && map.buildId === basis.buildId)
-  const { sites, layout, files: stateFiles } = sources(artifact, web)
+  const { sites, layout, files: sequencesByPath } = expected
+  if (expected.complete) check(sequencesByPath && generated.size === sequencesByPath.size + (web ? templates.size : 0))
   const known = new Map(sites.map(site => [site.kind + ":" + spanKey(site.span), site]))
   const texts = sites.filter(site => site.kind === "text")
   // 布局视图保留整个前序序列。微信另有一份按同一顺序写入的正文数据。
@@ -123,16 +132,16 @@ export function locateGenerated(graph: SourceGraph, basis: Basis,
     const file = record(raw)
     only(file, ["path", "sha256", "sites"])
     const path = moduleFile("package.json", text(file.path))
-    const bytes = files.generated.get(path)
+    const bytes = generated.get(path)
     check(!paths.has(path) && bytes && hash(bytes) === file.sha256 && isUtf8(bytes))
     paths.add(path)
     const entries = list(file.sites)
     if (templates.has(path)) check(web && !entries.length)
     let sequence: Site[] | undefined
-    if (stateFiles && entries.length) {
-      sequence = stateFiles.get(path)
+    if (sequencesByPath && (entries.length || sequencesByPath.has(path))) {
+      sequence = sequencesByPath.get(path)
       check(sequence && sequence.length === entries.length)
-      stateFiles.delete(path)
+      sequencesByPath.delete(path)
     } else if (sequences && entries.length) {
       sequence = record(entries[0]).kind === "text" ? texts : sites
       check(sequences.delete(sequence) && entries.length === sequence.length)
@@ -158,8 +167,8 @@ export function locateGenerated(graph: SourceGraph, basis: Basis,
     }
     check(sequence || !index || index === texts.length)
   }
-  check(!stateFiles?.size && !sequences?.size && paths.size === files.generated.size && seen.size === sites.length)
+  check(!sequencesByPath?.size && !sequences?.size && paths.size === generated.size && seen.size === sites.length)
   if (web) for (const path of templates) check(paths.has(path))
-  if ("path" in query) check(paths.has(query.path) && count(query.offset) <= files.generated.get(query.path)!.length)
+  if ("path" in query) check(paths.has(query.path) && count(query.offset) <= generated.get(query.path)!.length)
   return hits
 }
