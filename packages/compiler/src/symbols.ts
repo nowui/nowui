@@ -5,6 +5,7 @@ import {
   isExportDeclaration,
   isExportSpecifier,
   isIdentifier,
+  isInterfaceDeclaration,
   isImportSpecifier,
   isPrivateIdentifier,
   isShorthandPropertyAssignment,
@@ -17,6 +18,17 @@ import { SymbolFlags, type Program, type Project, type Symbol as TypeScriptSymbo
 import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
 import { readConsumer, type ClientInstallation } from "./consumer.js"
 import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "./facts.js"
+
+const arrayCallbacks = new Set(["map", "flatMap", "forEach", "filter", "some", "every",
+  "find", "findIndex", "findLast", "findLastIndex", "reduce", "reduceRight"])
+
+export async function isArrayCallback(project: Project, symbol: TypeScriptSymbol) {
+  if (!arrayCallbacks.has(symbol.name) || !symbol.valueDeclaration) return false
+  const owner = (await symbol.valueDeclaration.resolve())?.parent
+  return !!owner && isInterfaceDeclaration(owner) &&
+    (owner.name.text === "Array" || owner.name.text === "ReadonlyArray") &&
+    project.program.isSourceFileDefaultLibrary(owner.getSourceFile())
+}
 
 const batchSize = 128
 
@@ -179,7 +191,7 @@ export async function readFacts(root: string, project: Project, revision: string
         }
       }
     }
-    if (uses) consumer?.collect(file, uses)
+    if (uses) consumer?.collect(file, uses, client?.requests)
     // 完成遍历不等于已查全。即使有缺口，也保留可定位的引用和本次修订。
     coverage.push({
       revision, producer: "@nowui/compiler", file, version: 1, referenceCount,

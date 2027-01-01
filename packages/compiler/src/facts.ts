@@ -212,7 +212,18 @@ export interface StateSite {
   readonly bindings: readonly SourceSpan[]
 }
 
+export interface RequestSite {
+  // 指向同一修订的 consumer.calls。每个可追溯触发点保留一条调用路径，不表示执行次数。
+  readonly span: SourceSpan
+  readonly origins: readonly {
+    readonly kind: "setup" | "render" | "row" | "lifecycle" | "event"
+    readonly span: SourceSpan
+    readonly via: readonly SourceSpan[]
+  }[]
+}
+
 export interface ClientFacts {
+  readonly requests?: readonly RequestSite[]
   readonly states?: readonly StateSite[]
   readonly pages: readonly PageSite[]
   readonly navigations?: readonly NavigationSite[]

@@ -1,8 +1,11 @@
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
 import { ApiError, location, paths } from "./api/source.js"
+import type { RequestSite, SourceSpan } from "./facts.js"
 import { original } from "./pages.js"
 
+type Origin = RequestSite["origins"][number]
+type Step = { call: ts.CallExpression, row?: ts.Node }
 type Edge = { call: ts.CallExpression, from?: Edge }
 
 // 定义函数和传递引用都不会运行函数体。只追实际调用、直接返回的 render 及其可定位的绑定。
@@ -27,28 +30,78 @@ async function body(project: Project, node: ts.Node) {
   }
 }
 
-export async function checkEvaluation(project: Project, navigations: Set<ts.Node>, roots: ts.Node[]) {
-  const visited = new Set<ts.Node>()
-  const pending: Edge[] = []
-  function visit(node: ts.Node, from?: Edge) {
+function trace(edge?: Edge) {
+  const via = []
+  for (; edge; edge = edge.from) via.push(location(edge.call))
+  return via.reverse()
+}
+
+function steps(block: ts.Node) {
+  const calls: Step[] = []
+  function visit(node: ts.Node, row?: ts.Node) {
     if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return
-    if (navigations.has(node)) {
-      const related = []
-      for (let step = from; step; step = step.from) {
-        related.push(new ApiError(location(step.call), "求值时在此调用").diagnostic)
+    if (ts.isCallExpression(node)) calls.push({ call: node, ...(row && { row }) })
+    const iteration = ts.isForOfStatement(node) || ts.isForInStatement(node)
+    for (const child of node.childrenIter()) visit(child, iteration && node.statement === child ? node : row)
+  }
+  visit(block)
+  return calls
+}
+
+export async function checkEvaluation(project: Project, navigations: Set<ts.Node>, iterations: Set<ts.Node>,
+  requests: Map<ts.CallExpression, SourceSpan>, roots: Record<Origin["kind"], Iterable<ts.Node>>) {
+  const sites = new Map([...requests].map(([call, span]) => [call, { span, origins: [] as Origin[] }]))
+  const bodies = new Map<ts.Node, ts.Node | undefined>()
+  const graph = new Map<ts.Node, Step[]>()
+  const eager = new Set<ts.Node>()
+  const repeated = new Set<ts.Node>()
+
+  async function walk(kind: Origin["kind"], root: ts.Node) {
+    const evaluating = kind !== "event" && kind !== "lifecycle"
+    const visited = evaluating ? eager : new Set<ts.Node>()
+    const pending: { node: ts.Node, from?: Edge, row?: ts.Node }[] = [{ node: root }]
+    for (const { node, from, row } of pending) {
+      if (!bodies.has(node)) bodies.set(node, await body(project, node))
+      const block = bodies.get(node)
+      const seen = row ? repeated : visited
+      if (!block || seen.has(block)) continue
+      seen.add(block)
+      let calls = graph.get(block)
+      if (!calls) {
+        calls = steps(block)
+        graph.set(block, calls)
       }
-      throw new ApiError(location(node), "页面或组件求值时不能导航",
-        "请将导航放入事件或生命周期回调，传递处理器时不要立即调用。", related.reverse())
+      for (const step of calls) {
+        const call = step.call
+        const loop = row ?? step.row
+        const site = sites.get(call)
+        if ((site && (evaluating || loop)) || (evaluating && navigations.has(call))) {
+          const perRow = site && (loop || kind === "row")
+          const reason = !site ? "页面或组件求值时不能导航" :
+            perRow ? "不能按行分别发起请求" : "页面或组件求值时不能发起请求"
+          const hint = perRow ? "在共同加载动作中批量取得数据，再按行使用结果。" :
+            "请将操作放入事件或生命周期回调，不要在求值时立即调用。"
+          const via = trace(from)
+          if (site) via.unshift(location(loop ?? root))
+          throw new ApiError(location(call), reason, hint, via.map(span =>
+            new ApiError(span, "经此处触发调用").diagnostic))
+        }
+        if (site) {
+          site.origins.push({ kind, span: location(root), via: trace(from) })
+          continue
+        }
+        const edge = { call, ...(from && { from }) }
+        if (iterations.has(call.expression) && call.arguments[0]) {
+          pending.push({ node: call.arguments[0], from: edge, row: call.expression })
+        } else {
+          pending.push({ node: call.expression, from: edge, ...(loop && { row: loop }) })
+        }
+      }
     }
-    if (ts.isCallExpression(node)) pending.push({ call: node, ...(from && { from }) })
-    for (const child of node.childrenIter()) visit(child, from)
   }
-  async function enter(node: ts.Node, from?: Edge) {
-    const block = await body(project, node)
-    if (!block || visited.has(block)) return
-    visited.add(block)
-    visit(block, from)
+  for (const kind of ["row", "setup", "render", "lifecycle", "event"] as const) {
+    if (!sites.size && (kind === "event" || kind === "lifecycle")) continue
+    for (const root of roots[kind]) await walk(kind, root)
   }
-  for (const root of roots) await enter(root)
-  for (const edge of pending) await enter(edge.call.expression, edge)
+  return [...sites.values()]
 }
