@@ -125,6 +125,7 @@ pub struct Api {
     pool: Pool,
     target: Arc<db::Target>,
     admission: RwLock<admission::State>,
+    invalidation: admission::Invalidation,
     budget: BatchExecutor,
 }
 
@@ -162,6 +163,7 @@ impl Api {
             pool,
             target,
             admission: RwLock::new(admission::State::default()),
+            invalidation: Arc::new(|line| eprintln!("{line}")),
             budget,
         })
     }

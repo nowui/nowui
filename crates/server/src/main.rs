@@ -1,3 +1,5 @@
+mod diagnostics;
+use diagnostics::Diagnostics;
 use nowui_server::{Observations, Server, explain_grant, serve};
 
 use std::collections::HashMap;
@@ -5,6 +7,7 @@ use std::fs::File;
 use std::io::Read;
 use std::num::NonZeroU32;
 use std::os::unix::fs::PermissionsExt;
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use nowui_ir::ApiPlan;
@@ -60,7 +63,15 @@ fn all_traces() -> NonZeroU32 {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), &'static str> {
+async fn main() -> ExitCode {
+    let Ok(output) = Diagnostics::new(std::io::stderr()) else {
+        return ExitCode::from(2);
+    };
+    let result = run(&output).await;
+    output.finish(result).await
+}
+
+async fn run(output: &Diagnostics) -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [mode, plan, config, extra @ ..] = args.as_slice() else {
         return Err("需要 init、verify、explain 或 serve，随后指定计划与受限配置");
@@ -87,8 +98,9 @@ async fn main() -> Result<(), &'static str> {
             .iter()
             .all(|group| group.selected_at.is_none() || group.members.is_empty())
     {
-        eprintln!("应用未选用操作，无需建表或监听端口");
-        return Ok(());
+        return output
+            .write("应用未选用操作，无需建表或监听端口".into())
+            .await;
     }
     let api = Api::new(
         plan,
@@ -96,7 +108,11 @@ async fn main() -> Result<(), &'static str> {
         settings.delete_locks,
         settings.collection_version,
     )
-    .map_err(|_| "计划、锁批准或数据库配置无效")?;
+    .map_err(|_| "计划、锁批准或数据库配置无效")?
+    .on_protection_invalidated({
+        let output = output.clone();
+        move |line| output.record(line)
+    });
     if mode == "verify" && extra.is_empty() {
         let report = api
             .verify()
@@ -136,10 +152,9 @@ async fn main() -> Result<(), &'static str> {
             .refresh()
             .await
             .map_err(|_| "采样前未取得完整核验报告")?;
-        eprintln!(
-            "{}",
-            serde_json::to_string(&report).map_err(|_| "核验结果无效")?
-        );
+        output
+            .write(serde_json::to_string(&report).map_err(|_| "核验结果无效")?)
+            .await?;
         let sample = tokio::time::timeout(
             std::time::Duration::from_secs(8),
             api.explain(&grant, stage, &body),
@@ -164,7 +179,7 @@ async fn main() -> Result<(), &'static str> {
     let input = load(file, false)?;
     match mode.as_str() {
         "init" => api.initialize(&input, owner).await.map_err(|error| {
-            eprintln!("初始化未确认成功 {error:?}");
+            output.record(format!("初始化未确认成功 {error:?}"));
             "请核对独立 schema、计划与样本，禁止自动重试"
         }),
         "serve" => {
@@ -179,10 +194,9 @@ async fn main() -> Result<(), &'static str> {
             if !report.blocked_operations.is_empty()
                 && report.blocked_operations.len() == server.api().plan().operations.len()
             {
-                eprintln!(
-                    "{}",
-                    serde_json::to_string(&report).map_err(|_| "核对结果无效")?
-                );
+                output
+                    .write(serde_json::to_string(&report).map_err(|_| "核对结果无效")?)
+                    .await?;
                 return Err("所有操作均缺少必要保护，禁止启动");
             }
             let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "无法监听中断信号")?;
@@ -190,14 +204,13 @@ async fn main() -> Result<(), &'static str> {
             let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, settings.port))
                 .await
                 .map_err(|_| "本机端口不可用")?;
-            eprintln!(
+            output.record(format!(
                 "http://{}",
                 listener.local_addr().map_err(|_| "本机地址不可用")?
-            );
-            eprintln!(
-                "{}",
-                serde_json::to_string(&report).map_err(|_| "核对结果无效")?
-            );
+            ));
+            output
+                .write(serde_json::to_string(&report).map_err(|_| "核对结果无效")?)
+                .await?;
             // 保持唯一的保护刷新任务，直到监听和所有连接都已结束。
             let result = {
                 let serving = serve(listener, server.clone());
@@ -206,10 +219,11 @@ async fn main() -> Result<(), &'static str> {
                     tokio::select! {
                         _ = interrupt.recv() => {}
                         _ = terminate.recv() => {}
+                        _ = output.failed() => {}
                     }
                     server.stop();
                 };
-                let refreshing = refresh(&server);
+                let refreshing = refresh(&server, output);
                 tokio::pin!(refreshing);
                 tokio::select! {
                     biased;
@@ -223,17 +237,17 @@ async fn main() -> Result<(), &'static str> {
             };
             let server = Arc::try_unwrap(server).map_err(|_| "服务仍被占用")?;
             let metrics = server.finish().await?;
-            eprintln!(
+            output.record(format!(
                 "停机 已处理 {} 取消 {} 追踪写出 {} 写失败 {}",
                 metrics.started, metrics.cancelled, metrics.written, metrics.write_failed
-            );
+            ));
             result
         }
         _ => Err("未知的运行方式"),
     }
 }
 
-async fn refresh(active: &Server) -> std::convert::Infallible {
+async fn refresh(active: &Server, output: &Diagnostics) -> std::convert::Infallible {
     let mut losses = (0, 0, 0, 0, 0);
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -246,18 +260,17 @@ async fn refresh(active: &Server) -> std::convert::Infallible {
             stats.write_failed,
         );
         if current != losses {
-            eprintln!(
+            output.record(format!(
                 "追踪累计 未采样 {} 满载 {} 关闭 {} 过期 {} 写失败 {}",
                 current.0, current.1, current.2, current.3, current.4
-            );
+            ));
             losses = current;
         }
-        match active.api().refresh().await {
-            Ok(report) => eprintln!(
-                "{}",
-                serde_json::to_string(&report).expect("核对结果可序列化")
-            ),
-            Err(error) => eprintln!("数据库保护中断，暂停执行 {error:?}"),
-        }
+        let report = match active.api().refresh().await {
+            Ok(report) => serde_json::to_string(&report).expect("核验结果可序列化"),
+            Err(error) => format!("数据库保护中断，暂停执行 {error:?}"),
+        };
+        // 出口故障会同时唤醒停收分支，已接收的请求仍按原准入期限排空。
+        let _ = output.write(report).await;
     }
 }

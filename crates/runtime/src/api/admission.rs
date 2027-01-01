@@ -19,6 +19,8 @@ const VALID_FOR: Duration = Duration::from_secs(4);
 const REFRESH_LIMIT: Duration = Duration::from_secs(6);
 const CONFIRM_LIMIT: Duration = Duration::from_secs(1);
 
+pub(super) type Invalidation = Arc<dyn Fn(String) + Send + Sync>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Failure {
@@ -44,12 +46,11 @@ impl Failure {
     }
 
     // 失效发生在观察时刻或更早。事件不能顶替原报告，不能据此推算准确断连时间。
-    fn record(self, build: &str, previous: Option<&str>) {
+    fn record(self, emit: &Invalidation, build: &str, previous: Option<&str>) {
         let observed = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .ok();
-        eprintln!(
-            "{}",
+        emit(
             json!({
                 "kind": "protectionInvalidated",
                 "buildId": build,
@@ -57,6 +58,7 @@ impl Failure {
                 "reason": self,
                 "observedAtUnixMs": observed.map(|d| d.as_millis())
             })
+            .to_string(),
         );
     }
 }
@@ -73,6 +75,7 @@ pub(super) struct Admission {
     expires: Instant,
     report: Report,
     failure: OnceLock<Failure>,
+    invalidation: Invalidation,
 }
 
 // 只统计实发的提交前确认。开始等待结果后，即使超时或被取消也保留这次调用。
@@ -89,7 +92,11 @@ impl Admission {
     fn revoke(&self, reason: Failure) -> Failure {
         // 先阻止所有在途请求继续，再写入一次失效记录。
         if self.failure.set(reason).is_ok() {
-            reason.record(&self.report.build_id, Some(&self.report.verification_id));
+            reason.record(
+                &self.invalidation,
+                &self.report.build_id,
+                Some(&self.report.verification_id),
+            );
         }
         *self.failure.get().expect("已经撤销准入")
     }
@@ -154,6 +161,18 @@ impl Admission {
 }
 
 impl Api {
+    /// 指定本实例的失效事件出口。回调在撤销准入后同步调用，只可非阻塞地转交原 JSON 行。
+    pub fn on_protection_invalidated(
+        mut self,
+        emit: impl Fn(String) + Send + Sync + 'static,
+    ) -> Self {
+        self.invalidation = Arc::new(emit);
+        if let Some(active) = &mut self.admission.get_mut().active {
+            active.invalidation = self.invalidation.clone();
+        }
+        self
+    }
+
     pub(super) async fn authorize(
         &self,
         operation: &Operation,
@@ -223,6 +242,7 @@ impl Api {
             expires: Instant::now() + VALID_FOR,
             report,
             failure: OnceLock::new(),
+            invalidation: self.invalidation.clone(),
         })
     }
 
@@ -236,7 +256,7 @@ impl Api {
             {
                 active.revoke(Failure::RefreshTimeout);
             } else {
-                Failure::RefreshTimeout.record(&self.plan.build_id, None);
+                Failure::RefreshTimeout.record(&self.invalidation, &self.plan.build_id, None);
             }
             return Err(Error::Protection);
         };
@@ -261,7 +281,7 @@ impl Api {
             self.pool.close();
         }
         if state.failure != Some(reason) {
-            reason.record(&self.plan.build_id, previous.as_deref());
+            reason.record(&self.invalidation, &self.plan.build_id, previous.as_deref());
         }
         state.failure = Some(reason);
         Err(Error::Protection)
@@ -293,6 +313,23 @@ fn guard_sql(tables: &mut Vec<String>, collection: bool, read_only_build: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalidation_keeps_the_original_report_or_explicitly_has_none() {
+        let (lines, received) = std::sync::mpsc::sync_channel(2);
+        let emit: Invalidation = Arc::new(move |line| lines.try_send(line).unwrap());
+        Failure::GuardClosed.record(&emit, "build", Some("original"));
+        Failure::RefreshTimeout.record(&emit, "build", None);
+        for (reason, previous) in [("guardClosed", Some("original")), ("refreshTimeout", None)] {
+            let event: serde_json::Value =
+                serde_json::from_str(&received.try_recv().unwrap()).unwrap();
+            assert_eq!(event["kind"], "protectionInvalidated");
+            assert_eq!(event["buildId"], "build");
+            assert_eq!(event["reason"], reason);
+            assert_eq!(event.get("previousVerificationId"), Some(&json!(previous)));
+            assert!(event["observedAtUnixMs"].is_u64());
+        }
+    }
 
     #[test]
     fn only_a_read_only_deployment_uses_the_weaker_lock() {
