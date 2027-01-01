@@ -125,7 +125,7 @@ function clientFacts() {
     references: [{ target: "page", span: { ...span, end: 125 } }],
     coverage: files.map((file, i) => ({ revision, producer: "compiler", file, version: 1,
       status: "checked", referenceCount: 1 - i })),
-    client: { revision, target: "web", entry, application: app, packages: [app, lib],
+    client: { components: [], revision, target: "web", entry, application: app, packages: [app, lib],
       routes: [{ name: "initialRoute", span, declaration }],
       imports: [{ consumerId: app.id, providerId: lib.id, specifier: "lib/web/start", target: declaration.file,
         span: { ...entry, start: 50, end: 65 }, reexport: false }],
@@ -191,4 +191,83 @@ test("单文件更正不能沿用整份入口关联，独立声明仍可查", ()
   const [page, entry] = graph.query({ revision, roots }).results
   assert.deepEqual(page.bindings.map(b => b.kind), ["declaration"])
   assert.equal(entry.kind, "gap")
+})
+
+function componentFacts() {
+  const facts = clientFacts()
+  const { client } = facts
+  const at = (start, end) => ({ file: client.routes[0].declaration.file, start, end })
+  const attribute = { kind: "property", name: "disabled", value: false,
+    span: at(130, 146), nameSpan: at(130, 138), valueSpan: at(140, 145), uncertain: true }
+  const spread = { kind: "spread", span: at(116, 129), valueSpan: at(120, 128), dynamic: false,
+    properties: [{ kind: "property", name: "disabled", value: true,
+      span: at(70, 84), nameSpan: at(70, 78), valueSpan: at(80, 84), overriddenBy: attribute.nameSpan }] }
+  const key = { index: 2, span: at(147, 154), nameSpan: at(147, 150), valueSpan: at(151, 154), uncertain: true }
+  key.previous = [{ index: 0, span: at(85, 92), nameSpan: at(85, 88), valueSpan: at(89, 92), overriddenBy: key.nameSpan }]
+  client.components.push({
+    name: "Control", span: at(105, 190), tagSpan: at(106, 115),
+    origin: { kind: "sdk", importSpan: client.sdk.references[1].span },
+    attributes: [spread, attribute, { kind: "spread", span: at(155, 164), valueSpan: at(159, 163), dynamic: true }],
+    key, children: [{ kind: "text", span: at(165, 165) }, { kind: "expression", span: at(165, 169) }],
+  })
+  return facts
+}
+
+test("组件按原位置关联展开、覆盖、实例键和子项，共用导入只列使用点", () => {
+  const facts = componentFacts()
+  const { client, revision } = facts
+  const [c] = client.components
+  const other = structuredClone(c)
+  other.span = { ...c.span, start: 200, end: 211 }
+  other.tagSpan = { ...c.tagSpan, start: 201, end: 209 }
+  other.attributes = []
+  other.children = []
+  delete other.key
+  client.components.push(other)
+  const graph = new SourceGraph(facts)
+  const query = (span, rev = revision) => graph.query({ revision: rev, roots: [{ span }] }).results[0]
+  const uses = query(c.origin.importSpan).bindings.slice(1)
+  assert.deepEqual(uses.map(b => b.tagSpan), [c.tagSpan, other.tagSpan])
+  assert.ok(uses.every(b => b.kind === "clientComponentUse" && !b.component))
+  const [first] = query(c.tagSpan).bindings
+  assert.deepEqual(first.component, c)
+  for (const span of [c.span, c.attributes[0].valueSpan, c.attributes[0].properties[0].span,
+    c.attributes[1].nameSpan, c.key.previous[0].valueSpan, c.key.nameSpan, c.children[1].span]) {
+    const { bindings } = query(span)
+    assert.equal(bindings.length, 1)
+    assert.equal(bindings[0], first)
+  }
+  c.attributes[1].value = true
+  assert.equal(first.component.attributes[1].value, false)
+  const replacement = clientFacts()
+  replacement.revision = replacement.client.revision = "next"
+  for (const record of replacement.coverage) record.revision = "next"
+  assert(graph.update(revision, replacement))
+  assert.equal(query(c.tagSpan, "next").kind, "gap")
+  assert.equal(query(c.origin.importSpan, "next").bindings.length, 1)
+})
+
+test("同名源码组件按声明反查，拒绝错导入、原文值、串属性覆盖和错位实例键", () => {
+  const facts = componentFacts()
+  const { client, revision } = facts
+  const declaration = client.routes[0].declaration
+  facts.declarations[0].name = client.components[0].name
+  client.components[0].origin = { kind: "source", declaration }
+  const graph = new SourceGraph(facts)
+  const [result] = graph.query({ revision, roots: [{ span: declaration }] }).results
+  assert.equal(result.bindings.at(-1).kind, "clientComponentUse")
+  for (const edit of [
+    c => c.origin.importSpan = client.imports[0].span,
+    c => c.attributes[1].value = "private",
+    c => c.attributes[0].properties[0].overriddenBy = c.key.nameSpan,
+    c => c.attributes[0].properties[0].uncertain = true,
+    c => delete c.attributes[1].uncertain,
+    c => delete c.key.uncertain,
+    c => c.key.index = 1,
+    c => c.children[1].span = c.tagSpan,
+  ]) {
+    const invalid = componentFacts()
+    edit(invalid.client.components[0])
+    assert.throws(() => new SourceGraph(invalid))
+  }
 })
