@@ -8,6 +8,7 @@ import "./rows.test.mjs"
 import "./dialog.test.mjs"
 import "./pages.test.mjs"
 import "./state.test.mjs"
+import "./selection.test.mjs"
 import "./localization.test.mjs"
 import { execFileSync } from "node:child_process"
 import { copyFileSync, cpSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs"
@@ -45,6 +46,7 @@ test("仅用交付声明推导本端页面、导航及 TSX", () => {
     }}))
     writeFileSync(join(dir.path, "check.tsx"), `
 import { application, page, navigate, useState, Page, Text, Button, type Element, t, type Message } from "${sdk}"
+import { RadioGroup, CheckboxGroup } from "${sdk}"
 import { Icon, Image, Input, Switch, Form, FormItem, List, type Resource } from "${sdk}"
 import { type Resource as ForeignResource } from "@nowui/${other}"
 import { PageSection, Row, Column, Expanded, ScrollView, Divider } from "${sdk}"
@@ -134,6 +136,27 @@ const busy = <Switch checked loading onChange={() => {}} />
 const submit = <Input value="" onChange={() => {}} onSubmit={() => {}} />
 // @ts-expect-error 显式 undefined 不能代替省略
 const unset = <Input value="" disabled={undefined} onChange={() => {}} />
+const choices = [{ key: "a", label: "A" }, { key: "b", label: "B" }] as const
+const radio = <RadioGroup options={choices} value="a" onChange={key => {
+  const selected: "a" | "b" = key
+}} />
+const checks = <CheckboxGroup options={choices} value={[]} onChange={keys => {
+  const selected: readonly ("a" | "b")[] = keys
+  // @ts-expect-error 交付的键集只读
+  keys.push("a")
+}} />
+// @ts-expect-error 选中值不能扩大候选范围
+const unknownChoice = <RadioGroup options={choices} value="c" onChange={() => {}} />
+// @ts-expect-error 单选不能传数组
+const many = <RadioGroup options={choices} value={["a"]} onChange={() => {}} />
+// @ts-expect-error 多选不能传单键
+const one = <CheckboxGroup options={choices} value="a" onChange={() => {}} />
+// @ts-expect-error 选择组不使用布尔绑定
+const booleanChoice = <CheckboxGroup options={choices} checked onChange={() => {}} />
+// @ts-expect-error 不接受子项重复绑定
+const duplicateChoice = <RadioGroup options={choices} value="a" onChange={() => {}}>{caption}</RadioGroup>
+// @ts-expect-error 当前选择组只支持独立受控模式
+const noBinding = <CheckboxGroup options={choices} />
 const form = <Form initialValues={{ text: "", enabled: false }} onSubmit={values => {
   const text: string = values.text
   const enabled: boolean = values.enabled
