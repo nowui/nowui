@@ -376,6 +376,10 @@ impl<'a> Usage<'a> {
                 .iter()
                 .map(|item| {
                     let mut source = self.projected_source(op, model, &item.field);
+                    if let Some(rule) = &item.masked {
+                        source["mask"] = json!(rule.mask);
+                        source["nullable"] = json!(self.column(model, &item.field.field).nullable);
+                    }
                     if let Some(via) = &item.field.via {
                         let key = self.column(model, via);
                         let target = self.column(&item.field.model, &item.field.field);
@@ -936,6 +940,9 @@ fn index(plan: &ApiPlan) -> Index {
                         .properties
                         .insert("currencyFieldId", json!(currency.field_id));
                 }
+            }
+            if field.sensitive.is_some() {
+                entry.properties.insert("sensitive", json!(true));
             }
             entry.properties.extend([
                 ("name", json!(field.name)),

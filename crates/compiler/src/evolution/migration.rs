@@ -182,6 +182,16 @@ fn classify(change: &Change) -> Option<(&'static str, bool, &'static str)> {
     };
     Some(match change.aspect {
         "file" | "name" => return None,
+        "sensitive" => (
+            "conversionRequired",
+            true,
+            "保护要求改变须独立核实历史数据、存储和全部读写者，禁止按普通文本迁移或降级。",
+        ),
+        "presence" if after["sensitive"] == true => (
+            "newInTarget",
+            true,
+            "新增受保护字段须先核实存储与用途授权，禁止使用普通文本存储。",
+        ),
         "presence" if after.is_null() => (
             "notInTarget",
             true,
@@ -327,6 +337,9 @@ pub(super) fn plan<'a>(
     let source = Structure::read(previous, old)?;
     let target = Structure::read(next, new)?;
     let mut blockers = Vec::new();
+    if previous.requires_protection() || next.requires_protection() {
+        blockers.push("protectedStorageUnsupported");
+    }
     let basis = evidence.check(previous, &source.digest, &mut blockers);
     if previous.assembly.project.id != next.assembly.project.id
         || previous.assembly.application.id != next.assembly.application.id

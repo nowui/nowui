@@ -366,7 +366,7 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                 name: field.name.clone(),
                 column,
                 kind: field.kind,
-                sensitive: None,
+                sensitive: field.sensitive.clone(),
                 enum_values: field.enum_values.clone(),
                 decimal: field.decimal.clone(),
                 references: field.references.clone(),
