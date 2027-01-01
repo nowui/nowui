@@ -178,6 +178,15 @@ uint32_t nowui_input_index(const NowuiProducer *, NowuiTarget target,
     const uint8_t *page, uint32_t page_length,
     NowuiInputIndex *out, uint32_t index_size);
 
+#ifdef __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__
+/* 仅 iOS 原生输入页。区间及借用规则同上，SceneHost 在主线程直接持有
+ * 原窗口与控制器，挂载、回显时另核原 Scene、控件与当前安装。 */
+uint32_t nowui_scene_input_index(const NowuiInstallation *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length,
+    NowuiInputIndex *out, uint32_t index_size);
+#endif
+
 /* 仅 macOS 已核的状态单页。每展示独占，一次一帧，创建线程串行调用。
  * Frame 初次清零。指针只借到返回，须对齐、有效且互不重叠。每步核原窗当前安装与展示。
  * size 是 sizeof(NowuiStateFrame)。换安装、换展示须关闭。先 close 再 release，
