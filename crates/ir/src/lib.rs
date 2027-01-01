@@ -30,7 +30,7 @@ pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
     invalid_predicate_span,
 };
-pub use protection::{Mask, Masked, Sensitive};
+pub use protection::{Mask, Masked, ProtectedInput, Sensitive};
 pub use relation::Relation;
 use serde::{Deserialize, Serialize};
 pub use writes::{
@@ -532,6 +532,13 @@ pub struct Command {
     pub min_items: u32,
     pub max_items: u32,
     pub set: Vec<Assignment>,
+    /// 按 set 顺序只记录受保护原列的输入，普通赋值不占位置。
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "protection::inputs"
+    )]
+    pub protected_inputs: Vec<ProtectedInput>,
     pub key: Assignment,
     pub version: Assignment,
     /// 与主键、旧版本同时匹配的原行状态。只用于筛选，不占请求字段。

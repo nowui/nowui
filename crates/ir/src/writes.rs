@@ -35,19 +35,31 @@ fn invalid_input_span(item: &Assignment) -> Option<&SourceSpan> {
 }
 
 impl Command {
-    /// 三项比较允许换序，必须分别位于本次 set 之后、execute 之前。
+    /// 各项比较允许换序，须分别位于本次 set 之后、execute 之前。
     pub fn invalid_precondition_span<'a>(
         &'a self,
         declaration: &'a SourceSpan,
         execute: &'a SourceSpan,
     ) -> Option<&'a SourceSpan> {
-        let state = self.precondition.as_deref()?;
-        let mut guards = [&self.key.span, &self.version.span, &state.span];
-        guards.sort_by_key(|span| span.start);
+        self.precondition.as_ref()?;
+        self.invalid_update_span(declaration, execute)
+    }
+
+    pub(super) fn invalid_update_span<'a>(
+        &'a self,
+        declaration: &'a SourceSpan,
+        execute: &'a SourceSpan,
+    ) -> Option<&'a SourceSpan> {
+        let mut guards = [
+            Some(&self.key.span),
+            Some(&self.version.span),
+            self.precondition.as_ref().map(|state| &state.span),
+        ];
+        guards.sort_by_key(|span| span.map(|s| s.start));
         let sites = [declaration, &self.span]
             .into_iter()
             .chain(self.set.iter().map(|item| &item.span))
-            .chain(guards)
+            .chain(guards.into_iter().flatten())
             .chain([execute]);
         if let Some(span) = invalid_sequence(sites) {
             return Some(span);
@@ -60,6 +72,7 @@ impl Command {
         {
             return Some(span);
         }
+        let state = self.precondition.as_deref()?;
         let field = &state.field.span;
         if field.file != state.span.file
             || field.start != state.span.start
