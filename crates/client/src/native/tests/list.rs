@@ -96,7 +96,7 @@ fn list_lengths_and_keys_are_verified_from_the_block() {
 
 #[test]
 fn maximum_list_charges_every_byte_and_key_slice() {
-    let keys: Vec<_> = (0..509).map(|i| i.to_string()).collect();
+    let keys: Vec<_> = (0..509).rev().map(|i| format!("{i:090}")).collect();
     let text = "x".repeat(MAX.text_bytes - keys.iter().map(String::len).sum::<usize>());
     let mut rows: Vec<_> = keys.iter().map(|s| (s.as_str(), "")).collect();
     rows[0].1 = &text;
@@ -133,6 +133,31 @@ fn maximum_list_charges_every_byte_and_key_slice() {
         h.limits = limits;
         assert!(verify(&h, h.target, &blocks).is_err());
     }
+    // 逆序长前缀中，最后一行冒用较早的一项，仍须定位到当前行。
+    rows[508].0 = &keys[499];
+    let error = encode(&page(&rows)).unwrap_err();
+    assert_eq!(
+        (error.reason, error.reference),
+        (Reason::Encoding, Some(512))
+    );
+    rows[508].0 = &keys[508];
+    let mut duplicate = bytes.clone();
+    duplicate[bytes.len() - 3] = b'9';
+    h.limits = MAX;
+    let error = verify(
+        &h,
+        h.target,
+        &[Block {
+            bytes: &duplicate,
+            references: &refs,
+        }],
+    )
+    .unwrap_err();
+    assert_eq!(
+        (error.reason, error.reference),
+        (Reason::Encoding, Some(512))
+    );
+
     rows[1].1 = "x";
     assert_eq!(encode(&page(&rows)).unwrap_err().reason, Reason::Budget);
     rows[1].1 = "";

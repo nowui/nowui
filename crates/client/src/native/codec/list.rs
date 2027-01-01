@@ -5,6 +5,18 @@ use super::*;
 pub(super) const LIST: u8 = 20;
 const LINE: u8 = 21;
 
+// 只排序临时键切片，行引用与正文仍按输入顺序读写。
+fn insert_key<'a>(keys: &mut Vec<&'a str>, key: &'a str) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    let Err(index) = keys.binary_search(&key) else {
+        return false;
+    };
+    keys.insert(index, key);
+    true
+}
+
 impl Writer<'_> {
     pub(super) fn list(&mut self, list: &List) -> Result<()> {
         self.op(LIST, list.reference)?;
@@ -16,9 +28,10 @@ impl Writer<'_> {
         }
         self.count(list.rows.len())?;
         let mut remaining = MAX.text_bytes;
-        for (i, row) in list.rows.iter().enumerate() {
+        let mut keys = Vec::with_capacity(list.rows.len());
+        for row in &list.rows {
             self.op(LINE, row.reference)?;
-            if row.key.is_empty() || list.rows[..i].iter().any(|prev| prev.key == row.key) {
+            if !insert_key(&mut keys, &row.key) {
                 return Err(self.fail(E::Encoding));
             }
             for value in [&row.key, &row.text] {
@@ -67,10 +80,9 @@ impl<'a> Reader<'a> {
             self.expect(LINE)?;
             self.require(&mut required.text, host.capabilities.text)?;
             let key = self.utf8(&mut remaining)?;
-            if key.is_empty() || keys.contains(&key) {
+            if !insert_key(&mut keys, key) {
                 return Err(self.fail(E::Encoding));
             }
-            keys.push(key);
             let text = self.utf8(&mut remaining)?;
             if view.is_some() {
                 rows.push(ListRow {
