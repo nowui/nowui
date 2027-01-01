@@ -1,0 +1,112 @@
+import type { ClientFacts, Declaration, SourceSpan } from "@nowui/compiler"
+import { moduleFile } from "./assembly.js"
+import { flag, permanentId, text } from "./evidence.js"
+import { spanKey } from "./locations.js"
+
+type Context = {
+  applicationId: string
+  entry: SourceSpan
+  target: ClientFacts["target"]
+  sdk: Omit<ClientFacts["sdk"], "references" | "jsxFiles">
+}
+export type ClientBinding = Context & (
+  | { kind: "clientEntry" }
+  | { kind: "clientRoute"; route: ClientFacts["routes"][number] }
+  | { kind: "clientImport"; site: ClientFacts["imports"][number] }
+  | { kind: "clientSdk"; consumerId: string; span: SourceSpan; reexport: boolean }
+)
+
+function check(value: unknown): asserts value {
+  if (!value) throw new Error("客户端来源与本次入口、依赖或声明不符")
+}
+
+// 只有编译器掌握实际解析及声明字节。这里按同一快照核对关联，不按包名猜测类型或运行状态。
+export function clientSites(client: ClientFacts, revision: string, checked: (file: string) => boolean,
+  resolve: (span: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[]) {
+  const { target, entry, application, sdk } = client
+  check(client.revision === revision && (target === "web" || target === "app") &&
+    entry.file === "src/main.tsx" && application.manifest === "package.json")
+  check(sdk.name === "@nowui/" + target && sdk.jsxImportSource === sdk.name &&
+    sdk.jsxRuntime === sdk.name + "/jsx-runtime" && typeof sdk.abi === "string" && /^[a-f0-9]{64}$/.test(sdk.abi) &&
+    sdk.declaration !== sdk.jsxDeclaration && sdk.references.length)
+  for (const path of [sdk.declaration, sdk.jsxDeclaration]) {
+    check(moduleFile("package.json", path).endsWith(".d.ts"))
+  }
+  const copy = ({ file, start, end }: SourceSpan) => Object.freeze({ file, start, end })
+  const context = { applicationId: application.id, entry: copy(entry), target, sdk: Object.freeze({
+    name: sdk.name, version: text(sdk.version), abi: sdk.abi, declaration: sdk.declaration,
+    jsxImportSource: sdk.jsxImportSource, jsxRuntime: sdk.jsxRuntime, jsxDeclaration: sdk.jsxDeclaration,
+  }) }
+  const sites = new Map<string, ClientBinding[]>()
+  function add(span: SourceSpan, site: ClientBinding) {
+    const key = spanKey(span)
+    check(checked(span.file))
+    const rows = sites.get(key) ?? []
+    check(!rows.length || site.kind === "clientRoute" && spanKey(site.route.declaration) === key &&
+      rows.every(row => row.kind === "clientRoute" && spanKey(row.route.declaration) === key))
+    rows.push(Object.freeze(site))
+    sites.set(key, rows)
+  }
+  const packages = new Map(client.packages.map(p => [p.id, p]))
+  const root = packages.get(application.id)
+  check(packages.size === client.packages.length && root?.manifest === application.manifest &&
+    root.name === application.name && root.version === application.version)
+  const edges = new Map<string, string[]>()
+  const owners = new Map([[entry.file, application.id]])
+  for (const item of client.imports) {
+    const { consumerId, providerId, specifier, target: file, span, reexport } = item
+    const provider = packages.get(providerId)
+    check(provider && checked(file) && (!owners.has(file) || owners.get(file) === providerId))
+    const consumer = packages.get(consumerId)
+    check(consumer)
+    const shared = moduleFile(consumer.manifest, span.file).startsWith("shared/")
+    const partition = moduleFile(provider.manifest, file).split("/")[0]
+    if (provider !== root) check(partition === "shared" || !shared && partition === target)
+    if (consumerId === providerId) {
+      check(/^\.{1,2}\//.test(specifier) && !/[\\:\p{Cc}]/u.test(specifier))
+    } else {
+      check(provider !== root && specifier.startsWith(provider.name + "/" + partition))
+      const path = moduleFile("package.json", specifier.slice(provider.name.length + 1))
+      check(path.split("/")[0] === partition)
+    }
+    const children = edges.get(span.file) ?? []
+    children.push(file)
+    edges.set(span.file, children)
+    owners.set(file, providerId)
+    add(span, { ...context, kind: "clientImport", site: Object.freeze({
+      consumerId, providerId, specifier, target: file, reexport: flag(reexport), span: copy(span),
+    }) })
+  }
+  for (const { consumerId, span } of client.imports) check(owners.get(span.file) === consumerId)
+  // 仅接入口可达的实际导入。不能把同版但未选中的另一组文件并入本端。
+  const selected = new Set([entry.file])
+  for (const file of selected) for (const child of edges.get(file) ?? []) selected.add(child)
+  check(selected.size === owners.size && new Set(owners.values()).size === packages.size)
+  for (const p of packages.values()) check(permanentId.test(p.id))
+  const jsx = new Set(sdk.jsxFiles)
+  check(jsx.size === sdk.jsxFiles.length && jsx.has(entry.file))
+  for (const file of jsx) check(owners.has(file))
+  for (const file of selected) check(file.endsWith(".tsx") === jsx.has(file))
+  for (const { consumerId, span, reexport } of sdk.references) {
+    const owner = packages.get(consumerId)
+    check(owner && owners.get(span.file) === consumerId &&
+      !moduleFile(owner.manifest, span.file).startsWith("shared/"))
+    add(span, { ...context, kind: "clientSdk", consumerId, span: copy(span), reexport: flag(reexport) })
+  }
+  add(entry, { ...context, kind: "clientEntry" })
+  const names = new Set<string>()
+  for (const { name, span, declaration } of client.routes) {
+    check((name === "initialRoute" || name === "loginRoute") && !names.has(name))
+    names.add(name)
+    const page = resolve(declaration)
+    check(page && owners.has(declaration.file) && span.file === entry.file &&
+      entry.start < span.start && span.end < entry.end &&
+      uses(page.id).some(ref => ref.file === span.file && ref.start === span.start && ref.end < span.end))
+    const route = Object.freeze({ name, span: copy(span), declaration: copy(declaration) })
+    const site = { ...context, kind: "clientRoute" as const, route }
+    add(span, site)
+    add(declaration, site)
+  }
+  check(names.has("initialRoute"))
+  return sites
+}

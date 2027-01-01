@@ -1,3 +1,4 @@
+import { clientSites, type ClientBinding } from "./client.js"
 import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
 import { count, text } from "./evidence.js"
 import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "@nowui/compiler"
@@ -11,7 +12,7 @@ export interface SourceQuery {
   roots: readonly SourceRoot[]
 }
 
-export type Binding =
+export type Binding = ClientBinding
   | { kind: "declaration" | "reference"; declaration: Declaration }
   | { kind: "missing-declaration"; target: string }
 
@@ -158,14 +159,21 @@ function buildIndex(facts: SourceFacts) {
     }
   }
   for (const entry of byId.values()) arrange(entry, files)
-  return { revision, byId, declarations, files, pending }
+  const client = facts.client && clientSites(facts.client, revision,
+    file => files.get(file)?.scope.status === "checked",
+    span => {
+      const site = declarations.get(spanKey(span))?.[0]
+      return site?.kind === "declaration" ? site.declaration : undefined
+    },
+    id => byId.get(id)?.references ?? [])
+  return { revision, byId, declarations, files, pending, client }
 }
 
 type Index = ReturnType<typeof buildIndex>
 
 /** 同一源码只接收原生产方明确替代一个文件的引用，不允许趁机改写声明。 */
 function correct(index: Index, facts: SourceFacts) {
-  if (facts.declarations.length || facts.coverage?.length !== 1) return false
+  if (facts.client || facts.declarations.length || facts.coverage?.length !== 1) return false
   const change = copyCoverage(facts.coverage[0]!, index.revision)
   const file = change.file
   const old = index.files.get(file)
@@ -174,6 +182,7 @@ function correct(index: Index, facts: SourceFacts) {
   }
   const { targets, published } = partition(file, facts.references, index.byId, change)
   // 先校验完整个输入。同步切换正反向关系，保留同一声明在其他文件的引用。
+  index.client = undefined
   index.files.set(file, published)
   if (change.status === "pending") index.pending.add(file)
   else index.pending.delete(file)
@@ -232,7 +241,8 @@ export class SourceGraph {
 
       const key = spanKey(root.span)
       const file = index.files.get(root.span.file)
-      const bindings = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? [])]
+      const bindings = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? []),
+        ...(index.client?.get(key) ?? [])]
       const result = page(bindings, root.offset, [revision, "bindings", key, file?.report, bindings])
       if (!result) return stale
       if (file?.scope.status === "pending") return { kind: "gap", reason: "coverage-pending" }
