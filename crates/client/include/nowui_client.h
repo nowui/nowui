@@ -71,6 +71,10 @@ uint32_t nowui_detach(NowuiConsumer *);
  * 逐件核对直至 remaining 为零。宿主释放控件后方可销毁生产端。 */
 uint32_t nowui_destroy(NowuiProducer *);
 
+/* 任意线程同步核验 27 字节 YYYY-MM-DDTHH:mm:ss.ffffffZ，不留引用。
+ * 长度或内容不符返回 NOWUI_ENCODING。业务瞬时值与消息的 micros 独立。 */
+uint32_t nowui_check_instant(const uint8_t *data, uint32_t length);
+
 /* 任意线程同步查询，不留引用。输入为 UTF-8，选区为有方向的 UTF-16
  * 位置，输出为原串字节偏移。只核标量边界，字素与组字由宿主判断。 */
 uint32_t nowui_selection(uint32_t version, const uint8_t *data, uint32_t length,

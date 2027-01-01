@@ -286,6 +286,19 @@ unsafe extern "C" fn nowui_destroy(p: *mut Producer) -> u32 {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn nowui_check_instant(data: *const u8, length: u32) -> u32 {
+    boundary(|| {
+        if length != 27 {
+            return Err(Status::Encoding);
+        }
+        let text =
+            std::str::from_utf8(unsafe { input(data, length)? }).map_err(|_| Status::Encoding)?;
+        crate::calendar::instant(text).ok_or(Status::Encoding)?;
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn nowui_selection(
     version: u32,
     data: *const u8,
