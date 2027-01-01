@@ -1,29 +1,36 @@
 import { authorizeCall, waitForHost, type Authorize, type Context, type Ticket } from "./authorization.js"
 import type { Call } from "./client.js"
 import { prepareSubmission, type Batch, type Encoders } from "./submit.js"
+import { commandErrors } from "./error-codes.js"
 import { data, key, plain } from "./wire.js"
 
 // 仅在内部装配。核对类型不随用户、端、构建或原键变化。
-type ReceiptType = Readonly<{ providerApplicationId: string, operationId: string }>
-type Update = {
-  kind: "command", operationId: string, recovery: "receipt",
+export type ReceiptType = Readonly<{ providerApplicationId: string, operationId: string }>
+export type Update = {
+  kind: "command", operationId: string, recovery: "receipt", errors: readonly string[],
   input: Batch & { kind: "batchUpdate" }, output: { kind: "void" }
 }
-type History = Readonly<{
-  domain: string, subject: string, appointment: string, scope: string, revision: string,
-  actionId: string, normalization: string
+export type ServiceHistory = Readonly<{
+  domain: string, environment: string, targetDigest: string, epoch: string, normalization: 1
+}>
+export type Installation = Readonly<{ context: Context, command: Update, service: ServiceHistory }>
+type History = ServiceHistory & Readonly<{
+  subject: string, appointment: string, scope: string, revision: string,
+  actionId: string
 }>
 type Registration = Readonly<Context & History & { operationId: string, intentId: string, digest: string }>
-type State = "committed" | "accepted" | "terminated" | "sealed" | "missing" | "unknown"
+type State = "committed" | "accepted" | "started" | "terminated" | "sealed" | "missing" | "unknown"
 
 // 宿主核实服务证明与完整登记相符后才可回传原对象。终态须独立留存，迟到也不覆盖旧终态。
-type Proof = Readonly<{ record: Registration, state: State, retained: boolean }>
+type Proof = Readonly<{ record: Registration, state: State, retained: boolean, code?: string }>
 type Authority = {
   authorizeCheck: (type: ReceiptType, ticket: Ticket) => ReturnType<Authorize>
   // 当前会话须独立获准访问本次动作的原任职、资源范围及历史修订。
   history: (ticket: Ticket) => History
 }
 type Reader = Authority & {
+  // 封存不属于普通核对五态，须重新核验受限资格与独立持久结论。
+  confirmSeal?: (ticket: Ticket, record: Registration, proof: Proof) => boolean
   restore: (ticket: Ticket) => Promise<Registration | undefined>
   lookup: (ticket: Ticket, record: Registration) => Promise<Proof>
 }
@@ -47,17 +54,28 @@ function receiptType(context: Context, command: Update) {
   return Object.freeze({ providerApplicationId: context.providerApplicationId, operationId: command.operationId })
 }
 
-function binding(context: Context, type: ReceiptType, host: Authority) {
+export function validHistory(history: ServiceHistory) {
+  return history.normalization === 1 && typeof history.domain === "string" && !!history.domain &&
+    typeof history.environment === "string" && !!history.environment &&
+    typeof history.targetDigest === "string" && /^[0-9a-f]{64}$/.test(history.targetDigest) &&
+    typeof history.epoch === "string" && history.epoch !== "00000000-0000-0000-0000-000000000000" &&
+    key(history.epoch, "epoch") === history.epoch
+}
+
+function binding({ context, service }: Installation, type: ReceiptType, host: Authority) {
   const access = authorizeCall(context, type.operationId, ticket => host.authorizeCheck(type, ticket))
   if (!access) return
   try {
-    const { domain, subject, appointment, scope, revision, actionId, normalization } = host.history(access.ticket)
+    const history = host.history(access.ticket)
+    if (!validHistory(history) || history.domain !== service.domain || history.environment !== service.environment ||
+        history.targetDigest !== service.targetDigest || history.epoch !== service.epoch ||
+        history.normalization !== service.normalization) return
+    const { domain, environment, targetDigest, epoch, normalization, subject, appointment, scope, revision, actionId } = history
     const { providerApplicationId, consumerProjectId, target, buildId, candidateId } = context
     const owner = { providerApplicationId, consumerProjectId, target, buildId, candidateId,
-      operationId: type.operationId, domain, subject, appointment, scope,
-      revision, actionId, normalization }
+      operationId: type.operationId, domain, environment, targetDigest, epoch, subject, appointment, scope, revision, actionId }
     if (Object.values(owner).some(value => typeof value !== "string" || !value) || !access.active()) return
-    return { ...access, owner }
+    return { ...access, owner: { ...owner, normalization } }
   } catch {
     return
   }
@@ -69,7 +87,8 @@ function confirmed(proof: Proof, record: Registration) {
   const state = data(proof, "state", "proof")
   const retained = Object.getOwnPropertyDescriptor(proof, "retained")?.value === true
   switch (state) {
-    case "accepted": return "accepted"
+    case "accepted":
+    case "started": return state
     case "terminated":
     case "sealed": return retained ? state : "unknown"
     case "committed": return retained ? "committed" : "commitNotStored"
@@ -78,12 +97,13 @@ function confirmed(proof: Proof, record: Registration) {
 }
 
 // 仅用于原命令的首次调用。登记和提交同时需要命令资格与独立核对资格。
-export function receiptUpdate(context: Context, command: Update, host: Writer, encoders: Encoders = {}): Call {
+export function receiptUpdate(installed: Installation, host: Writer, encoders: Encoders = {}): Call {
+  const { context, command } = installed
   const type = receiptType(context, command)
   if ([host.authorize, host.authorizeCheck, host.history, host.digest, host.register, host.submit]
     .some(method => typeof method !== "function")) throw new TypeError("缺少可信回执宿主")
   return async (input, failure) => {
-    const check = binding(context, type, host)
+    const check = binding(installed, type, host)
     if (!check) throw failure("FORBIDDEN")
     const write = authorizeCall(context, type.operationId, host.authorize)
     if (!write) throw failure("FORBIDDEN")
@@ -104,26 +124,35 @@ export function receiptUpdate(context: Context, command: Update, host: Writer, e
     if (!active()) throw failure("FORBIDDEN")
     if (saved === "existing") throw failure("COMMIT_UNKNOWN")
     if (saved !== record) throw failure("EXECUTION_FAILED")
-    let state
+    let state, proof
     try {
-      state = confirmed(await waitForHost(host.submit(tickets, record, intent.body), signal), record)
+      proof = await waitForHost(host.submit(tickets, record, intent.body), signal)
+      state = confirmed(proof, record)
     } catch {
       throw failure("COMMIT_UNKNOWN")
     }
     if (state === "commitNotStored" || (state === "committed" && !active())) {
       throw failure("EXECUTION_FAILED", "committed")
     }
+    if (state === "terminated") {
+      if (!active()) throw failure("FORBIDDEN")
+      const code = Object.getOwnPropertyDescriptor(proof, "code")?.value
+      if (typeof code === "string" && code !== "COMMIT_UNKNOWN" &&
+          Object.hasOwn(commandErrors, code) && command.errors.includes(code)) throw failure(code)
+      throw failure("EXECUTION_FAILED")
+    }
     if (state !== "committed") throw failure("COMMIT_UNKNOWN")
   }
 }
 
 // 由框架恢复原动作。核对宿主没有登记、分配新键、编码输入或发送命令的能力。
-export function receiptCheck(context: Context, command: Update, host: Reader) {
+export function receiptCheck(installed: Installation, host: Reader) {
+  const { context, command } = installed
   const type = receiptType(context, command)
   if ([host.authorizeCheck, host.history, host.restore, host.lookup]
     .some(method => typeof method !== "function")) throw new TypeError("缺少原键核对宿主")
   return async () => {
-    const access = binding(context, type, host)
+    const access = binding(installed, type, host)
     if (!access) return "denied"
     const { ticket, signal, owner, active } = access
     try {
@@ -137,12 +166,15 @@ export function receiptCheck(context: Context, command: Update, host: Reader) {
       key(data(record, "intentId", "record"), "intentId")
       for (const field of Object.keys(owner) as (keyof typeof owner)[]) {
         if (data(record, field, "record") !== owner[field]) {
-          return field === "buildId" || field === "candidateId" || field === "normalization" ? "incompatible" : "denied"
+          return field === "buildId" || field === "candidateId" || field === "normalization" ||
+            field === "targetDigest" || field === "epoch" ? "incompatible" : "denied"
         }
       }
       if (!active()) return "denied"
       const proof = await waitForHost(host.lookup(ticket, record), signal)
       const state = confirmed(proof, record)
+      if (!active()) return "denied"
+      if (state === "sealed" && host.confirmSeal?.(ticket, record, proof) !== true) return "unknown"
       return active() ? state : "denied"
     } catch {
       return active() ? "unknown" : "denied"

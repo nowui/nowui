@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { createClient } from "../dist/client.js"
 import { receiptCheck, receiptUpdate } from "../dist/receipt.js"
+import { commandErrors } from "../dist/error-codes.js"
 import { commands } from "../dist/submit.js"
 
 const context = Object.freeze({
@@ -9,7 +10,7 @@ const context = Object.freeze({
   buildId: "build", candidateId: "candidate"
 })
 const command = {
-  kind: "command", operationId: "update", recovery: "receipt", output: { kind: "void" },
+  kind: "command", operationId: "update", recovery: "receipt", errors: Object.keys(commandErrors), output: { kind: "void" },
   input: { kind: "batchUpdate", name: "items", minItems: 1, maxItems: 100, fields: [
     { name: "id" }, { name: "version" }, { name: "value", kind: "integer", nullable: true, optional: true }
   ] }
@@ -17,9 +18,12 @@ const command = {
 const input = { items: [2, 1].map(i => ({
   id: "00000000-0000-4000-8000-00000000000" + i, version: 9007199254740993n, value: i === 1 ? 0 : null
 })) }
+const service = { domain: "domain", environment: "test", targetDigest: "a".repeat(64),
+  epoch: "12345678-1234-4000-8000-000000000001", normalization: 1 }
+const installed = { context, command, service }
 const history = {
-  domain: "domain", subject: "subject", appointment: "appointment", scope: "scope",
-  revision: "original", actionId: "action", normalization: "v1"
+  ...service, subject: "subject", appointment: "appointment", scope: "scope",
+  revision: "original", actionId: "action"
 }
 
 function fixture() {
@@ -65,7 +69,7 @@ function fixture() {
       return { record, state: "committed", retained: true }
     }
   }
-  const update = client.operation(receiptUpdate(context, command, writer))
+  const update = client.operation(receiptUpdate(installed, writer))
   return { writer, reader, events, epoch, send: value => client.request(update, value) }
 }
 
@@ -73,7 +77,7 @@ test("只允许无输出回执更新进入内部通道，普通提交不能代�
   const { writer } = fixture()
   for (const patch of [{ recovery: null }, { kind: "query" }, { authentication: true },
     { input: { kind: "batchDelete" } }, { output: { kind: "list" } }]) {
-    assert.throws(() => receiptUpdate(context, { ...command, ...patch }, writer), TypeError)
+    assert.throws(() => receiptUpdate({ ...installed, command: { ...command, ...patch } }, writer), TypeError)
   }
   const client = createClient()
   const update = client.operation(commands(context, writer)(command))
@@ -108,7 +112,7 @@ test("同动作并发登记只提交一次，保留原序，重启仅凭最小�
   const { intentId, ...registered } = await reader.restore()
   assert.match(intentId, /^[0-9a-f-]{36}$/)
   assert.deepEqual(registered, { ...context, ...history, operationId: "update", digest: "protected-digest" })
-  assert.equal(await receiptCheck(context, command, reader)(), "committed")
+  assert.equal(await receiptCheck(installed, reader)(), "committed")
   assert.equal(events.at(-1), "lookup")
 })
 
@@ -117,8 +121,8 @@ test("失联、查无、受理中和终态独立核对，回执错配不交付�
   let original
   writer.submit = async (_, record) => { original = record; throw Error() }
   await assert.rejects(send(input), { code: "COMMIT_UNKNOWN" })
-  const check = receiptCheck(context, command, reader)
-  for (const state of ["missing", "unknown", "accepted", "sealed", "terminated", "committed"]) {
+  const check = receiptCheck(installed, reader)
+  for (const state of ["missing", "unknown", "accepted", "started", "terminated", "committed"]) {
     reader.lookup = async (_, record) => {
       assert.deepEqual(record, original)
       return { record, state, retained: true }
@@ -138,15 +142,15 @@ test("原登记的主体、范围、目标和合同必须同版，等待时撤�
   const record = await reader.restore()
   for (const field of [...Object.keys(context), ...Object.keys(history), "operationId"]) {
     reader.restore = async () => Object.freeze({ ...record, [field]: "changed" })
-    const incompatible = ["buildId", "candidateId", "normalization"].includes(field)
-    assert.equal(await receiptCheck(context, command, reader)(), incompatible ? "incompatible" : "denied")
+    const incompatible = ["buildId", "candidateId", "normalization", "epoch", "targetDigest"].includes(field)
+    assert.equal(await receiptCheck(installed, reader)(), incompatible ? "incompatible" : "denied")
   }
   assert.equal(events.includes("lookup"), false)
   reader.restore = async () => record
   const pending = Promise.withResolvers()
   const started = Promise.withResolvers()
   reader.lookup = async () => { started.resolve(); return pending.promise }
-  const result = receiptCheck(context, command, reader)()
+  const result = receiptCheck(installed, reader)()
   await started.promise
   epoch.abort()
   assert.equal(await result, "denied")
@@ -161,11 +165,11 @@ test("不能把终态留存失败当作已交付，也不抹去确认提交的�
 
 test("缺登记或核对能力不能装配，缺原键或混入额外内容不得调用核对服务", async () => {
   const { writer, reader, send, events } = fixture()
-  assert.throws(() => receiptUpdate(context, command, { ...writer, register: undefined }), TypeError)
-  assert.throws(() => receiptCheck(context, command, { ...reader, lookup: undefined }), TypeError)
+  assert.throws(() => receiptUpdate(installed, { ...writer, register: undefined }), TypeError)
+  assert.throws(() => receiptCheck(installed, { ...reader, lookup: undefined }), TypeError)
   await send(input)
   const original = await reader.restore()
-  const check = receiptCheck(context, command, reader)
+  const check = receiptCheck(installed, reader)
   for (const value of [undefined, { ...original, intentId: "" }, { ...original, extra: true }]) {
     reader.restore = async () => Object.freeze(value)
     assert.equal(await check(), "unknown")
@@ -174,14 +178,67 @@ test("缺登记或核对能力不能装配，缺原键或混入额外内容不�
 })
 
 test("无服务证明的候选不可进入普通生成器", async () => {
-  const { candidate } = await import("../dist/candidate.js")
+  const { candidate, receiptCandidate } = await import("../dist/candidate.js")
   const { createHash, randomUUID } = await import("node:crypto")
-  const { commandErrors } = await import("../dist/error-codes.js")
+  const fields = [
+    { name: "id", kind: "uuid", nullable: false, optional: false },
+    { name: "version", kind: "version", nullable: false, optional: false },
+    { name: "value", kind: "integer", min: 0, nullable: true, optional: true }
+  ]
   const source = {
     formatVersion: 1, candidateId: "", providerApplicationId: randomUUID(), consumerProjectId: randomUUID(),
     target: "web", buildId: "0".repeat(64), maxRequestBytes: 262144, maxResponseBytes: 262144,
-    operations: [{ ...command, operationId: randomUUID(), name: "update", errors: Object.keys(commandErrors) }]
+    operations: [{ ...command, input: { ...command.input, fields }, operationId: randomUUID(), name: "update" }]
   }
   source.candidateId = createHash("sha256").update(JSON.stringify(source)).digest("hex")
-  assert.throws(() => candidate(JSON.stringify(source)), /不支持承诺恢复的命令/)
+  const bytes = JSON.stringify(source)
+  assert.throws(() => candidate(bytes), /不支持承诺恢复的命令/)
+  const approval = { approve: c => c, approveCheck: (_, type) => type, history: () => service }
+  for (const name of Object.keys(approval)) {
+    assert.throws(() => receiptCandidate(bytes, { ...approval, [name]: () => undefined }))
+  }
+  const accepted = receiptCandidate(bytes, approval)
+  assert.equal(accepted.installation(source.operations[0].operationId).command.recovery, "receipt")
+  assert.equal(accepted.installation(randomUUID()), undefined)
+})
+
+test("原登记终止只交付本操作确有的错误，未持久确认或归属不符保留未知", async () => {
+  for (const [code, expected] of [["CONFLICT", "CONFLICT"], ["FORBIDDEN", "FORBIDDEN"],
+    ["COMMIT_UNKNOWN", "EXECUTION_FAILED"], ["UNDECLARED", "EXECUTION_FAILED"], [undefined, "EXECUTION_FAILED"]]) {
+    const { send, writer } = fixture()
+    writer.submit = async (_, record) => ({ record, code, state: "terminated", retained: true })
+    await assert.rejects(send(input), { code: expected })
+  }
+  for (const retained of [true, false]) {
+    const { send, writer } = fixture()
+    writer.submit = async (_, record) => ({
+      record: retained ? { ...record } : record, code: "CONFLICT", state: "terminated", retained
+    })
+    await assert.rejects(send(input), { code: "COMMIT_UNKNOWN" })
+  }
+})
+
+test("封存须有独立确认，普通核对不能据此认定未执行", async () => {
+  const { send, reader } = fixture()
+  await send(input)
+  const check = receiptCheck(installed, reader)
+  reader.lookup = async (_, record) => ({ record, state: "sealed", retained: true })
+  assert.equal(await check(), "unknown")
+  reader.confirmSeal = (_, record, proof) => record === proof.record
+  assert.equal(await check(), "sealed")
+  reader.lookup = async (_, record) => ({ record, state: "sealed", retained: false })
+  assert.equal(await check(), "unknown")
+})
+
+test("安装批准不能替代每次历史核准，目标库或历史切换后拒绝调用", async () => {
+  const { send, writer, reader, events } = fixture()
+  await send(input)
+  for (const change of [{ epoch: "00000000-0000-0000-0000-000000000000" },
+    { epoch: crypto.randomUUID() }, { normalization: 2 }, { domain: "other" }, { environment: "other" },
+    { targetDigest: "b".repeat(64) }]) {
+    reader.history = writer.history = () => ({ ...history, ...change })
+    await assert.rejects(send(input), { code: "FORBIDDEN" })
+    assert.equal(await receiptCheck(installed, reader)(), "denied")
+  }
+  assert.deepEqual(events, ["digest", "register", "submit"])
 })

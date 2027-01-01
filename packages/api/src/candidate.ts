@@ -4,6 +4,7 @@ import type { Column, CursorPage, CursorResult, Field, Filter, Input, Output, Pa
 import { commandErrors, isDeclaredError } from "./error-codes.js"
 import { maxBytes, parseBody } from "./json.js"
 import type { Batch, CommandInput, Result } from "./submit.js"
+import { validHistory, type Installation, type ReceiptType, type ServiceHistory } from "./receipt.js"
 import { integer, isText, queryErrors } from "./wire.js"
 
 export const calendarNames = {
@@ -333,9 +334,17 @@ function operationOf(value: unknown) {
   if (value.kind === "command") {
     check(codes.length === known.length, "命令错误合同不符")
     exact(value, ...properties, "recovery")
-    check(value.recovery === null, "不支持承诺恢复的命令")
+    check(value.recovery === null || value.recovery === "receipt", "不支持承诺恢复的命令")
     const input = commandInput(value.input)
-    return { operationId, name, kind: "command" as const, input, output: resultOf(value.output, input), errors: known }
+    const output = resultOf(value.output, input)
+    if (value.recovery === "receipt") {
+      check(input.kind === "batchUpdate" && output.kind === "void" &&
+        input.fields.every(field => field.kind !== "currency" && !(field.kind === "decimal" && field.currency)),
+        "回执只支持不含币种的无输出更新")
+      return { operationId, name, kind: "command" as const, recovery: "receipt" as const,
+        input: { ...input, kind: input.kind }, output, errors: known }
+    }
+    return { operationId, name, kind: "command" as const, input, output, errors: known }
   }
   exact(value, ...properties)
   check(value.kind === "query", "操作类型无效")
@@ -350,7 +359,7 @@ function operationOf(value: unknown) {
   return { ...query, errors: known }
 }
 
-export function candidate(source: string) {
+function parseCandidate(source: string) {
   const value = parseBody(source)
   object(value)
   exact(value, "formatVersion", "candidateId", "providerApplicationId", "consumerProjectId",
@@ -372,4 +381,48 @@ export function candidate(source: string) {
   check(new Set(operations.map(op => op.operationId)).size === operations.length &&
     new Set(operations.map(op => op.name)).size === operations.length, "操作身份或导出名称重复")
   return { context, operations }
+}
+
+export function candidate(source: string) {
+  const { context, operations } = parseCandidate(source)
+  return { context, operations: operations.map(op => {
+    check(op.recovery !== "receipt", "不支持承诺恢复的命令")
+    return op
+  }) }
+}
+
+// 受信装配专用。候选摘要不能代替同版操作批准、独立核对批准和连续历史证明。
+type Context = Readonly<ReturnType<typeof candidate>["context"]>
+type ReceiptAuthority = {
+  // 两项分别核准，不用命令的批准代替只读核对。宿主只在绑定本次候选与根时返回同一对象。
+  approve: (context: Context) => Context | undefined
+  approveCheck: (context: Context, type: ReceiptType) => ReceiptType | undefined
+  history: (context: Context, type: ReceiptType) => ServiceHistory | undefined
+}
+
+export function receiptCandidate(source: string, authority: ReceiptAuthority) {
+  const { context, operations } = parseCandidate(source)
+  Object.freeze(context)
+  check(authority.approve(context) === context, "缺少同版候选批准")
+  const receipts = new Map<string, Installation>()
+  for (const op of operations) {
+    if (op.recovery !== "receipt") continue
+    const type = Object.freeze({ providerApplicationId: context.providerApplicationId, operationId: op.operationId })
+    check(authority.approveCheck(context, type) === type, "缺少独立核对批准")
+    const history = authority.history(context, type)
+    check(history && validHistory(history), "缺少同版独立核对批准或服务历史")
+    const { domain, environment, targetDigest, epoch, normalization } = history
+    const service = Object.freeze({ domain, environment, targetDigest, epoch, normalization })
+    for (const field of op.input.fields) {
+      if (field.kind === "enum") Object.freeze(field.values)
+      Object.freeze(field)
+    }
+    Object.freeze(op.input.fields)
+    Object.freeze(op.input)
+    Object.freeze(op.output)
+    Object.freeze(op.errors)
+    receipts.set(op.operationId, Object.freeze({ context, command: Object.freeze(op), service }))
+  }
+  check(receipts.size > 0, "缺少回执更新")
+  return { context, operations, installation: (operationId: string) => receipts.get(operationId) }
 }
