@@ -184,3 +184,74 @@ test("整组保存拒绝借用另一侧外键、旧键版本和错序的声明�
     assert.throws(inspect, /整组|重叠|所属/)
   }
 })
+
+function saveTrace() {
+  const { action, inspect } = saving()
+  action.maxItems = 100
+  const target = inspect()
+  const row = (kind, columns, slots, count, extra = {}) => ({
+    kind, columns, parameterCount: slots, bindingElementCount: slots, rowCount: count,
+    inputIndexes: [], matchedIndexes: [], ...extra,
+  })
+  const scope = [
+    row("collectionParentLock", ["id"], 1, 1, { conditionIndexes: [0] }),
+    row("collectionVersionLock", ["from"], 1, 1, { conditionIndexes: [] }),
+  ]
+  const current = n => row("collectionCurrent", ["id", "version", "to"], 2, n, { conditionIndexes: [1] })
+  const remove = (...ids) => row("collectionDelete", ["id", "version", "from"], 3, ids.length,
+    { bindingElementCount: 2 * ids.length + 1, currentIndexes: ids, matchedCurrentIndexes: ids })
+  const add = (...ids) => row("collectionInsert", ["from", "to"], 3, ids.length,
+    { bindingElementCount: 2 * ids.length + 1, inputIndexes: ids, matchedIndexes: ids })
+  const observe = (inputCount, statements, outcome, extra = {}, path) => execution(target, "build", {
+    buildId: "build", traceId: "trace", operationId: "save", verificationStatus: "checked", verificationId: "check",
+    verificationAllowed: true, inputCount, outcome, sqlCount: statements.length, driverCallCount: statements.length,
+    groupCount: Math.max(0, statements.length - 3), statements, protectionCheckCount: outcome === "committed" ? 1 : 0, ...extra,
+  }, path)
+  return { scope, current, remove, add, observe }
+}
+
+test("整组保存按原组下标删除、按请求下标新增，命中与事务结果分别记录", () => {
+  const { scope, current, remove, add, observe } = saveTrace()
+  const replace = [...scope, current(2), remove(0), add(1)]
+  const saved = observe(2, replace, "committed", {}, [1])
+  assert.equal(saved.item.effect, "committed")
+  assert.deepEqual(saved.statements.slice(0, 3).map(s => s.conditions.applied.map(t => t.path)),
+    [["action.parent"], [], ["action.filter"]])
+  const changed = indexes => observe(2, [...scope, { ...current(2), conditionIndexes: indexes }, remove(0), add(1)], "committed")
+  assert.equal(changed([0]).reason, "collection-condition-mismatch")
+  assert.equal(changed(undefined).statements[2].conditions.reason, "conditions-unrecorded")
+  assert.deepEqual(saved.statements[3].matchedCurrentIndexes, [0])
+  assert.equal(observe(2, replace, "committed", {}, [0]).item.kind, "not-executed")
+  assert.equal(observe(2, replace, "rolledBack", {}, [1]).item.effect, "rolledBack")
+  const interrupted = { ...remove(0), rowCount: undefined, matchedCurrentIndexes: undefined }
+  const partial = observe(2, [...scope, current(2), interrupted], "rolledBack")
+  assert.equal(partial.statements[3].matchedCurrentIndexes, null)
+  assert.equal(observe(2, [...scope, current(2), interrupted, add(1)], "committed").kind, "gap")
+  assert.equal(observe(0, [...scope, current(2), remove(0, 1)], "committed").kind, "execution")
+  assert.equal(observe(1, [...scope, current(0), add(0)], "committed").kind, "execution")
+  const ids = Array.from({ length: 100 }, (_, i) => i)
+  const all = observe(100, [...scope, current(100), remove(...ids), add(...ids)], "committed")
+  assert.equal(all.groupCount, 2)
+  assert.equal(observe(2, replace, "committed", { groupCount: 1 }).reason, "group-count-mismatch")
+  assert.equal(observe(1, [...scope, current(2), add(0)], "committed").reason, "collection-difference-mismatch")
+  for (const bad of [remove(2), remove(0, 0), { ...remove(0), matchedCurrentIndexes: [] },
+    { ...remove(0), inputIndexes: [0] }, { ...remove(0), columns: ["id", "version", "to"] },
+    { ...remove(0), bindingElementCount: 2 }]) {
+    assert.equal(observe(2, [...scope, current(2), bad, add(1)], "committed").kind, "gap")
+  }
+})
+
+test("只按本次根和已观察到的判定关联保存错误，不由零写入推断原因", () => {
+  const { scope, current, observe } = saveTrace()
+  const duplicate = observe(2, [], "rejected", { declaredError: "INVALID_SET" })
+  assert.deepEqual(duplicate.failure.failSpan, span(63))
+  assert.equal(observe(2, [], "rejected").failure, undefined)
+  const stale = observe(2, scope, "rolledBack", { declaredError: "STALE" })
+  assert.deepEqual(stale.failure.testSpan, span(69))
+  const same = [...scope, current(2)]
+  assert.equal(observe(2, same, "rolledBack", { declaredError: "UNCHANGED" }).declaredError, "UNCHANGED")
+  assert.equal(observe(2, same, "rolledBack", { declaredError: "STALE" }).kind, "gap")
+  assert.equal(observe(1, same, "rolledBack", { declaredError: "UNCHANGED" }).kind, "gap")
+  assert.equal(observe(1, [...scope, current(0)], "rolledBack").declaredError, undefined)
+  assert.equal(observe(1, same, "committed").reason, "incomplete-commit")
+})

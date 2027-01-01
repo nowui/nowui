@@ -1,5 +1,6 @@
 import type { ApiUse, operation } from "./operation.js"
 import { isPrecondition, type VariantBranch } from "./command.js"
+import { saveStages } from "./collection-trace.js"
 import { currencyCheck } from "./currency-trace.js"
 import { count, list, record, text } from "./evidence.js"
 import { groupSet } from "./keys.js"
@@ -191,7 +192,6 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (trace === null) return gap("conflicting-trace")
   if (trace.kind === "explain" || trace.sampleId !== undefined ||
     trace.buildId !== buildId || trace.operationId !== target.origin.id) return gap("trace-mismatch")
-  if ("save" in target) return gap("collection-save-execution-unverified")
   const outcome = text(trace.outcome)
   const inputCount = count(trace.inputCount)
   const sqlCount = count(trace.sqlCount)
@@ -218,7 +218,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const grouped = "grouped" in target ? target.grouped : undefined
   const create = "creation" in target ? target.creation : undefined
   const declaredError = trace.declaredError
-  if (declaredError !== undefined) {
+  if (declaredError !== undefined && !("save" in target)) {
     const single = bounded?.bound.kind === "one" || bounded?.bound.kind === "uniqueOne"
     const missing = single ? bounded.onMissing : collection?.onMissing
     if (typeof declaredError !== "string" || declaredError !== missing?.code ||
@@ -232,6 +232,35 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const outcomes = query ? ["read", "rejected", "failed"] : ["committed", "rolledBack", "unknown", "rejected", "failed"]
   if (!outcomes.includes(outcome)) return gap("outcome-mismatch")
   if (outcome === "rejected" && sqlCount !== 0) return gap("unexpected-sql")
+  if ("save" in target) {
+    if (trace.inputPaths !== undefined || trace.branchIndex !== undefined || trace.invalidInputIndex !== undefined) {
+      return gap("unexpected-input-paths")
+    }
+    if (sqlCount > 5) return gap("collection-stage-mismatch")
+    if (driverCallCount !== null && driverCallCount !== sqlCount) return gap("driver-count-mismatch")
+    if ((sqlCount || declaredError !== undefined) && (check.verificationStatus !== "checked" || !check.verificationAllowed)) {
+      return gap("collection-verification-unrecorded")
+    }
+    if (protectionFailure && (declaredError !== undefined || outcome === "committed")) return gap("protection-failure-conflict")
+    const evidence = commandEvidence(trace.resultCheck, outcome, undefined, "unrecorded",
+      { resultCount, responseBytes, protectionCheckCount })
+    if (typeof evidence === "string") return gap(evidence)
+    const raw = statements.map(record)
+    const saved = saveStages(target, inputCount, outcome, declaredError, raw, raw.map(statement), groupCount, protectionCheckCount)
+    if ("kind" in saved) return saved
+    const item = inputPath && writeItem(inputPath, inputCount, undefined, saved.stages, outcome, target.uses)
+    return {
+      kind: "execution" as const, traceId: text(trace.traceId), outcome, inputCount,
+      ...check, ...(protectionFailure && { protectionFailure }), driverCallCount, protectionCheckCount, groupCount,
+      resultCount, responseBytes, ...evidence, ...(item && { item }),
+      ...(saved.failure && { declaredError: saved.declaredError, failure: saved.failure }),
+      sqlCount, sqlScope: "top-level-business-statements", statements: saved.stages,
+    }
+  }
+  if (statements.some(value => {
+    const row = record(value)
+    return row.currentIndexes !== undefined || row.matchedCurrentIndexes !== undefined
+  })) return gap("unexpected-current-index")
   // 判别字段只选一次，整组共享同一支。拒绝时可能还未识别分支，不能从列名猜测。
   const { branchIndex, invalidInputIndex } = trace
   let branch: VariantBranch | undefined
