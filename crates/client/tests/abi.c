@@ -59,6 +59,14 @@ int main(void) {
                       &producer, &consumer) == NOWUI_SIZE_ERROR);
     assert(nowui_open(&cfg, sizeof(cfg), sizeof(msg), sizeof(items[0]),
                       &producer, &consumer) == NOWUI_OK);
+    NowuiInputIndex index = {.state = 42};
+    NowuiTarget stale = {cfg.target.window, cfg.target.generation + 1};
+    assert(nowui_input_index(producer, stale, &frame.installation, sizeof(frame.installation),
+                             bytes, sizeof(bytes), NULL, 0, &index, sizeof(index)) == NOWUI_STALE);
+    assert(nowui_input_index(producer, cfg.target, &frame.installation, sizeof(frame.installation),
+                             bytes, sizeof(bytes), NULL, 0, &index, sizeof(index) - 1) == NOWUI_SIZE_ERROR);
+    assert(nowui_input_index(producer, cfg.target, &frame.installation, sizeof(frame.installation),
+                             bytes, sizeof(bytes), NULL, 0, &index, sizeof(index)) == NOWUI_UNVERIFIED);
     uint64_t id, replaced;
     assert(!nowui_post(producer, &msg, bytes, sizeof(bytes), &id, &replaced));
     assert(id == 1 && replaced == 0);
@@ -72,6 +80,9 @@ int main(void) {
     assert(out.micros == msg.micros && id == 1);
     assert(length == sizeof(bytes) && !memcmp(copy, bytes, length));
     assert(!nowui_close(producer));
+    assert(nowui_input_index(producer, cfg.target, &frame.installation, sizeof(frame.installation),
+                             bytes, sizeof(bytes), NULL, 0, &index, sizeof(index)) == NOWUI_CLOSED);
+    assert(index.state == 42);
     assert(nowui_destroy(producer) == NOWUI_BUSY);
     assert(!nowui_detach(consumer));
     assert(!nowui_reclaim(producer, items, 2, &count, &left));

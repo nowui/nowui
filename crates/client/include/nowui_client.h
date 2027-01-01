@@ -163,6 +163,21 @@ uint32_t nowui_list_index(const NowuiInstallation *, uint32_t size,
     const uint8_t *page, uint32_t page_length,
     NowuiListRow *rows, uint32_t row_size, uint32_t capacity, uint32_t *count);
 
+/* macOS 单个输入框与正文回显。仅原窗生产端创建线程同步调用。
+ * state 为两处读取共用的状态，read 属于输入框，echo 属于正文。
+ * initial 与 label 的字节区间指向本次不可变 page，初值可空，名称必须有内容。
+ * size 和 index_size 分别为安装与输出结构的 sizeof。失败不写输出。
+ * 宿主绑定原窗、展示及当前安装，挂载和交付前须再核。组字、选区归原控件。 */
+typedef struct {
+    uint32_t state, input, read, event, parameter, update, argument, echo;
+    NowuiLabel initial, label;
+} NowuiInputIndex;
+uint32_t nowui_input_index(const NowuiProducer *, NowuiTarget target,
+    const NowuiInstallation *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length,
+    NowuiInputIndex *out, uint32_t index_size);
+
 /* 仅 macOS 已核的状态单页。每展示独占，一次一帧，创建线程串行调用。
  * Frame 初次清零。指针只借到返回，须对齐、有效且互不重叠。每步核原窗当前安装与展示。
  * size 是 sizeof(NowuiStateFrame)。换安装、换展示须关闭。先 close 再 release，

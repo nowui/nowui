@@ -1,6 +1,6 @@
 //! 只借用本次核准的不可变单页。平台按字节范围读取可见行，无须逐行重验整件。
 use super::texts::{Record, installed};
-use super::{Status, boundary, input, required};
+use super::{Status, boundary, input, page_offset, required};
 use crate::native::{self, Capabilities, Host, Installation, Target};
 
 #[repr(C)]
@@ -57,20 +57,12 @@ unsafe extern "C" fn nowui_list_index(
                 return Err(Status::Size);
             }
 
-            // 解码器直接借用原页。这里只给相对位置，不向外传递借用指针。
-            let offset = |s: &str| {
-                s.as_ptr()
-                    .addr()
-                    .checked_sub(page.as_ptr().addr())
-                    .filter(|&i| i <= page.len() && s.len() <= page.len() - i)
-                    .ok_or(Status::Unverified)
-            };
             for (i, row) in list.rows.iter().enumerate() {
                 let output = Row {
                     reference: row.reference,
-                    key_offset: offset(row.key)? as u32,
+                    key_offset: page_offset(page, row.key)?,
                     key_length: row.key.len() as u32,
-                    text_offset: offset(row.text)? as u32,
+                    text_offset: page_offset(page, row.text)?,
                     text_length: row.text.len() as u32,
                 };
                 unsafe { rows.add(i).write(output) };
