@@ -107,6 +107,52 @@ uint32_t nowui_read_texts(const NowuiTexts *, const NowuiInstallation *, uint32_
                           uint32_t *count, uint8_t *utf8, uint32_t bytes);
 uint32_t nowui_release_texts(NowuiTexts *);
 
+/* 仅 macOS 已核的状态单页。每展示独占，一次一帧，创建线程串行调用。
+ * Frame 初次清零。指针只借到返回，须对齐、有效且互不重叠。每步核原窗当前安装与展示。
+ * size 是 sizeof(NowuiStateFrame)。换安装、换展示须关闭。先 close 再 release，
+ * 关闭即作废在途帧。释放前须确保不再调用，句柄所有权不可复制。
+ */
+typedef struct NowuiState NowuiState;
+typedef struct {
+    uint64_t environment;
+    double width, height, first, last;
+} NowuiMeasured;
+typedef struct {
+    NowuiInstallation installation;
+    NowuiTarget target;
+    uint64_t display, mount, environment, revision;
+    uint32_t page, button, action, read;
+    NowuiMessage message;
+    uint64_t sequence;
+    NowuiLabel text, title;
+    double width, height, gap;
+    NowuiMeasured measured_text, measured_button;
+    double button_y;
+    uint32_t text_changes, button_changes;
+} NowuiStateFrame;
+enum {
+    NOWUI_REPLACE=1, NOWUI_CONTENT=2, NOWUI_PAINT=4, NOWUI_SEMANTICS=8,
+    NOWUI_GEOMETRY=16, NOWUI_HIT=32, NOWUI_MEASURE=64, NOWUI_ACTION=128
+};
+uint32_t nowui_state_open(const NowuiStateFrame *, uint32_t size,
+    const uint8_t *manifest,uint32_t manifest_length,
+    const uint8_t *page,uint32_t page_length, NowuiState **out);
+/* click=0 首挂或全量重建，revision=sequence=0，重建须用更高 mount。
+ * click=1 使用按钮派发时已确认的原帧、按钮引用和实际 take 的 message、sequence。
+ * 禁止取件时改用最新帧。已受理的事件即使拒交也不得重播。
+ * capacity 至少 NOWUI_MAX_TEXT_BYTES。成功写新 revision、read/button/action、
+ * text/title 和 UTF-8，offset 和 length 按字节计。 */
+uint32_t nowui_state_begin(NowuiState *, NowuiStateFrame *, uint32_t size,
+    uint32_t click, uint8_t *utf8, uint32_t capacity);
+/* 仅补当前可用宽高、间隔与两项实测。正文 width 为实际排字宽度，按钮为 fittingSize 最小宽度。
+ * 返回两项变化与按钮顶边。finish(1) 需传回未修改、已核应用的该帧。
+ * 正文顶边及两项左边均为零，逻辑宽度为 width，高度各按 measured.height。 */
+uint32_t nowui_state_propose(NowuiState *, NowuiStateFrame *, uint32_t size);
+/* 拒交或取消传 0。仅在实际应用并复核后传 1，成功返回才可开放交互。 */
+uint32_t nowui_state_finish(NowuiState *,const NowuiStateFrame *,uint32_t size,uint32_t applied);
+uint32_t nowui_state_close(NowuiState *);
+uint32_t nowui_state_release(NowuiState *);
+
 #ifdef __cplusplus
 }
 #endif

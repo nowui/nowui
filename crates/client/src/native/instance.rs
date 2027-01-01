@@ -5,7 +5,9 @@ use crate::{diff, handoff, layout};
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
 
+mod core;
 mod frame;
+pub(crate) use core::Core;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binding {
@@ -76,18 +78,10 @@ pub enum Error {
     Diff(diff::Error),
 }
 
-struct Local {
-    stamp: Stamp,
-    sequence: u64,
-    updated: bool,
-    confirmed: Option<frame::Geometry>,
-}
-
 pub struct Instance<'a> {
     plan: &'a Admitted<'a>,
     host: &'a dyn Presenter,
-    window: diff::Window,
-    local: RefCell<Local>,
+    local: RefCell<Core>,
     closed: Cell<bool>,
 }
 
@@ -97,30 +91,13 @@ impl<'a> Instance<'a> {
         binding: Binding,
         host: &'a dyn Presenter,
     ) -> Result<Self, Error> {
-        if binding.target.window == 0
-            || binding.target.generation == 0
-            || binding.display == 0
-            || binding.environment == 0
-            || binding.mount == 0
-        {
-            return Err(Error::Stale);
-        }
         let instance = Self {
             plan,
             host,
-            window: diff::Window::new(binding.target.window),
-            local: RefCell::new(Local {
-                stamp: Stamp {
-                    binding,
-                    revision: 0,
-                },
-                sequence: 0,
-                updated: false,
-                confirmed: None,
-            }),
+            local: RefCell::new(Core::new(binding)?),
             closed: Cell::new(false),
         };
-        instance.render(&mut instance.local.borrow_mut(), None)?;
+        instance.render(&mut instance.local.borrow_mut(), binding, None)?;
         Ok(instance)
     }
 
@@ -134,19 +111,8 @@ impl<'a> Instance<'a> {
         if self.closed.get() {
             return Err(Error::Closed);
         }
-        if local.confirmed.is_none() {
-            return Err(Error::Diff(diff::Error::Resync));
-        }
         let b = local.stamp.binding;
-        if click.stamp != local.stamp
-            || click.message.target != b.target
-            || click.message.mount != b.mount
-            || click.message.motion != 0
-            || click.sequence <= local.sequence
-        {
-            return Err(Error::Stale);
-        }
-        self.render(&mut local, Some(click))
+        self.render(&mut local, b, Some(click))
     }
 
     /// 重新挂载全树。不得把失败批次的值或事件带入新挂载。
@@ -158,10 +124,14 @@ impl<'a> Instance<'a> {
         if mount <= local.stamp.binding.mount || environment == 0 {
             return Err(Error::Stale);
         }
-        local.stamp.binding.mount = mount;
-        local.stamp.binding.environment = environment;
-        local.confirmed = None;
-        self.render(&mut local, None)
+        let b = Binding {
+            mount,
+            environment,
+            ..local.stamp.binding
+        };
+        // 已取得独占借用。同步测量或应用若因异常中断，允许从新挂载重建。
+        local.discard();
+        self.render(&mut local, b, None)
     }
 
     fn view(&self, b: Binding) -> Result<State<Label<'_>>, Error> {
@@ -181,41 +151,22 @@ impl<'a> Instance<'a> {
         }
     }
 
-    fn render(&self, local: &mut Local, click: Option<Click>) -> Result<Stamp, Error> {
-        let binding = local.stamp.binding;
-        let state = self.view(binding).inspect_err(|_| local.confirmed = None)?;
-        if let Some(c) = click {
-            if c.button != state.button || c.message.source != u64::from(state.event) {
-                return Err(Error::Stale);
-            }
-            local.sequence = c.sequence;
-        }
-        let previous = local.confirmed.take();
-        let base = previous.as_ref().map(|_| local.stamp.revision);
-        local.stamp.revision = local.stamp.revision.checked_add(1).ok_or(Error::Stale)?;
-        let updated = local.updated || click.is_some();
-        let scene = Scene {
-            stamp: local.stamp,
-            state: &state,
-            sequence: click.map(|c| c.sequence),
-            text: if updated {
-                &state.value
-            } else {
-                &state.initial
-            },
-        };
-        let measured = self.host.measure(scene).ok_or(Error::Measure)?;
-        let geometry = frame::Geometry::new(scene, measured, previous.as_ref())?;
-        let frame = geometry.frame(scene, base);
-        self.view(binding)?;
-        self.window
-            .apply(&frame, |patch| {
-                let ack = self.host.apply(scene, &geometry.frames, patch);
-                ack == Some(scene.stamp) && self.view(binding).is_ok()
-            })
-            .map_err(Error::Diff)?;
-        local.updated = updated;
-        local.confirmed = Some(geometry);
-        Ok(local.stamp)
+    fn render(
+        &self,
+        local: &mut Core,
+        binding: Binding,
+        click: Option<Click>,
+    ) -> Result<Stamp, Error> {
+        let s = self.view(binding).inspect_err(|_| local.discard())?;
+        local.begin(binding, &s, click)?;
+        let measured = self.host.measure(local.scene(&s)?).ok_or_else(|| {
+            local.discard();
+            Error::Measure
+        })?;
+        self.view(binding).inspect_err(|_| local.discard())?;
+        let ack = local.propose(&s, measured, |scene, geometry, patch| {
+            self.host.apply(scene, geometry, patch)
+        })?;
+        local.finish(ack.filter(|_| self.view(binding).is_ok()))
     }
 }

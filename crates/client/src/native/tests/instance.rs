@@ -209,16 +209,18 @@ fn only_current_confirmed_frames_accept_one_click_and_failed_values_are_not_repl
     assert_eq!(window.click(click(third, 2)).unwrap_err(), lost);
     let fifth = rebuild(5);
     assert_eq!(screen.proposed.get(), Some((5, 4, None)));
-    let sixth = window.click(click(fifth, 3)).unwrap();
+    let queued = [click(fifth, 3), click(fifth, 4)];
+    let sixth = window.click(queued[0]).unwrap();
+    assert_eq!(window.click(queued[1]), Err(Error::Stale));
     assert_eq!(screen.proposed.get(), Some((6, 10, Some(3))));
-    let seventh = window.click(click(sixth, 4)).unwrap();
-    assert_eq!(window.click(click(seventh, 4)), Err(Error::Stale));
-    screen.reply.set(Reply::RevokeDuringMeasure);
+    let seventh = window.click(click(sixth, 5)).unwrap();
     assert_eq!(window.click(click(seventh, 5)), Err(Error::Stale));
+    screen.reply.set(Reply::RevokeDuringMeasure);
+    assert_eq!(window.click(click(seventh, 6)), Err(Error::Stale));
     let ninth = rebuild(6);
     assert_eq!(screen.proposed.get(), Some((9, 10, None)));
     screen.reply.set(Reply::Close);
-    assert_eq!(window.click(click(ninth, 6)).unwrap_err(), lost);
-    assert_eq!(window.click(click(ninth, 7)), Err(Error::Closed));
+    assert_eq!(window.click(click(ninth, 7)).unwrap_err(), lost);
+    assert_eq!(window.click(click(ninth, 8)), Err(Error::Closed));
     assert_eq!(window.rebuild(7, 4), Err(Error::Closed));
 }
