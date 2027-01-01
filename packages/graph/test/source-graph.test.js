@@ -272,3 +272,66 @@ test("同名源码组件按声明反查，拒绝错导入、原文值、串属�
     assert.throws(() => new SourceGraph(invalid))
   }
 })
+
+function catalogFacts() {
+  const facts = clientFacts()
+  const { client, revision } = facts
+  const at = file => (start, end) => ({ file, start, end })
+  const meta = at("src/localization/catalog.json")
+  const translation = at("src/localization/en/messages.json")
+  const declaration = at("src/localization/messages.d.ts")(80, 84)
+  const use = at(client.entry.file)
+  facts.declarations.push({ id: "message", name: "size", span: declaration })
+  facts.references.push({ target: "message", span: use(191, 195) })
+  facts.coverage[0].referenceCount++
+  facts.coverage.push({ file: declaration.file, revision, producer: "compiler", version: 1,
+    referenceCount: 0, status: "checked" })
+  const consumerId = client.application.id
+  client.imports.push({ consumerId, providerId: consumerId, target: declaration.file, reexport: false,
+    specifier: "./localization/messages", span: use(68, 94) })
+  client.localization = {
+    manifest: meta(0, 46), digest: "d".repeat(64), locales: [{ name: "en", span: meta(12, 16) }],
+    fallback: [{ name: "en", span: meta(34, 38) }],
+    messages: [{ name: "size", declaration, translations: [{ locale: "en", span: translation(1, 7),
+      branches: [{ name: "one", span: translation(9, 14) }, { name: "other", span: translation(29, 36) }] }] }],
+    calls: [{ name: "size", span: use(180, 207), calleeSpan: use(180, 181), keySpan: use(182, 195),
+      argumentSpan: use(197, 206), countSpan: use(199, 204) }],
+  }
+  return facts
+}
+
+test("消息原声明串联各译项和使用处，语言回退与实际选择分开", () => {
+  const facts = catalogFacts()
+  const { revision, client: { localization: loc } } = facts
+  const graph = new SourceGraph(facts)
+  const [message] = loc.messages, [call] = loc.calls
+  const query = span => graph.query({ revision, roots: [{ span }] }).results[0]
+  const [branch] = message.translations[0].branches
+  const item = query(branch.span)
+  assert.deepEqual(item.bindings[0].declaration, message.declaration)
+  assert.deepEqual(query(message.declaration).bindings.map(b => b.kind),
+    ["declaration", "clientMessage", "clientTranslation", "clientMessageCall"])
+  assert.deepEqual(query(loc.manifest).bindings.map(b => b.role), ["locales", "fallback", undefined])
+  assert.deepEqual(query(call.countSpan).bindings[0].call, call)
+  assert.deepEqual(query(facts.references[1].span).bindings.map(b => b.kind), ["reference", "clientMessageCall"])
+  loc.digest = "e".repeat(64)
+  const changed = new SourceGraph(facts)
+  assert.equal(changed.query({ revision, roots: [{ span: branch.span, offset: item.offset }] }).results[0].reason,
+    "stale-offset")
+})
+
+test("消息不能串用另一语言、参数位置或同形引用", () => {
+  for (const edit of [
+    loc => loc.fallback[0].name = "fr",
+    loc => loc.messages[0].translations[0].locale = "fr",
+    loc => loc.messages[0].translations[0].branches[0].span.file = "../outside",
+    loc => loc.messages[0].translations[0].branches.shift(),
+    loc => loc.calls[0].keySpan.end--,
+    loc => delete loc.calls[0].countSpan,
+    loc => loc.calls[0].countSpan = loc.calls[0].keySpan,
+  ]) {
+    const facts = catalogFacts()
+    edit(facts.client.localization)
+    assert.throws(() => new SourceGraph(facts), /消息位置/)
+  }
+})

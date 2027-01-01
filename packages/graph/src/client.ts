@@ -1,5 +1,6 @@
 import type { ClientFacts, Declaration, SourceSpan } from "@nowui/compiler"
 import { componentSite, type ComponentBinding } from "./components.js"
+import { catalogSites, type CatalogBinding } from "./localization.js"
 import { moduleFile } from "./assembly.js"
 import { flag, permanentId, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
@@ -11,6 +12,7 @@ type Context = {
   sdk: Omit<ClientFacts["sdk"], "references" | "jsxFiles">
 }
 export type ClientBinding = Context & (
+  | CatalogBinding
   | ComponentBinding
   | { kind: "clientEntry" }
   | { kind: "clientRoute"; route: ClientFacts["routes"][number] }
@@ -139,5 +141,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     if (source) link(spanKey(origin.declaration), use)
     if (origin.importSpan) link(spanKey(origin.importSpan), use)
   }
+  if (client.localization !== undefined) catalogSites(client.localization, selected, resolve, uses,
+    (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   return sites
 }
