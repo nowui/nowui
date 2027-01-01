@@ -1,4 +1,5 @@
 //! 生成静态根页或带一个参数的两页导航。路径只取自生成器固定部分与已核单段，不读取工程文件或运行工程脚本。
+mod layout;
 mod map;
 mod navigation;
 pub use map::Project;
@@ -6,7 +7,7 @@ pub use map::Project;
 use crate::client::CheckedPlan;
 use nowui_ir::{
     SourceSpan,
-    client::{Layout, Plan, Theme},
+    client::{Plan, Theme},
     digest_bytes,
 };
 use serde::Deserialize;
@@ -85,39 +86,20 @@ pub fn generate<'a>(
             reason: "静态生成仅支持根路径 /",
         });
     }
-    if let Some(layout) = content.layout.as_deref() {
-        let span = match layout {
-            Layout::Row(c) | Layout::Column(c) | Layout::Expanded(c) => &c.tag_span,
-            Layout::Text(t) => &t.tag_span,
-        };
-        return Err(Error {
-            span,
-            reason: "静态生成暂不支持布局容器",
-        });
-    }
     let button = content
         .button
         .as_deref()
         .zip(destination)
         .map(|(b, (path, site, body))| navigation::Action::from_button(b, path, site, body))
         .transpose()?;
-    if button.is_none() && (content.texts.is_empty() || content.reference.is_some()) {
-        return Err(Error {
-            span: &content.tag_span,
-            reason: "静态根页仅支持直接文本",
-        });
-    }
-    if let Some(text) = content.texts.iter().find(|t| t.value.contains('\0')) {
-        return Err(Error {
-            span: &text.value_span,
-            reason: "静态页不能保留空字符",
-        });
-    }
     let theme = &origin.theme;
-    let css = stylesheet(theme, palette_json, target, button.is_some()).ok_or(Error {
+    let mut css = stylesheet(theme, palette_json, target, button.is_some()).ok_or(Error {
         span: theme.span.as_ref().unwrap_or(&origin.entry),
         reason: "主题算法或派生色与本次构建不符",
     })?;
+    if let Some(tree) = content.layout.as_deref() {
+        layout::style(tree, target, &mut css);
+    }
     let mut files = Vec::new();
     match target {
         Target::Browser => {
@@ -135,11 +117,7 @@ export default function Root({children}){return <html><body>{children}</body></h
                 "app/page.jsx",
                 r#"export default function Home(){return <main className="root">"#,
             );
-            for t in &content.texts {
-                page.contents.push_str(r#"<span className="leaf">{"#);
-                page.mark("text", &t.value_span, &quoted(&t.value));
-                page.contents.push_str("}</span>");
-            }
+            layout::emit(content, &mut page, None)?;
             page.contents.push_str("</main>}");
             files.push(page);
         }
@@ -153,18 +131,7 @@ export default function Root({children}){return <html><body>{children}</body></h
             files.push(File::new("app.json", r#"{"pages":["pages/home/index"]}"#));
             let mut wxml = File::new("pages/home/index.wxml", r#"<view class="root">"#);
             let mut js = File::new("pages/home/index.js", "Page({data:{");
-            for (i, t) in content.texts.iter().enumerate() {
-                let name = format!("v{i}");
-                wxml.contents.push_str(r#"<text class="leaf">{{"#);
-                wxml.mark("text", &t.value_span, &name);
-                wxml.contents.push_str("}}</text>");
-                if i > 0 {
-                    js.contents.push(',');
-                }
-                js.contents.push_str(&name);
-                js.contents.push(':');
-                js.mark("text", &t.value_span, &quoted(&t.value));
-            }
+            layout::emit(content, &mut wxml, Some(&mut js))?;
             wxml.contents.push_str("</view>");
             js.contents.push_str("}})");
             files.extend([wxml, js, File::new("pages/home/index.json", "{}")]);
