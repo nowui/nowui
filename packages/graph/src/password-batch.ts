@@ -48,7 +48,7 @@ function inventory(data: Record<string, unknown>) {
   const sessions = measured(data.sessions)
   const successes = committed ?? sessions ?? 0
   const known = successes + (failed ?? 0) + (pending ?? 0)
-  const complete = committed !== null && failed !== null && pending !== null
+  const complete = (committed !== null || sessions !== null) && failed !== null && pending !== null
   if (known > attempts || complete && known !== attempts ||
     sessions !== null && committed !== null && sessions !== committed ||
     (admitted ?? 0) > attempts || successes + (failures ?? 0) > (admitted ?? attempts) ||
@@ -58,16 +58,12 @@ function inventory(data: Record<string, unknown>) {
   return { attempts, committed, failed, pending, sessions }
 }
 
-const calls = ["start", "wrong", "inspect", "rollback", "revision", "revoked", "dual", "lateNegative"] as const
-
 function driver(data: Record<string, unknown>) {
-  only(data, ["call", "parameterized", "simpleBatches"])
-  const call = calls.find(name => name === data.call)
-  if (!call) throw new Error("未核准的驱动采样范围")
-  return { call, parameterized: measured(data.parameterized), simpleBatches: measured(data.simpleBatches) }
+  only(data, ["parameterized", "simpleBatches"])
+  return { parameterized: measured(data.parameterized), simpleBatches: measured(data.simpleBatches) }
 }
 
-// 只接原生 driver、calculation、cost 采样行及末次独立统计。保留各自时点，窗口不代表全程。
+// 宿主移除窗口标签，按原顺序保留各次采样，重复计数不合并。窗口不代表全程。
 function inspect(trace: string) {
   let final: ReturnType<typeof inventory> | null = null
   let usage: ReturnType<typeof cost> | null = null
@@ -83,9 +79,7 @@ function inspect(trace: string) {
     only(data, ["event", "facts"])
     const facts = record(data.facts)
     if (data.event === "driver") {
-      const sample = driver(facts)
-      if (windows.some(w => w.call === sample.call)) return
-      windows.push(sample)
+      windows.push(driver(facts))
     } else if (data.event === "calculation" && noTransactionLocksAtSample === null) {
       only(facts, ["noTransactionLocksDuringCpu"])
       noTransactionLocksAtSample = flag(facts.noTransactionLocksDuringCpu)
