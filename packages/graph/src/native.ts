@@ -6,6 +6,7 @@ import { count, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 import { imageInput, type ImageApproval, type ImageFiles } from "./image-generated.js"
 import { listSources } from "./list-generated.js"
+import { inputSources } from "./generated.js"
 
 type Target = "macOS" | "windows" | "linux" | "iOS" | "android" | "harmonyOS"
 type Site = { kind: string; span: SourceSpan }
@@ -188,10 +189,12 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     const item = record(raw), entry = record(entries[i])
     const body = record(web ? item.body : item.content)
     const source = record(item.page)
-    const state = body.state === undefined ? undefined : stateSources(artifact, source, body)
+    const rawState = body.state === undefined ? undefined : record(body.state)
+    const state = rawState?.input !== undefined ? inputSources(artifact, source, body, rawState)
+      : rawState && stateSources(artifact, source, body)
     const rows = sites(source, body)
     let firstRow
-    if (special) {
+    if (special || state && "input" in state) {
       const size = count(entry.bytes)
       check(size > 0 && size <= 65536 && /^[0-9a-f]{64}$/u.test(text(entry.sha256)))
     }
@@ -203,12 +206,19 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       firstRow = rows.push(collection.tag)
       for (const { span } of collection.items) rows.push({ kind: "listRow", span })
     } else if (state) {
-      check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: true, disabled: false,
-        loading: false, navigate: false, parameter: false, state: true }))
-      rows.push(state.init, state.initial, state.read, state.tag, state.caption, state.event, state.write, state.value)
+      const input = "input" in state
+      check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: !input, disabled: false,
+        loading: false, navigate: false, parameter: false, state: true, ...(input && { input: true }) }))
+      rows.push(state.init, state.initial)
+      if (input) {
+        // 两次 read 分属输入框和回显。引用顺序取自页块，与 JSX 属性的排列无关。
+        rows.push(state.input, state.field, state.label, state.event, state.parameter, state.write, state.argument, state.read)
+      } else {
+        rows.push(state.read, state.tag, state.caption, state.event, state.write, state.value)
+      }
     } else if (manifest.required !== undefined) {
       const required = record(manifest.required)
-      check(required.state === undefined && required.list === undefined &&
+      check(required.state === undefined && required.input === undefined && required.list === undefined &&
         required.image === undefined && required.icon === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
@@ -243,11 +253,11 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     return { scope: "site" as const, reason, kind: site.kind, direct: false, ...row,
       rowKeySpan: collection.keySpan, readSpan: collection.read.span }
   }
-  // 设置值只有 IR 调用内的位置。一次引用更正只影响对应的读或写，不能借另一处补证。
+  // 输入链已逐处核过两次读取、形参与写入。按钮的常量只在 IR 中，读写各自核实。
   if (page.state) {
     if (site.kind === "page") return { scope: "page" as const, reason, ...site, direct: true }
-    const direct = site.kind !== "value" && (site.kind !== "read" || page.state.readBound) &&
-      (site.kind !== "update" || page.state.writeBound)
+    const direct = "input" in page.state || (site.kind !== "value" && (site.kind !== "read" || page.state.readBound) &&
+      (site.kind !== "update" || page.state.writeBound))
     return { scope: "site" as const, reason, ...site, direct }
   }
   // 导航的完整读取表达式可能仅在 IR 中有整段位置。
