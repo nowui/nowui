@@ -122,16 +122,18 @@ const incomplete = <Image source={image} width={24} decorative />
 const ambiguous = <Image source={image} width={24} height={24} aspectRatio={1} decorative />
 // @ts-expect-error 回退只接受图片引用
 const fallback = <Image source={image} fallback={icon} aspectRatio={1} decorative />
-const editor = <Input value="" disabled={false} readOnly onChange={value => value.trim()} />
+const editor = <Input value="" disabled={false} readOnly accessibilityLabel={title} onChange={value => value.trim()} />
 const toggle = <Switch checked={false} disabled onChange={checked => { const next: boolean = checked }} />
+// @ts-expect-error 独立输入须提供辅助名称
+const unnamedInput = <Input value={title} onChange={() => {}} />
 // @ts-expect-error 独立文本输入缺少值
-const missingText = <Input onChange={() => {}} />
+const missingText = <Input accessibilityLabel={title} onChange={() => {}} />
 // @ts-expect-error 只读不改变受控值合同
-const missingChange = <Input value={title} readOnly />
+const missingChange = <Input value={title} readOnly accessibilityLabel={title} />
 // @ts-expect-error 不把 null 当作空串
-const nullText = <Input value={null} onChange={() => {}} />
+const nullText = <Input value={null} accessibilityLabel={title} onChange={() => {}} />
 // @ts-expect-error 变更交付文本，不能接收平台事件
-const systemEvent = <Input value="" onChange={(event: { target: string }) => {}} />
+const systemEvent = <Input value="" accessibilityLabel={title} onChange={(event: { target: string }) => {}} />
 // @ts-expect-error 开关要求 checked
 const wrongValue = <Switch value={false} onChange={() => {}} />
 // @ts-expect-error 开关必须有变更回调
@@ -141,9 +143,9 @@ const wrongChange = <Switch checked onChange={(text: string) => {}} />
 // @ts-expect-error 进度与禁用分开
 const busy = <Switch checked loading onChange={() => {}} />
 // @ts-expect-error 表单提交不属于文本变更
-const submit = <Input value="" onChange={() => {}} onSubmit={() => {}} />
+const submit = <Input value="" accessibilityLabel={title} onChange={() => {}} onSubmit={() => {}} />
 // @ts-expect-error 显式 undefined 不能代替省略
-const unset = <Input value="" disabled={undefined} onChange={() => {}} />
+const unset = <Input value="" disabled={undefined} accessibilityLabel={title} onChange={() => {}} />
 const choices = [{ key: "a", label: "A" }, { key: "b", label: "B" }] as const
 const radio = <RadioGroup options={choices} value="a" onChange={key => {
   const selected: "a" | "b" = key
@@ -176,6 +178,10 @@ const form = <Form initialValues={{ text: "", enabled: false }} onSubmit={values
   <FormItem field={draft.fields.text} label="Text"><Input /></FormItem>
   <FormItem field={draft.fields.enabled} label="Enabled"><Switch /></FormItem>
 </Column>}</Form>
+const twoNames = <Form initialValues={{ text: "" }} onSubmit={() => {}}>{draft =>
+  // @ts-expect-error 绑定的输入只使用 FormItem 的标签
+  <FormItem field={draft.fields.text} label="Text"><Input accessibilityLabel={title} /></FormItem>
+}</Form>
 // @ts-expect-error 缺少具名初值
 const emptyForm = <Form initialValues={{}} onSubmit={() => {}}>{() => caption}</Form>
 // @ts-expect-error 不接受数字初值
@@ -190,7 +196,7 @@ const lonelyChange = <Switch onChange={() => {}} />
 const checkedText = <Input checked />
 const defaults = { defaultValue: title }
 // @ts-expect-error 展开不能提供第二个初值
-const conflicting = <Input {...defaults} value={title} onChange={() => {}} />
+const conflicting = <Input {...defaults} value={title} accessibilityLabel={title} onChange={() => {}} />
 declare const rows: readonly { id: string, rank: number, optional?: string, nil: string | null }[]
 const list = <List items={rows} rowKey="id">{row => {
   // @ts-expect-error 行只读

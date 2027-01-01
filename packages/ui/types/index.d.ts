@@ -147,12 +147,11 @@ export declare function FormItem(props: {
 type BoundOnly = { value?: never, checked?: never, onChange?: never }
 type Editor = { disabled?: boolean, defaultValue?: never, field?: never }
 
-/** 只读保留阅读和选择。独立输入只交付用户变更，不传平台事件。 */
-export declare function Input(props: Editor & { readOnly?: boolean } & (BoundOnly | {
-  value: string
-  checked?: never
-  onChange: (value: string) => void
-})): Element
+/** 只读保留阅读和选择。独立输入只交付用户变更，不传平台事件。表单输入沿用 FormItem 的标签。 */
+export declare function Input(props: Editor & { readOnly?: boolean } & (
+  | (BoundOnly & { accessibilityLabel?: never })
+  | { value: string, checked?: never, accessibilityLabel: string, onChange: (value: string) => void }
+)): Element
 
 /** 独立开关由 checked 和 onChange 共同控制。父级回填不触发变更。 */
 export declare function Switch(props: Editor & (BoundOnly | {
