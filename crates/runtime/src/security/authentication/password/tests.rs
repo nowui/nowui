@@ -161,3 +161,83 @@ async fn expired_work_never_returns_a_proof() {
     assert_eq!(pool.work(|_| Ok(())).await, Err(Error::Unavailable));
     assert_eq!(pool.usage().timed_out, 1);
 }
+
+// 模拟两个宿主各自从受信行装载。仅复制合成验证材料，不共享内存身份。
+fn reload(row: &Credential) -> Credential {
+    Credential {
+        identity: row.identity,
+        revision: row.revision,
+        material: row.material.as_deref().cloned().map(Arc::new),
+    }
+}
+
+#[tokio::test]
+async fn reloaded_row_accepts_one_upgrade_and_rejects_late_writers() {
+    let account = identity();
+    let input = Zeroizing::new(salt().unwrap());
+    let old = passwords(PRIOR, None);
+    let entry = old.create(account, input.to_vec()).await.unwrap();
+    let revision = entry.revision();
+    let generation = entry.material_generation().unwrap();
+    let pool = passwords(CURRENT, Some(PRIOR));
+    let verify = || pool.verify(account.scope, Some((&entry, revision)), input.to_vec());
+    let first = verify().await.unwrap();
+    let late = verify().await.unwrap();
+    let before_reset = verify().await.unwrap();
+
+    let mut row = reload(&entry);
+    assert!(!Arc::ptr_eq(
+        row.material.as_ref().unwrap(),
+        &first.original
+    ));
+    row.confirm(first).unwrap();
+    let upgraded = row.material_generation().unwrap();
+    assert!(upgraded != generation && row.revision() == revision);
+    let mut latest = reload(&row);
+    assert!(matches!(latest.confirm(late), Err(Error::Rejected)));
+    assert!(latest.material_generation() == Some(upgraded));
+
+    // 即使重置为相同输入，也不得让旧验证覆盖新修订。
+    let mut reset = pool.create(account, input.to_vec()).await.unwrap();
+    let reset_generation = reset.material_generation();
+    assert!(matches!(reset.confirm(before_reset), Err(Error::Rejected)));
+    assert!(reset.revision() != revision && reset.material_generation() == reset_generation);
+    let usage = pool.usage();
+    assert_eq!(
+        (usage.verify.calls, usage.upgrade.calls, usage.create.calls),
+        (3, 3, 1)
+    );
+    assert_eq!(usage.working_kib, 0);
+}
+
+#[tokio::test]
+async fn reload_requires_current_purpose_cost_generation_and_material() {
+    let account = identity();
+    let input = Zeroizing::new(salt().unwrap());
+    let pool = passwords(PRIOR, None);
+    let original = pool.create(account, input.to_vec()).await.unwrap();
+    let current = original.material.as_ref().unwrap();
+    for change in [
+        |m: &mut Material| m.purpose_version += 1,
+        |m: &mut Material| m.generation = Uuid::new_v4(),
+        |m: &mut Material| m.cost = CURRENT,
+        |m: &mut Material| m.salt[0] ^= 1,
+        |m: &mut Material| m.tag[0] ^= 1,
+    ] {
+        let mut row = reload(&original);
+        let material = Arc::get_mut(row.material.as_mut().unwrap()).unwrap();
+        change(material);
+        assert!(!material.unchanged(current));
+    }
+    let mut row = reload(&original);
+    Arc::get_mut(row.material.as_mut().unwrap())
+        .unwrap()
+        .purpose_version += 1;
+    assert!(matches!(
+        pool.verify(account.scope, Some((&row, row.revision())), input.to_vec())
+            .await,
+        Err(Error::Rejected)
+    ));
+    assert_eq!(pool.usage().verify.calls, 1);
+    assert!(row.active_identity().is_none());
+}

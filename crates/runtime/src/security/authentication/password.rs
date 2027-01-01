@@ -60,10 +60,42 @@ pub struct Credential {
     material: Option<Arc<Material>>,
 }
 
+// 受信存储须保留用途、完整成本和独立材料代次。此版本固定为口令验证用
+// Argon2id v0x13，单通道、16 字节盐、32 字节结果。记录不能选择其他算法。
+const PASSWORD_ARGON2ID_V1: u16 = 1;
+
+#[cfg_attr(test, derive(Clone))]
 struct Material {
+    purpose_version: u16,
+    generation: Uuid,
     cost: Cost,
     salt: [u8; 16],
     tag: Zeroizing<[u8; 32]>,
+}
+
+impl Material {
+    fn new(cost: Cost, salt: [u8; 16], tag: Zeroizing<[u8; 32]>) -> Arc<Self> {
+        Arc::new(Self {
+            purpose_version: PASSWORD_ARGON2ID_V1,
+            generation: Uuid::new_v4(),
+            cost,
+            salt,
+            tag,
+        })
+    }
+
+    fn supported(&self) -> bool {
+        self.purpose_version == PASSWORD_ARGON2ID_V1 && !self.generation.is_nil()
+    }
+
+    fn unchanged(&self, original: &Self) -> bool {
+        self.supported()
+            && self.purpose_version == original.purpose_version
+            && self.generation == original.generation
+            && self.cost == original.cost
+            && self.salt == original.salt
+            && openssl::memcmp::eq(self.tag.as_slice(), original.tag.as_slice())
+    }
 }
 
 /// 只记录本次验证的依据。不能用它直接交付登录成功。
@@ -85,7 +117,15 @@ impl Credential {
     }
 
     pub(super) fn active_identity(&self) -> Option<Identity> {
-        self.material.as_ref().map(|_| self.identity)
+        self.material_generation().map(|_| self.identity)
+    }
+
+    /// 供受信宿主核对原存储行。技术升级只更新此代次，改密修订另计。
+    pub fn material_generation(&self) -> Option<Uuid> {
+        self.material
+            .as_ref()
+            .filter(|m| m.supported())
+            .map(|m| m.generation)
     }
 
     pub fn revision(&self) -> Uuid {
@@ -98,13 +138,15 @@ impl Credential {
     }
 
     /// 在宿主的最终裁决临界区使用。技术升级不改变改密修订，也不能覆盖更新的材料。
+    /// 跨进程时必须传入锁内重读的当前行，持锁至材料与认证裁决共同提交。
+    /// 在调用方的旧快照上确认不能替代该事务。
     pub fn confirm(&mut self, proof: Verified) -> Result<()> {
         if self.identity != proof.identity
             || self.revision != proof.revision
             || !self
                 .material
                 .as_ref()
-                .is_some_and(|m| Arc::ptr_eq(m, &proof.original))
+                .is_some_and(|m| m.unchanged(&proof.original))
         {
             return Err(Error::Rejected);
         }
@@ -157,11 +199,12 @@ impl Passwords {
         }
         let cost = self.current;
         self.work(move |meter| {
-            let material = material(meter, Job::Create, &input, cost, salt()?)?;
+            let salt = salt()?;
+            let tag = derive(meter, Job::Create, &input, cost, salt)?;
             Ok(Credential {
                 identity,
                 revision: Uuid::new_v4(),
-                material: Some(material),
+                material: Some(Material::new(cost, salt, tag)),
             })
         })
         .await
@@ -179,7 +222,10 @@ impl Passwords {
         let previous = self.previous;
         let original = stored.and_then(|(credential, expected)| {
             let m = credential.material.as_ref()?;
-            (credential.revision == expected
+            (m.supported()
+                && !expected.is_nil()
+                && credential.identity.valid()
+                && credential.revision == expected
                 && credential.identity.scope == scope
                 && (m.cost == current || Some(m.cost) == previous))
                 .then(|| (credential.identity, expected, m.clone()))
@@ -191,7 +237,7 @@ impl Passwords {
             let s = salt()?;
             let mut matched = false;
             if let Some(cost) = previous {
-                let check = material(
+                let check = derive(
                     meter,
                     Job::Verify,
                     &input,
@@ -200,7 +246,7 @@ impl Passwords {
                 )?;
                 matched = same(&check, record.filter(|_| old));
             }
-            let check = material(
+            let check = derive(
                 meter,
                 if matched { Job::Upgrade } else { Job::Verify },
                 &input,
@@ -214,16 +260,16 @@ impl Passwords {
                 identity,
                 revision,
                 original,
-                upgrade: old.then_some(check),
+                upgrade: old.then(|| Material::new(current, s, check)),
             })
         })
         .await
     }
 }
 
-fn same(check: &Material, record: Option<&Arc<Material>>) -> bool {
+fn same(check: &[u8; 32], record: Option<&Arc<Material>>) -> bool {
     let tag = record.map_or(&[0; 32], |m| &*m.tag);
-    openssl::memcmp::eq(check.tag.as_slice(), tag) & record.is_some()
+    openssl::memcmp::eq(check, tag) & record.is_some()
 }
 
 fn secret(input: Vec<u8>) -> Result<Zeroizing<Vec<u8>>> {
@@ -240,13 +286,13 @@ fn salt() -> Result<[u8; 16]> {
     Ok(value)
 }
 
-fn material(
+fn derive(
     meter: &Meter,
     job: Job,
     input: &[u8],
     cost: Cost,
     salt: [u8; 16],
-) -> Result<Arc<Material>> {
+) -> Result<Zeroizing<[u8; 32]>> {
     let params = cost.params()?;
     let mut blocks = Zeroizing::new(Vec::new());
     blocks
@@ -260,7 +306,7 @@ fn material(
         .hash_password_into_with_memory(input, &salt, tag.as_mut_slice(), blocks.as_mut_slice())
         .map_err(|_| Error::Unavailable)?;
     drop(blocks);
-    Ok(Arc::new(Material { cost, salt, tag }))
+    Ok(tag)
 }
 
 #[cfg(test)]
