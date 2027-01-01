@@ -1,5 +1,5 @@
 import type { ClientFacts, ConsumerCall, ConsumerFacts, Declaration, SourceSpan } from "@nowui/compiler"
-import { requestSites, type RequestBinding } from "./requests.js"
+import { requestSites, type MatchOrigin, type RequestBinding } from "./requests.js"
 import { consumerCalls } from "./consumer.js"
 import { componentSite, type ComponentBinding } from "./components.js"
 import { catalogSites, type CatalogBinding } from "./localization.js"
@@ -41,7 +41,7 @@ function check(value: unknown): asserts value {
 // 只有编译器掌握实际解析及声明字节。这里按同一快照核对关联，不按包名猜测类型或运行状态。
 export function clientSites(client: ClientFacts, revision: string, checked: (file: string) => boolean,
   resolve: (span: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
-  consumer?: ConsumerFacts) {
+  matches: MatchOrigin, consumer?: ConsumerFacts) {
   const { target, entry, application, sdk } = client
   check(client.revision === revision && (target === "web" || target === "app") &&
     entry.file === "src/main.tsx" && application.manifest === "package.json")
@@ -194,7 +194,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
       const binding = Object.freeze({ ...context, kind: "clientCall" as const, call })
       for (const span of [call.span, call.requestSpan, call.operationSpan, call.inputSpan]) link(spanKey(span), binding)
     }
-    requestSites(client, selected, calls, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
+    requestSites(client, selected, calls, matches, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   }
   return sites
 }

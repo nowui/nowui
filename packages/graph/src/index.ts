@@ -1,4 +1,5 @@
 import { clientSites, type ClientBinding } from "./client.js"
+import { requestTargets } from "./requests.js"
 import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
 import { count, text } from "./evidence.js"
 import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "@nowui/compiler"
@@ -68,7 +69,9 @@ function copyCoverage(raw: ReferenceCoverage, revision: string): ReferenceCovera
   }
 }
 
-function partition(file: string, refs: readonly Reference[], byId: Map<string, SymbolEntry>, report?: ReferenceCoverage) {
+function partition(file: string, refs: readonly Reference[], byId: Map<string, SymbolEntry>,
+  triggers: ReturnType<typeof requestTargets>, report?: ReferenceCoverage) {
+  const watched = triggers.capture(file)
   const bindings = new Map<string, Binding[]>()
   const targets = new Map<string, SourceSpan[]>()
   let resolved = true
@@ -77,6 +80,7 @@ function partition(file: string, refs: readonly Reference[], byId: Map<string, S
     const span = copySpan(ref.span)
     const key = spanKey(span)
     if (span.file !== file) throw new Error("更正不能混入其他文件的引用")
+    watched?.add(span, target)
     const entry = byId.get(target)
     const sites = bindings.get(key) ?? []
     if (entry) {
@@ -91,6 +95,7 @@ function partition(file: string, refs: readonly Reference[], byId: Map<string, S
     bindings.set(key, sites)
   }
   if (report?.status === "pending" && refs.length) throw new Error("待核范围不能继续交付存疑的引用")
+  watched?.publish()
   const consistent = resolved && refs.length === report?.referenceCount
   const scope: Coverage = report ? {
     file, producer: report.producer, version: report.version,
@@ -150,8 +155,9 @@ function buildIndex(facts: SourceFacts) {
   }
   const files = new Map<string, Partition>()
   const pending = new Set<string>()
+  const triggers = requestTargets(facts.client?.requests)
   for (const [file, refs] of inputs) {
-    const { targets, published } = partition(file, refs, byId, reports.get(file))
+    const { targets, published } = partition(file, refs, byId, triggers, reports.get(file))
     files.set(file, published)
     if (published.scope.status === "pending") pending.add(file)
     for (const [id, spans] of targets) {
@@ -176,12 +182,12 @@ function buildIndex(facts: SourceFacts) {
         const site = declarations.get(spanKey(span))?.[0]
         return site?.kind === "declaration" ? site.declaration : undefined
       },
-      id => byId.get(id)?.references ?? [], consumer)
+      id => byId.get(id)?.references ?? [], triggers.matches, consumer)
     // 调用与触发点可能分属不同文件，联合查询依赖本次消费入口的完整覆盖。
     const coverage = consumer && digest(Array.from(files.values(), part => part.report))
     return { sites, coverage }
   }
-  return { revision, byId, declarations, files, pending, linkClient, client: linkClient() }
+  return { revision, byId, declarations, files, pending, triggers, linkClient, client: linkClient() }
 }
 
 type Index = ReturnType<typeof buildIndex>
@@ -195,7 +201,7 @@ function correct(index: Index, facts: SourceFacts) {
   if (!old?.report || old.report.producer !== change.producer || old.report.version !== change.replaces) {
     return false
   }
-  const { targets, published } = partition(file, facts.references, index.byId, change)
+  const { targets, published } = partition(file, facts.references, index.byId, index.triggers, change)
   // 先校验完整个输入。同步切换正反向关系，保留同一声明在其他文件的引用。
   index.files.set(file, published)
   if (change.status === "pending") index.pending.add(file)

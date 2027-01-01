@@ -759,12 +759,18 @@ function requestFacts() {
     { kind: "lifecycle", span: hook, via: [at(125, 131), at(104, 110)] },
     { kind: "event", span: event, via: [at(178, 184)] },
   ] }]
+  facts.declarations.push({ id: "first", name: "run", span: at(240, 243) },
+    { id: "second", name: "run", span: at(251, 254) })
+  facts.references.push({ target: "first", span: at(125, 128) }, { target: "second", span: at(104, 107) },
+    { target: "second", span: at(178, 181) })
+  facts.coverage[1].referenceCount = 3
   return facts
 }
 
 test("同版更正完成后重核入口与跨文件请求，拒绝旧游标、迟到及夹带的消费事实", () => {
   const facts = requestFacts()
-  const { revision, client, references } = facts
+  const { revision, client } = facts
+  const references = facts.references.filter(r => r.span.file === client.entry.file)
   const graph = new SourceGraph(facts)
   const query = (span, offset) => graph.query({ revision, roots: [{ span, offset }] }).results[0]
   const call = facts.consumer.calls[0].span
@@ -835,6 +841,63 @@ test("跨文件请求按同次调用区分生命周期和事件路径，保留�
   facts.client.requests[0].origins = []
   const [result] = new SourceGraph(facts).query({ revision: facts.revision, roots: [{ span: call.span }] }).results
   assert.deepEqual(result.bindings.map(b => b.kind), ["clientCall"])
+})
+
+test("同版逐跳复核函数引用，撤掉、同名改绑或歧义只使当条请求来源失效", () => {
+  const facts = requestFacts()
+  const { revision, client } = facts
+  const [call] = facts.consumer.calls
+  const [hook, event] = client.requests[0].origins
+  // 具名生命周期属性只在末端引用回调。首跳在函数体内，与属性分开。
+  hook.span.end = 124
+  facts.references.push({ target: "first", span: { ...hook.span, start: 121 } })
+  const coverage = facts.coverage[1]
+  coverage.referenceCount++
+  const graph = new SourceGraph(facts)
+  const refs = facts.references.filter(r => r.span.file === coverage.file)
+  const query = span => graph.query({ revision, roots: [{ span }] }).results[0]
+  const origins = span => (query(span).bindings ?? []).filter(b => b.kind === "clientRequest").map(b => b.origin)
+  let version = coverage.version
+  function update(references) {
+    const patch = { revision, declarations: [], references, coverage: [
+      { ...coverage, version: ++version, replaces: version - 1, referenceCount: references.length }] }
+    assert.ok(graph.update(revision, patch))
+    return patch
+  }
+  for (const [i, ref] of refs.entries()) {
+    const [lost, retained] = i === 2 ? [event, hook] : [hook, event]
+    const rest = refs.filter(r => r !== ref)
+    const wrong = { ...ref, target: ref.target === "first" ? "second" : "first" }
+    const moved = { ...ref, span: { ...ref.span, start: ref.span.start + 1 } }
+    for (const change of [rest, [...rest, wrong], [...refs, wrong], [...rest, moved]]) {
+      const old = query(call.span)
+      const patch = update(change)
+      assert.deepEqual(origins(call.inputSpan), [retained])
+      assert(query(call.span).bindings.some(b => b.kind === "clientCall"))
+      assert.equal(graph.query({ revision, roots: [{ span: call.span, offset: old.offset }] }).results[0].reason, "stale-offset")
+      for (const span of [lost.span, ...lost.via]) assert.deepEqual(origins(span), [])
+      for (const span of [retained.span, ...retained.via]) assert.deepEqual(origins(span), [retained])
+      update(refs)
+      assert.equal(graph.update(revision, patch), false)
+      assert.deepEqual(origins(call.span), [hook, event])
+    }
+  }
+})
+
+test("缺原函数引用时更正不能补签，需同版完整分析提供依据", () => {
+  const facts = requestFacts(), { revision, client } = facts
+  const [hook] = client.requests[0].origins
+  const coverage = facts.coverage[1]
+  const references = facts.references.filter(r => r.span.file === coverage.file)
+  facts.references.pop()
+  coverage.referenceCount--
+  const graph = new SourceGraph(facts)
+  const query = () => graph.query({ revision, roots: [{ span: facts.consumer.calls[0].span }] }).results[0]
+    .bindings.filter(b => b.kind === "clientRequest").map(b => b.origin)
+  assert.deepEqual(query(), [hook])
+  assert.ok(graph.update(revision, { revision, declarations: [], references,
+    coverage: [{ ...coverage, version: 2, replaces: 1, referenceCount: references.length }] }))
+  assert.deepEqual(query(), [hook])
 })
 
 test("拒绝错配请求、被覆盖或不确定的事件、冒用求值路径和未选转调", () => {
