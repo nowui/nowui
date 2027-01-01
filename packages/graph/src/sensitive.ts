@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util"
 import { moduleFile, type assembly } from "./assembly.js"
 import { ordered, spanKey } from "./locations.js"
 import { list, location, record } from "./evidence.js"
+import type { Authentication } from "./authentication.js"
 import type { ApiUse, FieldOrigin, model, operation } from "./operation.js"
 
 function inside(outer: SourceSpan, inner: SourceSpan) {
@@ -92,11 +93,12 @@ export function protectedInputs(action: Record<string, unknown>, uses: ApiUse[])
 }
 
 export function checkSensitiveSites(scope: ReturnType<typeof assembly>, models: Iterable<ReturnType<typeof model>>,
-  operations: Iterable<ReturnType<typeof operation>>) {
+  operations: Iterable<ReturnType<typeof operation>>, authentications: Iterable<Authentication>) {
   scope.checkProtectedPaths()
   const sites: {
     first: SourceSpan
     end: number
+    auth?: Authentication["uses"]
     row?: ApiUse[]
     input?: ApiUse["protectedInput"]
     constraint?: ApiUse["inputConstraint"]
@@ -122,6 +124,14 @@ export function checkSensitiveSites(scope: ReturnType<typeof assembly>, models: 
       end = group.span.end
     }
     sites.push({ first: origin.span, end })
+  }
+  for (const { origin, uses } of authentications) {
+    sites.push({ first: origin.span, end: origin.inputSpan.end })
+    const inputs = uses.filter(use => use.direction === "input")
+    sites.push({ first: inputs[0]!.span, end: inputs.at(-1)!.span.end, auth: uses })
+    for (const use of uses) {
+      if (use.direction === "output") sites.push({ first: use.span, end: use.span.end, auth: [use] })
+    }
   }
   for (const { origin, uses } of operations) {
     source(origin.moduleId, origin.span)
@@ -149,6 +159,7 @@ export function checkSensitiveSites(scope: ReturnType<typeof assembly>, models: 
     const a = sites[i - 1]!
     const b = sites[i]!
     if (a.first.file !== b.first.file || a.end <= b.first.start) continue
+    if (a.auth && isDeepStrictEqual(a.auth, b.auth)) continue
     if (a.row && isDeepStrictEqual(a.row, b.row)) continue
     if (a.input && isDeepStrictEqual(a.input, b.input) && isDeepStrictEqual(a.constraint, b.constraint)) continue
     throw new Error("保护声明位置重叠或同一请求与响应来源不一致")
