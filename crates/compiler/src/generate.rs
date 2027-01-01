@@ -92,12 +92,20 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                     Plan::WebDocument { document, .. } => &document.body,
                     Plan::AppNavigation { root, .. } => &root.content,
                 };
-                if let Some(input) = content.state.as_ref().and_then(|s| s.input.as_ref())
-                    && error.reason == nowui_client::native::Reason::Capability
-                {
+                if let Some(input) = content.state.as_ref().and_then(|s| s.input.as_ref()) {
+                    // 已核输入页的初值固定为空，唯一由源码提供的文本是辅助名称。
+                    let reason = match error.reason {
+                        nowui_client::native::Reason::Budget => {
+                            "输入框的辅助名称超过原生页块文本上限"
+                        }
+                        nowui_client::native::Reason::Encoding if input.label.contains('\0') => {
+                            "原生输入框的辅助名称不能含空字符"
+                        }
+                        _ => return block_error(error),
+                    };
                     return Failure::from(static_page::Error {
-                        span: &input.tag_span,
-                        reason: "原生目标尚不支持独立文本输入",
+                        span: &input.label_span,
+                        reason,
                     });
                 }
                 if let Some(icon) = &content.icon
