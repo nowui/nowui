@@ -37,6 +37,8 @@ const options = { disabled: true }
 const content = <Slot key="a" value={1} onChange={n => n.toFixed()}>
   <Button {...options} disabled={false}>Next</Button>
 </Slot>
+const progress = <Button loading disabled={false} onClick={() => {}}>Next</Button>
+const blocked = <Button disabled loading={false}>Next</Button>
 const setup = () => ({ render: () => content })
 const view = page({ setup })
 const home = page({ route: { path: "/" }, setup })
@@ -68,6 +70,16 @@ navigate(detail.route, { id: 1 })
 navigate(detail.route)
 // @ts-expect-error 显式 undefined 不是缺项
 const disabled = <Button disabled={undefined}>Next</Button>
+// @ts-expect-error 进度仅接受布尔值
+const invalidProgress = <Button loading="false">Next</Button>
+// @ts-expect-error 进度缺项不能以显式 undefined 代替
+const missingProgress = <Button loading={undefined}>Next</Button>
+// @ts-expect-error 按钮不沿用输入框的只读属性
+const readOnly = <Button readOnly>Next</Button>
+// @ts-expect-error 正文不能嵌套激活目标
+const nested = <Button><Button>Next</Button></Button>
+// @ts-expect-error 调用结果不是事件处理器
+const invoked = <Button onClick={navigate(home.route)}>Next</Button>
 // @ts-expect-error 语义激活无平台事件
 const event = <Button onClick={(e: string) => e}>Next</Button>
 // @ts-expect-error 未选 DOM
