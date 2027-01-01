@@ -51,7 +51,7 @@ fn imported(site: &ImportSite, provider: &Package) -> bool {
         .is_some_and(local)
 }
 
-fn files(assembly: &Assembly) -> HashSet<&str> {
+pub(crate) fn files(assembly: &Assembly) -> HashSet<&str> {
     let mut files = HashSet::from(["src/main.ts", "package.json"]);
     let modules: HashMap<_, _> = assembly
         .modules

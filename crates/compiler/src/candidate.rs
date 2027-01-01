@@ -1,13 +1,13 @@
 //! 从同一份正式计划裁取候选。批准范围由构建侧提供，不能作为运行时授权。
-use crate::{digest, model::has_current_system_fields};
-use nowui_ir::{Action, ApiPlan, Operation, uuid_v4};
+use crate::{Diagnostic, diagnostic::error, digest, model::has_current_system_fields};
+use nowui_ir::{Action, ApiPlan, Operation, OperationGroup, SourceSpan, uuid_v4};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 mod contract;
 use contract::Contract;
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Target {
     Web,
@@ -85,14 +85,13 @@ pub struct Candidate<'a> {
 }
 
 // 先按永久身份、选用成员、实际公开导入确认根操作。目录只核对声明的目标端。
-fn check_target(plan: &ApiPlan, op: &Operation, target: &Target) -> Result<(), String> {
+fn group_root<'a>(plan: &'a ApiPlan, group: &OperationGroup) -> Result<&'a str, &'static str> {
     let assembly = &plan.assembly;
     let module = assembly
         .modules
         .iter()
-        .find(|m| m.id == op.module_id)
+        .find(|m| m.id == group.module_id)
         .ok_or("没有操作所属模块")?;
-    let group = crate::assembly::selected_group(assembly, op).ok_or("操作未由提供方应用选用")?;
     let public = assembly.imports.iter().any(|site| {
         let Some(path) = site.specifier.strip_prefix(&module.name) else {
             return false;
@@ -105,23 +104,129 @@ fn check_target(plan: &ApiPlan, op: &Operation, target: &Target) -> Result<(), S
             && (path == "/api" || path.starts_with("/api/"))
     });
     if !public {
-        return Err("需要应用从所属模块的公开 API 入口直接导入操作集合".into());
+        return Err("需要应用从所属模块的公开 API 入口直接导入操作集合");
     }
-    let prefix = module
+    module
         .manifest
         .strip_suffix("package.json")
-        .ok_or("缺少模块清单来源")?;
-    let folder = match target {
-        Target::Web => "api/web/",
-        Target::App => "api/app/",
-    };
-    if !op
-        .span
-        .file
-        .strip_prefix(prefix)
-        .is_some_and(|file| file.starts_with(folder))
-    {
+        .ok_or("缺少模块清单来源")
+}
+
+fn declared_target(root: &str, span: &SourceSpan) -> Option<Target> {
+    let file = span.file.strip_prefix(root)?;
+    if file.starts_with("api/web/") {
+        Some(Target::Web)
+    } else if file.starts_with("api/app/") {
+        Some(Target::App)
+    } else {
+        None
+    }
+}
+
+fn check_target(plan: &ApiPlan, op: &Operation, target: &Target) -> Result<(), String> {
+    let group =
+        crate::assembly::selected_group(&plan.assembly, op).ok_or("操作未由提供方应用选用")?;
+    if declared_target(group_root(plan, group)?, &op.span) != Some(*target) {
         return Err("操作的声明目标与批准目标不符".into());
+    }
+    Ok(())
+}
+
+fn check_scope(plan: &ApiPlan, scope: &Scope) -> Result<(), &'static str> {
+    if scope.provider_application_id != plan.assembly.application.id
+        || scope.build_id != plan.build_id
+    {
+        return Err("批准范围与提供方应用或构建版本不符");
+    }
+    if !uuid_v4(&scope.consumer_project_id)
+        || scope.consumer_project_id != scope.consumer_project_id.to_ascii_lowercase()
+    {
+        return Err("须显式指定消费工程的规范小写 UUIDv4");
+    }
+    if scope.operations.is_empty() {
+        return Err("未提供获准操作");
+    }
+    Ok(())
+}
+
+fn requires_receipt(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Create(_)
+            | Action::Command(nowui_ir::Command {
+                recovery: Some(_),
+                ..
+            })
+    )
+}
+
+/// 受信宿主在 read_plan 后对同一份范围先核集合，再用 project 核每项合同。
+/// 整组未批准时不交付。此检查不授予权限，也不证明运行时具备恢复能力。
+pub fn check_scope_groups(plan: &ApiPlan, scope: &Scope) -> Result<(), Box<Diagnostic>> {
+    let assembly = &plan.assembly;
+    let app = &assembly.application.span;
+    check_scope(plan, scope).map_err(|message| error(app, message))?;
+    let approved: HashSet<_> = scope
+        .operations
+        .iter()
+        .map(|s| s.operation_id.as_str())
+        .collect();
+    if approved.len() != scope.operations.len() {
+        return Err(error(app, "批准范围重复列出了同一操作"));
+    }
+    let files = crate::diagnostic::source_files(assembly);
+    let mut missing = None;
+    let mut found = 0;
+    for group in &assembly.groups {
+        let Some(site) = &group.selected_at else {
+            continue;
+        };
+        if !group
+            .members
+            .iter()
+            .any(|m| approved.contains(m.id.as_str()))
+        {
+            continue;
+        }
+        let root = group_root(plan, group).map_err(|message| error(site, message))?;
+        if !files.contains(group.span.file.as_str()) || !group.span.file.starts_with(root) {
+            return Err(error(site, "无法核实选用集合的模块来源"));
+        }
+        for member in &group.members {
+            let declaration = &member.declaration;
+            let target = declared_target(root, declaration)
+                .filter(|_| files.contains(declaration.file.as_str()))
+                .ok_or_else(|| error(&member.span, "无法由所属模块的真实声明核实操作目标"))?;
+            let selected = approved.contains(member.id.as_str());
+            if selected != (target == scope.target) && (selected || missing.is_none()) {
+                let mut problem = if selected {
+                    error(&member.span, "操作的声明目标与批准目标不符")
+                } else {
+                    error(&member.span, "批准范围缺少该集合在本端的必需成员")
+                };
+                problem.suggestion =
+                    "核对本次目标和同版集合的完整批准范围，不能从其他范围补齐。".into();
+                problem.related.push(*error(declaration, "操作在此声明"));
+                problem.related.push(*error(site, "应用在此选用集合"));
+                // 错端批准优先指向实际引入的成员，避免先遇到缺项时误导为补权。
+                if selected {
+                    return Err(problem);
+                }
+                missing.get_or_insert(problem);
+            }
+            found += usize::from(selected);
+        }
+    }
+    if found != approved.len() {
+        return Err(error(app, "批准范围含未选用或不存在的操作"));
+    }
+    if let Some(problem) = missing {
+        return Err(problem);
+    }
+    for op in &plan.operations {
+        if approved.contains(op.id.as_str()) && requires_receipt(&op.action) {
+            return Err(error(&op.span, "回执命令缺少独立核对能力和授权，禁止交付"));
+        }
     }
     Ok(())
 }
@@ -130,19 +235,7 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
     if plan.requires_protection() {
         return Err("受保护计划尚不支持客户端候选".into());
     }
-    if scope.provider_application_id != plan.assembly.application.id
-        || scope.build_id != plan.build_id
-    {
-        return Err("批准范围与提供方应用或构建版本不符".into());
-    }
-    if !uuid_v4(&scope.consumer_project_id)
-        || scope.consumer_project_id != scope.consumer_project_id.to_ascii_lowercase()
-    {
-        return Err("须显式指定消费工程的规范小写 UUIDv4".into());
-    }
-    if scope.operations.is_empty() {
-        return Err("未提供获准操作".into());
-    }
+    check_scope(plan, scope)?;
     for model in &plan.models {
         if !has_current_system_fields(model) {
             return Err(format!(
@@ -185,14 +278,7 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
         if selection.branches.is_some() && !matches!(op.action, Action::VariantCommand(_)) {
             return Err("只有互斥命令可以逐支批准输入".into());
         }
-        if matches!(
-            op.action,
-            Action::Create(_)
-                | Action::Command(nowui_ir::Command {
-                    recovery: Some(_),
-                    ..
-                })
-        ) {
+        if requires_receipt(&op.action) {
             return Err("回执命令缺少独立核对能力和授权，禁止交付".into());
         }
         let command = matches!(
