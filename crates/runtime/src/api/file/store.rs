@@ -34,9 +34,9 @@ pub struct Reference {
 }
 
 pub struct Store<A: Authority> {
-    local: Local,
-    catalog: Arc<Catalog>,
-    authority: Arc<A>,
+    pub(super) local: Local,
+    pub(super) catalog: Arc<Catalog>,
+    pub(super) authority: Arc<A>,
 }
 
 pub struct FileHandle<A: Authority> {
