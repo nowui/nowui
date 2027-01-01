@@ -322,6 +322,7 @@ fn only_the_approved_version_can_open_a_page() {
         sdk_abi: &id,
         theme: &id,
         host: &h,
+        images: None,
     };
     let active = admit(&installation, &raw, &pages).unwrap();
     let View::Button {

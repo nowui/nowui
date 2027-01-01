@@ -22,6 +22,9 @@ pub(super) struct Record {
     pub(super) rollback: Option<Release>,
     pub(super) phase: Phase,
     isolated: Vec<(Launch, Fault)>,
+    // 仅保留内嵌、活动、回退和暂存版本的受信依据，不写入普通页清单。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<(Release, Pin)>,
 }
 
 impl State {
@@ -38,6 +41,7 @@ impl State {
                 rollback: None,
                 phase: Phase::Recovery,
                 isolated: Vec::new(),
+                images: Vec::new(),
             },
         }
     }
@@ -83,6 +87,46 @@ impl State {
         ]
         .into_iter()
         .flatten()
+    }
+
+    // 原记录保留的版本严格匹配。批准代次在同一安装域内不可跨版使用；
+    // 超出当前保留集的不可复用性由独立批准方保证。
+    pub(super) fn allows_image(&self, release: Release, pin: Option<Pin>) -> bool {
+        if self.revision() != 0 && self.retained().any(|r| r == release) {
+            self.image_pin(release) == pin
+        } else {
+            pin.is_none_or(|new| {
+                !self
+                    .record
+                    .images
+                    .iter()
+                    .any(|(_, p)| p.approval == new.approval)
+            })
+        }
+    }
+
+    fn image_pin(&self, release: Release) -> Option<Pin> {
+        self.record
+            .images
+            .iter()
+            .find(|(r, _)| *r == release)
+            .map(|(_, p)| *p)
+    }
+
+    pub(super) fn pin_image(&mut self, release: Release, pin: Option<Pin>) {
+        self.retain_images();
+        if let Some(pin) = pin
+            && self.image_pin(release).is_none()
+        {
+            self.record.images.push((release, pin));
+        }
+    }
+
+    pub(super) fn retain_images(&mut self) {
+        if !self.record.images.is_empty() {
+            let retained: Vec<_> = self.retained().collect();
+            self.record.images.retain(|(r, _)| retained.contains(r));
+        }
     }
 
     pub(super) fn generation(&self) -> NonZeroU64 {
@@ -138,6 +182,13 @@ impl State {
     fn valid(&self) -> bool {
         if self.record.format != FORMAT
             || self.quarantine().len() > MAX_ISOLATED
+            || self.record.images.len() > 4
+            || self.record.images.iter().enumerate().any(|(i, (r, pin))| {
+                !self.retained().any(|held| held == *r)
+                    || self.record.images[..i]
+                        .iter()
+                        .any(|(previous, p)| previous == r || p.approval == pin.approval)
+            })
             || self
                 .staged()
                 .is_some_and(|r| r != self.highest() || self.isolated(r))

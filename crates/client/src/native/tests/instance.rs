@@ -144,6 +144,7 @@ fn only_current_confirmed_frames_accept_one_click_and_failed_values_are_not_repl
         sdk_abi: &id,
         theme: &id,
         host: &host,
+        images: None,
     };
     let b = Binding {
         target: handoff::Target {

@@ -2,7 +2,7 @@
 //! 宿主按命名空间独占写入，按原 revision 原子持久化后才能采用结果。
 //! 核准依据须保持有效直到原子提交，只有已提交的启动才能交付窗口。
 //! 提交未确认先重读。快照本身不提供鉴权、防回滚、进程存活或文件保护。
-use super::{Admitted, Installation, Target};
+use super::{Admitted, Failure, Installation, Reason, Target, image::Pin};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 
@@ -90,11 +90,21 @@ pub enum Refusal {
     Unknown,
 }
 
+impl From<Failure> for Refusal {
+    fn from(error: Failure) -> Self {
+        match error.reason {
+            Reason::Unavailable => Self::Unknown,
+            _ => Self::Ineligible,
+        }
+    }
+}
+
 /// 只由受信宿主实现。未核实返回 Unknown，只有明确不合格才跳过回退候选。
 pub trait Authority {
     fn check(&self, state: &State, check: Check) -> Result<(), Refusal>;
 
-    /// 从实际文件及独立安装资料再走 native::admit。不得复用过期的能力快照。
+    /// 从实际文件及独立安装资料再走 native::admit，使用 ? 保留 Unknown。
+    /// 不得复用过期的能力快照或用其他版本的图片许可填充本次安装。
     fn load(
         &self,
         scope: Scope,
@@ -131,17 +141,23 @@ impl State {
         authority: &impl Authority,
         release: Release,
         generation: NonZeroU64,
-    ) -> Result<(), Refusal> {
+        before_open: Option<Check>,
+    ) -> Result<Option<Pin>, Refusal> {
+        self.permit(authority, release)?;
         authority.check(self, Check::Stored(release))?;
         let (current, plan) = authority.load(self.scope(), release, generation)?;
         if current.host.target != self.scope().target
             || current.generation != generation
             || current.manifest_sha256 != release.manifest_sha256
-            || plan.open(&current, 1).is_err()
+            || !self.allows_image(release, plan.image_pin)
         {
             return Err(Refusal::Ineligible);
         }
-        Ok(())
+        if let Some(check) = before_open {
+            authority.check(self, check)?;
+        }
+        plan.open(&current, 1)?;
+        Ok(plan.image_pin)
     }
 
     /// 首次安装专用。已安装但记录缺失、损坏或来源不明时不得重新初始化。
@@ -171,6 +187,7 @@ impl State {
         let mut next = self.advance()?;
         next.record.highest = release;
         next.record.staged = None;
+        next.retain_images();
         Ok(next)
     }
 
@@ -181,10 +198,10 @@ impl State {
         if self.isolated(release) {
             return Err(Error::Isolated);
         }
-        self.permit(authority, release)?;
         let mut next = self.advance()?;
-        self.verify(authority, release, next.generation())?;
+        let pin = self.verify(authority, release, next.generation(), None)?;
         next.record.staged = Some(release);
+        next.pin_image(release, pin);
         Ok(next)
     }
 
@@ -266,15 +283,16 @@ impl State {
                 generation: next.generation(),
                 window,
             };
-            let result = self
-                .permit(authority, release)
-                .and_then(|()| self.verify(authority, release, launch.generation))
-                .and_then(|()| authority.check(self, Check::Destination(action, launch)));
-            match result {
+            let pin = match self.verify(
+                authority,
+                release,
+                launch.generation,
+                Some(Check::Destination(action, launch)),
+            ) {
                 Err(Refusal::Ineligible) if recovering => continue,
                 Err(e) => return Err(e.into()),
-                Ok(()) => {}
-            }
+                Ok(pin) => pin,
+            };
             if action == Switch::Upgrade {
                 next.record.staged = None;
                 next.record.rollback = [self.active().map(|l| l.release), self.rollback()]
@@ -283,6 +301,7 @@ impl State {
                     .find(|r| r.manifest_sha256 != release.manifest_sha256);
             }
             next.record.active = Some(launch);
+            next.pin_image(release, pin);
             next.record.phase = if action == Switch::Restart {
                 Phase::Restarting(Signal::RootMounted)
             } else {
@@ -291,10 +310,28 @@ impl State {
             return Ok(next);
         }
         if recovering {
+            next.retain_images();
             Ok(next)
         } else {
             Err(Error::Isolated)
         }
+    }
+
+    /// 重开受信记录或交付前核当前健康启动。不能凭曾经成功的信号推定仍然获准。
+    pub fn current(&self, launch: Launch, authority: &impl Authority) -> Result<(), Error> {
+        if self.active() != Some(launch) {
+            return Err(Error::Stale);
+        }
+        if self.phase() != Phase::Healthy {
+            return Err(Error::Phase);
+        }
+        self.verify(
+            authority,
+            launch.release,
+            launch.generation,
+            Some(Check::Ready(launch)),
+        )?;
+        Ok(())
     }
 
     /// 只有最后一步已原子持久化才可解除探测期限制。业务权限仍须逐次核对。
@@ -318,8 +355,12 @@ impl State {
             Signal::RootMounted => waiting(Signal::FirstFrame),
             Signal::FirstFrame => waiting(Signal::AfterFrame),
             Signal::AfterFrame => {
-                self.permit(authority, launch.release)?;
-                authority.check(self, Check::Ready(launch))?;
+                self.verify(
+                    authority,
+                    launch.release,
+                    launch.generation,
+                    Some(Check::Ready(launch)),
+                )?;
                 Phase::Healthy
             }
         };

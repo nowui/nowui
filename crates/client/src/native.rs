@@ -2,7 +2,7 @@
 //! 调用前必须核对端别、原构建、实际字节摘要及映射。静态验证不执行动作，单状态页实例另由 instance 挂载。
 pub mod channel;
 mod codec;
-mod image;
+pub mod image;
 pub use image::{Image, ImageAccess, ImageMember, ImageSize};
 pub mod instance;
 mod manifest;
@@ -203,6 +203,8 @@ pub const MAX: Limits = Limits {
 pub enum Reason {
     Manifest,
     Installation,
+    /// 受信来源当前状态未知，回退时也不得据此跳过。
+    Unavailable,
     Digest,
     Version,
     Target,

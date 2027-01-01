@@ -36,6 +36,8 @@ pub struct Installation<'a> {
     pub sdk_abi: &'a str,
     pub theme: &'a str,
     pub host: &'a Host,
+    /// 独立受信安装来源。无此来源时即使具备指令能力，也不能打开图片。
+    pub images: Option<&'a dyn image::Images>,
 }
 
 fn error(reason: Reason) -> Failure {
@@ -130,6 +132,7 @@ pub struct Admitted<'a> {
     generation: NonZeroU64,
     pages: Vec<Cow<'a, [u8]>>,
     stats: Verified,
+    pub(super) image_pin: Option<image::Pin>,
 }
 
 fn matches_installation(m: &Manifest, current: &Installation<'_>) -> Result<(), Failure> {
@@ -184,20 +187,27 @@ pub fn admit<'a>(
             references: &entry.references,
         });
     }
-    let stats = verify(current.host, manifest.target, &blocks)?;
+    let (stats, view) = codec::inspect(
+        current.host,
+        manifest.target,
+        &blocks,
+        manifest.required.image.then_some(0),
+    )?;
     if stats.required != manifest.required {
         return Err(error(Reason::Capability));
     }
-    // 静态核对不能证明目标已安装或原件已获准。
-    if stats.required.image {
-        return Err(error(Reason::Installation));
-    }
+    let image_pin = match view {
+        Some(View::Image(image)) => Some(image.check(current, None)?),
+        None if !stats.required.image => None,
+        _ => return Err(error(Reason::Installation)),
+    };
     Ok(Admitted {
         manifest,
         digest,
         generation: current.generation,
         pages: pages.iter().map(|&p| Cow::Borrowed(p)).collect(),
         stats,
+        image_pin,
     })
 }
 
@@ -214,6 +224,7 @@ impl Admitted<'_> {
                 .map(|b| Cow::Owned(b.into_owned()))
                 .collect(),
             stats: self.stats,
+            image_pin: self.image_pin,
         }
     }
 
@@ -245,6 +256,11 @@ impl Admitted<'_> {
             })
             .collect::<Vec<_>>();
         let (_, view) = codec::inspect(current.host, self.manifest.target, &blocks, Some(index))?;
-        view.ok_or_else(|| error(Reason::Instruction))
+        let view = view.ok_or_else(|| error(Reason::Instruction))?;
+        if let View::Image(image) = &view {
+            let pin = self.image_pin.ok_or_else(|| error(Reason::Installation))?;
+            image.check(current, Some(pin))?;
+        }
+        Ok(view)
     }
 }
