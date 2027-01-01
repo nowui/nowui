@@ -28,7 +28,8 @@ pub trait ReceiptAuthority: Authority {
     fn recovery(&self, context: Context) -> Option<History>;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Status {
     Unknown,
     Accepted,
@@ -154,6 +155,7 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
         let host = &self.host;
         let bound = &host.bound;
         host.check_trace(trace)?;
+        trace.receipt_lookup = true;
         let source = host.source.current(None).await?;
         let generation = source.0;
         let proof = source.1.verify(request).ok_or(Error::Forbidden)?;
@@ -201,6 +203,7 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
             }
         };
         trace.outcome = Outcome::Read;
+        trace.receipt_status = Some(result);
         Ok(result)
     }
 
@@ -470,6 +473,22 @@ mod tests {
         tests::{context, fixture, path, verified},
     };
     use super::*;
+
+    #[test]
+    fn only_an_observed_lookup_has_a_status() {
+        let mut trace = Trace::start("test", "op");
+        let serialized = |t: &Trace| serde_json::to_value(t).unwrap();
+        assert!(serialized(&trace).get("receiptLookup").is_none());
+        trace.receipt_lookup = true;
+        assert_eq!(serialized(&trace)["receiptLookup"], true);
+        assert!(serialized(&trace).get("receiptStatus").is_none());
+        trace.outcome = Outcome::Read;
+        trace.receipt_status = Some(Status::Unknown);
+        let read = serialized(&trace);
+        assert_eq!(read["receiptStatus"], "unknown");
+        assert_eq!(read["outcome"], "read");
+        assert_eq!(read["sqlCount"], 0);
+    }
 
     #[test]
     fn same_key_does_not_follow_a_session_or_appointment_change() {

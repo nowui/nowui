@@ -200,6 +200,7 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
     pub(super) fn check_trace(&self, trace: &Trace) -> Result<()> {
         if trace.build_id != self.bound.build_id
             || trace.operation_id != self.bound.op.id
+            || trace.receipt_lookup
             || trace.outcome != Outcome::Rejected
             || !trace.statements.is_empty()
         {

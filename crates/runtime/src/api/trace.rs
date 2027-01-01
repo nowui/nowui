@@ -12,6 +12,13 @@ pub struct Trace {
     pub operation_id: String,
     pub trace_id: String,
     pub outcome: Outcome,
+    /// 核对是独立只读调用。只有已获准交付的状态才可记录。
+    #[cfg(feature = "security-openssl")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) receipt_lookup: bool,
+    #[cfg(feature = "security-openssl")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) receipt_status: Option<super::authorization::receipt::Status>,
     /// 仅记录实际触发并允许公开的声明错误，不能从零行或 HTTP 状态推断。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub declared_error: Option<String>,
@@ -181,6 +188,10 @@ impl Trace {
             operation_id: operation_id.into(),
             trace_id: uuid::Uuid::new_v4().to_string(),
             outcome: Outcome::Rejected,
+            #[cfg(feature = "security-openssl")]
+            receipt_lookup: false,
+            #[cfg(feature = "security-openssl")]
+            receipt_status: None,
             declared_error: None,
             verification: Verification::NotReached,
             protection_failure: None,
