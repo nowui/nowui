@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createHash } from "node:crypto"
+import { clientArtifact, clientInput, clientPlan } from "../dist/artifact.js"
 import { locateNativeFailure } from "../dist/native.js"
 import { listGenerated } from "../dist/list-generated.js"
 import { locateGenerated } from "../dist/generated.js"
@@ -447,6 +448,93 @@ test("清单、派生声明和本端属性沿原成员双向关联，主图与�
     for (const span of [entry.span, entry.declaration, site.use.span, site.use.attributeSpan, facts.references[i + 1].span]) {
       assert.deepEqual(query(span).filter(b => b.kind === "clientResourceUse"), [site])
     }
+  }
+})
+
+test("单图按资源目录与原属性核对同文件的两次使用，普通页块不能只交容器", () => {
+  const facts = resourceFacts(), { client, revision } = facts
+  const { application, entry, sdk, theme, resources, routes: [initialRoute], components: [image] } = client
+  const encode = x => Buffer.from(JSON.stringify(x))
+  const hash = x => createHash("sha256").update(x).digest("hex")
+  const at = (start, end) => ({ file: entry.file, start, end })
+  const declaration = at(85, 90), span = at(91, 340), setupSpan = at(161, 335)
+  facts.declarations[0].span = initialRoute.declaration = declaration
+  const page = { declaration, span, setupSpan }
+  client.pages = [{ ...page, hooks: [], route: { span: at(92, 99), pathSpan: at(93, 98), params: [] } }]
+  const importSpan = image.origin.importSpan, tagSpan = at(171, 175)
+  client.components.unshift({ name: "Page", origin: image.origin, span: at(170, 325), tagSpan,
+    attributes: [], children: [{ kind: "element", span: image.span }] })
+  image.span.end = 310
+  const spec = { span: image.span, tagSpan: image.tagSpan, importSpan, resourceImportSpan: client.imports[1].span }
+  for (const [i, attr] of image.attributes.entries()) {
+    spec[attr.name] = { ...resources.uses[i], nameSpan: attr.nameSpan, memberSpan: facts.references[i + 1].span }
+  }
+  for (const [i, name] of ["width", "height", "decorative"].entries()) {
+    const start = 250 + i * 20, span = at(start, start + 10), valueSpan = at(start + 8, start + 9)
+    const flag = name === "decorative"
+    image.attributes.push({ kind: "property", name, span, nameSpan: at(start, start + name.length),
+      valueSpan: flag ? span : valueSpan, value: flag || "dynamic" })
+    spec[name] = flag ? span : { value: 1, span, valueSpan }
+  }
+  const bytes = Buffer.of(1), file = "src/resources/a.png"
+  let catalog = "{", index = "export declare const resources: {"
+  for (const resource of resources.entries) {
+    const { name, declaration } = resource
+    Object.assign(declaration, { start: index.length, end: index.length + name.length })
+    index += name + ": unknown; "
+    function add(span, value) {
+      span.start = catalog.length
+      catalog += JSON.stringify(value)
+      span.end = catalog.length
+    }
+    if (catalog.length > 1) catalog += ","
+    add(resource.span, name)
+    resource.sha256 = hash(bytes)
+    catalog += ':{"kind":"image","file":"a.png","sha256":"' + resource.sha256 + '"'
+    for (const key of ["width", "height", "directional"]) {
+      catalog += ',"' + key + '":'
+      add(resource[key + "Span"], resource[key])
+    }
+    catalog += "}"
+  }
+  catalog += "}"
+  index += "}"
+  resources.declaration.end = index.length
+  resources.digest = hash(encode([catalog, index]))
+  const { digest, entries } = resources
+  spec.resources = { digest, declaration: resources.declaration, entries: entries.map(e => ({ ...e, file, byteLength: 1 })),
+    catalog: { file: entries[0].span.file, length: catalog.length, sha256: hash(catalog) } }
+  const graph = new SourceGraph(facts)
+  const sources = facts.coverage.map(({ file }) => file === resources.declaration.file
+    ? { file, length: index.length, sha256: hash(index) } : { file, length: 340, sha256: hash(file) })
+  const source = { application, entry, sdk, theme, initialRoute, sources }
+  const body = { span: at(170, 325), tagSpan, importSpan, texts: [], image: spec }
+  const binding = hash(encode([application.id, sdk.abi, sources, spec]))
+  const input = encode({ kind: "client", target: "web", ...source, imageSource: { catalog, declaration: index, binding },
+    page: { ...page, path: "/", root: body } })
+  const plan = { kind: "webDocument", buildId: "", origin: { ...source, compilerVersion: "test", revision: hash(input) },
+    document: { address: "/", page, body } }
+  const buildId = plan.buildId = hash(encode(plan))
+  const basis = { buildId, revision, sources, target: "web" }
+  const files = { input, plan: encode(plan), originals: new Map([[file, bytes]]) }
+  const checked = clientInput(graph, basis, files)
+  assert.equal(checked.bindings(entries[1].directionalSpan).find(b => b.kind === "clientResourceUse").attribute, "fallback")
+  const sourceMap = encode({})
+  assert.throws(() => clientArtifact(graph, { ...basis, sourceMapSha256: hash(sourceMap) }, true, { ...files, sourceMap }))
+  assert.throws(() => clientInput(graph, basis, { ...files, originals: new Map([[file, Buffer.of(2)]]) }))
+  assert.throws(() => clientInput(graph, basis, { ...files, originals: undefined }))
+  for (const edit of [s => delete s.fallback, s => [s.fallback, s.source] = [s.source, s.fallback],
+    s => s.resources.entries.reverse(), s => s.width.valueSpan = s.height.valueSpan]) {
+    const copy = structuredClone(plan)
+    edit(copy.document.body.image)
+    copy.buildId = ""
+    copy.buildId = hash(encode(copy))
+    assert.throws(() => clientPlan(graph, { ...basis, buildId: copy.buildId }, true, encode(copy)), /图片来源/)
+  }
+  for (const edit of [r => r.digest = "0".repeat(64), r => r.entries[0].height++]) {
+    const changed = structuredClone(facts)
+    edit(changed.client.resources)
+    assert.throws(() => clientInput(new SourceGraph(changed), basis, files))
   }
 })
 

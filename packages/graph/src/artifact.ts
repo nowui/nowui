@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
 import { count, exactNumber, list, location, record, text } from "./evidence.js"
+import { imageSites } from "./image.js"
 import { spanKey } from "./locations.js"
 
 export type SourceBasis = {
@@ -62,12 +63,12 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis, web: bool
   files: { plan: Uint8Array; sourceMap: Uint8Array }) {
   check(hash(files.sourceMap) === basis.sourceMapSha256)
   const artifact = clientPlan(graph, basis, web, files.plan)
-  // 首显查询和只读列表另核宿主，不走普通生成物或原生页块入口。
+  // 专用来源不能按普通生成物或仅含页面容器的原生映射定位。
   const { plan } = artifact
   for (const page of web ? [plan.document, plan.destination] : [plan.root, plan.pushTarget]) {
     if (page === undefined) continue
     const body = record(web ? record(page).body : record(page).content)
-    check(body.show === undefined && body.list === undefined)
+    check(body.show === undefined && body.list === undefined && body.image === undefined)
   }
   return { ...artifact, map: read(files.sourceMap) }
 }
@@ -108,21 +109,46 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
     check(hit?.kind === "clientComponent")
     return hit.component
   }
-  return { plan, origin, bindings, checkSpan, target, component }
+  const artifact = { plan, origin, bindings, checkSpan, target, component }
+  const root = record(web ? plan.document : plan.root)
+  const body = record(web ? root.body : root.content)
+  if (body.image !== undefined) imageSites(artifact, record(root.page), body, lengths)
+  return artifact
 }
 
 // 带宿主的生成物还要逐字核前端原件，再核计划中对应的单页内容。
 export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "sourceMapSha256"> & { target: "web" | "app" },
-  files: { plan: Uint8Array; input: Uint8Array }) {
+  files: { plan: Uint8Array; input: Uint8Array; originals?: ReadonlyMap<string, Uint8Array> }) {
   const web = basis.target === "web"
   const artifact = clientPlan(graph, basis, web, files.plan)
   const { plan, origin } = artifact
   const root = record(web ? plan.document : plan.root)
   const page = record(root.page), body = record(web ? root.body : root.content)
   const { compilerVersion, revision, ...source } = origin
-  check((web || basis.target === "app") && text(compilerVersion) && hash(files.input) === revision &&
-    isDeepStrictEqual(read(files.input), { kind: "client", target: basis.target, ...source,
-      page: { ...page, path: web ? root.address : root.route, root: body } }))
+  check((web || basis.target === "app") && text(compilerVersion) && hash(files.input) === revision)
+  const input = read(files.input)
+  let imageSource
+  if (body.image !== undefined) {
+    const image = record(body.image), resources = record(image.resources)
+    const raw = record(input.imageSource), catalog = text(raw.catalog), declaration = text(raw.declaration)
+    const manifest = record(resources.catalog)
+    const indexFile = location(resources.declaration).file
+    const index = basis.sources.find(s => s.file === indexFile)
+    check(index && declaration.length === index.length && hash(declaration) === index.sha256 &&
+      catalog.length === manifest.length && hash(catalog) === manifest.sha256 &&
+      hash(JSON.stringify([catalog, declaration])) === resources.digest)
+    const binding = hash(JSON.stringify([record(origin.application).id, record(origin.sdk).abi, origin.sources, image]))
+    imageSource = { catalog, declaration, binding }
+    const entries = record(JSON.parse(catalog))
+    for (const entry of list(resources.entries).map(record)) {
+      const file = text(entry.file), bytes = files.originals?.get(file)
+      check(file === "src/resources/" + text(record(entries[text(entry.name)]).file) &&
+        bytes && bytes.byteLength === entry.byteLength && hash(bytes) === entry.sha256)
+    }
+  }
+  check(isDeepStrictEqual(input, { kind: "client", target: basis.target, ...source,
+    ...(imageSource && { imageSource }),
+    page: { ...page, path: web ? root.address : root.route, root: body } }))
   return { ...artifact, page, body }
 }
 
