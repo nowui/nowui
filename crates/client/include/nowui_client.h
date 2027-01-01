@@ -107,6 +107,19 @@ uint32_t nowui_read_texts(const NowuiTexts *, const NowuiInstallation *, uint32_
                           uint32_t *count, uint8_t *utf8, uint32_t bytes);
 uint32_t nowui_release_texts(NowuiTexts *);
 
+/* macOS 单页静态列表。任意线程同步只读，无回调，不持有指针。
+ * size 与 row_size 分别传入 NowuiInstallation、NowuiListRow 的 sizeof。
+ * 输出为本次 page 内的 UTF-8 字节区间。调用方保留该页原件，不得换页复用索引。
+ * 键只按原字节比较，禁止展示为正文、控件标识或辅助名称。挂载前再核当前安装。
+ * 每次调用须独占输出，capacity 为行数，失败不得使用任何输出。 */
+typedef struct {
+    uint32_t reference, key_offset, key_length, text_offset, text_length;
+} NowuiListRow;
+uint32_t nowui_list_index(const NowuiInstallation *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length,
+    NowuiListRow *rows, uint32_t row_size, uint32_t capacity, uint32_t *count);
+
 /* 仅 macOS 已核的状态单页。每展示独占，一次一帧，创建线程串行调用。
  * Frame 初次清零。指针只借到返回，须对齐、有效且互不重叠。每步核原窗当前安装与展示。
  * size 是 sizeof(NowuiStateFrame)。换安装、换展示须关闭。先 close 再 release，
