@@ -42,24 +42,7 @@ fn history<'de, D: serde::Deserializer<'de>>(
 }
 
 fn receipt_root(plan: &ApiPlan) -> Result<Option<&nowui_ir::Operation>> {
-    let mut found = None;
-    for op in &plan.operations {
-        match &op.action {
-            Action::Create(_) => return Err(Error("未支持创建回执的历史迁移")),
-            Action::Command(c) if c.recovery.is_some() => {
-                if found.is_some()
-                    || c.result.is_some()
-                    || c.precondition.is_some()
-                    || !op.service_calls.is_empty()
-                {
-                    return Err(Error("仅接收单个无返回直接更新回执"));
-                }
-                found = Some(op);
-            }
-            _ => {}
-        }
-    }
-    Ok(found)
+    ReceiptHistory::root(plan).map_err(|_| Error("回执只支持单个无返回直接更新或父子创建根"))
 }
 
 pub struct Release {
@@ -132,7 +115,7 @@ impl Approval {
             || self
                 .receipt_history
                 .as_ref()
-                .is_some_and(|h| !h.approved(true))
+                .is_some_and(|h| !h.approved_for(plan, true))
         {
             return Err(Error("基线须独立批准本次安装及空回执历史"));
         }
@@ -209,14 +192,30 @@ impl Approval {
             (None, None, None) => {}
             (Some(a), Some(b), Some(h))
                 if matches!(change, Change::Operation)
-                    && h.approved(false)
+                    && h.approved_for(old, false)
+                    && h.approved_for(&next, false)
                     && a.module_id == b.module_id
                     && a.id == b.id
                     && a.name == b.name
                     && !report
                         .changes
                         .iter()
-                        .any(|c| c.id == a.id || c.operation_ids.contains(&a.id)) => {}
+                        .any(|c| c.id == a.id || c.operation_ids.contains(&a.id)) =>
+            {
+                match (&a.action, &b.action) {
+                    (Action::Create(_), Action::Create(_)) => {
+                        evolution::check_create_receipt_contract(
+                            old,
+                            &next,
+                            &old.assembly.application.id,
+                            &a.id,
+                        )
+                        .map_err(|_| Error("创建合同或其依赖已改变"))?;
+                    }
+                    (Action::Command(_), Action::Command(_)) => (),
+                    _ => return Err(Error("不能改变回执的命令类型")),
+                }
+            }
             _ => return Err(Error("回执范围、历史批准或本次操作变更不符")),
         }
         Ok(Release {

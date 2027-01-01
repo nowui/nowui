@@ -5,6 +5,37 @@ use tokio_postgres::Transaction;
 pub(super) const TABLES: [&str; 2] = ["__nowui_receipt_origin", "__nowui_receipts"];
 
 impl Api {
+    #[cfg(any(feature = "security-openssl", feature = "migration"))]
+    pub(super) fn receipt_sql(&self, epoch: uuid::Uuid) -> String {
+        use nowui_ir::quote_identifier as quote;
+        include_str!("write/authorization/receipt/install.sql")
+            .replace("@schema", &quote(&self.target.schema))
+            .replace("@epoch", &epoch.to_string())
+            .replace("@writer", &quote(&self.target.user))
+    }
+
+    // 单有安装摘要还不能证明此版本支持按原序保存和读取生成键。
+    #[cfg(any(feature = "security-openssl", feature = "migration"))]
+    pub(super) async fn check_creation_storage(
+        &self,
+        tx: &Transaction<'_>,
+        epoch: uuid::Uuid,
+    ) -> Result<()> {
+        let ddl = self.receipt_sql(epoch);
+        let body = ddl.split("$receipt$").nth(1).ok_or(Error::Plan)?;
+        let valid: bool = tx.query_one(
+            "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid='__nowui_receipts'::regclass
+                    AND attname='created_keys' AND atttypid='jsonb'::regtype AND NOT attisdropped)
+             AND EXISTS (SELECT FROM pg_proc WHERE pronamespace=current_schema()::regnamespace
+                    AND proname='__nowui_receipt' AND prosrc=$1)",
+            &[&body],
+        ).await?.try_get(0)?;
+        if !valid {
+            return Err(Error::Protection);
+        }
+        Ok(())
+    }
+
     pub(super) async fn receipt_installation(&self, tx: &Transaction<'_>) -> Result<String> {
         let meta: Value = tx
             .query_one(

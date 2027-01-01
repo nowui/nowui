@@ -8,7 +8,7 @@ use super::{
 use crate::api::{Api, Database, Outcome, Report};
 pub use archive::ArchivedLookup;
 pub use creation::ReceiptCreate;
-use nowui_ir::{ApiPlan, quote_identifier as quote};
+use nowui_ir::ApiPlan;
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -70,17 +70,10 @@ pub async fn initialize_with_evidence(
     {
         return Err(Error::Plan);
     }
-    let ddl = installation_sql(api, epoch);
+    let ddl = api.receipt_sql(epoch);
     api.initialize_schema(fixtures, Some(owner), Some(&ddl))
         .await?
         .ok_or(Error::Protection)
-}
-
-fn installation_sql(api: &Api, epoch: Uuid) -> String {
-    include_str!("receipt/install.sql")
-        .replace("@schema", &quote(&api.target.schema))
-        .replace("@epoch", &epoch.to_string())
-        .replace("@writer", &quote(&api.target.user))
 }
 
 pub struct ReceiptUpdate<'a, A> {

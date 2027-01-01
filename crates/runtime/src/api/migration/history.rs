@@ -1,4 +1,6 @@
 use super::{Api, Error, Result};
+use nowui_ir::{Action, ApiPlan, Operation};
+use serde::Deserialize;
 use tokio_postgres::Transaction;
 
 /// 由独立宿主核准。数量只是附加对照，不证明不存在恢复缺口或旧执行者。
@@ -10,9 +12,57 @@ pub struct ReceiptHistory {
     terminal_count: i64,
     executors_stopped: bool,
     history_complete: bool,
+    #[serde(default, deserialize_with = "parent_key")]
+    parent_key_id: Option<String>,
 }
+
+fn parent_key<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
 impl ReceiptHistory {
-    pub fn approved(&self, baseline: bool) -> bool {
+    /// 只接受一个直接回执根。父键身份来自原声明，不能沿用无返回更新的批准。
+    pub fn root(plan: &ApiPlan) -> Result<Option<&Operation>> {
+        let mut found = None;
+        for op in &plan.operations {
+            match &op.action {
+                Action::Create(_) => (),
+                Action::Command(c) if c.recovery.is_some() => {
+                    if c.result.is_some() || c.precondition.is_some() {
+                        return Err(Error::Plan);
+                    }
+                }
+                _ => continue,
+            }
+            if found.is_some() || !op.service_calls.is_empty() || op.access.is_some() {
+                return Err(Error::Plan);
+            }
+            found = Some(op);
+        }
+        Ok(found)
+    }
+
+    pub fn approved_for(&self, plan: &ApiPlan, baseline: bool) -> bool {
+        let Ok(Some(root)) = Self::root(plan) else {
+            return false;
+        };
+        if !self.approved(baseline) {
+            return false;
+        }
+        match &root.action {
+            Action::Create(create) => plan
+                .models
+                .iter()
+                .find(|m| m.module_id == root.module_id && m.name == create.parent.model)
+                .and_then(|m| crate::api::primary_key(m).ok())
+                .is_some_and(|key| self.parent_key_id.as_ref() == Some(&key.id)),
+            _ => self.parent_key_id.is_none(),
+        }
+    }
+
+    fn approved(&self, baseline: bool) -> bool {
         self.executors_stopped
             && self.history_complete
             && nowui_ir::uuid_v4(&self.epoch)
@@ -33,16 +83,24 @@ impl Api {
         tx: &Transaction<'_>,
         history: &ReceiptHistory,
     ) -> Result<()> {
-        if !history.approved(false)
+        if !history.approved_for(&self.plan, false)
             || self.receipt_installation(tx).await? != history.installation_id
         {
             return Err(Error::Protection);
+        }
+        let root = ReceiptHistory::root(&self.plan)?.ok_or(Error::Plan)?;
+        let creation = history.parent_key_id.is_some();
+        if creation {
+            let epoch = uuid::Uuid::parse_str(&history.epoch).map_err(|_| Error::Protection)?;
+            self.check_creation_storage(tx, epoch).await?;
         }
         let valid: bool = tx.query_one(
             "SELECT (SELECT count(*)=1 AND bool_and(epoch::text=$1
                 AND relation='__nowui_receipts'::regclass AND storage=pg_relation_filenode(relation))
                 FROM ONLY __nowui_receipt_origin)
-              AND (SELECT count(*)=$2 AND count(*) FILTER(WHERE state IN ('committed','terminated'))=$2
+              AND (SELECT count(*)=$2 AND count(*) FILTER(WHERE state IN ('committed','terminated')
+                     AND original[2]::text=$3 AND original[5]::text=$4
+                     AND CASE WHEN $5 THEN binding->>'kind'='create' ELSE NOT binding ? 'kind' END)=$2
                    FROM ONLY __nowui_receipts)
               AND NOT EXISTS (SELECT FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())
                   AND relation IN ('__nowui_receipts'::regclass,'__nowui_receipt_origin'::regclass,'__nowui_build'::regclass)
@@ -50,7 +108,7 @@ impl Api {
               AND (SELECT count(DISTINCT relation)=3 FROM pg_locks WHERE pid=pg_backend_pid()
                   AND granted AND mode='AccessExclusiveLock' AND relation IN
                   ('__nowui_receipts'::regclass,'__nowui_receipt_origin'::regclass,'__nowui_build'::regclass))",
-            &[&history.epoch, &history.terminal_count],
+            &[&history.epoch, &history.terminal_count, &self.plan.assembly.application.id, &root.id, &creation],
         ).await?.try_get(0)?;
         if !valid {
             return Err(Error::Protection);

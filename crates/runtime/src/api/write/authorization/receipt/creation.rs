@@ -111,18 +111,14 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
             return Err(Error::Protection);
         }
 
-        // 旧安装也能提供有效摘要，但只会核对更新。必须匹配本版完整函数体和原代次。
-        let ddl = super::installation_sql(&self.api, self.history.epoch);
-        let body = ddl.split("$receipt$").nth(1).ok_or(Error::Plan)?;
+        self.api
+            .check_creation_storage(&tx, self.history.epoch)
+            .await?;
         let current: bool = tx.query_one(
             "SELECT (SELECT count(*)=1 AND bool_and(build_id=$1 AND target=$2) FROM ONLY __nowui_build)
              AND (SELECT count(*)=1 AND bool_and(epoch=$3 AND relation='__nowui_receipts'::regclass
-                    AND storage=pg_relation_filenode(relation)) FROM ONLY __nowui_receipt_origin)
-             AND EXISTS (SELECT FROM pg_attribute WHERE attrelid='__nowui_receipts'::regclass
-                    AND attname='created_keys' AND atttypid='jsonb'::regtype AND NOT attisdropped)
-             AND EXISTS (SELECT FROM pg_proc WHERE pronamespace=current_schema()::regnamespace
-                    AND proname='__nowui_receipt' AND prosrc=$4)",
-            &[&self.api.plan.build_id, &self.history.target_digest, &self.history.epoch, &body],
+                    AND storage=pg_relation_filenode(relation)) FROM ONLY __nowui_receipt_origin)",
+            &[&self.api.plan.build_id, &self.history.target_digest, &self.history.epoch],
         ).await?.try_get(0)?;
         tx.commit().await?;
         if !current {
