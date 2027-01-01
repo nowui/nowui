@@ -3,6 +3,7 @@
 
 mod keys;
 mod provider;
+pub mod transport;
 
 pub use keys::{EphemeralKeys, Protected, Signature};
 
