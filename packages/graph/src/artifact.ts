@@ -70,7 +70,8 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis, web: bool
   for (const page of web ? [plan.document, plan.destination] : [plan.root, plan.pushTarget]) {
     if (page === undefined) continue
     const body = record(web ? record(page).body : record(page).content)
-    check(body.show === undefined && body.list === undefined && body.image === undefined && body.icon === undefined)
+    check(body.show === undefined && body.showList === undefined && body.list === undefined &&
+      body.image === undefined && body.icon === undefined)
   }
   return { ...artifact, map: read(files.sourceMap) }
 }
@@ -209,8 +210,9 @@ export function parameterRead({ bindings, target }: ReturnType<typeof clientArti
 // 状态的读取和更新必须分别指向同一次解构的两个绑定。
 export function stateRead({ plan, bindings, checkSpan, target, component }: ReturnType<typeof clientPlan>,
   page: Record<string, unknown>, body: Record<string, unknown>, state: Record<string, unknown>) {
-  check(!list(body.texts).length && body.list === undefined && body.layout === undefined && body.button === undefined &&
-    body.reference === undefined && page.parameter === undefined && plan.destination === undefined && plan.pushTarget === undefined)
+  check(!list(body.texts).length && body.list === undefined && body.showList === undefined && body.layout === undefined &&
+    body.button === undefined && body.reference === undefined && page.parameter === undefined &&
+    plan.destination === undefined && plan.pushTarget === undefined)
   const label = record(state.text)
   const same = (a: SourceSpan, b: unknown) => spanKey(a) === spanKey(location(b))
   const site = (kind: string, at: unknown) => {

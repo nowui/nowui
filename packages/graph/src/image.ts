@@ -18,8 +18,8 @@ export function imageSites({ plan, origin, bindings, component, target }: Return
   const catalog = record(resources.catalog), declaration = location(resources.declaration)
   const owner = bindings(location(page.declaration))
   check(!list(body.texts).length && body.button === undefined && body.reference === undefined &&
-    body.state === undefined && body.layout === undefined && body.show === undefined && body.list === undefined &&
-    page.parameter === undefined && plan.destination === undefined && plan.pushTarget === undefined &&
+    body.state === undefined && body.layout === undefined && body.show === undefined && body.showList === undefined &&
+    body.list === undefined && page.parameter === undefined && plan.destination === undefined && plan.pushTarget === undefined &&
     owner.some(b => b.kind === "clientRoute" && equal(b.route, origin.initialRoute)) &&
     owner.some(b => b.kind === "clientPage" && equal(b.page.span, page.span) && equal(b.page.setupSpan, page.setupSpan)))
   const parent = component(body, "Page"), display = component(image, icon ? "Icon" : "Image")

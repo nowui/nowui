@@ -27,8 +27,8 @@ export function listSources({ origin, plan, page, body, bindings, component, tar
   const spec = record(body.list), label = record(spec.text)
   const owner = bindings(location(page.declaration))
   check(plan.destination === undefined && plan.pushTarget === undefined && page.parameter === undefined &&
-    !list(body.texts).length && body.state === undefined && body.show === undefined && body.layout === undefined &&
-    body.button === undefined && body.reference === undefined && body.image === undefined &&
+    !list(body.texts).length && body.state === undefined && body.show === undefined && body.showList === undefined &&
+    body.layout === undefined && body.button === undefined && body.reference === undefined && body.image === undefined &&
     owner.some(b => b.kind === "clientRoute" && equal(b.route, origin.initialRoute)) &&
     owner.some(b => b.kind === "clientPage" && equal(b.page.span, page.span) && equal(b.page.setupSpan, page.setupSpan)))
   const parent = component(body, "Page"), loop = component(spec, "List"), display = component(label, "Text")
