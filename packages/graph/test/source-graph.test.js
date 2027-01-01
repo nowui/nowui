@@ -682,7 +682,7 @@ test("状态调用不能借用其他声明、越界初值或重复绑定", () =>
   }
 })
 
-test("同次已核消费调用按四处原位置反查，失败或局部缺证不发布联合事实", () => {
+function callFacts() {
   const facts = clientFacts()
   const { revision, client } = facts
   const at = (start, end) => ({ file: client.entry.file, start, end })
@@ -692,6 +692,13 @@ test("同次已核消费调用按四处原位置反查，失败或局部缺证�
     consumerProjectId: client.application.id, declarationSha256: "a".repeat(64), mapSha256: "b".repeat(64),
     files: [{ name: "index.js", sha256: "c".repeat(64) }],
   } }
+  return facts
+}
+
+test("同次已核消费调用按四处原位置反查，失败或局部缺证不发布联合事实", () => {
+  const facts = callFacts()
+  const { revision, client } = facts
+  const [call] = facts.consumer.calls
   const roots = [call.span, call.requestSpan, call.operationSpan, call.inputSpan].map(span => ({ span }))
   const graph = new SourceGraph(facts)
   for (const result of graph.query({ revision, roots }).results) {
@@ -713,4 +720,67 @@ test("同次已核消费调用按四处原位置反查，失败或局部缺证�
   }
   assert.ok(graph.update(revision, { revision: "failed", declarations: [], references: [] }))
   assert.ok(graph.query({ revision: "failed", roots }).results.every(r => r.kind === "gap"))
+})
+
+function requestFacts() {
+  const facts = callFacts()
+  const { client } = facts
+  const at = (start, end) => ({ file: client.pages[0].declaration.file, start, end })
+  const hook = at(115, 140), event = at(170, 186)
+  client.pages[0].hooks = [{ name: "onShow", span: hook }]
+  client.components.push({ name: "Button", origin: { kind: "sdk", importSpan: client.sdk.references[1].span },
+    span: at(150, 193), tagSpan: at(151, 157), children: [],
+    attributes: [{ kind: "property", name: "onClick", value: "dynamic",
+      span: at(160, 187), nameSpan: at(160, 167), valueSpan: event }] })
+  client.requests = [{ span: facts.consumer.calls[0].span, origins: [
+    { kind: "lifecycle", span: hook, via: [at(125, 131), at(104, 110)] },
+    { kind: "event", span: event, via: [at(178, 184)] },
+  ] }]
+  return facts
+}
+
+test("跨文件请求按同次调用区分生命周期和事件路径，保留实际转调顺序", () => {
+  const facts = requestFacts()
+  const [call] = facts.consumer.calls
+  const [site] = facts.client.requests
+  const graph = new SourceGraph(facts)
+  const query = span => graph.query({ revision: facts.revision, roots: [{ span }] }).results[0]
+    .bindings.filter(b => b.kind === "clientRequest")
+  for (const span of [call.span, call.requestSpan, call.operationSpan, call.inputSpan]) {
+    assert.deepEqual(query(span).map(x => x.origin), site.origins)
+  }
+  for (const origin of site.origins) {
+    for (const span of [origin.span, ...origin.via]) {
+      const [link] = query(span)
+      assert.deepEqual(link.span, call.span)
+      assert.deepEqual(link.origin, origin)
+      assert.ok(!("operationId" in link || "call" in link))
+    }
+  }
+  facts.client.requests[0].origins = []
+  const [result] = new SourceGraph(facts).query({ revision: facts.revision, roots: [{ span: call.span }] }).results
+  assert.deepEqual(result.bindings.map(b => b.kind), ["clientCall"])
+})
+
+test("拒绝错配请求、被覆盖或不确定的事件、冒用求值路径和未选转调", () => {
+  for (const edit of [
+    c => c.requests[0].span = c.entry,
+    c => c.requests[0].origins[0].kind = "event",
+    c => c.requests[0].origins[1].kind = "row",
+    c => c.requests[0].origins[1].via[0].file = "other.ts",
+    c => c.components[0].attributes[0].uncertain = true,
+    c => c.components[0].attributes[0].name = "other",
+    c => {
+      const button = c.components[0]
+      const at = (start, end) => ({ file: button.span.file, start, end })
+      button.span.end = 225
+      button.attributes[0].overriddenBy = at(193, 200)
+      button.attributes.push({ kind: "property", name: "onClick", value: "dynamic",
+        span: at(193, 215), nameSpan: at(193, 200), valueSpan: at(202, 214) })
+    },
+  ]) {
+    const facts = requestFacts()
+    edit(facts.client)
+    assert.throws(() => new SourceGraph(facts), /请求来源/)
+  }
 })
