@@ -1,5 +1,13 @@
 import type { SourceSpan } from "@nowui/compiler"
 
+// 核对整数原文，避免小数或指数被舍入后冒充边界、分支或原项下标。独立采样另有小数指标。
+export function exactNumber(_key: string, value: unknown, context?: { source?: string }) {
+  if (typeof value === "number" && (!Number.isSafeInteger(value) || context?.source !== String(value))) {
+    throw new RangeError("计划、候选和执行记录中的数字须为规范的安全整数")
+  }
+  return value
+}
+
 export const permanentId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 
 // 调用方已用 JSON.parse 核对语法。原文仍须逐个对象检查，避免最后一列覆盖同身份的另一列。

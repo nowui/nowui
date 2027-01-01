@@ -3,7 +3,8 @@ import { isDeepStrictEqual } from "node:util"
 import type { ConsumerCall, SourceFacts } from "@nowui/compiler"
 import { branchesByName } from "./candidate-command.js"
 import type { candidateIndex } from "./candidate.js"
-import { checkReportKeys, list, location, only, record, text } from "./evidence.js"
+import { queryErrors, commandErrors } from "./error-codes.js"
+import { checkReportKeys, exactNumber, list, location, only, record, text } from "./evidence.js"
 import { digest, page, spanKey } from "./locations.js"
 
 /** 使用同次生成的原始文件。安装位置和摘要由编译器按消费工程实际解析结果确定。 */
@@ -26,20 +27,22 @@ function checkPaths(raw: unknown, approved: readonly { path: string }[]) {
 }
 
 function checkMap(bytes: Uint8Array, buildId: string, candidate: Candidate, operations: Operations) {
-  const mapping = record(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)))
+  const rawMap = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+  const mapping = record(JSON.parse(rawMap))
+  checkReportKeys(rawMap)
   only(mapping, ["buildId", "operations", ...Object.keys(candidate.identity)])
   if (mapping.buildId !== buildId || Object.entries(candidate.identity).some(([key, id]) => mapping[key] !== id)) {
     throw new Error("消费映射与获准候选的工程、应用、目标或版本不符")
   }
-  const remaining = new Map(candidate.links)
+  const mapped = list(mapping.operations)
+  if (mapped.length !== candidate.links.size) throw new Error("消费映射的操作数量与候选不符")
   const names = new Set<string>()
-  for (const raw of list(mapping.operations)) {
-    const entry = record(raw)
+  let position = 0
+  for (const [id, link] of candidate.links) {
+    const entry = record(mapped[position++])
     only(entry, ["operationId", "name", "kind", "input", "output", "branches"])
-    const id = text(entry.operationId)
     const name = text(entry.name)
-    const link = remaining.get(id)
-    if (!link || operations.get(id)?.origin.name !== name || names.has(name)) {
+    if (entry.operationId !== id || operations.get(id)?.origin.name !== name || names.has(name)) {
       throw new Error("消费映射中的操作重复或与获准的根操作不符")
     }
     if (link.contract.kind === "command" ? entry.kind !== "command" : "kind" in entry) {
@@ -56,9 +59,7 @@ function checkMap(bytes: Uint8Array, buildId: string, candidate: Candidate, oper
       }
     } else if ("branches" in entry) throw new Error("消费映射不能增加分支")
     names.add(name)
-    remaining.delete(id)
   }
-  if (remaining.size) throw new Error("消费映射缺少获准操作")
 }
 
 function sha256(bytes: Uint8Array) {
@@ -66,7 +67,7 @@ function sha256(bytes: Uint8Array) {
 }
 
 // 以已核准的公开合同确定本包文件，不按安装记录提供的路径读盘。
-const baseFiles = ["README.md", "package.json", "index.js", "authorization.js", "body.js", "client.js", "json.js", "wire.js"]
+const baseFiles = ["README.md", "api-contract.json", "package.json", "index.js", "authorization.js", "body.js", "client.js", "json.js", "wire.js"]
 export const generatedFiles = [...baseFiles, "submit.js", "error-codes.js", "calendar.js", "decimal.js"]
 
 function expectedFiles(candidate: Candidate) {
@@ -111,8 +112,59 @@ function manifestDigest(bytes: Uint8Array, core: boolean) {
   return sha256(Buffer.from(JSON.stringify(manifest)))
 }
 
+// 仅从已核准的公开输入推导表单约束。不同分支分别核对，禁止按字段并集放行。
+function controls(input: Record<string, unknown>, output: Record<string, unknown>): unknown {
+  const required = { optional: false, nullable: false }
+  switch (input.kind) {
+    case "none": return input
+    case "uuid":
+    case "uuidArray": return { ...input, ...required }
+    case "batchUpdate":
+    case "batchDelete": {
+      const fields = list(input.fields).map(record)
+      const changes = fields.filter(field => field.optional).map(field => field.name)
+      return { ...input, ...required, uniqueBy: fields[0]!.name, ...(changes.length && { atLeastOneOf: changes }) }
+    }
+    case "variantUpdate":
+      return { ...input, ...required, branches: list(input.branches).map(value => {
+        const branch = record(value)
+        return { name: branch.name, input: controls(record(branch.input), output) }
+      }) }
+    case "page":
+    case "cursorPage": {
+      const size = { name: "pageSize", kind: "integer", optional: true, nullable: false,
+        min: input.minPageSize, max: input.maxPageSize, default: input.defaultPageSize }
+      if (input.kind === "cursorPage") {
+        const cursor = { name: "cursor", kind: "text", optional: true, nullable: false,
+          maxLength: record(output.next).maxLength }
+        return { kind: input.kind, fields: [cursor, size] }
+      }
+      const index = { name: "pageIndex", kind: "integer", optional: true, nullable: false,
+        min: input.minPageIndex, max: input.maxPageIndex, default: input.defaultPageIndex }
+      return { kind: input.kind, fields: [index, size, ...list(input.fields)], maxOffset: input.maxOffset }
+    }
+    default: throw new Error("静态合同的输入类型未核准")
+  }
+}
+
+function matchesContract(bytes: Uint8Array, candidate: Candidate, operations: Operations) {
+  if (!candidate.limits) return false
+  const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+  const view = JSON.parse(raw, exactNumber)
+  checkReportKeys(raw)
+  const expected = Array.from(candidate.links, ([id, { contract }]) => {
+    const { kind, input, output, errors } = contract
+    const common = kind === "query" ? queryErrors : commandErrors
+    const declaredError = errors[common.length]
+    return { name: operations.get(id)!.origin.name, kind, input: controls(input, output), output,
+      errors: common, ...(declaredError && { declaredError }) }
+  })
+  return isDeepStrictEqual(view, { formatVersion: 1, candidateId: candidate.identity.candidateId,
+    ...candidate.limits, operations: expected })
+}
+
 // 只证明受信生成目录与实装包一致。缺件或不符仍保留声明、映射与调用位置。
-function artifacts(candidate: Candidate, installed: unknown, generated: ConsumerEvidence["files"]) {
+function artifacts(candidate: Candidate, operations: Operations, installed: unknown, generated: ConsumerEvidence["files"]) {
   const gap = (reason: string) => ({ kind: "gap" as const, reason })
   if (installed === undefined) return gap("installation-files-unrecorded")
   if (!generated) return gap("generated-files-missing")
@@ -122,6 +174,13 @@ function artifacts(candidate: Candidate, installed: unknown, generated: Consumer
   for (const { name, bytes } of generated) {
     if (!names.has(name) || hashes.has(name)) return gap("generated-files-mismatch")
     if (!bytes.byteLength) return gap("generated-files-missing")
+    if (name === "api-contract.json") {
+      try {
+        if (!matchesContract(bytes, candidate, operations)) return gap("contract-mismatch")
+      } catch {
+        return gap("contract-mismatch")
+      }
+    }
     if (name === "package.json") {
       try {
         const hash = manifestDigest(bytes, core)
@@ -195,7 +254,7 @@ export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candi
   const installation = { consumerProjectId, declarationSha256, mapSha256 }
   // checked 的范围仅为本次入口加载的源码中的直接调用。
   const info = { kind: "installation", scope: "entry-direct-calls", revision, status: source.status, installation,
-    artifacts: artifacts(candidate, source.installation.files, evidence.files) } as const
+    artifacts: artifacts(candidate, operations, source.installation.files, evidence.files) } as const
   const calls = indexCalls(source.calls, candidate, operations)
   const stamps = new Map(Array.from(calls, ([id, sites]) => [id, digest(sites)]))
   return (operationId: string, offset?: string) => {
