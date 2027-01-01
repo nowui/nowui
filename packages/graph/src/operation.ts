@@ -392,7 +392,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   }
   if (kind === "create") {
     const child = required(models.get(text(record(action.child).model)))
-    return { origin, ...creation(action, base, child) }
+    return { origin, ...creation(action, base, child, origin.execute) }
   }
   if (variant) return { origin, uses: variant.uses, variant: variant.variant }
   if (kind === "command" || kind === "delete") {

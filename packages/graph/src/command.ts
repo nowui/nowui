@@ -4,7 +4,7 @@ import { requestInput } from "./constraints.js"
 import { count, list, location, only, permanentId, publicName, record, text } from "./evidence.js"
 import { constantCondition } from "./grouped.js"
 import { protectedInputs } from "./sensitive.js"
-import { ordered, spanKey } from "./locations.js"
+import { ordered, rightHandSide, spanKey } from "./locations.js"
 import type { ApiUse, model, OperationOrigin } from "./operation.js"
 
 type Model = ReturnType<typeof model>
@@ -82,8 +82,7 @@ export function checkBatchSites(start: SourceSpan, execute: SourceSpan, batch: B
   const set: SourceSpan[] = []
   const guards = state ? [state] : []
   for (const { role, span, input } of uses) {
-    if (!input || input.span.file !== span.file || input.span.start <= span.start ||
-      input.span.start >= input.span.end || input.span.end !== span.end) {
+    if (!input || !rightHandSide(span, input.span)) {
       throw new Error("赋值和键版本比较须分别定位到原输入")
     }
     if (role === "write") set.push(span)

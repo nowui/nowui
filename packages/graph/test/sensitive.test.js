@@ -451,6 +451,9 @@ test("回执只按根声明独立定位，不凭承诺确认实际提交", () =>
     copy.operations[0].action.recoverySpan = invalid
     assert.throws(() => new ApiGraph(copy), /回执|模块/)
   }
+  const wrongInput = structuredClone(data)
+  wrongInput.operations[0].action.set[0].inputSpan = op.action.recoverySpan
+  assert.throws(() => new ApiGraph(wrongInput), /原输入/)
   op.access = { mode: "public", span: op.action.recoverySpan }
   assert.throws(() => new ApiGraph(data), /回执/)
   delete op.access

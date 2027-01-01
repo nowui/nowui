@@ -13,6 +13,11 @@ export function ordered(first: SourceSpan, ...rest: SourceSpan[]) {
   return true
 }
 
+/** 原项属性访问须在赋值或等值比较右侧，且两者在同一处结束。 */
+export function rightHandSide(outer: SourceSpan, input: SourceSpan) {
+  return input.file === outer.file && input.start > outer.start && input.start < input.end && input.end === outer.end
+}
+
 export function spanKey({ file, start, end }: SourceSpan): string {
   if (typeof file !== "string" || !file || !Number.isSafeInteger(start) ||
     !Number.isSafeInteger(end) || start < 0 || end <= start) {
