@@ -131,6 +131,7 @@ impl<A: Authority> Worker<A> {
         let l = key.lane;
         let request = Request::Inspect(key);
         self.read(
+            MAX_ITEMS * 128,
             request,
             async |tx| {
                 Ok(tx

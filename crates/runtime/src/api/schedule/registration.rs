@@ -5,7 +5,7 @@ use crate::api::{
 };
 use std::{
     collections::BTreeSet,
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
@@ -29,9 +29,16 @@ pub struct Dispatch {
     pub more: bool,
 }
 
+pub struct Registered {
+    pub trigger: Trigger,
+    pub registered_at: SystemTime,
+    /// 首段已提交的本地记录语句何时开始。缺失时无法确认是否尝试过。
+    pub first_effect_started_at: Option<SystemTime>,
+}
+
 pub struct History {
     pub through_micros: Option<i64>,
-    pub triggered: Vec<Trigger>,
+    pub triggered: Vec<Registered>,
 }
 
 impl Plan {
@@ -185,14 +192,25 @@ impl<A: Authority> Worker<A> {
         after: Option<i64>,
     ) -> Result<Option<History>> {
         let d = &plan.daily;
-        let (contract, _) = plan.contract()?;
+        let (contract, size) = plan.contract()?;
         self.read(
+            size + MAX_ITEMS * 128,
             Request::ReadSchedule(plan),
             async |tx| {
                 Ok(tx
                     .query(
                         include_str!("history.sql"),
-                        &[&d.plan, &d.revision, &after.unwrap_or(-1)],
+                        &[
+                            &d.plan,
+                            &d.revision,
+                            &after.unwrap_or(-1),
+                            &plan.lane.source_revision,
+                            &plan.lane.mapping_revision,
+                            &plan.lane.shard,
+                            &plan.items,
+                            &i32::from(plan.segment),
+                            &plan.allow_reject,
+                        ],
                     )
                     .await?)
             },
@@ -209,6 +227,7 @@ impl<A: Authority> Worker<A> {
                     if let Some(at_micros) = row.try_get::<_, Option<i64>>(2)? {
                         if through_micros.is_none_or(|last| at_micros > last)
                             || at_micros < d.from_micros
+                            || !row.try_get::<_, bool>("matches")?
                         {
                             return Err(Error::Protection);
                         }
@@ -216,7 +235,11 @@ impl<A: Authority> Worker<A> {
                             id: row.try_get(3)?,
                             lane: plan.lane,
                         };
-                        triggered.push(Trigger { at_micros, task });
+                        triggered.push(Registered {
+                            trigger: Trigger { at_micros, task },
+                            registered_at: row.try_get("registered_at")?,
+                            first_effect_started_at: row.try_get("started_at")?,
+                        });
                     }
                 }
                 Ok(Some(History {

@@ -35,6 +35,8 @@ CREATE TABLE __nowui_task_audit (
     generation bigint NOT NULL CHECK (generation > 0),
     starts integer NOT NULL,
     ends integer NOT NULL CHECK (ends >= starts),
+    -- 只为实际提交的本地效果保留语句开始时间。领取和登记均早于实际写回。
+    started_at timestamptz NOT NULL DEFAULT statement_timestamp(),
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     UNIQUE(task,starts)
 );

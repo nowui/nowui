@@ -136,11 +136,12 @@ impl<A: Authority> Worker<A> {
 
     pub(super) async fn read<T>(
         &self,
+        bytes: usize,
         request: Request<'_>,
         query: impl AsyncFnOnce(&Transaction<'_>) -> Result<Vec<tokio_postgres::Row>>,
         decode: impl FnOnce(&[tokio_postgres::Row]) -> Result<T>,
     ) -> Result<T> {
-        let _permit = capacity::admit(&capacity::process().background, MAX_ITEMS * 128)?;
+        let _permit = capacity::admit(&capacity::process().background, bytes)?;
         capacity::read(async {
             self.authorize(request)?;
             let mut conn = Lease::acquire(&self.pool).await?;

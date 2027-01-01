@@ -1,7 +1,7 @@
 //! 按地区当地时间每天触发。精度为分钟，跳过不存在的当地时刻，停机后逐点补跑。
 //! 修订区间左闭右开。所有持久时间均为 Unix 微秒，不能用当地显示值作唯一键。
 mod registration;
-pub use registration::{Dispatch, History, Plan, Trigger};
+pub use registration::{Dispatch, History, Plan, Registered, Trigger};
 
 use super::{Error, Result, input::MAX_ITEMS};
 use jiff::{
