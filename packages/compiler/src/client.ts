@@ -211,7 +211,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
   }
   const selectedSources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
   const bindings = await checkClientCalls(project, sdkFile, selectedSources)
-  const { pages, pageSites, navigations, calls, writes, iterations, callbacks, renders, lifecycle, stateCalls, owners,
+  const { pages, pageSites, navigations, calls, setters, iterations, callbacks, renders, lifecycle, stateCalls, owners,
     translations, escaped, indirect } = bindings
   const { components, values, controls, functions, indexes, lists: listElements, tables: tableElements, trees: treeElements } =
     await componentSites(project, sdkFile, selectedSources, escaped)
@@ -236,7 +236,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     ? { api, target, projectId: application.id, requests: requestCalls } : undefined
   const sources = installation && await readFacts(root, project, revision, [], files, installation)
   let requests: readonly RequestSite[] = []
-  if (calls.size || requestCalls.size || writes.size) {
+  if (calls.size || requestCalls.size || setters.size) {
     const rows: ts.Node[] = []
     for (const element of [...listElements, ...treeElements]) {
       const child = onlyChild(element)
@@ -249,7 +249,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     }
     requests = await checkEvaluation(project, calls, iterations, callbacks, requestCalls, {
       setup: owners.keys(), render: [...renders, ...functions.keys()], row: rows, event: events, lifecycle,
-    }, writes)
+    }, setters)
   }
   const updates = listBindings.size && installation && sources?.consumer?.status === "checked"
     ? await listUpdates(project, listBindings, lifecycle, installation, sources.consumer.calls) : []

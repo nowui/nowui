@@ -159,9 +159,9 @@ function reassigned(value: ts.Node): boolean {
   return ts.isDeleteExpression(parent)
 }
 
-// 从本端 useState 的第二项沿实际引用找调用。只认未改绑的变量、元组下标和直写对象属性。
-function collectStateWrites(calls: readonly ts.CallExpression[], names: ReadonlyMap<ts.Node, Binding>,
-  uses: ReadonlyMap<Binding, ts.Node[]>, writes: Set<ts.Node>) {
+// 收集本端 useState 第二项作为被调函数或实参的位置。只认未改绑的变量、元组下标和直写对象属性。
+function collectSetters(calls: readonly ts.CallExpression[], names: ReadonlyMap<ts.Node, Binding>,
+  uses: ReadonlyMap<Binding, ts.Node[]>, setters: Set<ts.Node>) {
   const pending = new Set<ts.Node>()
   function references(name: ts.Node) {
     const symbol = names.get(name)
@@ -199,7 +199,7 @@ function collectStateWrites(calls: readonly ts.CallExpression[], names: Readonly
   for (const ref of pending) {
     const use = outer(ref)
     const parent = use.parent
-    if (ts.isCallExpression(parent) && parent.expression === use) writes.add(parent)
+    if (ts.isCallExpression(parent)) setters.add(use)
     if (ts.isVariableDeclaration(parent) && parent.initializer === use && ts.isIdentifier(parent.name))
       for (const alias of references(parent.name)) pending.add(alias)
     if ((ts.isPropertyAssignment(parent) && parent.initializer === use || ts.isShorthandPropertyAssignment(parent)) &&
@@ -223,7 +223,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const pageSites: PageSite[] = []
   const owners = new Map<ts.Node, PageSite | undefined>()
   const stateCalls: ts.CallExpression[] = []
-  const writes = new Set<ts.Node>()
+  const setters = new Set<ts.Node>()
   const navigation = new Set<ts.Node>()
   const paths = new Map<string, ts.StringLiteral>()
   for (const source of files) {
@@ -304,7 +304,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     }
     await collectCountedLoops(project, bindings, iterations)
     collectCallbacks(bindings, callbacks)
-    if (firstState < stateCalls.length) collectStateWrites(stateCalls.slice(firstState), bindings, references, writes)
+    if (firstState < stateCalls.length) collectSetters(stateCalls.slice(firstState), bindings, references, setters)
   }
   // 别名可能在另一文件中先被引用。按绑定查所有用处，不能经别名绕过 JSX 的父子核对。
   for (const alias of aliases) {
@@ -316,5 +316,5 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     }
   }
   const { navigations, calls } = await checkNavigations(project, navigation, references, owners, pages)
-  return { pages, pageSites, navigations, calls, writes, iterations, callbacks, renders, lifecycle, stateCalls, owners, translations, escaped, indirect, references }
+  return { pages, pageSites, navigations, calls, setters, iterations, callbacks, renders, lifecycle, stateCalls, owners, translations, escaped, indirect, references }
 }

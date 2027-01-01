@@ -84,13 +84,13 @@ function* argumentPairs(call: ts.CallExpression, block: ts.Node, callbacks: Call
   for (const [index, argument] of call.arguments.entries()) {
     if (ts.isSpreadElement(argument)) break
     const parameter = owner.parameters[index + offset]
-    if (parameter && callbacks.has(parameter.name)) yield { parameter, argument: ungroup(argument) }
+    if (parameter && callbacks.has(parameter.name)) yield { parameter, argument }
   }
 }
 
 export async function checkEvaluation(project: Project, navigations: Set<ts.Node>, iterations: Set<ts.Node>,
   callbacks: Callbacks, requests: Map<ts.CallExpression, SourceSpan>, roots: Record<Origin["kind"], Iterable<ts.Node>>,
-  writes?: ReadonlySet<ts.Node>) {
+  setters?: ReadonlySet<ts.Node>) {
   const sites = new Map([...requests].map(([call, span]) => [call, { span, origins: [] as Origin[] }]))
   const bodies = new Map<ts.Node, ts.Node | undefined>()
   const graph = new Map<ts.Node, Step[]>()
@@ -141,11 +141,20 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
           queue.push({ block: inner, parameter: item.parameter, from: edge, row: loop })
         if (step.target !== step.call.expression) continue
         for (const pair of argumentPairs(step.call, inner, callbacks)) {
-          if (callbacks.get(pair.argument) === item.parameter)
+          if (callbacks.get(ungroup(pair.argument)) === item.parameter)
             queue.push({ block: inner, parameter: pair.parameter, from: { ...edge, argument: pair.argument }, row: loop })
         }
       }
     }
+  }
+
+  function reject(call: ts.CallExpression, from: Edge | undefined, reason: string, origin?: ts.Node, perRow = false) {
+    const via = trace(from).map(step => location(step.call))
+    if (origin) via.unshift(location(origin))
+    const hint = perRow ? "在共同加载动作中批量取得数据，再按行使用结果。" :
+      "请将操作放入事件或生命周期回调，不要在求值时立即调用。"
+    throw new ApiError(location(call), reason, hint, via.map(span =>
+      new ApiError(span, "经此处触发调用").diagnostic))
   }
 
   async function walk(kind: Origin["kind"], root: ts.Node) {
@@ -153,13 +162,18 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
     const visited = evaluating ? eager : new Set<ts.Node>()
     const pending: Work[] = [{ node: root }]
     for (const { node, from, row } of pending) {
+      // 传递更新函数不算写入。只有真正调用它的路径才会把它加入队列。
+      if (evaluating && from && setters?.has(node))
+        reject(from.call, from.from, "页面或组件求值时不能更新状态")
       const block = await resolve(node)
       if (!block) continue
       const seen = row ? repeated : visited
       if (from && from.call.expression === node && !seen.has(node)) {
         seen.add(node)
         for (const { parameter, argument } of argumentPairs(from.call, block, callbacks)) {
-          if (!callbacks.has(argument) && await resolve(argument)) await forward(pending, block, parameter, argument, from, row)
+          if (callbacks.has(ungroup(argument))) continue
+          if ((evaluating && setters?.has(argument)) || await resolve(argument))
+            await forward(pending, block, parameter, argument, from, row)
         }
       }
       if (seen.has(block)) continue
@@ -168,19 +182,10 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
         const call = step.call
         const loop = row ?? step.row
         const site = sites.get(call)
-        const write = evaluating && writes?.has(call)
-        if ((site && (evaluating || loop)) || write || (evaluating && navigations.has(call))) {
-          const perRow = site && (loop || kind === "row")
-          const reason = write ? "页面或组件求值时不能更新状态" : !site ? "页面或组件求值时不能导航" :
-            perRow ? "不能按行分别发起请求" : "页面或组件求值时不能发起请求"
-          const hint = perRow ? "在共同加载动作中批量取得数据，再按行使用结果。" :
-            "请将操作放入事件或生命周期回调，不要在求值时立即调用。"
-          const via = trace(from).map(step => location(step.call))
-          if (site) via.unshift(location(loop ?? root))
-          throw new ApiError(location(call), reason, hint, via.map(span =>
-            new ApiError(span, "经此处触发调用").diagnostic))
-        }
+        if (evaluating && navigations.has(call)) reject(call, from, "页面或组件求值时不能导航")
         if (site) {
+          if (loop || kind === "row") reject(call, from, "不能按行分别发起请求", loop ?? root, true)
+          if (evaluating) reject(call, from, "页面或组件求值时不能发起请求", root)
           site.origins.push({ kind, span: location(root), via: trace(from).map(callSite) })
           continue
         }
