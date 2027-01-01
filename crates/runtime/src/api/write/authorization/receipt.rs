@@ -1,9 +1,11 @@
 //! 首批只支持无输出、单次尝试的直接更新。历史范围由受信宿主独立批准，不能从计划推定。
+mod archive;
 use super::{
     Authority, BoundUpdate, Context, ControlledUpdate, Error, LocalSource, Principal, Result, Root,
     Trace, Verified, allow, controlled::Target, intent::Intent,
 };
 use crate::api::{Api, Database, Outcome, Report};
+pub use archive::ArchivedLookup;
 use nowui_ir::{ApiPlan, quote_identifier as quote};
 use serde_json::{Value, json};
 use std::{
@@ -26,9 +28,15 @@ pub struct History {
 pub trait ReceiptAuthority: Authority {
     /// 同时核对此主体、任职、根操作当前的独立核对资格。
     fn recovery(&self, context: Context) -> Option<History>;
+
+    /// 另核当前资格与原构建的配对、连续历史及当前读回许可。默认不跨构建。
+    fn archived_recovery(&self, _current: Context, _original: Root) -> Option<History> {
+        None
+    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Status {
     Unknown,
     Accepted,
@@ -137,9 +145,19 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
         key: Uuid,
         trace: &mut Trace,
     ) -> Result<Status> {
+        self.lookup_for(request, key, trace, None).await
+    }
+
+    async fn lookup_for(
+        &self,
+        request: A::Request,
+        key: Uuid,
+        trace: &mut Trace,
+        archive: Option<Root>,
+    ) -> Result<Status> {
         tokio::time::timeout(
             Duration::from_secs(8),
-            self.lookup_once(request, key, trace),
+            self.lookup_once(request, key, trace, archive),
         )
         .await
         .map_err(|_| Error::Busy)?
@@ -150,15 +168,17 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
         request: A::Request,
         key: Uuid,
         trace: &mut Trace,
+        archive: Option<Root>,
     ) -> Result<Status> {
         let host = &self.host;
         let bound = &host.bound;
         host.check_trace(trace)?;
+        trace.receipt_lookup = true;
         let source = host.source.current(None).await?;
         let generation = source.0;
         let proof = source.1.verify(request).ok_or(Error::Forbidden)?;
         let original = locate(proof.context, key)?;
-        self.verify(&source.1, &proof, None)?;
+        self.verify(&source.1, &proof, archive, None)?;
         drop(source);
         let admission = host.api.authorize(bound.op, trace).await?;
         self.check_target()?;
@@ -188,10 +208,10 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
         admission.check(trace)?;
         let source = host.source.current(Some(generation)).await?;
         let result = if row == "unknown" {
-            self.verify(&source.1, &proof, None)?;
+            self.verify(&source.1, &proof, archive, None)?;
             Status::Unknown
         } else {
-            self.verify(&source.1, &proof, Some(&row["scope"]))?;
+            self.verify(&source.1, &proof, archive, Some(&row["scope"]))?;
             match row["state"].as_str() {
                 Some("accepted") => Status::Accepted,
                 Some("started") => Status::Started,
@@ -201,19 +221,34 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
             }
         };
         trace.outcome = Outcome::Read;
+        trace.receipt_status = Some(result);
         Ok(result)
     }
 
-    fn verify(&self, a: &A, proof: &Verified, stored: Option<&Value>) -> Result<()> {
+    fn verify(
+        &self,
+        a: &A,
+        proof: &Verified,
+        archive: Option<Root>,
+        stored: Option<&Value>,
+    ) -> Result<()> {
         let bound = &self.host.bound;
         bound.check_proof(proof)?;
         if a.recovery(proof.context).as_ref() != Some(&self.history) {
             return Err(Error::Forbidden);
         }
+        let expected = if let Some(original) = &archive {
+            if a.archived_recovery(proof.context, *original).as_ref() != Some(&self.history) {
+                return Err(Error::Forbidden);
+            }
+            std::str::from_utf8(&original.build_id).map_err(|_| Error::Plan)?
+        } else {
+            bound.build_id
+        };
         let snapshot = a
             .current(bound.root, proof.context.principal)
             .ok_or(Error::Forbidden)?;
-        bound.check_resources(proof, &snapshot, stored)
+        bound.check_resources(proof, &snapshot, stored, expected)
     }
 }
 
@@ -223,6 +258,7 @@ impl BoundUpdate<'_, ()> {
         proof: &Verified,
         snapshot: &super::Snapshot,
         stored: Option<&Value>,
+        expected_build: &str,
     ) -> Result<()> {
         let Principal::Login { appointment, .. } = proof.context.principal else {
             return Err(Error::Forbidden);
@@ -235,7 +271,7 @@ impl BoundUpdate<'_, ()> {
         let scope: Resources =
             serde_json::from_value(stored.clone()).map_err(|_| Error::Protection)?;
         if scope.appointment != appointment.map(|v| v.to_string())
-            || scope.build != self.build_id
+            || scope.build != expected_build
             || scope.normalization != super::intent::NORMALIZATION
             || scope.model != self.update.model.id
             || !(self.command.min_items as usize..=self.command.max_items as usize)
@@ -472,6 +508,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_an_observed_lookup_has_a_status() {
+        let mut trace = Trace::start("test", "op");
+        let serialized = |t: &Trace| serde_json::to_value(t).unwrap();
+        assert!(serialized(&trace).get("receiptLookup").is_none());
+        trace.receipt_lookup = true;
+        assert_eq!(serialized(&trace)["receiptLookup"], true);
+        assert!(serialized(&trace).get("receiptStatus").is_none());
+        trace.outcome = Outcome::Read;
+        trace.receipt_status = Some(Status::Unknown);
+        let read = serialized(&trace);
+        assert_eq!(read["receiptStatus"], "unknown");
+        assert_eq!(read["outcome"], "read");
+        assert_eq!(read["sqlCount"], 0);
+    }
+
+    #[test]
     fn same_key_does_not_follow_a_session_or_appointment_change() {
         let ctx = context();
         let key = Uuid::new_v4();
@@ -524,6 +576,7 @@ mod tests {
                     paths,
                 },
                 Some(body),
+                bound.build_id,
             )
         };
         let full = || vec![path(ctx, key, &["T.a", "T.b"])];

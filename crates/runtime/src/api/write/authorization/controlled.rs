@@ -70,6 +70,17 @@ struct Commit<'a> {
     uncertain: &'a AtomicBool,
     confirmed: bool,
 }
+impl Commit<'_> {
+    async fn confirm<E>(
+        mut self,
+        response: impl Future<Output = std::result::Result<(), E>>,
+    ) -> Result<()> {
+        response.await.map_err(|_| Error::CommitUnknown)?;
+        self.confirmed = true;
+        Ok(())
+    }
+}
+
 impl Drop for Commit<'_> {
     fn drop(&mut self) {
         if !self.confirmed {
@@ -189,6 +200,7 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
     pub(super) fn check_trace(&self, trace: &Trace) -> Result<()> {
         if trace.build_id != self.bound.build_id
             || trace.operation_id != self.bound.op.id
+            || trace.receipt_lookup
             || trace.outcome != Outcome::Rejected
             || !trace.statements.is_empty()
         {
@@ -341,12 +353,11 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
             }
         };
         trace.outcome = Outcome::Unknown;
-        let mut pending = Commit {
+        let pending = Commit {
             uncertain: &self.source.uncertain,
             confirmed: false,
         };
-        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-        pending.confirmed = true;
+        pending.confirm(tx.commit()).await?;
         drop(guard);
         conn.release();
         trace.result_count = Some(0);
@@ -415,6 +426,44 @@ mod tests {
             }
         }
         assert_eq!(delivery(Outcome::Committed, Ok(())), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn lost_confirmation_after_effect_blocks_source_without_retry() {
+        for delivered in [false, true] {
+            let source = LocalSource::new(());
+            let guard = source.current(None).await.unwrap();
+            let pending = Commit {
+                uncertain: &source.uncertain,
+                confirmed: false,
+            };
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let mut confirmations = std::pin::pin!(pending.confirm(receive));
+            std::future::poll_fn(|cx| {
+                assert!(confirmations.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            // 模拟驱动端完成，执行器只能看到应答通道的最终结果。
+            if delivered {
+                send.send(()).unwrap();
+            } else {
+                drop(send);
+            }
+            let result = confirmations.await;
+            drop(guard);
+            if delivered {
+                result.unwrap();
+                assert!(source.current(None).await.is_ok());
+            } else {
+                assert_eq!(
+                    delivery(Outcome::Unknown, result),
+                    Err(Error::CommitUnknown)
+                );
+                assert!(matches!(source.current(None).await, Err(Error::Protection)));
+                assert_eq!(source.revoke().await, Err(Error::CommitUnknown));
+            }
+        }
     }
 
     #[tokio::test]
