@@ -1,5 +1,7 @@
 import window from '@ohos.window'
+import { UIContext } from '@ohos.arkui.UIContext'
 import { Installation, Texts } from './Texts'
+import { InputMount } from './Input'
 
 export class Metrics {
   readonly id: number
@@ -40,6 +42,12 @@ enum Phase { Initial, Starting, Active, Closed }
 // 一个主窗只接入一次。应用状态只约束交互，不代替本窗可见通知。
 export class StageHost {
   readonly texts: Texts
+  private readonly installed: () => Installation | undefined
+  private ui?: UIContext
+  private instance: number = -1
+  private windowId: number = -1
+  private editor?: InputMount
+  private epoch: bigint = 0n
   private foreground: boolean = false
   private readonly stage: window.WindowStage
   private readonly win: window.Window
@@ -57,13 +65,58 @@ export class StageHost {
   get canInteract(): boolean { return this.foreground && this.current() }
 
   application(active: boolean): void {
+    if (this.foreground === active) { return }
     this.foreground = active
+    this.editor?.interaction()
+  }
+
+  private sameUI(ui: UIContext): boolean {
+    return this.ui !== undefined && this.ui.isAvailable() && ui.isAvailable() &&
+      this.instance >= 0 && this.instance === ui.getId() &&
+      ui.getWindowId() === this.windowId
+  }
+
+  withdraw(): void {
+    this.epoch++
+    const editor = this.editor
+    this.editor = undefined
+    editor?.stop()
+    this.texts.withdraw()
+  }
+
+  beginInput(): (manifest: Uint8Array, page: Uint8Array) => InputMount | undefined {
+    if (!this.canInteract || this.editor?.live) { throw new Error('Unavailable window') }
+    const epoch = ++this.epoch
+    const approved = this.installed()
+    if (!approved || !this.canInteract || this.epoch !== epoch) { throw new Error('Installation unavailable') }
+    const current = (): boolean => this.epoch === epoch && this.current() &&
+      approved.same(this.installed()) && this.current() && this.epoch === epoch
+    let used = false
+    return (manifest: Uint8Array, page: Uint8Array): InputMount | undefined => {
+      if (used) { return undefined }
+      used = true
+      if (!current() || !this.foreground) { return undefined }
+      const editor = new InputMount(approved, manifest, page, epoch,
+        (ui?: UIContext): boolean => current() && (!ui || this.sameUI(ui)) && this.editor === editor,
+        (): boolean => this.foreground)
+      if (!current() || !this.foreground) { return undefined }
+      this.editor = editor
+      try {
+        this.texts.withdraw()
+        if (current() && this.foreground && this.editor === editor && editor.live) { return editor }
+        editor.stop()
+        return undefined
+      } catch (error) {
+        editor.stop()
+        throw error as Error
+      }
+    }
   }
 
   private current(): boolean {
     if (!this.bound || !this.presented) { return false }
     try {
-      if (this.stage.getMainWindowSync() !== this.win) {
+      if (this.stage.getMainWindowSync() !== this.win || !this.sameUI(this.win.getUIContext())) {
         this.close(this.stage)
         return false
       }
@@ -94,7 +147,7 @@ export class StageHost {
   private update = (): void => {
     if (!this.bound) { return }
     try {
-      if (this.stage.getMainWindowSync() !== this.win) {
+      if (this.stage.getMainWindowSync() !== this.win || !this.sameUI(this.win.getUIContext())) {
         this.close(this.stage)
         return
       }
@@ -104,7 +157,7 @@ export class StageHost {
       this.last = next
       if (visible && !this.presented) { this.periods++ }
       this.presented = visible
-      if (!visible) { this.texts.withdraw() }
+      if (!visible) { this.withdraw() }
       if (this.bound) { this.publish(visible, next) }
     } catch (error) {
       this.close(this.stage)
@@ -115,12 +168,13 @@ export class StageHost {
   constructor(stage: window.WindowStage, installed: () => Installation | undefined,
     publish: (visible: boolean, dimensions: Metrics) => void) {
     this.stage = stage
+    this.installed = installed
     this.win = stage.getMainWindowSync()
     this.publish = publish
     this.texts = new Texts((): Installation | undefined => {
-      if (!this.current()) { return undefined }
+      if (!this.current() || this.editor?.live) { return undefined }
       const record = installed()
-      return this.current() ? record : undefined
+      return this.current() && !this.editor?.live ? record : undefined
     })
   }
 
@@ -130,7 +184,11 @@ export class StageHost {
     this.phase = Phase.Starting
     const win = this.win
     try {
-      const observer = win.getUIContext().getUIObserver()
+      this.ui = win.getUIContext()
+      this.instance = this.ui.getId()
+      this.windowId = win.getWindowProperties().id
+      if (!this.sameUI(this.ui)) { throw new Error('Invalid window context') }
+      const observer = this.ui.getUIObserver()
       win.on('windowSizeChange', this.update)
       this.removals.push(() => win.off('windowSizeChange', this.update))
       win.on('displayIdChange', this.update)
@@ -160,7 +218,8 @@ export class StageHost {
     if (stage !== this.stage) { return }
     if (!this.closed) {
       this.phase = Phase.Closed
-      this.texts.withdraw()
+      this.withdraw()
+      this.ui = undefined
     }
     const pending = this.removals
     this.removals = []

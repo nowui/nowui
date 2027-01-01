@@ -25,6 +25,14 @@ export class Installation {
       this.manifestSha256 === other.manifestSha256 && this.buildId === other.buildId &&
       this.sdkAbi === other.sdkAbi && this.theme === other.theme
   }
+
+  digest(): Uint8Array {
+    const digest = new Uint8Array(32)
+    for (let i = 0; i < digest.length; ++i) {
+      digest[i] = Number.parseInt(this.manifestSha256.slice(i * 2, i * 2 + 2), 16)
+    }
+    return digest
+  }
 }
 
 class Request {}
@@ -48,10 +56,7 @@ export class Texts {
     if (approved === undefined || this.pending !== ticket) {
       throw new Error('Installation unavailable')
     }
-    const digest = new Uint8Array(32)
-    for (let i = 0; i < digest.length; ++i) {
-      digest[i] = Number.parseInt(approved.manifestSha256.slice(i * 2, i * 2 + 2), 16)
-    }
+    const digest = approved.digest()
     let used = false
     return (manifest: Uint8Array, page: Uint8Array): boolean => {
       if (used || this.pending !== ticket) { return false }
