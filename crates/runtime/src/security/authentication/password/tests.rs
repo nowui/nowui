@@ -326,3 +326,156 @@ fn storage_versions_must_match_the_attempt_and_approved_costs_before_work() {
     assert!(load(accepted, accepted).unwrap().record_version() == Some(accepted));
     assert_eq!(pool.usage().peak_kib, 0);
 }
+
+fn migration_pool() -> Passwords {
+    Passwords::new(
+        CURRENT,
+        Some(PRIOR),
+        2,
+        CURRENT.memory_kib * 2,
+        Duration::from_secs(60),
+    )
+    .unwrap()
+    .with_migration(1, 5, 80)
+    .unwrap()
+}
+
+#[tokio::test]
+async fn batch_resolves_references_once_and_verifies_in_original_order() {
+    let pool = migration_pool();
+    let old = passwords(PRIOR, None);
+    let x = identity();
+    let y = Identity {
+        subject: Uuid::new_v4(),
+        ..x
+    };
+    let a = Zeroizing::new(salt().unwrap());
+    let b = Zeroizing::new(salt().unwrap());
+    let first = old.create(x, a.to_vec()).await.unwrap();
+    let second = pool.create(y, b.to_vec()).await.unwrap();
+    let third = pool.create(x, b.to_vec()).await.unwrap();
+    let [i, j, k] = [&first, &second, &third].map(|r| r.record_version().unwrap());
+    let missing = RecordVersion {
+        generation: Uuid::new_v4(),
+        ..j
+    };
+    let checks = [(i, &a), (j, &b), (i, &b), (missing, &a), (k, &b)]
+        .into_iter()
+        .map(|(v, value)| BatchCheck::new(v, value.to_vec()).unwrap())
+        .collect();
+    let results = pool
+        .verify_batch(x.scope, checks, async |refs| {
+            if refs == [i] {
+                Ok(vec![reload(&first)])
+            } else {
+                assert!(refs == [j, missing, k]);
+                Ok(vec![reload(&third), reload(&second)])
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 5);
+    for (result, row) in
+        results
+            .into_iter()
+            .zip([Some(&first), Some(&second), None, None, Some(&third)])
+    {
+        match row {
+            Some(r) => reload(r).confirm(result.unwrap()).unwrap(),
+            None => assert!(matches!(result, Err(Error::Rejected))),
+        }
+    }
+    let u = pool.usage();
+    assert_eq!((u.resolution_calls, u.requested_records), (2, 4));
+    assert_eq!((u.verify.calls, u.upgrade.calls, u.working_kib), (9, 1, 0));
+}
+
+#[tokio::test]
+async fn reject_unbound_or_excess_work_before_computing() {
+    let pool = migration_pool();
+    let who = identity();
+    let row = pool.create(who, salt().unwrap().to_vec()).await.unwrap();
+    let v = row.record_version().unwrap();
+    let check = || BatchCheck::new(v, vec![1]).unwrap();
+    let unused = async |_: &[RecordVersion]| -> Result<Vec<Credential>> { panic!() };
+    for items in [
+        (0..6).map(|_| check()).collect(),
+        vec![BatchCheck::new(v, vec![1; 81]).unwrap()],
+    ] {
+        assert!(matches!(
+            pool.verify_batch(who.scope, items, unused).await,
+            Err(Error::InvalidInput)
+        ));
+    }
+    assert!(matches!(
+        pool.verify_batch(identity().scope, vec![check()], unused)
+            .await,
+        Err(Error::Rejected)
+    ));
+    let other = RecordVersion {
+        revision: Uuid::new_v4(),
+        ..v
+    };
+    assert!(matches!(
+        pool.verify_batch(
+            who.scope,
+            vec![check(), BatchCheck::new(other, vec![1]).unwrap()],
+            unused
+        )
+        .await,
+        Err(Error::Rejected)
+    ));
+    assert_eq!(pool.usage().resolution_calls, 0);
+    assert!(matches!(
+        pool.verify_batch(who.scope, vec![check()], async |_| Ok(vec![
+            reload(&row),
+            reload(&row)
+        ]))
+        .await,
+        Err(Error::Rejected)
+    ));
+    assert_eq!(pool.usage().verify.calls, 0);
+}
+
+#[tokio::test]
+async fn background_cancellation_preserves_online_capacity_until_worker_exit() {
+    let pool = Arc::new(migration_pool());
+    let who = identity();
+    let local = pool.clone();
+    let (ready, wait) = oneshot::channel();
+    let (done, block) = std::sync::mpsc::channel();
+    let task = tokio::spawn(async move {
+        let permit = local.migration_permit()?;
+        local
+            .work_with_permit(Some(permit), move |_| {
+                ready.send(()).unwrap();
+                block.recv_timeout(Duration::from_secs(10)).unwrap();
+                Ok(())
+            })
+            .await
+    });
+    wait.await.unwrap();
+    task.abort();
+    assert!(task.await.is_err());
+    let unused = async |_: &[RecordVersion]| -> Result<Vec<Credential>> { panic!() };
+    assert!(matches!(
+        pool.verify_batch(who.scope, vec![], unused).await,
+        Err(Error::Unavailable)
+    ));
+    assert_eq!(pool.usage().migration_busy, 1);
+    assert_eq!(pool.slots.available_permits(), 1);
+    pool.create(who, salt().unwrap().to_vec()).await.unwrap();
+    done.send(()).unwrap();
+    let slots = tokio::time::timeout(Duration::from_secs(10), pool.slots.acquire_many(2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pool.usage().working_kib, 0);
+    drop(slots);
+    assert!(
+        pool.verify_batch(who.scope, vec![], unused)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

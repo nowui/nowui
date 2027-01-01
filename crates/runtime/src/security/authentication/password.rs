@@ -7,6 +7,8 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+mod batch;
+pub use batch::BatchCheck;
 mod budget;
 pub use budget::{Counts, Usage};
 use budget::{Job, Meter};
@@ -36,6 +38,7 @@ pub struct Passwords {
     deadline: Duration,
     slots: Arc<Semaphore>,
     meter: Arc<Meter>,
+    migration: Option<batch::Migration>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -205,11 +208,20 @@ impl Passwords {
             deadline,
             slots: Arc::new(Semaphore::new(slots as usize)),
             meter: Arc::default(),
+            migration: None,
         })
     }
 
     fn accepts(&self, cost: Cost) -> bool {
         cost == self.current || Some(cost) == self.previous
+    }
+
+    fn accepts_record(&self, v: RecordVersion) -> bool {
+        v.identity.valid()
+            && !v.revision.is_nil()
+            && !v.generation.is_nil()
+            && v.purpose_version == PASSWORD_ARGON2ID_V1
+            && self.accepts(v.cost)
     }
 
     /// 仅从受信存储装入启用行。expected 源自原受理，stored 与盐及验证值须来自
@@ -222,13 +234,7 @@ impl Passwords {
         salt: [u8; 16],
         verifier: Zeroizing<[u8; 32]>,
     ) -> Result<Credential> {
-        if stored != expected
-            || !stored.identity.valid()
-            || stored.revision.is_nil()
-            || stored.generation.is_nil()
-            || stored.purpose_version != PASSWORD_ARGON2ID_V1
-            || !self.accepts(stored.cost)
-        {
+        if stored != expected || !self.accepts_record(stored) {
             return Err(Error::Rejected);
         }
         Ok(Credential {
@@ -274,7 +280,16 @@ impl Passwords {
         stored: Option<(&Credential, Uuid)>,
         input: Vec<u8>,
     ) -> Result<Verified> {
-        let input = secret(input)?;
+        self.verify_one(scope, stored, secret(input)?, None).await
+    }
+
+    async fn verify_one(
+        &self,
+        scope: Scope,
+        stored: Option<(&Credential, Uuid)>,
+        input: Zeroizing<Vec<u8>>,
+        migration: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    ) -> Result<Verified> {
         let current = self.current;
         let previous = self.previous;
         let original = stored.and_then(|(credential, expected)| {
@@ -287,7 +302,7 @@ impl Passwords {
                 && self.accepts(m.cost))
             .then(|| (credential.identity, expected, m.clone()))
         });
-        self.work(move |meter| {
+        self.work_with_permit(migration, move |meter| {
             // 每次按受信配置运行。记录中的参数只能匹配配置，不能指挥分配。
             let record = original.as_ref().map(|(_, _, m)| m);
             let old = record.is_some_and(|m| m.cost != current);
