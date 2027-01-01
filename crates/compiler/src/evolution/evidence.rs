@@ -1,4 +1,6 @@
 //! 由授权方提供一次发布核对的只读资料。匹配只能证明输入相互一致。
+mod collection;
+
 use super::{PartialUnique, key_groups, partial_unique};
 use nowui_ir::{ApiPlan, KeyGroup, Model};
 use serde::{Deserialize, Serialize};
@@ -43,6 +45,8 @@ struct Verification {
     checked_at: String,
     snapshot: String,
     blocked_operations: Vec<String>,
+    delete_locks: Option<Vec<collection::DeleteApproval>>,
+    collection_version: Option<collection::Version>,
     models: Vec<Protection>,
 }
 
@@ -234,6 +238,7 @@ impl Evidence {
                 {
                     blockers.push("verificationMismatch");
                 }
+                v.check_collections(previous, blockers);
                 v.check_models(previous, blockers)
             }
         };
