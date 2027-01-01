@@ -40,7 +40,7 @@ test("仅用交付声明推导本端页面、导航及 TSX", () => {
     }}))
     writeFileSync(join(dir.path, "check.tsx"), `
 import { application, page, navigate, Page, Text, Button, type Element, t, type Message } from "${sdk}"
-import { Icon, Image, Input, Switch, type Resource } from "${sdk}"
+import { Icon, Image, Input, Switch, Form, FormItem, type Resource } from "${sdk}"
 import { type Resource as ForeignResource } from "@nowui/${other}"
 import { PageSection, Row, Column, Expanded, ScrollView, Divider } from "${sdk}"
 import { Text as ForeignText, type Element as ForeignElement, type Message as ForeignMessage } from "@nowui/${other}"
@@ -129,6 +129,32 @@ const busy = <Switch checked loading onChange={() => {}} />
 const submit = <Input value="" onChange={() => {}} onSubmit={() => {}} />
 // @ts-expect-error 显式 undefined 不能代替省略
 const unset = <Input value="" disabled={undefined} onChange={() => {}} />
+const form = <Form initialValues={{ text: "", enabled: false }} onSubmit={values => {
+  const text: string = values.text
+  const enabled: boolean = values.enabled
+  // @ts-expect-error 字段类型不能丢失
+  values.enabled.trim()
+  // @ts-expect-error 提交快照只读
+  values.text = text
+}}>{draft => <Column>
+  <FormItem field={draft.fields.text} label="Text"><Input /></FormItem>
+  <FormItem field={draft.fields.enabled} label="Enabled"><Switch /></FormItem>
+</Column>}</Form>
+// @ts-expect-error 缺少具名初值
+const emptyForm = <Form initialValues={{}} onSubmit={() => {}}>{() => caption}</Form>
+// @ts-expect-error 不接受数字初值
+const numeric = <Form initialValues={{ text: 0 }} onSubmit={() => {}}>{() => caption}</Form>
+// @ts-expect-error 不能从回调补造字段
+const unknownField = <Form initialValues={{ text: "" }} onSubmit={() => {}}>{draft => <FormItem field={draft.fields.enabled} label={title}><Switch /></FormItem>}</Form>
+// @ts-expect-error 子项必须是草稿回调
+const noDraft = <Form initialValues={{ text: "" }} onSubmit={() => {}}>{caption}</Form>
+// @ts-expect-error 不能只传开关回调
+const lonelyChange = <Switch onChange={() => {}} />
+// @ts-expect-error 文本控件不能绑定 checked
+const checkedText = <Input checked />
+const defaults = { defaultValue: title }
+// @ts-expect-error 展开不能提供第二个初值
+const conflicting = <Input {...defaults} value={title} onChange={() => {}} />
 const layout = <ScrollView>
   <Column>
     <PageSection><Row><Expanded>{content}</Expanded>{blocked}</Row></PageSection>

@@ -10,6 +10,12 @@
 
 `Page` 接受本端元素或元素序列，`Text` 和 `Button` 接受字符串正文。`key` 只标识 JSX 实例。按钮默认可用且不显示进度，`disabled` 阻断激活，`loading` 只表达进度。平台应在取消、失焦或实例重绑时清除按下态，每次激活只交付一次无参 `onClick`。提交资格由动作单独核对。
 
+## 文本和布尔表单
+
+独立的 `Input` 同时接收 `value` 和 `onChange`，独立的 `Switch` 同时接收 `checked` 和 `onChange`。`Form` 从 `initialValues` 的具名文本和布尔字段推导草稿，唯一子函数接收 `draft`。`FormItem` 通过 `field={draft.fields.text}` 绑定当前表单的字段，并给出 `label`。直接子项只放一个匹配的 `<Input />` 或 `<Switch />`。`onSubmit` 只接收合法值的只读快照。
+
+JSX 类型无法判断无参控件的父项。交付前必须由配套编译器检查独立控件、草稿归属、字段类型和重复绑定。仅通过 TypeScript 检查不足以证明这些条件。
+
 ## 核对配色
 
 [theme.mjs](theme.mjs) 是内部计算模块。输入一个 `#RRGGBB` 品牌色，按算法版本生成亮暗两张表。先在线性 sRGB 中向黑、白各取 64 步候选，逐层量化并去重。优先保留通过全部状态检查的原色，再比较各态的最大通道偏移。
