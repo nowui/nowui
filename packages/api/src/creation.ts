@@ -79,7 +79,7 @@ export function encodeCreation(input: CreateInput, value: unknown) {
 
 // 受信宿主按本次提交的独立记录提供原父项与键。不能用响应自身或数据库返回顺序补证。
 export function decodeCreation(output: CreateOutput, body: string, parentCount: number,
-  parentKeys: readonly (readonly [number, string])[], canRead: (id: string) => boolean) {
+  parentKeys: readonly (readonly [number, string])[], canReadAll: (ids: readonly string[]) => boolean) {
   integer(parentCount, "count", 1, output.maxItems)
   if (!Array.isArray(parentKeys) || parentKeys.length !== parentCount) invalid("output", "缺少原父项依据")
   const assigned = new Map<number, string>()
@@ -102,8 +102,7 @@ export function decodeCreation(output: CreateOutput, body: string, parentCount: 
     if (decoded[output.fields[0].name] !== assigned.get(index)) invalid("output", "创建结果与原父项不符")
     return decoded
   })
-  for (const id of assigned.values()) {
-    if (canRead(id) !== true) invalid("output", "创建结果不可交付")
-  }
+  const ids = Object.freeze(rows.map((_, index) => assigned.get(index)!))
+  if (canReadAll(ids) !== true) invalid("output", "创建结果不可交付")
   return Object.freeze({ [output.name]: Object.freeze(rows) })
 }

@@ -17,6 +17,9 @@ function controls({ input, output }: Candidate["operations"][number]) {
     case "none": return input
     case "uuid":
     case "uuidArray": return { ...input, optional: false, nullable: false }
+    case "batchCreate": return {
+      ...input, optional: false, nullable: false, child: { ...input.child, optional: false, nullable: false }
+    }
     case "batchUpdate":
     case "batchDelete": return batch(input)
     case "variantUpdate": return {
