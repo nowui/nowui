@@ -35,7 +35,8 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var lifetime: ControlLifetime?
     private let installation: @MainActor () -> TextInstallation?
     private var mounting = false
-    private var drawingImage = false
+    private let imageReaders = NSHashTable<ImageReader>.weakObjects()
+    private var drawingImage: ImageReader?
     private var state: StatePage?
     private var launchInstallation: TextInstallation?
     private weak var launchWindow: NSWindow?
@@ -246,6 +247,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     public func windowWillClose(_ notification: Notification) {
         guard !closed, let window = controller.window, notification.object as? NSWindow === window else { return }
         closed = true
+        for reader in imageReaders.allObjects { reader.cancel() }
         cancelDecision()
         endState()
         channel.stop()
@@ -300,11 +302,101 @@ extension WindowHost {
         }
     }
 
-    /// 只在原视图的 draw 内同步借用。current 由受信宿主复核原借用和环境，失效返回 nil。
-    /// 临时 RGBA8 区的预算由调用方预留。完成后复核通过才合入本帧。
-    func drawBorrowed(_ image: CGImage, at target: ImageTarget,
-                      scratchBytes: Int, current: @MainActor () -> UInt64?) throws {
-        guard !drawingImage, target.host === self, let window = target.window,
+    /// 仅由受信宿主为一个已核的实际读者构造。每次借用使用独立对象，
+    /// 任何换图、改用途或换挂载都必须换对象，已失效的对象不得再次登记。
+    @MainActor
+    final class ImageReader {
+        enum Slot { case source, fallback }
+
+        // 许可登记可由 current 闭包的来源持有，不能反向保活读者。
+        struct Current {
+            weak var reader: ImageReader?
+            let permission: UInt64
+            let environment: UInt64
+        }
+
+        let member: String
+        let slot: Slot
+        let purpose: UInt32
+        let permission: UInt64
+        fileprivate let target: ImageTarget
+        private var image: CGImage?
+        private var current: (@MainActor () -> Current?)?
+        private var release: (@MainActor () -> Void)?
+        private var inUse = false
+
+        /// 在借出时创建。归还闭包只绑定原借出凭据，不捕获读者或按当前槽位归还。
+        init(image: CGImage, target: ImageTarget, member: String, slot: Slot,
+             purpose: UInt32, permission: UInt64,
+             current: @escaping @MainActor () -> Current?,
+             release: @escaping @MainActor () -> Void) {
+            self.image = image
+            self.target = target
+            self.member = member
+            self.slot = slot
+            self.purpose = purpose
+            self.permission = permission
+            self.current = current
+            self.release = release
+            guard let host = target.host, !host.closed else {
+                cancel()
+                return
+            }
+            host.imageReaders.add(self)
+        }
+
+        fileprivate func begin() throws -> CGImage {
+            guard !inUse, let image, current != nil, !member.allSatisfy(\.isWhitespace),
+                  purpose != 0, permission != 0 else {
+                cancel()
+                throw TextFailure.invalid
+            }
+            inUse = true
+            return image
+        }
+
+        fileprivate var active: Bool { inUse && current != nil }
+
+        fileprivate func valid() -> Bool {
+            guard let live = current?() else { return false }
+            return active && live.reader === self && live.permission == permission
+                && live.environment == target.environment
+        }
+
+        // 复核中取消只能撤销交付，仍在使用的位图在退出绘制后归还。
+        func cancel() {
+            current = nil
+            if !inUse { finish() }
+        }
+
+        fileprivate func finish() {
+            guard let giveBack = release else { return }
+            release = nil
+            target.host?.imageReaders.remove(self)
+            current = nil
+            image = nil
+            inUse = false
+            giveBack()
+        }
+
+        isolated deinit { release?() }
+    }
+
+    /// 只在原视图的 draw 中同步使用。临时 RGBA8 区由调用方预留。
+    func drawBorrowed(_ reader: ImageReader, scratchBytes: Int) throws {
+        if let active = drawingImage {
+            active.cancel()
+            reader.cancel()
+            throw TextFailure.invalid
+        }
+        let image = try reader.begin()
+        let target = reader.target
+        drawingImage = reader
+        defer {
+            reader.finish()
+            drawingImage = nil
+        }
+        guard target.host === self, let window = target.window,
               let view = target.view, let root = target.root, NSView.focusView === view,
               let destination = NSGraphicsContext.current?.cgContext,
               !image.isMask, image.width > 0, image.height > 0,
@@ -313,15 +405,13 @@ extension WindowHost {
               let space = image.colorSpace, space.model == .rgb, image.bitsPerComponent == 8 else {
             throw TextFailure.invalid
         }
-        drawingImage = true
-        defer { drawingImage = false }
         let transform = destination.ctm
         let rect = target.rect
         let device = destination.convertToDeviceSpace(rect)
         guard device == device.integral, device.size == target.pixels.size, transform.a > 0,
               transform.b == 0, transform.c == 0 else { throw TextFailure.invalid }
         func verify() throws {
-            guard current() == target.environment, !closed, controller.window === window,
+            guard reader.valid(), !closed, controller.window === window,
                   window.contentView === root, view.window === window, NSView.focusView === view,
                   view === root || view.isDescendant(of: root),
                   !view.isHiddenOrHasHiddenAncestor, view.bounds.contains(rect),
@@ -330,7 +420,7 @@ extension WindowHost {
                   view.convertToBacking(rect) == target.pixels,
                   NSGraphicsContext.current?.cgContext === destination, destination.ctm == transform,
                   destination.boundingBoxOfClipPath.intersects(rect),
-                  (transform.d < 0) == view.isFlipped else {
+                  (transform.d < 0) == view.isFlipped, reader.active else {
                 throw TextFailure.unavailable
             }
         }

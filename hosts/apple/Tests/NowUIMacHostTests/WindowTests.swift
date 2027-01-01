@@ -116,9 +116,11 @@ func borrowedImage() throws {
     let bytes = side * side * 4
     let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
     func bitmap() throws -> CGContext {
-        try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+        guard let bitmap = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
             bytesPerRow: side * 4, space: space,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+        else { throw TextFailure.unavailable }
+        return bitmap
     }
     let source = try bitmap()
     source.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
@@ -137,55 +139,96 @@ func borrowedImage() throws {
         return Array(pixels.prefix(4))
     }
     func target(_ use: WindowHost.ImageUse) throws -> WindowHost.ImageTarget {
-        try #require(WindowHost.ImageTarget(host, view: view, rect: rect, use: use, environment: 1))
+        guard let target = WindowHost.ImageTarget(host, view: view, rect: rect, use: use, environment: 1)
+        else { throw TextFailure.invalid }
+        return target
     }
     let plain = try target(.image)
     let fixed = try target(.icon(directional: false))
     let arrow = try target(.icon(directional: true))
     let green = CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
     let tinted = try target(.monochromeIcon(directional: false, foreground: green))
+    typealias Reader = WindowHost.ImageReader
+    var current: Reader.Current?
+    var probe: ((Int) -> Void)?
+    var checks = 0
+    var issued = 0
+    var returned: [Int] = []
+    func borrow(_ bitmap: CGImage, _ item: WindowHost.ImageTarget, member: String = "image") -> Reader {
+        issued += 1
+        let id = issued
+        let reader = Reader(image: bitmap, target: item, member: member, slot: .source,
+                            purpose: 1, permission: 3, current: {
+            checks += 1
+            probe?(checks)
+            return current
+        }, release: { returned.append(id) })
+        current = .init(reader: reader, permission: 3, environment: 1)
+        return reader
+    }
+
     var completed = false
     view.paint = {
         guard NSGraphicsContext.current?.cgContext === buffer else { return }
         for (item, mirror) in [(plain, false), (fixed, false), (arrow, true)] {
-            var calls = 0
-            try host.drawBorrowed(image, at: item, scratchBytes: bytes) {
-                calls += 1
-                return 1
-            }
-            try #require(calls == 2)
+            checks = 0
+            let reader = borrow(image, item)
+            try host.drawBorrowed(reader, scratchBytes: bytes)
+            #expect(throws: TextFailure.self) { try host.drawBorrowed(reader, scratchBytes: bytes) }
+            try #require(checks == 2)
             let color = try left()
             #expect(color == (mirror ? [0, 0, 255, 255] : [255, 0, 0, 255]))
         }
-        try host.drawBorrowed(mono, at: tinted, scratchBytes: bytes) { 1 }
+        try host.drawBorrowed(borrow(mono, tinted), scratchBytes: bytes)
         #expect(try left() == [0, 255, 0, 255])
         buffer.clear(rect)
         #expect(throws: TextFailure.self) {
-            try host.drawBorrowed(image, at: plain, scratchBytes: bytes - 1) { 1 }
+            try host.drawBorrowed(borrow(image, plain), scratchBytes: bytes - 1)
         }
-        var reads = 0
         #expect(throws: TextFailure.self) {
-            try host.drawBorrowed(image, at: plain, scratchBytes: bytes) {
-                reads += 1
-                return reads == 1 ? 1 : nil
-            }
+            try host.drawBorrowed(borrow(image, plain, member: " \t\n\u{3000}"), scratchBytes: bytes)
         }
-        try #require(reads == 2)
-        #expect(try left() == [0, 0, 0, 0])
-        reads = 0
-        #expect(throws: TextFailure.self) {
-            try host.drawBorrowed(image, at: arrow, scratchBytes: bytes) {
-                reads += 1
-                if reads == 2 { view.userInterfaceLayoutDirection = .leftToRight }
-                return 1
+        let stale = borrow(image, plain)
+        let live = borrow(mono, plain)
+        #expect(throws: TextFailure.self) { try host.drawBorrowed(stale, scratchBytes: bytes) }
+        live.cancel()
+        live.cancel()
+        #expect(throws: TextFailure.self) { try host.drawBorrowed(live, scratchBytes: bytes) }
+        enum Change: CaseIterable { case revoked, permission, environment, cancelled, direction }
+        for change in Change.allCases {
+            checks = 0
+            let reader = borrow(image, arrow)
+            probe = { [weak reader] count in
+                guard count == 2 else { return }
+                switch change {
+                case .revoked: current = nil
+                case .permission: current = .init(reader: reader, permission: 4, environment: 1)
+                case .environment: current = .init(reader: reader, permission: 3, environment: 2)
+                case .cancelled:
+                    reader?.cancel()
+                    #expect(!returned.contains(issued))
+                case .direction: view.userInterfaceLayoutDirection = .leftToRight
+                }
             }
+            #expect(throws: TextFailure.self) { try host.drawBorrowed(reader, scratchBytes: bytes) }
+            probe = nil
+            try #require(checks == 2)
+            #expect(try left() == [0, 0, 0, 0])
         }
-        try #require(reads == 2)
-        #expect(try left() == [0, 0, 0, 0])
         completed = true
     }
     defer { view.paint = nil }
     view.displayIgnoringOpacity(view.bounds, in: NSGraphicsContext(cgContext: buffer, flipped: false))
     #expect(completed && !window.isVisible && !app.isActive && app.keyWindow == nil)
+    // 登记仍在时丢弃未移交的读者，不能由复核闭包反向保活。
+    _ = borrow(image, plain)
+    #expect(current?.reader == nil)
+    #expect(returned == Array(1...issued))
+    let pending = borrow(image, plain)
+    host.requestClose()
+    #expect(host.closed && returned == Array(1...issued))
+    pending.cancel()
+    #expect(throws: TextFailure.self) { try host.drawBorrowed(pending, scratchBytes: bytes) }
+    #expect(returned == Array(1...issued))
 }
 #endif
