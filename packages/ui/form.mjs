@@ -25,9 +25,11 @@ export function formDraft(initial, host) {
   if (signal.aborted) clear()
   else signal.addEventListener("abort", clear, { once: true })
 
-  function active() {
+  // 核权可以同步切页。表单仍存活时，原编辑器的展示期可能已经结束。
+  function active(owner = signal) {
+    if (owner.aborted) return false
     if (!signal.aborted && host.current() !== true) lifetime.abort()
-    return !signal.aborted
+    return !signal.aborted && !owner.aborted
   }
 
   function change(name, value, notify) {
@@ -43,8 +45,8 @@ export function formDraft(initial, host) {
   }
 
   // 临时文字留在原生编辑器。选词回车、取消和旧编辑器的迟到确认都不提交。
-  function compose(name) {
-    if (!active() || composition || typeof fields.get(name)?.value !== "string") return
+  function compose(name, owner) {
+    if (!active(owner) || composition || typeof fields.get(name)?.value !== "string") return
     const token = { name }
     composition = token
     revision = Symbol()
@@ -52,7 +54,7 @@ export function formDraft(initial, host) {
     return text => {
       if (composition !== token || text !== undefined && typeof text !== "string") return false
       composition = undefined
-      return text === undefined || active() && change(name, text, true)
+      return text === undefined || active(owner) && change(name, text, true)
     }
   }
 
@@ -82,7 +84,7 @@ export function formDraft(initial, host) {
     const attempt = Symbol()
     const start = revision
     pending = attempt
-    const valid = () => !signal.aborted && active() && !composition && revision === start
+    const valid = () => active(signal) && !composition && revision === start
     const stopped = Promise.withResolvers()
     const stop = () => stopped.resolve(false)
     signal.addEventListener("abort", stop, { once: true })
@@ -119,8 +121,8 @@ export function formDraft(initial, host) {
         composition?.name === name || field.editor?.current()) return
     const owner = AbortSignal.any([signal, display])
     field.editor = sourceEditor(field, owner, selection, {
-      active, submit: () => submit(owner),
-      compose: () => compose(name), edit: text => change(name, text, true)
+      active: () => active(owner), submit: () => submit(owner),
+      compose: () => compose(name, owner), edit: text => change(name, text, true)
     })
     return field.editor
   }
@@ -128,7 +130,7 @@ export function formDraft(initial, host) {
   return Object.freeze({
     editor,
     edit: (name, value) => active() && change(name, value, true),
-    compose, watch, submit: () => submit(signal),
+    compose: name => compose(name, signal), watch, submit: () => submit(signal),
     close: () => lifetime.abort()
   })
 }

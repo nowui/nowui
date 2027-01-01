@@ -91,3 +91,47 @@ test("切页取消临时组字和未完成的回车确认，原实例再展示�
   assert.equal(second.current(), undefined)
   window.stop()
 })
+
+test("宿主复核资格时同步切页，旧编辑器不能提交或占住新展示的组字", async () => {
+  const window = pageWindow(assert.fail)
+  const page = window.mount({})
+  const other = window.mount({})
+  let untilHide = 0, sent = 0
+  const draft = formDraft({ text: "" }, {
+    signal: page,
+    changed: assert.fail,
+    current() {
+      if (untilHide > 0 && --untilHide === 0) window.show(window.current(), other)
+      return true
+    },
+    confirm: () => true,
+    validate() { untilHide = 1; return true },
+    dispatch() { sent++ }
+  })
+  function bind() {
+    untilHide = 0
+    window.show(window.current(), page)
+    return draft.editor("text", window.current().display, caret)
+  }
+  const first = bind()
+  assert(!await first.enter(first.current(), false))
+  assert.equal(sent, 0)
+
+  const second = bind()
+  const snapshot = second.current()
+  untilHide = 1
+  assert.equal(second.current(), undefined)
+  const third = bind()
+  const before = third.current()
+  // 旧快照先失效。新事件先核原快照，再核组字资格，后一次切页。
+  assert(!second.update(snapshot, before))
+  untilHide = 2
+  assert(!third.update(before, { ...caret, text: "临时", composition: "composing" }))
+  const fourth = bind()
+  assert(fourth.update(fourth.current(), { ...caret, text: "临时", composition: "composing" }))
+  const selecting = fourth.current()
+  untilHide = 2
+  assert(!fourth.update(selecting, { ...caret, text: "确认" }))
+  assert.equal(bind().current().text, "")
+  window.stop()
+})
