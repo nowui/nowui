@@ -76,6 +76,8 @@ pub enum Check {
     Exclusive(Switch),
     /// 原身份分区、未决原键、核对依据和获准草稿可持久隔离。
     Preserve(Switch),
+    /// 升级时核实旧版的恢复合同和保留资格。只保留依赖，不分配窗口或启动旧版。
+    Retain(Release),
     /// 核目标合同、当前资格和恢复边界。缺只读能力时保留隔离，绝不重发。
     Destination(Switch, Launch),
     /// 本次真实窗口依次确认挂载、候选首帧和帧后主循环。
@@ -246,6 +248,27 @@ impl State {
         self.switch(Switch::Recover(failed, fault), window, authority)
     }
 
+    // 现用版优先，其次是上次保留版。未知时不能丢弃任一旧引用。
+    fn select_rollback(
+        &self,
+        target: Release,
+        generation: NonZeroU64,
+        authority: &impl Authority,
+    ) -> Result<Option<Release>, Refusal> {
+        let previous = [self.active().map(|l| l.release), self.rollback()];
+        for old in previous.into_iter().flatten() {
+            if old.manifest_sha256 == target.manifest_sha256 {
+                continue;
+            }
+            match self.verify(authority, old, generation, Some(Check::Retain(old))) {
+                Ok(_) => return Ok(Some(old)),
+                Err(Refusal::Ineligible) => continue,
+                Err(Refusal::Unknown) => return Err(Refusal::Unknown),
+            }
+        }
+        Ok(None)
+    }
+
     fn switch(
         &self,
         action: Switch,
@@ -295,10 +318,8 @@ impl State {
             };
             if action == Switch::Upgrade {
                 next.record.staged = None;
-                next.record.rollback = [self.active().map(|l| l.release), self.rollback()]
-                    .into_iter()
-                    .flatten()
-                    .find(|r| r.manifest_sha256 != release.manifest_sha256);
+                next.record.rollback =
+                    self.select_rollback(release, launch.generation, authority)?;
             }
             next.record.active = Some(launch);
             next.pin_image(release, pin);

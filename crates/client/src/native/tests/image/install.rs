@@ -245,9 +245,16 @@ struct Store {
     releases: [Package; 3],
     revoke_ready: Cell<bool>,
     revoke_recovery: Cell<bool>,
+    retain_denial: Cell<Option<(Release, Refusal)>>,
 }
 impl Authority for Store {
     fn check(&self, _: &State, check: Check) -> Result<(), Refusal> {
+        if let Check::Retain(r) = check
+            && let Some((denied, why)) = self.retain_denial.get()
+            && r == denied
+        {
+            return Err(why);
+        }
         let revoke = match check {
             Check::Ready(l) if self.revoke_ready.get() => Some(l),
             Check::Destination(update::Switch::Recover(..), l) if self.revoke_recovery.get() => {
@@ -303,6 +310,7 @@ fn check_lifecycle(releases: [Package; 3], missing: Slot) {
         releases,
         revoke_ready: Cell::new(false),
         revoke_recovery: Cell::new(false),
+        retain_denial: Cell::new(None),
     };
     let [first, second, third] = &a.releases;
     let scope = Scope {
@@ -329,13 +337,32 @@ fn check_lifecycle(releases: [Package; 3], missing: Slot) {
     second.permission.set(id(2));
     let active = healthy(restored.activate(id(4), &a).unwrap(), &a);
     active.current(active.active().unwrap(), &a).unwrap();
-    let next = active
+    let staged = active
         .accept(third.release, &a)
         .unwrap()
         .stage(third.release, &a)
-        .unwrap()
-        .activate(id(5), &a)
         .unwrap();
+    let original = staged.encode().unwrap();
+    let activate = || staged.activate(id(5), &a);
+    a.retain_denial
+        .set(Some((second.release, Refusal::Unknown)));
+    let before = first.reads.get();
+    assert_eq!(activate(), Err(Error::Denied(Refusal::Unknown)));
+    assert_eq!(first.reads.get(), before);
+    assert_eq!(staged.encode().unwrap(), original);
+
+    a.retain_denial
+        .set(Some((second.release, Refusal::Ineligible)));
+    assert_eq!(activate().unwrap().rollback(), Some(first.release));
+    first.fail.set(Some(missing));
+    assert_eq!(activate().unwrap().rollback(), None);
+    first.fail.set(None);
+    a.retain_denial.set(None);
+    second.permission.set(id(42));
+    assert_eq!(activate().unwrap().rollback(), Some(first.release));
+    second.permission.set(id(2));
+    let next = activate().unwrap();
+    assert_eq!(next.rollback(), Some(second.release));
     let l = next.active().unwrap();
     let waiting = next
         .health(l, Signal::RootMounted, &a)
