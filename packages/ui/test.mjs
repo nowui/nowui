@@ -1,0 +1,87 @@
+import { test } from "node:test"
+import { execFileSync } from "node:child_process"
+import { copyFileSync, cpSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const tsc = fileURLToPath(new URL("./bin/tsc", import.meta.resolve("typescript/package.json")))
+
+test("仅用交付声明推导本端页面、导航及 TSX", () => {
+  const current = basename(process.cwd())
+  const other = current === "web" ? "app" : "web"
+  const dir = mkdtempDisposableSync(join(tmpdir(), "ui-types-"))
+  try {
+    for (const target of [current, other]) {
+      const path = join(dir.path, "node_modules/@nowui", target)
+      mkdirSync(path, { recursive: true })
+      copyFileSync(`../${target}/package.json`, join(path, "package.json"))
+      cpSync(`../${target}/dist`, join(path, "dist"), { recursive: true })
+    }
+    const sdk = `@nowui/${current}`
+    writeFileSync(join(dir.path, "tsconfig.json"), JSON.stringify({ compilerOptions: {
+      target: "ES2024", lib: ["ES2024"], types: [], module: "ESNext", moduleResolution: "Bundler",
+      strict: true, noEmit: true, exactOptionalPropertyTypes: true, noUncheckedIndexedAccess: true,
+      jsx: "preserve", jsxImportSource: sdk
+    }}))
+    writeFileSync(join(dir.path, "check.tsx"), `
+import { application, page, navigate, Page, Text, Button, type Element } from "${sdk}"
+import { Text as ForeignText, type Element as ForeignElement } from "@nowui/${other}"
+
+function Slot<T>(props: { value: T, onChange: (value: T) => void, children: Element }) {
+  // @ts-expect-error key 不随业务参数传入
+  props.key
+  return <Page>{props.children}</Page>
+}
+const options = { disabled: true }
+const content = <Slot key="a" value={1} onChange={n => n.toFixed()}>
+  <Button {...options} disabled={false}>Next</Button>
+</Slot>
+const setup = () => ({ render: () => content })
+const view = page({ setup })
+const home = page({ route: { path: "/" }, setup })
+const detail = page({
+  route: { path: "/detail", params: { id: "string" } },
+  setup({ id }) { return { render: () => <Text>{id.toUpperCase()}</Text> } }
+})
+const app = application({ initialRoute: home.route })
+navigate(home.route)
+navigate(detail.route, { id: "a" })
+// @ts-expect-error 页面不可调用
+home()
+// @ts-expect-error 嵌入声明不是应用
+const invalid: typeof app = view
+// @ts-expect-error 应用不是页面
+const another: typeof view = app
+// @ts-expect-error 嵌入专用页无路由
+navigate(view.route)
+// @ts-expect-error 无参数只能省略 params
+page({ route: { path: "/", params: {} }, setup })
+declare const fields: Record<string, "string">
+// @ts-expect-error 开放字典不能证明具体参数
+page({ route: { path: "/", params: fields }, setup })
+// @ts-expect-error 启动时缺少参数
+application({ initialRoute: detail.route })
+// @ts-expect-error 参数必须来自路由
+navigate(detail.route, { id: 1 })
+// @ts-expect-error 缺参
+navigate(detail.route)
+// @ts-expect-error 显式 undefined 不是缺项
+const disabled = <Button disabled={undefined}>Next</Button>
+// @ts-expect-error 语义激活无平台事件
+const event = <Button onClick={(e: string) => e}>Next</Button>
+// @ts-expect-error 未选 DOM
+const raw = <div />
+// @ts-expect-error 插槽限制同端元素
+const child = <Page>raw</Page>
+// @ts-expect-error 跨端组件
+const wrong = <ForeignText>text</ForeignText>
+declare const foreign: ForeignElement
+// @ts-expect-error 经变量传入也须拒绝
+const mixed = <Page>{foreign}</Page>
+`)
+    execFileSync(process.execPath, [tsc, "-p", dir.path], { stdio: "inherit" })
+  } finally {
+    dir.remove()
+  }
+})
