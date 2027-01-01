@@ -12,6 +12,7 @@ import { checkEvaluation } from "../dist/evaluation.js"
 import { checkIndexLists } from "../dist/index-lists.js"
 import { checkClientCalls } from "../dist/pages.js"
 import { checkLists } from "../dist/lists.js"
+import { lowerIndexList } from "../dist/lower-index-list.js"
 import { lowerTable } from "../dist/lower-table.js"
 import { lowerTree } from "../dist/lower-tree.js"
 import { checkTables } from "../dist/tables.js"
@@ -228,15 +229,17 @@ test("App 索引段按原绑定引用直属列表，行键可跨段复用，段�
     declare global { namespace JSX { interface ElementChildrenAttribute { children: unknown } } }
     export declare function IndexList(p: { children: unknown }): unknown
     export declare function IndexSection(p: { value: string, label: string, children: unknown }): unknown
-    export declare function List<T>(p: { items: T[], rowKey: string, children: (r: T) => unknown }): unknown
+    export declare function Page(p: { children: unknown }): unknown
+    export declare function Text(p: { children: string }): unknown
+    export declare function List<T>(p: { items: readonly T[], rowKey: string, children: (r: T) => unknown }): unknown
   `
   const source = `
-    import { IndexList, IndexSection as Part, List } from "./source.js"
-    const rows = [{ k: "1" }]
-    const view = <IndexList>
-      <Part value="A" label="X"><List items={rows} rowKey="k">{r => r.k}</List></Part>
-      <Part value="B" label="X"><List items={rows} rowKey="k">{r => r.k}</List></Part>
-    </IndexList>
+    import { IndexList, IndexSection as Part, List, Page, Text } from "./source.js"
+    const rows = [{ k: "1", v: "T" }]
+    const view = <Page><IndexList>
+      <Part value="A" label="X"><List items={rows} rowKey="k">{r => <Text>{r.v}</Text>}</List></Part>
+      <Part value="B" label="X"><List items={rows} rowKey="k">{r => <Text>{r.v}</Text>}</List></Part>
+    </IndexList></Page>
   `
   await using api = new API({ cwd: root, runExternalCode: false })
   async function inspect(text) {
@@ -246,13 +249,24 @@ test("App 索引段按原绑定引用直属列表，行键可跨段复用，段�
     const project = snapshot.getProject(current.id)
     const file = await project.program.getSourceFile(entry)
     paths.set(file, "index.tsx")
-    const { indexes, lists } = await componentSites(project, sdk, [file], new Set())
+    const { indexes, lists, components } = await componentSites(project, sdk, [file], new Set())
     const checked = await checkLists(project, lists, new Set())
     const [index] = checkIndexLists("app", indexes, lists)
     assert.deepEqual(index.sections.map(s => s.listSpan), checked.lists.map(l => l.span))
     assert.deepEqual(index.sections.map(s => text.slice(s.valueSpan.start, s.valueSpan.end)), ['"A"', '"B"'])
+    const page = file.statements.at(-1).declarationList.declarations[0].initializer
+    const tag = (node, name) => components.find(c => c.name === name && c.span.start === node.getStart())
+    return await lowerIndexList(project, page, file.statements.slice(1, -1), index, checked.lists, tag)
   }
-  await inspect(source)
+  const full = await inspect(source)
+  assert.deepEqual(full.sections.map(s => s.list.rows[0].key), ["1", "1"])
+  const empty = source.replace("const rows", "const first: readonly { k: string, v: string }[] = []; const rows")
+    .replace("items={rows}", "items={first}")
+  const { sections: [first, second] } = await inspect(empty)
+  assert.equal(first.emptyTypeSpan.start, empty.indexOf("readonly"))
+  assert.equal(first.list.rows, undefined)
+  assert.equal(second.list.rows[0].key, "1")
+  assert.notEqual(first.labelSpan.start, second.labelSpan.start)
   const duplicate = source.replace('"B"', '{"\\u0041"}')
   await assert.rejects(inspect(duplicate), ({ diagnostic }) =>
     diagnostic.span.start === duplicate.indexOf('"\\u0041"') &&

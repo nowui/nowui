@@ -161,6 +161,7 @@ impl Input {
                 || root.layout.is_some()
                 || root.button.is_some()
                 || root.list.is_some()
+                || root.index_list.is_some()
                 || root.table.is_some()
                 || root.tree.is_some()
                 || self.image_source.is_some()
@@ -187,6 +188,7 @@ impl Input {
             return p.destination.is_none()
                 && root.texts.is_empty()
                 && root.list.is_none()
+                && root.index_list.is_none()
                 && root.table.is_none()
                 && root.tree.is_none()
                 && root.state.is_none()
@@ -194,17 +196,17 @@ impl Input {
                 && root.button.is_none()
                 && self.valid_image();
         }
-        if root.table.is_some() || root.tree.is_some() {
-            return matches!(self.target, Target::Web)
-                && p.destination.is_none()
+        if root.table.is_some() || root.tree.is_some() || root.index_list.is_some() {
+            return p.destination.is_none()
                 && root.texts.is_empty()
                 && root.list.is_none()
                 && root.state.is_none()
                 && root.layout.is_none()
                 && root.button.is_none()
-                && match (&root.table, &root.tree) {
-                    (Some(table), None) => self.valid_table(table),
-                    (None, Some(tree)) => self.valid_tree(tree),
+                && match (&self.target, &root.table, &root.tree, &root.index_list) {
+                    (Target::Web, Some(table), None, None) => self.valid_table(table),
+                    (Target::Web, None, Some(tree), None) => self.valid_tree(tree),
+                    (Target::App, None, None, Some(index)) => self.valid_index_list(index),
                     _ => false,
                 };
         }
@@ -219,6 +221,7 @@ impl Input {
         if let Some(target) = p.destination.as_deref() {
             return root.state.is_none()
                 && target.root.list.is_none()
+                && target.root.index_list.is_none()
                 && target.root.table.is_none()
                 && target.root.tree.is_none()
                 && target.root.image.is_none()

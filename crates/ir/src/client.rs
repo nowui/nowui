@@ -173,6 +173,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub list: Option<Box<StaticList>>,
+    /// App 固定索引段。每段保留独立的行键和正文来源。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub index_list: Option<Box<StaticIndexList>>,
     /// Web 固定表格保留原行身份和列选择，单元格按声明的列序排列。
     #[serde(
         default,
@@ -228,6 +235,35 @@ pub struct Content {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StaticIndexList {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub sections: Vec<IndexSection>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IndexSection {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub value: String,
+    pub value_span: SourceSpan,
+    pub label: String,
+    pub label_span: SourceSpan,
+    /// 仅固定空段保留数组显式类型的位置。标题仍归本段。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub empty_type_span: Option<SourceSpan>,
+    pub list: StaticList,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StaticList {
     pub span: SourceSpan,
     pub tag_span: SourceSpan,
@@ -241,7 +277,7 @@ pub struct StaticList {
     pub callback_span: SourceSpan,
     pub row_span: SourceSpan,
     pub text_field: String,
-    /// 固定集合必须列出原行。由首显查询填入的集合省略此项。
+    /// 固定集合列出原行。首显查询和有显式类型依据的空索引段省略此项。
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

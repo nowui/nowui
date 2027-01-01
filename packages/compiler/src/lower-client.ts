@@ -6,6 +6,7 @@ import type { API, Project } from "typescript/async"
 import { lowerImage } from "./lower-image.js"
 import { index, type ImageInput } from "./resources.js"
 import { lowerList } from "./lower-list.js"
+import { lowerIndexList } from "./lower-index-list.js"
 import { lowerTable } from "./lower-table.js"
 import { lowerTree } from "./lower-tree.js"
 import { lowerState } from "./lower-state.js"
@@ -130,8 +131,11 @@ export async function extractShow(api: API, project: Project, root: string, entr
 async function lowerPage(project: Project, client: ClientSource, files: Awaited<ReturnType<typeof projectFiles>>,
   show?: ReturnType<typeof showSource>, image?: ImageInput) {
   const { target, application, entry, sdk, theme } = client
-  const indexList = client.indexLists?.[0]
-  if (indexList) throw new ApiError(indexList.span, "静态页暂不支持生成 IndexList")
+  const [indexList, anotherIndex] = client.indexLists ?? []
+  if (anotherIndex) throw new ApiError(anotherIndex.span, "只支持一个独立索引列表")
+  if (indexList && (target !== "app" || show || image || client.navigations || client.states || client.forms || client.tables || client.trees)) {
+    throw new ApiError(indexList.span, "索引列表只支持独立的 App 只读页面")
+  }
   const [initialRoute, other] = client.routes
   if (other || initialRoute?.name !== "initialRoute") {
     throw new ApiError(client.routes.find(r => r.name === "loginRoute")?.span ?? entry, "静态页只支持初始路由")
@@ -178,6 +182,7 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
         foundEntry = true
         continue
       }
+      if (indexList && file === declaration.file && ts.isTypeAliasDeclaration(statement)) continue
       if (show?.list && file === declaration.file && ts.isTypeAliasDeclaration(statement) && !rowType) {
         rowType = statement
         continue
@@ -199,7 +204,7 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   if (!call) throw new ApiError(declaration, "找不到当前初始页面")
   sources.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0)
   const [listSite, extraList] = client.lists ?? []
-  if (extraList) throw new ApiError(extraList.span, "只支持一个固定列表")
+  if (extraList && !indexList) throw new ApiError(extraList.span, "只支持一个固定列表")
   if (listSite && !show?.list && (nav || state || show)) throw new ApiError(listSite.span, "列表只支持独立的只读页面")
   const [tableSite, extraTable] = client.tables ?? []
   if (extraTable) throw new ApiError(extraTable.span, "只支持一个固定表格")
@@ -225,13 +230,17 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     check(site?.name === name && site.origin.kind === "sdk" && same(site.span, at),
       opening, "静态页须使用本端 " + name)
     const attribute = opening.attributes.properties[0]
-    check(name === "Button" || name === "List" || name === "Table" || name === "Tree" || name === "Input" || !attribute,
+    check(name === "Button" || name === "List" || name === "IndexSection" || name === "Table" || name === "Tree" || name === "Input" || !attribute,
       attribute ?? element, "静态页暂不支持标签属性")
     return { span: at, tagSpan: site.tagSpan, importSpan: site.origin.importSpan }
   }
   const container = tag(root, "Page")
   const result = { kind: "client", sources, target, application: { ...application }, entry, sdk, theme, initialRoute } as const
   const home = { declaration, span, setupSpan, renderSpan, path, pathSpan }
+  if (indexList) {
+    const body = await lowerIndexList(project, root, prefix, indexList, client.lists ?? [], tag)
+    return { ...result, page: { ...home, root: { ...container, texts: [], indexList: body } } }
+  }
   if (treeSite) {
     const { tree, text, access, ...data } = await lowerTree(project, root, prefix, treeSite)
     check(same(location(tree), treeSite.span), tree, "未能定位原树")
