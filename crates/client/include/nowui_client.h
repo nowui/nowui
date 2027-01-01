@@ -107,7 +107,7 @@ uint32_t nowui_read_texts(const NowuiTexts *, const NowuiInstallation *, uint32_
                           uint32_t *count, uint8_t *utf8, uint32_t bytes);
 uint32_t nowui_release_texts(NowuiTexts *);
 
-/* macOS 受信单图页。调用方在同一有效期内借出独立的安装记录、整份批准和
+/* macOS 受信单图或独立图标页。调用方在同一有效期内借出独立的安装记录、整份批准和
  * 安装原件。任何线程同步核对，不反调、不保留指针。长度均指字节，字符串为
  * UTF-8，摘要为 32 字节原值。原件每份最多 NOWUI_MAX_BYTES，须经宿主另核
  * 离线格式、分发权限和解码能力。file 只做比对，不用于打开文件。
@@ -130,7 +130,18 @@ typedef struct {
     uint64_t original_bytes, source_pixels, decoded_bytes, peak_bytes;
     uint8_t archive_sha256[32], installed_sha256[32];
 } NowuiImageApproval;
+/* 普通图片专用。不得用该入口核准图标或掩码着色。 */
 uint32_t nowui_check_image(const NowuiInstallation *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length,
+    const NowuiImageApproval *, uint32_t approval_size, uint32_t member_size);
+
+/* 仅供受信宿主持有本次独立单色边界掩码许可时调用。不得从页面或原图颜色推定。
+ * fallback 必须为空指针。批准的 width、height 为独立核准的逻辑展示框，
+ * 均为 1 到 2^53-1 的整数，不能从 source 固有尺寸推导。宿主另核实际布局和像素。
+ * 仅允许当前主题的 boundary.base 和实际不透明 Page.surface，逐窗核对对比度和方向。
+ * 只镜像 RTL 下的方向图标。缺证或失败不得改用普通图片入口。 */
+uint32_t nowui_check_monochrome_icon(const NowuiInstallation *, uint32_t size,
     const uint8_t *manifest, uint32_t manifest_length,
     const uint8_t *page, uint32_t page_length,
     const NowuiImageApproval *, uint32_t approval_size, uint32_t member_size);
