@@ -54,6 +54,9 @@ async function readInput(tsconfig: string, file: string) {
   }
 }
 
+// Rust 退出后已无结果接收方。关闭本进程也会关闭 TypeScript 子进程的输入管道。
+process.stdin.once("end", () => process.exit(2))
+process.stdin.resume()
 try {
   const [, , expectedVersion, config, entry] = process.argv
   if (expectedVersion !== compilerVersion) throw new Error("TypeScript 前端与 Rust 编译器版本不一致")
@@ -68,4 +71,6 @@ try {
     suggestion: config ? "检查工程清单、配置文件和相对入口。" : "检查同版 Node、TypeScript 和编译器的安装及执行权限。",
   }], "")
   process.stdout.write(JSON.stringify(failure))
+} finally {
+  process.stdin.unref()
 }

@@ -119,7 +119,10 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
             "用法：nowui-compiler [--diagnostics=json] <tsconfig.json> <相对入口.ts>",
         ));
     }
+    // 仅父进程持有写端。即使外层直接终止本进程，前端也能从标准输入收到 EOF。
+    let (lifetime, _guard) = std::io::pipe().map_err(|e| Failure::tool(e.to_string()))?;
     let output = Command::new("node")
+        .stdin(lifetime)
         .arg(frontend()?)
         .arg(VERSION)
         .args(args)
@@ -129,6 +132,10 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         // 只有前端明确交付的诊断可以指向源码。进程异常或协议错误属于工具故障。
         if let Ok(failure) = serde_json::from_slice::<Failure>(&output.stdout)
             && !failure.diagnostics.is_empty()
+            && matches!(
+                (output.status.code(), &failure.kind),
+                (Some(1), Kind::Source) | (Some(2), Kind::Configuration | Kind::Tool)
+            )
         {
             return Err(failure);
         }
