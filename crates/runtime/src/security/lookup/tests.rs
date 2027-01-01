@@ -6,10 +6,13 @@ struct Grants {
     deny: Cell<Option<Test>>,
     block: Cell<Option<Usage>>,
     opened: Cell<usize>,
+    queried: Cell<usize>,
+    masked: Cell<usize>,
 }
 
 impl Authority for &Grants {
     fn authorize_lookup(&self, _: Uuid, request: &Request, _: Uuid) -> Result<()> {
+        self.queried.set(self.queried.get() + 1);
         if self.deny.get() == Some(request.test) {
             return Err(Error::Rejected);
         }
@@ -23,6 +26,10 @@ impl Authority for &Grants {
         match (usage, resource.scope.purpose) {
             (Usage::Encrypt, Purpose::Field)
             | (Usage::Index(_) | Usage::Lookup(_), Purpose::Lookup) => Ok(()),
+            (Usage::Mask { .. }, Purpose::Field) => {
+                self.masked.set(self.masked.get() + 1);
+                Ok(())
+            }
             (Usage::Recheck(_), Purpose::Field) => {
                 self.opened.set(self.opened.get() + 1);
                 Ok(())
@@ -188,5 +195,164 @@ fn each_candidate_is_rechecked_before_deduplication() -> Result<()> {
         field.matching(&keys, subject, query(), &[candidate(&b)]),
         Err(Error::Rejected)
     );
+    Ok(())
+}
+
+fn mask() -> crate::security::fields::PhoneRule {
+    crate::security::fields::PhoneRule {
+        revision: Uuid::new_v4(),
+        digits: 4,
+        prefix: 1,
+        suffix: 1,
+    }
+}
+
+#[test]
+fn display_reuses_only_verified_content_and_requires_its_own_grant() -> Result<()> {
+    let grants = Grants::default();
+    let subject = Uuid::new_v4();
+    let mut keys = EphemeralKeys::new(&grants)?;
+    let field = column();
+    let binding = field.binding;
+    keys.activate(binding.scope, None)?;
+    let content = Scope {
+        purpose: Purpose::Field,
+        ..binding.scope
+    };
+    let generation = keys.activate(content, None)?;
+    let row = field.index(&keys, subject, item(1, Some("1234")))?;
+    let null = field.index(&keys, subject, item(2, None))?;
+    let rule = mask();
+    let output = BoundField::for_lookup(binding, rule);
+    let rows = [candidate(&null), candidate(&row)];
+    let run = |display: &BoundField| {
+        field.matching_display(&keys, subject, Input::Text("1234"), &rows, display)
+    };
+    for other in [
+        Binding {
+            field: Uuid::new_v4(),
+            ..binding
+        },
+        Binding {
+            model: Uuid::new_v4(),
+            ..binding
+        },
+        Binding {
+            module: Uuid::new_v4(),
+            ..binding
+        },
+        Binding {
+            operation: Uuid::new_v4(),
+            ..binding
+        },
+        Binding {
+            build_id: [b'b'; 64],
+            ..binding
+        },
+        Binding {
+            scope: Scope {
+                domain: Uuid::new_v4(),
+                ..binding.scope
+            },
+            ..binding
+        },
+    ] {
+        assert!(matches!(
+            run(&BoundField::for_lookup(other, rule)),
+            Err(Error::Rejected)
+        ));
+    }
+    assert_eq!(grants.queried.get(), 0);
+    grants.block.set(Some(Usage::Mask {
+        operation: binding.operation,
+        build_id: binding.build_id,
+        rule,
+    }));
+    assert!(matches!(run(&output), Err(Error::Rejected)));
+    assert_eq!(grants.masked.get(), 0);
+    grants.block.set(None);
+    let result = run(&output)?.unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].object, row.object);
+    assert!(result[0].value.as_deref() == Some("1**4"));
+    let result = field
+        .matching_display(&keys, subject, Input::Null, &rows, &output)?
+        .unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].object, null.object);
+    assert!(result[0].value.is_none());
+    assert_eq!(grants.masked.get(), 2);
+    keys.revoke(content, generation)?;
+    assert!(
+        field
+            .matching_display(&keys, subject, Input::Null, &rows, &output)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn two_lookup_generations_count_before_dedup_and_mask_each_object_once() -> Result<()> {
+    let grants = Grants::default();
+    let subject = Uuid::new_v4();
+    let mut keys = EphemeralKeys::new(&grants)?;
+    let field = column();
+    let scope = field.binding.scope;
+    let lookup = keys.activate(scope, None)?;
+    let content = Scope {
+        purpose: Purpose::Field,
+        ..scope
+    };
+    keys.activate(content, None)?;
+    let output = BoundField::for_lookup(field.binding, mask());
+    let batch = |keys: &EphemeralKeys<_>| {
+        (0..100)
+            .map(|i| {
+                let mut source = item(i + 1, Some("1234"));
+                source.index = 99 - i as usize;
+                field.index(keys, subject, source)
+            })
+            .collect::<Result<Vec<_>>>()
+    };
+    let old = batch(&keys)?;
+    keys.activate(scope, Some(lookup))?;
+    let new = batch(&keys)?;
+    let mut candidates: Vec<_> = old.iter().chain(&new).rev().map(candidate).collect();
+    let run = |rows: &[Item<&Entry>]| {
+        field.matching_display(&keys, subject, Input::Text("1234"), rows, &output)
+    };
+    candidates.push(candidate(&old[0]));
+    assert!(matches!(run(&candidates), Err(Error::InvalidInput)));
+    assert_eq!(grants.queried.get(), 0);
+    candidates.pop();
+    let result = run(&candidates)?.unwrap();
+    assert_eq!(result.len(), 100);
+    for (row, original) in result.iter().zip(&old) {
+        assert_eq!(
+            (row.index, row.object, row.version),
+            (original.index, original.object, original.version)
+        );
+        assert!(row.value.as_deref() == Some("1**4"));
+    }
+    assert_eq!(
+        (
+            grants.queried.get(),
+            grants.opened.get(),
+            grants.masked.get()
+        ),
+        (2, 200, 100)
+    );
+    // 去重后仍超过响应容量时，不能先截取再展示。
+    let extra = field.index(&keys, subject, item(101, Some("1234")))?;
+    let mut distinct: Vec<_> = new.iter().map(candidate).collect();
+    distinct.push(candidate(&extra));
+    assert!(matches!(run(&distinct), Err(Error::InvalidInput)));
+    assert_eq!(grants.masked.get(), 100);
+    keys.revoke(scope, lookup)?;
+    assert!(matches!(
+        field.matching_display(&keys, subject, Input::Text("1234"), &candidates, &output),
+        Err(Error::Rejected)
+    ));
+    assert_eq!(grants.masked.get(), 100);
     Ok(())
 }

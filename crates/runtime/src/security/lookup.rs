@@ -2,7 +2,7 @@
 //! 不进行大小写折叠、修剪或 Unicode 规范化。规则版本变化须单独重新核准。
 use super::{
     Authority, EphemeralKeys, Error, Protected, Purpose, Resource, Result, Scope, Usage,
-    fields::{Item, encode_text},
+    fields::{BoundField, Item, encode_text},
 };
 use nowui_ir::{Action, ApiPlan};
 use std::collections::{BTreeMap, HashMap, hash_map::Entry as Slot};
@@ -81,6 +81,9 @@ pub struct Entry {
     tag: Tag,
     content: Protected,
 }
+
+/// 离线核对最多容纳两批各 100 项。每次出现都计入，超限不能截断再查。
+pub const MAX_CANDIDATES: usize = 200;
 
 pub struct BoundLookup {
     binding: Binding,
@@ -223,12 +226,44 @@ impl BoundLookup {
         input: Input<'_>,
         candidates: &[Item<&Entry>],
     ) -> Result<Option<Vec<Uuid>>> {
+        Ok(self
+            .verified(keys, subject, input, candidates)?
+            .map(|rows| rows.into_iter().map(|row| row.object).collect()))
+    }
+
+    /// 仅展示本字段本次实际命中的同一密文。拒绝外部拼装命中清单或替换密文。
+    /// 保留每个对象首次出现的原项下标。宿主须先确认候选完整性及其他条件。
+    pub fn matching_display<A: Authority>(
+        &self,
+        keys: &EphemeralKeys<A>,
+        subject: Uuid,
+        input: Input<'_>,
+        candidates: &[Item<&Entry>],
+        output: &BoundField,
+    ) -> Result<Option<Vec<Item<Option<String>>>>> {
+        output.check_lookup(self.binding)?;
+        let Some(verified) = self.verified(keys, subject, input, candidates)? else {
+            return Ok(None);
+        };
+        output.display_verified(keys, subject, &verified).map(Some)
+    }
+
+    fn verified<'a, A: Authority>(
+        &self,
+        keys: &EphemeralKeys<A>,
+        subject: Uuid,
+        input: Input<'_>,
+        candidates: &[Item<&'a Entry>],
+    ) -> Result<Option<Vec<Item<&'a Protected>>>> {
         let (test, value) = match input {
             Input::Missing if !self.required => return Ok(None),
             Input::Missing => return Err(Error::InvalidInput),
             Input::Null => (Test::IsNull, None),
             Input::Text(text) => (Test::Equal, Some(text)),
         };
+        if candidates.len() > MAX_CANDIDATES {
+            return Err(Error::InvalidInput);
+        }
         let encoded = encode_text(value, self.input_nullable, self.input_length)?;
         let request = Request {
             binding: self.binding,
@@ -266,17 +301,25 @@ impl BoundLookup {
                 let actual = actual.as_ref();
                 matched = actual.len() == encoded.len() && openssl::memcmp::eq(actual, &encoded);
             }
-            let observation = (candidate.version, matched);
-            if let Some(previous) = verified.insert(candidate.object, observation)
-                && previous != observation
-            {
+            // 双代次可重复命中。所有副本都先核实，不能用首项掩盖另一项冲突。
+            let first = verified
+                .entry(resource.object)
+                .or_insert((candidate, matched));
+            if first.0.version != resource.version || first.1 != matched {
                 return Err(Error::Rejected);
             }
         }
         Ok(Some(
             verified
-                .into_iter()
-                .filter_map(|(id, (_, matched))| matched.then_some(id))
+                .into_values()
+                .filter_map(|(row, matched)| {
+                    matched.then_some(Item {
+                        index: row.index,
+                        object: row.object,
+                        version: row.version,
+                        value: &row.value.content,
+                    })
+                })
                 .collect(),
         ))
     }
