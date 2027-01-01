@@ -4,6 +4,7 @@ import { assembly } from "../dist/assembly.js"
 import { commandInputs } from "../dist/candidate-command.js"
 import { deleteLockScope, lockApprovalGap } from "../dist/delete-lock.js"
 import { operation } from "../dist/operation.js"
+import { protection } from "../dist/protection.js"
 import { execution } from "../dist/trace.js"
 import { selectedWrites } from "../dist/write-sites.js"
 
@@ -14,9 +15,10 @@ const guard = (field, start) => ({
   field, input: field, span: span(start, start + 10), inputSpan: span(start + 5, start + 10),
 })
 const owner = (id, name, definitions) => ({
-  origin: { id, name, moduleId: "module" },
+  origin: { id, name, moduleId: "module", table: name },
+  keyGroups: [],
   fields: new Map(Object.entries(definitions).map(([name, kind]) => [name, {
-    id: id + "/" + name, moduleId: "module", modelId: id, name, kind, nullable: false,
+    id: id + "/" + name, moduleId: "module", modelId: id, name, column: name, kind, nullable: false,
     ...(kind === "reference" && { targetKey: { modelId: "parent", fieldId: "parent/id" } }),
   }])),
 })
@@ -76,6 +78,27 @@ test("普通删除即使命中且已提交也不能证明获锁", () => {
 })
 
 const command = operation(declaration, models)
+
+test("从外键或父主键查删除批准时核实两端，指向同一父表的另一列不能借用", () => {
+  const locks = deleteLockScope(selectedWrites([command]))
+  const entries = new Map([...models.values()].map(model => [model.origin.id, model]))
+  const rows = [...entries.values()].map(({ origin, fields }) => ({
+    modelId: origin.id, table: origin.table, newWritesProtected: true, existingRowsValidated: true, differences: [],
+    fields: Object.fromEntries([...fields.values()].map(field => [field.id, field.column])),
+  }))
+  const inspect = (modelId, fieldId, models = rows) => protection("build", "db", "check", {
+    verificationId: "check", buildId: "build", targetDigest: "db", checkedAt: "then", snapshot: "s",
+    models, deleteLocks: [...locks.values()],
+  }, [entries.get(modelId)], { root: { modelId, fieldId }, models: entries }, locks)
+  assert.deepEqual(inspect("link", "link/left").deleteLocks, [...locks.values()])
+  assert.deepEqual(inspect("parent", "parent/id").deleteLocks, [...locks.values()])
+  assert.equal(inspect("link", "link/right").deleteLocks, undefined)
+  assert.equal(inspect("link", undefined, [rows[1]]).reason, "model-not-verified")
+  assert.equal(inspect("parent", "parent/id", [rows[0]]).reason, "model-not-verified")
+  const changed = structuredClone(rows)
+  changed[0].fields["parent/id"] = "other"
+  assert.equal(inspect("link", "link/left", changed).reason, "column-mismatch")
+})
 
 function serviceDeletion(offset = 50) {
   const op = structuredClone(declaration)

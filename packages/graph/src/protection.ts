@@ -40,6 +40,11 @@ export function* reportsOnly(records: Iterable<unknown>, buildId: string,
 
 type Model = ReturnType<typeof model>
 
+interface ModelQuery {
+  root: { modelId: string; fieldId?: string }
+  models: ReadonlyMap<string, Model>
+}
+
 interface Request {
   operationId: string
   sqlCount: number
@@ -54,7 +59,7 @@ function gap(reason: string) {
 export function protection(
   buildId: string, targetDigest: string | undefined, verificationId: string,
   report: Record<string, unknown> | null | undefined, dependencies: readonly Model[],
-  request?: Request | { operationId: string; sample: true },
+  request?: Request | { operationId: string; sample: true } | ModelQuery,
   declaredLocks: ReadonlyMap<string, LockScope> = new Map(),
 ) {
   if (report === undefined) return gap("report-not-found")
@@ -64,6 +69,23 @@ export function protection(
   if (report.targetDigest !== targetDigest) return gap("target-mismatch")
 
   const pending = new Map(dependencies.map(model => [model.origin.id, model]))
+  const lockGap = lockApprovalGap(declaredLocks, report.deleteLocks)
+  const deleteLocks: LockScope[] = []
+  // 报告须覆盖全部根声明。字段反查只展示该角色，并核实外键和父主键两侧的结构。
+  if (!lockGap && request) {
+    for (const lock of declaredLocks.values()) {
+      if ("root" in request) {
+        const { modelId, fieldId } = request.root
+        const child = modelId === lock.modelId && (fieldId === undefined || fieldId === lock.foreignKeyId)
+        const parent = modelId === lock.parentModelId && (fieldId === undefined || fieldId === lock.parentKeyId)
+        if (!child && !parent) continue
+        const other = request.models.get(child ? lock.parentModelId : lock.modelId)
+        if (!other) return gap("model-not-verified")
+        pending.set(other.origin.id, other)
+      } else if (request.operationId !== lock.operationId) continue
+      deleteLocks.push(lock)
+    }
+  }
   const models = []
   const seen = new Set<string>()
   let missingUnique = false
@@ -105,10 +127,6 @@ export function protection(
       indexes, ...(indexDifferences && { indexDifferences }) })
   }
   if (pending.size) return gap("model-not-verified")
-  const lockGap = lockApprovalGap(declaredLocks, report.deleteLocks)
-  const deleteLocks = lockGap ? [] : [...declaredLocks.values()].filter(lock => request
-    ? request.operationId === lock.operationId
-    : dependencies.some(m => m.origin.id === lock.modelId || m.origin.id === lock.parentModelId))
   const snapshot = {
     kind: "verification" as const, verificationId, targetDigest,
     checkedAt: text(report.checkedAt), snapshot: text(report.snapshot), models,
@@ -118,7 +136,7 @@ export function protection(
   if (inconsistent) return { ...snapshot, ...gap("inconsistent-protection") }
   if (missingUnique) return { ...snapshot, ...gap("unique-evidence-missing") }
   if (lockGap) return { ...snapshot, ...gap(lockGap) }
-  if (!request) return { ...snapshot, admission: "snapshot-only" as const }
+  if (!request || "root" in request) return { ...snapshot, admission: "snapshot-only" as const }
 
   const blocked = list(report.blockedOperations).includes(request.operationId)
   const unsafe = models.some(model => !model.newWritesProtected || !model.existingRowsValidated)
