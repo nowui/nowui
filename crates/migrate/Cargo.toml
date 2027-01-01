@@ -1,0 +1,17 @@
+[package]
+name = "nowui-migrate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+nowui-compiler = { path = "../compiler" }
+nowui-ir = { path = "../ir" }
+nowui-runtime = { path = "../runtime", features = ["migration"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.158"
+sha2 = "=0.11.3"
+tokio = { version = "=1.55.1", features = ["macros", "rt"] }
+tokio-postgres = "=0.7.19"

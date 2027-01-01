@@ -416,6 +416,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nowui-migrate"
+version = "0.0.1"
+dependencies = [
+ "nowui-compiler",
+ "nowui-ir",
+ "nowui-runtime",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-postgres",
+]
+
+[[package]]
 name = "nowui-runtime"
 version = "0.0.1"
 dependencies = [
