@@ -34,8 +34,8 @@ pub use grouped::{
     invalid_predicate_span,
 };
 pub use protection::{
-    Access, Authentication, AuthenticationField, AuthenticationIntent, AuthenticationSite, Mask,
-    Masked, ProtectedInput, Sensitive,
+    Access, Authentication, AuthenticationField, AuthenticationIntent, AuthenticationSite,
+    DirectPage, Mask, Masked, ProtectedInput, Sensitive,
 };
 pub use relation::Relation;
 use serde::{Deserialize, Serialize};
