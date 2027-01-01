@@ -8,6 +8,7 @@ mod collection;
 mod collection_save;
 mod digest;
 mod grouped;
+mod protection;
 mod relation;
 mod service_lock;
 mod writes;
@@ -29,6 +30,7 @@ pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
     invalid_predicate_span,
 };
+pub use protection::{Mask, Masked, Sensitive};
 pub use relation::Relation;
 use serde::{Deserialize, Serialize};
 pub use writes::{
@@ -182,6 +184,12 @@ pub struct Field {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<i64>,
     pub default: Option<FieldDefault>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "protection::present"
+    )]
+    pub sensitive: Option<Sensitive>,
     pub span: SourceSpan,
 }
 
@@ -404,6 +412,12 @@ pub struct FieldRef {
 pub struct Projection {
     pub name: String,
     pub field: FieldRef,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "protection::present"
+    )]
+    pub masked: Option<Box<Masked>>,
     pub span: SourceSpan,
 }
 

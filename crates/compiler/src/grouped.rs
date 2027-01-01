@@ -176,6 +176,7 @@ pub fn compile(
     let mut preview_projection = Vec::new();
     for item in &preview.fields {
         preview_projection.push(Projection {
+            masked: None,
             name: item.name.clone(),
             field: binding(child, item)?,
             span: item.span.clone(),
@@ -202,6 +203,7 @@ pub fn compile(
                     return Err(error(&mapping.span, "父行输出来源与字段声明不一致"));
                 }
                 projection.push(Projection {
+                    masked: None,
                     name: target.name.clone(),
                     field: source,
                     span: mapping.span.clone(),
