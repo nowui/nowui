@@ -125,7 +125,8 @@ function clientFacts() {
     references: [{ target: "page", span: { ...span, end: 125 } }],
     coverage: files.map((file, i) => ({ revision, producer: "compiler", file, version: 1,
       status: "checked", referenceCount: 1 - i })),
-    client: { components: [], revision, target: "web", entry, application: app, packages: [app, lib],
+    client: { theme: { algorithm: "test", source: "c".repeat(64), brand: "#123456", digest: "f".repeat(64) },
+      components: [], revision, target: "web", entry, application: app, packages: [app, lib],
       routes: [{ name: "initialRoute", span, declaration }],
       imports: [{ consumerId: app.id, providerId: lib.id, specifier: "lib/web/start", target: declaration.file,
         span: { ...entry, start: 50, end: 65 }, reexport: false }],
@@ -333,5 +334,45 @@ test("消息不能串用另一语言、参数位置或同形引用", () => {
     const facts = catalogFacts()
     edit(facts.client.localization)
     assert.throws(() => new SourceGraph(facts), /消息位置/)
+  }
+})
+
+test("品牌按入口与本端组件双向定位，显式同色保留原文位置，同名声明不借用", () => {
+  const facts = componentFacts()
+  const { client, revision } = facts
+  const [control] = client.components
+  control.name = "Button"
+  const literal = { ...client.entry, start: 139, end: 148 }
+  const query = (g, span) => g.query({ revision, roots: [{ span }] }).results[0]
+  const base = new SourceGraph(facts)
+  const entry = query(base, client.entry)
+  assert.deepEqual(entry.bindings.map(b => b.kind), ["clientEntry", "clientComponentUse"])
+  assert.equal(entry.bindings[0].theme.span, undefined)
+  assert.deepEqual(entry.bindings[1].tagSpan, control.tagSpan)
+  client.theme.span = literal
+  const explicit = new SourceGraph(facts)
+  assert.deepEqual(query(explicit, literal).bindings, query(explicit, client.entry).bindings)
+  assert.deepEqual(query(explicit, control.tagSpan).bindings[0].theme, client.theme)
+  assert.equal(query(explicit, literal).bindings[0].theme.digest, entry.bindings[0].theme.digest)
+  const roots = [{ span: client.entry, offset: entry.offset }]
+  assert.equal(explicit.query({ revision, roots }).results[0].reason, "stale-offset")
+  control.origin = { kind: "source", declaration: facts.declarations[0].span }
+  facts.declarations[0].name = control.name
+  const local = new SourceGraph(facts)
+  assert.equal(query(local, control.tagSpan).bindings[0].theme, undefined)
+  assert.equal(query(local, literal).bindings.length, 1)
+})
+
+test("拒绝脱离入口的主题、冒用路由的位置与不完整摘要", () => {
+  for (const edit of [
+    c => c.theme.span = c.routes[0].span,
+    c => c.theme.span = c.routes[0].declaration,
+    c => c.theme.brand = "#123",
+    c => c.theme.source = "invalid",
+    c => delete c.theme.digest,
+  ]) {
+    const facts = clientFacts()
+    edit(facts.client)
+    assert.throws(() => new SourceGraph(facts), /客户端来源/)
   }
 })

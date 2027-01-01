@@ -13,8 +13,8 @@ type Context = {
 }
 export type ClientBinding = Context & (
   | CatalogBinding
-  | ComponentBinding
-  | { kind: "clientEntry" }
+  | (ComponentBinding & { theme?: ClientFacts["theme"] })
+  | { kind: "clientEntry"; theme: ClientFacts["theme"] }
   | { kind: "clientRoute"; route: ClientFacts["routes"][number] }
   | { kind: "clientImport"; site: ClientFacts["imports"][number] }
   | { kind: "clientSdk"; consumerId: string; span: SourceSpan; reexport: boolean }
@@ -97,7 +97,20 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
       !moduleFile(owner.manifest, span.file).startsWith("shared/"))
     add(span, { ...context, kind: "clientSdk", consumerId, span: copy(span), reexport: flag(reexport) })
   }
-  add(entry, { ...context, kind: "clientEntry" })
+  // 同色的隐式默认与显式声明共用量化表摘要，仍各自保留本次来源。
+  const { algorithm, source: algorithmSource, brand, digest, span: literal } = client.theme
+  for (const hash of [algorithmSource, digest]) check(typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash))
+  check(typeof brand === "string" && /^#[0-9a-f]{6}$/.test(brand))
+  if (literal !== undefined) {
+    check(literal && literal.file === entry.file && literal.start > entry.start && literal.end < entry.end &&
+      literal.end - literal.start >= 9 &&
+      client.routes.every(({ span }) => literal.end <= span.start || span.end <= literal.start))
+  }
+  const theme = Object.freeze({ algorithm: text(algorithm), source: algorithmSource, brand, digest,
+    ...(literal && { span: copy(literal) }) })
+  const rootSite = { ...context, kind: "clientEntry" as const, theme }
+  add(entry, rootSite)
+  if (literal) add(literal, rootSite)
   const names = new Set<string>()
   for (const { name, span, declaration } of client.routes) {
     check((name === "initialRoute" || name === "loginRoute") && !names.has(name))
@@ -134,12 +147,19 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     const { component, locations } = componentSite(raw, Object.freeze(source
       ? { kind: "source", declaration: copy(origin.declaration), ...(origin.importSpan && { importSpan: copy(origin.importSpan) }) }
       : { kind: "sdk", importSpan: copy(origin.importSpan) }), selected)
-    const binding = Object.freeze({ ...context, kind: "clientComponent" as const, component })
+    // 只关联本端 SDK 已定义主题插槽的成员，同名源码组件不继承。
+    const themed = !source && ["Page", "Text", "Button"].includes(component.name)
+    const componentContext = themed ? { ...context, theme } : context
+    const binding = Object.freeze({ ...componentContext, kind: "clientComponent" as const, component })
     for (const key of locations) link(key, binding)
-    const use = Object.freeze({ ...context, kind: "clientComponentUse" as const,
+    const use = Object.freeze({ ...componentContext, kind: "clientComponentUse" as const,
       name: component.name, span: component.span, tagSpan: component.tagSpan })
     if (source) link(spanKey(origin.declaration), use)
     if (origin.importSpan) link(spanKey(origin.importSpan), use)
+    if (themed) {
+      link(spanKey(entry), use)
+      if (literal) link(spanKey(literal), use)
+    }
   }
   if (client.localization !== undefined) catalogSites(client.localization, selected, resolve, uses,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
