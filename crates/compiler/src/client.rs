@@ -351,7 +351,7 @@ pub(crate) fn prepare_frontend<B: AsRef<[u8]>, T>(
                         plan: &checked,
                         generation: task.generation,
                     };
-                    crate::static_page::prepare_show(&current, host)
+                    crate::static_page::prepare_show(&current, &projection, host)
                 })
                 .transpose()?;
             Ok((checked, output))

@@ -21,10 +21,12 @@ pub(crate) struct ShowHost<'a, T> {
     pub frontend: &'a [u8],
     pub candidate: &'a [u8],
     pub show: &'a [u8],
+    /// 列表还须固定宿主实际采用的行键、正文及分页上限。单值读取没有这一项。
+    pub columns: Option<&'a [u8]>,
     pub operation_id: &'a str,
     pub palette: &'a [u8],
-    pub available: &'a dyn Fn(&CurrentShow<'_>, &Show, Capability) -> bool,
-    pub bind: &'a mut dyn FnMut(&CurrentShow<'_>, &Show, Project) -> Option<T>,
+    pub available: &'a dyn Fn(&CurrentShow<'_>, View<'_>, Capability) -> bool,
+    pub bind: &'a mut dyn FnMut(&CurrentShow<'_>, View<'_>, Project) -> Option<T>,
 }
 
 #[derive(Clone, Copy)]

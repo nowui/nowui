@@ -8,7 +8,7 @@ mod picture;
 mod show;
 mod state;
 pub use map::Project;
-pub(crate) use show::{Capability, ShowHost};
+pub(crate) use show::{Capability, ShowHost, View};
 
 use crate::client::{CheckedPlan, CurrentShow};
 use nowui_ir::{
@@ -49,6 +49,7 @@ pub fn generate<'a>(
 
 pub(super) fn prepare_show<T>(
     current: &CurrentShow<'_>,
+    projection: &crate::candidate::Candidate<'_>,
     host: ShowHost<'_, T>,
 ) -> Result<T, crate::Failure> {
     if current.generation() != host.generation {
@@ -70,23 +71,41 @@ pub(super) fn prepare_show<T>(
             ));
         }
     };
-    let show = content
-        .show
-        .as_deref()
-        .ok_or_else(|| crate::Failure::configuration("缺少首显查询"))?;
+    // 只有同次前端和完整批准投影能进入这里。公开的页面或候选均不含主键依据。
+    let encoding = |_| crate::Failure::tool("无法编码首显查询");
+    let (view, operation, original, columns) = match (&content.show, &content.show_list) {
+        (Some(text), None) => (
+            View::Text(text),
+            &text.query.operation_id,
+            serde_json::to_vec(text).map_err(encoding)?,
+            None,
+        ),
+        (None, Some(list)) if host.target == Target::Browser => {
+            let columns = projection
+                .show_list_columns(list)
+                .ok_or_else(|| crate::Failure::configuration("未获准的首显列表列或排序"))?;
+            (
+                View::List(list),
+                &list.query.operation_id,
+                serde_json::to_vec(list).map_err(encoding)?,
+                Some(serde_json::to_vec(columns).map_err(encoding)?),
+            )
+        }
+        _ => return Err(crate::Failure::configuration("端计划缺少对应的首显查询")),
+    };
     if host.client_build != build
-        || host.operation_id != show.query.operation_id
-        || host.show
-            != serde_json::to_vec(show).map_err(|_| crate::Failure::tool("无法编码首显查询"))?
+        || host.operation_id != operation
+        || host.show != original
+        || host.columns != columns.as_deref()
     {
         return Err(crate::Failure::configuration(
             "首显宿主与本次端构建或查询输入不符",
         ));
     }
     let ready = || {
-        (host.available)(current, show, Capability::Mask)
+        (host.available)(current, view, Capability::Mask)
             && (!matches!(host.target, Target::WeChat)
-                || (host.available)(current, show, Capability::DrainWrites))
+                || (host.available)(current, view, Capability::DrainWrites))
     };
     let unavailable =
         || crate::Failure::configuration("无法核实本次展示查询的宿主接线或帧隔离能力");
@@ -97,10 +116,10 @@ pub(super) fn prepare_show<T>(
         current.plan,
         host.target,
         host.palette,
-        Some(Binding::Show(build)),
+        Some(Binding::Show(build, view)),
     )
     .map_err(|e| crate::Failure::source(*crate::diagnostic::error(e.span, e.reason), &[]))?;
-    let bound = (host.bind)(current, show, project).ok_or_else(unavailable)?;
+    let bound = (host.bind)(current, view, project).ok_or_else(unavailable)?;
     if !ready() {
         return Err(unavailable());
     }
@@ -110,7 +129,7 @@ pub(super) fn prepare_show<T>(
 enum Binding<'a> {
     Icon(image::BrowserMask, image::Originals<'a>),
     Image(image::Originals<'a>),
-    Show(&'a str),
+    Show(&'a str, View<'a>),
     Rows { build: &'a str, budget: u32 },
 }
 
@@ -187,14 +206,19 @@ fn render<'a>(
             reason: "当前目标尚不支持固定只读列表",
         });
     }
-    if let Some(show) = &content.show_list {
+    if let Some(show) = &content.show_list
+        && !matches!(
+            (&binding, target),
+            (Some(Binding::Show(_, View::List(_))), Target::Browser)
+        )
+    {
         return Err(Error {
             span: &show.query.span,
             reason: "首显查询列表缺少已核实的展示宿主",
         });
     }
     if let Some(show) = &content.show {
-        if !matches!(binding, Some(Binding::Show(_))) {
+        if !matches!(binding, Some(Binding::Show(_, View::Text(_)))) {
             return Err(Error {
                 span: &show.query.span,
                 reason: "当前目标尚不支持首显查询",
@@ -251,7 +275,7 @@ fn render<'a>(
                 r#"import "./base.css"
 export default function Root({children}){return <html><body>{children}</body></html>}"#,
             ));
-            if content.list.is_some() {
+            if content.list.is_some() || content.show_list.is_some() {
                 css.push_str(".rows{margin:0;padding:0;list-style:none}.rows>.leaf:empty{min-block-size:1lh}");
             }
             if let (Some(icon), Some(Binding::Icon(frame, originals))) = (&content.icon, &binding) {
@@ -269,8 +293,8 @@ export default function Root({children}){return <html><body>{children}</body></h
                 picture::browser(image, originals, &mut files)?;
                 return Ok(Project::new(plan, files));
             }
-            if let (Some(s), Some(Binding::Show(build))) = (&content.show, binding) {
-                show::browser(show::View::Text(s), build, &mut files);
+            if let Some(Binding::Show(build, view)) = binding {
+                show::browser(view, build, &mut files);
                 return Ok(Project::new(plan, files));
             }
             if let Some(s) = &content.state {
@@ -307,7 +331,7 @@ export default function Root({children}){return <html><body>{children}</body></h
                 list::wechat(list, build, *budget, &mut files)?;
                 return Ok(Project::new(plan, files));
             }
-            if let (Some(s), Some(Binding::Show(build))) = (&content.show, binding) {
+            if let Some(Binding::Show(build, View::Text(s))) = binding {
                 show::wechat(s, build, &mut files);
                 return Ok(Project::new(plan, files));
             }
