@@ -312,6 +312,13 @@ pub struct Query {
     pub model: String,
     pub projection: Vec<Projection>,
     pub filters: Vec<Filter>,
+    /// 按 filters 顺序只记录受保护筛选的请求来源。
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "protection::inputs"
+    )]
+    pub protected_inputs: Vec<ProtectedInput>,
     /// 每次 whereExists 单独判断，不能把同一外键上的不同子查询合并。
     /// 条件编号先排 filters，再依次展开各组 conditions。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -1,8 +1,8 @@
 //! 保护要求是静态声明。通过形状核对不代表已取得存储、读取或展示权限。
 use super::service_lock::source as module_source;
 use super::{
-    Action, ApiPlan, Command, FieldKind, KeyPredicate, Model, Operation, Package, Projection,
-    ReadBound, SourceSpan, bounded::contains,
+    Action, ApiPlan, Command, FieldKind, KeyPredicate, Model, Operation, Operator, Package,
+    Projection, Query, ReadBound, SourceSpan, bounded::contains,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -62,7 +62,7 @@ fn masked(p: &Projection) -> bool {
 // 即使模型标记被移除，也须发现残留在各操作中的脱敏或受保护输入用途。
 fn has_protected_use(action: &Action) -> bool {
     match action {
-        Action::Query(q) => q.projection.iter().any(masked),
+        Action::Query(q) => !q.protected_inputs.is_empty() || q.projection.iter().any(masked),
         Action::BoundedQuery(q) => q.projection.iter().any(masked),
         Action::GroupedQuery(q) => q.projection.iter().chain(&q.preview.projection).any(masked),
         Action::CollectionQuery(q) => [&q.key, &q.version, &q.member].into_iter().any(masked),
@@ -164,21 +164,104 @@ fn check_update<'a>(
     if let Some(span) = command.invalid_update_span(&op.span, &op.execute) {
         return Err((span, "受保护更新的原项、赋值、主键和旧版本位置不符"));
     }
-    let mut inputs = command.protected_inputs.iter();
-    for assignment in &command.set {
-        let Some(field) = model.fields.iter().find(|f| f.name == assignment.field) else {
-            return Err((&assignment.span, "赋值须来自当前模型的原列"));
+    let uses = command.set.iter().map(|a| InputUse {
+        field: &a.field,
+        name: &a.input,
+        required: false,
+        rule: a.input_constraint.as_deref(),
+        span: &a.span,
+    });
+    check_inputs(model, module, &command.protected_inputs, uses, sites)
+}
+
+// 接收者至少占一个码元，随后是点和实际属性名。标识符允许转义，不能要求等长。
+fn fits_access(span: &SourceSpan, name: &str) -> bool {
+    span.end.saturating_sub(span.start) as usize >= 2 + name.encode_utf16().count()
+}
+
+fn check_filters<'a>(
+    op: &'a Operation,
+    query: &'a Query,
+    model: &Model,
+    module: &Package,
+    sites: &mut Vec<Site<'a>>,
+) -> Result<(), Error<'a>> {
+    if !query.exists.is_empty() || query.filters.is_empty() {
+        return Err((
+            &op.execute,
+            "受保护分页须有本表精确筛选，不支持关联存在条件",
+        ));
+    }
+    if let Some(span) = query.invalid_filter_span(&op.span) {
+        return Err((span, "受保护筛选的调用、参数和原列位置不符"));
+    }
+    for filter in &query.filters {
+        let method = if filter.required {
+            "where"
+        } else {
+            "wherePresent"
+        };
+        let source = filter
+            .input_alias
+            .as_ref()
+            .map_or(&filter.input_span, |a| &a.source_span);
+        if filter.span.end.saturating_sub(filter.span.start) < method.len() as u32
+            || !fits_access(&filter.field.span, &filter.field.field)
+            || !fits_access(source, &filter.input)
+        {
+            return Err((&filter.span, "实际筛选位置不足以容纳方法、原列或请求属性"));
+        }
+        if filter.field.model != model.name
+            || filter.field.via.is_some()
+            || filter.operator != Operator::Equal
+        {
+            return Err((&filter.field.span, "受保护分页仅支持本表字段的严格等值筛选"));
+        }
+    }
+    let uses = query.filters.iter().map(|f| InputUse {
+        field: &f.field.field,
+        name: &f.input,
+        required: f.required,
+        rule: f.input_constraint.as_deref(),
+        span: &f.span,
+    });
+    check_inputs(model, module, &query.protected_inputs, uses, sites)?;
+    if query.protected_inputs.is_empty() {
+        return Err((&op.execute, "受保护分页须声明受保护原列的精确筛选"));
+    }
+    Ok(())
+}
+
+struct InputUse<'a> {
+    field: &'a str,
+    name: &'a str,
+    required: bool,
+    rule: Option<&'a super::InputConstraint>,
+    span: &'a SourceSpan,
+}
+
+fn check_inputs<'a>(
+    model: &Model,
+    module: &Package,
+    protected: &'a [ProtectedInput],
+    uses: impl Iterator<Item = InputUse<'a>>,
+    sites: &mut Vec<Site<'a>>,
+) -> Result<(), Error<'a>> {
+    let mut inputs = protected.iter();
+    for usage in uses {
+        let Some(field) = model.fields.iter().find(|f| f.name == usage.field) else {
+            return Err((usage.span, "输入须来自当前模型的原列"));
         };
         if field.sensitive.is_none() {
             continue;
         }
         let input = inputs
             .next()
-            .ok_or((&assignment.span, "受保护赋值缺少请求来源"))?;
-        if input.input != assignment.input || input.field_id != field.id {
+            .ok_or((usage.span, "受保护用途缺少请求来源"))?;
+        if input.input != usage.name || input.field_id != field.id {
             return Err((
                 &input.span,
-                "受保护输入须按赋值次序对应实际请求名和原列身份",
+                "受保护输入须按实际使用次序对应实际请求名和原列身份",
             ));
         }
         let span = &input.span;
@@ -187,11 +270,11 @@ fn check_update<'a>(
         if !contains(span, source)
             || span.start >= source.start
             || ((source.end - source.start) as usize) < field.name.encode_utf16().count()
-            || command.protected_inputs[0].span.file != span.file
+            || protected[0].span.file != span.file
         {
             return Err((source, "受保护原列须来自同一请求行的字段声明"));
         }
-        let last = if let Some(rule) = &assignment.input_constraint {
+        let last = if let Some(rule) = usage.rule {
             if rule.field_id != input.field_id
                 || rule.source_span != *source
                 || !contains(span, &rule.span)
@@ -203,22 +286,94 @@ fn check_update<'a>(
         } else {
             source.end
         };
-        if span.end - last < ".optional()".len() as u32 {
-            return Err((span, "受保护输入须保留原列和可选声明的位置"));
+        let suffix = span.end - last;
+        let close = u32::from(usage.rule.is_some());
+        if (usage.required && (suffix < close || (close == 0 && suffix != 0)))
+            || (!usage.required && suffix < close + ".optional()".len() as u32)
+        {
+            return Err((span, "受保护输入的原列、局部限制和可选声明位置不符"));
         }
         sites.push(Site {
             first: span,
             end: span.end,
-            row: Some(Shared::Request(
-                input,
-                assignment.input_constraint.as_deref(),
-            )),
+            row: Some(Shared::Request(input, usage.rule)),
         });
     }
     if let Some(extra) = inputs.next() {
-        return Err((&extra.span, "保护输入没有对应的实际赋值"));
+        return Err((&extra.span, "保护输入没有对应的实际用途"));
     }
     Ok(())
+}
+
+// 只核对唯一声明的来源与形状，数据库是否已实际保护另验。
+fn model_site(model: &Model) -> Result<Site<'_>, Error<'_>> {
+    let mut end = model.span.end;
+    for field in &model.fields {
+        if field.kind.is_system() {
+            if let Some(mark) = &field.sensitive {
+                return Err((&mark.span, "系统列不能声明受保护文本"));
+            }
+            continue;
+        }
+        if field.span.file != model.span.file
+            || field.span.start < end
+            || field.span.start >= field.span.end
+        {
+            return Err((&field.span, "保护计划中的原列须按同一模型的声明顺序定位"));
+        }
+        end = field.span.end;
+        let Some(mark) = &field.sensitive else {
+            continue;
+        };
+        if field.kind != FieldKind::Text
+            || field.default.is_some()
+            || !contains(&field.span, &mark.span)
+            || mark.span.end - mark.span.start < "sensitive:true".len() as u32
+            || field.span.start >= mark.span.start
+            || mark.span.end >= field.span.end
+        {
+            return Err((&mark.span, "保护标记须来自无默认值的原文本列"));
+        }
+    }
+    for (unique, groups) in [(true, &model.unique), (false, &model.indexes)] {
+        for group in groups {
+            let protected = |id: &str| {
+                model
+                    .fields
+                    .iter()
+                    .find(|f| f.id == id && f.sensitive.is_some())
+            };
+            if matches!(&group.predicate, Some(KeyPredicate::IsNull { field_id, .. }) if protected(field_id).is_some())
+            {
+                return Err((&group.span, "受保护字段不能用作唯一条件"));
+            }
+            let Some((member, field)) = group
+                .fields
+                .iter()
+                .find_map(|k| protected(&k.field_id).map(|f| (k, f)))
+            else {
+                continue;
+            };
+            if !unique || group.fields.len() != 1 || group.predicate.is_some() || field.nullable {
+                return Err((&group.span, "受保护文本只支持非空单列的无条件唯一声明"));
+            }
+            if group.span.file != model.span.file
+                || end > group.span.start
+                || !contains(&group.span, &member.span)
+                || !fits_access(&member.span, &field.name)
+                || group.span.start >= member.span.start
+                || member.span.end >= group.span.end
+            {
+                return Err((&group.span, "唯一组和原列须定位在本模型的字段声明之后"));
+            }
+            end = group.span.end;
+        }
+    }
+    Ok(Site {
+        first: &model.span,
+        end,
+        row: None,
+    })
 }
 
 impl ApiPlan {
@@ -237,10 +392,16 @@ impl ApiPlan {
         if !self.requires_protection() {
             // 即使两个标记都被删去，调用内部的列也不能充当直接投影末端。
             for op in &self.operations {
-                if let Action::BoundedQuery(q) = &op.action
-                    && let Some(p) = q.projection.iter().find(|p| !valid_projection(p))
+                let projection = match &op.action {
+                    Action::BoundedQuery(q) => &q.projection,
+                    Action::Query(q) => &q.projection,
+                    _ => continue,
+                };
+                if let Some(p) = projection
+                    .iter()
+                    .find(|p| p.field.via.is_none() && !valid_projection(p))
                 {
-                    return Err((&p.span, "有界查询的直接投影须在原列处结束"));
+                    return Err((&p.span, "直接投影须在原列处结束"));
                 }
             }
             return Ok(());
@@ -254,46 +415,7 @@ impl ApiPlan {
                 .find(|m| m.id == model.module_id)
                 .ok_or((&model.span, "保护声明缺少原模块"))?;
             module_source(module, &model.span)?;
-            let mut end = model.span.end;
-            for field in &model.fields {
-                if field.kind.is_system() {
-                    if let Some(mark) = &field.sensitive {
-                        return Err((&mark.span, "系统列不能声明受保护文本"));
-                    }
-                    continue;
-                }
-                if field.span.file != model.span.file
-                    || field.span.start < end
-                    || field.span.start >= field.span.end
-                {
-                    return Err((&field.span, "保护计划中的原列须按同一模型的声明顺序定位"));
-                }
-                end = field.span.end;
-                let Some(mark) = &field.sensitive else {
-                    continue;
-                };
-                if field.kind != FieldKind::Text
-                    || field.default.is_some()
-                    || !contains(&field.span, &mark.span)
-                    || mark.span.end - mark.span.start < "sensitive:true".len() as u32
-                    || field.span.start >= mark.span.start
-                    || mark.span.end >= field.span.end
-                {
-                    return Err((&mark.span, "保护标记须来自无默认值的原文本列"));
-                }
-                for group in model.unique.iter().chain(&model.indexes) {
-                    if group.fields.iter().any(|k| k.field_id == field.id)
-                        || matches!(&group.predicate, Some(KeyPredicate::IsNull { field_id, .. }) if *field_id == field.id)
-                    {
-                        return Err((&group.span, "受保护文本暂不支持索引、唯一组或条件声明"));
-                    }
-                }
-            }
-            sites.push(Site {
-                first: &model.span,
-                end,
-                row: None,
-            });
+            sites.push(model_site(model)?);
         }
         for op in &self.operations {
             let resolve = |name: &str| {
@@ -314,28 +436,33 @@ impl ApiPlan {
                 end: op.execute.end,
                 row: None,
             });
-            let q = match &op.action {
+            let (model, projection, order_by) = match &op.action {
                 Action::Command(command) => {
                     check_update(op, command, resolve(&command.model)?, module, &mut sites)?;
                     continue;
                 }
-                Action::BoundedQuery(q) => q,
-                _ => return Err((&op.execute, "受保护计划仅支持限量根查询和直接集合更新")),
+                Action::BoundedQuery(q)
+                    if matches!(q.bound, ReadBound::Limit { limit: 1..=100, .. }) =>
+                {
+                    (resolve(&q.model)?, &q.projection, &q.order_by)
+                }
+                Action::Query(q) => {
+                    let model = resolve(&q.model)?;
+                    check_filters(op, q, model, module, &mut sites)?;
+                    (model, &q.projection, &q.order_by)
+                }
+                _ => return Err((&op.execute, "受保护计划仅支持限量、精确分页和直接集合更新")),
             };
-            let model = resolve(&q.model)?;
-            let primary_order = matches!(q.order_by.as_slice(), [order]
+            let primary_order = matches!(order_by.as_slice(), [order]
                 if order.field.via.is_none() && order.field.model == model.name
                     && model.fields.iter().any(|f| f.name == order.field.field && f.kind == FieldKind::PrimaryKey));
-            if !op.service_calls.is_empty()
-                || !matches!(q.bound, ReadBound::Limit { limit: 1..=100, .. })
-                || !primary_order
-            {
+            if !op.service_calls.is_empty() || !primary_order {
                 return Err((&op.execute, "受保护计划须从本表按主键排序并限量读取"));
             }
-            let first = &q.projection.first().ok_or((&op.span, "缺少投影"))?.span;
+            let first = &projection.first().ok_or((&op.span, "缺少投影"))?.span;
             module_source(module, first)?;
             let mut end = first.start;
-            for p in &q.projection {
+            for p in projection {
                 let source = &p.field;
                 let Some(field) = model.fields.iter().find(|f| {
                     f.name == source.field && source.model == model.name && source.via.is_none()
@@ -353,7 +480,7 @@ impl ApiPlan {
             sites.push(Site {
                 first,
                 end,
-                row: Some(Shared::Response(&q.projection)),
+                row: Some(Shared::Response(projection)),
             });
         }
         check_sites(sites)

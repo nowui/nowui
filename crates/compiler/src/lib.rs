@@ -101,6 +101,27 @@ impl input::Contract {
 }
 
 impl input::Parameter {
+    /// 先由 check_source 核实原列，再按实际使用顺序保留请求声明。
+    fn record_protection(
+        &self,
+        field: &Field,
+        inputs: &mut Vec<nowui_ir::ProtectedInput>,
+    ) -> Result<()> {
+        if field.sensitive.is_some() {
+            let source = self
+                .source
+                .as_ref()
+                .ok_or_else(|| error(&self.span, "需要受保护的原列"))?;
+            inputs.push(nowui_ir::ProtectedInput {
+                field_id: field.id.clone(),
+                input: self.name.clone(),
+                span: self.span.clone(),
+                source_span: source.span.clone(),
+            });
+        }
+        Ok(())
+    }
+
     fn check_source(
         &self,
         field: &Field,
@@ -118,7 +139,7 @@ impl input::Parameter {
             || source.field != field.name
         {
             return Err(error(
-                if self.constraint.is_some() {
+                if self.constraint.is_some() || field.sensitive.is_some() {
                     &source.span
                 } else {
                     span

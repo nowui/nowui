@@ -322,18 +322,7 @@ pub fn update(
         }
         assignment.input_constraint =
             input.check_source(column, &model.name, optional, &assignment.input_span)?;
-        if column.sensitive.is_some() {
-            let source = input
-                .source
-                .as_ref()
-                .ok_or_else(|| error(&input.span, "需要受保护的原列"))?;
-            protected_inputs.push(nowui_ir::ProtectedInput {
-                field_id: column.id.clone(),
-                input: input.name.clone(),
-                span: input.span.clone(),
-                source_span: source.span.clone(),
-            });
-        }
+        input.record_protection(column, &mut protected_inputs)?;
         if !columns.insert(&column.id) || !used.insert(&input.name) {
             return Err(error(&assignment.span, "写入列和输入须一一对应"));
         }
