@@ -18,7 +18,7 @@ export type Result = { kind: "void" } | { kind: "list", name: string, maxItems: 
 type Command = { operationId: string, input: CommandInput, output: Result }
 type Intent = { operationId: string, buildId: string, intentId: string }
 type Submit = (ticket: Ticket, request: Readonly<Intent & { body: string }>) => Promise<unknown>
-type Encoders = { calendar?: ReturnType<typeof calendarEncoder>, decimal?: typeof encodeDecimal }
+export type Encoders = { calendar?: ReturnType<typeof calendarEncoder>, decimal?: typeof encodeDecimal }
 
 const limit = Symbol()
 
@@ -154,27 +154,34 @@ function verify(intent: Intent, evidence: unknown) {
   return { outcome, evidence }
 }
 
+export function prepareSubmission(context: Context, command: Command, input: unknown, encoders: Encoders,
+  active: () => boolean, failure: Parameters<Call>[1]) {
+  let batch
+  try {
+    batch = prepare(command.input, input, encoders)
+  } catch (error) {
+    if (!active()) throw failure("FORBIDDEN")
+    throw failure(error === limit ? "LIMIT" : "INVALID_INPUT")
+  }
+  let intentId
+  try {
+    intentId = crypto.randomUUID()
+  } catch {
+    throw failure("EXECUTION_FAILED")
+  }
+  const intent = Object.freeze({ operationId: command.operationId, buildId: context.buildId, intentId, body: batch.body })
+  if (!active()) throw failure("FORBIDDEN")
+  return { intent, targets: batch.targets }
+}
+
 export function commands(context: Context, { authorize, submit }: { authorize: Authorize, submit: Submit },
   encoders: Encoders = {}) {
   if (typeof authorize !== "function" || typeof submit !== "function") throw new TypeError("缺少可信命令宿主")
   return (command: Command): Call => async (input, failure) => {
+    if ("recovery" in command && command.recovery !== null) throw failure("FORBIDDEN")
     const access = authorizeCall(context, command.operationId, authorize)
     if (!access) throw failure("FORBIDDEN")
-    let batch
-    try {
-      batch = prepare(command.input, input, encoders)
-    } catch (error) {
-      if (!access.active()) throw failure("FORBIDDEN")
-      throw failure(error === limit ? "LIMIT" : "INVALID_INPUT")
-    }
-    let intentId
-    try {
-      intentId = crypto.randomUUID()
-    } catch {
-      throw failure("EXECUTION_FAILED")
-    }
-    const intent = Object.freeze({ operationId: command.operationId, buildId: context.buildId, intentId, body: batch.body })
-    if (!access.active()) throw failure("FORBIDDEN")
+    const { intent, targets } = prepareSubmission(context, command, input, encoders, access.active, failure)
     let confirmed
     try {
       confirmed = verify(intent, await waitForHost(submit(access.ticket, intent), access.signal))
@@ -189,7 +196,7 @@ export function commands(context: Context, { authorize, submit }: { authorize: A
         const response = data(confirmed.evidence, "response", "response")
         if (!(response instanceof Response) || response.bodyUsed) invalid("response", "需要原始响应")
         const body = await readBody(response, maxBytes, parseBody, access)
-        if (committed) value = result(command.output, response, body, batch.targets)
+        if (committed) value = result(command.output, response, body, targets)
         else code = rejected(commandErrors, response.status, body)
       }
     } catch {
