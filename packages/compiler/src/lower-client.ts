@@ -127,9 +127,13 @@ export async function lowerClient(project: Project, client: ClientSource, files:
   const prefix: ts.Statement[] = []
   const { root, path, renderSpan } = renderPage(call, false, nav ? prefix : undefined)
   const tags = new Map(client.components.map(site => [site.span.file + ":" + site.span.start, site]))
+  function component(element: ts.JsxElement) {
+    const at = location(element)
+    return tags.get(at.file + ":" + at.start)
+  }
   function tag(element: ts.JsxElement, name: string) {
     const at = location(element)
-    const site = tags.get(at.file + ":" + at.start)
+    const site = component(element)
     check(site?.name === name && site.origin.kind === "sdk" && same(site.span, at),
       element.openingElement, "静态页须使用本端 " + name)
     const attribute = element.openingElement.attributes.properties[0]
@@ -155,7 +159,37 @@ export async function lowerClient(project: Project, client: ClientSource, files:
     }
     return { ...result, page: { ...home, root: { ...container, texts: [], button: action }, destination } }
   }
-  const texts = children(root).map(child => {
+  const top = children(root)
+  const first = top[0]
+  if (first && ts.isJsxElement(first) && component(first)?.name !== "Text") {
+    check(!top[1], top[1] ?? first, "Page 只允许单个布局根")
+    // 页身份和 Page 已各占一个节点，布局根深度从 2 起。
+    let nodes = 2, bytes = 0
+    function layout(element: ts.JsxChild, depth: number, canExpand: boolean): object {
+      check(depth <= 16, element, "布局深度超过 16")
+      check(++nodes <= 512, element, "布局节点总数超过 512")
+      check(ts.isJsxElement(element), element, "需要直接静态布局子项")
+      const name = component(element)?.name
+      if (name === "Text") {
+        const site = tag(element, name)
+        const text = literal(element)
+        bytes += Buffer.byteLength(text.value)
+        check(bytes <= 49_152, element, "布局正文合计超过 49152 个 UTF-8 字节")
+        return { kind: "text", ...site, ...text }
+      }
+      check(name === "Row" || name === "Column" || name === "Expanded", element.openingElement, "只支持静态行列与正文")
+      const site = tag(element, name)
+      const items = children(element)
+      if (name === "Expanded") {
+        check(canExpand, element.openingElement, "Expanded 必须直接属于 Row 或 Column")
+        check(items.length === 1, items[1] ?? element, "Expanded 仅可包含一个直接子项")
+      }
+      check(items.length, element.openingElement, "布局不能为空")
+      return { kind: name.toLowerCase(), ...site, children: items.map(item => layout(item, depth + 1, name !== "Expanded")) }
+    }
+    return { ...result, page: { ...home, root: { ...container, texts: [], layout: layout(first, 2, false) } } }
+  }
+  const texts = top.map(child => {
     if (ts.isJsxText(child)) {
       throw new ApiError({ ...location(child), start: child.pos }, "Page 的文本和空白须放在 Text 内")
     }

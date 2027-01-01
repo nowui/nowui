@@ -1,5 +1,6 @@
 //! 只接收同版前端已经绑定的客户端源码。协议损坏属于工具故障，不能归咎于业务源码。
 mod button;
+mod layout;
 mod navigation;
 
 use crate::{Failure, candidate::Target, valid_digest};
@@ -135,7 +136,12 @@ impl Input {
             return false;
         }
         if let Some(target) = p.destination.as_deref() {
-            return self.valid_navigation(target);
+            return root.layout.is_none()
+                && target.root.layout.is_none()
+                && self.valid_navigation(target);
+        }
+        if let Some(layout) = &root.layout {
+            return root.texts.is_empty() && root.button.is_none() && self.valid_layout(layout);
         }
         if root.button.is_some() || root.texts.is_empty() {
             return false;

@@ -155,10 +155,35 @@ pub struct Content {
     pub tag_span: SourceSpan,
     pub import_span: SourceSpan,
     pub texts: Vec<Text>,
+    /// 单一行列布局与直接文本、按钮、参数读取互斥。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub layout: Option<Box<Layout>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub button: Option<Box<Button>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<Box<TextReference>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Layout {
+    Row(Container),
+    Column(Container),
+    Expanded(Container),
+    Text(Text),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Container {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub children: Vec<Layout>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
