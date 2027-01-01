@@ -73,7 +73,13 @@ node packages/graph/dist/cli.js graph --plan plan.json \
 
 `bindSmsAttempt` 通过 `purpose` 区分申请、确认和只读复核。待发记录不能证明短信已送达。受理后被拒绝或回滚的尝试仍可能待裁决。持久终态由宿主独立确认，不能据此推断设备已接管。
 
+`bindLoginSession` 只接受已选认证集合中的口令登录或短信登录。按 `adopt`、`validate`、`renew`、`logout` 区分接管、核验、续期和退出。原登录裁决、会话事务、服务交付与设备生效分别核实。提交后拒交仍保留提交事实。缺少端侧确认时，设备结果保持未知。
+
+`bindPasswordBatch` 分开统计口令创建、验证和升级。计算次数不代表实际写入次数。驱动调用按宿主观察的顺序记录，缺少的采样保持未知。
+
 观察内容轮换时，另用 `purpose: "contentRotation"` 绑定存储观察。按受保护字段统计库存，显式空值也有封装。查找代次和唯一保护必须持续不变。库存清零后，只有独立核实撤销批准和旧代停用，才记录本次装配已撤旧。
+
+用 `purpose: "lookupRotation"` 观察查找依据的轮换。按相邻快照核对同一键集的双写、分批补齐、切换与退回。本机停用旧代不能证明材料已销毁或其他进程都已切换。
 
 ## 追溯跨包 Service
 
@@ -107,7 +113,12 @@ node packages/graph/dist/cli.js lint --plan plan.json --scope scope.json \
 
 核对表单或 AI 使用的 `api-contract.json` 时，Graph 根据同版候选逐项检查公开操作、输入限制、输出和错误归属，再比对文件原始字节摘要。即使生成目录与安装目录内容相同，违反候选合同也会返回 `contract-mismatch`。取得说明前还要由宿主核实该安装和本次用途的授权。
 
-宿主用 `ApiGraph.bindVisibleOperation(name, purpose, authorize)` 把单项说明绑定到补全、表单或 AI 用途。对应的 `purpose` 分别是 `suggestion`、`form`、`ai`。宿主按已核准的安装实例、操作、用途和有效期签发本次读取资格，工具只持有读取函数。缺少安装依据或授权时返回 `undefined`。已绑定的函数在读取前后检查资格，撤销后停止返回内容。宿主须同时停止使用旧索引和先前取得的内容。
+宿主用 `ApiGraph.bindVisibleOperation(name, purpose, authorize)` 绑定一次读取用途。工具只持有读取函数。
+
+- `suggestion`、`form`、`ai` 分别用于补全、表单和 AI，每次返回一个操作的公开合同。
+- `example` 独立核准。Graph 逐段核对已装 README 的完整模板、顺序和调用参数，只返回对应操作的代码。多余文字或错误示例会阻止示例交付。
+
+缺少安装依据或授权时返回 `undefined`。读取前后都要检查本次资格。文件改变或批准撤销时，宿主须立即停用原安装代次，丢弃旧索引和缓存内容。重新获准后重新绑定。读取函数失效不会删除已装文件。
 
 ```sh
 node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked.json \
