@@ -177,3 +177,17 @@ test("结构化配置诊断仅转交定位字段，不携带异常原文和附�
   assert.equal(output.diagnostics[0].code, item.code)
   assert.deepEqual(output.diagnostics[0].related[0].span, { file: "main.ts", start: 0, end: 1 })
 })
+
+test("源码和未记录的查询范围拒绝绝对路径，保留跨包相对位置", () => {
+  const revision = "revision"
+  const span = { file: "../module/index.ts", start: 0, end: 1 }
+  const declaration = { id: "symbol", name: "value", span }
+  const facts = { revision, declarations: [declaration], references: [] }
+  const graph = new SourceGraph(facts)
+  const query = file => graph.query({ revision, roots: [{ id: declaration.id, file }] })
+  assert.deepEqual(query(span.file).results[0].scope, { file: span.file, status: "unrecorded" })
+  for (const file of ["/external/input.ts", "C:/external/input.ts", "file:///external/input.ts"]) {
+    assert.throws(() => query(file), /工程相对路径/)
+    assert.throws(() => new SourceGraph({ ...facts, declarations: [{ ...declaration, span: { ...span, file } }] }), /工程相对路径/)
+  }
+})
