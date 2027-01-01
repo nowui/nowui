@@ -680,6 +680,7 @@ test("受信分页分开核对语句、完整范围、空值与交付，不从�
     assert.equal(graph.bindPageObservation({ ...scope, [key]: randomUUID() }, () => assert.fail()), undefined)
   }
   let earlier
+  assert.equal(graph.bindRelatedPageObservation(scope, () => assert.fail()), undefined)
   const replay = graph.bindPageObservation(scope, t => ({ ...bind(t),
     observe: request => earlier ??= { ticket: request, trace: JSON.stringify(trace) } }))
   assert.equal(replay().outcome, "read")
@@ -770,7 +771,41 @@ test("认证集合与关联分页按同一外键角色反查，单表执行证�
     assert.equal(result.inputSites[0].use.conditionIndex, 0)
     assert.equal(result.orderSites[0].use.join.from.id, from.id)
   }
-  assert.equal(graph.bindPageObservation({ operationId: op.id }, () => assert.fail()), undefined)
+  const scope = { domain: randomUUID(), environment: randomUUID(), applicationId: data.assembly.application.id,
+    operationId: op.id, buildId: data.buildId, targetDigest: randomUUID() }
+  assert.equal(graph.bindPageObservation(scope, () => assert.fail()), undefined)
+  const step = { kind: "page", columns: [base.fields[0].name, text.name], inputIndexes: [], matchedIndexes: [],
+    conditionIndexes: [0], parameterCount: 9, rowCount: 1 }
+  const trace = { buildId: data.buildId, operationId: op.id, traceId: randomUUID(), outcome: "read",
+    inputCount: 1, verificationStatus: "checked", verificationId: randomUUID(), verificationAllowed: true,
+    driverCallCount: 1, sqlCount: 1, statements: [step], resultCount: 1 }
+  const observe = facts => graph.bindRelatedPageObservation(scope, ticket => {
+    assert.equal(ticket.foreignKeyId, from.id)
+    assert.equal(ticket.parentModelId, parent.id)
+    assert.equal(ticket.parentKeyId, key.id)
+    assert.equal(ticket.nullable, false)
+    return { ticket, signal: new AbortController().signal, current: () => true,
+      observe: request => ({ ticket: request, trace: JSON.stringify(trace) }),
+      confirm: observation => ({ observation, inputs: ["present"], ...facts }) }
+  })()
+  assert.equal(observe().authorization, "unknown")
+  assert.equal(observe({ authorization: { pathCount: 2, allowedKeyCount: 1 } }), undefined)
+  assert.equal(observe({ authorization: { pairedPathCount: 1, allowedKeyCount: 1 } }), undefined)
+  const authorization = { pairedPathCount: 2, allowedKeyCount: 1 }
+  const result = observe({ authorization, delivery: "delivered", total: "1" })
+  assert.deepEqual(result.authorization, authorization)
+  assert.equal(result.filters[0].use, "applied")
+  assert.equal(observe({ pairingChangedWhileWaiting: true }), undefined)
+  trace.outcome = "failed"
+  delete trace.resultCount
+  assert.equal(observe().pairingChangedWhileWaiting, "unknown")
+  const withheld = observe({ pairingChangedWhileWaiting: true, delivery: "withheld" })
+  assert.equal(withheld.pairingChangedWhileWaiting, true)
+  assert.equal(withheld.total, "unknown")
+  assert.equal(withheld.revokedWhileWaiting, "unknown")
+  for (const id of [from.id, parent.id, key.id, scope.domain, op.id, trace.traceId]) {
+    assert.equal(JSON.stringify([result, withheld]).includes(id), false)
+  }
   input.field.via = other.name
   assert.throws(load, /同一外键角色/)
   action.filters = []
