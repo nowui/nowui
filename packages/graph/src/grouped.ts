@@ -9,7 +9,7 @@ type Model = ReturnType<typeof model>
 const allStages = ["parentPage", "groupTotals", "groupPreview"] as const
 const int64 = { kind: "int64", encoding: "decimal-string" } as const
 
-function directField(raw: unknown, owner: Model, path: string, role: ApiUse["role"]): ApiUse {
+export function directField(raw: unknown, owner: Model, path: string, role: ApiUse["role"]): ApiUse {
   const ref = record(raw)
   const field = owner.fields.get(text(ref.field))
   if (ref.model !== owner.origin.name || ref.via !== null || !field ||

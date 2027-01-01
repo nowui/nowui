@@ -171,6 +171,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (trace === null) return gap("conflicting-trace")
   if (trace.kind === "explain" || trace.sampleId !== undefined ||
     trace.buildId !== buildId || trace.operationId !== target.origin.id) return gap("trace-mismatch")
+  if (target.origin.kind === "collectionQuery") return gap("collection-execution-unverified")
   const outcome = text(trace.outcome)
   const inputCount = count(trace.inputCount)
   const sqlCount = count(trace.sqlCount)

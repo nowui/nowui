@@ -1,7 +1,8 @@
 import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { serviceCalls, type ServiceCall } from "./assembly.js"
 import { count, flag, list, location, publicName, record, text } from "./evidence.js"
-import { declaredError } from "./error-codes.js"
+import { missingResult } from "./error-codes.js"
+import { collectionQuery } from "./collection.js"
 import { aggregateQuery, childScope, grouped, totalQuery } from "./grouped.js"
 import { creation } from "./creation.js"
 import { batchCommand, deleteLock, updatePrecondition, variantCommand } from "./command.js"
@@ -9,7 +10,7 @@ import { commandResult } from "./command-result.js"
 import { constraints, requestInput, type InputConstraint } from "./constraints.js"
 import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
 import { keyGroups, uniqueBound, type KeyGroup } from "./keys.js"
-import { spanKey } from "./locations.js"
+import { ordered, spanKey } from "./locations.js"
 import { checkOrder } from "./order.js"
 import { systemFields, type SystemWrite } from "./system-fields.js"
 
@@ -74,7 +75,7 @@ function fieldDetails(field: FieldOrigin, raw: unknown): FieldDetails {
 
 export interface OperationOrigin extends Declaration {
   moduleId: string
-  kind: "query" | "boundedQuery" | "groupedQuery" | "aggregateQuery" | "totalQuery"
+  kind: "query" | "boundedQuery" | "groupedQuery" | "aggregateQuery" | "totalQuery" | "collectionQuery"
     | "command" | "variantCommand" | "create" | "delete"
   model: Declaration & { moduleId: string; table: string }
   execute: SourceSpan
@@ -83,6 +84,7 @@ export interface OperationOrigin extends Declaration {
 /** 每条关系指向本次 IR 的使用位置，权限用途只描述执行所需的条件。 */
 export interface ApiUse {
   role: "read" | "filter" | "order" | "write" | "key" | "version" | "join" | "aggregate" | "generatedKey" | "createDefault"
+    | "collectionVersion"
   path: string
   span: SourceSpan
   field: FieldOrigin
@@ -119,7 +121,7 @@ export interface ApiUse {
   permission?: "filter" | "write" | "read" | "order" | "aggregate"
   insert?: "insertParent" | "insertChild"
   keySource?: FieldOrigin
-  /** 命令结果的公开数组名。output 是数组内每一行的公开字段名。 */
+  /** 返回对象或数组的公开名称。output 是其中的公开字段名。 */
   resultName?: string
   output?: string
   operator?: string
@@ -220,28 +222,12 @@ function checkPage(origin: OperationOrigin, page: ReturnType<typeof paging>, use
   }
 }
 
-function missingResult(raw: unknown) {
-  const data = record(raw)
-  const branch = {
-    code: declaredError(data.code), declarationSpan: location(data.declarationSpan),
-    responseSpan: location(data.responseSpan), bindingSpan: location(data.bindingSpan),
-    testSpan: location(data.testSpan), failSpan: location(data.failSpan),
-  }
-  if (Object.keys(data).some(key => !Object.hasOwn(branch, key))) throw new Error("未命中分支含多余设置")
-  return branch
-}
-
 /** 编译器已核对同一绑定。只连接本次单行查询的静态位置，不推断错误已发生。 */
 function checkMissingPositions(branch: ReturnType<typeof missingResult>, origin: OperationOrigin,
   where: SourceSpan, result: SourceSpan) {
-  const positions = [origin.span, branch.declarationSpan, branch.bindingSpan, where, origin.execute,
-    branch.testSpan, branch.failSpan, result]
-  let end = 0
-  for (const span of positions) {
-    if (span.file !== origin.span.file || span.start < end || span.start >= span.end) {
-      throw new Error("未命中分支的错误声明、绑定、读取、判空、失败调用和返回位置须依次对应同一操作")
-    }
-    end = span.end
+  if (!ordered(origin.span, branch.declarationSpan, branch.bindingSpan, where, origin.execute,
+    branch.testSpan, branch.failSpan, result)) {
+    throw new Error("未命中分支的错误声明、绑定、读取、判空、失败调用和返回位置须依次对应同一操作")
   }
   const response = branch.responseSpan
   if (response.start >= response.end || response.file === origin.span.file && response.end > origin.span.start) {
@@ -336,7 +322,8 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   const kind = action.kind
   const service = calls.at(-1)?.declaration
   if (kind !== "query" && kind !== "boundedQuery" && kind !== "groupedQuery" && kind !== "aggregateQuery" &&
-    kind !== "totalQuery" && kind !== "command" && kind !== "variantCommand" && kind !== "create" && kind !== "delete") {
+    kind !== "totalQuery" && kind !== "collectionQuery" && kind !== "command" &&
+    kind !== "variantCommand" && kind !== "create" && kind !== "delete") {
     throw new Error("无法解释此操作种类")
   }
   if (kind !== "delete" && (action.lock !== undefined || calls.some(call => call.lock))) {
@@ -349,17 +336,25 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     action.result !== undefined)) {
     throw new Error("前置条件只支持无回执且无读回的普通根更新")
   }
-  if (action.onMissing !== undefined && kind !== "boundedQuery") throw new Error("未命中分支只支持根操作按完整键读取单行")
+  if (action.onMissing !== undefined && kind !== "boundedQuery" && kind !== "collectionQuery") {
+    throw new Error("未命中分支只支持根操作按完整键读取单行")
+  }
   if (action.missingError !== undefined && kind !== "groupedQuery") throw new Error("分组缺失错误不能用于其他操作")
   if (action.extrema !== undefined && kind !== "aggregateQuery") throw new Error("极值只支持分组限量读取")
   if ((kind === "aggregateQuery" || kind === "groupedQuery") && "extrema" in record(action.aggregate)) {
     throw new Error("极值须属于分组限量查询，不能附加到共用的计数与合计定义")
   }
   const variant = kind === "variantCommand" ? variantCommand(action, models) : undefined
-  const modelName = variant?.modelName ?? text(kind === "create" ? record(action.parent).model : action.model)
+  const modelName = variant?.modelName ?? text(kind === "create" ? record(action.parent).model
+    : kind === "collectionQuery" ? record(record(action.key).field).model : action.model)
   const base = required(models.get(modelName))
   const origin: OperationOrigin = {
     ...declaration(value), moduleId: text(value.moduleId), kind, model: base.origin, execute: location(value.execute),
+  }
+  if (kind === "collectionQuery") {
+    if (service) throw new Error("整组读取须由根操作直接执行")
+    const child = required(models.get(text(record(record(action.version).field).model)))
+    return { origin, ...collectionQuery(action, origin, base, child) }
   }
   if (kind === "create") {
     const child = required(models.get(text(record(action.child).model)))

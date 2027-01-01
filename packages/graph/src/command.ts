@@ -3,7 +3,7 @@ import type { ServiceCall } from "./assembly.js"
 import { requestInput } from "./constraints.js"
 import { count, list, location, only, permanentId, publicName, record, text } from "./evidence.js"
 import { constantCondition } from "./grouped.js"
-import { spanKey } from "./locations.js"
+import { ordered, spanKey } from "./locations.js"
 import type { ApiUse, model, OperationOrigin } from "./operation.js"
 
 type Model = ReturnType<typeof model>
@@ -69,15 +69,6 @@ export function isPrecondition(use: ApiUse) {
 }
 
 type Batch = ReturnType<typeof batchCommand>["batch"]
-
-function ordered(first: SourceSpan, ...rest: SourceSpan[]) {
-  let end = 0
-  for (const span of [first, ...rest]) {
-    if (span.file !== first.file || span.start < end || span.start >= span.end) return false
-    end = span.end
-  }
-  return true
-}
 
 // 键、旧版本和可能的状态比较可换序，不能指向赋值或彼此的位置。
 function checkBatchSites(start: SourceSpan, execute: SourceSpan, batch: Batch, uses: ApiUse[], state?: SourceSpan) {
