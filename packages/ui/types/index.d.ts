@@ -37,9 +37,38 @@ export declare function navigate<P>(route: Route<P>, ...args: [P] extends [void]
 export declare function Page(props: { children: Element | readonly Element[] }): Element
 /** 纯文本正文。 */
 export declare function Text(props: { children: string }): Element
-/** 正文仅接受文字。取消、失焦或实例重绑时清除临时按下态，旧事件不得激活新实例。 */
-export declare function Button(props: {
-  children: string
+declare class ManagedResource<Kind, Name> {
+  private readonly kind: Kind
+  private readonly name: Name
+}
+/** 仅表示本端资源引用。来源、变体和目标可用性须另行核验。 */
+export type Resource<K extends "icon" | "image", N extends string> = ManagedResource<K, N>
+type IconSource = Resource<"icon", string>
+type ImageSource = Resource<"image", string>
+type Meaning =
+  | { decorative: true, accessibilityLabel?: never }
+  | { decorative?: never, accessibilityLabel: string }
+type ReservedBox =
+  | { width: number, height: number, aspectRatio?: never }
+  | { aspectRatio: number, width?: never, height?: never }
+
+export declare function Icon(props: Meaning & {
+  source: IconSource
+  children?: never
+}): Element
+/** 主图和回退图沿用同一占位。 */
+export declare function Image(props: Meaning & ReservedBox & {
+  source: ImageSource
+  fallback?: ImageSource
+  children?: never
+}): Element
+
+type ButtonContent =
+  | { children: string, icon?: IconSource, accessibilityLabel?: never }
+  | { children?: never, icon: IconSource, accessibilityLabel: string }
+
+/** 纯图标动作须单独命名。取消、失焦或实例重绑时清除临时按下态，旧事件不得激活新实例。 */
+export declare function Button(props: ButtonContent & {
   /** 默认 false。禁用时阻断激活。 */
   disabled?: boolean
   /** 默认 false。只表示进度，提交准入须由动作独立控制。 */

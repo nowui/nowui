@@ -28,6 +28,8 @@ test("仅用交付声明推导本端页面、导航及 TSX", () => {
     }}))
     writeFileSync(join(dir.path, "check.tsx"), `
 import { application, page, navigate, Page, Text, Button, type Element, t, type Message } from "${sdk}"
+import { Icon, Image, type Resource } from "${sdk}"
+import { type Resource as ForeignResource } from "@nowui/${other}"
 import { PageSection, Row, Column, Expanded, ScrollView, Divider } from "${sdk}"
 import { Text as ForeignText, type Element as ForeignElement, type Message as ForeignMessage } from "@nowui/${other}"
 
@@ -66,6 +68,33 @@ const content = <Slot key="a" value={1} onChange={n => n.toFixed()}>
 </Slot>
 const progress = <Button loading disabled={false} onClick={() => {}}>Next</Button>
 const blocked = <Button disabled loading={false}>Next</Button>
+declare const icon: Resource<"icon", "mark">
+declare const image: Resource<"image", "picture">
+declare const otherIcon: ForeignResource<"icon", "mark">
+const mark = <Icon source={icon} decorative />
+const named = <Icon source={icon} accessibilityLabel={title} />
+const action = <Button icon={icon} accessibilityLabel={title} onClick={() => {}} />
+const labeled = <Button icon={icon} loading>{title}</Button>
+const picture = <Image source={image} fallback={image} width={24} height={24} decorative />
+const scaled = <Image source={image} aspectRatio={1} accessibilityLabel={title} />
+// @ts-expect-error 装饰图标不能重复播报
+const duplicate = <Icon source={icon} decorative accessibilityLabel={title} />
+// @ts-expect-error 纯图标按钮须具备名称
+const unnamed = <Button icon={icon} />
+// @ts-expect-error 图标槽不接受任意元素
+const arbitrary = <Button icon={mark}>{title}</Button>
+// @ts-expect-error 资源不能跨端复用
+const cross = <Button icon={otherIcon}>{title}</Button>
+// @ts-expect-error 图片不能替代图标
+const wrongKind = <Icon source={image} decorative />
+// @ts-expect-error URL 不提供资源来源
+const url = <Image source="https://example.invalid/" aspectRatio={1} decorative />
+// @ts-expect-error 占位尺寸必须完整
+const incomplete = <Image source={image} width={24} decorative />
+// @ts-expect-error 比例和尺寸不可同时指定
+const ambiguous = <Image source={image} width={24} height={24} aspectRatio={1} decorative />
+// @ts-expect-error 回退只接受图片引用
+const fallback = <Image source={image} fallback={icon} aspectRatio={1} decorative />
 const layout = <ScrollView>
   <Column>
     <PageSection><Row><Expanded>{content}</Expanded>{blocked}</Row></PageSection>
