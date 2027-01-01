@@ -32,14 +32,26 @@ impl ApiPlan {
     ) -> Option<Relation<'_>> {
         let child = self.model_by_id(module_id, model_id)?;
         let foreign = child.fields.iter().find(|f| f.id == foreign_key_id)?;
-        if foreign.kind != FieldKind::Reference || foreign.nullable {
+        if foreign.nullable {
+            return None;
+        }
+        self.display_relation(child, foreign)
+    }
+
+    // 展示可沿可空外键解析目标。锁和整组保护仍须经过上面的非空检查。
+    pub(super) fn display_relation<'a>(
+        &'a self,
+        child: &'a Model,
+        foreign: &'a Field,
+    ) -> Option<Relation<'a>> {
+        if foreign.kind != FieldKind::Reference {
             return None;
         }
         let target = foreign.references.as_ref()?;
         let parent = self
             .models
             .iter()
-            .find(|m| m.module_id == module_id && m.name == *target)?;
+            .find(|m| m.module_id == child.module_id && m.name == *target)?;
         let mut keys = parent
             .fields
             .iter()
@@ -73,7 +85,8 @@ impl<'a> Relation<'a> {
 
     /// 仅在同一计划中，将锁的直接列绑定与已按身份核实的角色对照。
     pub fn matches_lock(&self, lock: &DeleteLock) -> bool {
-        lock.foreign_key.via.is_none()
+        !self.foreign.nullable
+            && lock.foreign_key.via.is_none()
             && lock.foreign_key.model == self.child.name
             && lock.foreign_key.field == self.foreign.name
             && lock.input == self.foreign.name
