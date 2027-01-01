@@ -2,7 +2,7 @@
 //! 准入不处理登录材料。口令计算独立进行，两者都不签发会话。
 pub mod password;
 use super::{Error, Result};
-use nowui_ir::{Access, Action, ApiPlan, Assembly, AuthenticationIntent, OperationGroup};
+use nowui_ir::{Access, Action, ApiPlan, AuthenticationIntent};
 use std::time::SystemTime;
 use uuid::Uuid;
 
@@ -189,24 +189,19 @@ fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
     }
 
     let module_id = source.module.to_string();
-    let group = selected_group(assembly, &module_id)?;
+    // 共享检查沿实际选用顺序核对各集合。分页根仍须独立授权，不能借用匿名认证资格。
+    let (group, _) = plan.authentication_groups().map_err(|_| Error::Rejected)?;
+    if group.module_id != module_id {
+        return Err(Error::Rejected);
+    }
     let model_id = source.model.to_string();
     let mut models = plan
         .models
         .iter()
         .filter(|m| m.module_id == module_id && m.id == model_id);
     let model = models.next().ok_or(Error::Rejected)?;
-    if plan.operations.len() != 3 || models.next().is_some() {
+    if models.next().is_some() {
         return Err(Error::Rejected);
-    }
-    for (member, op) in group.members.iter().zip(&plan.operations) {
-        if op.module_id != module_id
-            || member.id != op.id
-            || member.name != op.name
-            || member.declaration != op.span
-        {
-            return Err(Error::Rejected);
-        }
     }
     for id in [roots.password, roots.send_code, roots.sms] {
         let operation = id.to_string();
@@ -241,17 +236,4 @@ fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn selected_group<'a>(assembly: &'a Assembly, module_id: &str) -> Result<&'a OperationGroup> {
-    // 首批只准应用直接选用同一提供模块的一组认证根。
-    let mut selected = assembly.groups.iter().filter(|g| g.selected_at.is_some());
-    let group = selected.next().ok_or(Error::Rejected)?;
-    if selected.next().is_some() || group.module_id != module_id || group.members.len() != 3 {
-        return Err(Error::Rejected);
-    }
-    assembly
-        .check_group_source(group)
-        .map_err(|_| Error::Rejected)?;
-    Ok(group)
 }
