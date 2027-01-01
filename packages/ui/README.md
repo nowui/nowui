@@ -16,6 +16,33 @@
 
 在同步 `setup` 或具名组件中按固定顺序调用 `useState`。普通更新使用当前捕获的值，函数更新读取最新前值。事件直接传入具名函数，绑定参数时使用箭头函数。首次展示依次触发 `onLoad` 和 `onShow`，结束展示时触发 `onHide`，正常销毁时触发 `onDispose`。异步任务在结果交付前还须核对原实例、展示期或记录绑定。
 
+### 受控弹窗
+
+从本端包导入 `Dialog`。在 `setup` 中声明状态，把更新放到事件处理器里。`setup` 和 `render` 求值时不要调用更新函数，包括把更新函数交给立即执行的回调。
+
+```tsx
+const [open, setOpen] = useState(false)
+const [result, setResult] = useState("未确认")
+function confirm() {
+  setResult("已确认")
+  setOpen(false)
+}
+function cancel() {
+  setOpen(false)
+}
+return { render: () => <Page>
+  <Button onClick={() => setOpen(true)}>打开</Button>
+  <Text>{result}</Text>
+  <Dialog open={open} title="确认操作" onConfirm={confirm} onCancel={cancel}>
+    <Text>继续吗？</Text>
+  </Dialog>
+</Page> }
+```
+
+标题用 `title`，正文放一个本端元素。至少提供一种决定动作。底部按回调生成，正文不要再放执行同一决定的按钮。每次展示只交付一次决定。由页面提交新的 `open` 值控制关闭，取消时保留原结果。
+
+[Web 宿主](../web/dialog.mjs)在原生弹窗实际打开后接收动作。Escape 只交给取消处理器。主动转焦后，关闭时不抢回焦点。触发者换绑时，宿主须更换按钮节点并及时撤销原实例的资格。此处验证了声明、编写检查与内部宿主，目标生成器尚未支持该页面。
+
 ### 列表和只读表格
 
 `List` 从 `items` 推导行类型，子函数每次接收一项只读行。Web 还可以从 `@nowui/web` 导入 [Table](../web/table.d.ts)。在页面的 `setup` 里声明行和展示列。
