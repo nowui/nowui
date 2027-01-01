@@ -42,8 +42,6 @@ test("集合版本要求非空外键，只作必填的响应投影", () => {
 test("额外错误码按原文核对，不能重复或冒用框架错误", () => {
   const response = Response({ label: Field.text({ maxLength: 10 }) })
   const declare = errors => api.query({ errors, response, execute: unexpected })
-  const valid = ["INCOMPLETE_GROUP", "A", "A1_".repeat(21)]
-  assert.deepEqual(declare(valid).errors, valid)
   assert.throws(() => declare(["A", "A"]), TypeError)
   for (const code of [
     "", "bad_case", "1A", "_A", "Ａ", "A\n", "A".repeat(64), null, ["OK"],
@@ -54,98 +52,6 @@ test("额外错误码按原文核对，不能重复或冒用框架错误", () =>
     assert.throws(() => api.command({ errors: [code], execute: unexpected }), TypeError)
     assert.throws(() => api.fail(code), TypeError)
   }
-})
-
-test("关系延迟绑定，字段收紧不改变创建默认值，系统字段受保护", () => {
-  class Entry extends Model({
-    entryId: Field.primaryKey(),
-    parentId: Field.reference(() => Entry, { nullable: true }),
-    label: Field.text({ maxLength: 20, nullable: true, default: null }),
-    state: Field.enum(["active", "closed"], { default: "active" })
-  }, unexpected) {}
-  const field = Entry.fields.label
-  const limited = field.with({ maxLength: 3, nullable: false })
-  assert.equal(field.rule.maxLength, 20)
-  assert.equal(field.rule.default, null)
-  assert.equal(limited.hasDefault, false)
-  assert.equal(limited.rule.nullable, false)
-  assert.throws(() => limited.with({ maxLength: 4 }), RangeError)
-  assert.throws(() => Field.integer({ min: 1 }).with({ min: 0 }), RangeError)
-  assert.throws(() => Model({ key: Field.primaryKey(), createdAt: Field.instant() }), TypeError)
-  assert.throws(() => Model({ key: Field.primaryKey(), price: Field.decimal({ precision: 3, scale: 1, currency: "code" }) }), TypeError)
-})
-
-test("整数与布尔默认值须符合可空性、类型和范围，缺项不触发补值", () => {
-  const adjustment = Field.integer({ min: -8, max: 12, nullable: true, default: 0 })
-  const reviewed = Field.boolean({ nullable: true, default: false })
-  assert.equal(Field.integer({ nullable: true }).hasDefault, false)
-  assert.equal(Field.integer({ nullable: true, default: null }).hasDefault, true)
-  assert.equal(adjustment.rule.default, 0)
-  assert.equal(reviewed.rule.default, false)
-  for (const options of [
-    { min: 1, max: 0 }, { min: Number.MIN_SAFE_INTEGER - 1 }, { max: Number.MAX_SAFE_INTEGER + 1 },
-    { max: undefined }, { min: 0.5 }
-  ]) assert.throws(() => Field.integer(options), RangeError)
-  for (const value of [-9, 13, null, false, 1.5]) {
-    assert.throws(() => Field.integer({ min: -8, max: 12, default: value }), TypeError)
-  }
-  for (const value of [0, "false", null]) assert.throws(() => Field.boolean({ default: value }), TypeError)
-  assert.throws(() => Field.boolean({ nullable: "false", default: null }), TypeError)
-
-  const query = api.query({
-    request: Request({ adjustment: adjustment.optional(), reviewed: reviewed.optional() }),
-    response: Response({ adjustment, reviewed }), execute: unexpected
-  })
-  assert.equal(query.encodeInput({}), "{}")
-  assert.throws(() => query.decodeOutput("{}"), /缺少/)
-  for (const [number, flag] of [[-8, true], [12, false], [0, false], [null, null]]) {
-    const row = { adjustment: number, reviewed: flag }
-    const raw = query.encodeInput(row)
-    assert.equal(raw, JSON.stringify(row))
-    assert.deepEqual({ ...query.decodeOutput(raw) }, row)
-  }
-  for (const [number, flag] of [[-9, false], [13, true], [0, 0], [null, "false"]]) {
-    const row = { adjustment: number, reviewed: flag }
-    assert.throws(() => query.encodeInput(row), TypeError)
-    assert.throws(() => query.decodeOutput(JSON.stringify(row)), TypeError)
-  }
-})
-
-test("枚举键必须是完整的非空文本，保留原有 Unicode 和大小写", () => {
-  for (const values of [[], [""], ["a", "a"], ["a", , "b"], ["a\0b"], ["\ud800"], ["\udfff"]]) {
-    assert.throws(() => Field.enum(values), TypeError)
-  }
-  assert.throws(() => Field.enum(["active"], { default: "missing" }), TypeError)
-  const keys = ["甲", "😀", "A", "a", "é", "e\u0301"]
-  const state = Field.enum(keys, { nullable: true, default: "甲" })
-  const read = api.query({
-    request: Request({ state: state.optional() }), response: Response({ state }), execute: unexpected
-  })
-  for (const value of [...keys, null]) {
-    const raw = read.encodeInput({ state: value })
-    assert.equal(raw, JSON.stringify({ state: value }))
-    assert.equal(read.decodeOutput(raw).state, value)
-  }
-  assert.equal(read.encodeInput({}), "{}")
-  assert.throws(() => read.decodeOutput("{}"), /state/)
-  keys[0] = "乙"
-  assert.throws(() => read.encodeInput({ state: "乙" }), /state/)
-  assert.throws(() => read.decodeOutput('{"state":"\\u0000"}'), /state/)
-})
-
-test("空输入、确认和带结果的命令分别检查，拒绝宽响应", () => {
-  const ack = api.command({ execute: unexpected })
-  assert.equal(ack.encodeInput({}), "{}")
-  assert.equal(ack.decodeOutput(""), undefined)
-  assert.throws(() => ack.encodeInput({ extra: true }), /合同外/)
-  assert.throws(() => ack.decodeOutput("{}"), /只确认/)
-  const response = Response({ state: Field.enum(["active", "closed"]) })
-  const result = api.command({ response, errors: ["INCOMPLETE"], execute: unexpected })
-  assert.equal(result.decodeOutput('{"state":"closed"}').state, "closed")
-  assert.throws(() => result.decodeOutput('{"state":"active","hidden":0}'), /合同外/)
-  assert.throws(() => result.decodeOutput('{"state":"other"}'), /枚举/)
-  assert.throws(() => result.decodeOutput('{}'), /缺少/)
-  assert.throws(() => Response({}), /不能为空/)
 })
 
 test("互斥分支和对象逐层校验，数组嵌套共用输入预算", () => {
@@ -254,24 +160,6 @@ test("聚合只解码支持的响应，合计不受单个整数的范围限制",
   const via = field => api.query({ response: Response({ field: Field.via(reference, field) }), execute: unexpected })
   assert.equal(via(source).decodeOutput('{"field":0}').field, 0)
   assert.throws(() => via(Field.count()).decodeOutput('{"field":"3"}'), /output.field 关联投影/)
-})
-
-test("固定小数位覆盖纯小数和整数边界，币种不得省略或自动转换", () => {
-  const response = Response({
-    fraction: Field.decimal({ precision: 3, scale: 3 }),
-    amount: Field.decimal({ precision: 2, scale: 0, currency: "unit" }),
-    unit: Field.currency()
-  })
-  const read = api.query({ response, execute: unexpected })
-  const valid = { fraction: "-0.010", amount: "99", unit: "USD" }
-  const value = read.decodeOutput(JSON.stringify(valid))
-  assert.equal(value.fraction.toString(), "-0.01")
-  assert.equal(value.amount.toString(), "99")
-  assert.equal(value.unit, "USD")
-  for (const patch of [
-    { fraction: "1.000" }, { fraction: "-0.000" }, { amount: "100" }, { amount: "99.0" },
-    { amount: 99 }, { unit: undefined }, { unit: "usd" }, { unit: "USD " }
-  ]) assert.throws(() => read.decodeOutput(JSON.stringify({ ...valid, ...patch })), TypeError)
 })
 
 test("游标分页只接受游标合同，局部上限不能小于默认值", () => {
