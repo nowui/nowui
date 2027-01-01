@@ -15,6 +15,13 @@ const uses = [
 currencyUpdates(amounts.map(amount => ({ amount, currency })), uses)
 const command = { origin: { id: "op", kind: "command" }, batch: { minItems: 1, maxItems: 100 }, uses }
 
+test("可空金额及其币种不能用作集合更新目标，同币种的非空金额可单独更新", () => {
+  const bindings = [{ amount: { ...amounts[0], nullable: true }, currency }]
+  assert.throws(() => currencyUpdates(bindings, [uses[2]]), /可空金额/)
+  assert.throws(() => currencyUpdates(bindings, [uses[4]]), /可空金额/)
+  assert.deepEqual(currencyUpdates(bindings, [uses[3]]), [])
+})
+
 function example() {
   const inputIndexes = [0, 1, 2]
   const currencyChecks = [

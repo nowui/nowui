@@ -30,7 +30,7 @@ export function batchCommand(action: Record<string, unknown>, base: Model, kind:
     const item = record(raw)
     const field = base.fields.get(text(item.field))
     if (!field) throw new Error("当前计划无法定位所引用的赋值字段")
-    if (role === "key" && field.kind !== "primaryKey" || role === "version" && field.kind !== "version") {
+    if (role !== "write" && (field.nullable || field.kind !== (role === "key" ? "primaryKey" : "version"))) {
       throw new Error("集合更新和删除须按本模型主键和旧版本匹配")
     }
     if (role === "write" && (field.system || field === base.key || field.kind === "reference")) {
@@ -52,12 +52,15 @@ export function batchCommand(action: Record<string, unknown>, base: Model, kind:
   if (kind === "command") {
     const set = list(action.set)
     if (branchIndex !== undefined && set.length !== 1) throw new Error("每个互斥分支须更新一列")
-    if (!set.length) throw new Error("集合更新缺少赋值")
+    if (!set.length || set.length > 32) throw new Error("集合更新须有 1 至 32 个赋值")
     set.forEach((item, i) => assign(item, "write", `set[${i}]`))
   }
   const batch = {
     span: location(action.span), items: text(action.items), minItems: count(action.minItems),
     maxItems: count(action.maxItems), ...(kind === "command" && { recovery: recovery(action.recovery) }),
+  }
+  if (batch.minItems < 1 || batch.maxItems > 100 || batch.minItems > batch.maxItems) {
+    throw new Error("集合写入只支持 1 至 100 项")
   }
   return { uses, batch }
 }
@@ -81,9 +84,6 @@ function checkBatchSites(start: SourceSpan, execute: SourceSpan, batch: Batch, u
     }
     if (role === "write") set.push(span)
     else guards.push(span)
-  }
-  if (batch.minItems < 1 || batch.maxItems > 100 || batch.minItems > batch.maxItems || set.length > 32) {
-    throw new Error("集合写入只支持 1 至 100 项、最多 32 个赋值")
   }
   guards.sort((a, b) => a.start - b.start)
   if (!ordered(start, batch.span, ...set, ...guards, execute)) {
@@ -206,8 +206,8 @@ export function variantCommand(action: Record<string, unknown>, models: Readonly
       throw new Error("两支须更新同一模型且不能声明回执")
     }
     const part = batchCommand(command, base, "command", index)
-    const { items, minItems, maxItems } = part.batch
-    if (items !== firstCommand.items || items === tag || minItems < 1 || minItems > maxItems || maxItems > 100) {
+    const { items } = part.batch
+    if (items !== firstCommand.items || items === tag) {
       throw new Error("两支须使用相同的有界集合路径，集合名不能与判别字段重名")
     }
     uses.push(...part.uses)

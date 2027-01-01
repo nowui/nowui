@@ -375,6 +375,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   if (variant) return { origin, uses: variant.uses, variant: variant.variant }
   if (kind === "command" || kind === "delete") {
     const { batch, uses } = batchCommand(action, base, kind)
+    if (kind === "command" && service && batch.recovery !== null) throw new Error("转调更新不支持回执")
     if (action.lock !== undefined) {
       return { origin, batch, uses, lock: deleteLock(action.lock, models, origin, batch, uses, calls[0]) }
     }
@@ -394,7 +395,11 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   if (kind === "totalQuery") return { origin, ...totalQuery(action, base, origin.span, origin.execute) }
   if (kind === "groupedQuery") {
     const child = required(models.get(text(action.childModel)))
-    return { origin, paging: paging(action.page), ...grouped(action, base, child, origin.span) }
+    const page = paging(action.page)
+    if (page.defaultPageSize !== 20 || page.maxPageSize !== 100) {
+      throw new Error("分组游标页长须默认 20，最多 100")
+    }
+    return { origin, paging: page, ...grouped(action, base, child, origin.span) }
   }
 
   // 展示、筛选和排序各保留一次使用，关联两侧的键都需要 join 权限。

@@ -204,6 +204,9 @@ export function aggregateConsumers(group: Summary, use: ApiUse) {
 
 /** 条件只声明一次，分别参与父页入选、页内汇总和预览。按实际投影保留顺序与别名。 */
 export function grouped(action: Record<string, unknown>, parent: Model, child: Model, declaration: SourceSpan) {
+  const preview = record(action.preview)
+  const limit = count(preview.limit)
+  if (limit < 1 || limit > 100) throw new Error("每组预览上限须在 1 至 100 内")
   const uses: ApiUse[] = []
   function direct(raw: unknown, owner: Model, path: string, role: ApiUse["role"],
     stages: NonNullable<ApiUse["stages"]>) {
@@ -246,7 +249,6 @@ export function grouped(action: Record<string, unknown>, parent: Model, child: M
   }
 
   const aggregate = record(action.aggregate)
-  const preview = record(action.preview)
   const groupKey = direct(aggregate.key, child, "action.aggregate.key", "aggregate", ["groupTotals"])
   const sum = direct(aggregate.sum, child, "action.aggregate.sum", "aggregate", ["groupTotals"])
   if (sum.field.kind !== "integer" || sum.field.nullable) throw new Error("组内预览的合计只支持非空普通整数")
@@ -262,7 +264,7 @@ export function grouped(action: Record<string, unknown>, parent: Model, child: M
     child: child.origin, missingError: declaredError(action.missingError),
     aggregate: { countName: text(aggregate.countName), sumName: sum.output, span: location(aggregate.span) },
     preview: {
-      limit: count(preview.limit), itemsName: text(preview.itemsName),
+      limit, itemsName: text(preview.itemsName),
       hasMoreName: text(preview.hasMoreName), span: location(preview.span),
     },
     sites: {

@@ -60,14 +60,12 @@ export function groupedSources(entry: ReturnType<typeof operation>, input: Recor
   if (!headerSize || headerSize + 4 > 32 || !itemSize || itemSize > 32) {
     throw new Error("游标候选的父行或预览投影超出列数范围")
   }
-  if (defaultPageSize < 1 || defaultPageSize > maxPageSize || maxPageSize > 100 ||
-    !isDeepStrictEqual(input, { kind: "cursorPage", minPageSize: 1, defaultPageSize, maxPageSize }) ||
+  if (!isDeepStrictEqual(input, { kind: "cursorPage", minPageSize: 1, defaultPageSize, maxPageSize }) ||
     !isDeepStrictEqual(page, { kind: "cursorPage", name: "list", maxItems: maxPageSize }) ||
     !isDeepStrictEqual(next, { name: "next", kind: "text", nullable: true, maxLength: 4096 })) {
     throw new Error("候选主游标、页长或续读字段与原分页合同不符")
   }
-  if (preview.limit < 1 || preview.limit > 100 ||
-    !isDeepStrictEqual(array, { name: preview.itemsName, maxItems: preview.limit }) ||
+  if (!isDeepStrictEqual(array, { name: preview.itemsName, maxItems: preview.limit }) ||
     !isDeepStrictEqual(hasMore, { name: preview.hasMoreName, kind: "boolean", nullable: false })) {
     throw new Error("候选预览名称、每组上限或组内后续标志不符")
   }

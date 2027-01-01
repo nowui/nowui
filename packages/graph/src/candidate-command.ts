@@ -10,7 +10,7 @@ function batchInputs(entry: Operation, batch: Batch, input: Record<string, unkno
   only(input, ["kind", "name", "minItems", "maxItems", "fields"])
   if (input.kind !== (deleting ? "batchDelete" : "batchUpdate") ||
     input.name !== batch.items || input.minItems !== batch.minItems ||
-    input.maxItems !== batch.maxItems || batch.minItems < 1 || batch.minItems > batch.maxItems || batch.maxItems > 100) {
+    input.maxItems !== batch.maxItems) {
     throw new Error("命令候选的集合名称或项数与根操作不符")
   }
   const prefix = (entry.variant ? entry.variant.source + "." : "") + batch.items + "."
