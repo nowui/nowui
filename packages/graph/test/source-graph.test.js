@@ -447,3 +447,94 @@ test("拒绝遗漏、串用或脱离真实资源属性的证据", () => {
     assert.throws(() => new SourceGraph(facts), /资源来源/)
   }
 })
+
+function formFacts() {
+  const facts = clientFacts()
+  const { client } = facts
+  const file = client.entry.file
+  const at = (start, end) => ({ file, start, end })
+  const attr = (name, start, valueSpan) => ({ kind: "property", name, nameSpan: at(start, start + name.length),
+    span: at(start, valueSpan.end + 1), valueSpan, value: "dynamic" })
+  const origin = { kind: "sdk", importSpan: client.sdk.references[0].span }
+  client.forms = []
+  for (const start of [200, 500]) {
+    const pos = (a, b) => at(start + a, start + b)
+    const form = { span: pos(0, 220), initialSpan: pos(21, 55), submitSpan: pos(67, 76),
+      callbackSpan: pos(83, 205), draftSpan: pos(83, 88) }
+    const binding = { itemSpan: pos(93, 193), fieldSpan: pos(112, 129), editor: "Input", editorSpan: pos(150, 159) }
+    const field = { name: "note", kind: "text", nameSpan: pos(23, 27), valueSpan: pos(29, 31), binding }
+    const spare = { name: "flag", kind: "boolean", nameSpan: pos(33, 37), valueSpan: pos(39, 44) }
+    client.forms.push({ ...form, fields: [field, spare] })
+    client.components.push(
+      { name: "Form", span: form.span, tagSpan: pos(1, 5), origin,
+        attributes: [attr("initialValues", start + 6, form.initialSpan), attr("onSubmit", start + 57, form.submitSpan)],
+        children: [{ kind: "expression", span: pos(82, 206) }] },
+      { name: "FormItem", span: binding.itemSpan, tagSpan: pos(94, 102), origin,
+        attributes: [attr("field", start + 103, binding.fieldSpan)], children: [{ kind: "element", span: binding.editorSpan }] },
+      { name: "Input", span: binding.editorSpan, tagSpan: pos(151, 156), origin, attributes: [], children: [] })
+    for (const [name, span, ref] of [["draft", form.draftSpan, pos(112, 117)],
+      [field.name, field.nameSpan, pos(125, 129)], [spare.name, spare.nameSpan]]) {
+      const id = name + start
+      facts.declarations.push({ id, span, name })
+      if (ref) facts.references.push({ target: id, span: ref })
+    }
+    facts.coverage[0].referenceCount += 2
+  }
+  return facts
+}
+
+test("从原草稿、初值、字段访问及编辑器只回到本表单，未绑定初值不补编辑器", () => {
+  const facts = formFacts()
+  const graph = new SourceGraph(facts)
+  const query = span => graph.query({ revision: facts.revision, roots: [{ span }] }).results[0].bindings
+    .filter(b => b.kind === "clientFormField")
+  for (const { fields, ...form } of facts.client.forms) {
+    const [field, spare] = fields
+    for (const root of Object.values(form)) assert.deepEqual(query(root).map(b => b.field), fields)
+    for (const root of [field.nameSpan, field.valueSpan, field.binding.fieldSpan, field.binding.editorSpan]) {
+      const hits = query(root)
+      assert.equal(hits.length, 1)
+      assert.deepEqual(hits[0].field, field)
+      assert.deepEqual(hits[0].form, form)
+    }
+    assert.equal(query(spare.nameSpan)[0].field.binding, undefined)
+  }
+})
+
+test("拒绝跨实例拼接、错误编辑器、漏项和错序", () => {
+  for (const edit of [
+    (a, b) => a.fields[0].binding = b.fields[0].binding,
+    (a, b) => a.fields[0].binding.editorSpan = b.fields[0].binding.editorSpan,
+    (a, b) => a.draftSpan = b.draftSpan,
+    a => a.fields[0].binding.editor = "Switch",
+    a => delete a.fields[0].binding,
+    a => a.fields.reverse(),
+  ]) {
+    const facts = formFacts()
+    edit(...facts.client.forms)
+    assert.throws(() => new SourceGraph(facts), /表单与本层/)
+  }
+})
+
+test("同一主编辑器不可再接收独立值，变更稿不沿用旧表单位置", () => {
+  const facts = formFacts()
+  const editor = facts.client.components[2]
+  const at = (start, end) => ({ file: editor.span.file, start, end })
+  editor.span.end += 14
+  editor.attributes.push({ kind: "property", name: "value", value: "dynamic",
+    span: at(357, 369), nameSpan: at(357, 362), valueSpan: at(364, 368) })
+  assert.throws(() => new SourceGraph(facts), /表单与本层/)
+  const first = formFacts()
+  const graph = new SourceGraph(first)
+  const span = first.client.forms[0].draftSpan
+  const query = (revision, offset) => graph.query({ revision, roots: [{ span, offset }] }).results[0]
+  const { offset } = query(first.revision)
+  const next = formFacts()
+  next.revision = next.client.revision = "next"
+  for (const row of next.coverage) row.revision = next.revision
+  assert(graph.update(first.revision, next))
+  assert.equal(query(first.revision).reason, "revision-mismatch")
+  assert.equal(query(next.revision, offset).reason, "stale-offset")
+  assert(graph.update(next.revision, { revision: "failed", declarations: [], references: [] }))
+  assert.equal(query("failed").reason, "span-not-found")
+})
