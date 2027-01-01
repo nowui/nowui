@@ -515,14 +515,13 @@ export class ApiGraph {
         if (use.role === "filter" && !result) use.conditionIndex = conditionIndex++
         const site: FieldSite = { role: "use", operation: op, use }
         const branch = use.branchIndex === undefined ? undefined : entry.variant?.branches[use.branchIndex]
-        const pageInput = op.kind === "query" && use.role === "filter" && use.input !== undefined
         const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery" || totals)
         const via = (relation || use.join?.projection) ? use.join : undefined
         const aggregated = totals && use.role === "aggregate"
         const protectedUpdate = this.#sensitive && op.kind === "command"
         const pageRead = this.#hasAuthenticationPages && use.role === "read"
         if (pageRead || protectedUpdate || use.masked || collection || save || via || aggregated || use.field.system ||
-          pageInput || sorted || isPrecondition(use) || use.inputConstraint || use.input?.sourceSpan || branch || result) {
+          use.role === "filter" || sorted || use.inputConstraint || use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
           if (aggregated) use.permission = "aggregate"
           // 目标列可能就是关联主键。一次投影对同一字段只登记一次。
