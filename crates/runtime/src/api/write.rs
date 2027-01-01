@@ -2,7 +2,8 @@ mod currency;
 mod locked_delete;
 
 use nowui_ir::{
-    Command, Comparison, Delete, Field, FieldKind, Model, PredicateValue, quote_identifier as quote,
+    Command, Comparison, Delete, Field, FieldKind, Model, PredicateValue, Relation,
+    quote_identifier as quote,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -14,9 +15,7 @@ use super::{
     admission::Admission,
     command_result::Pending,
     db::{Bindings, BoundSql, TRANSACTION_TIME, json_value},
-    decimal,
-    delete_lock::Relation,
-    field, input, model,
+    decimal, field, input, model,
     trace::Statement,
 };
 
@@ -383,7 +382,7 @@ impl Api {
         let relation = cmd
             .lock
             .as_deref()
-            .map(|lock| Relation::resolve(&self.plan, table, lock))
+            .map(|lock| Relation::resolve(&self.plan, table, lock).ok_or(Error::Plan))
             .transpose()?;
         let mut parents = Vec::new();
         if let Some(scope) = &relation {
