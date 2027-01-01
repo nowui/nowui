@@ -64,6 +64,7 @@ export function viewQueue(page, current, rows, budget, host, projection) {
       if (!usable(scope)) return
       scope.record.addEventListener("abort", task.cancel, { once: true })
       try {
+        if (host.waitForPage) await wait(host.waitForPage)
         const list = Object.freeze(rows.bindings())
         const frame = Object.freeze({ scope, list, base: confirmed?.revision ?? 0, revision: next })
         function live() {

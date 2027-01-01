@@ -7,19 +7,106 @@ import { mountRows } from "./rows-host.mjs"
 function sample() {
   const writes = [], errors = []
   const target = { setData(patch, ack) { writes.push({ patch, ack }) } }
-  function attach(text) {
+  function attach(text, ready) {
     const rows = rowWindow(1), stop = new AbortController()
     assert(rows.begin()([{ key: "a", revision: 1n }]))
-    assert(rows.update(rows.bindings()[0], Object.freeze({ text, checked: false })))
+    assert(rows.update(rows.bindings()[0], Object.freeze(ready ? { text } : { text, checked: false })))
     const host = {
-      ack: ticket => ticket, drained: () => undefined, bind: frame => frame,
+      ready, ack: ticket => ticket, drained: () => undefined, bind: frame => frame,
       cover: page => page, report: kind => errors.push(kind)
     }
-    const slot = mountRows(target, rows, 30, stop.signal, host, "text+checked")
+    const slot = mountRows(target, rows, 30, stop.signal, host, ready ? "text" : "text+checked")
     return slot && { ...slot, host, row: rows.bindings()[0], abort: () => stop.abort() }
   }
   return { attach, writes, errors }
 }
+
+test("固定窗口按原页就绪与原写排空恢复，任一先到均不能提前写入", async () => {
+  for (const readyFirst of [true, false]) {
+    const { attach, writes } = sample()
+    const first = attach("a", page => page), old = first.sync()
+    await turn()
+    first.close()
+    assert.equal(await old.done, "cancelled")
+    let ready = false
+    const next = attach("b", page => ready ? page : {})
+    assert.equal(next.retire(), false)
+    const task = next.sync()
+    await turn()
+    assert.equal(writes.length, 1)
+    if (readyFirst) {
+      ready = true
+      next.ready()
+      await turn()
+      assert.equal(writes.length, 1)
+      writes[0].ack()
+    } else {
+      first.host.drained = ticket => ticket
+      assert(next.retire())
+      await turn()
+      assert.equal(writes.length, 1)
+      ready = true
+      next.ready()
+    }
+    await old.drained
+    await turn()
+    assert.equal(writes.length, 2)
+    writes[0].ack()
+    next.ready()
+    assert.equal(next.revision(), 0)
+    assert(!next.action(next.row)())
+    writes[1].ack()
+    assert.equal(await task.done, "completed")
+    assert.equal(next.revision(), 1)
+    assert(next.action(next.row)())
+    assert(!next.action(first.row)())
+  }
+})
+
+test("等不到证明时只结束当前等待，不释放未决原写，也不影响另一页", async () => {
+  const { attach, writes } = sample(), other = sample()
+  const first = attach("a", page => page), old = first.sync()
+  let released = false
+  old.drained.then(() => { released = true })
+  await turn()
+  first.abort()
+  assert.equal(await old.done, "cancelled")
+  first.host.drained = ticket => ({ ...ticket })
+  const second = attach("b", page => page), waiting = second.sync()
+  await turn()
+  second.abort()
+  assert.equal(await waiting.done, "cancelled")
+  await waiting.drained
+  const third = attach("c", page => page), latest = third.sync()
+  const independent = other.attach("d", page => page).sync()
+  await turn()
+  other.writes[0].ack()
+  assert.equal(await independent.done, "completed")
+  assert(!third.retire())
+  third.close()
+  assert.equal(await latest.done, "cancelled")
+  await latest.drained
+  assert(!released)
+  writes[0].ack()
+  await old.drained
+  assert.equal(writes.length, 1)
+})
+
+test("就绪核验可重入，撤销后返回原挂载也不能恢复旧窗口", async () => {
+  const { attach, writes } = sample()
+  let nested
+  const slot = attach("a", page => {
+    slot.ready()
+    nested = slot.sync()
+    slot.abort()
+    return page
+  })
+  const task = slot.sync()
+  assert.equal(await task.done, "cancelled")
+  await task.drained
+  assert.equal(nested, undefined)
+  assert.equal(writes.length, 0)
+})
 
 test("跨挂载等原票排空，迟到回调不能确认新块，整版重同步后才恢复动作", async () => {
   const { attach, writes } = sample()
