@@ -5,8 +5,7 @@ import { children, imported, inlineAction } from "./lower-navigation.js"
 import type { StateSite } from "./facts.js"
 
 // 只承接同一页面实例的一个字符串状态。读写均按当前 Project 的声明核对。
-export async function lowerState(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
-  state: StateSite, sdk: string) {
+export function stateBinding(root: ts.JsxElement, prefix: readonly ts.Statement[], state: StateSite) {
   const [first, more] = prefix
   check(first && ts.isVariableStatement(first) && first.declarationList.flags & ts.NodeFlags.Const,
     first ?? root, "需要单个 const 状态绑定")
@@ -26,6 +25,12 @@ export async function lowerState(project: Project, root: ts.JsxElement, prefix: 
     decl.name, "需要状态值和更新函数两个绑定")
   const initial = call.arguments[0]
   check(initial && ts.isStringLiteral(initial) && initial.text.isWellFormed(), initial ?? call, "状态初值仅支持字符串字面量")
+  return { value: value.name, setter: setter.name, initial, call, id: call.expression }
+}
+
+export async function lowerState(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
+  state: StateSite, sdk: string) {
+  const { value, setter, initial, id } = stateBinding(root, prefix, state)
   const [text, button, extra] = children(root)
   check(!extra, extra ?? root, "不能跳过其他子项")
   check(text && ts.isJsxElement(text) && button && ts.isJsxElement(button), text ?? root, "需要依次直接声明 Text 和 Button")
@@ -39,12 +44,12 @@ export async function lowerState(project: Project, root: ts.JsxElement, prefix: 
   check(argument && ts.isStringLiteral(argument) && argument.text.isWellFormed(), argument ?? update,
     "状态更新仅支持字符串字面量")
   const [bound, read, write, invoked] = await project.checker.getSymbolAtLocation([
-    value.name, expr.expression, setter.name, update.expression,
+    value, expr.expression, setter, update.expression,
   ])
   check(bound && read === bound, expr.expression, "正文读取未绑定本次状态")
   check(write && invoked === write, update.expression, "更新函数未绑定本次状态")
   return {
-    span: state.span, importSpan: await imported(project, call.expression, sdk),
+    span: state.span, importSpan: await imported(project, id, sdk),
     initial: initial.text, initialSpan: state.initialSpan, bindingSpan: state.bindings[0]!, setterSpan: state.bindings[1]!,
     text, expressionSpan: location(expr.expression), button, clickSpan: location(click), handlerSpan: location(handler),
     update: { span: location(update), setterSpan: location(update.expression), value: argument.text, valueSpan: location(argument) },

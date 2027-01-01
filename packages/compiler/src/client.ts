@@ -266,12 +266,19 @@ async function validate(api: API, revision: string, project: Project, root: stri
     }
     return changed
   }
-  return { client, verify, sources, palette: checkedSdk.palette }
+  return { client, verify, sources, palette: checkedSdk.palette, installation }
 }
 
 // 在当前快照的 TypeScript 诊断通过后使用。只核入口与可达依赖，不生成 API 计划。
 export type ClientSource = Omit<ClientFacts, "revision">
-type ClientCheck = { sources: SourceFacts | undefined, client: ClientSource, palette: string, verify: () => Promise<Diagnostic | undefined>, diagnostics: [] } |
+type ClientCheck = {
+  installation: ClientInstallation | undefined
+  sources: SourceFacts | undefined
+  client: ClientSource
+  palette: string
+  verify: () => Promise<Diagnostic | undefined>
+  diagnostics: []
+} |
   { sources?: never, client?: never, verify?: never, diagnostics: [Diagnostic] }
 
 export async function checkClient(api: API, revision: string, project: Project, root: string, entry: string,

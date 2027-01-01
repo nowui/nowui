@@ -19,10 +19,20 @@ export type ClientInstallation = {
   projectId: string
   requests: Map<ts.CallExpression, SourceSpan>
   verify?: () => Promise<boolean>
+  // 仅在本次前端核对。既不进入 SourceFacts，也不能用作独立批准。
+  projection?: { map: Mapping, operations: readonly InstalledOperation[] }
 }
 type Mapping = {
+  providerApplicationId: string
+  buildId: string
   candidateId: string
-  operations: readonly { name: string, kind?: string }[]
+  operations: readonly { operationId: string, name: string, kind?: string, input: string[], output: string[] }[]
+}
+type InstalledOperation = {
+  name: string
+  kind: string
+  input: { name: string, kind: string, optional: boolean, nullable: boolean }
+  output: { name: string, kind: string, fields: readonly { name: string, kind: string, nullable: boolean }[] }
 }
 
 // 从实际安装入口核对本包静态依赖闭包。只解析代码，不执行导入或据此认定批准有效。
@@ -69,6 +79,7 @@ async function installedFiles(directory: string, map: Mapping, client?: ClientIn
         !Array.isArray(contract.operations) || contract.operations.length !== map.operations.length ||
         map.operations.some(({ name, kind }, index) => contract.operations[index]?.name !== name ||
           contract.operations[index].kind !== (kind ?? "query"))) return
+      client.projection = { map, operations: contract.operations }
     }
     if (name === "package.json") {
       // 打包可改变空白。仅忽略字符串外的空白，避免重复属性在解析时悄悄覆盖。
