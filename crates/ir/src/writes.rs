@@ -280,10 +280,7 @@ impl ApiPlan {
         provider_id: &str,
         model_id: &str,
     ) -> Option<impl Iterator<Item = (&Operation, ModelWrite<'_>)>> {
-        let model = self
-            .models
-            .iter()
-            .find(|m| m.module_id == provider_id && m.id == model_id)?;
+        let model = self.model_by_id(provider_id, model_id)?;
         Some(self.writes().filter(move |(op, site)| {
             op.provider_id() == model.module_id && site.model_name() == model.name
         }))
