@@ -78,17 +78,18 @@ fn check_imports<'a>(
 impl ApiPlan {
     /// 先查所有操作上的锁参数位置，再核对跨包锁的提供方、声明身份和公开导入。
     pub fn check_service_locks(&self) -> Result<(), (&SourceSpan, &'static str)> {
-        let mut forwarded = false;
+        let mut has_services = false;
         for op in &self.operations {
             if let Some(span) = op.invalid_lock_span() {
                 return Err((span, "参数锁声明、服务转交或删除链的绑定及源码位置不一致"));
             }
-            forwarded |= op.service_calls.first().is_some_and(|s| s.lock.is_some());
+            has_services |= !op.service_calls.is_empty();
         }
-        if !forwarded {
+        if !has_services {
             return Ok(());
         }
 
+        // 普通服务与带锁服务共用永久身份，多个入口只能复用同一个真实声明。
         let assembly = &self.assembly;
         let mut reserved = HashSet::from([&assembly.application.id, &assembly.project.id]);
         reserved.extend(assembly.modules.iter().map(|m| &m.id));

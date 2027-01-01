@@ -210,10 +210,9 @@ fn selected_members(assembly: &Assembly) -> impl Iterator<Item = (&str, &GroupMe
     })
 }
 
-pub fn check_selection(plan: &ApiPlan) -> Result<()> {
+pub fn check_selection(plan: &ApiPlan, ids: &mut HashSet<String>) -> Result<()> {
     let assembly = &plan.assembly;
-    let mut ids = HashSet::new();
-    check_packages(assembly, &mut ids)?;
+    check_packages(assembly, ids)?;
     let modules: HashSet<_> = std::iter::once(&assembly.project)
         .chain(&assembly.modules)
         .map(|m| &m.id)
@@ -224,7 +223,7 @@ pub fn check_selection(plan: &ApiPlan) -> Result<()> {
             return Err(error(&group.span, "操作集合须属于本次装配的模块且含有成员"));
         }
         for member in &group.members {
-            model::register(&mut ids, &member.id, &member.declaration)?;
+            model::register(ids, &member.id, &member.declaration)?;
         }
     }
     let selected: Vec<_> = selected_members(assembly).collect();

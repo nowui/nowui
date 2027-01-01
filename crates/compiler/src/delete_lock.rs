@@ -182,10 +182,6 @@ pub fn check_plan(plan: &ApiPlan, mut ids: HashSet<String>) -> Result<()> {
     if locks.peek().is_none() {
         return Ok(());
     }
-    assembly::check_packages(&plan.assembly, &mut ids)?;
-    for group in &plan.assembly.groups {
-        ids.extend(group.members.iter().map(|m| m.id.clone()));
-    }
     for op in &plan.operations {
         ids.extend(op.service_calls.iter().filter_map(|s| s.service_id.clone()));
     }
