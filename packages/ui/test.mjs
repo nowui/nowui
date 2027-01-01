@@ -26,8 +26,32 @@ test("仅用交付声明推导本端页面、导航及 TSX", () => {
       jsx: "preserve", jsxImportSource: sdk
     }}))
     writeFileSync(join(dir.path, "check.tsx"), `
-import { application, page, navigate, Page, Text, Button, type Element } from "${sdk}"
-import { Text as ForeignText, type Element as ForeignElement } from "@nowui/${other}"
+import { application, page, navigate, Page, Text, Button, type Element, t, type Message } from "${sdk}"
+import { Text as ForeignText, type Element as ForeignElement, type Message as ForeignMessage } from "@nowui/${other}"
+
+declare const messages: {
+  readonly title: Message<"title", void>
+  readonly total: Message<"total", Readonly<{ count: number }>>
+}
+const count = 2
+const caption = <Text>{t(messages.total, { count })}</Text>
+const title = t(messages.title)
+// @ts-expect-error 原字符串不能代替目录成员
+t("title")
+// @ts-expect-error 无参不传空对象
+t(messages.title, {})
+// @ts-expect-error 计数不可缺失
+t(messages.total)
+// @ts-expect-error 计数不接受文本
+t(messages.total, { count: "2" })
+// @ts-expect-error 空值不是计数
+t(messages.total, { count: null })
+const extra = { count, other: "extra" }
+// @ts-expect-error 展开也不能带入额外参数
+t(messages.total, { ...extra })
+declare const wrongTarget: ForeignMessage<"title", void>
+// @ts-expect-error 同名消息不能跨端
+t(wrongTarget)
 
 function Slot<T>(props: { value: T, onChange: (value: T) => void, children: Element }) {
   // @ts-expect-error key 不随业务参数传入
