@@ -245,6 +245,24 @@ test("同版实装的单项公开合同按用途和批准代次读取，撤销�
   }
 })
 
+test("操作交付前重入同一票据失权，外层核准不能恢复旧读取", () => {
+  const views = new Map()
+  consumerIndex(withFiles(), "build", candidate, operations, views)
+  let checks = 0, inner
+  const read = bindView(views.get("read"), candidate, "build", "ai", ticket => ({
+    ticket, signal: new AbortController().signal,
+    current() {
+      const step = ++checks
+      if (step === 3) inner = read()
+      return step !== 4
+    },
+  }))
+  assert.equal(read(), undefined)
+  assert.equal(inner, undefined)
+  assert.equal(read(), undefined)
+  assert.equal(checks, 4)
+})
+
 test("按本次示例票据只交付一个实际调用片段，示例有误仍保留调用位置", () => {
   const header = "# 调用示例\n\n未装配受信宿主时只能检查类型。运行需要与候选绑定的宿主。\n\n"
   const read = 'import { request, read } from "@project/api"\nawait request(read, {})'

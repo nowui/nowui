@@ -61,7 +61,8 @@ export function bindArtifact<B extends { signal: AbortSignal }, A extends unknow
     const active = () => {
       if (!valid) return false
       AbortSignal.prototype.throwIfAborted.call(signal)
-      if (current() !== original) return false
+      // 宿主复核可能同步重入，同一个读取一旦失效，外层也不能交付。
+      if (current() !== original || !valid) return false
       const live = artifactBasis(original)
       return live.signal === signal && isDeepStrictEqual(live.basis, basis)
     }
