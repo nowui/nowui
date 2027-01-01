@@ -37,6 +37,27 @@ impl Approval {
         Ok(())
     }
 
+    /// 宿主从原安装实例取出批准快照和不可复用的代次，不能从新票据或客户端取值。
+    /// 每次 current 都须一起重取现行批准和安装代次，撤销或无法确认时返回 None。
+    /// 在可信时钟下只准备未对外可见的内容。宿主仍须在交付时原子核准该代次。
+    pub fn with_installation<T>(
+        &self,
+        generation: &str,
+        mut current: impl FnMut() -> Option<(Self, String)>,
+        prepare: impl FnOnce() -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let mut verify = || {
+            let approval = current()
+                .filter(|(_, active)| !generation.trim().is_empty() && active == generation)
+                .map(|(approval, _)| approval);
+            self.check(approval, SystemTime::now())
+        };
+        verify()?;
+        let result = prepare()?;
+        verify()?;
+        Ok(result)
+    }
+
     fn scope(&self, bytes: &[u8]) -> Result<Scope, Failure> {
         if self.scope_sha256 != <[u8; 32]>::from(Sha256::digest(bytes)) {
             return Err(Failure::configuration("批准范围原件摘要不符"));
@@ -76,9 +97,8 @@ mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
 
-    #[test]
-    fn unchanged_revision_requires_the_same_live_approval() {
-        let expected = Approval {
+    fn approval() -> Approval {
+        Approval {
             provider_application_id: "provider".into(),
             authentication_domain: "domain".into(),
             environment: "environment".into(),
@@ -89,7 +109,50 @@ mod tests {
             revision: "1".into(),
             valid_from: UNIX_EPOCH + Duration::from_secs(1),
             expires_at: UNIX_EPOCH + Duration::from_secs(2),
-        };
+        }
+    }
+
+    #[test]
+    fn old_installation_cannot_use_a_new_approval_or_generation() {
+        let mut original = approval();
+        original.expires_at = SystemTime::now() + Duration::from_secs(600);
+        let mut reissued = original.clone();
+        reissued.revision = "2".into();
+        let active = Some((original.clone(), "first".to_owned()));
+        let replacement = Some((reissued.clone(), "second".to_owned()));
+        for invalid in [
+            None,
+            Some((original.clone(), "second".into())),
+            Some((reissued.clone(), "first".into())),
+            replacement.clone(),
+        ] {
+            assert!(
+                original
+                    .with_installation::<()>(
+                        "first",
+                        || invalid.clone(),
+                        || unreachable!("旧绑定不得开始准备内容")
+                    )
+                    .is_err()
+            );
+            let mut snapshots = [active.clone(), invalid].into_iter();
+            assert!(
+                original
+                    .with_installation("first", || snapshots.next().unwrap(), || Ok(()))
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            reissued
+                .with_installation("second", || replacement.clone(), || Ok(42))
+                .unwrap(),
+            42
+        );
+    }
+
+    #[test]
+    fn unchanged_revision_requires_the_same_live_approval() {
+        let expected = approval();
         let start = expected.valid_from;
         assert!(expected.check(Some(expected.clone()), start).is_ok());
         assert!(expected.check(Some(expected.clone()), UNIX_EPOCH).is_err());
