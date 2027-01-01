@@ -1,3 +1,4 @@
+#if os(macOS)
 import CNowUI
 
 /// 本窗两个端点均在主线程串行使用。交接的字节没有页面准入能力。
@@ -102,3 +103,4 @@ final class Channel {
         }
     }
 }
+#endif

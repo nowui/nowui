@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import CNowUI
 import Testing
@@ -77,3 +78,4 @@ func installationFields() {
     #expect(record(1, 32, id.uppercased()) == nil)
     #expect(record(1, 32, String(id.dropFirst())) == nil)
 }
+#endif
