@@ -9,8 +9,13 @@ function boundary(text, offset) {
 export function sourceEditor(field, signal, selection, form) {
   let snapshot, revision, finish
 
+  function bound() {
+    return field.editor === editor && revision === field.revision && !signal.aborted
+  }
+
   function current() {
-    if (field.editor === editor && !signal.aborted && revision === field.revision && form.active()) return snapshot
+    // 核权期间可能回填同一字段，甚至已经换了编辑器。
+    if (bound() && form.active() && bound()) return snapshot
   }
 
   function cancel() {

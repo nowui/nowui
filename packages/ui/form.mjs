@@ -46,15 +46,20 @@ export function formDraft(initial, host) {
 
   // 临时文字留在原生编辑器。选词回车、取消和旧编辑器的迟到确认都不提交。
   function compose(name, owner) {
-    if (!active(owner) || composition || typeof fields.get(name)?.value !== "string") return
-    const token = { name }
+    const field = fields.get(name)
+    const before = field?.revision
+    if (typeof field?.value !== "string" || !active(owner) || composition || field.revision !== before) return
+    const token = { name, revision: Symbol() }
     composition = token
-    revision = Symbol()
-    fields.get(name).revision = revision
+    revision = token.revision
+    field.revision = revision
     return text => {
       if (composition !== token || text !== undefined && typeof text !== "string") return false
       composition = undefined
-      return text === undefined || active(owner) && change(name, text, true)
+      if (text === undefined) return true
+      const editor = field.editor
+      if (!active(owner) || field.editor !== editor || field.revision !== token.revision) return false
+      return change(name, text, true)
     }
   }
 

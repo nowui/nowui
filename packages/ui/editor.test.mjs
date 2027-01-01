@@ -135,3 +135,32 @@ test("宿主复核资格时同步切页，旧编辑器不能提交或占住新�
   assert.equal(bind().current().text, "")
   window.stop()
 })
+
+test("核权时同字段回填或重绑，旧事件不能覆盖新值或代它提交", async () => {
+  let duringCheck
+  const display = new AbortController().signal
+  const draft = formDraft({ text: "" }, {
+    signal: display,
+    current() {
+      const run = duringCheck
+      duringCheck = undefined
+      run?.()
+      return true
+    },
+    changed: assert.fail, confirm: assert.fail
+  })
+  const bind = () => draft.editor("text", display, caret)
+  const first = bind()
+  const before = first.current()
+  const fill = draft.watch(["text"])
+  duringCheck = () => assert(fill.fill("text", "新值"))
+  assert(!await first.enter(before, false))
+  const second = bind()
+  assert.equal(second.current().text, "新值")
+  assert(second.update(second.current(), { ...caret, text: "拼", composition: "composing" }))
+  const composing = second.current()
+  let replacement
+  duringCheck = () => { duringCheck = () => { replacement = bind() } }
+  assert(!second.update(composing, { ...caret, text: "旧值" }))
+  assert.equal(replacement.current().text, "新值")
+})
