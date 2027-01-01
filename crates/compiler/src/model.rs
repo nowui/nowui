@@ -104,8 +104,16 @@ fn check_values(model: &Model, field: &Field) -> Result<()> {
         Some(FieldDefault::Integer(_)) if field.kind == FieldKind::Integer => {}
         _ => return Err(error(&field.span, "创建默认值与字段类型或可空性不符")),
     }
-    if field.max_length.is_some() && field.kind != FieldKind::Text {
-        return Err(error(&field.span, "只有文本字段可以声明长度上限"));
+    match (field.kind, field.max_length) {
+        (FieldKind::Text, Some(1..=4096)) => {}
+        (FieldKind::Text, _) => {
+            return Err(error(
+                &field.span,
+                "文本字段须声明 1 至 4096 字符的长度上限",
+            ));
+        }
+        (_, Some(_)) => return Err(error(&field.span, "只有文本字段可以声明长度上限")),
+        (_, None) => {}
     }
     if field.references.is_some() && field.kind != FieldKind::Reference {
         return Err(error(&field.span, "只有外键可以指定关联模型"));
@@ -190,13 +198,16 @@ pub fn check_plan(plan: &ApiPlan) -> Result<HashSet<String>> {
         if physical_name(&model.name, &model.span)? != model.table || !tables.insert(&model.table) {
             return Err(error(&model.span, "已选模型的物理表映射不一致或重复"));
         }
-        let mut names = HashSet::new();
+        let mut columns = HashSet::new();
         for field in &model.fields {
             if !field.kind.is_system() {
                 register(&mut ids, &field.id, &field.span)?;
             }
-            if !names.insert(&field.name) {
-                return Err(error(&field.span, "同一模型的字段名重复"));
+            if physical_name(&field.name, &field.span)? != field.column {
+                return Err(error(&field.span, "字段名与物理列映射不一致"));
+            }
+            if !columns.insert(&field.column) {
+                return Err(error(&field.span, "同一模型的物理列名重复"));
             }
             if field.kind == FieldKind::Reference
                 && !field
@@ -318,12 +329,6 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
         let mut fields = Vec::with_capacity(model.fields.len() + SYSTEM_FIELDS.len());
         for field in &model.fields {
             let column = physical_name(&field.name, &field.span)?;
-            if field.max_length.is_some_and(|max| max > 4096) {
-                return Err(error(
-                    &field.span,
-                    "当前执行目标最多支持 4096 字符的文本字段",
-                ));
-            }
             if !columns.insert(column.clone()) {
                 return Err(error(
                     &field.span,
