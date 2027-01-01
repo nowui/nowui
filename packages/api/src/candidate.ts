@@ -3,6 +3,7 @@ import type { CalendarKind } from "./calendar.js"
 import type { Column, CursorPage, CursorResult, Field, Filter, Input, Output, Page } from "./client.js"
 import { commandErrors, isDeclaredError } from "./error-codes.js"
 import { maxBytes, parseBody } from "./json.js"
+import type { CreateInput, CreateOutput, CreateRows } from "./creation.js"
 import type { Batch, CommandInput, Result } from "./submit.js"
 import { validHistory, type Installation, type ReceiptType, type ServiceHistory } from "./receipt.js"
 import { integer, isText, queryErrors } from "./wire.js"
@@ -254,6 +255,49 @@ function outputOf(value: unknown, input: Input): Output {
   const maxItems = integer(value.maxItems, "maxItems", 1, 100)
   if (input.kind === "uuidArray") check(maxItems === input.maxItems, "键集和列表上限不符")
   return { kind, name, maxItems, fields }
+}
+
+function creationRows(value: Record<string, unknown>, minimum: number): CreateRows {
+  const maxItems = integer(value.maxItems, "maxItems", 1, 100)
+  const minItems = integer(value.minItems, "minItems", minimum, maxItems)
+  check(Array.isArray(value.fields) && value.fields.length >= 1 && value.fields.length <= 32, "创建字段数无效")
+  const fields = value.fields.map(raw => {
+    object(raw)
+    const { optional, ...rule } = raw
+    const field = fieldOf(rule)
+    check(typeof optional === "boolean", "创建字段缺少可选性")
+    if (field.kind === "boolean") return { ...field, kind: field.kind, optional }
+    check(field.kind === "text" || field.kind === "integer", "不支持此创建字段")
+    return { ...field, optional }
+  })
+  checkFields(fields)
+  return { name: nameOf(value.name), minItems, maxItems, fields }
+}
+
+// 仅核对公开形状。独立核对资格和存储版本由受信装配另验。
+export function creationContract(value: unknown, result: unknown): { input: CreateInput, output: CreateOutput } {
+  object(value)
+  exact(value, "kind", "name", "minItems", "maxItems", "maxTotalItems", "fields", "child")
+  check(value.kind === "batchCreate" && value.maxTotalItems === 100, "创建类型或总量上限不符")
+  const parent = creationRows(value, 1)
+  object(value.child)
+  exact(value.child, "name", "minItems", "maxItems", "fields")
+  const child = creationRows(value.child, 0)
+  check(!parent.fields.some(field => field.name === child.name), "父项字段与子数组重名")
+  check(parent.minItems * (1 + child.minItems) <= value.maxTotalItems, "创建最少项数超出总量")
+  object(result)
+  exact(result, "kind", "name", "maxItems", "fields")
+  const maxItems = parent.maxItems
+  check(result.maxItems === maxItems, "创建结果上限须与父项一致")
+  check(result.kind === "list" && Array.isArray(result.fields) && result.fields.length === 1,
+    "创建结果只允许一个父项主键")
+  const field = fieldOf(result.fields[0])
+  check(field.kind === "uuid" && !field.nullable, "创建结果需要非空主键")
+  return {
+    input: { kind: "batchCreate", ...parent, maxTotalItems: value.maxTotalItems, child },
+    output: { kind: "list", name: nameOf(result.name), maxItems,
+      fields: [{ name: field.name, kind: "uuid", nullable: false }] }
+  }
 }
 
 function batchOf(value: unknown, branch = false): Batch {
