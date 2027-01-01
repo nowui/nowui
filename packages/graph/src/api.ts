@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
+import { authentication, type Authentication } from "./authentication.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { checkCollectionCapacities } from "./collection.js"
 import { saveConsumers } from "./collection-save.js"
@@ -58,6 +59,7 @@ type ModelEntry = ReturnType<typeof model> & {
 const missingSites = ["declarationSpan", "responseSpan", "bindingSpan", "testSpan", "failSpan"] as const
 
 type Site =
+  | { role: "operation" | "execute" | "access" | "parameter" | "argument"; operation: Authentication["origin"] }
   | AssemblySite
   | WriteSite
   | { role: "application"; id: string; span: SourceSpan }
@@ -108,6 +110,12 @@ type ApiResult =
       inputSites?: FieldSite[]; localSites?: FieldSite[]; orderSites?: FieldSite[]
       projectionSites?: FieldSite[]; aggregateSites?: FieldSite[]
       preconditionSites?: FieldSite[]; lockSites?: LockSite[]; resultSites?: FieldSite[]; protection: Verification })
+  | (Page & Authentication & {
+      kind: "operation"
+      membership: Membership
+      execution: { kind: "gap"; reason: string }
+      protection: { kind: "gap"; reason: string }
+    })
   | (Page & Operation & {
       kind: "operation"
       membership: Membership
@@ -128,6 +136,7 @@ export class ApiGraph {
   readonly #fields = new Map<string, FieldOrigin>()
   readonly #models = new Map<string, ModelEntry>()
   readonly #dependencies = new Map<string, ReturnType<typeof model>[]>()
+  readonly #authentication = new Map<string, Authentication>()
   readonly #operations = new Map<string, Operation>()
   readonly #locks = new Map<string, LockSite[]>()
   readonly #deleteLocks: ReturnType<typeof deleteLockScope>
@@ -208,15 +217,42 @@ export class ApiGraph {
     // 按应用选用顺序核对根操作，同组保持成员声明顺序。
     const selected = [...this.#assembly.members.values()].filter(m => m.group.selectedAt)
       .sort((a, b) => a.group.selectedAt!.start - b.group.selectedAt!.start)
-    for (const raw of list(data.operations)) {
-      const data = record(raw)
+    const operations = list(data.operations).map(record)
+    // 短信登录没有模型列，也必须排除普通轨迹、候选和迁移证据。
+    if (operations.some(op => record(op.action).kind === "authentication")) this.#sensitive = true
+    for (const [index, data] of operations.entries()) {
+      if (record(data.action).kind === "authentication") {
+        const module = required(this.#assembly.modules.get(text(data.moduleId)))
+        if (module.owner.id === application.id || module.owner.id === this.#assembly.context.project.id) {
+          throw new Error("认证操作须由应用选用的模块声明")
+        }
+        const auth = authentication(data, this.#fields, module.owner.manifest)
+        const op = auth.origin
+        checkSelection(selected[index], op)
+        this.#authentication.set(op.id, auth)
+        this.#bind({ role: "operation", operation: op }, op.span)
+        this.#bind({ role: "execute", operation: op }, op.execute)
+        this.#bind({ role: "access", operation: op }, op.accessSpan)
+        this.#bind({ role: "parameter", operation: op }, op.parameterSpan)
+        this.#bind({ role: "argument", operation: op }, op.inputSpan)
+        for (const use of auth.uses) {
+          const site: FieldSite = { role: "authentication", operation: op, use }
+          const field = use.field
+          if (field) {
+            const owner = required(this.#models.get(field.modelId))
+            required(owner.details.get(field.id)).items.push(site)
+          }
+          this.#bind(site, use.span, use.sourceSpan, use.inputConstraint?.span, field?.span, field?.sensitive?.span)
+        }
+        continue
+      }
       const calls = serviceCalls(data.serviceCalls)
       // 授权和执行记录仍属于根操作，模型由实际读写它的包提供。
       const modelModuleId = calls.at(-1)?.moduleId ?? text(data.moduleId)
       const models = required(byModule.get(modelModuleId))
       const entry: Operation = operation(data, models, calls)
       const op = entry.origin
-      checkSelection(selected[this.#operations.size], op)
+      checkSelection(selected[index], op)
       if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
       if (calls.length) {
         if (op.kind === "query") throw new Error("分页须由根操作直接执行")
@@ -472,7 +508,7 @@ export class ApiGraph {
         }
       }
     }
-    if (selected.length !== this.#operations.size) throw new Error("已选用的操作缺少执行计划")
+    if (selected.length !== operations.length) throw new Error("已选用的操作缺少执行计划")
     const serviceNames = new Set<string>()
     for (const [id, sites] of this.#assembly.callers) {
       register(id)
@@ -500,7 +536,7 @@ export class ApiGraph {
       this.#bind(site, site.model.span, site.operation.span, site.span, site.execute, site.branch?.span, ...calls)
     }
     if (this.#sensitive) {
-      checkSensitiveSites(this.#assembly, this.#models.values(), this.#operations.values())
+      checkSensitiveSites(this.#assembly, this.#models.values(), this.#operations.values(), this.#authentication.values())
       if (candidateCheck !== undefined) throw new Error("受保护计划不支持客户端候选")
       // 即使两个字段类型和规则相同，改换投影来源也不能沿用原编译构建。
       const id = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
@@ -766,8 +802,9 @@ export class ApiGraph {
         const projectionSites = uses.filter(site => site.use.masked || site.use.join?.projection)
         const aggregateSites = ordinary.filter(site => site.use.role === "aggregate")
         const preconditionSites = ordinary.filter(site => isPrecondition(site.use))
-        const inputSites = ordinary.filter(site => site.use.role !== "order" && site.use.role !== "aggregate" &&
+        const inputSites: FieldSite[] = ordinary.filter(site => site.use.role !== "order" && site.use.role !== "aggregate" &&
           !isPrecondition(site.use) && !site.use.masked && !site.use.join?.projection)
+        for (const site of sites) if (site.role === "authentication") inputSites.push(site)
         return { kind: "model" as const, origin: entry.origin,
           ...(!details && {
             writeSites: part.items.filter(item => "role" in item && item.role === "writeTarget"),
@@ -826,6 +863,13 @@ export class ApiGraph {
       if (!membership) return { kind: "gap" as const, reason: "operation-not-found" }
       if (!membership.group.selectedAt) {
         return { kind: "declaration" as const, membership, execution: { kind: "gap" as const, reason: "not-selected" } }
+      }
+      const auth = this.#authentication.get(root.operationId)
+      if (auth) {
+        const part = page(auth.uses, root.offset, [revision, buildId, "authentication", root.operationId])
+        if (!part) return stale
+        return { kind: "operation", membership, origin: auth.origin, uses: part.items,
+          execution: staticOnly, protection: staticOnly, ...part.next }
       }
       const entry = required(this.#operations.get(root.operationId))
       if ("sampleId" in root) {

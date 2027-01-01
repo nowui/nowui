@@ -289,3 +289,87 @@ test("受保护装配只交付包内定位，不转发导入、别名和运行�
     a => a.imports[1].specifier = "../../" + marker + ".js",
   ]) assert.throws(() => build(edit), error => /清单|导入|模块/.test(error.message) && !error.message.includes(marker))
 })
+
+function authPlan(kind, edit = () => {}) {
+  const data = plan()
+  const op = data.operations[0]
+  const [, account, phone] = data.models[0].fields
+  delete account.sensitive
+  const column = (field, start, end) => ({ fieldId: field.id, span: span(start, end),
+    field: { model: data.models[0].name, field: field.name, via: null, span: span(start + 18) } })
+  const sdk = start => ({ span: span(start, start + 39), sourceSpan: span(start + 8, start + 39) })
+  const intent = { kind }
+  if (kind === "loginWithPassword") {
+    intent.userAccount = column(account, 60, 79)
+    intent.password = sdk(80)
+  } else if (kind === "sendLoginCode") {
+    intent.phone = column(phone, 60, 110)
+    intent.inputConstraint = { fieldId: phone.id, sourceSpan: span(78), span: span(86, 105), nullable: false }
+    intent.verificationId = sdk(120)
+  } else {
+    intent.verificationId = sdk(60)
+    intent.code = sdk(100)
+    data.models = []
+  }
+  op.span = span(180)
+  data.assembly.groups[0].members[0].declaration = op.span
+  op.execute = span(230, 230 + kind.length)
+  op.action = { kind: "authentication", access: "public", accessSpan: span(190, 198),
+    parameterSpan: span(215, 220), inputSpan: span(250, 255), intent }
+  edit(op.action, data)
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  return data
+}
+
+test("认证意图只按同版根声明和实际来源反查，发码输出与登录输入分别定位", () => {
+  for (const kind of ["loginWithPassword", "sendLoginCode", "loginWithSms"]) {
+    const data = authPlan(kind)
+    const graph = new ApiGraph(data)
+    const { revision, buildId } = data
+    const { id: operationId, action, execute } = data.operations[0]
+    function* unavailable() { assert.fail("认证声明不得读取普通执行或核验记录") }
+    const query = root => graph.query({ revision, buildId, roots: [root] },
+      unavailable(), unavailable(), unavailable()).results[0]
+    const op = query({ operationId, traceId: "unverified" })
+    assert.equal(op.origin.intent, kind)
+    assert.equal(op.execution.reason, "sensitive-static-only")
+    assert.equal(op.protection.reason, "sensitive-static-only")
+    assert.equal(query({ operationId, sampleId: "sample", verificationId: "report" }).reason, "sensitive-static-only")
+    assert.throws(() => new ApiGraph(data, {}), /受保护计划/)
+    for (const span of [action.accessSpan, action.parameterSpan, action.inputSpan, execute]) {
+      assert.ok(query({ span }).sites.some(s => s.operation?.id === operationId))
+    }
+    assert.equal(op.uses.length, 2)
+    for (const use of op.uses) {
+      for (const span of [use.span, use.sourceSpan, use.inputConstraint?.span].filter(Boolean)) {
+        assert.ok(query({ span }).sites.some(s => s.operation?.id === operationId && s.use?.role === use.role))
+      }
+      if (use.field) {
+        const field = query({ modelId: use.field.modelId, fieldId: use.field.id })
+        assert.deepEqual(field.inputSites.map(s => s.use), [use])
+      }
+      if (use.role === "verificationId") assert.equal(use.direction, kind === "sendLoginCode" ? "output" : "input")
+    }
+  }
+})
+
+test("认证拒绝错列、异常位置、额外输入及普通命令的提交证据", () => {
+  const reject = (edit, reason) => assert.throws(() => new ApiGraph(authPlan("sendLoginCode", edit)), reason)
+  reject(a => a.intent.kind = "other", /具名能力/)
+  reject(a => a.intent.verificationId.extra = true, /额外字段/)
+  reject(a => a.recovery = null, /额外字段/)
+  reject(a => a.inputSpan.end++, /原实参/)
+  reject(a => a.accessSpan = a.parameterSpan, /原实参/)
+  reject(a => a.intent.phone.field.via = "other", /真实文本列/)
+  reject((a, d) => a.intent.phone.fieldId = d.models[0].fields[1].id, /真实文本列/)
+  reject(a => a.intent.inputConstraint.maxLength = 8, /排除空值/)
+  reject(a => a.intent.verificationId.span.file = "/outside.ts", /对应模块/)
+  reject(a => a.intent.verificationId.span.start = 90, /声明位置重叠/)
+  const data = authPlan("loginWithSms", (_, d) => {
+    d.assembly.groups[0].selectedAt = null
+    d.operations = []
+  })
+  const operationId = data.assembly.groups[0].members[0].id
+  const answer = new ApiGraph(data).query({ revision: data.revision, buildId: data.buildId, roots: [{ operationId }] })
+  assert.equal(answer.results[0].execution.reason, "not-selected")
+})

@@ -1,4 +1,5 @@
 import type { Declaration, SourceSpan } from "@nowui/compiler"
+import type { AuthenticationSite } from "./authentication.js"
 import { serviceCalls, type ServiceCall } from "./assembly.js"
 import { count, flag, list, location, publicName, record, text } from "./evidence.js"
 import { missingResult } from "./error-codes.js"
@@ -44,6 +45,7 @@ export interface EnumValue {
 export type Lock = ReturnType<typeof deleteLock> | ReturnType<typeof collectionSave>["lock"]
 
 export type FieldSite =
+  | AuthenticationSite
   | { role: "use"; operation: OperationOrigin; use: ApiUse }
   | { role: "lockCandidate"; operation: OperationOrigin; lock: Lock; service?: ServiceCall }
   | { role: "systemWrite"; operation: OperationOrigin; write: SystemWrite }
@@ -335,6 +337,9 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   calls = serviceCalls(value.serviceCalls)) {
   const action = record(value.action)
   const kind = action.kind
+  if ("intent" in action || "access" in action || "accessSpan" in action || "parameterSpan" in action) {
+    throw new Error("普通操作不能携带认证入口或意图")
+  }
   const service = calls.at(-1)?.declaration
   if ("protectedInputs" in action && kind !== "command" && kind !== "query") {
     throw new Error("受保护输入只支持根集合更新和精确分页筛选")
