@@ -19,7 +19,7 @@ import { migrationEvidence, switchEvidence, type MigrationEvidence, type SwitchE
 import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type FieldSite,
   type OperationOrigin } from "./operation.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
-import { checkSensitiveSites } from "./sensitive.js"
+import { checkProjectionEnd, checkSensitiveSites } from "./sensitive.js"
 import { systemWrites, type SystemWrite } from "./system-fields.js"
 import { collectRecords, execution } from "./trace.js"
 import { selectedWrites, type WriteSite } from "./write-sites.js"
@@ -401,6 +401,8 @@ export class ApiGraph {
         if (use.field.kind === "reference" && use.field.nullable) {
           throw new Error("可空外键当前只支持通过 Field.via 关联展示")
         }
+        if ((op.kind === "query" || op.kind === "boundedQuery") && !use.join &&
+          (use.role === "read" || use.role === "masked")) checkProjectionEnd(use)
         const result = use.resultName ? entry.result : undefined
         if (use.role === "filter" && !result) use.conditionIndex = conditionIndex++
         const site: FieldSite = { role: "use", operation: op, use }

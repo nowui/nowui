@@ -13,7 +13,7 @@ import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec }
 import { keyGroups, uniqueBound, type KeyGroup } from "./keys.js"
 import { ordered, spanKey } from "./locations.js"
 import { checkOrder } from "./order.js"
-import { checkProjectionEnd, maskedProjection, protectedInputs, sensitiveSource } from "./sensitive.js"
+import { maskedProjection, protectedInputs, sensitiveSource } from "./sensitive.js"
 import { systemFields, type SystemWrite } from "./system-fields.js"
 
 export interface FieldOrigin extends Declaration {
@@ -453,7 +453,6 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
         use.role = "masked"
         use.permission = "masked"
       }
-      if (!use.join) checkProjectionEnd(use)
       use.output = text(item.name)
     }
     if (role === "filter") pageFilter(use, item)
