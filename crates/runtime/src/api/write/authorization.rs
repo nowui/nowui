@@ -1,11 +1,14 @@
-//! 受信宿主的逐项更新裁决。只返回本次核对的依据，不签发写入凭证。
-use super::{Command, Error, Grant, Result, Trace, Update, allow, decimal, input, model};
+//! 受信宿主的逐项更新裁决。离线检查不签发写入凭证，受控写入单独核验资格。
+mod controlled;
+pub use controlled::{ControlledUpdate, LocalSource};
+
+use super::{Command, Error, Grant, Groups, Result, Trace, Update, allow, decimal, input, model};
 use crate::{
     api::{MAX_REQUEST_BYTES, setup},
     security::authentication::Scope,
 };
 use nowui_ir::{AccessMode, Action, ApiPlan, FieldKind, Operation};
-use std::{collections::HashSet, time::SystemTime};
+use std::{collections::BTreeMap, time::SystemTime};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,7 +81,7 @@ pub struct BoundUpdate<'a, A> {
     build_id: &'a str,
 }
 
-impl<'a, A: Authority> BoundUpdate<'a, A> {
+impl<'a, A> BoundUpdate<'a, A> {
     /// root 由宿主独立批准。这里只复用结构检查，不经普通 API 装载或建连。
     pub fn bind(plan: &'a mut ApiPlan, root: Root, authority: A) -> Result<Self> {
         plan.verify_build_id().map_err(|_| Error::Plan)?;
@@ -129,8 +132,22 @@ impl<'a, A: Authority> BoundUpdate<'a, A> {
         })
     }
 
-    pub fn evaluate(&self, request: A::Request, body: &str) -> Result<Decision> {
+    pub fn evaluate(&self, request: A::Request, body: &str) -> Result<Decision>
+    where
+        A: Authority,
+    {
         let proof = self.authority.verify(request).ok_or(Error::Forbidden)?;
+        self.check_proof(&proof)?;
+        let snapshot = self
+            .authority
+            .current(self.root, proof.context.principal)
+            .ok_or(Error::Forbidden)?;
+        let mut trace = Trace::start(self.build_id, &self.op.id);
+        self.prepare(&proof, &snapshot, body, &mut trace)
+            .map(|(decision, _)| decision)
+    }
+
+    fn check_proof(&self, proof: &Verified) -> Result<()> {
         let context = proof.context;
         let mode = self.op.access.as_ref().map(|a| a.mode);
         if context.root != self.root
@@ -139,17 +156,24 @@ impl<'a, A: Authority> BoundUpdate<'a, A> {
         {
             return Err(Error::Forbidden);
         }
-        let snapshot = self
-            .authority
-            .current(self.root, context.principal)
-            .ok_or(Error::Forbidden)?;
+        Ok(())
+    }
+
+    fn eligible<'s>(
+        &self,
+        proof: &Verified,
+        snapshot: &'s Snapshot,
+    ) -> Result<BTreeMap<Uuid, (&'s Path, &'s std::collections::BTreeSet<Uuid>)>> {
+        let context = proof.context;
+        let mode = self.op.access.as_ref().map(|a| a.mode);
         let now = SystemTime::now();
         let expiry = proof.expires_at.min(snapshot.current.expires_at);
         if snapshot.current.context != context || expiry <= now {
             return Err(Error::Forbidden);
         }
-        let mut ids = HashSet::new();
-        let mut eligible = Vec::new();
+
+        let mut ids = std::collections::HashSet::new();
+        let mut eligible = BTreeMap::new();
         for path in &snapshot.paths {
             if path.id.is_nil() || !ids.insert(path.id) {
                 return Err(Error::Forbidden);
@@ -161,54 +185,64 @@ impl<'a, A: Authority> BoundUpdate<'a, A> {
                 && self.update.check_filters(&path.grant).is_ok()
                 && let Ok(keys) = path.grant.keys(self.update.model)
             {
-                eligible.push((path, keys));
+                eligible.insert(path.id, (path, keys));
             }
         }
         if eligible.is_empty() {
             return Err(Error::Forbidden);
         }
-        // 排序一次，后续逐列只淘汰候选，避免按授予次数展开同一输入。
-        eligible.sort_unstable_by_key(|(path, _)| path.id);
+        Ok(eligible)
+    }
+
+    fn prepare(
+        &self,
+        proof: &Verified,
+        snapshot: &Snapshot,
+        body: &str,
+        trace: &mut Trace,
+    ) -> Result<(Decision, Groups)> {
+        let context = proof.context;
+        let expiry = proof.expires_at.min(snapshot.current.expires_at);
+        let eligible = self.eligible(proof, snapshot)?;
         if body.len() > self.max_bytes {
             return Err(Error::Limit);
         }
-        let mut trace = Trace::start(self.build_id, &self.op.id);
-        let batch = input::split(&self.op.action, body, &mut trace)?;
+        let batch = input::split(&self.op.action, body, trace)?;
         let mut selected = Vec::with_capacity(batch.rows.len());
         let mut candidates = Vec::new();
-        let (groups, _) = self.update.group_changes(
-            self.command,
-            &batch.rows,
-            &mut trace,
-            |index, key, column| {
-                if let Some(column) = column {
-                    candidates.retain(|path: &&Path| {
-                        allow(&path.grant.write, self.update.model, column).is_ok()
-                    });
-                    selected[index] = *candidates.first().ok_or(Error::Forbidden)?;
-                } else {
-                    candidates.clear();
-                    candidates.extend(
-                        eligible
-                            .iter()
-                            .filter(|(_, keys)| keys.contains(&key))
-                            .map(|(path, _)| *path),
-                    );
-                    selected.push(*candidates.first().ok_or(Error::Forbidden)?);
-                }
-                Ok(())
-            },
-        )?;
+        let (groups, _) =
+            self.update
+                .group_changes(self.command, &batch.rows, trace, |index, key, column| {
+                    if let Some(column) = column {
+                        candidates.retain(|path: &&Path| {
+                            allow(&path.grant.write, self.update.model, column).is_ok()
+                        });
+                        selected[index] = *candidates.first().ok_or(Error::Forbidden)?;
+                    } else {
+                        candidates.clear();
+                        candidates.extend(
+                            eligible
+                                .values()
+                                .filter(|(_, keys)| keys.contains(&key))
+                                .map(|(path, _)| *path),
+                        );
+                        selected.push(*candidates.first().ok_or(Error::Forbidden)?);
+                    }
+                    Ok(())
+                })?;
         let end = SystemTime::now();
         if end >= expiry || selected.iter().any(|path| path.expires_at <= end) {
             return Err(Error::Forbidden);
         }
         let paths = selected.into_iter().map(|path| path.id).collect();
-        Ok(Decision {
-            paths,
-            group_count: groups.len(),
-            revision: context.revision,
-        })
+        Ok((
+            Decision {
+                paths,
+                group_count: groups.len(),
+                revision: context.revision,
+            },
+            groups,
+        ))
     }
 }
 

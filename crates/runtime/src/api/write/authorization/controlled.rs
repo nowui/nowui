@@ -1,0 +1,416 @@
+//! 仅限单一进程内的权威来源。所有撤权、任职及资源变化都必须经同一来源排序。
+//! 不能用远端缓存、可独立变更的来源或同一授权的多个副本作为提交保护。
+use super::{Authority, BoundUpdate, Error, Groups, Result, Root, Trace, Update, Verified, allow};
+use crate::Rejection;
+use crate::api::{
+    Api, Database, Outcome, Report,
+    db::{Bindings, BoundSql},
+    trace::Statement,
+};
+use nowui_ir::{ApiPlan, quote_identifier as quote};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, SystemTime},
+};
+use tokio::sync::{RwLock, RwLockReadGuard};
+use tokio_postgres::{Transaction, types::Type};
+use uuid::Uuid;
+
+/// 按实际授权范围共享。并发写入可共享最终检查，撤权须独占。
+pub struct LocalSource<A> {
+    state: RwLock<Option<(Uuid, A)>>,
+    uncertain: AtomicBool,
+}
+
+impl<A> LocalSource<A> {
+    pub fn new(authority: A) -> Self {
+        Self {
+            state: RwLock::new(Some((Uuid::new_v4(), authority))),
+            uncertain: AtomicBool::new(false),
+        }
+    }
+
+    async fn current(&self, expected: Option<Uuid>) -> Result<RwLockReadGuard<'_, (Uuid, A)>> {
+        let guard = self.state.read().await;
+        if self.uncertain.load(Ordering::Acquire) {
+            return Err(Error::Protection);
+        }
+        let active =
+            RwLockReadGuard::try_map(guard, Option::as_ref).map_err(|_| Error::Forbidden)?;
+        if expected.is_some_and(|generation| generation != active.0) {
+            return Err(Error::Forbidden);
+        }
+        Ok(active)
+    }
+
+    /// 换代、改派和重授都须使用新修订。回调失败或中断时不恢复旧资格。
+    pub async fn change(&self, change: impl FnOnce(A) -> Option<A>) -> Result<()> {
+        let mut state = self.state.write().await;
+        if self.uncertain.load(Ordering::Acquire) {
+            return Err(Error::CommitUnknown);
+        }
+        let (_, previous) = state.take().ok_or(Error::Forbidden)?;
+        // 即使宿主交回相同名称与内容，已进入排队的请求也不能跨换代继续。
+        *state = change(previous).map(|next| (Uuid::new_v4(), next));
+        Ok(())
+    }
+
+    pub async fn revoke(&self) -> Result<()> {
+        self.change(|_| None).await
+    }
+}
+
+// 从发出 COMMIT 到收到确认之间取消或断线，不能让撤权方误认旧写已经结束。
+struct Commit<'a> {
+    uncertain: &'a AtomicBool,
+    confirmed: bool,
+}
+impl Drop for Commit<'_> {
+    fn drop(&mut self) {
+        if !self.confirmed {
+            self.uncertain.store(true, Ordering::Release);
+        }
+    }
+}
+
+pub struct ControlledUpdate<'a, A> {
+    api: Api,
+    bound: BoundUpdate<'a, ()>,
+    source: &'a LocalSource<A>,
+}
+
+struct Target {
+    index: usize,
+    key: Uuid,
+    version: i64,
+    path: Uuid,
+    mask: Vec<usize>,
+}
+
+impl Update<'_> {
+    fn lock_rows(&self, targets: &[Target]) -> BoundSql {
+        let mut args = Bindings::default();
+        let keys = args.push_array(targets.iter().map(|t| t.key).collect(), Type::UUID_ARRAY);
+        let versions = args.push_array(
+            targets.iter().map(|t| t.version).collect(),
+            Type::INT8_ARRAY,
+        );
+        let (state, indexes) = self.state_predicate(&mut args);
+        let key = quote(&self.key.column);
+        let version = quote(&self.version.column);
+        let sql = format!(
+            "SELECT t.{key} FROM {} AS t JOIN unnest({keys},{versions}) AS s(k,v)
+            ON t.{key}=s.k AND t.{version}=s.v{state} ORDER BY t.{key} FOR UPDATE OF t",
+            quote(&self.model.table)
+        );
+        let mut columns = vec![self.key.name.clone(), self.version.name.clone()];
+        if let Some((state, _)) = self.precondition {
+            columns.push(state.name.clone())
+        }
+        let mut statement = Statement::write(
+            "updateLock",
+            columns,
+            targets.iter().map(|t| t.index).collect(),
+            &args,
+        );
+        statement.condition_indexes = indexes;
+        BoundSql {
+            sql,
+            args,
+            statement,
+        }
+    }
+}
+
+async fn lock(
+    tx: &Transaction<'_>,
+    query: BoundSql,
+    targets: &[Target],
+    trace: &mut Trace,
+) -> Result<bool> {
+    trace.record(query.statement);
+    trace.driver_call_count += 1;
+    let rows = tx.query_typed(&query.sql, &query.args.params()).await?;
+    trace.rows(rows.len());
+    let mut expected: HashMap<_, _> = targets.iter().map(|t| (t.key, t.index)).collect();
+    let matched = &mut trace
+        .statements
+        .last_mut()
+        .ok_or(Error::Plan)?
+        .matched_indexes;
+    for row in rows {
+        let id: Uuid = row.try_get(0)?;
+        matched.push(expected.remove(&id).ok_or(Error::Database)?);
+    }
+    matched.sort_unstable();
+    Ok(expected.is_empty())
+}
+
+impl<'a, A: Authority> ControlledUpdate<'a, A> {
+    /// 只用普通入口已能核准的计划。此类型不提供直接访问内部 Api 的途径。
+    pub fn bind(
+        plan: &'a mut ApiPlan,
+        root: Root,
+        source: &'a LocalSource<A>,
+        database: Database,
+    ) -> Result<Self> {
+        if plan.has_access_exceptions() {
+            return Err(Error::Plan);
+        }
+        let owned = plan.clone();
+        let bound = BoundUpdate::bind(plan, root, ())?;
+        let api = Api::new(owned, database, vec![], None)?;
+        Ok(ControlledUpdate { api, bound, source })
+    }
+
+    pub async fn refresh(&self) -> Result<Report> {
+        self.api.refresh().await
+    }
+
+    pub async fn execute(&self, request: A::Request, body: &str, trace: &mut Trace) -> Result<()> {
+        if trace.build_id != self.bound.build_id
+            || trace.operation_id != self.bound.op.id
+            || trace.outcome != Outcome::Rejected
+            || !trace.statements.is_empty()
+        {
+            return Err(Error::Forbidden);
+        }
+        let work = self.api.budget.run(std::slice::from_ref(&body), |_| async {
+            let source = self.source.current(None).await?;
+            let generation = source.0;
+            let proof = source.1.verify(request).ok_or(Error::Forbidden)?;
+            self.bound.check_proof(&proof)?;
+            let snapshot = source
+                .1
+                .current(self.bound.root, proof.context.principal)
+                .ok_or(Error::Forbidden)?;
+            let (decision, groups) = self.bound.prepare(&proof, &snapshot, body, trace)?;
+            drop(source);
+            drop(snapshot);
+            let mut targets = Vec::with_capacity(decision.paths.len());
+            for (mask, changes) in &groups {
+                for c in changes {
+                    targets.push(Target {
+                        index: c.index,
+                        key: c.key,
+                        version: c.version,
+                        path: decision.paths[c.index],
+                        mask: mask.clone(),
+                    });
+                }
+            }
+            targets.sort_unstable_by_key(|t| t.index);
+            self.apply(generation, &proof, &targets, groups, trace)
+                .await
+        });
+        match tokio::time::timeout(Duration::from_secs(8), work).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(Rejection::TooManyItems | Rejection::TooManyBytes)) => Err(Error::Limit),
+            Err(_) if trace.outcome == Outcome::Unknown => Err(Error::CommitUnknown),
+            _ => Err(Error::Busy),
+        }
+    }
+
+    async fn apply(
+        &self,
+        generation: Uuid,
+        proof: &Verified,
+        targets: &[Target],
+        groups: Groups,
+        trace: &mut Trace,
+    ) -> Result<()> {
+        let admission = self.api.authorize(self.bound.op, trace).await?;
+        let query = self.bound.update.lock_rows(targets);
+        let writes = self.bound.update.writes(groups)?;
+        trace.group_count = Some(writes.len());
+        let mut conn = admission.acquire(&self.api.pool, trace).await?;
+        let tx = conn.client().transaction().await?;
+        trace.outcome = Outcome::Failed;
+        let result = async {
+            let complete = lock(&tx, query, targets, trace).await?;
+            {
+                let source = self.source.current(Some(generation)).await?;
+                self.bound.recheck(&source.1, proof, targets)?;
+            }
+            if !complete {
+                return Err(Error::Conflict);
+            }
+            for write in writes {
+                admission.check(trace)?;
+                write.apply(&tx, trace, None).await?;
+            }
+            admission.confirm(trace).await?;
+            let guard = self.source.current(Some(generation)).await?;
+            self.bound.recheck(&guard.1, proof, targets)?;
+            admission.check(trace)?;
+            Ok(guard)
+        }
+        .await;
+        let guard = match result {
+            Ok(guard) => guard,
+            Err(error) => {
+                tx.rollback().await?;
+                conn.release();
+                trace.outcome = Outcome::RolledBack;
+                return Err(error);
+            }
+        };
+        trace.outcome = Outcome::Unknown;
+        let mut pending = Commit {
+            uncertain: &self.source.uncertain,
+            confirmed: false,
+        };
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        pending.confirmed = true;
+        drop(guard);
+        conn.release();
+        trace.result_count = Some(0);
+        trace.outcome = Outcome::Committed;
+        Ok(())
+    }
+}
+
+impl BoundUpdate<'_, ()> {
+    fn recheck<A: Authority>(
+        &self,
+        authority: &A,
+        proof: &Verified,
+        targets: &[Target],
+    ) -> Result<()> {
+        let snapshot = authority
+            .current(self.root, proof.context.principal)
+            .ok_or(Error::Forbidden)?;
+        let eligible = self.eligible(proof, &snapshot)?;
+        let mut expiry = proof.expires_at.min(snapshot.current.expires_at);
+        for target in targets {
+            let (path, keys) = eligible.get(&target.path).ok_or(Error::Forbidden)?;
+            if !keys.contains(&target.key) {
+                return Err(Error::Forbidden);
+            }
+            expiry = expiry.min(path.expires_at);
+            for &index in &target.mask {
+                allow(
+                    &path.grant.write,
+                    self.update.model,
+                    self.update.columns[index],
+                )?;
+            }
+        }
+        if SystemTime::now() >= expiry {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        Snapshot,
+        tests::{Host, context, fixture, path, verified},
+    };
+    use super::*;
+    use std::{cell::RefCell, time::UNIX_EPOCH};
+
+    #[tokio::test]
+    async fn revoke_and_replace_invalidate_waiting_writes() {
+        let source = LocalSource::new(());
+        let generation = source.current(None).await.unwrap().0;
+        source.change(Some).await.unwrap();
+        assert!(matches!(
+            source.current(Some(generation)).await,
+            Err(Error::Forbidden)
+        ));
+        source.revoke().await.unwrap();
+        assert!(matches!(source.current(None).await, Err(Error::Forbidden)));
+    }
+
+    #[tokio::test]
+    async fn revoke_waits_for_final_guard_and_unknown_outcome_stops_source() {
+        for confirmed in [true, false] {
+            let source = LocalSource::new(());
+            let guard = source.current(None).await.unwrap();
+            let mut revoke = std::pin::pin!(source.revoke());
+            std::future::poll_fn(|cx| {
+                assert!(revoke.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            drop(Commit {
+                uncertain: &source.uncertain,
+                confirmed,
+            });
+            drop(guard);
+            if confirmed {
+                revoke.await.unwrap();
+                assert!(matches!(source.current(None).await, Err(Error::Forbidden)));
+            } else {
+                assert_eq!(revoke.await, Err(Error::CommitUnknown));
+                assert!(matches!(source.current(None).await, Err(Error::Protection)));
+            }
+        }
+    }
+
+    #[test]
+    fn lock_and_both_checks_use_the_original_rows_and_paths() {
+        let ctx = context();
+        let (table, op) = fixture(ctx, None);
+        let nowui_ir::Action::Command(command) = &op.action else {
+            unreachable!()
+        };
+        let bound = BoundUpdate {
+            authority: (),
+            root: ctx.root,
+            op: &op,
+            command,
+            update: Update::new(&table, command).unwrap(),
+            max_bytes: 1024,
+            build_id: "test",
+        };
+        let key = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        let targets = [Target {
+            key,
+            index: 0,
+            version: 3,
+            mask: vec![0, 1],
+            path: id,
+        }];
+        let query = bound.update.lock_rows(&targets);
+        assert!(query.sql.contains("ORDER BY t.\"id\" FOR UPDATE OF t"));
+        assert_eq!(query.statement.condition_indexes, Some(vec![0]));
+        assert_eq!(query.statement.parameter_count, 3);
+        assert_eq!(query.statement.binding_element_count, 3);
+        let snapshot = || {
+            let mut p = path(ctx, key, &["T.a", "T.b"]);
+            p.id = id;
+            Snapshot {
+                current: verified(ctx),
+                paths: vec![p],
+            }
+        };
+        let check = |s| bound.recheck(&Host(RefCell::new(Some(s))), &verified(ctx), &targets);
+        check(snapshot()).unwrap();
+        let mut s = snapshot();
+        s.paths[0].grant.write.remove("T.b");
+        s.paths.push(path(ctx, key, &["T.a", "T.b"]));
+        assert_eq!(check(s), Err(Error::Forbidden));
+        let mut s = snapshot();
+        s.current.expires_at = UNIX_EPOCH;
+        assert_eq!(check(s), Err(Error::Forbidden));
+        let mut s = snapshot();
+        s.paths[0].expires_at = UNIX_EPOCH;
+        assert_eq!(check(s), Err(Error::Forbidden));
+        let mut s = snapshot();
+        s.current.context.revision = Uuid::new_v4();
+        assert_eq!(check(s), Err(Error::Forbidden));
+        let mut s = snapshot();
+        s.paths[0].grant.filter.remove("T.flag");
+        assert_eq!(check(s), Err(Error::Forbidden));
+        let mut s = snapshot();
+        s.paths[0] = path(ctx, Uuid::new_v4(), &["T.a", "T.b"]);
+        s.paths[0].id = id;
+        assert_eq!(check(s), Err(Error::Forbidden));
+    }
+}

@@ -5,14 +5,14 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-fn verified(context: Context) -> Verified {
+pub(super) fn verified(context: Context) -> Verified {
     Verified {
         context,
         expires_at: SystemTime::now() + Duration::from_secs(60),
     }
 }
 
-struct Host(RefCell<Option<Snapshot>>);
+pub(super) struct Host(pub(super) RefCell<Option<Snapshot>>);
 impl Authority for Host {
     type Request = Context;
     fn verify(&self, context: Context) -> Option<Verified> {
@@ -23,7 +23,7 @@ impl Authority for Host {
     }
 }
 
-fn context() -> Context {
+pub(super) fn context() -> Context {
     let id = Uuid::new_v4;
     Context {
         root: Root {
@@ -44,7 +44,7 @@ fn context() -> Context {
     }
 }
 
-fn path(context: Context, key: Uuid, write: &[&str]) -> Path {
+pub(super) fn path(context: Context, key: Uuid, write: &[&str]) -> Path {
     Path {
         id: Uuid::new_v4(),
         context,
@@ -64,23 +64,7 @@ fn decide(
     paths: Vec<Path>,
     rows: serde_json::Value,
 ) -> Result<Decision> {
-    let span = json!({"file":"a.ts","start":1,"end":2});
-    let field = |name: &str, kind: &str| json!({"id":name,"column":name,"name":name,"kind":kind,"span":span,"nullable":false});
-    let table=serde_json::from_value(json!({"moduleId":"m","id":"t","name":"T","table":"t","span":span,
-        "fields":[field("id","primaryKey"),field("version","version"),field("flag","boolean"),field("a","integer"),field("b","boolean")]
-    })).unwrap();
-    let assignment = |name: &str| json!({"input":name,"field":name,"inputSpan":span,"span":span});
-    let mut op:Operation=serde_json::from_value(json!({
-        "moduleId":"m","id":ctx.root.operation.to_string(),"name":"apply","span":span,"execute":span,
-        "action":{"kind":"command","model":"T","items":"rows","minItems":1,"maxItems":100,"span":span,
-            "key":assignment("id"),"version":assignment("version"),"recovery":null,
-            "precondition":{"field":{"model":"T","field":"flag","span":span},"comparison":"equal","value":false,"span":span},
-            "set":[assignment("a"),assignment("b")]}
-    })).unwrap();
-    op.access = mode.map(|mode| nowui_ir::AccessException {
-        mode,
-        span: op.span.clone(),
-    });
+    let (table, op) = fixture(ctx, mode);
     let Action::Command(command) = &op.action else {
         unreachable!()
     };
@@ -155,4 +139,25 @@ fn exceptions_never_waive_data_checks() {
     p.expires_at = UNIX_EPOCH;
     assert!(run(ctx, public, p).is_err());
     assert!(run(ctx, public, path(ctx, Uuid::new_v4(), &["T.a"])).is_err());
+}
+
+pub(super) fn fixture(ctx: Context, mode: Option<AccessMode>) -> (nowui_ir::Model, Operation) {
+    let span = json!({"file":"a.ts","start":1,"end":2});
+    let field = |name: &str, kind: &str| json!({"id":name,"column":name,"name":name,"kind":kind,"span":span,"nullable":false});
+    let table=serde_json::from_value(json!({"moduleId":"m","id":"t","name":"T","table":"t","span":span,
+        "fields":[field("id","primaryKey"),field("version","version"),field("flag","boolean"),field("a","integer"),field("b","boolean")]
+    })).unwrap();
+    let assignment = |name: &str| json!({"input":name,"field":name,"inputSpan":span,"span":span});
+    let mut op:Operation=serde_json::from_value(json!({
+        "moduleId":"m","id":ctx.root.operation.to_string(),"name":"apply","span":span,"execute":span,
+        "action":{"kind":"command","model":"T","items":"rows","minItems":1,"maxItems":100,"span":span,
+            "key":assignment("id"),"version":assignment("version"),"recovery":null,
+            "precondition":{"field":{"model":"T","field":"flag","span":span},"comparison":"equal","value":false,"span":span},
+            "set":[assignment("a"),assignment("b")]}
+    })).unwrap();
+    op.access = mode.map(|mode| nowui_ir::AccessException {
+        mode,
+        span: op.span.clone(),
+    });
+    (table, op)
 }
