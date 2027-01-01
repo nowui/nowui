@@ -101,3 +101,19 @@ export declare function Column(props: Sequence): Element
 export declare function Expanded(props: Single): Element
 export declare function ScrollView(props: Single): Element
 export declare function Divider(props: { children?: never }): Element
+
+/** 独立文本控件。只读保留阅读和选择，禁用阻断操作。 */
+export declare function Input(props: {
+  value: string
+  readOnly?: boolean
+  disabled?: boolean
+  /** 仅交付用户变更，不传平台事件。 */
+  onChange: (value: string) => void
+}): Element
+
+/** 独立布尔开关。父级回填不触发变更。 */
+export declare function Switch(props: {
+  checked: boolean
+  disabled?: boolean
+  onChange: (checked: boolean) => void
+}): Element
