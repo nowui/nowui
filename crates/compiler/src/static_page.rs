@@ -1,4 +1,4 @@
-//! 生成静态根页或带一个参数的两页导航。路径由生成器固定，不读取工程文件或运行工程脚本。
+//! 生成静态根页或带一个参数的两页导航。路径只取自生成器固定部分与已核单段，不读取工程文件或运行工程脚本。
 mod navigation;
 
 use crate::client::CheckedPlan;
@@ -17,7 +17,7 @@ pub enum Target {
 
 #[derive(Debug)]
 pub struct File {
-    pub path: &'static str,
+    pub path: String,
     pub contents: String,
 }
 
@@ -80,14 +80,6 @@ pub fn generate<'a>(
             reason: "静态生成仅支持根路径 /",
         });
     }
-    if let Some((path, span)) = destination
-        && path != "/detail"
-    {
-        return Err(Error {
-            span,
-            reason: "两页生成仅支持目标路径 /detail",
-        });
-    }
     if let Some(layout) = content.layout.as_deref() {
         let span = match layout {
             Layout::Row(c) | Layout::Column(c) | Layout::Expanded(c) => &c.tag_span,
@@ -101,7 +93,8 @@ pub fn generate<'a>(
     let button = content
         .button
         .as_deref()
-        .map(navigation::Action::from_button)
+        .zip(destination)
+        .map(|(b, (path, span))| navigation::Action::from_button(b, path, span))
         .transpose()?;
     if button.is_none() && (content.texts.is_empty() || content.reference.is_some()) {
         return Err(Error {
@@ -121,7 +114,12 @@ pub fn generate<'a>(
         reason: "主题算法或派生色与本次构建不符",
     })?;
     let mut files = Vec::new();
-    let mut put = |path, contents: String| files.push(File { path, contents });
+    let mut put = |path: &str, contents: String| {
+        files.push(File {
+            path: path.into(),
+            contents,
+        })
+    };
     match target {
         Target::Browser => {
             put(

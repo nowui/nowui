@@ -1,8 +1,12 @@
 //! 同一对已核页面。导航仅挂在语义点击上，实际历史与退栈由各端维护。
 use super::{Error, quoted};
-use nowui_ir::client::{Attribute, AttributeValue, Button};
+use nowui_ir::{
+    SourceSpan,
+    client::{Attribute, AttributeValue, Button},
+};
 
-pub(super) struct Action {
+pub(super) struct Action<'a> {
+    segment: &'a str,
     key: String,
     value: String,
     label: String,
@@ -10,7 +14,42 @@ pub(super) struct Action {
     loading: bool,
 }
 
-// 路径固定，参数名只用作查询键，不能和对象或异步参数的内建属性冲突。
+// 两端共享普通单段。排除框架入口、主包目录和保留设备名，不解码或改写路径。
+fn segment(path: &str) -> Option<&str> {
+    let name = path.strip_prefix('/')?;
+    if name.len() > 63
+        || !name.as_bytes().first()?.is_ascii_lowercase()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        || matches!(
+            name,
+            "api"
+                | "app"
+                | "pages"
+                | "page"
+                | "route"
+                | "layout"
+                | "action"
+                | "index"
+                | "public"
+                | "static"
+                | "con"
+                | "prn"
+                | "aux"
+                | "nul"
+        )
+        || matches!(
+            name.as_bytes(),
+            [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9']
+        )
+    {
+        return None;
+    }
+    Some(name)
+}
+
+// 参数名只用作查询键，不能和对象或异步参数的内建属性冲突。
 fn supported_key(name: &str) -> bool {
     !name.is_empty()
         && name.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -30,8 +69,16 @@ fn supported_key(name: &str) -> bool {
         )
 }
 
-impl Action {
-    pub(super) fn from_button(button: &Button) -> Result<Self, Error<'_>> {
+impl<'a> Action<'a> {
+    pub(super) fn from_button(
+        button: &'a Button,
+        path: &'a str,
+        span: &'a SourceSpan,
+    ) -> Result<Self, Error<'a>> {
+        let segment = segment(path).ok_or(Error {
+            span,
+            reason: "目标路径须为 / 后一个非保留段，以小写字母开头，限 1 至 63 个小写字母或数字",
+        })?;
         let arg = &button.navigation.parameter;
         if !supported_key(&arg.name) {
             return Err(Error {
@@ -50,6 +97,7 @@ impl Action {
             });
         }
         let mut action = Self {
+            segment,
             key: quoted(&arg.name),
             value: quoted(&arg.value),
             label: quoted(&button.value),
@@ -79,8 +127,9 @@ impl Action {
     }
 }
 
-pub(super) fn browser(action: Action, put: &mut impl FnMut(&'static str, String)) {
+pub(super) fn browser(action: Action<'_>, put: &mut impl FnMut(&str, String)) {
     let Action {
+        segment,
         key,
         value,
         label,
@@ -114,7 +163,7 @@ export default function Action() {{
     setFailed(false)
     start(() => {{
       try {{
-        router.push("/detail?" + {key} + "=" + encodeURIComponent({value}))
+        router.push("/{segment}?" + {key} + "=" + encodeURIComponent({value}))
       }} catch {{
         active.current = false
         setFailed(true)
@@ -130,7 +179,7 @@ export default function Action() {{
     );
     // Next 会将同名的多个查询值交付为数组，不能从中任选一项。
     put(
-        "app/detail/page.jsx",
+        &format!("app/{segment}/page.jsx"),
         format!(
             r#"import {{ notFound }} from "next/navigation"
 
@@ -143,8 +192,9 @@ export default async function Detail({{ searchParams }}) {{
     );
 }
 
-pub(super) fn wechat(action: Action, put: &mut impl FnMut(&'static str, String)) {
+pub(super) fn wechat(action: Action<'_>, put: &mut impl FnMut(&str, String)) {
     let Action {
+        segment,
         key,
         value,
         label,
@@ -153,8 +203,9 @@ pub(super) fn wechat(action: Action, put: &mut impl FnMut(&'static str, String))
     } = action;
     put(
         "app.json",
-        r#"{"pages":["pages/home/index"],"subpackages":[{"root":"detail","pages":["index"]}]}"#
-            .into(),
+        format!(
+            r#"{{"pages":["pages/home/index"],"subpackages":[{{"root":"{segment}","pages":["index"]}}]}}"#
+        ),
     );
     put("pages/home/index.json", "{}".into());
     put("pages/home/index.wxml", r#"<view class="root"><button class="leaf" hover-class="pressed" disabled="{{disabled}}" loading="{{loading}}" bindtap="navigate">{{label}}</button></view>"#.into());
@@ -173,7 +224,7 @@ pub(super) fn wechat(action: Action, put: &mut impl FnMut(&'static str, String))
       wx.showToast({{ title: "无法打开页面", icon: "none" }})
     }}
     try {{
-      wx.navigateTo({{ url: "/detail/index?" + {key} + "=" + encodeURIComponent({value}), fail }})
+      wx.navigateTo({{ url: "/{segment}/index?" + {key} + "=" + encodeURIComponent({value}), fail }})
     }} catch {{
       fail()
     }}
@@ -183,13 +234,13 @@ pub(super) fn wechat(action: Action, put: &mut impl FnMut(&'static str, String))
 }})"#
         ),
     );
-    put("detail/index.json", "{}".into());
+    put(&format!("{segment}/index.json"), "{}".into());
     put(
-        "detail/index.wxml",
+        &format!("{segment}/index.wxml"),
         r#"<view class="root"><text class="leaf">{{value}}</text></view>"#.into(),
     );
     put(
-        "detail/index.js",
+        &format!("{segment}/index.js"),
         format!(
             r#"Page({{
   onLoad(args) {{
@@ -209,6 +260,19 @@ pub(super) fn wechat(action: Action, put: &mut impl FnMut(&'static str, String))
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_segment_is_safe_for_routes_and_output_directories() {
+        for path in [
+            "", "/", "//a", "a", "/a/b", "/.", "/..", "/a%2fb", "/a?b", "/a#b", "/A", "/1",
+            "/a\\b", "/[x]", "/_next", "/api", "/pages", "/action", "/con", "/lpt9", "/com1",
+        ] {
+            assert_eq!(segment(path), None, "{path}");
+        }
+        assert_eq!(segment("/a2"), Some("a2"));
+        assert!(segment(&format!("/{}", "a".repeat(63))).is_some());
+        assert!(segment(&format!("/{}", "a".repeat(64))).is_none());
+    }
 
     #[test]
     fn query_key_is_one_literal_name() {
