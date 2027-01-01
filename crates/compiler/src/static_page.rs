@@ -232,7 +232,10 @@ fn render<'a>(
         }
     }
     let state = content.state.as_deref();
-    if let Some(input) = state.and_then(|s| s.input.as_deref()) {
+    let editor = state.and_then(|s| s.input.as_deref().map(|input| (s, input)));
+    if let Some((_, input)) = editor
+        && target != Target::Browser
+    {
         return Err(Error {
             span: &input.tag_span,
             reason: "当前目标尚不支持独立文本输入",
@@ -255,14 +258,16 @@ fn render<'a>(
         .map(|(b, (path, site, body))| navigation::Action::from_button(b, path, site, body))
         .transpose()?;
     let theme = &origin.theme;
-    let mut css = stylesheet(
-        theme,
-        palette_json,
-        target,
-        button.is_some() || state_button.is_some(),
-        content.icon.is_some(),
-    )
-    .ok_or(Error {
+    let control = if button.is_some() || state_button.is_some() {
+        Control::Button
+    } else if editor.is_some() {
+        Control::Input
+    } else if content.icon.is_some() {
+        Control::Icon
+    } else {
+        Control::None
+    };
+    let mut css = stylesheet(theme, palette_json, target, control).ok_or(Error {
         span: theme.span.as_ref().unwrap_or(&origin.entry),
         reason: "主题算法或派生色与本次构建不符",
     })?;
@@ -303,6 +308,10 @@ export default function Root({children}){return <html><body>{children}</body></h
             }
             if let Some(Binding::Show(build, view)) = binding {
                 show::browser(view, build, &mut files);
+                return Ok(Project::new(plan, files));
+            }
+            if let Some((s, input)) = editor {
+                state::editor(s, input, &mut files);
                 return Ok(Project::new(plan, files));
             }
             if let Some((s, button)) = state_button {
@@ -374,13 +383,15 @@ fn quoted(value: &str) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-fn stylesheet(
-    theme: &Theme,
-    raw: &[u8],
-    target: Target,
-    button: bool,
-    icon: bool,
-) -> Option<String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Control {
+    None,
+    Button,
+    Icon,
+    Input,
+}
+
+fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Option<String> {
     #[derive(Deserialize)]
     struct Palette<'a> {
         algorithm: &'a str,
@@ -462,7 +473,7 @@ fn stylesheet(
             "{selector}{{background-color:{bg};color:{ink};--brand:{};}}",
             p.brand
         );
-        if icon {
+        if matches!(control, Control::Icon | Control::Input) {
             let boundary = mode.boundary?;
             if !color(boundary.base)
                 || !boundary.checks.iter().any(|check| {
@@ -476,9 +487,16 @@ fn stylesheet(
             {
                 return None;
             }
-            css.push_str(&format!(".icon{{color:{}}}", boundary.base));
+            if control == Control::Icon {
+                css.push_str(&format!(".icon{{color:{}}}", boundary.base));
+            } else {
+                css.push_str(&format!(
+                    "input{{font:inherit;background-color:inherit;color:inherit;border:1px solid {};box-sizing:border-box;max-inline-size:100%}}",
+                    boundary.base
+                ));
+            }
         }
-        if button {
+        if control == Control::Button {
             let fg = mode.solid.foreground;
             let b = mode.solid.background;
             if ![fg, b.normal, b.hover, b.pressed, b.disabled]
@@ -498,16 +516,21 @@ fn stylesheet(
                  button[disabled]{{background-color:{};color:{fg}}}",
                 b.normal, b.hover, b.pressed, b.disabled
             ));
-            if matches!(target, Target::Browser) {
-                // 主题按页面底色核对焦点环，两侧都要留出底色。系统强制配色仍可覆盖。
-                let ring = mode.focus.base;
-                if !color(ring) {
-                    return None;
-                }
-                css.push_str(&format!(
-                    "button:focus-visible{{outline:2px solid {ring};outline-offset:2px}}"
-                ));
+        }
+        if target == Target::Browser && matches!(control, Control::Button | Control::Input) {
+            // 主题按页面底色核对焦点环，两侧都要留出底色。系统强制配色仍可覆盖。
+            let ring = mode.focus.base;
+            if !color(ring) {
+                return None;
             }
+            let tag = if control == Control::Button {
+                "button"
+            } else {
+                "input"
+            };
+            css.push_str(&format!(
+                "{tag}:focus-visible{{outline:2px solid {ring};outline-offset:2px}}"
+            ));
         }
         Some(css)
     };
@@ -516,7 +539,10 @@ fn stylesheet(
         rule(p.light)?,
         rule(p.dark)?
     );
-    if button && matches!(target, Target::Browser) {
+    if control == Control::Input {
+        css.push_str("input+.leaf{display:block;margin-block-start:6px}");
+    }
+    if control == Control::Button && matches!(target, Target::Browser) {
         css.push_str("button+[role=alert]{display:block;margin-block-start:6px}");
     }
     Some(css)

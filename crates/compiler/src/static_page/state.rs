@@ -1,6 +1,6 @@
-//! 单次点击只把本页的一个字符串状态设为固定值，正文与参数均不作为代码解释。
+//! 单一字符串状态的更新和正文回显。用户编辑值只在当前页面实例中传递。
 use super::{Error, File, Target, quoted};
-use nowui_ir::client::{StateButton, StringState};
+use nowui_ir::client::{StateButton, StateInput, StringState};
 
 pub(super) fn check<'a>(
     s: &'a StringState,
@@ -73,6 +73,54 @@ export default function Action() {
     js.contents.push_str("}>{");
     js.mark("text", &b.value_span, &quoted(&b.value));
     js.contents.push_str("}</button>\n  </>\n}");
+    files.push(js)
+}
+
+// 接管时只读原节点。重新赋写 value 或重建输入框会丢掉提前输入及选区。
+pub(super) fn editor(state: &StringState, input: &StateInput, files: &mut Vec<File>) {
+    files.push(File::new(
+        "app/page.jsx",
+        r#"import Editor from "./Editor"
+export default function Home() {
+  return <main className="root"><Editor /></main>
+}"#,
+    ));
+    let mut js = File::new(
+        "app/Editor.jsx",
+        r#""use client"
+import { useLayoutEffect, useRef, useState } from "react"
+
+export default function Editor() {
+  const [value, setValue] = "#,
+    );
+    js.mark("state", &state.span, "useState");
+    js.contents.push('(');
+    js.mark("initial", &state.initial_span, &quoted(&state.initial));
+    js.contents.push_str(
+        r#")
+  const field = useRef(null)
+  useLayoutEffect(() => {
+    const early = field.current.value
+    if (early !== "") setValue(early)
+  }, [])
+  function "#,
+    );
+    js.mark("event", &input.handler_span, "change");
+    js.contents.push_str("(event) {\n    const ");
+    js.mark("parameter", &input.parameter_span, "next");
+    js.contents.push_str(" = event.currentTarget.value\n    ");
+    js.mark("update", &input.update.setter_span, "setValue");
+    js.contents.push('(');
+    js.mark("argument", &input.update.argument_span, "next");
+    js.contents.push_str(")\n  }\n  return <>\n    <");
+    js.mark("input", &input.tag_span, "input");
+    js.contents.push_str(r#" ref={field} type="text" value={"#);
+    js.mark("read", &input.read_span, "value");
+    js.contents.push_str("} onChange={");
+    js.mark("event", &input.handler_span, "change");
+    js.contents.push_str("} />\n    <span className=\"leaf\">{");
+    js.mark("read", &state.text.expression_span, "value");
+    js.contents.push_str("}</span>\n  </>\n}");
     files.push(js)
 }
 
