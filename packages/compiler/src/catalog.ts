@@ -34,6 +34,7 @@ export function document(file: string, text: string | undefined, label = "消息
   }
   if (!record(data)) throw new ApiError(root, label + "必须是对象")
   const positions = new Map<string, SourceSpan>()
+  const literals = new Map<string, SourceSpan>()
   const languages = new Map<string, SourceSpan[]>()
   const scanner = ts.createScanner(true, ts.LanguageVariant.Standard, text)
   const path: string[] = []
@@ -55,6 +56,8 @@ export function document(file: string, text: string | undefined, label = "消息
         new ApiError(previous, "首次声明在此处").diagnostic,
       ])
       positions.set(id, span)
+    } else if (token === K.NumericLiteral || token === K.TrueKeyword || token === K.FalseKeyword) {
+      literals.set(JSON.stringify([...path, key]), { file, start: scanner.getTokenStart(), end: scanner.getTokenEnd() })
     } else if (file === manifest && path.length === 2 && token === K.StringLiteral) {
       const list = languages.get(path[1]!) ?? []
       list.push({ file, start: scanner.getTokenStart(), end: scanner.getTokenEnd() })
@@ -64,7 +67,13 @@ export function document(file: string, text: string | undefined, label = "消息
   function at(...keys: string[]): SourceSpan {
     return positions.get(JSON.stringify(["", ...keys])) ?? (keys.length ? at(...keys.slice(0, -1)) : root)
   }
-  return { data, at, languages }
+  // 仅在确认正数或布尔值后取原字面量。不能用键或外层对象的位置代替。
+  function literalAt(...keys: string[]): SourceSpan {
+    const value = literals.get(JSON.stringify(["", ...keys]))
+    if (!value) throw new ApiError(at(...keys), label + "缺少原值位置")
+    return value
+  }
+  return { data, at, literalAt, languages }
 }
 
 function languages(value: unknown, span: SourceSpan): string[] {
