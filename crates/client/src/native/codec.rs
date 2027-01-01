@@ -1,4 +1,5 @@
 use super::*;
+mod image;
 mod list;
 mod state;
 mod tree;
@@ -18,6 +19,14 @@ const NAVIGATE: u8 = 7;
 const ARGUMENT: u8 = 8;
 const READ: u8 = 9;
 const PARAMETER: u8 = 10;
+
+fn charge(remaining: &mut usize, value: &str) -> std::result::Result<(), E> {
+    *remaining = remaining.checked_sub(value.len()).ok_or(E::Budget)?;
+    if value.contains('\0') {
+        return Err(E::Encoding);
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 struct Writer<'a> {
@@ -100,6 +109,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
     w.op(PAGE, page.page)?;
     w.op(CONTENT, page.content)?;
     match &page.body {
+        Body::Image(image) => {
+            w.count(1)?;
+            w.image(image)?;
+        }
         Body::List(list) => {
             w.count(1)?;
             w.list(list)?;
@@ -293,6 +306,14 @@ impl<'a> Reader<'a> {
             return Err(self.fail(E::Instruction));
         }
         let (name, depth) = match self.op()? {
+            image::IMAGE if n == 1 && self.page == 0 && next.is_none() => {
+                self.require(&mut required.image, cap.image)?;
+                let image = self.image(host.limits)?;
+                if let Some(out) = view {
+                    *out = Some(View::Image(Box::new(image)));
+                }
+                (None, 3)
+            }
             list::LIST if n == 1 && next.is_none() && parameter.is_none() => {
                 let scratch = self.list(host, required, view)?;
                 stats.scratch_bytes = stats.scratch_bytes.max(scratch);
@@ -421,7 +442,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// 入口为单页正文、列表、布局、状态，或按钮和唯一目标两页。首屏通过仍不得提前激活。
+/// 入口为单页正文、列表、图片、布局、状态，或按钮和唯一目标两页。首屏通过仍不得提前激活。
 pub fn verify(host: &Host, target: Target, blocks: &[Block<'_>]) -> Result<Verified> {
     inspect(host, target, blocks, None).map(|(stats, _)| stats)
 }

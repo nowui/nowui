@@ -188,6 +188,10 @@ pub fn admit<'a>(
     if stats.required != manifest.required {
         return Err(error(Reason::Capability));
     }
+    // 静态核对不能证明目标已安装或原件已获准。
+    if stats.required.image {
+        return Err(error(Reason::Installation));
+    }
     Ok(Admitted {
         manifest,
         digest,

@@ -2,6 +2,8 @@
 //! 调用前必须核对端别、原构建、实际字节摘要及映射。静态验证不执行动作，单状态页实例另由 instance 挂载。
 pub mod channel;
 mod codec;
+mod image;
+pub use image::{Image, ImageAccess, ImageMember, ImageSize};
 pub mod instance;
 mod manifest;
 pub mod update;
@@ -44,6 +46,8 @@ pub struct Capabilities {
     pub state: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub list: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -56,6 +60,7 @@ pub struct Page {
 pub enum View<'a> {
     Texts(Vec<Label<'a>>),
     List(List<&'a str>),
+    Image(Box<Image<&'a str>>),
     State(State<Label<'a>>),
     Layout(Layout<Label<'a>>),
     Button {
@@ -83,6 +88,7 @@ pub struct Label<'a> {
 pub enum Body {
     Texts(Vec<Text>),
     List(List<String>),
+    Image(Box<Image>),
     State(State),
     Layout(Layout),
     Button(Button),

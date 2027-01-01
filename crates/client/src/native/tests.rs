@@ -572,5 +572,6 @@ fn state_checks_each_literal_and_rejects_mixed_instructions() {
     assert_eq!(pos, bytes.len());
 }
 
+mod image;
 mod instance;
 mod list;
