@@ -1633,6 +1633,51 @@ test("缺原函数引用时更正不能补签，需同版完整分析提供依�
   assert.deepEqual(query(), [hook])
 })
 
+test("转交回调按原被调符号和实参定位，括号和成员访问不改变调用范围", () => {
+  const facts = requestFacts(), { revision, client } = facts
+  const [hook, event] = client.requests[0].origins
+  const call = facts.consumer.calls[0].span
+  const at = (start, end) => ({ file: hook.span.file, start, end })
+  const calleeSpan = at(126, 129), argumentSpan = at(131, 134)
+  hook.via[0] = { ...at(123, 135), calleeSpan, argumentSpan }
+  // 接收者、成员与交给它的回调是三个独立引用。
+  const member = { target: "first", span: calleeSpan }
+  const argument = { target: "second", span: argumentSpan }
+  facts.references.find(ref => ref.span.start === 125).span = at(124, 125)
+  facts.references.push(member, argument)
+  const coverage = facts.coverage[1]
+  coverage.referenceCount += 2
+  const graph = new SourceGraph(facts)
+  const atSite = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+  const origins = span => atSite(span).filter(b => b.kind === "clientRequest").map(b => b.origin)
+  for (const span of [hook.span, ...hook.via, calleeSpan, argumentSpan]) assert.deepEqual(origins(span), [hook])
+  const refs = facts.references.filter(r => r.span.file === coverage.file)
+  let version = coverage.version
+  function update(references) {
+    assert.ok(graph.update(revision, { revision, declarations: [], references, coverage: [
+      { ...coverage, version: ++version, replaces: version - 1, referenceCount: references.length }] }))
+  }
+  for (const ref of [member, argument]) {
+    const rest = refs.filter(r => r !== ref)
+    const other = { ...ref, target: ref.target === "first" ? "second" : "first" }
+    const shorter = { ...ref, span: { ...ref.span, end: ref.span.end - 1 } }
+    for (const changed of [rest, [...rest, other], [...refs, other], [...rest, shorter]]) {
+      update(changed)
+      assert.deepEqual(origins(call), [event])
+      assert.ok(atSite(call).some(b => b.kind === "clientCall"))
+      assert.deepEqual(origins(hook.span), [])
+      update(refs)
+      assert.deepEqual(origins(call), [hook, event])
+    }
+  }
+  for (const change of [{ calleeSpan: at(122, 125) }, { argumentSpan: calleeSpan },
+    { argumentSpan: { ...argumentSpan, file: client.entry.file } }]) {
+    const wrong = structuredClone(facts)
+    Object.assign(wrong.client.requests[0].origins[0].via[0], change)
+    assert.throws(() => new SourceGraph(wrong), /请求来源/)
+  }
+})
+
 test("拒绝错配请求、被覆盖或不确定的事件、冒用求值路径和未选转调", () => {
   for (const edit of [
     c => c.requests[0].span = c.entry,
