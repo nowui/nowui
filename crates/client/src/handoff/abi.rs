@@ -1,6 +1,7 @@
 //! 对应 include/nowui_client.h。所有外来指针的存活、独占与线程约定见该头文件。
 //! 两端各有唯一所有者。生产端在堆上固定到消费端结束，队列借用不跨过销毁。
 use super::*;
+mod editor;
 mod image;
 #[cfg(target_os = "macos")]
 mod launch;
@@ -82,6 +83,17 @@ unsafe fn input<'a>(data: *const u8, length: u32) -> Result<&'a [u8], Status> {
     required(data.cast_mut())?;
     // 调用方保留连续可读区间到本次返回，长度已受限。
     Ok(unsafe { std::slice::from_raw_parts(data, length as usize) })
+}
+
+// 解码器借用原页。跨边界只交相对位置，包含空串的零长度区间。
+fn page_offset(page: &[u8], value: &str) -> Result<u32, Status> {
+    value
+        .as_ptr()
+        .addr()
+        .checked_sub(page.as_ptr().addr())
+        .filter(|&i| i <= page.len() && value.len() <= page.len() - i)
+        .map(|i| i as u32)
+        .ok_or(Status::Unverified)
 }
 
 unsafe fn owner<'a>(producer: *const Producer) -> Result<&'a Window, Status> {
