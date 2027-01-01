@@ -76,6 +76,27 @@ pub enum Source<'a> {
 }
 
 impl<'a> Source<'a> {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Page(_) => "page",
+            Self::Content(_) => "content",
+            Self::Row(_) => "row",
+            Self::Column(_) => "column",
+            Self::Expanded(_) => "expanded",
+            Self::Text(_) => "text",
+            Self::Button(_) => "button",
+            Self::Setting { property, .. } => match property.name.as_str() {
+                "disabled" => "disabled",
+                "loading" => "loading",
+                _ => unreachable!("已核按钮设置"),
+            },
+            Self::Navigation(_) => "navigation",
+            Self::Argument(_) => "argument",
+            Self::Read(_) => "read",
+            Self::Parameter(_) => "parameter",
+        }
+    }
+
     pub fn span(&self) -> &'a SourceSpan {
         match self {
             Self::Page(p) => &p.declaration,
@@ -290,6 +311,49 @@ fn lower_button<'a>(
 }
 
 impl Bundle<'_> {
+    /// 构建工具按页号和页内引用顺序查原位。只绑定同次清单，不随页块交给宿主。
+    pub fn source_map(&self) -> Result<Vec<u8>, Failure> {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Map<'a> {
+            manifest_sha256: String,
+            pages: Vec<Vec<Site<'a>>>,
+        }
+        #[derive(serde::Serialize)]
+        struct Site<'a> {
+            kind: &'static str,
+            span: &'a SourceSpan,
+        }
+
+        let manifest_sha256 = nowui_ir::digest_bytes(&self.manifest()?).map_err(|_| Failure {
+            reason: Reason::Digest,
+            page: 0,
+            reference: None,
+        })?;
+        let pages = self
+            .pages
+            .iter()
+            .map(|page| {
+                page.sources
+                    .iter()
+                    .map(|source| Site {
+                        kind: source.kind(),
+                        span: source.span(),
+                    })
+                    .collect()
+            })
+            .collect();
+        serde_json::to_vec(&Map {
+            manifest_sha256,
+            pages,
+        })
+        .map_err(|_| Failure {
+            reason: Reason::Encoding,
+            page: 0,
+            reference: None,
+        })
+    }
+
     /// 从同一批页块得出实际所需能力。安装时仍须以目标 Host 的真实能力重核。
     pub fn manifest(&self) -> Result<Vec<u8>, Failure> {
         let supported = codec::Host {
