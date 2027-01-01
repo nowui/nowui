@@ -537,9 +537,28 @@ pub(super) fn validate_structure(
     plan: &ApiPlan,
     collection: Option<&super::CollectionVersion>,
 ) -> Result<()> {
+    if plan.requires_protection() {
+        return Err(Error::Plan);
+    }
+    validate_members(plan, collection, false)
+}
+
+#[cfg(feature = "security-openssl")]
+pub(super) fn validate_page(plan: &ApiPlan) -> Result<()> {
+    plan.check_access().map_err(|_| Error::Plan)?;
+    if plan.has_access_exceptions() {
+        return Err(Error::Plan);
+    }
+    validate_members(plan, None, true)
+}
+
+fn validate_members(
+    plan: &ApiPlan,
+    collection: Option<&super::CollectionVersion>,
+    mixed: bool,
+) -> Result<()> {
     if plan.check_recovery().is_err()
         || plan.check_protection().is_err()
-        || plan.requires_protection()
         || plan.assembly.invalid_group_span().is_some()
     {
         return Err(Error::Plan);
@@ -632,6 +651,7 @@ pub(super) fn validate_structure(
             return Err(Error::Plan);
         }
         match &op.action {
+            Action::Authentication(_) if mixed => (),
             Action::Authentication(_) => return Err(Error::Plan),
             Action::CollectionQuery(_) | Action::CollectionSave(_) => {
                 let query = if matches!(op.action, Action::CollectionSave(_)) {
@@ -962,10 +982,23 @@ impl Api {
         owner: Option<Database>,
         receipt: Option<&str>,
     ) -> Result<Option<String>> {
-        if (self.collection_version.is_some() || receipt.is_some()) && owner.is_none() {
+        if (self.collection_version.is_some() || receipt.is_some() || self.page_tables.is_some())
+            && owner.is_none()
+        {
             return Err(Error::Plan);
         }
         let input::Object(mut rows) = input::object(fixtures)?;
+        // 混合计划的其他模型可以省略或明确为空，不能借种子写入认证资料。
+        if let Some(tables) = &self.page_tables {
+            for m in &self.plan.models {
+                if !tables.contains(&m.id)
+                    && let Some(raw) = rows.remove(&m.name)
+                    && serde_json::from_str::<[(); 0]>(raw.get()).is_err()
+                {
+                    return Err(Error::Input);
+                }
+            }
+        }
         let mut conn = Lease::acquire(&self.pool).await?;
         let mut admin;
         let client: &mut tokio_postgres::Client = if let Some(owner) = &owner {
@@ -980,7 +1013,7 @@ impl Api {
         }
         tx.batch_execute("CREATE TABLE __nowui_build (build_id text PRIMARY KEY, target text NOT NULL, objects jsonb NOT NULL)")
             .await?;
-        for table in &self.plan.models {
+        for table in self.storage_models() {
             tx.batch_execute(&table_sql(table)?).await?;
             let (sql, bindings) =
                 seed_statement(table, rows.remove(&table.name).ok_or(Error::Input)?)?;
@@ -990,7 +1023,7 @@ impl Api {
             return Err(Error::Input);
         }
         // 所有表建好后再核对外键，避免依赖声明顺序。
-        for table in &self.plan.models {
+        for table in self.storage_models() {
             for fk in table
                 .fields
                 .iter()
@@ -1010,6 +1043,16 @@ impl Api {
         if let Some(scope) = &self.collection_version {
             tx.batch_execute(&scope.install(&self.plan, &self.target.schema, &self.target.user)?)
                 .await?;
+        } else if self.page_tables.is_some() {
+            let writer = quote(&self.target.user);
+            let mut sql = format!("GRANT SELECT ON __nowui_build TO {writer};");
+            for m in self.storage_models() {
+                sql.push_str(&format!(
+                    "GRANT SELECT, MAINTAIN ON {} TO {writer};",
+                    quote(&m.table)
+                ));
+            }
+            tx.batch_execute(&sql).await?;
         } else if owner.is_some() {
             tx.batch_execute(&writer_grants(&self.plan, &self.target.user)?)
                 .await?;

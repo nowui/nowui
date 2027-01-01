@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::{Error, Result};
 
-const MAX_KEYS: usize = 4096;
+pub(super) const MAX_KEYS: usize = 4096;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -77,6 +77,12 @@ fn row_keys<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Grant {
+    #[cfg(feature = "security-openssl")]
+    pub(super) fn for_page(mut self, table: &Model, rows: BTreeSet<Uuid>) -> Self {
+        self.rows = BTreeMap::from([(table.name.clone(), rows)]);
+        self
+    }
+
     pub(super) fn keys(&self, model: &Model) -> Result<&BTreeSet<Uuid>> {
         let keys = self.rows.get(&model.name).ok_or(Error::Forbidden)?;
         if keys.len() > MAX_KEYS {

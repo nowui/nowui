@@ -98,6 +98,8 @@ fn primary_key(model: &Model) -> Result<&Field> {
 }
 
 pub struct Api {
+    // 受控分页只装入其普通模型及外键闭包，原装配与构建标识始终完整保留。
+    page_tables: Option<std::collections::BTreeSet<String>>,
     plan: ApiPlan,
     delete_locks: Vec<DeleteLockApproval>,
     collection_version: Option<collection::Scope>,
@@ -137,6 +139,7 @@ impl Api {
         })
         .map_err(|_| Error::Plan)?;
         Ok(Self {
+            page_tables: None,
             plan,
             delete_locks,
             collection_version,
@@ -144,6 +147,14 @@ impl Api {
             target,
             admission: RwLock::new(admission::State::default()),
             budget,
+        })
+    }
+
+    fn storage_models(&self) -> impl Iterator<Item = &Model> {
+        self.plan.models.iter().filter(|m| {
+            self.page_tables
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&m.id))
         })
     }
 
@@ -157,7 +168,10 @@ impl Api {
         body: &[u8],
         trace: &mut Trace,
     ) -> Result<Option<Vec<u8>>> {
-        if trace.build_id != self.plan.build_id || grant.operation_id != trace.operation_id {
+        if self.page_tables.is_some()
+            || trace.build_id != self.plan.build_id
+            || grant.operation_id != trace.operation_id
+        {
             return Err(Error::Forbidden);
         }
         let operation = self

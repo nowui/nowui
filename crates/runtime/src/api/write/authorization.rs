@@ -1,6 +1,8 @@
 //! 受信宿主的逐项更新裁决。离线检查不签发写入凭证，受控写入单独核验资格。
 mod controlled;
 mod intent;
+mod page;
+pub use page::{ControlledPage, PageApproval, PageDecision};
 pub mod receipt;
 pub use controlled::{ControlledUpdate, LocalSource};
 

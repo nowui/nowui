@@ -190,9 +190,7 @@ impl Api {
         };
         let mut guard = Lease::acquire(&self.pool).await?;
         let mut tables: Vec<_> = self
-            .plan
-            .models
-            .iter()
+            .storage_models()
             .map(|m| quote_identifier(&m.table))
             .collect();
         let collection = self.collection_version.is_some();
