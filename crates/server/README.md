@@ -35,6 +35,8 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 初始化在指定空 schema 中建表和写样本，失败整体回滚，不清表。服务将实际地址写到标准错误流。黑箱测试只需 `NOWUI_API_URL`（如 `http://127.0.0.1:端口`，不含路径）、`NOWUI_API_BUILD`、`NOWUI_API_TOKEN`。切换身份由验收运行器注入对应令牌，不通过 HTTP 自报身份。调用方无需访问数据库或持有数据库凭据。
 
+若要在隔离环境验证[迁移执行器](../migrate/README.md)，请在 `init` 样本参数后提供单独的所有者配置并从空表开始。该文件与 `database` 对象同形，权限为 0600。所有者和执行账号须不同。仅初始化读取该文件，`serve` 和 `verify` 使用普通执行账号。
+
 分页偏移至多 100000 行，超过返回 413。版本从 1 开始。
 
 ## 命令结果
