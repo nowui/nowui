@@ -260,13 +260,18 @@ pub(super) fn wechat(action: Action<'_>, files: &mut Vec<File>) {
     js.mark("event", &button.handler_span, "navigate");
     js.contents.push_str(
         r#"() {
-    if (this.opening || this.data.disabled) return
-    const attempt = {}
+    if (!this.visible || this.opening || this.data.disabled) return
+    const attempt = { accepted: false, hidden: false }
     this.opening = attempt
-    const fail = () => {
+    const success = () => {
       if (this.opening !== attempt) return
+      attempt.accepted = true
+      if (attempt.hidden && this.visible) this.opening = null
+    }
+    const fail = () => {
+      if (this.opening !== attempt || attempt.accepted) return
       this.opening = null
-      wx.showToast({ title: "无法打开页面", icon: "none" })
+      if (this.visible) wx.showToast({ title: "无法打开页面", icon: "none" })
     }
     try {
       "#,
@@ -277,13 +282,26 @@ pub(super) fn wechat(action: Action<'_>, files: &mut Vec<File>) {
         &format!(r#"({{ url: "/{segment}/index?" + "#),
     );
     js.contents.push_str(
-        r#", fail })
+        r#", success, fail })
     } catch {
       fail()
     }
   },
-  onShow() { this.opening = null },
-  onUnload() { this.opening = null }
+  onHide() {
+    this.visible = false
+    if (this.opening) this.opening.hidden = true
+  },
+  onShow() {
+    if (this.retired) return
+    this.visible = true
+    const attempt = this.opening
+    if (attempt && attempt.hidden && attempt.accepted) this.opening = null
+  },
+  onUnload() {
+    this.retired = true
+    this.visible = false
+    this.opening = null
+  }
 })"#,
     );
     let mut display = File::new(
