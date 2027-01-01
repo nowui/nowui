@@ -63,6 +63,13 @@ pub enum Source<'a> {
     State(&'a StringState),
     Initial(&'a StringState),
     StateRead(&'a StateText),
+    StateInput(&'a StateInput),
+    InputRead(&'a StateInput),
+    InputLabel(&'a StateInput),
+    InputEvent(&'a StateInput),
+    InputParameter(&'a StateInput),
+    InputUpdate(&'a InputUpdate),
+    InputArgument(&'a InputUpdate),
     StateButton(&'a StateButton),
     Caption(&'a StateButton),
     Event(&'a StateButton),
@@ -100,8 +107,9 @@ impl<'a> Source<'a> {
         match self {
             Self::State(_) => "state",
             Self::Initial(_) => "initial",
-            Self::Event(_) => "event",
-            Self::Update(_) => "update",
+            Self::StateInput(_) => "input",
+            Self::Event(_) | Self::InputEvent(_) => "event",
+            Self::Update(_) | Self::InputUpdate(_) => "update",
             Self::Value(_) => "value",
             Self::Page(_) => "page",
             Self::Content(_) => "content",
@@ -112,7 +120,7 @@ impl<'a> Source<'a> {
             Self::ImageWidth(_) => "width",
             Self::ImageHeight(_) => "height",
             Self::Decorative(_) => "decorative",
-            Self::AccessibilityLabel(_) => "accessibilityLabel",
+            Self::AccessibilityLabel(_) | Self::InputLabel(_) => "accessibilityLabel",
             Self::List(_) => "list",
             Self::ListRow(_) => "listRow",
             Self::Row(_) => "row",
@@ -126,9 +134,9 @@ impl<'a> Source<'a> {
                 _ => unreachable!("已核按钮设置"),
             },
             Self::Navigation(_) => "navigation",
-            Self::Argument(_) => "argument",
-            Self::Read(_) | Self::StateRead(_) => "read",
-            Self::Parameter(_) => "parameter",
+            Self::Argument(_) | Self::InputArgument(_) => "argument",
+            Self::Read(_) | Self::StateRead(_) | Self::InputRead(_) => "read",
+            Self::Parameter(_) | Self::InputParameter(_) => "parameter",
         }
     }
 
@@ -137,6 +145,13 @@ impl<'a> Source<'a> {
             Self::State(s) => &s.span,
             Self::Initial(s) => &s.initial_span,
             Self::StateRead(s) => &s.expression_span,
+            Self::StateInput(s) => &s.tag_span,
+            Self::InputRead(s) => &s.read_span,
+            Self::InputLabel(s) => &s.label_span,
+            Self::InputEvent(s) => &s.handler_span,
+            Self::InputParameter(s) => &s.parameter_span,
+            Self::InputUpdate(s) => &s.setter_span,
+            Self::InputArgument(s) => &s.argument_span,
             Self::StateButton(s) => &s.tag_span,
             Self::Caption(s) => &s.value_span,
             Self::Event(s) => &s.handler_span,
@@ -264,12 +279,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         let body = if let Some(list) = &content.list {
             codec::Body::List(lower_list(list, &mut assign))
         } else if let Some(state) = &content.state {
-            let button = state.button.as_deref().ok_or(Failure {
-                page,
-                reference: None,
-                reason: Reason::Capability,
-            })?;
-            codec::Body::State(lower_state(state, button, &mut assign))
+            lower_state(state, &mut assign)
         } else if let Some(layout) = &content.layout {
             codec::Body::Layout(lower_layout(layout, &mut assign))
         } else if let Some(button) = &content.button {
@@ -366,16 +376,36 @@ fn lower_layout<'a>(
 
 fn lower_state<'a>(
     state: &'a StringState,
-    button: &'a StateButton,
     assign: &mut impl FnMut(Source<'a>) -> u32,
-) -> codec::State {
+) -> codec::Body {
+    let reference = assign(Source::State(state));
+    let initial = codec::Text {
+        reference: assign(Source::Initial(state)),
+        value: state.initial.clone(),
+    };
+    // 输入值和正文共用状态，但每次读取都要能回到自己的表达式。
+    if let Some(input) = &state.input {
+        return codec::Body::Input(codec::Input {
+            state: reference,
+            initial,
+            input: assign(Source::StateInput(input)),
+            read: assign(Source::InputRead(input)),
+            label: codec::Text {
+                reference: assign(Source::InputLabel(input)),
+                value: input.label.clone(),
+            },
+            event: assign(Source::InputEvent(input)),
+            parameter: assign(Source::InputParameter(input)),
+            update: assign(Source::InputUpdate(&input.update)),
+            argument: assign(Source::InputArgument(&input.update)),
+            echo: assign(Source::StateRead(&state.text)),
+        });
+    }
+    let button = state.button.as_deref().expect("已核状态页只有输入框或按钮");
     let update = &button.update;
-    codec::State {
-        state: assign(Source::State(state)),
-        initial: codec::Text {
-            reference: assign(Source::Initial(state)),
-            value: state.initial.clone(),
-        },
+    codec::Body::State(codec::State {
+        state: reference,
+        initial,
         read: assign(Source::StateRead(&state.text)),
         button: assign(Source::StateButton(button)),
         label: codec::Text {
@@ -388,7 +418,7 @@ fn lower_state<'a>(
             reference: assign(Source::Value(update)),
             value: update.value.clone(),
         },
-    }
+    })
 }
 
 fn lower_button<'a>(
