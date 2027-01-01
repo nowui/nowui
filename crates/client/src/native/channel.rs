@@ -64,9 +64,9 @@ impl Approval {
         if self.entries.is_empty() || actual.entries.len() < self.entries.len() {
             return Err(Refusal::Unknown);
         }
+        // 先核齐每个共享来源的修订，避免凭先遇到的未批准项跳过回退版本。
         let mut revisions = BTreeMap::new();
-        for (entry, next) in &actual.entries {
-            let allowed = self.entries.get(entry).ok_or(Refusal::Ineligible)?;
+        for next in actual.entries.values() {
             for (&source, &value) in &next.sources {
                 if revisions
                     .insert(source, value)
@@ -75,6 +75,9 @@ impl Approval {
                     return Err(Refusal::Unknown);
                 }
             }
+        }
+        for (entry, next) in &actual.entries {
+            let allowed = self.entries.get(entry).ok_or(Refusal::Ineligible)?;
             if let Some(previous) = previous {
                 let old = previous.entries.get(entry).ok_or(Refusal::Unknown)?;
                 if old == next {
@@ -189,6 +192,16 @@ mod tests {
             revision: id(2),
             entries: BTreeMap::from([(id(1), behavior(a, version)), (id(2), behavior(b, version))]),
         };
+        for (a, b) in [(3, 1), (1, 3)] {
+            assert_eq!(
+                review.check(scope, release, &select(a, b, 1)),
+                Err(Refusal::Unknown)
+            );
+        }
+        assert_eq!(
+            review.check(scope, release, &select(3, 3, 1)),
+            Err(Refusal::Ineligible)
+        );
         let mut current = Session::start(
             launch,
             &review,
