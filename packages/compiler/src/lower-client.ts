@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto"
 import * as ts from "typescript/ast"
-import type { Project } from "typescript/async"
+import type { API, Project } from "typescript/async"
 import { lowerState } from "./lower-state.js"
 import { children, lowerClick, lowerReference } from "./lower-navigation.js"
 import { ApiError, check, location } from "./api/source.js"
-import type { ClientSource } from "./client.js"
+import { safeTypeDiagnostics } from "./api/diagnostic-context.js"
+import { readDiagnostics } from "./diagnostics.js"
+import { checkClient, type ClientSource } from "./client.js"
+import { apiPackage } from "./consumer.js"
+import { lowerShow, showSource, type ShowProjection } from "./lower-show.js"
 import type { SourceSpan } from "./facts.js"
-import type { projectFiles } from "./symbols.js"
+import { projectFiles } from "./symbols.js"
 
 function same(a: SourceSpan, b: SourceSpan) {
   return a.file === b.file && a.start === b.start && a.end === b.end
@@ -35,7 +39,7 @@ function named(item: ts.ObjectLiteralElementLike, name: string) {
   return "name" in item && item.name && ts.isIdentifier(item.name) && item.name.text === name
 }
 
-function renderPage(call: ts.CallExpression, destination = false, prefix?: ts.Statement[]) {
+function renderPage(call: ts.CallExpression, destination = false, prefix?: ts.Statement[], show = false) {
   const options = call.arguments[0]
   check(options && ts.isObjectLiteralExpression(options), call, "需要直接页面声明")
   const setup = options.properties.find(p => named(p, "setup"))
@@ -46,7 +50,9 @@ function renderPage(call: ts.CallExpression, destination = false, prefix?: ts.St
   if (binding) check((ts.isIdentifier(binding.name) || ts.isObjectBindingPattern(binding.name)) &&
     !binding.initializer && !binding.dotDotDotToken && !binding.questionToken, binding, "目标页须直接接收单个路由对象")
   check(ts.isObjectLiteralExpression(result), result, "setup 须直接返回对象")
-  const [render, extra] = result.properties
+  const hook = show ? result.properties.find(p => named(p, "onShow")) : undefined
+  if (show) check(hook, result, "需要初始页直接声明 onShow")
+  const [render, extra] = hook ? result.properties.filter(p => p !== hook) : result.properties
   check(render && named(render, "render"), render ?? result, "静态页只支持直接声明 render")
   check(!extra, extra ?? result, "静态页暂不支持生命周期或额外属性")
   const root = returned(render)
@@ -57,7 +63,7 @@ function renderPage(call: ts.CallExpression, destination = false, prefix?: ts.St
   const path = route.initializer.properties.find(p => named(p, "path"))
   check(path && ts.isPropertyAssignment(path) && ts.isStringLiteral(path.initializer) &&
     path.initializer.text.isWellFormed(), route, "需要静态路径")
-  return { root, binding, path: path.initializer.text, renderSpan: location(render) }
+  return { root, hook, binding, path: path.initializer.text, renderSpan: location(render) }
 }
 
 function literal(child: ts.JsxElement) {
@@ -75,6 +81,45 @@ function literal(child: ts.JsxElement) {
 
 // 仅在生成端产物时使用。沿同一 Project 的已核绑定读取原表达式，不执行页面代码。
 export async function lowerClient(project: Project, client: ClientSource, files: Awaited<ReturnType<typeof projectFiles>>) {
+  return lowerPage(project, client, files)
+}
+
+// 单独核对同一 Project 的展示读取。调用方不能传入上一修订的调用列表或已降低的结果。
+export async function extractShow(api: API, project: Project, root: string, entry: string,
+  current: () => ShowProjection | undefined) {
+  const errors = (await readDiagnostics(root, project.program)).filter(d => d.severity === "error")
+  if (errors.length) return { diagnostics: await safeTypeDiagnostics(project, root, entry, errors) }
+  const files = await projectFiles(root, project)
+  const checked = await checkClient(api, "show", project, root, entry, files)
+  if (!checked.client) return { diagnostics: checked.diagnostics }
+  const { client, installation, sources, verify } = checked
+  if (!sources?.consumer?.installation?.files || sources.consumer.status !== "checked") {
+    const missing = await verify()
+    if (missing) return { diagnostics: [missing] }
+  }
+  try {
+    const source = () => {
+      let approved
+      try {
+        approved = current()
+      } catch {
+        throw new ApiError(client.requests?.[0]?.span ?? client.entry, "无法取得当前展示查询的投影依据")
+      }
+      return showSource(client, installation, sources?.consumer, approved)
+    }
+    const input = await lowerPage(project, client, files, source())
+    const after = await verify()
+    if (after) return { diagnostics: [after] }
+    source()
+    return { diagnostics: [], input }
+  } catch (error) {
+    if (error instanceof ApiError) return { diagnostics: [error.diagnostic] }
+    throw error
+  }
+}
+
+async function lowerPage(project: Project, client: ClientSource, files: Awaited<ReturnType<typeof projectFiles>>,
+  show?: ReturnType<typeof showSource>) {
   const { target, application, entry, sdk, theme } = client
   const [initialRoute, other] = client.routes
   if (other || initialRoute?.name !== "initialRoute") {
@@ -103,8 +148,8 @@ export async function lowerClient(project: Project, client: ClientSource, files:
       if (ts.isImportDeclaration(statement)) {
         const path = statement.moduleSpecifier
         check(statement.importClause && !statement.attributes && ts.isStringLiteral(path) &&
-          (path.text === sdk.name || ((file === entry.file || nav && file === declaration.file) &&
-            path.text.startsWith("."))),
+          (path.text === sdk.name || (show && file === declaration.file && path.text === apiPackage) ||
+            ((file === entry.file || nav && file === declaration.file) && path.text.startsWith("."))),
           statement, "静态页只支持本端 SDK 和本地页面导入")
         continue
       }
@@ -129,7 +174,7 @@ export async function lowerClient(project: Project, client: ClientSource, files:
   if (!call) throw new ApiError(declaration, "找不到当前初始页面")
   sources.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0)
   const prefix: ts.Statement[] = []
-  const { root, path, renderSpan } = renderPage(call, false, nav || state ? prefix : undefined)
+  const { root, hook, path, renderSpan } = renderPage(call, false, nav || state ? prefix : undefined, !!show)
   const tags = new Map(client.components.map(site => [site.span.file + ":" + site.span.start, site]))
   function component(element: ts.JsxElement) {
     const at = location(element)
@@ -147,6 +192,12 @@ export async function lowerClient(project: Project, client: ClientSource, files:
   const container = tag(root, "Page")
   const result = { kind: "client", sources, target, application: { ...application }, entry, sdk, theme, initialRoute } as const
   const home = { declaration, span, setupSpan, renderSpan, path, pathSpan }
+  if (show) {
+    if (!state || !hook) throw new ApiError(show.hook.span, "展示查询须更新初始页的单个字符串状态")
+    const { text, expressionSpan, ...read } = await lowerShow(project, root, prefix, state, sdk.name, hook, show)
+    const body = { ...read, text: { ...tag(text, "Text"), expressionSpan } }
+    return { ...result, page: { ...home, root: { ...container, texts: [], show: body } } }
+  }
   if (state) {
     const { text, button, expressionSpan, clickSpan, handlerSpan, update, ...init } =
       await lowerState(project, root, prefix, state, sdk.name)
