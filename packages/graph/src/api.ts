@@ -33,7 +33,8 @@ import { passwordBatchReader, type BindPasswordBatch } from "./password-batch.js
 import { passwordReader, type BindPasswordAttempt, type PasswordScope } from "./password-attempt.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
 import { checkProjectionEnd, checkSensitiveSites } from "./sensitive.js"
-import { showGenerated, type CurrentShow, type ShowFiles } from "./show.js"
+import { showBatch, showGenerated, type CurrentShow, type ShowFiles } from "./show.js"
+import { bindShowQuery, type CurrentShowQuery } from "./show-query.js"
 import { systemWrites, type SystemWrite } from "./system-fields.js"
 import { collectRecords, execution } from "./trace.js"
 import { selectedWrites, type WriteSite } from "./write-sites.js"
@@ -755,11 +756,21 @@ export class ApiGraph {
     }
   }
 
+  #hasShowEvidence() {
+    return this.#verifiedBuild && this.#candidate && this.#consumer &&
+      completeCandidateGroups(this.#assembly.members, this.#candidate)
+  }
+
   /** 受信宿主独立核准当前安装和操作。仅交付首显生成位置与源码位置，不证明运行或显示。 */
   bindShowGenerated(graph: SourceGraph, files: ShowFiles, current: CurrentShow) {
-    if (!this.#verifiedBuild || !this.#candidate || !this.#consumer ||
-      !completeCandidateGroups(this.#assembly.members, this.#candidate)) return
+    if (!this.#hasShowEvidence()) return
     return showGenerated(graph, this, files, current)
+  }
+
+  /** 宿主先按读者和用途选定引用。工具不能提交路径、授权或自行选择另一份安装。 */
+  bindShowQuery(graph: SourceGraph, files: ShowFiles, current: CurrentShowQuery) {
+    return bindShowQuery(current, approved =>
+      this.#hasShowEvidence() ? showBatch(graph, this, files, approved) : undefined)
   }
 
   /** 仅由受信宿主绑定。工具只接收本次读取函数，不能自行提供授权或取得工程索引。 */

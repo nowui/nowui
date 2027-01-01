@@ -122,6 +122,14 @@ export function locateGenerated(graph: SourceGraph, basis: Basis,
 // 只匹配已核对来源的文件和区间。首显与普通生成物分别核准其来源。
 export function matchGenerated(basis: Pick<Basis, "buildId" | "target">, map: Record<string, unknown>,
   generated: ReadonlyMap<string, Uint8Array>, expected: Expected, query: GeneratedQuery) {
+  const [result] = matchGeneratedBatch(basis, map, generated, expected, [query])
+  check(result)
+  return result
+}
+
+// 同批共用一次文件与位置校验。文件不在映射内或偏移越界时不能报已查空。
+export function matchGeneratedBatch(basis: Pick<Basis, "buildId" | "target">, map: Record<string, unknown>,
+  generated: ReadonlyMap<string, Uint8Array>, expected: Expected, queries: readonly GeneratedQuery[]) {
   const web = basis.target === "browser"
   only(map, ["buildId", "target", "files"])
   check((web || basis.target === "wechat") && map.target === basis.target && map.buildId === basis.buildId)
@@ -132,8 +140,8 @@ export function matchGenerated(basis: Pick<Basis, "buildId" | "target">, map: Re
   // 布局视图保留整个前序序列。微信另有一份按同一顺序写入的正文数据。
   const sequences = layout ? new Set(web ? [sites] : [sites, texts]) : undefined
   const seen = new Set<Site>(), paths = new Set<string>()
-  const hits: (Position & Site)[] = []
-  const source = "span" in query && spanKey(query.span)
+  const roots = queries.map(query => ({ query, source: "span" in query && spanKey(query.span),
+    hits: [] as (Position & Site)[] }))
   for (const raw of list(map.files)) {
     const file = record(raw)
     only(file, ["path", "sha256", "sites"])
@@ -169,13 +177,17 @@ export function matchGenerated(basis: Pick<Basis, "buildId" | "target">, map: Re
         (bytes[start]! & 0xc0) !== 0x80 && (end === bytes.length || (bytes[end]! & 0xc0) !== 0x80))
       expected.verify?.(site.kind, position, Buffer.from(bytes.subarray(start, end)).toString("utf8"))
       seen.add(site)
-      if ("path" in query ? path === query.path && start <= query.offset && query.offset < end
-        : spanKey(site.span) === source) hits.push({ ...site, path, start, end })
+      for (const { query, source, hits } of roots) {
+        if ("path" in query ? path === query.path && start <= query.offset && query.offset < end
+          : spanKey(site.span) === source) hits.push({ ...site, path, start, end })
+      }
     }
     check(sequence || !index || index === texts.length)
   }
   check(!sequencesByPath?.size && !sequences?.size && paths.size === generated.size && seen.size === sites.length)
   if (web) for (const path of templates) check(paths.has(path))
-  if ("path" in query) check(paths.has(query.path) && count(query.offset) <= generated.get(query.path)!.length)
-  return hits
+  return roots.map(({ query, hits }) => {
+    if ("path" in query && (!paths.has(query.path) || count(query.offset) > generated.get(query.path)!.length)) return
+    return hits
+  })
 }

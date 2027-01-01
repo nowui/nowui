@@ -87,15 +87,17 @@ function conditions(filters: ApiUse[], indexes: unknown) {
 // 原币种核对和每个更新组各自绑定一次前置状态。槽数只用于核对，不能补作条件证据。
 export function writeConditions(target: ReturnType<typeof operation>, observed: ReturnType<typeof statement>, indexes: unknown) {
   const state = target.uses.find(isPrecondition)
-  if (!state) return indexes === undefined ? {} : gap("unexpected-condition-index")
   if (observed.kind === "update") {
+    // 主键、旧版本和逐列赋值各绑定一个原项数组，前置状态单独绑定一次。
     const arrays = 2 + observed.columns.length
+    const extra = state ? 1 : 0
     const { parameterCount, bindingElementCount, inputIndexes } = observed
-    if (parameterCount !== null && parameterCount !== arrays + 1 ||
-      bindingElementCount !== null && bindingElementCount !== arrays * inputIndexes.length + 1) {
+    if (parameterCount !== null && parameterCount !== arrays + extra ||
+      bindingElementCount !== null && bindingElementCount !== arrays * inputIndexes.length + extra) {
       return gap("update-binding-mismatch")
     }
   }
+  if (!state) return indexes === undefined ? {} : gap("unexpected-condition-index")
   const check = conditions([state], indexes)
   if (check.kind === "gap" && indexes !== undefined) return check
   if (check.kind === "observed" && check.missingRequired) return gap("precondition-mismatch")
@@ -467,6 +469,8 @@ function inspectExecution(target: ReturnType<typeof operation>, buildId: string,
   }
   // 锁定和原币种预读计入业务 SQL，各自不占用赋值组和更新命中的原项。
   const first = !query && sqlCount ? record(statements[0]) : undefined
+  // 回执更新只能走受控入口。受理时可能还没有业务语句，一旦有语句必须先按原项锁定。
+  if (first && batch?.recovery === "receipt" && first.kind !== "updateLock") return gap("update-lock-unrecorded")
   if (first?.kind === "updateLock" && hasAccessExceptions) return gap("unexpected-update-lock")
   const updateLock = first?.kind === "updateLock" ? checkUpdateLock(target, first, inputCount, sqlCount > 1) : undefined
   // 回执命令在受理、开始或记录终止时也可能中断。未知不一定发生在业务提交时。
