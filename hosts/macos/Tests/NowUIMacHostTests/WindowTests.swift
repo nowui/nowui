@@ -1,0 +1,63 @@
+import AppKit
+import CNowUI
+import Testing
+@testable import NowUIMacHost
+
+@Test @MainActor
+func hiddenWindows() async throws {
+    let app = NSApplication.shared
+    try #require(app.activationPolicy() == .prohibited && !app.isActive && app.keyWindow == nil)
+    let frame = NSRect(x: 0, y: 0, width: 240, height: 80)
+    let a = try WindowHost(windowID: 1, generation: 1, frame: frame, slots: 2, bytes: 16)
+    let b = try WindowHost(windowID: 2, generation: 1, frame: frame, slots: 2, bytes: 16)
+    try autoreleasepool {
+        for host in [a, b] {
+            let window = try #require(host.controller.window)
+            let editor = try #require(host.editor)
+            #expect(!window.isVisible && !window.isKeyWindow && window.firstResponder === editor)
+            editor.insertText("a", replacementRange: NSRange(location: 0, length: 0))
+            #expect(host.dirty)
+        }
+        a.menu.performActionForItem(at: 0)
+        #expect(a.editor?.selectedRange().length == 1)
+        #expect(b.editor?.selectedRange().length == 0)
+        a.requestClose()
+        b.requestClose()
+        let first = try #require(a.decision)
+        let other = try #require(b.decision)
+        #expect(!a.resolve(other, discard: true))
+        a.editor?.insertText("b", replacementRange: NSRange(location: 0, length: 1))
+        #expect(!a.resolve(first, discard: true))
+        #expect(b.resolve(other, discard: false))
+        #expect(!b.closed && b.dirty)
+        let t: Int64 = 1 << 53
+        _ = try a.channel.post(source: 1, mount: 1, micros: t, bytes: [0])
+        _ = try b.channel.post(source: 1, mount: 1, micros: t, bytes: [1])
+        let (initial, _) = try b.channel.take()
+        a.requestClose()
+        let valid = try #require(a.decision)
+        #expect(a.resolve(valid, discard: true))
+        #expect(a.closed && !a.focus() && !a.resolve(valid, discard: true))
+        #expect(a.channel.returned.map(\.end) == [UInt32(NOWUI_ON_CLOSE)])
+        #expect(!b.closed && b.controller.window?.firstResponder === b.editor)
+        b.editor?.insertText(".", replacementRange: NSRange(location: 1, length: 0))
+        #expect(b.editor?.string == "a.")
+        _ = try b.channel.post(source: 1, mount: 1, micros: t+1, bytes: [2])
+        let (latest, data) = try b.channel.take()
+        #expect(data == [2] && latest.micros - initial.micros == 1)
+        b.requestClose()
+        let final = try #require(b.decision)
+        #expect(b.resolve(final, discard: true))
+        #expect(b.channel.returned.map(\.sequence) == [1, 2])
+        #expect(b.channel.returned.allSatisfy { $0.end == UInt32(NOWUI_USED) })
+    }
+    let deadline = ContinuousClock.now + .seconds(3)
+    while (!a.channel.destroyed || !b.channel.destroyed) && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    for host in [a, b] {
+        #expect(host.closed && host.channel.destroyed && host.channel.failure == nil)
+        #expect(host.editor == nil)
+    }
+    #expect(!app.isActive && app.keyWindow == nil)
+}

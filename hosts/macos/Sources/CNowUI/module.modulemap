@@ -1,0 +1,5 @@
+module CNowUI [system] {
+    header "../../../../crates/client/include/nowui_client.h"
+    link "nowui_client"
+    export *
+}

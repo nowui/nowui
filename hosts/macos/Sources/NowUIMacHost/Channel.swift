@@ -1,0 +1,104 @@
+import CNowUI
+
+/// 本窗两个端点均在主线程串行使用。交接的字节没有页面准入能力。
+@MainActor
+final class Channel {
+    struct Failure: Error, Equatable {
+        let status: UInt32
+    }
+
+    private static func check(_ status: UInt32) throws {
+        guard status == NOWUI_OK else { throw Failure(status: status) }
+    }
+
+    private let config: NowuiConfig
+    private let producer: OpaquePointer
+    private let consumer: OpaquePointer
+    private var outstanding: Set<UInt64> = []
+    private(set) var stopped = false
+    private(set) var destroyed = false
+    private(set) var failure: Failure?
+    private(set) var returned: [NowuiReturn] = []
+
+    init(target: NowuiTarget, slots: UInt32, bytes: UInt32) throws {
+        var cfg = NowuiConfig(version: NOWUI_VERSION, size: UInt32(MemoryLayout<NowuiConfig>.stride),
+                              target: target, slots: slots, bytes: bytes)
+        var p: OpaquePointer?
+        var c: OpaquePointer?
+        let size = cfg.size
+        try Self.check(nowui_open(&cfg, size, UInt32(MemoryLayout<NowuiMessage>.stride),
+                                  UInt32(MemoryLayout<NowuiReturn>.stride), &p, &c))
+        guard let p, let c else { throw Failure(status: UInt32(NOWUI_INTERNAL)) }
+        config = cfg
+        producer = p
+        consumer = c
+    }
+
+    func post(source: UInt64, mount: UInt64, micros: Int64, bytes: [UInt8]) throws -> UInt64 {
+        guard !stopped else { throw Failure(status: UInt32(NOWUI_CLOSED)) }
+        guard bytes.count <= config.bytes else { throw Failure(status: UInt32(NOWUI_LIMIT)) }
+        var message = NowuiMessage(target: config.target, source: source, mount: mount, motion: 0, micros: micros)
+        var sequence: UInt64 = 0
+        var replaced: UInt64 = 0
+        try Self.check(nowui_post(producer, &message, bytes, UInt32(bytes.count), &sequence, &replaced))
+        outstanding.insert(sequence)
+        return sequence
+    }
+
+    func take() throws -> (NowuiMessage, [UInt8]) {
+        guard !stopped else { throw Failure(status: UInt32(NOWUI_CLOSED)) }
+        var message = NowuiMessage()
+        var bytes = [UInt8](repeating: 0, count: Int(config.bytes))
+        var length: UInt32 = 0
+        var sequence: UInt64 = 0
+        try Self.check(nowui_take(consumer, &message, &bytes, config.bytes, &length, &sequence))
+        guard outstanding.contains(sequence), message.target.window == config.target.window,
+              message.target.generation == config.target.generation else {
+            throw Failure(status: UInt32(NOWUI_STALE))
+        }
+        bytes.removeLast(bytes.count - Int(length))
+        return (message, bytes)
+    }
+
+    /// 仅保留最近一次回收明细，每个序号必须属于本次安装且尚未归还。
+    func reclaim() throws {
+        guard !destroyed else { throw Failure(status: UInt32(NOWUI_CLOSED)) }
+        var items = [NowuiReturn](repeating: NowuiReturn(), count: Int(config.slots))
+        var count: UInt32 = 0
+        var remaining: UInt32 = 0
+        try Self.check(nowui_reclaim(producer, &items, config.slots, &count, &remaining))
+        returned = Array(items.prefix(Int(count)))
+        for item in returned {
+            guard item.target.window == config.target.window,
+                  item.target.generation == config.target.generation,
+                  outstanding.remove(item.sequence) != nil else {
+                throw Failure(status: UInt32(NOWUI_STALE))
+            }
+        }
+        guard remaining == outstanding.count else { throw Failure(status: UInt32(NOWUI_INTERNAL)) }
+    }
+
+    func stop() {
+        guard !stopped else { return }
+        stopped = true
+        do {
+            try Self.check(nowui_close(producer))
+            try Self.check(nowui_detach(consumer))
+            try reclaim()
+        } catch {
+            failure = error as? Failure ?? Failure(status: UInt32(NOWUI_INTERNAL))
+        }
+    }
+
+    /// 编辑器可由 AppKit 延迟释放。只有它实际析构后才调用。
+    func controlReleased() {
+        stop()
+        guard !destroyed, failure == nil else { return }
+        let status = nowui_destroy(producer)
+        if status == NOWUI_OK {
+            destroyed = true
+        } else {
+            failure = Failure(status: status)
+        }
+    }
+}
