@@ -1335,3 +1335,66 @@ test("审计观察只关联当次受控更新，受理、尝试、登记、导�
   plan.buildId = createHash("sha256").update(JSON.stringify({ ...plan, buildId: "" })).digest("hex")
   assert.equal(new ApiGraph(plan).bindAuditObservation({ ...scope, buildId: plan.buildId }, () => assert.fail()), undefined)
 })
+
+test("主键集缓存按原位置核对获准、命中、共享和回源，普通读取仍按原请求核语句", () => {
+  const data = plan()
+  const [op] = data.operations
+  for (const field of data.models[0].fields) delete field.sensitive
+  for (const output of op.action.projection) {
+    delete output.masked
+    output.span.end = output.field.span.end
+  }
+  op.action.bound = { kind: "keySet", key: { field: "key", input: "keys", span: span(97, 99), inputSpan: span(97) },
+    minItems: 0, maxItems: 100 }
+  op.action.resultMaxItems = 100
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  const graph = new ApiGraph(data)
+  const { buildId, revision } = data
+  const operationId = op.id, traceId = randomUUID()
+  const scope = { applicationId: data.assembly.application.id, environment: randomUUID(), domain: randomUUID(),
+    targetDigest: randomUUID(), buildId, operationId, traceId }
+  const cache = { distinct: 6, eligible: 5, hits: 2, negativeHits: 1, shared: 1, loaded: 2, filled: 2, loadedRows: 1 }
+  const statement = { kind: "keySet", columns: op.action.projection.map(p => p.field.field),
+    inputIndexes: [], matchedIndexes: [], conditionIndexes: [0], rowCount: 1, parameterCount: 4, bindingElementCount: 12 }
+  const trace = { buildId, operationId, traceId, outcome: "read", verificationStatus: "checked",
+    verificationId: randomUUID(), verificationAllowed: true, protectionCheckCount: 0, inputCount: 7, resultCount: 3,
+    sqlCount: 1, driverCallCount: 1, statements: [statement], cache }
+  const keys = ["excluded", "hit", "negativeHit", "shared", "loaded", "loaded"]
+    .map((source, i) => ({ source, inputIndexes: i === 1 ? [1, 6] : [i] }))
+  const proof = { allowedKeyCount: 8, keys, sharingChecked: true, versionChecked: true, delivery: "delivered" }
+  const controller = new AbortController()
+  const bind = (event, facts) => graph.bindCacheObservation(scope, ticket => ({
+    ticket, signal: controller.signal, current: () => true,
+    observe: request => ({ ticket: request, trace: JSON.stringify(event) }),
+    confirm: observation => facts && { observation, ...facts },
+  }))
+  const read = bind(trace, proof)
+  const result = read()
+  assert.deepEqual(result.cache, cache)
+  assert.equal(result.resultCount, 3)
+  assert.equal(result.positions, "checked")
+  assert.equal(result.delivery, "delivered")
+  assert.ok(!("keys" in result) && !("traceId" in result))
+  const partial = bind(trace)()
+  for (const field of ["authorization", "version", "positions", "sharing", "delivery"]) assert.equal(partial[field], "unknown")
+  for (const change of [{ loadedRows: undefined }, { loadedRows: 2 }, { hits: 3 }, { negativeHits: 3 },
+    { filled: 3 }, { extra: true }]) assert.equal(bind({ ...trace, cache: { ...cache, ...change } }, proof)(), undefined)
+  for (const change of [{ allowedKeyCount: 7 }, { observation: {} }, { keys: keys.slice(1) },
+    { keys: [...keys.slice(0, -1), keys[4]] }, { keys: [{ ...keys[0], source: "hit" }, ...keys.slice(1)] }]) {
+    assert.equal(bind(trace, { ...proof, ...change })(), undefined)
+  }
+  for (const change of [{ resultCount: 1 }, { resultCount: 4 }, { buildId: randomUUID() }, { outcome: "failed" },
+    { statements: [{ ...statement, rowCount: 3 }] }]) assert.equal(bind({ ...trace, ...change })(), undefined)
+  const warm = { ...trace, statements: [], sqlCount: 0, driverCallCount: 0,
+    cache: { ...cache, hits: 5, negativeHits: 2, shared: 0, loaded: 0, loadedRows: 0, filled: 0 } }
+  assert.equal(bind(warm)().sqlCount, 0)
+  assert.equal(bind({ ...warm, cache: { ...warm.cache, loadedRows: undefined } })(), undefined)
+  assert.equal(bind({ ...warm, cache: { ...warm.cache, loadedRows: 1 } })(), undefined)
+  assert.equal(graph.bindCacheObservation({ ...scope, buildId: randomUUID() }, () => assert.fail()), undefined)
+  const ordinary = event => graph.query({ revision, buildId, roots: [{ operationId, traceId }] }, [event]).results[0].execution
+  assert.equal(ordinary(warm).reason, "trace-mismatch")
+  const { cache: _, ...plain } = warm
+  assert.equal(ordinary(plain).reason, "unexpected-read-count")
+  controller.abort()
+  assert.equal(read(), undefined)
+})

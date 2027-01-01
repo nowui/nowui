@@ -248,6 +248,7 @@ export type { AuthorizeView, ConsumerEvidence, ViewPurpose } from "./consumer.js
 export type { ApiUse } from "./operation.js"
 export type { MigrationEvidence, SwitchEvidence } from "./migration.js"
 export type { ReceiptAuthority, ReceiptInstallation } from "./receipt-candidate.js"
+export type { CacheScope, BindCacheObservation } from "./cache-observation.js"
 export type { AuditScope, BindAuditObservation } from "./audit-observation.js"
 export type { BindLoginSession, LoginSessionScope } from "./login-session.js"
 export type { BindSmsAttempt, SmsScope } from "./sms-attempt.js"
