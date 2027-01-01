@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto"
 import { isDeepStrictEqual, types } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
-import type { SourceGraph } from "./index.js"
+import type { Binding, SourceGraph, SourceResult } from "./index.js"
 import { count, exactNumber, list, location, only, record, text } from "./evidence.js"
 import { imageSites } from "./image.js"
-import { spanKey } from "./locations.js"
+import { maxRoots, spanKey } from "./locations.js"
 
 export type SourceBasis = {
   revision: string
@@ -107,14 +107,47 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
   const lengths = new Map(basis.sources.map(s => [s.file, count(s.length)]))
   check(lengths.size === basis.sources.length)
   function checkSpan(span: SourceSpan) {
-    spanKey(span)
+    const key = spanKey(span)
     check(span.end <= (lengths.get(span.file) ?? 0))
+    return key
+  }
+  function referenced(rows: readonly Binding[]) {
+    const refs = rows.filter(b => b.kind === "reference" || b.kind === "missing-declaration")
+    if (refs.length === 1 && refs[0]?.kind === "reference") return refs[0].declaration
+  }
+  // 仅供本次产物核对。按原位批取首页，再取唯一引用实际指向的声明；续页仍用各自的游标。
+  let prepared: Map<string, SourceResult> | undefined
+  function prepare(spans: SourceSpan[]) {
+    const pages = new Map<string, SourceResult>()
+    function load(positions: SourceSpan[]) {
+      const sites = new Map<string, SourceSpan>()
+      for (const span of positions) {
+        const key = checkSpan(span)
+        if (!pages.has(key)) sites.set(key, span)
+      }
+      const entries = [...sites]
+      for (let i = 0; i < entries.length; i += maxRoots) {
+        const batch = entries.slice(i, i + maxRoots)
+        const roots = batch.map(([, span]) => ({ span }))
+        const { results } = graph.query({ revision: basis.revision, roots })
+        check(results.length === batch.length)
+        for (const [j, result] of results.entries()) pages.set(batch[j]![0], result)
+      }
+    }
+    load(spans)
+    const declarations = []
+    for (const result of pages.values()) {
+      const ref = result.kind === "bindings" && referenced(result.bindings)
+      if (ref) declarations.push(ref.span)
+    }
+    load(declarations)
+    prepared = pages
   }
   function bindings(span: SourceSpan, all = false) {
-    checkSpan(span)
+    const key = checkSpan(span)
     const query = (offset?: string) =>
       graph.query({ revision: basis.revision, roots: [{ span, ...(offset && { offset }) }] }).results[0]
-    const result = query()
+    const result = prepared?.get(key) ?? query()
     if (result?.kind === "gap" && result.reason === "span-not-found") return []
     check(result?.kind === "bindings")
     if (!all || !result.nextOffset) return result.bindings
@@ -132,9 +165,8 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
     b.target === (web ? "web" : "app") && b.applicationId === record(origin.application).id &&
     b.sdk.abi === record(origin.sdk).abi && b.theme.digest === record(origin.theme).digest))
   function target(at: SourceSpan) {
-    const refs = bindings(at).filter(b => b.kind === "reference" || b.kind === "missing-declaration")
-    if (refs.length !== 1 || refs[0]?.kind !== "reference") return
-    const declaration = refs[0].declaration
+    const declaration = referenced(bindings(at))
+    if (!declaration) return
     const defs = bindings(declaration.span).filter(b => b.kind === "declaration")
     if (defs.length === 1 && defs[0]?.kind === "declaration" && defs[0].declaration.id === declaration.id) return declaration
   }
@@ -146,7 +178,7 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
     check(hit?.kind === "clientComponent")
     return hit.component
   }
-  const artifact = { plan, origin, bindings, checkSpan, target, component }
+  const artifact = { plan, origin, bindings, prepare, checkSpan, target, component }
   const root = record(web ? plan.document : plan.root)
   const body = record(web ? root.body : root.content)
   if (body.table !== undefined || body.tree !== undefined) {

@@ -1612,10 +1612,17 @@ test("iOS 空索引段保留直属列表、标题与类型原位，不能借用�
     const files = { input, plan: encode(plan), manifest, sourceMap }
     const failure = { page: 0, reference: 4, reason: "Reference" }
     assert.throws(() => locateNativeFailure(graph, basis, files, failure))
-    return reference => nativeListFailure(graph, files, () => basis)({ ...failure, reference })
+    const locate = nativeListFailure(graph, files, () => basis)
+    return reference => locate({ ...failure, reference })
   }
-  assert.deepEqual(open()(4).section, section)
-  assert.deepEqual(open()(5).emptyTypeSpan, type)
+  const locate = open(), query = graph.query.bind(graph), batches = []
+  graph.query = request => {
+    batches.push(request.roots.map(root => root.span))
+    return query(request)
+  }
+  assert.deepEqual(locate(4).section, section)
+  assert.ok(batches.some(batch => [itemsSpan, receiverSpan, fieldSpan].every(s => batch.some(b => b.start === s.start))))
+  assert.deepEqual(locate(5).emptyTypeSpan, type)
   assert.equal(open()(6), undefined)
   assert.equal(open("android")(4), undefined)
   delete required.indexList
@@ -1623,7 +1630,11 @@ test("iOS 空索引段保留直属列表、标题与类型原位，不能借用�
   required.indexList = true
   assert(graph.update(revision, { revision, declarations: [], references: [...refs.slice(0, 2), { target: "other", span: fieldSpan }],
     coverage: [{ ...report, version: 2, replaces: 1 }] }))
-  assert.equal(open()(5), undefined)
+  assert.equal(locate(5), undefined)
+  assert(graph.update(revision, { revision, declarations: [], references: refs,
+    coverage: [{ ...report, version: 3, replaces: 2 }] }))
+  assert.equal(locate(5), undefined)
+  assert.deepEqual(open()(5).emptyTypeSpan, type)
 })
 
 test("原生只读列表按清单逐行定位，同文不共用原项，改绑与撤权使旧定位失效", () => {

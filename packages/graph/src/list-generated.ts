@@ -119,7 +119,14 @@ export function indexListSources(artifact: ReturnType<typeof clientInput>, graph
   const parts = list(spec.sections).map(record)
   const links = bindings(owner.span, true).filter(b => b.kind === "clientIndexSection")
   check(page.children.some(c => c.kind === "element" && equal(c.span, owner.span)) &&
-    parts.length && parts.length === links.length && parts.length === owner.children.filter(c => c.kind === "element").length)
+    parts.length && 3 + parts.length * 2 <= 512 && parts.length === links.length &&
+    parts.length === owner.children.filter(c => c.kind === "element").length)
+  artifact.prepare(parts.flatMap(part => {
+    const child = record(part.list), text = record(child.text)
+    const positions = [part.tagSpan, child.tagSpan, child.span, text.tagSpan, text.receiverSpan, text.fieldSpan]
+    if (!equal(child.itemsSpan, child.sourceSpan)) positions.push(child.itemsSpan)
+    return positions.map(location)
+  }))
   const values = new Set<string>()
   const fields = assignments(graph, revision)
   let nodes = 3, bytes = 0
