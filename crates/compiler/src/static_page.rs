@@ -1,5 +1,6 @@
 //! 生成静态页、单状态页或带一个参数的两页导航。路径只取自生成器固定部分与已核单段，不读取工程文件或运行工程脚本。
 mod layout;
+pub(crate) mod list;
 mod map;
 mod navigation;
 mod show;
@@ -90,8 +91,13 @@ pub(super) fn prepare_show<T>(
     if !ready() {
         return Err(unavailable());
     }
-    let project = render(current.plan, host.target, host.palette, Some(build))
-        .map_err(|e| crate::Failure::source(*crate::diagnostic::error(e.span, e.reason), &[]))?;
+    let project = render(
+        current.plan,
+        host.target,
+        host.palette,
+        Some(Binding::Show(build)),
+    )
+    .map_err(|e| crate::Failure::source(*crate::diagnostic::error(e.span, e.reason), &[]))?;
     let bound = (host.bind)(current, show, project).ok_or_else(unavailable)?;
     if !ready() {
         return Err(unavailable());
@@ -99,11 +105,16 @@ pub(super) fn prepare_show<T>(
     Ok(bound)
 }
 
+enum Binding<'a> {
+    Show(&'a str),
+    Rows { build: &'a str, budget: u32 },
+}
+
 fn render<'a>(
     plan: &'a CheckedPlan,
     target: Target,
     palette_json: &[u8],
-    show_build: Option<&str>,
+    binding: Option<Binding<'_>>,
 ) -> Result<Project, Error<'a>> {
     let (origin, route, site, content, destination) = match (plan.plan(), target) {
         (
@@ -147,14 +158,19 @@ fn render<'a>(
             });
         }
     };
-    if let Some(list) = &content.list {
+    if let Some(list) = &content.list
+        && !matches!(
+            (&binding, target),
+            (Some(Binding::Rows { .. }), Target::WeChat)
+        )
+    {
         return Err(Error {
             span: &list.tag_span,
             reason: "当前目标尚不支持固定只读列表",
         });
     }
     if let Some(show) = &content.show {
-        if show_build.is_none() {
+        if !matches!(binding, Some(Binding::Show(_))) {
             return Err(Error {
                 span: &show.query.span,
                 reason: "当前目标尚不支持首显查询",
@@ -211,7 +227,7 @@ fn render<'a>(
 export default function Root({children}){return <html><body>{children}</body></html>}"#,
             ));
             files.push(File::new("app/base.css", css));
-            if let Some((s, build)) = content.show.as_deref().zip(show_build) {
+            if let (Some(s), Some(Binding::Show(build))) = (&content.show, binding) {
                 show::browser(s, build, &mut files);
                 return Ok(Project::new(plan, files));
             }
@@ -233,8 +249,15 @@ export default function Root({children}){return <html><body>{children}</body></h
         }
         Target::WeChat => {
             files.push(File::new("app.js", "App({})"));
+            if content.list.is_some() {
+                css.push_str(".root>.leaf{display:block}");
+            }
             files.push(File::new("app.wxss", css));
-            if let Some((s, build)) = content.show.as_deref().zip(show_build) {
+            if let (Some(list), Some(Binding::Rows { build, budget })) = (&content.list, &binding) {
+                list::wechat(list, build, *budget, &mut files)?;
+                return Ok(Project::new(plan, files));
+            }
+            if let (Some(s), Some(Binding::Show(build))) = (&content.show, binding) {
                 show::wechat(s, build, &mut files);
                 return Ok(Project::new(plan, files));
             }
