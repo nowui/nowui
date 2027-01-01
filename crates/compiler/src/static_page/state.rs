@@ -1,0 +1,144 @@
+//! 单次点击只把本页的一个字符串状态设为固定值，正文与参数均不作为代码解释。
+use super::{Error, File, Target, quoted};
+use nowui_ir::client::StringState;
+
+pub(super) fn check(s: &StringState, target: Target) -> Result<(), Error<'_>> {
+    let b = &s.button;
+    for (value, span) in [
+        (&s.initial, &s.initial_span),
+        (&b.value, &b.value_span),
+        (&b.update.value, &b.update.value_span),
+    ] {
+        if value.contains('\0') {
+            return Err(Error {
+                span,
+                reason: "状态页不能保留空字符",
+            });
+        }
+    }
+    if matches!(target, Target::Browser) && s.initial.contains('\r') {
+        return Err(Error {
+            span: &s.initial_span,
+            reason: "HTML 首屏不能原样保留回车符",
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn browser(s: &StringState, files: &mut Vec<File>) {
+    let b = &s.button;
+    files.push(File::new(
+        "app/page.jsx",
+        r#"import Action from "./Action"
+export default function Home() {
+  return <main className="root"><Action /></main>
+}"#,
+    ));
+    let mut js = File::new(
+        "app/Action.jsx",
+        r#""use client"
+import { useState, useEffect } from "react"
+
+export default function Action() {
+  const [value, setValue] = "#,
+    );
+    js.mark("state", &s.span, "useState");
+    js.contents.push('(');
+    js.mark("initial", &s.initial_span, &quoted(&s.initial));
+    js.contents.push_str(
+        r#")
+  const [ready, setReady] = useState(false)
+  useEffect(() => { setReady(true) }, [])
+  function "#,
+    );
+    js.mark("event", &b.handler_span, "change");
+    js.contents.push_str("() {\n    if (!ready) return\n    ");
+    js.mark("update", &b.update.setter_span, "setValue");
+    js.contents.push('(');
+    js.mark("value", &b.update.value_span, &quoted(&b.update.value));
+    js.contents.push_str(
+        r#")
+  }
+  return <>
+    <span className="leaf">{"#,
+    );
+    js.mark("read", &s.text.expression_span, "value");
+    js.contents.push_str(
+        r#"}</span>
+    <button className="leaf" disabled={!ready} onClick={"#,
+    );
+    js.mark("event", &b.handler_span, "change");
+    js.contents.push_str("}>{");
+    js.mark("text", &b.value_span, &quoted(&b.value));
+    js.contents.push_str("}</button>\n  </>\n}");
+    files.push(js)
+}
+
+pub(super) fn wechat(s: &StringState, files: &mut Vec<File>) {
+    let b = &s.button;
+    files.push(File::new("app.json", r#"{"pages":["pages/home/index"]}"#));
+    files.push(File::new("pages/home/index.json", "{}"));
+    let mut wxml = File::new(
+        "pages/home/index.wxml",
+        r#"<view class="root"><text class="leaf">{{"#,
+    );
+    wxml.mark("read", &s.text.expression_span, "value");
+    wxml.contents
+        .push_str(r#"}}</text><button class="leaf" hover-class="pressed" bindtap=""#);
+    wxml.mark("event", &b.handler_span, "change");
+    wxml.contents.push_str(r#"">{{"#);
+    wxml.mark("text", &b.value_span, "label");
+    wxml.contents.push_str("}}</button></view>");
+    // 单实例只有一个可写值、一个更新目标。隐藏不取消在途更新，卸载使旧确认失效。
+    let mut js = File::new(
+        "pages/home/index.js",
+        "const instances = new WeakMap()\n\nPage({\n  data: { ",
+    );
+    js.mark("state", &s.span, "value");
+    js.contents.push_str(": ");
+    js.mark("initial", &s.initial_span, &quoted(&s.initial));
+    js.contents.push_str(", label: ");
+    js.mark("text", &b.value_span, &quoted(&b.value));
+    js.contents.push_str(" },\n  ");
+    js.mark("event", &b.handler_span, "change");
+    js.contents.push_str(
+        r#"() {
+    const state = instances.get(this)
+    if (!state || !state.visible || state.pending) return
+    const value = "#,
+    );
+    js.mark("value", &b.update.value_span, &quoted(&b.update.value));
+    js.contents.push_str(
+        r#"
+    if (state.value === value) return
+    const patch = { value }
+    state.pending = patch
+    try {
+      "#,
+    );
+    js.mark("update", &b.update.setter_span, "this.setData");
+    js.contents.push_str(r#"(patch, () => {
+        if (instances.get(this) !== state || state.pending !== patch) return
+        state.value = value
+        state.pending = null
+      })
+    } catch {
+      // 宿主可能已接收，不能从 this.data 或异常推断是否已显示。
+      if (instances.get(this) === state && state.pending === patch && state.visible) {
+        wx.showToast({ title: "更新结果待确认", icon: "none" })
+      }
+    }
+  },
+  onShow() {
+    const state = instances.get(this)
+    if (state === undefined) instances.set(this, { visible: true, value: this.data.value, pending: null })
+    else if (state) state.visible = true
+  },
+  onHide() {
+    const state = instances.get(this)
+    if (state) state.visible = false
+  },
+  onUnload() { instances.set(this, null) }
+})"#);
+    files.extend([wxml, js]);
+}

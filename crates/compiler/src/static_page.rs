@@ -1,7 +1,8 @@
-//! 生成静态根页或带一个参数的两页导航。路径只取自生成器固定部分与已核单段，不读取工程文件或运行工程脚本。
+//! 生成静态页、单状态页或带一个参数的两页导航。路径只取自生成器固定部分与已核单段，不读取工程文件或运行工程脚本。
 mod layout;
 mod map;
 mod navigation;
+mod state;
 pub use map::Project;
 
 use crate::client::CheckedPlan;
@@ -81,10 +82,7 @@ pub fn generate<'a>(
         }
     };
     if let Some(state) = &content.state {
-        return Err(Error {
-            span: &state.span,
-            reason: "此端暂不支持状态更新",
-        });
+        state::check(state, target)?;
     }
     if route != "/" {
         return Err(Error {
@@ -99,7 +97,13 @@ pub fn generate<'a>(
         .map(|(b, (path, site, body))| navigation::Action::from_button(b, path, site, body))
         .transpose()?;
     let theme = &origin.theme;
-    let mut css = stylesheet(theme, palette_json, target, button.is_some()).ok_or(Error {
+    let mut css = stylesheet(
+        theme,
+        palette_json,
+        target,
+        button.is_some() || content.state.is_some(),
+    )
+    .ok_or(Error {
         span: theme.span.as_ref().unwrap_or(&origin.entry),
         reason: "主题算法或派生色与本次构建不符",
     })?;
@@ -115,6 +119,10 @@ pub fn generate<'a>(
 export default function Root({children}){return <html><body>{children}</body></html>}"#,
             ));
             files.push(File::new("app/base.css", css));
+            if let Some(s) = &content.state {
+                state::browser(s, &mut files);
+                return Ok(Project::new(plan, files));
+            }
             if let Some(button) = button {
                 navigation::browser(button, &mut files);
                 return Ok(Project::new(plan, files));
@@ -130,6 +138,10 @@ export default function Root({children}){return <html><body>{children}</body></h
         Target::WeChat => {
             files.push(File::new("app.js", "App({})"));
             files.push(File::new("app.wxss", css));
+            if let Some(s) = &content.state {
+                state::wechat(s, &mut files);
+                return Ok(Project::new(plan, files));
+            }
             if let Some(button) = button {
                 navigation::wechat(button, &mut files);
                 return Ok(Project::new(plan, files));
