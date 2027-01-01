@@ -168,7 +168,7 @@ test("错序、重复、超限或列与总数不符均拒绝整页，不确认�
 })
 
 test("列表声明及交付资格不能在本次应用期间替换", async () => {
-  for (const change of [{ text: list.key }, { defaultPageSize: 4 }, { maxItems: 101 }]) {
+  for (const change of [{ text: list.key }, { defaultPageSize: 4 }, { maxItems: 101 }, { maxLength: 0 }, { maxLength: 4097 }]) {
     assert.throws(() => sample(null, undefined, Object.freeze({ ...list, ...change })), TypeError)
   }
   let valid = true

@@ -30,7 +30,7 @@ export function showList(window, instance, query, host) {
   if (typeof key !== "string" || !key || typeof text !== "string" || !text || key === text ||
       !Number.isSafeInteger(maxItems) || maxItems < 1 || maxItems > 100 ||
       !Number.isSafeInteger(defaultPageSize) || defaultPageSize < 1 || defaultPageSize > maxItems ||
-      !Number.isSafeInteger(maxLength) || maxLength < 1) throw new TypeError("列表声明无效")
+      !Number.isSafeInteger(maxLength) || maxLength < 1 || maxLength > 4096) throw new TypeError("列表声明无效")
 
   const size = BigInt(defaultPageSize)
   return reader(window, instance, query, host, result => {
