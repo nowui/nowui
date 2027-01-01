@@ -287,7 +287,8 @@ impl ApiPlan {
                     Some(ModelWrite::CollectionDelete(save)),
                     Some(ModelWrite::CollectionInsert(save)),
                 ],
-                Action::Query(_)
+                Action::Authentication(_)
+                | Action::Query(_)
                 | Action::BoundedQuery(_)
                 | Action::CollectionQuery(_)
                 | Action::AggregateQuery(_)

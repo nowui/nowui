@@ -1,4 +1,9 @@
 //! 保护要求是静态声明。通过形状核对不代表已取得存储、读取或展示权限。
+mod authentication;
+pub use authentication::{
+    Access, Authentication, AuthenticationField, AuthenticationIntent, AuthenticationSite,
+};
+
 use super::service_lock::source as module_source;
 use super::{
     Action, ApiPlan, Command, FieldKind, KeyPredicate, Model, Operation, Operator, Package,
@@ -62,6 +67,7 @@ fn masked(p: &Projection) -> bool {
 // 即使模型标记被移除，也须发现残留在各操作中的脱敏或受保护输入用途。
 fn has_protected_use(action: &Action) -> bool {
     match action {
+        Action::Authentication(_) => true,
         Action::Query(q) => !q.protected_inputs.is_empty() || q.projection.iter().any(masked),
         Action::BoundedQuery(q) => q.projection.iter().any(masked),
         Action::GroupedQuery(q) => q.projection.iter().chain(&q.preview.projection).any(masked),
@@ -98,6 +104,8 @@ type Error<'a> = (&'a SourceSpan, &'static str);
 // 多个操作引用同一行声明时，整行来源和用途必须完全相同。
 #[derive(PartialEq)]
 enum Shared<'a> {
+    Authentication(&'a AuthenticationIntent),
+    Acceptance(&'a AuthenticationSite),
     Response(&'a [Projection]),
     Request(&'a ProtectedInput, Option<&'a super::InputConstraint>),
 }
@@ -431,6 +439,15 @@ impl ApiPlan {
                 .find(|m| m.id == op.module_id)
                 .ok_or((&op.span, "受保护操作缺少原模块"))?;
             module_source(module, &op.span)?;
+            if let Action::Authentication(auth) = &op.action {
+                authentication::check(self, op, auth, module, &mut sites)?;
+                sites.push(Site {
+                    first: &op.span,
+                    end: auth.input_span.end,
+                    row: None,
+                });
+                continue;
+            }
             sites.push(Site {
                 first: &op.span,
                 end: op.execute.end,
