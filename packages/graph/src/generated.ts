@@ -81,6 +81,29 @@ function stateSources({ plan, bindings, checkSpan }: Artifact, web: boolean,
   return { sites: [init, initial, read, event, write, value, caption], files, layout: false }
 }
 
+// 事件位置仍在组件中，不代表更正后的引用仍指向原处理函数。
+function navigationEvent({ bindings, checkSpan }: Artifact, button: Record<string, unknown>, call: SourceSpan): Site {
+  const span = location(button.handlerSpan), sites = bindings(span)
+  check(sites.some(b => b.kind === "clientComponent" && b.component.origin.kind === "sdk" &&
+    b.component.name === "Button" && spanKey(b.component.tagSpan) === spanKey(location(button.tagSpan)) &&
+    b.component.attributes.some(a => a.kind === "property" && a.name === "onClick" && !a.overriddenBy &&
+      !a.uncertain && spanKey(a.span) === spanKey(location(button.clickSpan)) && spanKey(a.valueSpan) === spanKey(span))))
+  if (button.named === undefined) {
+    check(call.file === span.file && span.start <= call.start && call.end <= span.end)
+  } else {
+    const named = record(button.named)
+    const action = location(named.actionSpan), name = location(named.actionNameSpan)
+    checkSpan(action)
+    check(action.file === span.file && action.file === name.file && action.file === call.file &&
+      action.start <= name.start && name.end <= call.start && call.end <= action.end && action.end <= span.start)
+    const declarations = bindings(name).filter(b => b.kind === "declaration")
+    const refs = sites.filter(b => b.kind === "reference" || b.kind === "missing-declaration")
+    check(declarations.length === 1 && declarations[0]?.kind === "declaration" &&
+      refs.length === 1 && refs[0]?.kind === "reference" && refs[0].declaration.id === declarations[0].declaration.id)
+  }
+  return { kind: "event", span }
+}
+
 // 只登记受检 IR 和同版图共同支持的来源。一次事件可同时出现在方法和模板绑定中。
 function sources(artifact: Artifact, web: boolean) {
   const { plan, bindings } = artifact
@@ -111,8 +134,12 @@ function sources(artifact: Artifact, web: boolean) {
     const target = record(web ? plan.destination : plan.pushTarget), page = record(target.page)
     const reference = record(record(web ? target.body : target.content).reference)
     component("text", button.valueSpan, button, "Button")
-    component("event", button.handlerSpan, button, "Button")
     const call = location(nav.span), declaration = location(page.declaration)
+    result.push(navigationEvent(artifact, button, call))
+    // 目标声明可以原地不动，仍须核实本次路由路径。
+    const path = location(page.pathSpan)
+    check(bindings(path).some(b => b.kind === "clientPage" && b.page.route &&
+      spanKey(b.page.declaration) === spanKey(declaration) && spanKey(b.page.route.pathSpan) === spanKey(path)))
     for (const [kind, span] of [["navigation", call], ["argument", location(arg.span)],
       ["value", location(arg.valueSpan)], ["parameter", location(record(page.parameter).span)]] as const) {
       check(bindings(span).some(b => b.kind === "clientNavigation" &&

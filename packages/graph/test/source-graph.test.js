@@ -604,8 +604,8 @@ test("列表逐项回查原行键和本层回调，引用未查全时保留已�
   assert.ok(key.bindings.some(b => b.kind === "clientList"))
 })
 
-function navigationFacts() {
-  const facts = clientFacts()
+function navigationFacts(platform) {
+  const facts = clientFacts(platform)
   const { client } = facts
   const [source] = client.pages
   const at = (start, end) => ({ file: source.span.file, start, end })
@@ -1048,4 +1048,69 @@ test("状态页按同一声明区分读取、点击与设置值，重复事件�
     facts.references[2].target = "read"
     assert.throws(() => locate(positions.text, files, new SourceGraph(facts)))
   }
+})
+
+test("具名导航更正后须仍能解析到原处理函数和目标路径，独立声明保留", () => {
+  const facts = navigationFacts("app")
+  const { revision, client } = facts
+  const [, dest] = client.pages, [nav] = client.navigations
+  const at = (start, end) => ({ file: nav.span.file, start, end })
+  const actionNameSpan = at(140, 144), handlerSpan = at(263, 267), clickSpan = at(254, 268)
+  const tagSpan = at(246, 252), valueSpan = at(269, 271), expressionSpan = at(390, 391)
+  facts.declarations.push({ id: "action", name: "open", span: actionNameSpan },
+    { id: "other", name: "open", span: at(211, 215) })
+  const handler = { span: handlerSpan, target: "action" }
+  const refs = [...facts.references.slice(1), { target: "dest", span: expressionSpan }]
+  facts.references.push(refs.at(-1), handler)
+  const coverage = facts.coverage[1]
+  coverage.referenceCount = refs.length + 1
+  client.components.push({ name: "Button", origin: { kind: "sdk", importSpan: client.sdk.references[1].span },
+    span: at(245, 284), tagSpan, children: [{ kind: "text", span: valueSpan }],
+    attributes: [{ kind: "property", name: "onClick", value: "dynamic", nameSpan: at(254, 261),
+      span: clickSpan, valueSpan: handlerSpan }] })
+  const graph = new SourceGraph(facts)
+  const button = { tagSpan, handlerSpan, clickSpan, valueSpan, named: { actionSpan: at(132, 177), actionNameSpan },
+    navigation: { span: nav.span, parameter: nav.params[0] } }
+  const paths = [valueSpan, handlerSpan, nav.span, nav.params[0].span, nav.params[0].valueSpan,
+    dest.route.params[0].span, expressionSpan]
+  const sites = ["text", "event", "navigation", "argument", "value", "parameter", "read"]
+    .map((kind, start) => ({ kind, start, end: start + 1, span: paths[start] }))
+  const path = "page.js", bytes = Buffer.alloc(sites.length, 32)
+  const generated = new Map([[path, bytes]])
+  const hash = data => createHash("sha256").update(data).digest("hex")
+  const encode = data => Buffer.from(JSON.stringify(data))
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 420, sha256: hash(file) }))
+  const { application, entry, sdk, theme } = client
+  function locate(pathSpan = dest.route.pathSpan) {
+    const ir = { kind: "appNavigation", buildId: "", origin: { application, entry, sdk, theme, sources },
+      root: { content: { texts: [], button } },
+      pushTarget: { page: { declaration: dest.declaration, pathSpan, parameter: dest.route.params[0] },
+        content: { reference: { expressionSpan, fieldSpan: expressionSpan } } } }
+    const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId }), target = "wechat"
+    const files = [{ path, sha256: hash(bytes), sites }]
+    const sourceMap = encode({ target, buildId, files })
+    return locateGenerated(graph, { target, revision, buildId, sources, sourceMapSha256: hash(sourceMap) },
+      { plan, sourceMap, generated }, { span: handlerSpan })
+  }
+  const initial = locate()
+  assert.deepEqual(initial, [{ path, ...sites[1] }])
+  assert.throws(() => locate(at(331, 337)))
+  function replace(version, ...uses) {
+    const references = refs.concat(uses)
+    return graph.update(revision, { revision, declarations: [], references,
+      coverage: [{ ...coverage, referenceCount: references.length, version, replaces: version - 1 }] })
+  }
+  const other = { ...handler, target: "other" }
+  for (const [i, uses] of [[], [other], [handler, other]].entries()) {
+    assert.ok(replace(i + 2, ...uses))
+    assert.throws(() => locate())
+    const roots = [actionNameSpan, handlerSpan, nav.span].map(span => ({ span }))
+    const [decl, control, call] = graph.query({ revision, roots }).results
+    assert.equal(decl.bindings[0].declaration.id, "action")
+    assert(control.bindings.some(b => b.kind === "clientComponent"))
+    assert(call.bindings.some(b => b.kind === "clientNavigation"))
+  }
+  assert.ok(replace(5, handler))
+  assert.equal(replace(3, other), false)
+  assert.deepEqual(locate(), initial)
 })
