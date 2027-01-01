@@ -43,7 +43,7 @@ test("仅用交付声明推导本端页面、导航及 TSX", () => {
       jsx: "preserve", jsxImportSource: sdk
     }}))
     writeFileSync(join(dir.path, "check.tsx"), `
-import { application, page, navigate, Page, Text, Button, type Element, t, type Message } from "${sdk}"
+import { application, page, navigate, useState, Page, Text, Button, type Element, t, type Message } from "${sdk}"
 import { Icon, Image, Input, Switch, Form, FormItem, List, type Resource } from "${sdk}"
 import { type Resource as ForeignResource } from "@nowui/${other}"
 import { PageSection, Row, Column, Expanded, ScrollView, Divider } from "${sdk}"
@@ -199,6 +199,39 @@ const divider = <Divider>{content}</Divider>
 const axis = <ScrollView axis="horizontal">{content}</ScrollView>
 // @ts-expect-error 布局不能夹带原始文字
 const rawText = <Row>{content}text</Row>
+const localState = page({
+  setup() {
+    const [n, setN] = useState(0)
+    const [text, setText] = useState("")
+    const [checked, setChecked] = useState(false)
+    const [selected, setSelected] = useState<string | null>(null)
+    function next() {
+      setN(n + 1)
+      setN(previous => previous + 1)
+      setText(previous => previous.trim())
+      setChecked(!checked)
+      setSelected(selected === null ? text : null)
+      // @ts-expect-error 状态不能退化为任意类型
+      setN("1")
+      // @ts-expect-error 前值类型由初始值决定
+      setChecked((value: number) => value > 0)
+      // @ts-expect-error 更新函数不能返回异步结果
+      setText(async previous => previous)
+      // @ts-expect-error 更新结果须与原类型一致
+      setN(previous => previous.toString())
+    }
+    return { render: () => <Button onClick={next}>{text}</Button> }
+  }
+})
+// @ts-expect-error 初始化需要实际值
+useState()
+// @ts-expect-error 不支持延迟初始化工厂
+useState(() => 0)
+// @ts-expect-error 即使当前传入非函数，联合中的函数仍会与前值更新混淆
+useState<number | (() => number)>(0)
+declare const maybeFunction: string | ((value: string) => void)
+// @ts-expect-error 推导出的联合也不能含函数
+useState(maybeFunction)
 const setup = () => ({ render: () => content })
 const view = page({ setup })
 const lifecycle = page({

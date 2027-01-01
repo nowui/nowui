@@ -18,6 +18,11 @@ type Setup<P> = (params: Readonly<P>) => {
   render(): Element
 }
 
+/** 仅在页面 setup 或具名组件内按固定顺序调用。函数用于按最新前值纯更新。 */
+export declare function useState<T>(
+  initial: Extract<T, (...args: never[]) => unknown> extends never ? T : never
+): readonly [T, (next: T | ((previous: T) => T)) => void]
+
 type Fields = Readonly<Record<string, "string">>
 type NamedFields<F extends Fields> = keyof F extends never ? never : string extends keyof F ? never : F
 type Params<F extends Fields> = { readonly [K in keyof F]: string }
