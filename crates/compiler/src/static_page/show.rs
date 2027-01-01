@@ -27,7 +27,27 @@ pub(crate) struct ShowHost<'a, T> {
     pub bind: &'a mut dyn FnMut(&CurrentShow<'_>, &Show, Project) -> Option<T>,
 }
 
-pub(super) fn browser(show: &Show, build: &str, files: &mut Vec<File>) {
+#[derive(Clone, Copy)]
+pub(crate) enum View<'a> {
+    Text(&'a Show),
+    List(&'a nowui_ir::client::ShowList),
+}
+
+pub(super) fn browser(view: View<'_>, build: &str, files: &mut Vec<File>) {
+    let (state, hook, operation, query) = match view {
+        View::Text(s) => (
+            &s.span,
+            &s.hook_span,
+            &s.query.operation_span,
+            &s.query.span,
+        ),
+        View::List(s) => (
+            &s.span,
+            &s.hook_span,
+            &s.query.operation_span,
+            &s.query.span,
+        ),
+    };
     files.push(File::new(
         "app/page.jsx",
         r#"import Read from "./Read"
@@ -45,7 +65,7 @@ export const ShowHost = createContext(null)
 export default function Read() {
   const element = "#,
     );
-    js.mark("state", &show.span, "useRef");
+    js.mark("state", state, "useRef");
     js.contents.push_str(
         r#"(null)
   const away = useRef(false)
@@ -61,9 +81,18 @@ export default function Read() {
       !away.current && !doc.prerendering && doc.visibilityState === "visible"
     function clear() {
       frame = undefined
-      owner.textContent = "#,
+"#,
     );
-    js.mark("initial", &show.initial_span, &quoted(&show.initial));
+    match view {
+        View::Text(show) => {
+            js.contents.push_str("      owner.textContent = ");
+            js.mark("initial", &show.initial_span, &quoted(&show.initial));
+        }
+        View::List(show) => {
+            js.contents.push_str("      if (owner.firstChild) ");
+            js.mark("initial", &show.list.array_span, "owner.replaceChildren()");
+        }
+    }
     js.contents.push_str(
         r#"
     }
@@ -77,9 +106,15 @@ export default function Read() {
       const next = frame = { display, live }
       "#,
     );
-    js.mark("update", &show.update.setter_span, "owner.textContent");
+    match view {
+        View::Text(show) => {
+            js.mark("update", &show.update.setter_span, "owner.textContent");
+            js.contents.push_str(" = value");
+        }
+        View::List(show) => paint_list(&mut js, show),
+    }
     js.contents.push_str(
-        r#" = value
+        r#"
       queueMicrotask(() => {
         if (frame === next && display === next.display && visible() && live()) confirmed()
       })
@@ -87,7 +122,7 @@ export default function Read() {
     }
     function "#,
     );
-    js.mark("show", &show.hook_span, "sync");
+    js.mark("show", hook, "sync");
     js.contents.push_str(
         r#"() {
       if (!mounted()) return
@@ -101,14 +136,14 @@ export default function Read() {
       display = {}
       if (!slot) slot = "#,
     );
-    js.mark("operation", &show.query.operation_span, "attach");
+    js.mark("operation", operation, "attach");
     js.contents.push('(');
     js.contents.push_str(&quoted(build));
     js.contents.push_str(
         r#", owner, paint)
       if (visible()) "#,
     );
-    js.mark("query", &show.query.span, "slot?.show()");
+    js.mark("query", query, "slot?.show()");
     js.contents.push_str(
         r#"
     }
@@ -130,11 +165,48 @@ export default function Read() {
       slot?.dispose()
     }
   }, [attach])
-  return <span className="leaf" ref={"#,
+  return <"#,
     );
-    js.mark("read", &show.text.expression_span, "element");
+    match view {
+        View::Text(show) => {
+            js.contents.push_str(r#"span className="leaf" ref={"#);
+            js.mark("read", &show.text.expression_span, "element");
+        }
+        View::List(show) => {
+            js.mark("list", &show.list.tag_span, "ol");
+            js.contents
+                .push_str(r#" className="rows" role="list" ref={element"#);
+        }
+    }
     js.contents.push_str("} />\n}");
     files.push(js)
+}
+
+// 宿主按原键核准整页，只交冻结的正文数组。空页也走同一次确认，遮蔽清空不触发确认。
+fn paint_list(js: &mut File, show: &nowui_ir::client::ShowList) {
+    js.contents.push_str(
+        r#"if (!Array.isArray(value) || !Object.isFrozen(value)) return false
+      const nodes = []
+      for (const text of "#,
+    );
+    js.mark("items", &show.list.items_span, "value");
+    js.contents.push_str(
+        r#") {
+        if (typeof text !== "string") return false
+        const node = doc.createElement("li")
+        node.className = "leaf"
+        node.textContent = "#,
+    );
+    js.mark("read", &show.list.text.expression_span, "text");
+    js.contents.push_str(
+        r#"
+        nodes.push(node)
+      }
+      if (frame !== next || display !== next.display || !visible()) return false
+      "#,
+    );
+    js.mark("update", &show.update.setter_span, "owner.replaceChildren");
+    js.contents.push_str("(...nodes)");
 }
 
 pub(super) fn wechat(show: &Show, build: &str, files: &mut Vec<File>) {
