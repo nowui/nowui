@@ -2,10 +2,12 @@
 mod layout;
 mod map;
 mod navigation;
+mod show;
 mod state;
 pub use map::Project;
+pub(crate) use show::{Capability, ShowHost};
 
-use crate::client::CheckedPlan;
+use crate::client::{CheckedPlan, CurrentShow};
 use nowui_ir::{
     SourceSpan,
     client::{Plan, Theme},
@@ -38,6 +40,70 @@ pub fn generate<'a>(
     plan: &'a CheckedPlan,
     target: Target,
     palette_json: &[u8],
+) -> Result<Project, Error<'a>> {
+    render(plan, target, palette_json, None)
+}
+
+pub(super) fn prepare_show<T>(
+    current: &CurrentShow<'_>,
+    host: ShowHost<'_, T>,
+) -> Result<T, crate::Failure> {
+    if current.generation() != host.generation {
+        return Err(crate::Failure::configuration(
+            "首显宿主的安装代次与本次投影不符",
+        ));
+    }
+    let (build, content) = match (current.plan.plan(), host.target) {
+        (
+            Plan::WebDocument {
+                build_id, document, ..
+            },
+            Target::Browser,
+        ) => (build_id, &document.body),
+        (Plan::AppNavigation { build_id, root, .. }, Target::WeChat) => (build_id, &root.content),
+        _ => {
+            return Err(crate::Failure::configuration(
+                "首显查询的目标与本次端构建不符",
+            ));
+        }
+    };
+    let show = content
+        .show
+        .as_deref()
+        .ok_or_else(|| crate::Failure::configuration("缺少首显查询"))?;
+    if host.client_build != build
+        || host.operation_id != show.query.operation_id
+        || host.show
+            != serde_json::to_vec(show).map_err(|_| crate::Failure::tool("无法编码首显查询"))?
+    {
+        return Err(crate::Failure::configuration(
+            "首显宿主与本次端构建或查询输入不符",
+        ));
+    }
+    let ready = || {
+        (host.available)(current, show, Capability::Mask)
+            && (!matches!(host.target, Target::WeChat)
+                || (host.available)(current, show, Capability::DrainWrites))
+    };
+    let unavailable =
+        || crate::Failure::configuration("无法核实本次展示查询的宿主接线或帧隔离能力");
+    if !ready() {
+        return Err(unavailable());
+    }
+    let project = render(current.plan, host.target, host.palette, Some(build))
+        .map_err(|e| crate::Failure::source(*crate::diagnostic::error(e.span, e.reason), &[]))?;
+    let bound = (host.bind)(current, show, project).ok_or_else(unavailable)?;
+    if !ready() {
+        return Err(unavailable());
+    }
+    Ok(bound)
+}
+
+fn render<'a>(
+    plan: &'a CheckedPlan,
+    target: Target,
+    palette_json: &[u8],
+    show_build: Option<&str>,
 ) -> Result<Project, Error<'a>> {
     let (origin, route, site, content, destination) = match (plan.plan(), target) {
         (
@@ -82,10 +148,18 @@ pub fn generate<'a>(
         }
     };
     if let Some(show) = &content.show {
-        return Err(Error {
-            span: &show.query.span,
-            reason: "当前目标尚不支持首显查询",
-        });
+        if show_build.is_none() {
+            return Err(Error {
+                span: &show.query.span,
+                reason: "当前目标尚不支持首显查询",
+            });
+        }
+        if !show.initial.is_empty() {
+            return Err(Error {
+                span: &show.initial_span,
+                reason: "首显查询仅支持空字符串初值",
+            });
+        }
     }
     if let Some(state) = &content.state {
         state::check(state, target)?;
@@ -131,6 +205,10 @@ pub fn generate<'a>(
 export default function Root({children}){return <html><body>{children}</body></html>}"#,
             ));
             files.push(File::new("app/base.css", css));
+            if let Some((s, build)) = content.show.as_deref().zip(show_build) {
+                show::browser(s, build, &mut files);
+                return Ok(Project::new(plan, files));
+            }
             if let Some(s) = &content.state {
                 state::browser(s, &mut files);
                 return Ok(Project::new(plan, files));
@@ -150,6 +228,10 @@ export default function Root({children}){return <html><body>{children}</body></h
         Target::WeChat => {
             files.push(File::new("app.js", "App({})"));
             files.push(File::new("app.wxss", css));
+            if let Some((s, build)) = content.show.as_deref().zip(show_build) {
+                show::wechat(s, build, &mut files);
+                return Ok(Project::new(plan, files));
+            }
             if let Some(s) = &content.state {
                 state::wechat(s, &mut files);
                 return Ok(Project::new(plan, files));
