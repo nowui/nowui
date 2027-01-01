@@ -95,6 +95,16 @@ pnpm run build
 
 `plan.json` 保存同次编译的原始计划。`source-map.json` 按原生页块引用或生成文件的 UTF-8 字节区间定位源码，原位置沿用 TypeScript 的 UTF-16 码元。浏览器和微信的映射覆盖生成工程，后续打包和压缩需要另行定位。两份工具资料均留在工程或页块目录之外。宿主须按独立安装记录核实整套清单、目标能力和每一个页块，生成结果本身不授予激活资格。
 
+### 受信宿主如何接入首显查询
+
+普通编译和生成命令没有当前批准或安装依据，遇到首显查询会停止。受信构建宿主从同一次安装取得提供方计划、批准范围、独立的 `Approval` 和安装代次，并按以下顺序核对。
+
+1. 构造 Rust 的 `client::ShowProjection`。每次调用 `current` 都要重新核实当前批准和安装代次，撤回后重授须换代。先用 `compile(operation_id, extract)` 核对选定操作和页面绑定。操作由宿主按永久身份选定，同组另一项即使输入、输出完全相同也不能代用。
+2. 在 `extract` 回调内，将 Rust 交出的查询 JSON 与宿主独立持有的同代 `installation` 组合。调用 `@nowui/compiler` 的 `await extractShow({ tsconfig, entry }, current)`，由这个 `current` 在提取前后重新确认同一份投影和安装。失败时只处理 `diagnostics`。成功时将 `source` 按 UTF-8 原样返回，避免重新排版或追加换行。
+3. 准备工程时，重新取得当前资料，调用 `prepare(host, extract)` 再走一次提取。用 `static_page::ShowHost` 固定目标、客户端构建、操作、原件和宿主能力。`bind` 只能准备待交付结果。返回前编译器会复核资格，宿主还须在实际交付时原子核对同一代次。
+
+当前只支持初始页的 `async onShow()` 直接等待一次查询，随后回填一个状态。浏览器和微信支持用 UUID 查询一个可空对象。浏览器还支持用 `{}` 读取默认首页，按原表主键升序整页显示直接文本列。此时 `orderedKey` 来自提供方计划，宿主还须核对行键、正文列、默认页大小、页上限和文本长度上限。空页也要经过视图确认。编译结果不授予发送、预取或展示私人内容的权限。
+
 ## 准备消息与资源声明
 
 在工程工具中从 `@nowui/compiler` 导入 `deriveClientDeclarations`，调用 `await deriveClientDeclarations(target, read)`。`target` 为 `"web"` 或 `"app"`。`read(file)` 异步返回同一工程快照中该相对路径的全文，仅在文件不存在时返回 `undefined`。调用方取得全部结果后按返回的 `file` 保存 `text`，或作为同一轮草稿交给编译器。函数不写盘。
