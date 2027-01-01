@@ -13,6 +13,12 @@ interface Uses {
 const writes = new Set(["copyWithin", "fill", "pop", "push", "reverse", "shift", "sort", "splice", "unshift"])
 type Pending = Map<ts.Identifier, "array" | "item">
 
+// 括号和类型标注不改变原接收者，数组方法仍按内层成员核实。
+function wrapped(node: ts.Node) {
+  return ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) ||
+    ts.isSatisfiesExpression(node) || ts.isAssertionExpression(node)
+}
+
 // 只进入已在标准库核实的数组回调。reduce 的首参是累积值，行和原数组各后移一位。
 function followCallback(pending: Pending, method: string, argument: ts.Expression) {
   const fn = ungroup(argument)
@@ -37,8 +43,7 @@ async function checkFixed(project: Project, { references, iterations }: Uses, so
       let member = false
       for (let node = use; ; node = node.parent) {
         const parent = node.parent
-        if (ts.isParenthesizedExpression(parent) || ts.isNonNullExpression(parent) ||
-          ts.isSatisfiesExpression(parent) || ts.isAssertionExpression(parent)) continue
+        if (wrapped(parent)) continue
         const write = ts.isBinaryExpression(parent) && parent.left === node && ts.isAssignmentOperator(parent.operatorToken.kind) ||
           ts.isDeleteExpression(parent) || ts.isPostfixUnaryExpression(parent) || ts.isPrefixUnaryExpression(parent) &&
           (parent.operator === ts.SyntaxKind.PlusPlusToken || parent.operator === ts.SyntaxKind.MinusMinusToken)
@@ -56,11 +61,13 @@ async function checkFixed(project: Project, { references, iterations }: Uses, so
         if (!(ts.isElementAccessExpression(parent) || ts.isPropertyAccessExpression(parent)) || parent.expression !== node) break
         member = true
         const name = memberName(parent)
-        const call = parent.parent
-        if (role === "array" && name && ts.isCallExpression(call) && call.expression === parent) {
+        let method: ts.Node = parent
+        while (wrapped(method.parent)) method = method.parent
+        const call = method.parent
+        if (role === "array" && name && ts.isCallExpression(call) && call.expression === method) {
           if (writes.has(name.text)) {
-            const method = await project.checker.getSymbolAtLocation(name)
-            check(!method || !await isArrayMember(project, method), call, "固定树的原数组不能改写")
+            const symbol = await project.checker.getSymbolAtLocation(name)
+            check(!symbol || !await isArrayMember(project, symbol), call, "固定树的原数组不能改写")
           } else if (iterations.has(parent) && call.arguments[0]) {
             followCallback(pending, name.text, call.arguments[0])
           }

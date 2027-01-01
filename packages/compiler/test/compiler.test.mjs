@@ -228,6 +228,7 @@ test("固定树按所选数组定位直接父项，跨层判重并拒绝改写�
     const visible = rows
     for (const row of visible) row.b.reverse()
     visible.forEach(row => row.a.length)
+    ;(visible.slice)().pop()
     let copy = visible
     copy = []
     copy.reverse()
@@ -241,7 +242,7 @@ test("固定树按所选数组定位直接父项，跨层判重并拒绝改写�
     const second: R[] = [{ k: "2", a: [], b: [] }]
     const third: R[] = [{ k: "3", a: [], b: [] }]
     for (const item of first) item.k = "0"
-    second.forEach(r => r.a.pop())
+    ;(second.forEach)(r => (r.a.pop)())
     let same = third
     same[0]!.k = "0"
     const loop = <Tree items={first} rowKey="k" childrenKey="a" accessibilityLabel="D">{r => r.k}</Tree>
@@ -266,7 +267,7 @@ test("固定树按所选数组定位直接父项，跨层判重并拒绝改写�
   assert.equal(tree.aliases[0].declaration.start, source.indexOf("visible"))
   await assert.rejects(check("duplicate"), ({ diagnostic }) =>
     diagnostic.span.start === source.indexOf('"\\u0058"') && diagnostic.related[0].span.start === source.indexOf('"X"'))
-  for (const [name, write] of [["changed", "branch.push"], ["loop", "item.k ="], ["callback", "r.a.pop()"], ["alias", "same[0]"]])
+  for (const [name, write] of [["changed", "branch.push"], ["loop", "item.k ="], ["callback", "(r.a.pop)()"], ["alias", "same[0]"]])
     await assert.rejects(check(name), ({ diagnostic }) => diagnostic.span.start === source.indexOf(write))
 })
 
