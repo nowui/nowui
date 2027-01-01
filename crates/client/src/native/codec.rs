@@ -1,0 +1,406 @@
+use super::*;
+use Reason as E;
+type Result<T> = std::result::Result<T, Failure>;
+
+// 小端。版本、字符串数、字符串字节数、下标与重复次数为 u16，引用为 u32。
+// 每个指令以一字节标签和原引用起始。局部字符串按首次使用次序编号。
+const PAGE: u8 = 1;
+const CONTENT: u8 = 2;
+const TEXT: u8 = 3;
+const BUTTON: u8 = 4;
+const DISABLED: u8 = 5;
+const LOADING: u8 = 6;
+const NAVIGATE: u8 = 7;
+const ARGUMENT: u8 = 8;
+const READ: u8 = 9;
+const PARAMETER: u8 = 10;
+
+#[derive(Default)]
+struct Writer<'a> {
+    strings: Vec<&'a str>,
+    text_bytes: usize,
+    refs: Vec<u32>,
+    code: Vec<u8>,
+}
+impl<'a> Writer<'a> {
+    fn fail(&self, reason: E) -> Failure {
+        Failure {
+            reason,
+            page: 0,
+            reference: self.refs.last().copied(),
+        }
+    }
+    fn op(&mut self, tag: u8, reference: u32) -> Result<()> {
+        if self.refs.len() >= MAX.nodes {
+            return Err(self.fail(E::Budget));
+        }
+        if reference == 0 || self.refs.contains(&reference) {
+            return Err(Failure {
+                reason: E::Reference,
+                page: 0,
+                reference: Some(reference),
+            });
+        }
+        self.refs.push(reference);
+        self.code.push(tag);
+        self.code.extend(reference.to_le_bytes());
+        Ok(())
+    }
+    fn count(&mut self, len: usize) -> Result<()> {
+        if len > MAX.nodes {
+            return Err(self.fail(E::Budget));
+        }
+        self.code.extend((len as u16).to_le_bytes());
+        Ok(())
+    }
+    fn string(&mut self, s: &'a str, empty: bool) -> Result<()> {
+        if s.len() > MAX.text_bytes {
+            return Err(self.fail(E::Budget));
+        }
+        if !empty && s.trim().is_empty() {
+            return Err(self.fail(E::Encoding));
+        }
+        let index = if let Some(i) = self.strings.iter().position(|&item| item == s) {
+            i
+        } else {
+            self.text_bytes += s.len();
+            if self.text_bytes > MAX.text_bytes || self.strings.len() == MAX.strings {
+                return Err(self.fail(E::Budget));
+            }
+            self.strings.push(s);
+            self.strings.len() - 1
+        };
+        self.code.extend((index as u16).to_le_bytes());
+        Ok(())
+    }
+    fn finish(self) -> Result<Vec<u8>> {
+        let size = 4 + self.strings.len() * 2 + self.text_bytes + self.code.len();
+        if size > MAX.page_bytes {
+            return Err(self.fail(E::Size));
+        }
+        let mut bytes = Vec::with_capacity(size);
+        bytes.extend(VERSION.to_le_bytes());
+        bytes.extend((self.strings.len() as u16).to_le_bytes());
+        for s in self.strings {
+            bytes.extend((s.len() as u16).to_le_bytes());
+            bytes.extend(s.as_bytes())
+        }
+        bytes.extend(self.code);
+        Ok(bytes)
+    }
+}
+
+/// 单页编码。完整指向和宿主能力仍须在整份候选上核对。
+pub fn encode(page: &Page) -> Result<Vec<u8>> {
+    let mut w = Writer::default();
+    w.op(PAGE, page.page)?;
+    w.op(CONTENT, page.content)?;
+    match &page.body {
+        Body::Texts(items) => {
+            if items.is_empty() {
+                return Err(w.fail(E::Instruction));
+            }
+            w.count(items.len())?;
+            for t in items {
+                w.op(TEXT, t.reference)?;
+                w.string(&t.value, false)?;
+            }
+        }
+        Body::Button(b) => {
+            w.count(1)?;
+            w.op(BUTTON, b.reference)?;
+            w.string(&b.value, false)?;
+            w.count(b.options.len())?;
+            let mut flags = [false; 2];
+            for s in &b.options {
+                let index = match s.property {
+                    Property::Disabled => 0,
+                    Property::Loading => 1,
+                };
+                w.op([DISABLED, LOADING][index], s.reference)?;
+                flags[index] = s.value;
+                w.code.push(s.value.into());
+            }
+            if flags != [b.disabled, b.loading] {
+                return Err(w.fail(E::Options));
+            }
+            w.code.extend(flags.map(u8::from));
+            w.op(NAVIGATE, b.navigation)?;
+            if b.target == 0 || w.refs.contains(&b.target) || b.target == b.argument {
+                return Err(w.fail(E::Navigation));
+            }
+            w.code.extend(b.target.to_le_bytes());
+            w.op(ARGUMENT, b.argument)?;
+            w.string(&b.name, false)?;
+            w.string(&b.argument_value, true)?;
+        }
+        Body::Parameter {
+            reference,
+            parameter,
+            name,
+        } => {
+            w.count(1)?;
+            w.op(READ, *reference)?;
+            w.op(PARAMETER, *parameter)?;
+            w.string(name, false)?;
+        }
+    }
+    w.finish()
+}
+
+struct Reader<'a> {
+    input: &'a [u8],
+    refs: &'a [u32],
+    page: usize,
+    reference: Option<u32>,
+    strings: Vec<&'a str>,
+    used: usize,
+}
+impl<'a> Reader<'a> {
+    fn fail(&self, reason: E) -> Failure {
+        Failure {
+            reason,
+            page: self.page,
+            reference: self.reference,
+        }
+    }
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let (head, tail) = self
+            .input
+            .split_at_checked(n)
+            .ok_or_else(|| self.fail(E::Size))?;
+        self.input = tail;
+        Ok(head)
+    }
+    fn byte(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn count(&mut self) -> Result<usize> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()) as usize)
+    }
+    fn id(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn flag(&mut self) -> Result<bool> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(self.fail(E::Options)),
+        }
+    }
+    fn table(&mut self, b: Limits) -> Result<usize> {
+        if self.count()? != VERSION as usize {
+            return Err(self.fail(E::Version));
+        }
+        let n = self.count()?;
+        let scratch = n * size_of::<&str>();
+        if n > MAX.strings.min(b.strings) || scratch > MAX.scratch_bytes.min(b.scratch_bytes) {
+            return Err(self.fail(E::Budget));
+        }
+        self.strings
+            .try_reserve_exact(n)
+            .map_err(|_| self.fail(E::Budget))?;
+        let mut total = 0;
+        for _ in 0..n {
+            let len = self.count()?;
+            total += len;
+            if total > b.text_bytes.min(MAX.text_bytes) {
+                return Err(self.fail(E::Budget));
+            }
+            let text = std::str::from_utf8(self.take(len)?).map_err(|_| self.fail(E::Encoding))?;
+            if self.strings.contains(&text) {
+                return Err(self.fail(E::Encoding));
+            }
+            self.strings.push(text);
+        }
+        Ok(scratch)
+    }
+    fn string(&mut self, empty: bool) -> Result<&'a str> {
+        let index = self.count()?;
+        let s = *self
+            .strings
+            .get(index)
+            .ok_or_else(|| self.fail(E::Encoding))?;
+        if index > self.used || (!empty && s.trim().is_empty()) {
+            return Err(self.fail(E::Encoding));
+        }
+        if index == self.used {
+            self.used += 1
+        }
+        Ok(s)
+    }
+    fn op(&mut self) -> Result<u8> {
+        // 诊断只回指清单中的预期位置，绝不采信待检查的引用号。
+        let (&expected, tail) = self
+            .refs
+            .split_first()
+            .ok_or_else(|| self.fail(E::Reference))?;
+        self.reference = Some(expected);
+        let tag = self.byte()?;
+        if self.id()? != expected {
+            return Err(self.fail(E::Reference));
+        }
+        self.refs = tail;
+        Ok(tag)
+    }
+    fn expect(&mut self, tag: u8, allowed: bool) -> Result<()> {
+        if self.op()? != tag {
+            return Err(self.fail(E::Instruction));
+        }
+        self.require(allowed)
+    }
+    fn require(&self, allowed: bool) -> Result<()> {
+        if allowed {
+            Ok(())
+        } else {
+            Err(self.fail(E::Capability))
+        }
+    }
+    fn body(
+        &mut self,
+        host: &Host,
+        next: Option<u32>,
+        parameter: Option<&str>,
+    ) -> Result<(Option<&'a str>, usize)> {
+        let cap = host.capabilities;
+        self.expect(PAGE, true)?;
+        self.expect(CONTENT, cap.content)?;
+        let n = self.count()?;
+        if n == 0 || n > self.refs.len() {
+            return Err(self.fail(E::Instruction));
+        }
+        let (name, depth) = match self.op()? {
+            TEXT if next.is_none() && parameter.is_none() => {
+                self.require(cap.text)?;
+                self.string(false)?;
+                for _ in 1..n {
+                    self.expect(TEXT, cap.text)?;
+                    self.string(false)?;
+                }
+                (None, 2)
+            }
+            BUTTON if n == 1 && next.is_some() && parameter.is_none() => {
+                self.require(cap.button)?;
+                self.string(false)?;
+                let options = self.count()?;
+                if options > self.refs.len() {
+                    return Err(self.fail(E::Budget));
+                }
+                let mut flags = [false; 2];
+                for _ in 0..options {
+                    let index = match self.op()? {
+                        DISABLED => {
+                            self.require(cap.disabled)?;
+                            0
+                        }
+                        LOADING => {
+                            self.require(cap.loading)?;
+                            1
+                        }
+                        _ => return Err(self.fail(E::Instruction)),
+                    };
+                    flags[index] = self.flag()?;
+                }
+                if [self.flag()?, self.flag()?] != flags {
+                    return Err(self.fail(E::Options));
+                }
+                self.expect(NAVIGATE, cap.navigate)?;
+                if Some(self.id()?) != next {
+                    return Err(self.fail(E::Navigation));
+                }
+                self.expect(ARGUMENT, cap.parameter)?;
+                let name = self.string(false)?;
+                self.string(true)?;
+                (Some(name), 4)
+            }
+            READ if n == 1 && parameter.is_some() && next.is_none() => {
+                self.require(cap.text)?;
+                self.expect(PARAMETER, cap.parameter)?;
+                if Some(self.string(false)?) != parameter {
+                    return Err(self.fail(E::Navigation));
+                }
+                (None, 3)
+            }
+            _ => return Err(self.fail(E::Instruction)),
+        };
+        if depth > host.limits.depth {
+            return Err(self.fail(E::Budget));
+        }
+        if !self.refs.is_empty() {
+            return Err(self.fail(E::Reference));
+        }
+        if !self.input.is_empty() || self.used != self.strings.len() {
+            return Err(self.fail(E::Encoding));
+        }
+        Ok((name, depth))
+    }
+}
+
+/// 入口为一页正文，或按钮和唯一目标两页。首屏通过仍不得提前激活。
+pub fn verify(host: &Host, target: Target, blocks: &[Block<'_>]) -> Result<Verified> {
+    let fail = |reason| Failure {
+        reason,
+        page: 0,
+        reference: None,
+    };
+    if target != host.target {
+        return Err(fail(E::Target));
+    }
+    if !(1..=2).contains(&blocks.len()) {
+        return Err(fail(E::Navigation));
+    }
+    let b = host.limits;
+    let mut stats = Verified::default();
+    // 先核完整目录。不按输入的计数无界分配。
+    for (i, block) in blocks.iter().enumerate() {
+        let refs = block.references;
+        let fail = |reason| Failure {
+            reason,
+            page: i,
+            reference: refs.first().copied(),
+        };
+        if block.bytes.len() > b.page_bytes.min(MAX.page_bytes)
+            || block.bytes.len() > b.total_bytes.min(MAX.total_bytes) - stats.bytes
+        {
+            return Err(fail(E::Size));
+        }
+        if refs.len() > b.nodes.min(MAX.nodes) - stats.nodes {
+            return Err(fail(E::Budget));
+        }
+        if refs.is_empty() {
+            return Err(fail(E::Reference));
+        }
+        for (j, &r) in refs.iter().enumerate() {
+            if r == 0
+                || refs[..j].contains(&r)
+                || blocks[..i].iter().any(|p| p.references.contains(&r))
+            {
+                return Err(Failure {
+                    reason: E::Reference,
+                    page: i,
+                    reference: Some(r),
+                });
+            }
+        }
+        stats.nodes += refs.len();
+        stats.bytes += block.bytes.len();
+    }
+    let mut parameter = None;
+    for (i, block) in blocks.iter().enumerate() {
+        let mut r = Reader {
+            input: block.bytes,
+            refs: block.references,
+            page: i,
+            reference: block.references.first().copied(),
+            strings: Vec::new(),
+            used: 0,
+        };
+        stats.scratch_bytes = stats.scratch_bytes.max(r.table(b)?);
+        let next = blocks.get(i + 1).map(|p| p.references[0]);
+        let (arg, depth) = r.body(host, next, parameter)?;
+        parameter = arg;
+        stats.pages += 1;
+        stats.depth = stats.depth.max(depth);
+    }
+    Ok(stats)
+}
