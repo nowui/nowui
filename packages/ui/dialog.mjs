@@ -4,6 +4,18 @@ export function dialogWindow(host) {
   let active
   let recovery
   let stopped = false
+  let checking = false
+
+  // 核权可以同步关窗或再次触发动作。打开时应仍为空，决定时应仍是原弹层。
+  function allowed(trigger, expected) {
+    if (checking || stopped || active !== expected) return false
+    checking = true
+    try {
+      return host.current(trigger) === true && !stopped && active === expected
+    } finally {
+      checking = false
+    }
+  }
 
   function focusChanged() {
     const pending = recovery
@@ -12,14 +24,14 @@ export function dialogWindow(host) {
   }
 
   function open(trigger, { onConfirm, onCancel }) {
-    if (stopped || active || host.current(trigger) !== true) return
     if (typeof onConfirm !== "function" && typeof onCancel !== "function") return
+    if (!allowed(trigger)) return
     const controller = new AbortController()
     const { signal } = controller
     let decided = false
 
     function decide(action) {
-      if (active !== dialog || decided || typeof action !== "function" || host.current(trigger) !== true) return false
+      if (decided || typeof action !== "function" || !allowed(trigger, dialog)) return false
       decided = true
       action()
       return true
@@ -28,7 +40,7 @@ export function dialogWindow(host) {
     async function closed() {
       if (active !== dialog) return "stale"
       active = undefined
-      const valid = () => !signal.aborted && host.current(trigger) === true
+      const valid = () => !signal.aborted && host.current(trigger) === true && !signal.aborted
       // 关停不等待平台返回。适配器仍须在执行前复核，迟到结果不能证明聚焦。
       const cancelled = new Promise(resolve => {
         if (signal.aborted) resolve(false)
@@ -37,15 +49,18 @@ export function dialogWindow(host) {
       try {
         if (!valid()) return "stale"
         const target = host.location(trigger) === "unloaded" ? host.entry(trigger) : trigger
-        if (!target || host.current(target) !== true) return "stale"
-        if (host.location(target) === "offscreen") {
+        if (!target || signal.aborted || host.current(target) !== true) return "stale"
+        const offscreen = host.location(target) === "offscreen"
+        if (signal.aborted) return "stale"
+        if (offscreen) {
           const mounted = await Promise.race([cancelled, host.mount(target, signal)])
           if (!valid()) return "stale"
           if (mounted !== true) return "unavailable"
         }
         // 异步平台须在实际聚焦前调用此检查，并在撤销时停止尚未执行的动作。
         const ready = () => valid() && host.current(target) === true && host.location(target) === "mounted" &&
-          (target === trigger || (host.location(trigger) === "unloaded" && host.entry(trigger) === target))
+          (target === trigger || (host.location(trigger) === "unloaded" && host.entry(trigger) === target)) &&
+          !signal.aborted
         if (!ready()) return "stale"
         const applied = await Promise.race([cancelled, host.focus(target, signal, ready)])
         if (!ready()) return "stale"
@@ -68,7 +83,7 @@ export function dialogWindow(host) {
     recovery = controller
     active = dialog
     previous?.abort()
-    return dialog
+    if (active === dialog) return dialog
   }
 
   return Object.freeze({
