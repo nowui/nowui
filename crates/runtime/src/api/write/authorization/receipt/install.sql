@@ -18,13 +18,15 @@ CREATE TABLE @schema.__nowui_receipt_origin AS
   FROM pg_class c WHERE c.oid='@schema.__nowui_receipts'::regclass;
 REVOKE ALL ON @schema.__nowui_receipts, @schema.__nowui_receipt_origin FROM PUBLIC, @writer;
 
-CREATE FUNCTION @schema.__nowui_receipt(e uuid, op text, k uuid[], h uuid, a uuid, b jsonb)
+CREATE FUNCTION @schema.__nowui_receipt(e uuid, op text, k uuid[], h uuid, a uuid, b jsonb, deployed text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $receipt$
 DECLARE
   found_binding jsonb;
   current_state text;
 BEGIN
-  IF NOT EXISTS (SELECT FROM @schema.__nowui_receipt_origin AS o
+  -- 与发布事务在同一部署表上互斥，排队结束后按新语句快照复核。
+  IF NOT EXISTS (SELECT FROM @schema.__nowui_build WHERE build_id=deployed)
+    OR NOT EXISTS (SELECT FROM @schema.__nowui_receipt_origin AS o
     WHERE o.epoch=e AND o.relation='@schema.__nowui_receipts'::regclass
     AND o.storage=pg_relation_filenode(o.relation)) THEN
     RAISE EXCEPTION 'receipt history unavailable' USING ERRCODE='NU001';
@@ -58,5 +60,5 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'unconfirmed receipt' USING ERRCODE='NU001'; END IF;
   RETURN '"ok"'::jsonb;
 END; $receipt$;
-REVOKE ALL ON FUNCTION @schema.__nowui_receipt(uuid,text,uuid[],uuid,uuid,jsonb) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION @schema.__nowui_receipt(uuid,text,uuid[],uuid,uuid,jsonb) TO @writer;
+REVOKE ALL ON FUNCTION @schema.__nowui_receipt(uuid,text,uuid[],uuid,uuid,jsonb,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION @schema.__nowui_receipt(uuid,text,uuid[],uuid,uuid,jsonb,text) TO @writer;

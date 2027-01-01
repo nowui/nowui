@@ -23,6 +23,7 @@ mod migration;
 mod output;
 mod protection;
 mod read;
+mod receipt_installation;
 mod setup;
 mod trace;
 mod write;
@@ -32,7 +33,7 @@ pub use collection::CollectionVersion;
 pub use db::Database;
 pub use delete_lock::DeleteLockApproval;
 #[cfg(feature = "migration")]
-pub use migration::MigrationOwner;
+pub use migration::{MigrationOwner, ReceiptHistory};
 pub use protection::Report;
 use std::sync::Arc;
 use tokio::sync::RwLock;

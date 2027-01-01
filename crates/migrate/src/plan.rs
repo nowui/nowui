@@ -1,6 +1,7 @@
 //! 只接受与同版编译器重算结果逐字一致、且已独立批准的迁移原件。
 use nowui_compiler::evolution::{self, DataState, Evidence, Ledger};
-use nowui_ir::{ApiPlan, FieldKind, KeyPredicate};
+use nowui_ir::{Action, ApiPlan, FieldKind, KeyPredicate};
+use nowui_runtime::api::ReceiptHistory;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -18,6 +19,8 @@ pub struct Approval {
     switch: Option<TextCopy>,
     index: Option<IndexBinding>,
     index_oid: Option<String>,
+    #[serde(default, deserialize_with = "history")]
+    receipt_history: Option<ReceiptHistory>,
 }
 
 /// 仅按批准的永久身份逐行原样复制，不从字段类型推断用途。
@@ -32,7 +35,35 @@ pub struct TextCopy {
     pub batch_size: i32,
 }
 
+fn history<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<ReceiptHistory>, D::Error> {
+    ReceiptHistory::deserialize(d).map(Some)
+}
+
+fn receipt_root(plan: &ApiPlan) -> Result<Option<&nowui_ir::Operation>> {
+    let mut found = None;
+    for op in &plan.operations {
+        match &op.action {
+            Action::Create(_) => return Err(Error("未支持创建回执的历史迁移")),
+            Action::Command(c) if c.recovery.is_some() => {
+                if found.is_some()
+                    || c.result.is_some()
+                    || c.precondition.is_some()
+                    || !op.service_calls.is_empty()
+                {
+                    return Err(Error("仅接收单个无返回直接更新回执"));
+                }
+                found = Some(op);
+            }
+            _ => {}
+        }
+    }
+    Ok(found)
+}
+
 pub struct Release {
+    pub receipt_history: Option<ReceiptHistory>,
     pub ledger: Ledger,
     pub original: Vec<u8>,
     pub step: Step,
@@ -85,11 +116,11 @@ impl Approval {
         Ok(())
     }
 
-    fn ledger(self, plan: &ApiPlan, digest: &str) -> Ledger {
+    fn ledger(&self, plan: &ApiPlan, digest: &str) -> Ledger {
         Ledger {
-            release_id: self.release_id,
-            target_digest: self.target_digest,
-            migration_digest: self.migration_digest,
+            release_id: self.release_id.clone(),
+            target_digest: self.target_digest.clone(),
+            migration_digest: self.migration_digest.clone(),
             build_id: plan.build_id.clone(),
             structure_digest: digest.to_owned(),
         }
@@ -97,6 +128,14 @@ impl Approval {
 
     pub fn baseline(self, plan: &ApiPlan, original: Vec<u8>) -> Result<Release> {
         self.check(&original, None)?;
+        if receipt_root(plan)?.is_some() != self.receipt_history.is_some()
+            || self
+                .receipt_history
+                .as_ref()
+                .is_some_and(|h| !h.approved(true))
+        {
+            return Err(Error("基线须独立批准本次安装及空回执历史"));
+        }
         if self.copy.is_some()
             || self.switch.is_some()
             || self.index.is_some()
@@ -111,6 +150,7 @@ impl Approval {
         Ok(Release {
             ledger: self.ledger(plan, report.migration.target_structure_digest()),
             original,
+            receipt_history: self.receipt_history,
             step: Step::Baseline,
         })
     }
@@ -161,9 +201,28 @@ impl Approval {
             (copy, None, None, None) => permitted_change(old, &next, &report, copy)?,
             _ => return Err(Error("扩列、读写切换和普通索引须分别批准")),
         };
+        match (
+            receipt_root(old)?,
+            receipt_root(&next)?,
+            &self.receipt_history,
+        ) {
+            (None, None, None) => {}
+            (Some(a), Some(b), Some(h))
+                if matches!(change, Change::Operation)
+                    && h.approved(false)
+                    && a.module_id == b.module_id
+                    && a.id == b.id
+                    && a.name == b.name
+                    && !report
+                        .changes
+                        .iter()
+                        .any(|c| c.id == a.id || c.operation_ids.contains(&a.id)) => {}
+            _ => return Err(Error("回执范围、历史批准或本次操作变更不符")),
+        }
         Ok(Release {
             ledger: self.ledger(&next, migration.target_structure_digest()),
             original,
+            receipt_history: self.receipt_history,
             step: Step::Upgrade {
                 evidence: Box::new(evidence),
                 next: Box::new(next),
@@ -302,6 +361,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn history_may_be_absent_but_must_not_be_null() {
+        let mut v = serde_json::json!({"releaseId":"r","targetDigest":"a".repeat(64),"migrationDigest":"b".repeat(64)});
+        assert!(serde_json::from_value::<Approval>(v.clone()).is_ok());
+        v["receiptHistory"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<Approval>(v).is_err());
+    }
+
+    #[test]
     fn approval_binds_original_bytes_and_separate_evidence() {
         let original = b"{}";
         let evidence = b"null";
@@ -314,6 +381,7 @@ mod tests {
             switch: None,
             index: None,
             index_oid: None,
+            receipt_history: None,
         };
         assert!(approval.check(original, None).is_ok());
         assert!(approval.check(original, Some(evidence)).is_err());

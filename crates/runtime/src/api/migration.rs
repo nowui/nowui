@@ -6,6 +6,8 @@ use nowui_ir::{ApiPlan, Field, FieldKind, Model, quote_identifier as quote};
 use serde_json::Value;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
+mod history;
+pub use history::ReceiptHistory;
 mod extension;
 mod index;
 
@@ -27,6 +29,7 @@ pub(super) struct Locked {
 #[derive(Clone, Copy)]
 enum Purpose {
     Deployment,
+    Receipt,
     Backfill,
 }
 
@@ -38,7 +41,9 @@ fn lock_sql(schema: &str, tables: &[&str], purpose: Purpose) -> String {
         .collect();
     names.sort();
     match purpose {
-        Purpose::Deployment => format!("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE", names.join(", ")),
+        Purpose::Deployment | Purpose::Receipt => {
+            format!("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE", names.join(", "))
+        }
         Purpose::Backfill => {
             let deployment = format!("ONLY {schema}.\"__nowui_build\"");
             names.retain(|name| name != &deployment);
@@ -64,6 +69,8 @@ impl Api {
                     | "__nowui_migrations"
                     | "__nowui_backfill"
                     | "__nowui_index_step"
+                    | "__nowui_receipts"
+                    | "__nowui_receipt_origin"
                     | collection::TABLE
             )
         }) {
@@ -95,8 +102,22 @@ impl Api {
 impl MigrationOwner<'_> {
     /// 先锁后取快照。上层需要在同一事务继续核对批准、迁移账本并决定提交或回滚。
     pub async fn verify_locked(&mut self) -> Result<(Transaction<'_>, Report)> {
+        self.lock_deployment(Purpose::Deployment).await
+    }
+
+    pub async fn verify_receipt_locked(
+        &mut self,
+        history: &ReceiptHistory,
+    ) -> Result<(Transaction<'_>, Report)> {
+        let api = self.api;
+        let (tx, report) = self.lock_deployment(Purpose::Receipt).await?;
+        api.check_receipt_history(&tx, history).await?;
+        Ok((tx, report))
+    }
+
+    async fn lock_deployment(&mut self, purpose: Purpose) -> Result<(Transaction<'_>, Report)> {
         let owner = self.owner.clone();
-        let (tx, mut report) = self.verify(Purpose::Deployment).await?;
+        let (tx, mut report) = self.verify(purpose).await?;
         let row = tx
             .query_one(
                 "SELECT pg_current_xact_id()::text, pg_backend_pid(), objects FROM __nowui_build",
@@ -129,12 +150,15 @@ impl MigrationOwner<'_> {
         if api.collection_version.is_some() {
             tables.push(collection::TABLE);
         }
+        if matches!(purpose, Purpose::Receipt) {
+            tables.extend(super::receipt_installation::TABLES);
+        }
         let tx = self
             .client
             .build_transaction()
             .isolation_level(match purpose {
                 Purpose::Deployment => IsolationLevel::RepeatableRead,
-                Purpose::Backfill => IsolationLevel::ReadCommitted,
+                Purpose::Backfill | Purpose::Receipt => IsolationLevel::ReadCommitted,
             })
             .start()
             .await?;

@@ -16,7 +16,7 @@ use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
 const CALL: &str =
-    "SELECT __nowui_receipt($1::uuid,$2::text,$3::uuid[],$4::uuid,$5::uuid,$6::jsonb)";
+    "SELECT __nowui_receipt($1::uuid,$2::text,$3::uuid[],$4::uuid,$5::uuid,$6::jsonb,$7::text)";
 
 /// 必须来自独立的连续历史批准。恢复缺口、非独占或不能证明时宿主必须返回 None。
 #[derive(PartialEq, Eq)]
@@ -47,6 +47,18 @@ pub enum Status {
 
 /// 隔离初始化仅支持原有的独立所有者建空模式流程，不能在已有部署中补建历史。
 pub async fn initialize(api: &Api, owner: Database, fixtures: &str, epoch: Uuid) -> Result<()> {
+    initialize_with_evidence(api, owner, fixtures, epoch)
+        .await
+        .map(|_| ())
+}
+
+/// 仅向可信初始化宿主交付本次安装标识，须独立保存，不能从待迁移目录补录。
+pub async fn initialize_with_evidence(
+    api: &Api,
+    owner: Database,
+    fixtures: &str,
+    epoch: Uuid,
+) -> Result<String> {
     if epoch.is_nil()
         || api.collection_version.is_some()
         || !api
@@ -62,7 +74,8 @@ pub async fn initialize(api: &Api, owner: Database, fixtures: &str, epoch: Uuid)
         .replace("@epoch", &epoch.to_string())
         .replace("@writer", &quote(&api.target.user));
     api.initialize_schema(fixtures, Some(owner), Some(&ddl))
-        .await
+        .await?
+        .ok_or(Error::Protection)
 }
 
 pub struct ReceiptUpdate<'a, A> {
@@ -199,6 +212,7 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
                     &None::<Uuid>,
                     &None::<Uuid>,
                     &Value::Null,
+                    &bound.build_id,
                 ],
             )
             .await?
@@ -375,6 +389,7 @@ impl<A> Submission<'_, A> {
         let binding = json!({"appointment":appointment.map(|id|id.to_string()),"build":build_id,"normalization":normalization,"digest":digest,"model":bound.update.model.id,"rows":rows});
         Ok(Attempt {
             epoch: self.history.epoch,
+            build_id,
             original,
             holder: Uuid::new_v4(),
             attempt: Uuid::new_v4(),
@@ -390,6 +405,7 @@ impl<A> Submission<'_, A> {
 }
 
 pub(super) struct Attempt {
+    build_id: String,
     epoch: Uuid,
     original: Vec<Uuid>,
     holder: Uuid,
@@ -420,6 +436,7 @@ impl Attempt {
                     &self.holder,
                     &attempt,
                     body,
+                    &self.build_id,
                 ],
             )
             .await
@@ -463,6 +480,7 @@ impl Attempt {
                     &self.holder,
                     &self.attempt,
                     &Value::Null,
+                    &self.build_id,
                 ],
             )
             .await?

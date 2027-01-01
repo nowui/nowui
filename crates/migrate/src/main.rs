@@ -152,7 +152,13 @@ async fn apply(
         }
     };
     let mut attempt_transaction_id = None;
-    let present = ledger::check_scope(tx, api.plan(), &release.step).await?;
+    let present = ledger::check_scope(
+        tx,
+        api.plan(),
+        &release.step,
+        release.receipt_history.is_some(),
+    )
+    .await?;
     let mut switch = None;
     let (previous, after, copy) = match &release.step {
         Step::Baseline => {
@@ -269,10 +275,11 @@ async fn execute(args: &[OsString]) -> Result<ExitCode> {
             return output(&attempt, ExitCode::SUCCESS);
         }
     }
-    let (tx, report) = connection
-        .verify_locked()
-        .await
-        .map_err(|_| Error("未能锁定并核准上版结构"))?;
+    let (tx, report) = match &release.receipt_history {
+        Some(history) => connection.verify_receipt_locked(history).await,
+        None => connection.verify_locked().await,
+    }
+    .map_err(|_| Error("未能锁定并核准上版结构"))?;
     let record = match apply(&api, &tx, report, &release).await {
         Ok(record) => record,
         Err(cause) => {
@@ -282,6 +289,14 @@ async fn execute(args: &[OsString]) -> Result<ExitCode> {
             return Err(cause);
         }
     };
+    if let Some(history) = &release.receipt_history
+        && api.check_receipt_history(&tx, history).await.is_err()
+    {
+        tx.rollback()
+            .await
+            .map_err(|_| Error("回滚未确认，须核实数据库和账本"))?;
+        return Err(Error("回执元数据、历史或独占状态变化，已回滚"));
+    }
     tx.commit()
         .await
         .map_err(|_| Error("提交结果未知，请按发布身份复核账本，禁止重试"))?;
