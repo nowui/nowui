@@ -1,8 +1,8 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-fn image() -> Image {
-    let member = |reference, name: &str| ImageMember {
+fn image<S: From<&'static str>>() -> Image<S> {
+    let member = |reference, name: &'static str| ImageMember {
         reference,
         name: name.into(),
         file: "src/resources/a.svg".into(),
@@ -113,6 +113,7 @@ fn same_bytes_preserve_both_roles_and_require_separate_installation() {
         sdk_abi: &"b".repeat(64),
         theme: &"c".repeat(64),
         host: &h,
+        images: None,
     };
     assert_eq!(
         admit(&current, &raw, &[&bytes]).err().unwrap().reason,
@@ -198,3 +199,5 @@ fn altered_member_instructions_point_to_the_original_reference() {
         assert_eq!(failure.reference, Some(site));
     }
 }
+
+mod install;

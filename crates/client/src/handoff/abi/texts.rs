@@ -73,6 +73,7 @@ pub(super) unsafe fn installed<T>(
         sdk_abi: id(&r.sdk_abi)?,
         theme: id(&r.theme)?,
         host: &host,
+        images: None,
     })
 }
 
