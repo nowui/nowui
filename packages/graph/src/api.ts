@@ -7,7 +7,8 @@ import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./
 import { checkCollectionCapacities } from "./collection.js"
 import { saveConsumers } from "./collection-save.js"
 import { checkBatchSites, isPrecondition, type VariantBranch } from "./command.js"
-import { consumerIndex, type ConsumerEvidence, type ConsumerPage } from "./consumer.js"
+import { bindView, consumerIndex, type AuthorizeView, type ConsumerEvidence, type ConsumerPage,
+  type VerifiedViews, type ViewPurpose } from "./consumer.js"
 import { currencyProjections, currencyUpdates, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
 import { deleteLockScope } from "./delete-lock.js"
 import { count, list, location, permanentId, record, text } from "./evidence.js"
@@ -133,6 +134,7 @@ export class ApiGraph {
   readonly #maxRequestBytes: number
   readonly #assembly: ReturnType<typeof assembly>
   readonly #candidate?: ReturnType<typeof candidateIndex>
+  readonly #views: VerifiedViews = new Map()
   readonly #consumer?: ReturnType<typeof consumerIndex>
   readonly #fields = new Map<string, FieldOrigin>()
   readonly #models = new Map<string, ModelEntry>()
@@ -572,8 +574,13 @@ export class ApiGraph {
     }
     if (consumer !== undefined) {
       if (!this.#candidate) throw new Error("关联消费源码需要同版候选核对记录")
-      this.#consumer = consumerIndex(consumer, this.#buildId, this.#candidate, this.#operations)
+      this.#consumer = consumerIndex(consumer, this.#buildId, this.#candidate, this.#operations, this.#views)
     }
+  }
+
+  /** 仅由受信宿主绑定。工具只接收本次读取函数，不能自行提供授权或取得工程索引。 */
+  bindVisibleOperation(name: string, purpose: ViewPurpose, authorize: AuthorizeView) {
+    return bindView(this.#views.get(name), this.#candidate, this.#buildId, purpose, authorize)
   }
 
   #bind(site: Site, ...spans: (SourceSpan | undefined)[]) {

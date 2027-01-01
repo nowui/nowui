@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { test } from "node:test"
 import { candidateIndex } from "../dist/candidate.js"
 import { commandErrors, queryErrors } from "../dist/error-codes.js"
-import { consumerIndex } from "../dist/consumer.js"
+import { bindView, consumerIndex } from "../dist/consumer.js"
 
 // 仅验证离线证据能否关联。特意让两支共享一个路径，交换其余路径后并集仍不变。
 const identity = { providerApplicationId: "provider", target: "web", candidateId: "candidate", consumerProjectId: "app" }
@@ -186,6 +186,55 @@ test("即使两侧摘要一致也拒绝替换入口、重复键和额外清单�
     evidence.facts.consumer.installation.files.find(file => file.name === pkg.name).sha256 =
       digest(JSON.stringify(JSON.parse(pkg.bytes)))
     assert.equal(index(evidence)("w").artifacts.reason, "manifest-mismatch")
+  }
+})
+
+test("同版实装的单项公开合同按用途和批准代次读取，撤销后旧实例不能复活", () => {
+  const views = new Map()
+  const evidence = withFiles()
+  consumerIndex(evidence, "build", candidate, operations, views)
+  const view = views.get("read")
+  let generation = 1
+  let controller = new AbortController()
+  function authorize(ticket) {
+    const bound = generation
+    return { ticket, signal: controller.signal, current: () =>
+      bound === generation && ticket.operationId === "r" && ticket.purpose === "ai" &&
+      ticket.context.candidateId === identity.candidateId && ticket.context.target === identity.target &&
+      ticket.context.buildId === "build" && ticket.context.consumerProjectId === identity.consumerProjectId }
+  }
+  const bind = (grant = authorize) => bindView(view, candidate, "build", "ai", grant)
+  const read = bind()
+  const expected = { name: "read", kind: "query", input: { kind: "none" }, output, errors: queryErrors }
+  assert.deepEqual(read(), expected)
+  read().output.fields.length = 0
+  assert.deepEqual(read(), expected)
+  assert.equal(bindView(view, candidate, "build", "form", authorize), undefined)
+  assert.equal(bindView(views.get("write"), candidate, "build", "ai", authorize), undefined)
+  assert.equal(bindView(view, candidate, "other", "ai", authorize), undefined)
+  assert.equal(bind(ticket => ({ ...authorize(ticket), ticket: { ...ticket } })), undefined)
+  assert.equal(bind(() => { throw Error("private") }), undefined)
+  controller.abort()
+  controller = new AbortController()
+  generation++
+  const renewed = bind()
+  assert.equal(read(), undefined)
+  assert.deepEqual(renewed(), expected)
+  generation++
+  assert.equal(renewed(), undefined)
+  generation--
+  assert.equal(renewed(), undefined)
+  let checks = 0
+  const interrupted = bind(ticket => ({ ...authorize(ticket), current: () => {
+    if (++checks === 3) controller.abort()
+    return true
+  } }))
+  assert.equal(interrupted(), undefined)
+  for (const incomplete of [sample(), withFiles()]) {
+    incomplete.files?.pop()
+    const missing = new Map()
+    consumerIndex(incomplete, "build", candidate, operations, missing)
+    assert.equal(missing.size, 0)
   }
 })
 
