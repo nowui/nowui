@@ -8,6 +8,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod batch;
+pub(crate) mod storage;
 pub use batch::BatchCheck;
 mod budget;
 pub use budget::{Counts, Usage};
@@ -129,6 +130,16 @@ impl Credential {
         }
     }
 
+    pub(super) fn unchanged(&self, original: &Self) -> bool {
+        self.identity == original.identity
+            && self.revision == original.revision
+            && self
+                .material
+                .as_ref()
+                .zip(original.material.as_ref())
+                .is_some_and(|(m, old)| m.unchanged(old))
+    }
+
     pub(super) fn active_identity(&self) -> Option<Identity> {
         self.material_generation().map(|_| self.identity)
     }
@@ -216,7 +227,7 @@ impl Passwords {
         cost == self.current || Some(cost) == self.previous
     }
 
-    fn accepts_record(&self, v: RecordVersion) -> bool {
+    pub(crate) fn accepts_record(&self, v: RecordVersion) -> bool {
         v.identity.valid()
             && !v.revision.is_nil()
             && !v.generation.is_nil()
@@ -234,7 +245,19 @@ impl Passwords {
         salt: [u8; 16],
         verifier: Zeroizing<[u8; 32]>,
     ) -> Result<Credential> {
-        if stored != expected || !self.accepts_record(stored) {
+        if stored != expected {
+            return Err(Error::Rejected);
+        }
+        self.decode(stored, salt, verifier)
+    }
+
+    fn decode(
+        &self,
+        stored: RecordVersion,
+        salt: [u8; 16],
+        verifier: Zeroizing<[u8; 32]>,
+    ) -> Result<Credential> {
+        if !self.accepts_record(stored) {
             return Err(Error::Rejected);
         }
         Ok(Credential {
