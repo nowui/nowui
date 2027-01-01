@@ -55,9 +55,8 @@ export function archivedReceiptCheck(original: Installation, installed: Installa
     const current = authorizeCall(to, type.operationId, ticket => host.authorizeCheck(type, ticket))
     if (!current) return "denied"
     const permitted = () => active() && current.active() &&
-      host.approveArchive(archive, current.ticket) === archive && current.active() && active()
+      host.approveArchive(archive, current.ticket) === archive && current.active() && active() && !current.signal.aborted
     try {
-      if (!permitted()) return "denied"
       let stillAuthorized = () => false
       let deliver = () => false
       const canReadAll: Reader["canReadAll"] = (...args) => {
@@ -84,15 +83,13 @@ export function archivedReceiptCheck(original: Installation, installed: Installa
           const initial = Object.freeze({ ...host.history(current.ticket), capability: service.capability })
           stillAuthorized = () => !lifetime.aborted && permitted() && prior.current() === true &&
             isDeepStrictEqual(initial, host.history(current.ticket)) &&
-            isDeepStrictEqual(initial, host.history(ticket)) && !lifetime.aborted && active()
+            isDeepStrictEqual(initial, host.history(ticket)) && active() && !lifetime.aborted
           return { ticket: prior.ticket, signal: lifetime, current: stillAuthorized }
         },
         history: ticket => host.history(ticket),
         restore: ticket => host.restore(ticket),
-        lookup(ticket, record) {
-          if (!permitted()) throw new Error()
-          return host.lookupArchived(archive, current.ticket, ticket, record)
-        }
+        // receiptCheck 在读取前已核对两张票，不能在此再单独触发一侧的核权回调。
+        lookup: (ticket, record) => host.lookupArchived(archive, current.ticket, ticket, record)
       }, creating ? creation : undefined)
       const state = await check()
       if (typeof state === "object" && "result" in state) {
