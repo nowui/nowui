@@ -31,11 +31,25 @@ export function listInput(element: Element) {
   return { items, key, fn, parameter: row.name }
 }
 
-async function collection(project: Project, items: ts.Expression) {
+async function collection(project: Project, items: ts.Expression, states: ReadonlySet<ts.CallExpression>) {
   const seen = new Set<ts.Node>()
   let input = items
   while (ts.isIdentifier(input)) {
     const decl = await original(project, input)
+    if (decl && ts.isBindingElement(decl)) {
+      // 只承接本次已核实的 SDK 调用。解构跳项后，首个有名称的绑定未必是状态值。
+      const pattern = decl.parent
+      const variable = pattern.parent
+      check(ts.isArrayBindingPattern(pattern) && pattern.elements[0] === decl && decl.name && ts.isIdentifier(decl.name) &&
+        ts.isVariableDeclaration(variable) && !variable.type && ts.isVariableDeclarationList(variable.parent) &&
+        variable.parent.flags & ts.NodeFlags.Const, input, "列表须直接使用状态的首个常量绑定")
+      const call = variable.initializer
+      check(call && ts.isCallExpression(call) && states.has(call) && call.typeArguments?.length === 1,
+        input, "列表需要本端 useState 声明的显式行类型")
+      const array = call.arguments[0]
+      check(array && ts.isArrayLiteralExpression(array), array ?? call, "列表状态须用直接数组初始化")
+      return { source: decl.name, array }
+    }
     check(decl && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) &&
       ts.isVariableDeclarationList(decl.parent) && decl.parent.flags & ts.NodeFlags.Const &&
       paths.has(decl.getSourceFile()) && !seen.has(decl), input, "无法定位列表的原集合声明")
@@ -85,12 +99,12 @@ async function keySites(project: Project, array: ts.ArrayLiteralExpression, key:
   return sites
 }
 
-export async function checkLists(project: Project, elements: readonly Element[]) {
+export async function checkLists(project: Project, elements: readonly Element[], states: ReadonlySet<ts.CallExpression>) {
   const { checker } = project
   const lists: ListSite[] = []
   for (const element of elements) {
     const { items, key, fn, parameter } = listInput(element)
-    const { source, array } = await collection(project, items)
+    const { source, array } = await collection(project, items, states)
     const type = await checker.getTypeAtLocation(source)
     check(await checker.isArrayType(type), items, "列表需要可核实的数组类型")
     const row = await checker.getIndexTypeOfType(type, IndexKind.Number)
@@ -98,6 +112,11 @@ export async function checkLists(project: Project, elements: readonly Element[])
       !await checker.getIndexInfoOfType(row, IndexKind.Number), key, "不能从宽泛字典推导行键")
     const field = await checker.getPropertyOfType(row, key.text)
     const declaration = await field?.declarations[0]?.resolve()
+    if (ts.isBindingElement(source.parent)) {
+      // 状态只记录本工程行类型的字段来源。安装包的字符串类型不能证明原模型的键身份。
+      check(declaration && ts.isPropertySignatureDeclaration(declaration) && paths.has(declaration.getSourceFile()),
+        key, "列表状态需要工程内显式声明的行键字段")
+    }
     check(field && !(field.flags & SymbolFlags.Optional) && field.declarations.length === 1 &&
       declaration && paths.has(declaration.getSourceFile()) && (ts.isPropertySignatureDeclaration(declaration) ||
         ts.isPropertyAssignment(declaration) || ts.isShorthandPropertyAssignment(declaration)) &&
