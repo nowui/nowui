@@ -39,6 +39,7 @@ mod read;
 mod receipt_installation;
 pub mod schedule;
 mod setup;
+pub mod sheet;
 #[cfg(feature = "security-openssl")]
 pub mod sms;
 mod trace;
