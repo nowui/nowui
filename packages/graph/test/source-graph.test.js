@@ -111,3 +111,84 @@ test("已检查的空文件有范围依据，漏收记录或未解目标时不�
   assert.equal(check(1, []).verifiedZero, false)
   assert.equal(check(1, [{ target: "absent", span: read }]).verifiedZero, false)
 })
+
+function clientFacts() {
+  const revision = "first"
+  const entry = { file: "src/main.tsx", start: 100, end: 160 }
+  const app = { id: "00000000-0000-4000-8000-000000000001", name: "app", version: "1", manifest: "package.json" }
+  const lib = { id: "00000000-0000-4000-8000-000000000002", name: "lib", version: "1", manifest: "../lib/package.json" }
+  const declaration = { file: "../lib/web/start.tsx", start: 60, end: 65 }
+  const span = { ...entry, start: 120, end: 131 }
+  const files = [entry.file, declaration.file]
+  return {
+    revision, declarations: [{ id: "page", name: "Start", span: declaration }],
+    references: [{ target: "page", span: { ...span, end: 125 } }],
+    coverage: files.map((file, i) => ({ revision, producer: "compiler", file, version: 1,
+      status: "checked", referenceCount: 1 - i })),
+    client: { revision, target: "web", entry, application: app, packages: [app, lib],
+      routes: [{ name: "initialRoute", span, declaration }],
+      imports: [{ consumerId: app.id, providerId: lib.id, specifier: "lib/web/start", target: declaration.file,
+        span: { ...entry, start: 50, end: 65 }, reexport: false }],
+      sdk: { name: "@nowui/web", version: "1", abi: "a".repeat(64), declaration: "dist/index.d.ts",
+        references: [app, lib].map((p, i) => ({ consumerId: p.id, reexport: false,
+          span: { file: files[i], start: 15, end: 27 } })),
+        jsxImportSource: "@nowui/web", jsxRuntime: "@nowui/web/jsx-runtime",
+        jsxDeclaration: "dist/jsx-runtime.d.ts", jsxFiles: files },
+    },
+  }
+}
+
+test("入口、路由声明和导入按实际端与声明摘要绑定，换稿不复用旧位置", () => {
+  const facts = clientFacts()
+  const { client, revision } = facts
+  const graph = new SourceGraph(facts)
+  const query = span => graph.query({ revision, roots: [{ span }] }).results[0]
+  const [route] = client.routes
+  const entry = query(client.entry)
+  assert.equal(entry.bindings[0].kind, "clientEntry")
+  assert.deepEqual(query(route.declaration).bindings.map(b => b.kind), ["declaration", "clientRoute"])
+  assert.deepEqual(query(route.span).bindings[0].route, route)
+  assert.deepEqual(query(client.imports[0].span).bindings[0].site, client.imports[0])
+  for (const ref of client.sdk.references) {
+    const [site] = query(ref.span).bindings
+    assert.equal(site.kind, "clientSdk")
+    assert.equal(site.sdk.abi, client.sdk.abi)
+    assert.equal(site.consumerId, ref.consumerId)
+  }
+  client.sdk.abi = "b".repeat(64)
+  const replacement = new SourceGraph(facts)
+  const roots = [{ span: client.entry, offset: entry.offset }]
+  assert.equal(replacement.query({ revision, roots }).results[0].reason, "stale-offset")
+  assert.equal(query(client.entry).bindings[0].sdk.abi, "a".repeat(64))
+  assert.equal(graph.update(revision, { revision: "draft", declarations: [], references: [] }), true)
+  assert.equal(query(client.entry).reason, "revision-mismatch")
+  assert.equal(graph.query({ revision: "draft", roots }).results[0].kind, "gap")
+})
+
+test("拒绝串端、错修订、未加载来源和脱离原引用的路由", () => {
+  for (const edit of [
+    c => c.target = "app", c => c.revision = "other", c => c.sdk.abi = "",
+    c => c.sdk.jsxRuntime = "@nowui/app/jsx-runtime", c => c.sdk.jsxFiles.pop(),
+    c => c.imports[0].specifier = "lib/app/start", c => c.imports[0].target = "../lib/web/other.tsx",
+    c => c.sdk.references[0].consumerId = c.packages[1].id,
+    c => c.routes[0].span.start++, c => c.routes[0].declaration = { ...c.entry },
+  ]) {
+    const facts = clientFacts()
+    edit(facts.client)
+    assert.throws(() => new SourceGraph(facts), /客户端来源/)
+  }
+})
+
+test("单文件更正不能沿用整份入口关联，独立声明仍可查", () => {
+  const facts = clientFacts()
+  const graph = new SourceGraph(facts)
+  const { revision, client } = facts
+  assert.equal(graph.update(revision, {
+    revision, declarations: [], references: [],
+    coverage: [{ ...facts.coverage[0], version: 2, replaces: 1, referenceCount: 0 }],
+  }), true)
+  const roots = [{ span: client.routes[0].declaration }, { span: client.entry }]
+  const [page, entry] = graph.query({ revision, roots }).results
+  assert.deepEqual(page.bindings.map(b => b.kind), ["declaration"])
+  assert.equal(entry.kind, "gap")
+})
