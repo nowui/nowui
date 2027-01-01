@@ -101,6 +101,8 @@ node packages/graph/dist/cli.js lint --plan plan.json --scope scope.json \
 
 核对表单或 AI 使用的 `api-contract.json` 时，Graph 根据同版候选逐项检查公开操作、输入限制、输出和错误归属，再比对文件原始字节摘要。即使生成目录与安装目录内容相同，违反候选合同也会返回 `contract-mismatch`。取得说明前还要由宿主核实该安装和本次用途的授权。
 
+宿主用 `ApiGraph.bindVisibleOperation(name, purpose, authorize)` 把单项说明绑定到补全、表单或 AI 用途。对应的 `purpose` 分别是 `suggestion`、`form`、`ai`。宿主按已核准的安装实例、操作、用途和有效期签发本次读取资格，工具只持有读取函数。缺少安装依据或授权时返回 `undefined`。已绑定的函数在读取前后检查资格，撤销后停止返回内容。宿主须同时停止使用旧索引和先前取得的内容。
+
 ```sh
 node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked.json \
   --query '{"revision":"输入版本","buildId":"构建标识","candidate":{"consumerProjectId":"消费工程身份","target":"web","candidateId":"候选标识"},"roots":[{"operationId":"根查询身份"}]}'
