@@ -8,6 +8,7 @@ mod picture;
 mod show;
 mod state;
 mod table;
+mod tree;
 pub use map::Project;
 pub use show::{Capability, ShowHost, View};
 
@@ -140,14 +141,6 @@ fn render<'a>(
     palette_json: &[u8],
     binding: Option<Binding<'_>>,
 ) -> Result<Project, Error<'a>> {
-    if let Plan::WebDocument { document, .. } = plan.plan()
-        && let Some(tree) = &document.body.tree
-    {
-        return Err(Error {
-            span: &tree.tag_span,
-            reason: "当前目标尚不支持固定树",
-        });
-    }
     let (origin, route, site, content, destination) = match (plan.plan(), target) {
         (
             Plan::WebDocument {
@@ -302,6 +295,12 @@ export default function Root({children}){return <html><body>{children}</body></h
             ));
             if content.list.is_some() || content.show_list.is_some() {
                 css.push_str(".rows{margin:0;padding:0;list-style:none}.rows>.leaf:empty{min-block-size:1lh}");
+            }
+            if let Some(tree) = &content.tree {
+                css.push_str(include_str!("../templates/browser/tree.css"));
+                files.push(File::new("app/base.css", css));
+                tree::browser(tree, &mut files)?;
+                return Ok(Project::new(plan, files));
             }
             if content.table.is_some() {
                 css.push_str(".root{overflow-x:auto}table{border-collapse:collapse}th,td{text-align:start;vertical-align:top;padding:.5em .75em;border:1px solid currentColor}");
