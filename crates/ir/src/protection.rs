@@ -1,7 +1,8 @@
 //! 保护要求是静态声明。通过形状核对不代表已取得存储、读取或展示权限。
 use super::service_lock::source as module_source;
 use super::{
-    Action, ApiPlan, FieldKind, KeyPredicate, Projection, ReadBound, SourceSpan, bounded::contains,
+    Action, ApiPlan, Command, FieldKind, KeyPredicate, Model, Operation, Package, Projection,
+    ReadBound, SourceSpan, bounded::contains,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -58,7 +59,7 @@ fn masked(p: &Projection) -> bool {
     p.masked.is_some()
 }
 
-// 即使模型标记被移除，也须发现残留在其他操作中的脱敏用途。
+// 即使模型标记被移除，也须发现残留在各操作中的脱敏或受保护输入用途。
 fn has_protected_use(action: &Action) -> bool {
     match action {
         Action::Query(q) => q.projection.iter().any(masked),
@@ -95,10 +96,16 @@ type Error<'a> = (&'a SourceSpan, &'static str);
 
 // 同一次编译的模型、响应行和操作声明不能占据同一段源码。
 // 多个操作引用同一行声明时，整行来源和用途必须完全相同。
+#[derive(PartialEq)]
+enum Shared<'a> {
+    Response(&'a [Projection]),
+    Request(&'a ProtectedInput, Option<&'a super::InputConstraint>),
+}
+
 struct Site<'a> {
     first: &'a SourceSpan,
     end: u32,
-    row: Option<&'a [Projection]>,
+    row: Option<Shared<'a>>,
 }
 
 fn check_sites<'a>(mut sites: Vec<Site<'a>>) -> Result<(), Error<'a>> {
@@ -109,7 +116,7 @@ fn check_sites<'a>(mut sites: Vec<Site<'a>>) -> Result<(), Error<'a>> {
             && a.end > b.first.start
             && (a.row.is_none() || a.row != b.row)
         {
-            return Err((b.first, "保护声明位置重叠或同一响应行来源不一致"));
+            return Err((b.first, "保护声明位置重叠或同一合同来源不一致"));
         }
     }
     Ok(())
@@ -135,6 +142,83 @@ fn valid_projection(p: &Projection) -> bool {
         && contains(&mask.span, rule)
         && rule.end < mask.span.end
         && rule.end - rule.start >= r#""phone""#.len() as u32
+}
+
+fn check_update<'a>(
+    op: &'a Operation,
+    command: &'a Command,
+    model: &Model,
+    module: &Package,
+    sites: &mut Vec<Site<'a>>,
+) -> Result<(), Error<'a>> {
+    if !op.service_calls.is_empty()
+        || command.recovery.is_some()
+        || command.precondition.is_some()
+        || command.result.is_some()
+    {
+        return Err((
+            &op.execute,
+            "受保护更新仅支持无回执、无结果且只核对主键和旧版本的直接根命令",
+        ));
+    }
+    if let Some(span) = command.invalid_update_span(&op.span, &op.execute) {
+        return Err((span, "受保护更新的原项、赋值、主键和旧版本位置不符"));
+    }
+    let mut inputs = command.protected_inputs.iter();
+    for assignment in &command.set {
+        let Some(field) = model.fields.iter().find(|f| f.name == assignment.field) else {
+            return Err((&assignment.span, "赋值须来自当前模型的原列"));
+        };
+        if field.sensitive.is_none() {
+            continue;
+        }
+        let input = inputs
+            .next()
+            .ok_or((&assignment.span, "受保护赋值缺少请求来源"))?;
+        if input.input != assignment.input || input.field_id != field.id {
+            return Err((
+                &input.span,
+                "受保护输入须按赋值次序对应实际请求名和原列身份",
+            ));
+        }
+        let span = &input.span;
+        let source = &input.source_span;
+        module_source(module, span)?;
+        if !contains(span, source)
+            || span.start >= source.start
+            || ((source.end - source.start) as usize) < field.name.encode_utf16().count()
+            || command.protected_inputs[0].span.file != span.file
+        {
+            return Err((source, "受保护原列须来自同一请求行的字段声明"));
+        }
+        let last = if let Some(rule) = &assignment.input_constraint {
+            if rule.field_id != input.field_id
+                || rule.source_span != *source
+                || !contains(span, &rule.span)
+                || source.end >= rule.span.start
+            {
+                return Err((&rule.span, "局部限制与受保护输入的原列或声明位置不符"));
+            }
+            rule.span.end
+        } else {
+            source.end
+        };
+        if span.end - last < ".optional()".len() as u32 {
+            return Err((span, "受保护输入须保留原列和可选声明的位置"));
+        }
+        sites.push(Site {
+            first: span,
+            end: span.end,
+            row: Some(Shared::Request(
+                input,
+                assignment.input_constraint.as_deref(),
+            )),
+        });
+    }
+    if let Some(extra) = inputs.next() {
+        return Err((&extra.span, "保护输入没有对应的实际赋值"));
+    }
+    Ok(())
 }
 
 impl ApiPlan {
@@ -212,16 +296,33 @@ impl ApiPlan {
             });
         }
         for op in &self.operations {
-            let Action::BoundedQuery(q) = &op.action else {
-                return Err((&op.execute, "受保护计划仅支持按主键排序的限量根查询"));
+            let resolve = |name: &str| {
+                self.models
+                    .iter()
+                    .find(|m| m.module_id == op.module_id && m.name == name)
+                    .ok_or((&op.span, "须使用根模块的实际模型"))
             };
-            let Some(model) = self
-                .models
+            let module = self
+                .assembly
+                .modules
                 .iter()
-                .find(|m| m.module_id == op.module_id && m.name == q.model)
-            else {
-                return Err((&op.span, "须从根模块的实际模型读取"));
+                .find(|m| m.id == op.module_id)
+                .ok_or((&op.span, "受保护操作缺少原模块"))?;
+            module_source(module, &op.span)?;
+            sites.push(Site {
+                first: &op.span,
+                end: op.execute.end,
+                row: None,
+            });
+            let q = match &op.action {
+                Action::Command(command) => {
+                    check_update(op, command, resolve(&command.model)?, module, &mut sites)?;
+                    continue;
+                }
+                Action::BoundedQuery(q) => q,
+                _ => return Err((&op.execute, "受保护计划仅支持限量根查询和直接集合更新")),
             };
+            let model = resolve(&q.model)?;
             let primary_order = matches!(q.order_by.as_slice(), [order]
                 if order.field.via.is_none() && order.field.model == model.name
                     && model.fields.iter().any(|f| f.name == order.field.field && f.kind == FieldKind::PrimaryKey));
@@ -231,12 +332,6 @@ impl ApiPlan {
             {
                 return Err((&op.execute, "受保护计划须从本表按主键排序并限量读取"));
             }
-            let module = self
-                .assembly
-                .modules
-                .iter()
-                .find(|m| m.id == op.module_id)
-                .ok_or((&op.span, "保护查询缺少原模块"))?;
             let first = &q.projection.first().ok_or((&op.span, "缺少投影"))?.span;
             module_source(module, first)?;
             let mut end = first.start;
@@ -258,12 +353,7 @@ impl ApiPlan {
             sites.push(Site {
                 first,
                 end,
-                row: Some(&q.projection),
-            });
-            sites.push(Site {
-                first: &op.span,
-                end: op.execute.end,
-                row: None,
+                row: Some(Shared::Response(&q.projection)),
             });
         }
         check_sites(sites)

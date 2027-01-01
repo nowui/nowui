@@ -255,6 +255,14 @@ impl<'a> Usage<'a> {
             ("write", json!(write)),
             ("recovery", json!(command.recovery)),
         ]);
+        if !command.protected_inputs.is_empty() {
+            let inputs: Vec<_> = command
+                .protected_inputs
+                .iter()
+                .map(|input| json!({"fieldId":input.field_id, "input":input.input}))
+                .collect();
+            properties.insert("protectedInputs", json!(inputs));
+        }
         if let Some(state) = &command.precondition {
             properties.insert("precondition", self.condition(op, model, state));
         }
