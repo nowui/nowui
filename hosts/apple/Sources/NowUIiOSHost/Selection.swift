@@ -14,7 +14,7 @@ public struct PhotoOrigin: Equatable, Sendable {
 
 /// 一次登记的身份。即使来源相同也不能复用，票本身不持有窗口或照片。
 public final class PhotoTicket: Sendable {
-    fileprivate let origin: PhotoOrigin
+    let origin: PhotoOrigin
     fileprivate init(_ origin: PhotoOrigin) { self.origin = origin }
 }
 
