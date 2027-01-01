@@ -114,12 +114,12 @@ test("已检查的空文件有范围依据，漏收记录或未解目标时不�
   assert.equal(check(1, [{ target: "absent", span: read }]).verifiedZero, false)
 })
 
-function clientFacts() {
+function clientFacts(target = "web") {
   const revision = "first"
   const entry = { file: "src/main.tsx", start: 100, end: 160 }
   const app = { id: "00000000-0000-4000-8000-000000000001", name: "app", version: "1", manifest: "package.json" }
   const lib = { id: "00000000-0000-4000-8000-000000000002", name: "lib", version: "1", manifest: "../lib/package.json" }
-  const declaration = { file: "../lib/web/start.tsx", start: 60, end: 65 }
+  const declaration = { file: `../lib/${target}/start.tsx`, start: 60, end: 65 }
   const span = { ...entry, start: 120, end: 131 }
   const at = (start, end) => ({ file: declaration.file, start, end })
   const files = [entry.file, declaration.file]
@@ -129,16 +129,16 @@ function clientFacts() {
     coverage: files.map((file, i) => ({ revision, producer: "compiler", file, version: 1,
       status: "checked", referenceCount: 1 - i })),
     client: { theme: { algorithm: "test", source: "c".repeat(64), brand: "#123456", digest: "f".repeat(64) },
-      components: [], revision, target: "web", entry, application: app, packages: [app, lib],
+      components: [], revision, target, entry, application: app, packages: [app, lib],
       pages: [{ declaration, span: at(66, 300), setupSpan: at(100, 298), hooks: [],
         route: { span: at(72, 95), pathSpan: at(76, 85), params: [] } }],
       routes: [{ name: "initialRoute", span, declaration }],
-      imports: [{ consumerId: app.id, providerId: lib.id, specifier: "lib/web/start", target: declaration.file,
+      imports: [{ consumerId: app.id, providerId: lib.id, specifier: `lib/${target}/start`, target: declaration.file,
         span: { ...entry, start: 50, end: 65 }, reexport: false }],
-      sdk: { name: "@nowui/web", version: "1", abi: "a".repeat(64), declaration: "dist/index.d.ts",
+      sdk: { name: `@nowui/${target}`, version: "1", abi: "a".repeat(64), declaration: "dist/index.d.ts",
         references: [app, lib].map((p, i) => ({ consumerId: p.id, reexport: false,
           span: { file: files[i], start: 15, end: 27 } })),
-        jsxImportSource: "@nowui/web", jsxRuntime: "@nowui/web/jsx-runtime",
+        jsxImportSource: `@nowui/${target}`, jsxRuntime: `@nowui/${target}/jsx-runtime`,
         jsxDeclaration: "dist/jsx-runtime.d.ts", jsxFiles: files },
     },
   }
@@ -854,4 +854,62 @@ test("生成位置按同版文件字节反查，同文保留各自来源，模�
   generated.set("next.config.mjs", Buffer.from("{}"))
   graph.update(revision, { revision: "next", declarations: [], references: [] })
   assert.throws(() => query(root))
+})
+
+test("嵌套布局逐个核对标签和叶节点，微信正文数据不能替代视图", () => {
+  const facts = clientFacts("app")
+  const { client, revision } = facts
+  const { application, entry, sdk, theme } = client
+  const at = (start, end) => ({ file: client.pages[0].span.file, start, end })
+  const importSpan = sdk.references[1].span
+  function node(kind, start, end, children = []) {
+    const span = at(start, end), tagSpan = at(start + 1, start + 1 + kind.length)
+    const valueSpan = at(start + 6, start + 7)
+    client.components.push({ name: kind[0].toUpperCase() + kind.slice(1), origin: { kind: "sdk", importSpan },
+      span, tagSpan, attributes: [], children: kind === "text" ? [{ kind, span: valueSpan }] :
+        children.map(child => ({ kind: "element", span: child.span })) })
+    return { kind, tagSpan, span, importSpan, ...(kind === "text" ? { valueSpan } : { children }) }
+  }
+  const left = node("text", 145, 160), right = node("text", 200, 215)
+  const first = node("row", 135, 170, [left]), second = node("row", 190, 225, [right])
+  const expanded = node("expanded", 120, 185, [first])
+  const layout = node("column", 105, 240, [expanded, second])
+  client.components.sort((a, b) => a.span.start - b.span.start)
+  const graph = new SourceGraph(facts)
+  const encode = data => Buffer.from(JSON.stringify(data))
+  const hash = data => createHash("sha256").update(data).digest("hex")
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: hash(file) }))
+  const ir = { kind: "appNavigation", buildId: "", origin: { application, entry, sdk, theme, sources },
+    root: { content: { texts: [], layout } } }
+  const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId }), target = "wechat"
+  const generated = new Map()
+  function file(path, nodes) {
+    const bytes = Buffer.from(nodes.map(item => item.kind).join(" "))
+    generated.set(path, bytes)
+    let start = 0
+    const sites = nodes.map(({ kind, tagSpan, valueSpan }) => {
+      const site = { kind, span: valueSpan ?? tagSpan, start, end: start + kind.length }
+      start = site.end + 1
+      return site
+    })
+    return { path, sha256: hash(bytes), sites }
+  }
+  const view = file("page.wxml", [layout, expanded, first, left, second, right])
+  const data = file("page.js", [left, right])
+  function query(span, files = [view, data]) {
+    const sourceMap = encode({ target, buildId, files })
+    return locateGenerated(graph, { target, revision, buildId, sources, sourceMapSha256: hash(sourceMap) },
+      { plan, sourceMap, generated }, { span })
+  }
+  assert.deepEqual(query(second.tagSpan), [{ path: view.path, ...view.sites[4] }])
+  assert.deepEqual(query(left.valueSpan).map(h => h.path), [view.path, data.path])
+  for (const [index, a, b] of [[0, 2, 4], [0, 3, 5], [1, 0, 1]]) {
+    const files = structuredClone([view, data])
+    const { sites } = files[index]
+    const original = sites[a].span
+    sites[a].span = sites[b].span
+    sites[b].span = original
+    assert.throws(() => query(layout.tagSpan, files))
+  }
+  assert.throws(() => query(layout.tagSpan, [view, { ...data, sites: [] }]))
 })

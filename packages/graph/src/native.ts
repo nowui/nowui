@@ -1,4 +1,4 @@
-import { clientArtifact, hash, read, type SourceBasis } from "./artifact.js"
+import { clientArtifact, hash, read, visitLayout, type SourceBasis } from "./artifact.js"
 import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
@@ -19,16 +19,9 @@ function sites(page: Record<string, unknown>, body: Record<string, unknown>) {
   function add(kind: string, raw: unknown) {
     rows.push({ kind, span: location(raw) })
   }
-  function visit(raw: unknown) {
-    const node = record(raw)
-    if (node.kind === "text") return add("text", node.valueSpan)
-    check(node.kind === "row" || node.kind === "column" || node.kind === "expanded")
-    add(node.kind, node.tagSpan)
-    list(node.children).forEach(visit)
-  }
   add("page", page.declaration)
   add("content", body.tagSpan)
-  if (body.layout) visit(body.layout)
+  if (body.layout) visitLayout(body.layout, add)
   for (const item of list(body.texts)) add("text", record(item).valueSpan)
   if (body.button) {
     const button = record(body.button)
