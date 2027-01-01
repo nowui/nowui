@@ -106,11 +106,21 @@ export class Workspace {
         "须直接依赖并从 @nowui/api 0.0.1 的公开入口导入")
       return { file: resolved.resolvedFileName, specifier, version }
     }
+    this.link(statement, specifier, resolved, "api")
+  }
+
+  // 复用官方实际解析结果。客户端采用 Bundler，允许同包省略文件扩展名。
+  link(statement: ts.ImportDeclaration | ts.ExportDeclaration, specifier: ts.StringLiteral,
+    resolved: NonNullable<Awaited<ReturnType<Program["getResolvedModuleFromModuleSpecifier"]>>>, kind: "api" | "client") {
+    const owner = this.owner(statement)
+    const dependencies = owner.metadata.dependencies
+    const path = specifier.text
     const provider = this.#owners.get(resolved.resolvedFileName)
     check(provider, specifier, "只允许导入当前工作区已解析的模块源码")
     const { name, version } = provider.identity
     if (/^\.{1,2}\//.test(path)) {
-      check(owner === provider && path.endsWith(".js"), specifier, "相对 .js 导入不能跨包")
+      if (kind === "api") check(owner === provider && path.endsWith(".js"), specifier, "相对 .js 导入不能跨包")
+      else check(owner === provider, specifier, "相对导入不能跨包")
     } else {
       check(owner !== provider && path.startsWith(name + "/") && resolved.isExternalLibraryImport &&
         resolved.packageId?.name === name && resolved.packageId.version === version,
@@ -135,5 +145,6 @@ export class Workspace {
       specifier: path, target: this.path(resolved.resolvedFileName),
       reexport: ts.isExportDeclaration(statement), span: location(specifier),
     })
+    return provider
   }
 }

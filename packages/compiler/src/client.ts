@@ -1,0 +1,176 @@
+import { dirname, relative, resolve, sep } from "node:path"
+import * as ts from "typescript/ast"
+import { JsxEmit, ModuleKind, ModuleResolutionKind, SymbolFlags, type Project } from "typescript/async"
+import { ApiError, check, location, paths } from "./api/source.js"
+import { Workspace } from "./api/workspace.js"
+import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
+import { initialReads, checkCycles, type Edge } from "./initialization.js"
+import type { SourceSpan } from "./facts.js"
+import { projectFiles } from "./symbols.js"
+
+const sdkVersion = "0.0.1"
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+function directSdk(dependency: string | undefined) {
+  return dependency === sdkVersion || dependency?.startsWith("file:")
+}
+
+async function original(project: Project, node: ts.Identifier) {
+  const symbol = await project.checker.getSymbolAtLocation(node)
+  const target = symbol && symbol.flags & SymbolFlags.Alias ? await project.checker.getAliasedSymbol(symbol) : symbol
+  return target?.valueDeclaration?.resolve()
+}
+
+async function checkRoot(project: Project, entry: ts.SourceFile, sdk: string) {
+  const defaults = entry.statements.filter(ts.isExportAssignment)
+  const root = defaults[0]
+  check(root && defaults.length === 1 && !root.isExportEquals, root ?? entry, "请在入口默认导出一次 application()")
+  const call = root.expression
+  check(ts.isCallExpression(call) && !call.questionDotToken && ts.isIdentifier(call.expression) &&
+    call.arguments.length === 1, call, "请直接默认导出 application({ initialRoute })")
+  const options = call.arguments[0]!
+  check(ts.isObjectLiteralExpression(options), options, "入口参数须为对象")
+  const routes: { name: string, span: SourceSpan, declaration: SourceSpan }[] = []
+  for (const property of options.properties) {
+    check(ts.isPropertyAssignment(property) && ts.isIdentifier(property.name), property, "请直接声明入口路由")
+    const name = property.name.text
+    check((name === "initialRoute" || name === "loginRoute") && !routes.some(route => route.name === name),
+      property, "请直接声明入口路由和可选的登录路由")
+    const route = property.initializer
+    check(ts.isPropertyAccessExpression(route) && !route.questionDotToken && route.name.text === "route" &&
+      ts.isIdentifier(route.expression), route, "请直接引用页面的 route")
+    const page = await original(project, route.expression)
+    check(page && ts.isVariableDeclaration(page) && ts.isIdentifier(page.name) &&
+      ts.isVariableDeclarationList(page.parent) && (page.parent.flags & ts.NodeFlags.Const) &&
+      paths.has(page.getSourceFile()), route, "路由须来自具名页面常量")
+    const init = page.initializer
+    check(init && ts.isCallExpression(init) && !init.questionDotToken && ts.isIdentifier(init.expression) &&
+      init.arguments.length === 1 && ts.isObjectLiteralExpression(init.arguments[0]!), route, "请使用 page 直接声明路由页面")
+    const factory = await original(project, init.expression)
+    check(factory && ts.isFunctionDeclaration(factory) && factory.name?.text === "page" &&
+      factory.getSourceFile().fileName === sdk, route, "路由须来自本端 SDK 的 page")
+    routes.push({ name, span: location(route), declaration: location(page.name) })
+  }
+  check(routes.some(route => route.name === "initialRoute"), options, "须指定 initialRoute")
+  const declaration = await original(project, call.expression)
+  check(declaration && ts.isFunctionDeclaration(declaration) && declaration.name?.text === "application" &&
+    declaration.getSourceFile().fileName === sdk, call.expression, "入口必须调用本端 SDK 的 application")
+  return { entry: location(call), routes }
+}
+
+async function validate(project: Project, root: string, entry: string) {
+  const { program } = project
+  const config = program.getCompilerOptions()
+  const sdk = config.jsxImportSource
+  const files = await projectFiles(root, project)
+  const main = [...files.values()].find(item => item.source.fileName === entry)?.source
+  if (!main) throw new Error("当前程序缺少入口源码")
+  paths.set(main, relative(root, entry).split(sep).join("/"))
+  const roots = program.getRootFileNames()
+  check(roots.length === 1 && roots[0] === entry && entry === resolve(root, "src/main.tsx"),
+    main, "客户端入口须为 src/main.tsx")
+  check((sdk === "@nowui/web" || sdk === "@nowui/app") && config.jsx === JsxEmit.Preserve &&
+    config.strict && config.exactOptionalPropertyTypes && config.noUncheckedIndexedAccess &&
+    config.lib?.length === 1 && config.lib[0] === "lib.es2024.d.ts" && config.types?.length === 0 &&
+    config.noEmit && config.moduleResolution === ModuleResolutionKind.Bundler, main,
+    "请使用严格检查、ES2024 lib、types: []、noEmit、Bundler、jsx preserve 及本端 jsxImportSource")
+  const target = sdk === "@nowui/web" ? "web" : "app"
+  const workspace = new Workspace(root, program)
+  const graph = new Map<string, Edge[]>()
+  const identities = new Map<string, string>()
+  for (const { source, file } of files.values()) {
+    paths.set(source, file)
+    const suppressed = suppressedCheck(source, file)
+    if (suppressed) throw new ApiError(suppressed, "客户端源码不能跳过类型检查")
+    check(!source.referencedFiles.length && !source.typeReferenceDirectives.length &&
+      !source.libReferenceDirectives.length && !source.moduleAugmentations.length && !source.ambientModuleNames.length,
+      source, "请使用公开导入，不能附加隐式依赖或扩充类型环境")
+    const { identity, directory } = await workspace.add(source)
+    const previous = identities.get(identity.id)
+    check(uuid.test(identity.id) && (!previous || previous === directory), source, "工程和模块须有各自唯一的 UUIDv4")
+    identities.set(identity.id, directory)
+  }
+  check(workspace.owner(main).directory === root, main, "入口与配置须属于同一工程")
+  const application = workspace.owner(main).identity
+  const packages = [...workspace.packages.values()].map(owner => owner.identity)
+  const reads = await initialReads(project, [...files.values()].map(item => item.source))
+  const references = []
+  const jsxFiles = []
+  let declaration: string | undefined
+  let jsxDeclaration: string | undefined
+  let sdkFile: string | undefined
+  for (const { source } of files.values()) {
+    const owner = workspace.owner(source)
+    const area = relative(owner.directory, source.fileName).split(sep)[0]
+    const shared = area === "shared"
+    const edges: Edge[] = []
+    graph.set(source.fileName, edges)
+    for (const statement of source.statements) {
+      if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
+      const at = statement.moduleSpecifier
+      if (!at) continue
+      check(ts.isStringLiteral(at) && !statement.attributes, statement, "请使用静态公开导入")
+      const resolved = await program.getResolvedModuleFromModuleSpecifier(at)
+      check(resolved, at, "模块解析失败")
+      const file = resolved.resolvedFileName
+      if (at.text === sdk) {
+        const dep = owner.metadata.dependencies?.[sdk]
+        check(!shared && resolved.isExternalLibraryImport && resolved.packageId?.name === sdk &&
+          resolved.packageId.version === sdkVersion && directSdk(dep) &&
+          (!sdkFile || sdkFile === file), at, "须从直接依赖的同一份本端 SDK 导入，shared 不能依赖端控件")
+        references.push({ consumerId: owner.identity.id, span: location(at), reexport: ts.isExportDeclaration(statement) })
+        declaration = resolved.packageId.subModuleName
+        sdkFile = file
+        continue
+      }
+      check(at.text !== "@nowui/web" && at.text !== "@nowui/app", at, "不能引用另一端的 SDK")
+      const provider = workspace.link(statement, at, resolved, "client")
+      if (provider.directory !== root) {
+        const partition = relative(provider.directory, file).split(sep)[0]
+        check(partition === "shared" || !shared && partition === target, at, "只能引用本端或 shared 的源码")
+        if (provider !== owner) {
+          const subpath = at.text.slice(provider.identity.name.length + 1)
+          check(subpath.split("/")[0] === partition, at, "公开子路径与实际端不符")
+        }
+      }
+      if (reads.has(statement)) edges.push({ at, target: file })
+    }
+  }
+  check(sdkFile && declaration, main, "未找到本端 SDK")
+  for (const { source, file } of files.values()) {
+    if (!source.fileName.endsWith(".tsx")) continue
+    const owner = workspace.owner(source)
+    const dependency = owner.metadata.dependencies?.[sdk]
+    check(relative(owner.directory, source.fileName).split(sep)[0] !== "shared" &&
+      directSdk(dependency), source, "TSX 须属于直接依赖本端 SDK 的应用或端内模块")
+    const jsx = await program.getResolvedModule(source.fileName, sdk + "/jsx-runtime", ModuleKind.ESNext)
+    check(jsx?.isExternalLibraryImport && jsx.packageId?.name === sdk &&
+      jsx.packageId.version === sdkVersion && dirname(jsx.resolvedFileName) === dirname(sdkFile) &&
+      (!jsxDeclaration || jsxDeclaration === jsx.packageId.subModuleName), source, "JSX 类型必须来自同一份本端 SDK 的公开入口")
+    jsxDeclaration = jsx.packageId.subModuleName
+    jsxFiles.push(file)
+  }
+  check(jsxDeclaration, main, "未找到本端 JSX 类型入口")
+  const entryFacts = await checkRoot(project, main, sdkFile)
+  checkCycles(graph)
+  return {
+    ...entryFacts, target, application, packages, imports: workspace.imports,
+    sdk: {
+      name: sdk, version: sdkVersion, declaration, references,
+      jsxImportSource: sdk, jsxRuntime: sdk + "/jsx-runtime", jsxDeclaration, jsxFiles,
+    },
+  } as const
+}
+
+// 在当前快照的 TypeScript 诊断通过后使用。只核入口与可达依赖，不生成 API 计划。
+type ClientCheck = { client: Awaited<ReturnType<typeof validate>>, diagnostics: [] } |
+  { client?: never, diagnostics: [Diagnostic] }
+
+export async function checkClient(project: Project, root: string, entry: string): Promise<ClientCheck> {
+  try {
+    return { client: await validate(project, root, entry), diagnostics: [] }
+  } catch (error) {
+    if (error instanceof ApiError) return { diagnostics: [error.diagnostic] }
+    throw error
+  }
+}
