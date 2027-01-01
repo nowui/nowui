@@ -11,13 +11,17 @@ function same(a: SourceSpan, b: SourceSpan) {
   return a.file === b.file && a.start === b.start && a.end === b.end
 }
 
-function returned(property: ts.ObjectLiteralElementLike, params = 0) {
+function returned(property: ts.ObjectLiteralElementLike, params = 0, prefix?: ts.Statement[]) {
   const fn = ts.isPropertyAssignment(property) ? property.initializer : property
   check((ts.isArrowFunction(fn) || ts.isMethodDeclaration(fn)) && !fn.modifiers?.length &&
     !fn.asteriskToken && fn.body && fn.parameters.length === params, fn, "需要直接同步函数并匹配路由参数")
   let value = fn.body
   if (ts.isBlock(value)) {
-    const [first, extra] = value.statements
+    const statements = value.statements
+    const start = prefix ? Math.max(0, statements.length - 1) : 0
+    if (prefix) for (let i = 0; i < start; i++) prefix.push(statements[i]!)
+    const first = statements[start]
+    const extra = statements[start + 1]
     check(first && ts.isReturnStatement(first) && first.expression, first ?? value, "静态页只支持直接返回")
     check(!extra, extra ?? value, "静态页不能包含其他语句")
     value = first.expression
@@ -30,16 +34,16 @@ function named(item: ts.ObjectLiteralElementLike, name: string) {
   return "name" in item && item.name && ts.isIdentifier(item.name) && item.name.text === name
 }
 
-function renderPage(call: ts.CallExpression, destination = false) {
+function renderPage(call: ts.CallExpression, destination = false, prefix?: ts.Statement[]) {
   const options = call.arguments[0]
   check(options && ts.isObjectLiteralExpression(options), call, "需要直接页面声明")
   const setup = options.properties.find(p => named(p, "setup"))
   check(setup, options, "页面缺少 setup")
-  const result = returned(setup, destination ? 1 : 0)
+  const result = returned(setup, destination ? 1 : 0, prefix)
   const fn = ts.isPropertyAssignment(setup) ? setup.initializer : setup
   const binding = (ts.isArrowFunction(fn) || ts.isMethodDeclaration(fn)) ? fn.parameters[0] : undefined
-  if (binding) check(ts.isIdentifier(binding.name) && !binding.initializer && !binding.dotDotDotToken &&
-    !binding.questionToken, binding, "目标页须直接接收单个路由对象")
+  if (binding) check((ts.isIdentifier(binding.name) || ts.isObjectBindingPattern(binding.name)) &&
+    !binding.initializer && !binding.dotDotDotToken && !binding.questionToken, binding, "目标页须直接接收单个路由对象")
   check(ts.isObjectLiteralExpression(result), result, "setup 须直接返回对象")
   const [render, extra] = result.properties
   check(render && named(render, "render"), render ?? result, "静态页只支持直接声明 render")
@@ -120,7 +124,8 @@ export async function lowerClient(project: Project, client: ClientSource, files:
   if (!foundEntry) throw new ApiError(entry, "找不到当前入口")
   if (!call) throw new ApiError(declaration, "找不到当前初始页面")
   sources.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0)
-  const { root, path, renderSpan } = renderPage(call)
+  const prefix: ts.Statement[] = []
+  const { root, path, renderSpan } = renderPage(call, false, nav ? prefix : undefined)
   const tags = new Map(client.components.map(site => [site.span.file + ":" + site.span.start, site]))
   function tag(element: ts.JsxElement, name: string) {
     const at = location(element)
@@ -137,15 +142,15 @@ export async function lowerClient(project: Project, client: ClientSource, files:
   if (nav) {
     if (!dest?.route || !targetCall) throw new ApiError(nav.span, "未能定位导航目标")
     const param = dest.route.params[0]!
-    const { button, ...click } = await lowerClick(project, root, sdk.name, nav, param.name)
+    const { button, ...click } = await lowerClick(project, root, client, nav, param.name, prefix)
     const action = { ...tag(button, "Button"), ...literal(button), ...click }
     const detail = renderPage(targetCall, true)
     check(detail.binding, targetCall, "目标页须接收路由参数")
-    const { text, ...access } = await lowerReference(project, detail.root, detail.binding, param)
+    const { text, bindingSite, ...access } = await lowerReference(project, detail.root, detail.binding, param)
     const destination = {
       declaration: dest.declaration, span: dest.span, setupSpan: dest.setupSpan, renderSpan: detail.renderSpan,
       path: detail.path, pathSpan: dest.route.pathSpan,
-      parameter: { ...param, bindingSpan: location(detail.binding.name) },
+      parameter: { ...param, ...bindingSite },
       root: { ...tag(detail.root, "Page"), texts: [], reference: { ...tag(text, "Text"), ...access } },
     }
     return { ...result, page: { ...home, root: { ...container, texts: [], button: action }, destination } }

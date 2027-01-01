@@ -1,6 +1,8 @@
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
 import { check, location } from "./api/source.js"
+import type { ClientSource } from "./client.js"
+import { namedAction } from "./named-action.js"
 import type { NavigationSite, SourceSpan } from "./facts.js"
 
 function onlyElement(root: ts.JsxElement) {
@@ -21,8 +23,7 @@ async function imported(project: Project, id: ts.Identifier, sdk?: string) {
   return location(statement.moduleSpecifier)
 }
 
-export async function lowerClick(project: Project, root: ts.JsxElement, sdk: string, nav: NavigationSite, name: string) {
-  const button = onlyElement(root)
+function inlineAction(button: ts.JsxElement) {
   const [click, other] = button.openingElement.attributes.properties
   check(click && ts.isJsxAttribute(click) && ts.isIdentifier(click.name) && click.name.text === "onClick" &&
     click.initializer && ts.isJsxExpression(click.initializer), click ?? button, "需要直接声明 onClick")
@@ -30,7 +31,14 @@ export async function lowerClick(project: Project, root: ts.JsxElement, sdk: str
   const handler = click.initializer.expression
   check(handler && ts.isArrowFunction(handler) && !handler.parameters.length && !handler.modifiers?.length &&
     ts.isCallExpression(handler.body), handler ?? click, "点击处理器须直接调用导航")
-  const go = handler.body
+  return { click, handler, go: handler.body, details: {} }
+}
+
+export async function lowerClick(project: Project, root: ts.JsxElement, client: ClientSource, nav: NavigationSite,
+  name: string, prefix: readonly ts.Statement[]) {
+  const button = onlyElement(root)
+  const { click, handler, go, details } = prefix.length
+    ? await namedAction(project, prefix, button, client.components) : inlineAction(button)
   const at = location(go)
   check(at.file === nav.span.file && at.start === nav.span.start && at.end === nav.span.end,
     go, "仅支持本次点击直接触发的导航")
@@ -44,11 +52,11 @@ export async function lowerClick(project: Project, root: ts.JsxElement, sdk: str
     ts.isStringLiteral(prop.initializer) && prop.initializer.text.isWellFormed(),
     prop ?? args, "请直接传入目标路由的字符串字面量")
   const navigation = {
-    span: nav.span, routeSpan: nav.routeSpan, importSpan: await imported(project, go.expression, sdk),
+    span: nav.span, routeSpan: nav.routeSpan, importSpan: await imported(project, go.expression, client.sdk.name),
     targetImportSpan: await imported(project, route.expression),
     parameter: { name, span: location(prop), value: prop.initializer.text, valueSpan: location(prop.initializer) },
   }
-  return { button, clickSpan: location(click), handlerSpan: location(handler), navigation }
+  return { button, clickSpan: location(click), handlerSpan: location(handler), ...details, navigation }
 }
 
 export async function lowerReference(project: Project, root: ts.JsxElement, binding: ts.ParameterDeclaration,
@@ -58,9 +66,21 @@ export async function lowerReference(project: Project, root: ts.JsxElement, bind
   check(!extra && expr && ts.isJsxExpression(expr) && expr.expression && !expr.dotDotDotToken,
     extra ?? expr ?? text, "目标正文只支持直接参数引用")
   const ref = expr.expression
+  if (ts.isObjectBindingPattern(binding.name)) {
+    const [field, more] = binding.name.elements
+    check(field && !more && !field.initializer && !field.dotDotDotToken && field.name && ts.isIdentifier(field.name) &&
+      (!field.propertyName || ts.isIdentifier(field.propertyName)) && (field.propertyName ?? field.name).text === parameter.name,
+      more ?? field ?? binding, "需要唯一且无默认的原路由字段")
+    check(ts.isIdentifier(ref), ref, "正文须直接引用解构字段")
+    const [declared, used] = await project.checker.getSymbolAtLocation([field.name, ref])
+    check(declared && declared === used, ref, "正文未绑定本次路由字段")
+    return { text, bindingSite: { bindingSpan: location(field.name), destructureSpan: location(binding.name) },
+      expressionSpan: location(ref), fieldSpan: location(ref) }
+  }
   check(ts.isPropertyAccessExpression(ref) && ts.isIdentifier(ref.expression) &&
     !ref.questionDotToken && ref.name.text === parameter.name, ref, "引用须对应目标参数")
   const [declared, receiver] = await project.checker.getSymbolAtLocation([binding.name, ref.expression])
   check(declared && declared === receiver, ref.expression, "引用必须来自本次 setup 的路由参数")
-  return { text, expressionSpan: location(ref), receiverSpan: location(ref.expression), fieldSpan: location(ref.name) }
+  return { text, bindingSite: { bindingSpan: location(binding.name) },
+    expressionSpan: location(ref), receiverSpan: location(ref.expression), fieldSpan: location(ref.name) }
 }
