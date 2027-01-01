@@ -142,6 +142,7 @@ impl<A: Authority> BoundAuthentication<A> {
 fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
     plan.verify_build_id().map_err(|_| Error::Rejected)?;
     plan.check_access().map_err(|_| Error::Rejected)?;
+    plan.check_recovery().map_err(|_| Error::Rejected)?;
     plan.check_protection().map_err(|_| Error::Rejected)?;
     let assembly = &plan.assembly;
     let [source] = approval.sources.as_slice() else {

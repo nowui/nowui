@@ -537,7 +537,8 @@ pub(super) fn validate_structure(
     plan: &ApiPlan,
     collection: Option<&super::CollectionVersion>,
 ) -> Result<()> {
-    if plan.check_protection().is_err()
+    if plan.check_recovery().is_err()
+        || plan.check_protection().is_err()
         || plan.requires_protection()
         || plan.assembly.invalid_group_span().is_some()
     {

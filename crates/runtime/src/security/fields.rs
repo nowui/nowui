@@ -92,6 +92,7 @@ impl BoundField {
         if plan.has_access_exceptions() {
             return Err(Error::Rejected);
         }
+        plan.check_recovery().map_err(|_| Error::Rejected)?;
         plan.check_protection().map_err(|_| Error::Rejected)?;
         let build_id = approval
             .build_id
