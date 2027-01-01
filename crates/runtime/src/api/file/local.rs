@@ -11,7 +11,7 @@ pub struct Local {
     pub(super) scope: Uuid,
     pub(super) binding: Uuid,
     root: PathBuf,
-    identity: (u64, u64),
+    pub(super) identity: (u64, u64),
 }
 
 fn disk(_: io::Error) -> Error {
@@ -266,5 +266,79 @@ impl Object {
             return Err(Error::Protection);
         }
         Ok(bytes)
+    }
+}
+
+impl Object {
+    // 独立的稳定占位文件永不复用。已开始的磁盘工作持锁直到阻塞任务实际退出。
+    pub(super) fn pin(&self, reserve: bool) -> Result<Option<File>> {
+        if !self.bound(reserve)? {
+            return Ok(None);
+        }
+        let lock = open(&self.base)?.ok_or(Error::Protection)?;
+        lock.try_lock_shared().map_err(|_| Error::Busy)?;
+        if self.matches(&self.base.with_extension("removed"))? {
+            return Err(Error::Conflict);
+        }
+        Ok(Some(lock))
+    }
+
+    pub(super) fn exclusive(&self) -> Result<File> {
+        self.bound(true)?;
+        let lock = open(&self.base)?.ok_or(Error::Protection)?;
+        lock.try_lock().map_err(|_| Error::Busy)?;
+        if self.matches(&self.base.with_extension("removed"))? {
+            return Err(Error::Conflict);
+        }
+        Ok(lock)
+    }
+
+    pub(super) fn reclaim<A: Authority>(
+        &self,
+        g: &Guard<A>,
+        exclusive: Option<File>,
+    ) -> Result<Status> {
+        let marker = self.base.with_extension("removed");
+        let inspect = exclusive.is_none();
+        let _lock = if let Some(lock) = exclusive {
+            lock
+        } else {
+            if !self.matches(&marker)? {
+                return Ok(Status::Unknown);
+            }
+            let lock = open(&self.base)?.ok_or(Error::Protection)?;
+            lock.try_lock_shared().map_err(|_| Error::Busy)?;
+            lock
+        };
+        if !self.bound(false)? {
+            return Err(Error::Protection);
+        }
+        if !inspect {
+            publish(
+                &marker,
+                |f| f.write_all(self.manifest.as_bytes()).map_err(disk),
+                || g.check(),
+            )?;
+        }
+        for step in (0..g.upload.digests.len())
+            .map(Step::Part)
+            .chain([Step::Complete])
+        {
+            g.check()?;
+            let path = self.path(step, false);
+            if open(&path)?.is_some() {
+                if inspect {
+                    return Ok(Status::Unknown);
+                }
+                if !self.matches(&self.path(step, true))? {
+                    return Err(Error::Protection);
+                }
+                fs::remove_file(path).map_err(|_| Error::CommitUnknown)?;
+            }
+        }
+        File::open(self.base.parent().ok_or(Error::Plan)?)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| Error::CommitUnknown)?;
+        Ok(Status::Verified)
     }
 }

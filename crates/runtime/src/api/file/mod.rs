@@ -1,6 +1,8 @@
 //! 受信宿主专用。每个绑定使用宿主独占的本地私有目录，禁止外部写者和路径替换。
 //! 仅支持本地原子硬链接、目录同步和文件锁，调用者不能指定对象路径。
+mod catalog;
 mod local;
+mod store;
 use super::{
     Error, MAX_REQUEST_BYTES, Result,
     capacity::{self, Deadline},
@@ -8,6 +10,7 @@ use super::{
 pub use local::Local;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+pub use store::{FileHandle, Reference, State, Store};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -57,6 +60,16 @@ pub enum Status {
 
 #[derive(Clone, Copy)]
 pub enum Action {
+    Register(std::time::SystemTime),
+    Metadata,
+    InspectReference(Reference),
+    Confirm,
+    Attach(Reference),
+    Detach(Reference),
+    Retire,
+    Reclaim,
+    InspectRemoval,
+    ConfirmRemoval,
     Upload(Step),
     Inspect(Step),
     Read(Purpose, Option<Block>),
@@ -134,10 +147,32 @@ struct Guard<A: Authority> {
     upload: Arc<Upload>,
     action: Action,
     scope: Uuid,
+    permit: std::sync::OnceLock<crate::batch::Reservation<'static>>,
     stop: Instant,
 }
 
 impl<A: Authority> Guard<A> {
+    // 数据库阶段、磁盘阶段和交付共用一次额度。取消后阻塞任务仍持有同一 Guard。
+    fn admit(&self) -> Result<()> {
+        self.check()?;
+        if self.permit.get().is_some() {
+            return Ok(());
+        }
+        let bytes = match self.action {
+            Action::Read(_, range) => self.upload.block(range)?.1,
+            Action::Upload(Step::Part(n)) | Action::Inspect(Step::Part(n)) => {
+                self.upload.part(n)?.0
+            }
+            Action::Upload(Step::Complete) | Action::Inspect(Step::Complete) | Action::Confirm => {
+                self.upload
+                    .part_bytes
+                    .min(self.upload.source.length as usize)
+            }
+            _ => 0,
+        };
+        let permit = capacity::admit(&capacity::process().online, bytes)?;
+        self.permit.set(permit).map_err(|_| Error::Busy)
+    }
     fn check(&self) -> Result<()> {
         if !self
             .authority
@@ -157,21 +192,23 @@ impl Local {
     async fn io<A: Authority, T: Send + 'static>(
         &self,
         guard: Arc<Guard<A>>,
-        bytes: usize,
         work: impl FnOnce(&local::Object, &Guard<A>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         guard.upload.validate()?;
         if self.binding != guard.upload.source.binding || self.scope != guard.scope {
             return Err(Error::Protection);
         }
-        guard.check()?;
+        guard.admit()?;
         let local = self.clone();
-        let permit = capacity::admit(&capacity::process().online, bytes)?;
         let check = guard.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
             check.check()?;
             let object = local.object(&check.upload)?;
+            let _lock = match check.action {
+                Action::Upload(_) => object.pin(true)?,
+                Action::Read(..) | Action::Inspect(_) | Action::Confirm => object.pin(false)?,
+                _ => None,
+            };
             work(&object, &check)
         })
         .await
@@ -181,7 +218,7 @@ impl Local {
     }
 }
 
-pub struct Transfer<A: Authority> {
+struct Transfer<A: Authority> {
     local: Local,
     authority: Arc<A>,
     upload: Arc<Upload>,
@@ -205,77 +242,36 @@ impl<A: Authority> Transfer<A> {
             proof,
             action,
             scope: self.local.scope,
+            permit: Default::default(),
             authority: self.authority.clone(),
             upload: self.upload.clone(),
             stop: stop.min(Instant::now() + capacity::WORK_LIMIT),
         })
     }
 
-    pub async fn send(
-        &self,
-        proof: A::Proof,
-        step: Step,
-        body: Option<Vec<u8>>,
-        stop: Instant,
-    ) -> Result<()> {
-        let bytes = match (step, body.as_deref()) {
+    async fn send_step(&self, g: Arc<Guard<A>>, body: Option<Vec<u8>>) -> Result<()> {
+        let Action::Upload(step) = g.action else {
+            return Err(Error::Plan);
+        };
+        match (step, body.as_deref()) {
             (Step::Part(n), Some(data)) => {
                 let (len, digest) = self.upload.part(n)?;
                 if len != data.len() || hash(data) != digest {
                     return Err(Error::Input);
                 }
-                len
             }
-            (Step::Complete, None) => self
-                .upload
-                .part_bytes
-                .min(self.upload.source.length as usize),
+            (Step::Complete, None) => {}
             _ => return Err(Error::Input),
-        };
-        let g = self.guard(proof, Action::Upload(step), stop);
-        Deadline::run_until(Some(g.stop), async |deadline| {
-            deadline.dispatch()?;
-            self.local
-                .io(g, bytes, move |obj, g| obj.send(g, step, body))
-                .await
-        })
-        .await
+        }
+        self.local.io(g, move |o, g| o.send(g, step, body)).await
     }
-
-    pub async fn inspect(&self, proof: A::Proof, step: Step, stop: Instant) -> Result<Status> {
-        let bytes = match step {
-            Step::Part(n) => self.upload.part(n)?.0,
-            Step::Complete => self
-                .upload
-                .part_bytes
-                .min(self.upload.source.length as usize),
-        };
-        let g = self.guard(proof, Action::Inspect(step), stop);
-        Deadline::run_until(Some(g.stop), async |_| {
-            self.local
-                .io(g, bytes, move |obj, g| obj.inspect(g, step))
-                .await
-        })
-        .await
+    async fn inspect_step(&self, g: Arc<Guard<A>>, step: Step) -> Result<Status> {
+        self.local.io(g, move |o, g| o.inspect(g, step)).await
     }
-
-    pub async fn read(
-        &self,
-        proof: A::Proof,
-        purpose: Purpose,
-        range: Option<Block>,
-        stop: Instant,
-    ) -> Result<Vec<u8>> {
+    async fn read_block(&self, g: Arc<Guard<A>>, range: Option<Block>) -> Result<Vec<u8>> {
         let block = self.upload.block(range)?;
-        let g = self.guard(proof, Action::Read(purpose, range), stop);
-        Deadline::run_until(Some(g.stop), async |_| {
-            self.local
-                .io(g, block.1, move |obj, g| obj.read(g, block))
-                .await
-        })
-        .await
+        self.local.io(g, move |o, g| o.read(g, block)).await
     }
 }
-
 #[cfg(test)]
 mod tests;

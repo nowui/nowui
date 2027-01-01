@@ -146,3 +146,39 @@ async fn empty_requires_eof_and_failed_assembly_is_not_replayed() {
         Err(Error::Conflict)
     );
 }
+
+#[test]
+fn removing_one_version_requires_exclusive_access_and_leaves_a_tombstone() {
+    let (_root, x) = fixture(b"");
+    let o = x.local.object(&x.upload).unwrap();
+    let g = x.guard(true, Action::Reclaim, stop());
+    let reader = o.pin(true).unwrap().unwrap();
+    assert_eq!(o.exclusive().unwrap_err(), Error::Busy);
+    drop(reader);
+    let lock = o.exclusive().unwrap();
+    assert_eq!(o.pin(false).unwrap_err(), Error::Busy);
+    assert!(matches!(o.reclaim(&g, Some(lock)), Ok(Status::Verified)));
+    assert!(matches!(o.reclaim(&g, None), Ok(Status::Verified)));
+    assert_eq!(o.pin(true).unwrap_err(), Error::Conflict);
+    assert_eq!(o.exclusive().unwrap_err(), Error::Conflict);
+}
+
+impl Transfer<Permit> {
+    async fn send(&self, p: bool, s: Step, b: Option<Vec<u8>>, t: Instant) -> Result<()> {
+        self.send_step(self.guard(p, Action::Upload(s), t), b).await
+    }
+    async fn inspect(&self, p: bool, s: Step, t: Instant) -> Result<Status> {
+        self.inspect_step(self.guard(p, Action::Inspect(s), t), s)
+            .await
+    }
+    async fn read(
+        &self,
+        p: bool,
+        purpose: Purpose,
+        r: Option<Block>,
+        t: Instant,
+    ) -> Result<Vec<u8>> {
+        self.read_block(self.guard(p, Action::Read(purpose, r), t), r)
+            .await
+    }
+}
