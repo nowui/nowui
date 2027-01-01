@@ -1,6 +1,6 @@
 //! 计划尚未通过语义核对。仅保留由入口沿实际导入可达的工程位置，不读取文件系统。
 use super::Diagnostic;
-use nowui_ir::{Assembly, ImportSite, Package};
+use nowui_ir::{Assembly, Package};
 use std::collections::{HashMap, HashSet};
 
 fn local(path: &str) -> bool {
@@ -15,40 +15,6 @@ fn module_dir(package: &Package) -> Option<&str> {
     let base = package.manifest.strip_suffix("/package.json")?;
     // 工作区模块可位于应用的上级目录，但包内路径不能再越出该目录。
     local(base.trim_start_matches("../")).then_some(base)
-}
-
-pub(crate) fn imported(site: &ImportSite, provider: &Package) -> bool {
-    if site.span.start >= site.span.end {
-        return false;
-    }
-    if site.consumer_id == provider.id {
-        if !site.specifier.starts_with("./") && !site.specifier.starts_with("../") {
-            return false;
-        }
-        let Some(relative) = site.specifier.strip_suffix(".js") else {
-            return false;
-        };
-        let mut path: Vec<_> = site.span.file.split('/').collect();
-        path.pop();
-        for part in relative.split('/') {
-            match part {
-                "." => {}
-                ".." if path.last().is_some_and(|dir| *dir != "..") => {
-                    path.pop();
-                }
-                ".." | "" => return false,
-                _ => path.push(part),
-            }
-        }
-        return site
-            .target
-            .strip_suffix(".ts")
-            .is_some_and(|target| path.into_iter().eq(target.split('/')));
-    }
-    site.specifier
-        .strip_prefix(&provider.name)
-        .and_then(|s| s.strip_prefix('/'))
-        .is_some_and(local)
 }
 
 pub(crate) fn files(assembly: &Assembly) -> HashSet<&str> {
@@ -85,7 +51,7 @@ pub(crate) fn files(assembly: &Assembly) -> HashSet<&str> {
                 };
                 (module, path)
             };
-            if imported(site, package)
+            if site.matches_provider(package)
                 && local(path)
                 && path.ends_with(".ts")
                 && !path.ends_with(".d.ts")
@@ -123,7 +89,7 @@ impl Diagnostic {
 mod tests {
     use super::*;
     use crate::diagnostic::error;
-    use nowui_ir::{Application, SourceSpan};
+    use nowui_ir::{Application, ImportSite, SourceSpan};
 
     fn span(file: &str) -> SourceSpan {
         SourceSpan {

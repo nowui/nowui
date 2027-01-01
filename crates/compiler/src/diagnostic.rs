@@ -1,5 +1,5 @@
 mod plan;
-pub(crate) use plan::{files as source_files, imported};
+pub(crate) use plan::files as source_files;
 
 use nowui_ir::{ApiPlan, SourceSpan};
 use serde::{Deserialize, Serialize};
