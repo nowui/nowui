@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import { ApiError } from "./api/source.js"
-import type { SourceSpan } from "./facts.js"
+import type { LocalizationFacts, SourceSpan } from "./facts.js"
 
 type Message = string | Readonly<Record<string, string>>
 export interface Catalog {
@@ -33,6 +33,7 @@ function document(file: string, text: string | undefined) {
   }
   requireAt(record(data), root, "消息目录必须是对象")
   const positions = new Map<string, SourceSpan>()
+  const languages = new Map<string, SourceSpan[]>()
   const scanner = ts.createScanner(true, ts.LanguageVariant.Standard, text)
   const path: string[] = []
   let key = ""
@@ -52,12 +53,16 @@ function document(file: string, text: string | undefined) {
         new ApiError(previous, "首次声明在此处").diagnostic,
       ])
       positions.set(id, span)
+    } else if (file === manifest && path.length === 2 && token === K.StringLiteral) {
+      const list = languages.get(path[1]!) ?? []
+      list.push({ file, start: scanner.getTokenStart(), end: scanner.getTokenEnd() })
+      languages.set(path[1]!, list)
     }
   }
   function at(...keys: string[]): SourceSpan {
     return positions.get(JSON.stringify(["", ...keys])) ?? (keys.length ? at(...keys.slice(0, -1)) : root)
   }
-  return { data, at }
+  return { data, at, languages }
 }
 
 function languages(value: unknown, span: SourceSpan): string[] {
@@ -74,9 +79,23 @@ function languages(value: unknown, span: SourceSpan): string[] {
   return [...seen]
 }
 
-export async function loadCatalog(read: (file: string) => Promise<string | undefined>): Promise<Catalog | undefined> {
+type Read = (file: string) => Promise<string | undefined>
+
+export async function loadCatalog(read: Read): Promise<Catalog | undefined> {
+  return (await readCatalog(read, []))?.catalog
+}
+
+export async function readCatalog(read: Read, calls: LocalizationFacts["calls"]) {
+  function missing(span: SourceSpan, message: string, name?: string): never {
+    const related = calls.filter(call => !name || call.name === name)
+      .map(call => new ApiError(call.keySpan, "该消息在这里使用").diagnostic)
+    throw new ApiError(span, message, "请补齐本应用所选语言的消息。", related.length ? related : undefined)
+  }
   const text = await read(manifest)
-  if (text === undefined) return
+  if (text === undefined) {
+    if (calls.length) missing({ file: manifest, start: 0, end: 0 }, "缺少本应用的语言目录配置")
+    return
+  }
   const meta = document(manifest, text)
   for (const key of Object.keys(meta.data)) {
     requireAt(key === "locales" || key === "fallback", meta.at(key), "未知的语言配置")
@@ -86,24 +105,35 @@ export async function loadCatalog(read: (file: string) => Promise<string | undef
   requireAt(fallback.every(name => locales.includes(name)), meta.at("fallback"), "回退语言须属于本次选用范围")
   const catalogs = new Map<string, Record<string, Message>>()
   const types = new Map<string, boolean>()
+  const documents = new Map<string, ReturnType<typeof document>>()
+  const names = new Set<string>()
   for (const locale of locales) {
+    const file = directory + locale + "/messages.json"
+    const raw = await read(file)
+    if (raw === undefined) missing({ file, start: 0, end: 0 }, "缺少本应用的消息目录文件")
+    const doc = document(file, raw)
+    documents.set(locale, doc)
+    for (const name of Object.keys(doc.data)) {
+      requireAt(/^[A-Za-z][A-Za-z0-9]*$/.test(name) && name !== "constructor" && name !== "prototype",
+        doc.at(name), "消息键须为字母开头的字母数字标识符，不能使用保留名")
+      names.add(name)
+    }
+  }
+  for (const { name } of calls) names.add(name)
+  for (const [locale, { data, at }] of documents) {
     requireAt(Intl.PluralRules.supportedLocalesOf(locale).length, meta.at("locales"), "缺少该语言的复数规则")
     const categories = new Set<string>(new Intl.PluralRules(locale).resolvedOptions().pluralCategories)
-    const file = directory + locale + "/messages.json"
-    const { data, at } = document(file, await read(file))
-    const names = Object.keys(data)
-    requireAt(names.length, at(), "消息目录不能为空")
+    requireAt(names.size, at(), "消息目录不能为空")
     const table: Record<string, Message> = Object.create(null)
-    for (const name of new Set([...types.keys(), ...names])) {
-      requireAt(/^[A-Za-z][A-Za-z0-9]*$/.test(name) && name !== "constructor" && name !== "prototype",
-        at(name), "消息键须为字母开头的字母数字标识符，不能使用保留名")
-      requireAt(Object.hasOwn(data, name), at(), "所选语言缺少消息 " + name)
+    for (const name of names) {
+      if (!Object.hasOwn(data, name)) missing(at(), "所选语言缺少消息 " + name, name)
       const value = data[name]
       const plural = typeof value !== "string"
       requireAt(!catalogs.size || types.get(name) === plural, at(name), "各语言须声明相同的消息键和参数")
       types.set(name, plural)
       if (typeof value === "string") {
-        requireAt(value.trim() && value.isWellFormed() && !/[{}]/.test(value), at(name), "无参译文不能为空或包含占位符")
+        if (!value.trim()) missing(at(name), "无参译文不能为空", name)
+        requireAt(value.isWellFormed() && !/[{}]/.test(value), at(name), "无参译文不能为空或包含占位符")
         table[name] = value
         continue
       }
@@ -112,7 +142,8 @@ export async function loadCatalog(read: (file: string) => Promise<string | undef
       for (const category of new Set([...categories, ...Object.keys(value)])) {
         const branch = value[category]
         requireAt(categories.has(category), at(name, category), "当前语言不支持此复数分支")
-        requireAt(Object.hasOwn(value, category), at(name), "缺少复数分支 " + category)
+        if (!Object.hasOwn(value, category)) missing(at(name), "缺少复数分支 " + category, name)
+        if (typeof branch === "string" && !branch.trim()) missing(at(name, category), "复数译文不能为空", name)
         requireAt(typeof branch === "string" && branch.isWellFormed() && branch.includes("{count}") &&
           !/[{}]/.test(branch.replaceAll("{count}", "")), at(name, category), "复数译文须使用且只能使用 count 参数")
         branches[category] = branch
@@ -121,14 +152,30 @@ export async function loadCatalog(read: (file: string) => Promise<string | undef
     }
     catalogs.set(locale, table)
   }
-  return { locales, fallback, catalogs }
+  const catalog: Catalog = { locales, fallback, catalogs }
+  function languageSites(key: "locales" | "fallback") {
+    return catalog[key].map((name, index) => ({ name, span: meta.languages.get(key)![index]! }))
+  }
+  function translations(name: string) {
+    return locales.map(locale => {
+      const { data, at } = documents.get(locale)!
+      const value = data[name]
+      const branches = record(value) ? Object.keys(value).map(key => ({ name: key, span: at(name, key) })) : []
+      return { locale, span: at(name), branches }
+    })
+  }
+  const sites = { manifest: meta.at(), locales: languageSites("locales"), fallback: languageSites("fallback") }
+  return { catalog, sites, translations }
 }
 
-export function declarations(catalog: Catalog, target: "web" | "app") {
+export function declarations(catalog: Catalog, target: "web" | "app", positions?: Map<string, SourceSpan>) {
   const table = catalog.catalogs.get(catalog.locales[0]!)!
-  const fields = Object.entries(table).map(([key, value]) => {
+  let text = `import type { Message } from "@nowui/${target}"\nexport declare const messages: {\n`
+  for (const [key, value] of Object.entries(table)) {
     const params = typeof value === "string" ? "void" : "Readonly<{ count: number }>"
-    return `  readonly ${key}: Message<"${key}", ${params}>`
-  })
-  return `import type { Message } from "@nowui/${target}"\nexport declare const messages: {\n${fields.join("\n")}\n}\n`
+    text += "  readonly "
+    positions?.set(key, { file: declaration, start: text.length, end: text.length + key.length })
+    text += `${key}: Message<"${key}", ${params}>\n`
+  }
+  return text + "}\n"
 }
