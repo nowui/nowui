@@ -46,7 +46,8 @@ final class Channel {
         return sequence
     }
 
-    func take() throws -> (NowuiMessage, [UInt8]) {
+    /// 使用本次实际取件的序号。发送后可能仍有前序动作排队。
+    func take() throws -> (message: NowuiMessage, bytes: [UInt8], sequence: UInt64) {
         guard !stopped else { throw Failure(status: UInt32(NOWUI_CLOSED)) }
         var message = NowuiMessage()
         var bytes = [UInt8](repeating: 0, count: Int(config.bytes))
@@ -58,7 +59,7 @@ final class Channel {
             throw Failure(status: UInt32(NOWUI_STALE))
         }
         bytes.removeLast(bytes.count - Int(length))
-        return (message, bytes)
+        return (message, bytes, sequence)
     }
 
     /// 仅保留最近一次回收明细，每个序号必须属于本次安装且尚未归还。
