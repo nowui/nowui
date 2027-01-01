@@ -3,7 +3,7 @@ import type { Call } from "./client.js"
 import { authentication } from "./authentication.js"
 import { Response } from "./contracts.js"
 import { decodeOutput } from "./input.js"
-import { data } from "./wire.js"
+import { data, key, plain } from "./wire.js"
 
 type Scope = Omit<Context, "candidateId">
 type Permit = Ticket<Scope>
@@ -15,7 +15,7 @@ type Action = Readonly<{
   actionId: string, deviceGeneration: string
 }>
 type Attempt = Readonly<Scope & Action & Root & { attemptId: string }>
-type Decision = Readonly<{ attempt: Attempt, state: "committed" | "rejected" | "unknown" }>
+type Decision = Readonly<{ attempt: Attempt, state: "accepted" | "committed" | "rejected" | "unknown" }>
 type Common = {
   context: Scope, root: Root, authorize: Authorize<Scope>
   // 当前动作由宿主核实来源、页面、用途和代次。申请还须绑定号码修订。
@@ -33,34 +33,88 @@ type Login = Common & {
   adopt: (attempt: Attempt, decision: Decision) => Promise<boolean>
   applies: (attempt: Attempt) => boolean
 }
+// 重启只恢复登记。证明留在宿主，核对方没有登记、发送或写入设备的能力。
+type Reader = Pick<Login, "context" | "root" | "current" | "authorizeCheck" | "lookup" | "verified" | "applies"> & {
+  action: Action
+  hasProof: (attempt: Attempt) => boolean
+}
 type Application = Common & {
   apply: (ticket: Permit, attempt: Attempt, input: unknown) => Promise<{ attempt: Attempt, body: string }>
 }
 
-function start(host: Common, ticket: Permit, root: Root) {
-  const { providerApplicationId, consumerProjectId, target, buildId } = ticket.context
-  const { actionId, deviceGeneration, domain, environment, assembly, approvalRevision } = host.action(ticket)
-  const identity = { ...root, providerApplicationId, consumerProjectId, target, buildId,
+function identity(context: Scope, root: Root, action: Action) {
+  const { providerApplicationId, consumerProjectId, target, buildId } = context
+  const { actionId, deviceGeneration, domain, environment, assembly, approvalRevision } = action
+  const fields = { operationId: root.operationId, intent: root.intent,
+    providerApplicationId, consumerProjectId, target, buildId,
     actionId, deviceGeneration, domain, environment, assembly, approvalRevision }
-  if (Object.values(identity).some(value => typeof value !== "string" || !value)) throw new Error()
-  return Object.freeze({ ...identity, attemptId: crypto.randomUUID() })
+  if (Object.values(fields).some(value => typeof value !== "string" || !value)) throw new Error()
+  return fields
 }
 
 const acceptance = Response({ verificationId: authentication.verificationId })
 
-// 只有确认不明才进入此处。独立票据仅用于原尝试核对，不携带原输入。
-async function inspect(context: Scope, host: Login, attempt: Attempt, signal: AbortSignal, active: () => boolean) {
-  const check = authorizeCall(context, attempt.operationId, ticket => host.authorizeCheck(attempt, ticket))
-  if (!check || !active()) return
-  const reply = await waitForHost(host.lookup(check.ticket, attempt), AbortSignal.any([signal, check.signal]))
-  if (check.active() && reply.attempt === attempt) return { reply, check }
+function permission(context: Scope, host: Pick<Login, "authorizeCheck">, attempt: Attempt) {
+  return authorizeCall(context, attempt.operationId, ticket => host.authorizeCheck(attempt, ticket))
+}
+
+function verifiedState(host: Pick<Login, "verified">, attempt: Attempt, decision: Decision) {
+  if (data(decision, "attempt", "decision") !== attempt || host.verified(attempt, decision) !== true) return
+  return data(decision, "state", "decision")
 }
 
 // 一个受信实例共享登录次序。业务只接触原操作句柄，设备接管和核对均无业务入口。
 export function authenticationCalls(context: Scope, bind: (context: Scope, root: Root) => Application | Login) {
   let login: Attempt | undefined
   let application: Attempt | undefined
-  return ({ operationId, intent }: Root): Call => {
+  // 只交给受信装配。当前代次、原证明与裁决分别核实，已提交仍须确认本机实际生效。
+  async function check(host: Reader, attempt: Attempt) {
+    try {
+      if (!Object.isFrozen(context) || host.context !== context || !Object.isFrozen(host.root) ||
+          !["loginWithPassword", "loginWithSms"].includes(host.root.intent)) return "denied"
+      plain(attempt, "attempt")
+      if (!Object.isFrozen(attempt)) return "denied"
+      const fields = identity(context, host.root, host.action)
+      key(data(attempt, "attemptId", "attempt"), "attemptId")
+      if (Reflect.ownKeys(attempt).length !== Object.keys(fields).length + 1 ||
+          Object.entries(fields).some(([name, value]) => data(attempt, name, "attempt") !== value)) return "denied"
+      function blocked() {
+        if (login || host.current(attempt) !== true) return "stale"
+        if (host.hasProof(attempt) !== true) return "reauthenticate"
+      }
+      const reason = blocked()
+      if (reason) return reason
+      const access = permission(context, host, attempt)
+      if (!access) return "denied"
+      const invalid = () => blocked() ?? (access.active() ? undefined : "denied")
+      const beforeLookup = invalid()
+      if (beforeLookup) return beforeLookup
+      let state
+      try {
+        const reply = await waitForHost(host.lookup(access.ticket, attempt), access.signal)
+        const stop = invalid()
+        if (stop) return stop
+        state = verifiedState(host, attempt, reply)
+      } catch {
+        return invalid() ?? "unknown"
+      }
+      const afterVerification = invalid()
+      if (afterVerification) return afterVerification
+      if (state === "accepted" || state === "rejected") return state
+      if (state !== "committed") return "unknown"
+      let applied = false
+      try {
+        applied = host.applies(attempt) === true
+      } catch {
+        // 无法确认设备状态时，只保留已核实的服务提交。
+      }
+      return invalid() ?? (applied ? "adopted" : "committed")
+    } catch {
+      return "denied"
+    }
+  }
+
+  function call({ operationId, intent }: Root): Call {
     if (!Object.isFrozen(context) || !operationId ||
         !["loginWithPassword", "loginWithSms", "sendLoginCode"].includes(intent)) throw new TypeError("认证声明无效")
     const root = Object.freeze({ operationId, intent })
@@ -78,7 +132,7 @@ export function authenticationCalls(context: Scope, bind: (context: Scope, root:
       const { ticket, signal } = access
       let attempt
       try {
-        attempt = start(host, ticket, root)
+        attempt = Object.freeze({ ...identity(context, root, host.action(ticket)), attemptId: crypto.randomUUID() })
       } catch {
         throw failure("EXECUTION_FAILED")
       }
@@ -127,13 +181,14 @@ export function authenticationCalls(context: Scope, bind: (context: Scope, root:
       let proofAccess: typeof access | undefined
       try {
         if (active() && (decision?.attempt !== attempt || decision.state === "unknown")) {
-          const result = await inspect(context, host, attempt, signal, active)
-          decision = result?.reply
-          proofAccess = result?.check
+          proofAccess = permission(context, host, attempt)
+          if (!proofAccess || !active()) throw new Error()
+          const valid = AbortSignal.any([signal, proofAccess.signal])
+          decision = await waitForHost(host.lookup(proofAccess.ticket, attempt), valid)
+          if (!proofAccess.active()) throw new Error()
         }
-        if (!decision || data(decision, "attempt", "decision") !== attempt ||
-            host.verified(attempt, decision) !== true) throw new Error()
-        state = data(decision, "state", "decision")
+        if (!decision) throw new Error()
+        state = verifiedState(host, attempt, decision)
       } catch {
         throw failure("COMMIT_UNKNOWN")
       }
@@ -151,4 +206,5 @@ export function authenticationCalls(context: Scope, bind: (context: Scope, root:
       throw failure("EXECUTION_FAILED", "committed")
     }
   }
+  return Object.assign(call, { check })
 }
