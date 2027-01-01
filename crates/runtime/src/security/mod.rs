@@ -1,22 +1,77 @@
-//! 仅由运行时在核准用途和密钥代次后调用。业务代码不接触密钥或提供方。
-#![cfg_attr(not(test), allow(dead_code, reason = "待运行时用途授权层接入"))]
+//! 仅供可信 Rust 宿主使用。进程内临时密钥不适用于持久化数据或跨进程恢复。
+#![forbid(unsafe_code)]
 
-pub(crate) mod provider;
+mod keys;
+mod provider;
 
+pub use keys::{EphemeralKeys, Protected, Signature};
+
+use std::num::NonZeroU64;
+use uuid::Uuid;
+
+#[cfg(test)]
+mod lifecycle;
 #[cfg(test)]
 mod tests;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Error {
+pub enum Error {
     Unavailable,
     InvalidInput,
     Rejected,
 }
 
-type Result<T> = std::result::Result<T, Error>;
+pub type Result<T> = std::result::Result<T, Error>;
 
 impl From<openssl::error::ErrorStack> for Error {
     fn from(_: openssl::error::ErrorStack) -> Self {
         Self::Unavailable
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Purpose {
+    Field,
+    Signing,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Scope {
+    pub environment: Uuid,
+    pub domain: Uuid,
+    pub purpose: Purpose,
+}
+
+/// 由宿主按可信资源记录构造。读取时不能从待验证内容反推归属。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Resource {
+    pub scope: Scope,
+    pub owner: Uuid,
+    pub object: Uuid,
+    pub field: Uuid,
+    pub version: NonZeroU64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Usage {
+    Encrypt,
+    Decrypt,
+    Sign,
+    Verify,
+}
+
+/// 宿主按当前身份和授权修订逐次裁决。代次本身不授予任何权限。
+pub trait Authority {
+    fn authorize(
+        &self,
+        subject: Uuid,
+        usage: Usage,
+        resource: &Resource,
+        generation: Uuid,
+    ) -> Result<()>;
+
+    /// 仅在已核清存量、恢复点和回退依赖后允许移除旧代次。
+    fn authorize_retirement(&self, _scope: Scope, _generation: Uuid) -> Result<()> {
+        Err(Error::Rejected)
     }
 }

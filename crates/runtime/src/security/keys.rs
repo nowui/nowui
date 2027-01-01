@@ -1,0 +1,240 @@
+use super::{
+    Authority, Error, Purpose, Resource, Result, Scope, Usage,
+    provider::{OpenSslProvider, ProtectionKey, Sealed, SigningKey, VerificationKey},
+};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// 只能交给原进程中的提供方核验，不导出中间材料。
+pub struct Protected {
+    generation: Uuid,
+    sealed: Sealed,
+}
+
+pub struct Signature {
+    generation: Uuid,
+    bytes: Vec<u8>,
+}
+
+enum Material {
+    Field(ProtectionKey),
+    Signing {
+        signer: Option<SigningKey>,
+        verifier: VerificationKey,
+    },
+}
+
+struct Key {
+    material: Material,
+    revoked: bool,
+}
+
+struct Versions {
+    current: Uuid,
+    keys: HashMap<Uuid, Key>,
+}
+
+/// 宿主独占管理权限。请求可共享借用，但无法选用写入代次或修改授权来源。
+pub struct EphemeralKeys<A> {
+    provider: OpenSslProvider,
+    authority: A,
+    scopes: HashMap<Scope, Versions>,
+}
+
+impl<A: Authority> EphemeralKeys<A> {
+    pub fn new(authority: A) -> Result<Self> {
+        Ok(Self {
+            provider: OpenSslProvider::new()?,
+            authority,
+            scopes: HashMap::new(),
+        })
+    }
+
+    /// 首次启用传 None，轮换须指明预期旧代次。先准备新材料，成功后才切换。
+    pub fn activate(&mut self, scope: Scope, expected: Option<Uuid>) -> Result<Uuid> {
+        if scope.environment.is_nil() || scope.domain.is_nil() {
+            return Err(Error::InvalidInput);
+        }
+        if self.scopes.get(&scope).map(|s| s.current) != expected {
+            return Err(Error::Rejected);
+        }
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).map_err(|_| Error::Unavailable)?;
+        let generation = uuid::Builder::from_random_bytes(random).into_uuid();
+        let material = match scope.purpose {
+            Purpose::Field => Material::Field(self.provider.generate_protection_key()?),
+            Purpose::Signing => {
+                let (signer, verifier) = self.provider.generate_signing_pair()?;
+                Material::Signing {
+                    signer: Some(signer),
+                    verifier,
+                }
+            }
+        };
+        let versions = self.scopes.entry(scope).or_insert_with(|| Versions {
+            current: generation,
+            keys: HashMap::new(),
+        });
+        if versions.keys.contains_key(&generation) {
+            return Err(Error::Unavailable);
+        }
+        if let Some(old) = versions.keys.get_mut(&versions.current)
+            && let Material::Signing { signer, .. } = &mut old.material
+        {
+            // 历史验签仅需要公钥。
+            *signer = None;
+        }
+        versions.keys.insert(
+            generation,
+            Key {
+                material,
+                revoked: false,
+            },
+        );
+        versions.current = generation;
+        Ok(generation)
+    }
+
+    /// 撤销后立即停用，保留历史材料供依赖核对。不可回退到上一代。
+    pub fn revoke(&mut self, scope: Scope, generation: Uuid) -> Result<()> {
+        let key = self
+            .scopes
+            .get_mut(&scope)
+            .and_then(|s| s.keys.get_mut(&generation))
+            .ok_or(Error::Rejected)?;
+        key.revoked = true;
+        Ok(())
+    }
+
+    pub fn retire(&mut self, scope: Scope, generation: Uuid) -> Result<()> {
+        let versions = self.scopes.get_mut(&scope).ok_or(Error::Rejected)?;
+        if versions.current == generation || !versions.keys.contains_key(&generation) {
+            return Err(Error::Rejected);
+        }
+        self.authority.authorize_retirement(scope, generation)?;
+        versions.keys.remove(&generation);
+        Ok(())
+    }
+
+    fn resolve(
+        &self,
+        subject: Uuid,
+        usage: Usage,
+        resource: &Resource,
+        prior: Option<Uuid>,
+    ) -> Result<(Uuid, &Material)> {
+        if subject.is_nil()
+            || resource.owner.is_nil()
+            || resource.object.is_nil()
+            || resource.field.is_nil()
+        {
+            return Err(Error::InvalidInput);
+        }
+        let versions = self.scopes.get(&resource.scope).ok_or(Error::Rejected)?;
+        let generation = match (resource.scope.purpose, usage, prior) {
+            (Purpose::Field, Usage::Encrypt, None) | (Purpose::Signing, Usage::Sign, None) => {
+                versions.current
+            }
+            (Purpose::Field, Usage::Decrypt, Some(id))
+            | (Purpose::Signing, Usage::Verify, Some(id)) => id,
+            _ => return Err(Error::Rejected),
+        };
+        let key = versions.keys.get(&generation).ok_or(Error::Rejected)?;
+        if key.revoked {
+            return Err(Error::Rejected);
+        }
+        self.authority
+            .authorize(subject, usage, resource, generation)?;
+        Ok((generation, &key.material))
+    }
+
+    pub fn encrypt(&self, subject: Uuid, resource: &Resource, bytes: &[u8]) -> Result<Protected> {
+        let (generation, Material::Field(key)) =
+            self.resolve(subject, Usage::Encrypt, resource, None)?
+        else {
+            return Err(Error::Rejected);
+        };
+        let sealed = self
+            .provider
+            .seal(key, &context(resource, generation), bytes)?;
+        Ok(Protected { generation, sealed })
+    }
+
+    pub fn decrypt(
+        &self,
+        subject: Uuid,
+        resource: &Resource,
+        value: &Protected,
+    ) -> Result<impl AsRef<[u8]>> {
+        let (generation, Material::Field(key)) =
+            self.resolve(subject, Usage::Decrypt, resource, Some(value.generation))?
+        else {
+            return Err(Error::Rejected);
+        };
+        self.provider
+            .open(key, &context(resource, generation), &value.sealed)
+    }
+
+    pub fn sign(&self, subject: Uuid, resource: &Resource, message: &[u8]) -> Result<Signature> {
+        let (
+            generation,
+            Material::Signing {
+                signer: Some(key), ..
+            },
+        ) = self.resolve(subject, Usage::Sign, resource, None)?
+        else {
+            return Err(Error::Rejected);
+        };
+        let bytes = self
+            .provider
+            .sign(key, &context(resource, generation), message)?;
+        Ok(Signature { generation, bytes })
+    }
+
+    pub fn verify(
+        &self,
+        subject: Uuid,
+        resource: &Resource,
+        message: &[u8],
+        signature: &Signature,
+    ) -> Result<()> {
+        let (generation, Material::Signing { verifier, .. }) =
+            self.resolve(subject, Usage::Verify, resource, Some(signature.generation))?
+        else {
+            return Err(Error::Rejected);
+        };
+        self.provider.verify(
+            verifier,
+            &context(resource, generation),
+            message,
+            &signature.bytes,
+        )
+    }
+
+    /// 只核对内容摘要，不提供发送者身份或口令验证。
+    pub fn digest(&self, bytes: &[u8]) -> Result<[u8; 32]> {
+        self.provider.digest(bytes)
+    }
+}
+
+// 固定宽度，不含操作者，允许另一名独立获准的主体读取同一版本。
+fn context(resource: &Resource, generation: Uuid) -> Vec<u8> {
+    let scope = resource.scope;
+    let mut bytes = Vec::with_capacity(1 + 6 * 16 + 8);
+    bytes.push(match scope.purpose {
+        Purpose::Field => 1,
+        Purpose::Signing => 2,
+    });
+    for id in [
+        scope.environment,
+        scope.domain,
+        resource.owner,
+        resource.object,
+        resource.field,
+        generation,
+    ] {
+        bytes.extend_from_slice(id.as_bytes());
+    }
+    bytes.extend_from_slice(&resource.version.get().to_be_bytes());
+    bytes
+}
