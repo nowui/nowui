@@ -3,6 +3,7 @@ import { spanKey } from "./locations.js"
 import { location } from "./evidence.js"
 
 type Origin = RequestSite["origins"][number]
+type Step = Origin["via"][number]
 export type RequestBinding = { kind: "clientRequest"; span: SourceSpan; origin: Origin }
 
 function check(value: unknown): asserts value {
@@ -11,7 +12,22 @@ function check(value: unknown): asserts value {
 
 export type MatchOrigin = (origin: Origin, call: SourceSpan) => boolean
 
-// 编译器已给出整段调用及转调顺序。调用起点是被调函数，具名回调的引用在属性末尾。
+// 每跳保留完整调用。括号或成员访问内的被调符号、实际转交的回调实参均由编译器定位。
+function copyStep(step: Step) {
+  const call = location(step)
+  spanKey(call)
+  function inside(raw: SourceSpan) {
+    const span = location(raw)
+    spanKey(span)
+    check(span.file === call.file && call.start < span.start && span.end < call.end)
+    return Object.freeze(span)
+  }
+  const calleeSpan = step.calleeSpan === undefined ? undefined : inside(step.calleeSpan)
+  const argumentSpan = step.argumentSpan === undefined ? undefined : inside(step.argumentSpan)
+  if (calleeSpan && argumentSpan) check(calleeSpan.end < argumentSpan.start)
+  return Object.freeze({ ...call, ...(calleeSpan && { calleeSpan }), ...(argumentSpan && { argumentSpan }) })
+}
+
 // 仅随原文件索引收集这些位置，不按名字重找声明或将实参引用当作被调函数。
 export function requestTargets(requests: ClientFacts["requests"]) {
   type Target = { span: SourceSpan; id: string }
@@ -25,7 +41,10 @@ export function requestTargets(requests: ClientFacts["requests"]) {
   }
   for (const request of requests ?? []) for (const origin of request.origins) {
     watch(origin.span, "end")
-    for (const step of origin.via) watch(step, "start")
+    for (const step of origin.via) {
+      watch(step.calleeSpan ?? step, "start")
+      if (step.argumentSpan) watch(step.argumentSpan, "start")
+    }
   }
   function capture(file: string) {
     const slots = files.get(file)
@@ -50,14 +69,25 @@ export function requestTargets(requests: ClientFacts["requests"]) {
   function unchanged(span: SourceSpan, edge: keyof Slots) {
     const slot = files.get(span.file)?.[edge].get(span[edge])
     const before = slot?.original, after = slot?.current
-    return !!before && !!after && before.id === after.id && before.span.start === after.span.start &&
-      before.span.end === after.span.end && (edge === "start" ? before.span.end < span.end : before.span.start >= span.start)
+    if (before && after && before.id === after.id && before.span.start === after.span.start &&
+      before.span.end === after.span.end) return before.span
+  }
+  function matchesStep(step: Step) {
+    const { calleeSpan, argumentSpan } = step
+    const callee = unchanged(calleeSpan ?? step, "start")
+    if (!callee || callee.end >= step.end || (calleeSpan && callee.end !== calleeSpan.end)) return false
+    return !argumentSpan || (callee.end < argumentSpan.start &&
+      unchanged(argumentSpan, "start")?.end === argumentSpan.end)
   }
   function matches({ span, via }: Origin, call: SourceSpan) {
     // 只校验已给出的路径。若首跳在回调外，须另有该回调的原绑定。
     const first = via[0] ?? call
     const inline = span.file === first.file && span.start < first.start && first.end <= span.end
-    return (inline || unchanged(span, "end")) && via.every(step => unchanged(step, "start"))
+    if (!inline) {
+      const callback = unchanged(span, "end")
+      if (!callback || callback.start < span.start) return false
+    }
+    return via.every(matchesStep)
   }
   return { capture, matches }
 }
@@ -92,13 +122,18 @@ export function requestSites(client: ClientFacts, selected: ReadonlySet<string>,
       check(kind === "event" ? events.has(spanKey(span)) : kind === "lifecycle" && hooks.has(spanKey(span)))
       const via = Object.freeze(raw.via.map(step => {
         check(selected.has(step.file))
-        return Object.freeze(location(step))
+        return copyStep(step)
       }))
       if (!matches(raw, call.span)) continue
       const origin = Object.freeze({ kind, span, via })
       // 调用身份和参数位置只保留在 clientCall。路径顺序取自本次编译，不能靠区间嵌套还原。
       const binding = { kind: "clientRequest" as const, span: call.span, origin }
-      const sites = [span, ...via, call.span, call.requestSpan, call.operationSpan, call.inputSpan]
+      const sites = [span, call.span, call.requestSpan, call.operationSpan, call.inputSpan]
+      for (const step of via) {
+        sites.push(step)
+        if (step.calleeSpan) sites.push(step.calleeSpan)
+        if (step.argumentSpan) sites.push(step.argumentSpan)
+      }
       for (const k of new Set(sites.map(spanKey))) link(k, binding)
     }
   }
