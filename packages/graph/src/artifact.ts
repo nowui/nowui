@@ -53,6 +53,41 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis, web: bool
   return { plan, origin, map: read(files.sourceMap), bindings, checkSpan }
 }
 
+// 目标页可以直接读取形参属性，也可以解构后引用局部声明。更正引用后逐处重核。
+export function parameterRead(bindings: ReturnType<typeof clientArtifact>["bindings"],
+  page: Record<string, unknown>, reference: Record<string, unknown>) {
+  const parameter = record(page.parameter), property = location(parameter.span)
+  const binding = location(parameter.bindingSpan), field = location(reference.fieldSpan)
+  const span = location(reference.expressionSpan), owner = location(page.declaration)
+  const same = (a: SourceSpan, b: SourceSpan) => spanKey(a) === spanKey(b)
+  const inside = (a: SourceSpan, b: SourceSpan) => a.file === b.file && a.start < b.start && b.end < a.end
+  const declared = bindings(property).some(b => b.kind === "clientPage" && same(b.page.declaration, owner) &&
+    inside(b.page.setupSpan, binding) && b.page.route?.params.some(p => p.name === parameter.name && same(p.span, property)))
+  if (!declared) return
+
+  function target(at: SourceSpan) {
+    const refs = bindings(at).filter(b => b.kind === "reference" || b.kind === "missing-declaration")
+    if (refs.length !== 1 || refs[0]?.kind !== "reference") return
+    const declaration = refs[0].declaration
+    const defs = bindings(declaration.span).filter(b => b.kind === "declaration")
+    if (defs.length === 1 && defs[0]?.kind === "declaration" && defs[0].declaration.id === declaration.id) return declaration
+  }
+  const use = target(field)
+  if (!use) return
+  if (parameter.destructureSpan !== undefined) {
+    if (reference.receiverSpan === undefined && inside(location(parameter.destructureSpan), binding) &&
+      same(span, field) && same(use.span, binding)) return { direct: true as const }
+    return
+  }
+  const receiver = location(reference.receiverSpan)
+  const source = target(receiver)
+  // 属性位置覆盖整个声明，当前引用必须指向该声明起点的字段标识符。
+  if (source && same(source.span, binding) && receiver.file === span.file && receiver.start === span.start &&
+    receiver.end <= field.start && field.file === span.file && field.end === span.end &&
+    use.name === parameter.name && use.span.file === property.file && use.span.start === property.start &&
+    use.span.end <= property.end) return { direct: false as const, field }
+}
+
 // 两类产物沿同一棵已核布局树按前序定位。容器指标签，文本指原正文。
 export function visitLayout(raw: unknown, add: (kind: string, source: unknown, node: Record<string, unknown>) => void) {
   const node = record(raw)

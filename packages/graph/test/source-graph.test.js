@@ -1050,20 +1050,28 @@ test("状态页按同一声明区分读取、点击与设置值，重复事件�
   }
 })
 
-test("具名导航更正后须仍能解析到原处理函数和目标路径，独立声明保留", () => {
+for (const destructured of [false, true]) test(`具名导航复核处理函数、目标路径和${destructured ? "解构" : "直接"}参数`, () => {
   const facts = navigationFacts("app")
   const { revision, client } = facts
   const [, dest] = client.pages, [nav] = client.navigations
   const at = (start, end) => ({ file: nav.span.file, start, end })
   const actionNameSpan = at(140, 144), handlerSpan = at(263, 267), clickSpan = at(254, 268)
-  const tagSpan = at(246, 252), valueSpan = at(269, 271), expressionSpan = at(390, 391)
+  const tagSpan = at(246, 252), valueSpan = at(269, 271), expressionSpan = at(390, 395)
+  const bindingSpan = at(373, 378)
+  const parameter = { ...dest.route.params[0], bindingSpan, ...(destructured && { destructureSpan: at(372, 379) }) }
+  const reference = destructured ? { expressionSpan, fieldSpan: expressionSpan }
+    : { expressionSpan, receiverSpan: at(390, 391), fieldSpan: at(392, 395) }
+  const reads = destructured ? [{ target: "binding", span: expressionSpan }]
+    : [{ target: "binding", span: reference.receiverSpan }, { target: "property", span: reference.fieldSpan }]
   facts.declarations.push({ id: "action", name: "open", span: actionNameSpan },
-    { id: "other", name: "open", span: at(211, 215) })
+    { id: "other", name: "open", span: at(211, 215) },
+    { id: "binding", name: "local", span: bindingSpan }, { id: "property", name: "key", span: at(345, 348) },
+    { id: "shadow", name: "key", span: at(380, 383) })
   const handler = { span: handlerSpan, target: "action" }
-  const refs = [...facts.references.slice(1), { target: "dest", span: expressionSpan }]
-  facts.references.push(refs.at(-1), handler)
+  const refs = facts.references.slice(1)
+  facts.references.push(...reads, handler)
   const coverage = facts.coverage[1]
-  coverage.referenceCount = refs.length + 1
+  coverage.referenceCount = refs.length + reads.length + 1
   client.components.push({ name: "Button", origin: { kind: "sdk", importSpan: client.sdk.references[1].span },
     span: at(245, 284), tagSpan, children: [{ kind: "text", span: valueSpan }],
     attributes: [{ kind: "property", name: "onClick", value: "dynamic", nameSpan: at(254, 261),
@@ -1084,8 +1092,8 @@ test("具名导航更正后须仍能解析到原处理函数和目标路径，�
   function locate(pathSpan = dest.route.pathSpan) {
     const ir = { kind: "appNavigation", buildId: "", origin: { application, entry, sdk, theme, sources },
       root: { content: { texts: [], button } },
-      pushTarget: { page: { declaration: dest.declaration, pathSpan, parameter: dest.route.params[0] },
-        content: { reference: { expressionSpan, fieldSpan: expressionSpan } } } }
+      pushTarget: { page: { declaration: dest.declaration, pathSpan, parameter },
+        content: { reference } } }
     const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId }), target = "wechat"
     const files = [{ path, sha256: hash(bytes), sites }]
     const sourceMap = encode({ target, buildId, files })
@@ -1102,7 +1110,7 @@ test("具名导航更正后须仍能解析到原处理函数和目标路径，�
   }
   const other = { ...handler, target: "other" }
   for (const [i, uses] of [[], [other], [handler, other]].entries()) {
-    assert.ok(replace(i + 2, ...uses))
+    assert.ok(replace(i + 2, ...reads, ...uses))
     assert.throws(() => locate())
     const roots = [actionNameSpan, handlerSpan, nav.span].map(span => ({ span }))
     const [decl, control, call] = graph.query({ revision, roots }).results
@@ -1110,7 +1118,19 @@ test("具名导航更正后须仍能解析到原处理函数和目标路径，�
     assert(control.bindings.some(b => b.kind === "clientComponent"))
     assert(call.bindings.some(b => b.kind === "clientNavigation"))
   }
-  assert.ok(replace(5, handler))
+  let version = 5
+  for (const read of reads) {
+    const wrong = { ...read, target: "shadow" }
+    const rest = reads.filter(r => r !== read)
+    for (const update of [rest, [...rest, wrong], [...reads, wrong]]) {
+      assert.ok(replace(version++, handler, ...update))
+      assert.throws(() => locate())
+      const [decl, call] = graph.query({ revision, roots: [{ span: bindingSpan }, { span: nav.span }] }).results
+      assert(decl.bindings.some(b => b.kind === "declaration" && b.declaration.id === "binding"))
+      assert(call.bindings.some(b => b.kind === "clientNavigation"))
+    }
+  }
+  assert.ok(replace(version, handler, ...reads))
   assert.equal(replace(3, other), false)
   assert.deepEqual(locate(), initial)
 })
