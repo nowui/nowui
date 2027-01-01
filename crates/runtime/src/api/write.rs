@@ -247,6 +247,22 @@ impl<'a> Update<'a> {
         Ok((groups, result))
     }
 
+    fn writes(&self, groups: Groups) -> Result<Vec<Write>> {
+        let mut writes = Vec::new();
+        for (mask, mut changes) in groups {
+            // 先绑定旧版本，再按更新后的版本核对 RETURNING。
+            let query = self.statement(&mask, &changes)?;
+            for change in &mut changes {
+                change.version += 1;
+            }
+            writes.push(Write {
+                query,
+                expected: changes,
+            });
+        }
+        Ok(writes)
+    }
+
     // 状态来自同一目标行。每条语句只绑定一次布尔常量，不把它加入输入数组或赋值列。
     fn state_predicate(&self, bindings: &mut Bindings) -> (String, Option<Vec<usize>>) {
         let Some((column, value)) = self.precondition else {
@@ -369,18 +385,7 @@ impl Api {
         let update = Update::new(model(&self.plan, &cmd.model)?, cmd)?;
         let (groups, result) = update.groups(cmd, grant, items, trace)?;
         let currency = update.currency_read(grant, &groups)?;
-        let mut writes = Vec::new();
-        for (mask, mut changes) in groups {
-            // 先绑定旧版本，再按更新后的版本核对 RETURNING。
-            let query = update.statement(&mask, &changes)?;
-            for change in &mut changes {
-                change.version += 1;
-            }
-            writes.push(Write {
-                query,
-                expected: changes,
-            });
-        }
+        let writes = update.writes(groups)?;
         Ok(Batch {
             work: Work::Groups {
                 currency: currency.map(Box::new),
