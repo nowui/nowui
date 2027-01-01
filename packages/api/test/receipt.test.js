@@ -413,3 +413,41 @@ test("同构建、异端、合同或服务历史不连续及借用更新资格�
   const create = { ...command, input: { kind: "batchCreate" }, output: { kind: "list" } }
   reject({ ...installed, command: create }, { ...current, command: create })
 })
+
+test("更新按实际出现的列计组，超限在登记和提交前拒绝", async () => {
+  const fields = ["integer", "boolean", "text", "integer", "boolean"].map((kind, i) =>
+    ({ kind, name: "v" + i, optional: true, nullable: true }))
+  const batch = { ...command.input, fields: [...command.input.fields.slice(0, 2), ...fields] }
+  const make = masks => ({ items: masks.map((mask, index) => {
+    const values = [0, false, null, 0, false]
+    const row = { id: randomUUID(), version: 1n }
+    const order = index % 2 ? [0, 1, 2, 3, 4] : [4, 3, 2, 1, 0]
+    for (const i of order) {
+      if (mask & (1 << i)) row["v" + i] = values[i]
+    }
+    return row
+  }) })
+  const masks = Array.from({ length: 16 }, (_, i) => i + 1)
+  const client = createClient()
+  const { writer } = fixture()
+  const events = []
+  const op = client.operation(commands(context, {
+    authorize: writer.authorize,
+    submit: async (_, intent) => {
+      events.push("submit")
+      return { ...intent, outcome: "committed", response: new Response(null, { status: 204 }) }
+    }
+  })({ operationId: command.operationId, input: batch, output: command.output }))
+  await client.request(op, make(masks))
+  await client.request(op, make([...masks, 6]))
+  const overflow = make([...masks, 17])
+  await assert.rejects(client.request(op, overflow), { code: "LIMIT" })
+  const receipt = client.operation(receiptWrite({ ...installed, command: { ...command, input: batch } }, {
+    ...writer,
+    async digest() { events.push("digest"); return "digest" },
+    async register() { events.push("register") },
+    async submit() { events.push("submit") }
+  }))
+  await assert.rejects(client.request(receipt, overflow), { code: "LIMIT" })
+  assert.deepEqual(events, ["submit", "submit"])
+})
