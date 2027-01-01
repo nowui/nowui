@@ -5,7 +5,7 @@ import { commandInputs } from "../dist/candidate-command.js"
 import { deleteLockScope, lockApprovalGap } from "../dist/delete-lock.js"
 import { operation } from "../dist/operation.js"
 import { protection } from "../dist/protection.js"
-import { execution } from "../dist/trace.js"
+import { collectRecords, execution } from "../dist/trace.js"
 import { selectedWrites } from "../dist/write-sites.js"
 
 // 只模拟已解析的字段、位置和运行记录，不作为真实授权或数据库执行证据。
@@ -78,18 +78,24 @@ test("普通删除即使命中且已提交也不能证明获锁", () => {
 })
 
 const command = operation(declaration, models)
+const entries = new Map([...models.values()].map(model => [model.origin.id, model]))
+const rows = [...entries.values()].map(({ origin, fields }) => ({
+  modelId: origin.id, table: origin.table, newWritesProtected: true, existingRowsValidated: true, differences: [],
+  fields: Object.fromEntries([...fields.values()].map(field => [field.id, field.column])),
+}))
+
+function inspectReport(locks, root, extra = {}) {
+  const report = {
+    verificationId: "check", buildId: "build", targetDigest: "db", checkedAt: "then", snapshot: "s",
+    models: rows, deleteLocks: [...locks.values()], blockedOperations: [], ...extra,
+  }
+  if (root.operationId) return protection("build", "db", "check", report, [...entries.values()], root, locks)
+  return protection("build", "db", "check", report, [entries.get(root.modelId)], { root, models: entries }, locks)
+}
 
 test("从外键或父主键查删除批准时核实两端，指向同一父表的另一列不能借用", () => {
   const locks = deleteLockScope(selectedWrites([command]))
-  const entries = new Map([...models.values()].map(model => [model.origin.id, model]))
-  const rows = [...entries.values()].map(({ origin, fields }) => ({
-    modelId: origin.id, table: origin.table, newWritesProtected: true, existingRowsValidated: true, differences: [],
-    fields: Object.fromEntries([...fields.values()].map(field => [field.id, field.column])),
-  }))
-  const inspect = (modelId, fieldId, models = rows) => protection("build", "db", "check", {
-    verificationId: "check", buildId: "build", targetDigest: "db", checkedAt: "then", snapshot: "s",
-    models, deleteLocks: [...locks.values()],
-  }, [entries.get(modelId)], { root: { modelId, fieldId }, models: entries }, locks)
+  const inspect = (modelId, fieldId, models = rows) => inspectReport(locks, { modelId, fieldId }, { models })
   assert.deepEqual(inspect("link", "link/left").deleteLocks, [...locks.values()])
   assert.deepEqual(inspect("parent", "parent/id").deleteLocks, [...locks.values()])
   assert.equal(inspect("link", "link/right").deleteLocks, undefined)
@@ -190,6 +196,46 @@ test("多个根可复用同一服务声明，公开导入仍须分别属于各�
     data.imports[1].specifier = name
     assert.throws(() => index().checkLockProvider(origin, lock, call), /公开/)
   }
+})
+
+test("集合版本按提供方、外键角色与全部已选写入口核对，执行记录不能补齐装载证据", () => {
+  const locks = deleteLockScope(selectedWrites([command, operation(serviceDeletion(), models)]))
+  const scope = {
+    moduleId: "module", modelId: "link", foreignKeyId: "link/left", parentModelId: "parent", parentKeyId: "parent/id",
+    operationIds: ["op", "caller"], newWritesProtected: true, existingScopesValidated: true, differences: [],
+  }
+  const request = { operationId: "caller", sqlCount: 3 }
+  const inspect = (change, root = request, extra) =>
+    inspectReport(locks, root, { collectionVersion: { ...scope, ...change }, ...extra })
+  assert.equal(inspectReport(locks, request).collectionVersion, undefined)
+  const first = { verificationId: "check", collectionVersion: scope }
+  const repeat = { ...first, collectionVersion: { ...scope, operationIds: ["caller", "op"] } }
+  assert.equal(collectRecords("verificationId", new Set(["check"]), [first, repeat]).get("check"), first)
+  const checked = inspect({ operationIds: ["caller", "op"] })
+  assert.equal(checked.admission, "executed")
+  assert.deepEqual(checked.deleteLocks, [locks.get("caller")])
+  assert.deepEqual(checked.collectionVersion, scope)
+  assert.deepEqual(inspect({}, { modelId: "parent", fieldId: "parent/id" }).collectionVersion, scope)
+  assert.equal(inspect({}, { modelId: "link", fieldId: "link/right" }).collectionVersion, undefined)
+  for (const wrong of [{ moduleId: "consumer" }, { modelId: "other" }, { foreignKeyId: "link/right" },
+    { parentModelId: "link" }, { parentKeyId: "link/id" }]) {
+    assert.equal(inspect(wrong).reason, "collection-role-mismatch")
+  }
+  for (const operationIds of [[], ["caller"], ["op", "op"], ["caller", "extra"], ["op", "caller", "extra"]]) {
+    assert.equal(inspect({ operationIds }).reason, "collection-writers-mismatch")
+  }
+  assert.equal(inspect({}, request, { deleteLocks: [locks.get("caller")] }).reason, "lock-approval-missing")
+  assert.equal(inspect({ newWritesProtected: undefined }).reason, "invalid-collection-evidence")
+  assert.equal(inspect({ version: "1" }).reason, "invalid-collection-evidence")
+  assert.equal(inspect({ differences: ["版本保护不一致"] }).reason, "inconsistent-collection-protection")
+  const unsafe = { existingScopesValidated: false, differences: ["存量范围未核实"] }
+  const blocked = { blockedOperations: scope.operationIds }
+  assert.equal(inspect(unsafe).reason, "collection-admission-conflict")
+  assert.equal(inspect(unsafe, request, blocked).reason, "admission-conflict")
+  const denied = inspect(unsafe, { ...request, sqlCount: 0, verificationAllowed: false }, blocked)
+  assert.equal(denied.admission, "blocked")
+  assert.equal(denied.collectionVersion.existingScopesValidated, false)
+  assert.equal(denied.models.every(model => model.existingRowsValidated), true)
 })
 
 test("锁批准按根操作和两端原列双向核对，不能覆盖未保护的同模型写入", () => {
