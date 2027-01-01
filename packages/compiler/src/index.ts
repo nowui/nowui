@@ -4,3 +4,4 @@ export type {
 } from "./facts.js"
 export { Compiler, type Analysis, type AnalysisInput, type CompilerOptions } from "./compiler.js"
 export type { Diagnostic } from "./diagnostics.js"
+export { deriveClientDeclarations } from "./declarations.js"
