@@ -11,7 +11,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('../ui/theme.mjs', 'dist/theme.mjs')\"",
     "test": "node --test"
   },
   "dependencies": {

@@ -37,9 +37,15 @@ async function checkRoot(project: Project, entry: ts.SourceFile, sdk: string,
   const options = call.arguments[0]!
   check(ts.isObjectLiteralExpression(options), options, "入口参数须为对象")
   const routes: ClientFacts["routes"][number][] = []
+  let color: ts.StringLiteral | undefined
   for (const property of options.properties) {
-    check(ts.isPropertyAssignment(property) && ts.isIdentifier(property.name), property, "请直接声明入口路由")
+    check(ts.isPropertyAssignment(property) && ts.isIdentifier(property.name), property, "请直接声明入口属性")
     const name = property.name.text
+    if (name === "theme") {
+      check(!color && ts.isStringLiteral(property.initializer), property, "请用一个 #RRGGBB 字符串直接声明主题色")
+      color = property.initializer
+      continue
+    }
     check((name === "initialRoute" || name === "loginRoute") && !routes.some(route => route.name === name),
       property, "请直接声明入口路由和可选的登录路由")
     const route = property.initializer
@@ -55,7 +61,7 @@ async function checkRoot(project: Project, entry: ts.SourceFile, sdk: string,
   const declaration = await original(project, call.expression)
   check(declaration && ts.isFunctionDeclaration(declaration) && declaration.name?.text === "application" &&
     declaration.getSourceFile().fileName === sdk, call.expression, "入口必须调用本端 SDK 的 application")
-  return { entry: location(call), routes }
+  return { entry: location(call), routes, color }
 }
 
 type Files = Awaited<ReturnType<typeof projectFiles>>
@@ -185,18 +191,21 @@ async function validate(project: Project, root: string, entry: string, files: Fi
   const sources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
   const { pages, translations, escaped } = await checkClientCalls(project, sdkFile, sources)
   const components = await componentSites(project, sdkFile, sources, escaped)
-  const { verify, localization } = await checkLocalization(project, root, target, translations, edits)
-  const entryFacts = await checkRoot(project, main, sdkFile, pages)
+  const messages = await checkLocalization(project, root, target, translations, edits)
+  const { color, ...entryFacts } = await checkRoot(project, main, sdkFile, pages)
   checkCycles(graph)
   const abi = await sdkAbi(project, main, sdk, sdkFile, declaration, jsxDeclaration)
+  const { checkBrand } = await import("./brand.js")
+  const brand = await checkBrand(target, (await program.getSourceFile(sdkFile))!, entryFacts.entry, color)
   const client = {
-    ...entryFacts, ...(localization && { localization }), target, application, packages, components, imports: workspace.imports,
+    ...entryFacts, theme: brand.theme, ...(messages.localization && { localization: messages.localization }),
+    target, application, packages, components, imports: workspace.imports,
     sdk: {
       name: sdk, version: sdkVersion, abi, declaration, references,
       jsxImportSource: sdk, jsxRuntime: sdk + "/jsx-runtime", jsxDeclaration, jsxFiles,
     },
   } as const
-  return { client, verify }
+  return { client, verify: async () => await messages.verify() ?? await brand.verify() }
 }
 
 // 在当前快照的 TypeScript 诊断通过后使用。只核入口与可达依赖，不生成 API 计划。

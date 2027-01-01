@@ -140,6 +140,14 @@ export interface LocalizationFacts {
 }
 
 export interface ClientFacts {
+  readonly theme: {
+    readonly algorithm: string
+    readonly source: string
+    readonly brand: string
+    readonly digest: string
+    /** 省略时由本版 SDK 提供默认色。 */
+    readonly span?: SourceSpan
+  }
   readonly localization?: LocalizationFacts
   readonly components: readonly ComponentSite[]
   readonly revision: string
