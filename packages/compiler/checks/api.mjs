@@ -1749,7 +1749,7 @@ test("整组读取按父键和范围外键核集合版本，成员唯一排序�
   }
 })
 
-test("整组保存核对原组版本、双向差集、删除守卫和新增来源，两处写入使用同一把锁", async t => {
+function saveProject(t) {
   const project = collectionProject(t)
   const { copy, entry } = project
   writeFileSync(project.path, project.source.replace("class Scope extends", "export class Scope extends"))
@@ -1814,6 +1814,11 @@ export const saveGroupLinks = api.command({
   writeFileSync(entry, roots)
   writeFileSync(path, source)
   const baseline = plan(copy)
+  return { project, copy, entry, file, path, source, roots, baseline }
+}
+
+test("整组保存核对原组版本、双向差集、删除守卫和新增来源，两处写入使用同一把锁", async t => {
+  const { project, copy, entry, file, path, source, roots, baseline } = saveProject(t)
   const [deletion, read, save] = baseline.operations
   const s = save.action
   assert.equal(s.kind, "collectionSave")
@@ -1897,6 +1902,76 @@ export const saveGroupLinks = api.command({
   assert.equal(conflict.span.file, deletion.span.file)
   assert.equal(readFileSync(deletionPath, "utf8").slice(conflict.span.start, conflict.span.end), deletion.name)
   assert.deepEqual(conflict.related[0].span, save.span)
+})
+
+// 仅模拟核验报告的字段，不作为真实部署证据或迁移账本。
+function collectionEvidence(copy, baseline) {
+  const { verification, targetDigest } = testEvidence(copy, baseline)
+  const child = baseline.models.find(m => m.name === "GroupLink")
+  const parent = baseline.models.find(m => m.name === "Group")
+  const fields = name => child.fields.find(f => f.name === name).id
+  const role = { modelId: child.id, foreignKeyId: fields("sourceId"), parentModelId: parent.id,
+    parentKeyId: parent.fields.find(f => f.kind === "primaryKey").id }
+  const report = verification.models.find(m => m.modelId === child.id)
+  report.unique = [[fields("sourceId"), fields("targetId")]]
+  report.indexes = [[fields("targetId")]]
+  const roots = baseline.operations.filter(op => op.action.kind === "delete")
+  verification.deleteLocks = roots.map(op => {
+    const call = op.serviceCalls?.[0]
+    return { ...role, operationId: op.id, mode: "exclusive", lockId: op.action.lock.id,
+      ...(call && { serviceId: call.serviceId, providerModuleId: call.moduleId }) }
+  })
+  const save = baseline.operations.find(op => op.action.kind === "collectionSave")
+  if (save) verification.collectionVersion = {
+    ...role, moduleId: child.moduleId, operationIds: [save.id, ...roots.map(op => op.id)],
+    save: { operationId: save.id, lockId: save.action.lock.id, memberFieldId: fields("targetId") },
+    newWritesProtected: true, existingScopesValidated: true, differences: [],
+  }
+  return { dataState: "present", targetDigest, verification }
+}
+
+test("迁移核对按上一版写入口检查锁和集合版本，存量、新写和账本分别阻断", t => {
+  const { copy, baseline, project } = saveProject(t)
+  const evidence = collectionEvidence(copy, baseline)
+  const blockers = e => compare(copy, baseline, project.baseline, e).migration.blockers
+  assert.deepEqual(blockers(evidence), ["existingDataWithoutLedger"])
+  for (const [edit, reason] of [
+    [v => { delete v.deleteLocks }, "deleteLockCoverageUnknown"],
+    [v => { delete v.collectionVersion }, "collectionVersionCoverageUnknown"],
+    [v => { v.collectionVersion.foreignKeyId = v.collectionVersion.save.memberFieldId }, "collectionVersionMismatch"],
+    [v => { v.collectionVersion.operationIds.pop() }, "collectionVersionMismatch"],
+    [v => { v.collectionVersion.operationIds.push(v.collectionVersion.save.operationId) }, "collectionVersionMismatch"],
+    [v => { delete v.collectionVersion.save }, "collectionVersionMismatch"],
+    [v => { v.collectionVersion.save.memberFieldId = v.collectionVersion.foreignKeyId }, "collectionVersionMismatch"],
+    [v => { v.collectionVersion.newWritesProtected = false }, "collectionWritesUnconfirmed"],
+    [v => { delete v.collectionVersion.existingScopesValidated }, "existingScopesUnconfirmed"],
+    [v => { v.collectionVersion.differences.push("unexpected trigger") }, "collectionVersionDifferences"],
+    [v => { delete v.collectionVersion.differences }, "collectionVersionDifferencesUnknown"],
+    [v => { delete v.collectionVersion.save.lockId }, "collectionVersionMismatch"],
+  ]) {
+    const next = structuredClone(evidence)
+    edit(next.verification)
+    assert.deepEqual(blockers(next), ["existingDataWithoutLedger", reason])
+  }
+})
+
+test("删除锁报告逐个核对直接根和服务根，未声明整组用途不要求版本报告", t => {
+  const { copy, baseline } = lockedService(t)
+  const evidence = collectionEvidence(copy, baseline)
+  const blockers = e => compare(copy, baseline, baseline, e).migration.blockers
+  assert.deepEqual(blockers(evidence), ["existingDataWithoutLedger"])
+  for (const edit of [
+    locks => locks.pop(),
+    locks => locks.push(locks[0]),
+    locks => { locks[1].serviceId = locks[0].operationId },
+    locks => { delete locks[1].providerModuleId },
+    locks => { delete locks[0].mode },
+    locks => { locks[0].foreignKeyId = locks[0].parentKeyId },
+  ]) {
+    const next = structuredClone(evidence)
+    edit(next.verification.deleteLocks)
+    assert.deepEqual(blockers(next), ["existingDataWithoutLedger", "deleteLockMismatch"])
+  }
 })
 
 function withoutDeleteLock(source) {
