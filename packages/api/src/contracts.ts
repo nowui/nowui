@@ -19,6 +19,9 @@ export interface Contract<R extends Role, F extends Fields = Fields, Data extend
 }
 
 function define<R extends Role, F extends Fields>(role: R, fields: F): Contract<R, F, Values<F>> {
+  if (role !== "response" && Object.values(fields).some(field => field.kind === "masked")) {
+    throw new TypeError("脱敏投影只能用于响应")
+  }
   // 空类只为合同命名。实例侧描述校验后的普通值，声明本身不能创建记录。
   class Declaration {
     static readonly role = role
