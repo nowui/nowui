@@ -125,6 +125,7 @@ export interface ApiUse {
   inputAlias?: { span: SourceSpan; sourceSpan: SourceSpan }
   inputConstraint?: InputConstraint
   branchIndex?: number
+  protectedInput?: { fieldId: string; input: string; span: SourceSpan; sourceSpan: SourceSpan }
   masked?: ReturnType<typeof maskedProjection>
   /** 计划所需的字段用途，不能证明某次请求已获准。 */
   permission?: "masked" | "filter" | "write" | "read" | "order" | "aggregate"
@@ -335,6 +336,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   const action = record(value.action)
   const kind = action.kind
   const service = calls.at(-1)?.declaration
+  if ("protectedInputs" in action && kind !== "command") throw new Error("受保护输入只支持根集合更新")
   if (kind !== "query" && kind !== "boundedQuery" && kind !== "groupedQuery" && kind !== "aggregateQuery" &&
     kind !== "totalQuery" && kind !== "collectionQuery" && kind !== "collectionSave" && kind !== "command" &&
     kind !== "variantCommand" && kind !== "create" && kind !== "delete") {
