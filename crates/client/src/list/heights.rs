@@ -58,35 +58,43 @@ impl Order {
         }
     }
 
+    // 行号和滚动位置都从根向下累加同一绝对行顶，避免反向求和或逐层相减改变边界。
+    fn descend(&self, right: impl Fn(usize, f64) -> bool) -> (usize, Range<f64>) {
+        let (mut node, mut width) = (1, self.base);
+        let mut first = 0;
+        let mut span = 0.0..self.total();
+        while width > 1 {
+            width /= 2;
+            node *= 2;
+            let middle = first + width;
+            if middle >= self.rows.len() {
+                continue;
+            }
+            let boundary = span.start + self.tree[node];
+            if right(middle, boundary) {
+                first = middle;
+                span.start = boundary;
+                node += 1;
+            } else {
+                span.end = boundary;
+            }
+        }
+        (first, span)
+    }
     fn locate(&self, y: f64) -> (usize, f64) {
         if y >= self.total() {
             return (self.rows.len(), 0.);
         }
-        let mut i = 1;
-        let mut local = y;
-        while i < self.base {
-            i *= 2;
-            if local >= self.tree[i] {
-                local -= self.tree[i];
-                i += 1;
-            }
-        }
-        (i - self.base, local)
+        let (index, span) = self.descend(|_, boundary| y >= boundary);
+        (index, y - span.start)
     }
-    fn top(&self, index: usize) -> f64 {
-        let mut i = self.base + index;
-        let mut sum = 0.;
-        while i > 1 {
-            if i % 2 == 1 {
-                sum += self.tree[i - 1];
-            }
-            i /= 2;
-        }
-        sum
+    fn span(&self, index: usize) -> Range<f64> {
+        self.descend(|middle, _| index >= middle).1
     }
     pub fn bounds(&self, index: usize) -> Option<(f64, f64)> {
         self.rows.get(index)?;
-        Some((self.top(index), self.tree[self.base + index]))
+        let span = self.span(index);
+        Some((span.start, span.end - span.start))
     }
     fn offset(&self, view: View) -> Result<f64, Error> {
         if !view.offset.is_finite()
@@ -96,17 +104,26 @@ impl Order {
         {
             return Err(Error::Invalid);
         }
-        Ok(view.offset.clamp(0., (self.total() - view.height).max(0.)))
+        let y = view.offset.max(0.);
+        // 直接对比从行顶到末端的余量，避免末行反算偏移时退回上一行。
+        if view.height > self.total() - y {
+            Ok((self.total() - view.height).max(0.))
+        } else {
+            Ok(y)
+        }
     }
     pub fn visible(&self, view: View) -> Result<(f64, Range<usize>), Error> {
         let y = self.offset(view)?;
+        if self.rows.is_empty() {
+            return Ok((y, 0..0));
+        }
         let (start, _) = self.locate(y);
-        let (end, inside) = self.locate(y + view.height);
-        let exclusive = end + usize::from(inside > 0.);
-        if exclusive > self.rows.len() || (!self.rows.is_empty() && start >= exclusive) {
+        // 与 bounds 使用相同的高度差。恰好抵达分界时，下一行仍在视口外。
+        let (last, _) = self.descend(|_, boundary| view.height > boundary - y);
+        if start > last {
             return Err(Error::Invalid);
         }
-        Ok((y, start..exclusive))
+        Ok((y, start..last + 1))
     }
     pub fn anchor(&self, now: View) -> Result<Option<(Row, f64)>, Error> {
         let (i, local) = self.locate(self.offset(now)?);
@@ -117,8 +134,10 @@ impl Order {
             && let Some(&i) = self.positions.get(&old.key)
             && self.rows[i].instance == old.instance
         {
+            // 以投影的行尾裁切锚点，避免用行顶加叶子高度重算时落到边界另一侧。
+            let span = self.span(i);
             return View {
-                offset: self.top(i) + local.min(self.tree[self.base + i]),
+                offset: (span.start + local).min(span.end),
                 ..now
             };
         }
