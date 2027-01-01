@@ -1,16 +1,16 @@
 import * as ts from "typescript/ast"
 import { IndexKind, SymbolFlags, TypeFlags, type Project } from "typescript/async"
-import { check, location, paths } from "./api/source.js"
+import { ApiError, check, location, paths } from "./api/source.js"
 import { onlyChild, type Element } from "./components.js"
-import type { ListSite } from "./facts.js"
+import type { ListSite, SourceSpan } from "./facts.js"
 import { original } from "./pages.js"
 
-export function listInput(element: Element) {
-  check(ts.isJsxElement(element) && !element.openingElement.typeArguments, element,
-    "请由列表集合直接推导行类型")
+export function collectionInput(element: Element) {
+  const open = ts.isJsxElement(element) ? element.openingElement : element
+  check(!open.typeArguments, element, "请由列表集合直接推导行类型")
   let items: ts.Expression | undefined
   let key: ts.StringLiteral | undefined
-  for (const attr of element.openingElement.attributes.properties) {
+  for (const attr of open.attributes.properties) {
     check(ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name), attr, "列表须直接声明集合和行键")
     const value = attr.initializer
     if (attr.name.text === "items") {
@@ -21,7 +21,13 @@ export function listInput(element: Element) {
       key = value
     }
   }
-  check(items && key, element.openingElement, "列表必须声明 items 和 rowKey，组件 key 不能替代行键")
+  check(items && key, open, "列表必须声明 items 和 rowKey，组件 key 不能替代行键")
+  return { items, key, open }
+}
+
+export function listInput(element: Element) {
+  check(ts.isJsxElement(element), element, "请用单个行参数声明列表子函数")
+  const { items, key } = collectionInput(element)
   const child = onlyChild(element)
   const fn = ts.isJsxExpression(child) && child.expression
   check(fn && ts.isArrowFunction(fn) && fn.parameters.length === 1, child, "请用单个行参数声明列表子函数")
@@ -65,8 +71,9 @@ async function collection(project: Project, items: ts.Expression, states: Readon
   return { source: input, array: input }
 }
 
-async function checkKeyValue(project: Project, value: ts.Expression) {
+async function checkFieldValue(project: Project, value: ts.Expression, keys?: Map<string, SourceSpan>) {
   const seen = new Set<ts.Node>()
+  let direct = true
   while (!seen.has(value)) {
     seen.add(value)
     if (ts.isParenthesizedExpression(value) || ts.isSatisfiesExpression(value)) {
@@ -74,31 +81,85 @@ async function checkKeyValue(project: Project, value: ts.Expression) {
       continue
     }
     check(!ts.isAssertionExpression(value) && !ts.isNonNullExpression(value),
-      value, "不能用断言替代行键的原字符串类型")
+      value, keys ? "不能用断言替代行键的原字符串类型" : "不能用断言替代列的原字符串类型")
+    // 只比较行内直接给出的字符串，按解码值判重。变量的初值不能证明读取时的键值。
+    if (keys && direct && (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value))) {
+      check(value.text.length, value, "行键不能为空")
+      const prior = keys.get(value.text)
+      if (prior) throw new ApiError(location(value), "行键重复", "请为每项提供不同的行键",
+        [new ApiError(prior, "首次声明于此").diagnostic])
+      keys.set(value.text, location(value))
+    }
     if (!ts.isIdentifier(value)) return
     const decl = await original(project, value)
     if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer) return
+    direct = false
     value = decl.initializer
   }
 }
 
-// 同形对象推导出的行类型可能只指向首项，不能用它代替其他行的原键。
-async function keySites(project: Project, array: ts.ArrayLiteralExpression, key: string) {
-  const sites = []
-  for (const item of array.elements) {
+// TS 推导的同形行可能只指向第一项。只扫描一次对象数组，保留每项实际字段的原位置。
+async function fieldSites(project: Project, array: ts.ArrayLiteralExpression, key: string,
+  sites: Map<string, SourceSpan[]>) {
+  const keys = new Map<string, SourceSpan>()
+  for (const [index, item] of array.elements.entries()) {
     check(ts.isObjectLiteralExpression(item), item, "请直接声明列表项")
-    let site: ts.Identifier | ts.StringLiteral | undefined
     for (const prop of item.properties) {
       check(!ts.isSpreadAssignment(prop) && !ts.isComputedPropertyName(prop.name), prop, "无法核实展开或计算属性中的行键")
-      if (!(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) || prop.name.text !== key) continue
-      check(ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop), prop, "请直接声明行键属性")
-      await checkKeyValue(project, ts.isPropertyAssignment(prop) ? prop.initializer : prop.name)
-      site = prop.name
+      if (!ts.isIdentifier(prop.name) && !ts.isStringLiteral(prop.name)) continue
+      const field = sites.get(prop.name.text)
+      if (!field) continue
+      check(ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop), prop,
+        prop.name.text === key ? "请直接声明行键属性" : "请直接声明集合字段")
+      await checkFieldValue(project, ts.isPropertyAssignment(prop) ? prop.initializer : prop.name,
+        prop.name.text === key ? keys : undefined)
+      field.push(location(prop.name))
     }
-    check(site, item, "列表项缺少行键")
-    sites.push(location(site))
+    for (const [name, spans] of sites) {
+      check(spans.length === index + 1, item, name === key ? "列表项缺少行键" : "表格项缺少展示列")
+    }
   }
-  return sites
+}
+
+export async function checkCollection(project: Project, items: ts.Expression, key: ts.StringLiteral,
+  states: ReadonlySet<ts.CallExpression>, columns: readonly ts.StringLiteral[] = []) {
+  const { source, array, aliases, state } = await collection(project, items, states)
+  const { checker } = project
+  const type = await checker.getTypeAtLocation(source)
+  check(await checker.isArrayType(type), items, "列表需要可核实的数组类型")
+  const row = await checker.getIndexTypeOfType(type, IndexKind.Number)
+  check(row && !await checker.getIndexInfoOfType(row, IndexKind.String) &&
+    !await checker.getIndexInfoOfType(row, IndexKind.Number), key, "不能从宽泛字典推导行键")
+
+  const fields = [key, ...columns.filter(c => c.text !== key.text)]
+  const sites = new Map<string, SourceSpan[]>()
+  for (const name of fields) sites.set(name.text, [])
+  if (array) await fieldSites(project, array, key.text, sites)
+  let keyDeclaration: ts.Node | undefined
+  for (const name of fields) {
+    const field = await checker.getPropertyOfType(row, name.text)
+    const declaration = await field?.declarations[0]?.resolve()
+    if (ts.isBindingElement(source.parent)) {
+      // 状态只记录本工程行类型的字段来源。安装包的字符串类型不能证明原模型的键身份。
+      check(declaration && ts.isPropertySignatureDeclaration(declaration) && paths.has(declaration.getSourceFile()),
+        name, name === key ? "列表状态需要工程内显式声明的行键字段" : "列须来自工程内显式声明的行类型")
+    }
+    check(field && !(field.flags & SymbolFlags.Optional) && field.declarations.length === 1 &&
+      declaration && paths.has(declaration.getSourceFile()) && (ts.isPropertySignatureDeclaration(declaration) ||
+        ts.isPropertyAssignment(declaration) || ts.isShorthandPropertyAssignment(declaration)) &&
+      (ts.isIdentifier(declaration.name) || ts.isStringLiteral(declaration.name)) && declaration.name.text === name.text,
+      name, name === key ? "无法确认本集合行键的必填原字段" : "无法确认本集合列的必填原字段")
+    const value = await checker.getTypeOfSymbolAtLocation(field, source)
+    check(!(value.flags & (TypeFlags.Any | TypeFlags.Never)) &&
+      await checker.isTypeAssignableTo(value, await checker.getStringType()),
+      name, name === key ? "行键必须是非空类型的字符串字段" : "列须读取必填字符串字段")
+    if (name === key) keyDeclaration = declaration
+    if (ts.isPropertySignatureDeclaration(declaration)) sites.set(name.text, [location(declaration.name)])
+    check(sites.get(name.text)?.length, name, name === key ? "无法核实行键声明位置" : "无法核实列声明位置")
+  }
+  const site = { itemsSpan: location(items), sourceSpan: location(source),
+    ...(aliases?.length && { aliases }), rowKey: key.text, keySpan: location(key), declarations: sites.get(key.text)! }
+  return { site, sites, state, keyDeclaration }
 }
 
 export async function checkLists(project: Project, elements: readonly Element[], states: ReadonlySet<ts.CallExpression>) {
@@ -107,38 +168,13 @@ export async function checkLists(project: Project, elements: readonly Element[],
   const bindings = new Map<ts.Node, ts.CallExpression>()
   for (const element of elements) {
     const { items, key, fn, parameter } = listInput(element)
-    const { source, array, aliases, state } = await collection(project, items, states)
+    const { site, state, keyDeclaration } = await checkCollection(project, items, key, states)
     if (state) bindings.set(element, state)
-    const type = await checker.getTypeAtLocation(source)
-    check(await checker.isArrayType(type), items, "列表需要可核实的数组类型")
-    const row = await checker.getIndexTypeOfType(type, IndexKind.Number)
-    check(row && !await checker.getIndexInfoOfType(row, IndexKind.String) &&
-      !await checker.getIndexInfoOfType(row, IndexKind.Number), key, "不能从宽泛字典推导行键")
-    const field = await checker.getPropertyOfType(row, key.text)
-    const declaration = await field?.declarations[0]?.resolve()
-    if (ts.isBindingElement(source.parent)) {
-      // 状态只记录本工程行类型的字段来源。安装包的字符串类型不能证明原模型的键身份。
-      check(declaration && ts.isPropertySignatureDeclaration(declaration) && paths.has(declaration.getSourceFile()),
-        key, "列表状态需要工程内显式声明的行键字段")
-    }
-    check(field && !(field.flags & SymbolFlags.Optional) && field.declarations.length === 1 &&
-      declaration && paths.has(declaration.getSourceFile()) && (ts.isPropertySignatureDeclaration(declaration) ||
-        ts.isPropertyAssignment(declaration) || ts.isShorthandPropertyAssignment(declaration)) &&
-      (ts.isIdentifier(declaration.name) || ts.isStringLiteral(declaration.name)) && declaration.name.text === key.text,
-      key, "无法确认本集合行键的必填原字段")
-    const value = await checker.getTypeOfSymbolAtLocation(field, source)
-    check(!(value.flags & (TypeFlags.Any | TypeFlags.Never)) &&
-      await checker.isTypeAssignableTo(value, await checker.getStringType()), key, "行键必须是非空类型的字符串字段")
     const view = await checker.getTypeAtLocation(parameter)
     const projected = await checker.getPropertyOfType(view, key.text)
-    check(projected?.declarations.length === 1 && await projected.declarations[0]!.resolve() === declaration,
+    check(projected?.declarations.length === 1 && await projected.declarations[0]!.resolve() === keyDeclaration,
       parameter, "行参数的键须来自本集合的原字段")
-    const sites = array && await keySites(project, array, key.text)
-    const declarations = ts.isPropertySignatureDeclaration(declaration) ? [location(declaration.name)] : sites
-    check(declarations?.length, key, "无法核实行键声明位置")
-    lists.push({ span: location(element), itemsSpan: location(items), sourceSpan: location(source),
-      ...(aliases?.length && { aliases }), rowKey: key.text, keySpan: location(key), declarations,
-      callbackSpan: location(fn), rowSpan: location(parameter) })
+    lists.push({ span: location(element), ...site, callbackSpan: location(fn), rowSpan: location(parameter) })
   }
   return { lists, bindings }
 }

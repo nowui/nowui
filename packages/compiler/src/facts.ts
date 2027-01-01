@@ -177,7 +177,7 @@ export interface FormSite {
   }[]
 }
 
-export interface ListSite {
+interface CollectionSite {
   readonly span: SourceSpan
   readonly itemsSpan: SourceSpan
   readonly sourceSpan: SourceSpan
@@ -187,8 +187,22 @@ export interface ListSite {
   readonly keySpan: SourceSpan
   // 显式行类型取原字段声明，推导的对象数组保留每项声明。
   readonly declarations: readonly SourceSpan[]
+}
+
+export interface ListSite extends CollectionSite {
   readonly callbackSpan: SourceSpan
   readonly rowSpan: SourceSpan
+}
+
+export interface TableSite extends CollectionSite {
+  readonly columnsSpan: SourceSpan
+  readonly columns: readonly {
+    readonly span: SourceSpan
+    readonly colKey: string
+    readonly colKeySpan: SourceSpan
+    readonly titleSpan: SourceSpan
+    readonly declarations: readonly SourceSpan[]
+  }[]
 }
 
 // 只连接本次直接等待的查询和列表状态写入，不表示已经执行或行键已经核准。
@@ -253,6 +267,7 @@ export interface ClientFacts {
   readonly pages: readonly PageSite[]
   readonly navigations?: readonly NavigationSite[]
   readonly lists?: readonly ListSite[]
+  readonly tables?: readonly TableSite[]
   readonly listUpdates?: readonly ListUpdateSite[]
   readonly forms?: readonly FormSite[]
   readonly theme: {

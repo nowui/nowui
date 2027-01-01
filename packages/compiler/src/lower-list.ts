@@ -1,7 +1,7 @@
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
-import { ApiError, check, location } from "./api/source.js"
-import type { ListSite, SourceSpan } from "./facts.js"
+import { check, location } from "./api/source.js"
+import type { ListSite } from "./facts.js"
 import { listInput } from "./lists.js"
 import { children } from "./lower-navigation.js"
 import { original } from "./pages.js"
@@ -25,7 +25,6 @@ function fields(item: ts.Expression) {
 
 // 页身份、Page 和 List 各计一个节点，每项展开一个 Text。按解码后的原值逐项计量。
 function lowerRows(array: ts.ArrayLiteralExpression, site: ListSite, field: string) {
-  const seen = new Map<string, SourceSpan>()
   let bytes = 0
   check(array.elements.length, array, "只读列表需要非空的固定数组")
   check(array.elements.length <= 509, array.elements[509] ?? array, "列表超过 509 行，页面节点总数超过 512")
@@ -34,17 +33,11 @@ function lowerRows(array: ts.ArrayLiteralExpression, site: ListSite, field: stri
     const key = columns.find(c => c.name.text === site.rowKey)
     const text = columns.find(c => c.name.text === field)
     check(key && text, item, "每项须包含本次行键和正文的原列")
-    check(key.value.text.length, key.value, "行键不能为空")
     for (const { value } of columns) {
       bytes += Buffer.byteLength(value.text)
       check(bytes <= 49_152, value, "列表行键和正文合计超过 49152 个 UTF-8 字节")
     }
-    // 字符串按实际值判等，不能按字面拼写、显示正文或数组下标判等。
-    const prior = seen.get(key.value.text)
-    if (prior) throw new ApiError(location(key.value), "行键重复", "请为每项提供不同的行键",
-      [new ApiError(prior, "首次声明于此").diagnostic])
     const keySpan = location(key.value)
-    seen.set(key.value.text, keySpan)
     return { span: location(item), key: key.value.text, keyFieldSpan: location(key.name), keySpan,
       text: text.value.text, textFieldSpan: location(text.name), textSpan: location(text.value) }
   })
