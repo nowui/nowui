@@ -1,7 +1,8 @@
 //! 首批静态页块。引用编号由同一份已验证清单分配，0 保留。
-//! 调用前必须核对端别、原构建、实际字节摘要及映射。本层不执行动作或创建实例。
+//! 调用前必须核对端别、原构建、实际字节摘要及映射。静态验证不执行动作，单状态页实例另由 instance 挂载。
 pub mod channel;
 mod codec;
+pub mod instance;
 mod manifest;
 pub mod update;
 pub use codec::{encode, verify};
