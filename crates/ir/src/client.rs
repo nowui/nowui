@@ -173,6 +173,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub list: Option<Box<StaticList>>,
+    /// Web 固定表格保留原行身份和列选择，单元格按声明的列序排列。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub table: Option<Box<StaticTable>>,
     /// 单状态页保留初始化、正文读取和唯一的更新方式。
     #[serde(
         default,
@@ -254,6 +261,51 @@ pub struct ListRow {
     pub key_span: SourceSpan,
     pub text: String,
     pub text_field_span: SourceSpan,
+    pub text_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StaticTable {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub items_span: SourceSpan,
+    pub source_span: SourceSpan,
+    pub array_span: SourceSpan,
+    pub row_key: String,
+    pub key_span: SourceSpan,
+    pub columns_span: SourceSpan,
+    pub columns: Vec<TableColumn>,
+    pub rows: Vec<TableRow>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TableColumn {
+    pub span: SourceSpan,
+    pub col_key: String,
+    pub col_key_span: SourceSpan,
+    pub title: String,
+    pub title_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TableRow {
+    pub span: SourceSpan,
+    pub key: String,
+    pub key_field_span: SourceSpan,
+    pub key_span: SourceSpan,
+    pub cells: Vec<TableCell>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TableCell {
+    pub field: String,
+    pub field_span: SourceSpan,
+    pub text: String,
     pub text_span: SourceSpan,
 }
 

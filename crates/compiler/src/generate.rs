@@ -108,6 +108,14 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                         reason,
                     });
                 }
+                if let Some(table) = &content.table
+                    && error.reason == nowui_client::native::Reason::Capability
+                {
+                    return Failure::from(static_page::Error {
+                        span: &table.tag_span,
+                        reason: "当前只支持浏览器静态表格",
+                    });
+                }
                 if let Some(icon) = &content.icon
                     && error.reason == nowui_client::native::Reason::Capability
                 {

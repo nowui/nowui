@@ -7,6 +7,7 @@ mod navigation;
 mod picture;
 mod show;
 mod state;
+mod table;
 pub use map::Project;
 pub use show::{Capability, ShowHost, View};
 
@@ -294,6 +295,9 @@ export default function Root({children}){return <html><body>{children}</body></h
             if content.list.is_some() || content.show_list.is_some() {
                 css.push_str(".rows{margin:0;padding:0;list-style:none}.rows>.leaf:empty{min-block-size:1lh}");
             }
+            if content.table.is_some() {
+                css.push_str(".root{overflow-x:auto}table{border-collapse:collapse}th,td{text-align:start;vertical-align:top;padding:.5em .75em;border:1px solid currentColor}");
+            }
             if let (Some(icon), Some(Binding::Icon(frame, originals))) = (&content.icon, &binding) {
                 picture::browser_icon(
                     icon,
@@ -331,6 +335,8 @@ export default function Root({children}){return <html><body>{children}</body></h
             );
             if let Some(list) = &content.list {
                 list::browser(list, &mut page)?;
+            } else if let Some(table) = &content.table {
+                table::browser(table, &mut page)?;
             } else {
                 layout::emit(content, &mut page, None)?;
             }
@@ -388,6 +394,16 @@ fn quoted(value: &str) -> String {
         .replace('&', "\\u0026")
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029")
+}
+
+fn browser_text<'a>(value: &str, span: &'a SourceSpan) -> Result<String, Error<'a>> {
+    if value.contains(['\0', '\r']) {
+        return Err(Error {
+            span,
+            reason: "HTML 首屏不能原样保留空字符或回车符",
+        });
+    }
+    Ok(quoted(value))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
