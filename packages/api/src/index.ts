@@ -1,3 +1,4 @@
+export { authentication } from "./authentication.js"
 export { Field, type Column, type Values } from "./fields.js"
 export { Model, Request, Response, type Contract } from "./contracts.js"
 export {

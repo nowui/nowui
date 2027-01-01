@@ -35,7 +35,9 @@ type Variant<Tag extends string, B extends Branches> = {
 type Element = Nested | Column<unknown, Scalar["kind"]>
 type ElementValue<E extends Element> = E extends Nested ? InstanceType<E> : E extends Column<infer T> ? T : never
 
+export type AuthenticationKind = "password" | "verificationCode" | "verificationId"
 export type Rule = Scalar
+  | { kind: AuthenticationKind }
   | { kind: "array", item: Element, minItems: number, maxItems: number }
   | { kind: "object", item: Nested, nullable?: boolean }
   | { kind: "variant", tag: string, branches: Branches }
@@ -52,7 +54,7 @@ type PlainColumn<T> = Column<T, Scalar["kind"], false, boolean, "plain">
 type Comparable = PlainColumn<SortKey>
 type Total<T> = T extends number ? bigint : T extends bigint | Decimal ? Decimal : null
 type Kind = Rule["kind"]
-export type ValueKind = Exclude<Kind, "collectionVersion" | "masked">
+export type ValueKind = Exclude<Kind, AuthenticationKind | "collectionVersion" | "masked">
 type Tighten<K> = { nullable?: false } & (K extends "text" ? { maxLength?: number } :
   K extends "integer" ? Bounds : {})
 // 相同的值类型可以来自不同用途。派生字段保留来源，不能靠值是否为空判断方向。
@@ -61,7 +63,12 @@ type Origin<K> = K extends "object" | "array" ? "request" | "response" | "plain"
 declare const origin: unique symbol
 declare const value: unique symbol
 
+export function isAuthenticationField(kind: Kind): kind is AuthenticationKind {
+  return kind === "password" || kind === "verificationCode" || kind === "verificationId"
+}
+
 export function isScalar(rule: Rule): rule is Scalar {
+  if (isAuthenticationField(rule.kind)) return false
   return !["array", "object", "variant", "via", "masked", "collectionVersion", "sum", "count", "min", "max"].includes(rule.kind)
 }
 
@@ -82,7 +89,8 @@ export class Column<T, K extends Kind = Kind, Optional extends boolean = false,
     Object.freeze(this)
   }
 
-  optional(this: Column<T, Exclude<K, "collectionVersion" | "masked">, false, Default, Source>) {
+  optional(this: Column<T, Exclude<K, AuthenticationKind | "collectionVersion" | "masked">, false, Default, Source>) {
+    if (isAuthenticationField(this.rule.kind)) throw new TypeError("认证字段不可省略")
     if (this.rule.kind === "collectionVersion") throw new TypeError("集合版本不可省略")
     if (this.rule.kind === "masked") throw new TypeError("脱敏投影不可省略")
     return new Column<T, K, true, Default, Source>(this.#derivedRule() as Rule & { kind: K }, true)
@@ -95,7 +103,7 @@ export class Column<T, K extends Kind = Kind, Optional extends boolean = false,
   }
 
   with<const Settings extends Tighten<K>>(
-    this: Column<T, Exclude<K, "masked">, Optional, Default, Source>, settings: Settings & { sensitive?: never }
+    this: Column<T, Exclude<K, AuthenticationKind | "masked">, Optional, Default, Source>, settings: Settings & { sensitive?: never }
   ) {
     const original = this.#derivedRule()
     if (!isScalar(original)) throw new TypeError("只能收紧标量字段")
@@ -176,6 +184,16 @@ function text<const O extends TextOptions>(options: O & Record<Exclude<keyof O, 
 }
 
 export const Field = Object.freeze({
+  password() {
+    if (arguments.length) throw new TypeError("口令字段不接受选项")
+    return new Column<string, "password", false, false>({ kind: "password" }, false)
+  },
+
+  verificationCode() {
+    if (arguments.length) throw new TypeError("验证码字段不接受选项")
+    return new Column<string, "verificationCode", false, false>({ kind: "verificationCode" }, false)
+  },
+
   primaryKey() {
     return new Column<string, "primaryKey", false, false>({ kind: "primaryKey" }, false)
   },
@@ -269,7 +287,8 @@ export const Field = Object.freeze({
   array<Item extends Element>(
     item: Item, { minItems = 0, maxItems = maxBatchItems }: { minItems?: number, maxItems?: number } = {}
   ) {
-    if ("rule" in item && !isScalar(item.rule)) throw new TypeError("数组项只能是标量或同方向合同")
+    const allowed = "rule" in item ? isScalar(item.rule) : item.role === "request" || item.role === "response"
+    if (!allowed) throw new TypeError("数组项只能是标量或同方向合同")
     if (!Number.isSafeInteger(minItems) || !Number.isSafeInteger(maxItems) ||
         minItems < 0 || minItems > maxItems || maxItems > maxBatchItems) {
       throw new RangeError("数组项数范围超出公共输入合同")
