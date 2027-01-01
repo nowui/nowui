@@ -1,5 +1,7 @@
 //! 只从同次已核的双端计划生成页块。原位映射借用该计划，宿主能力另核。
+mod image;
 use crate::client::CheckedPlan;
+pub use image::prepare_image;
 use nowui_client::native::{self as codec, Failure, Reason, Target};
 use nowui_ir::{SourceSpan, client::*};
 
@@ -68,6 +70,13 @@ pub enum Source<'a> {
     Value(&'a StateUpdate),
     Page(&'a PageSite),
     Content(&'a Content),
+    Image(&'a StaticImage),
+    ImageSource(&'a ImageUse),
+    ImageFallback(&'a ImageUse),
+    ImageWidth(&'a ImageAttribute<u64>),
+    ImageHeight(&'a ImageAttribute<u64>),
+    Decorative(&'a SourceSpan),
+    AccessibilityLabel(&'a ImageAttribute<String>),
     List(&'a StaticList),
     ListRow(&'a ListRow),
     Row(&'a Container),
@@ -95,6 +104,13 @@ impl<'a> Source<'a> {
             Self::Value(_) => "value",
             Self::Page(_) => "page",
             Self::Content(_) => "content",
+            Self::Image(_) => "image",
+            Self::ImageSource(_) => "source",
+            Self::ImageFallback(_) => "fallback",
+            Self::ImageWidth(_) => "width",
+            Self::ImageHeight(_) => "height",
+            Self::Decorative(_) => "decorative",
+            Self::AccessibilityLabel(_) => "accessibilityLabel",
             Self::List(_) => "list",
             Self::ListRow(_) => "listRow",
             Self::Row(_) => "row",
@@ -126,6 +142,11 @@ impl<'a> Source<'a> {
             Self::Value(s) => &s.value_span,
             Self::Page(p) => &p.declaration,
             Self::Content(c) => &c.tag_span,
+            Self::Image(image) => &image.tag_span,
+            Self::ImageSource(site) | Self::ImageFallback(site) => &site.span,
+            Self::ImageWidth(size) | Self::ImageHeight(size) => &size.value_span,
+            Self::Decorative(span) => span,
+            Self::AccessibilityLabel(label) => &label.value_span,
             Self::List(list) => &list.tag_span,
             Self::ListRow(row) => &row.span,
             Self::Row(c) | Self::Column(c) | Self::Expanded(c) => &c.tag_span,
@@ -140,7 +161,16 @@ impl<'a> Source<'a> {
     }
 }
 
-pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure> {
+type SelectedPage<'a> = (&'a str, &'a PageSite, &'a Content);
+
+struct Selected<'a> {
+    build_id: &'a str,
+    origin: &'a Origin,
+    first: SelectedPage<'a>,
+    second: Option<SelectedPage<'a>>,
+}
+
+fn select(plan: &CheckedPlan, target: Target) -> Result<Selected<'_>, Failure> {
     use Target::*;
     let (build_id, origin, first, second) = match (plan.plan(), target) {
         (
@@ -189,6 +219,21 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
             });
         }
     };
+    Ok(Selected {
+        build_id,
+        origin,
+        first,
+        second,
+    })
+}
+
+pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure> {
+    let Selected {
+        build_id,
+        origin,
+        first,
+        second,
+    } = select(plan, target)?;
     let mut pages = Vec::new();
     let mut next = 1;
     for (page, (route, site, content)) in std::iter::once(first).chain(second).enumerate() {
@@ -455,6 +500,7 @@ impl Bundle<'_> {
                 expanded: true,
                 state: true,
                 list: true,
+                image: true,
             },
             limits: codec::MAX,
         };
