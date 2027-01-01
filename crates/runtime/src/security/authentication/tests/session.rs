@@ -208,3 +208,73 @@ async fn interrupted_work_consumes_capacity_but_only_mismatch_counts_as_failure(
     );
     assert_eq!(state.counts(), (2, 1));
 }
+
+#[tokio::test]
+async fn late_negative_after_upgrade_is_not_a_failure() {
+    let (mut host, b, who, old) = setup(1);
+    let p = input();
+    let mut row = old.create(who, p.to_vec()).await.unwrap();
+    let v = row.record_version().unwrap();
+    let pool = Passwords::new(
+        Cost {
+            memory_kib: 19 * 1024,
+            passes: 3,
+        },
+        Some(v.cost),
+        1,
+        19 * 1024,
+        TTL,
+    )
+    .unwrap();
+    let worker = host.start((Purpose::Start, b), Some(&row)).unwrap();
+    let negative = worker.verify(&pool, input().to_vec()).await;
+    let success = pool
+        .verify(who.scope, Some((&row, v.revision)), p.to_vec())
+        .await
+        .unwrap();
+    row.confirm(success).unwrap();
+    assert!(row.revision() == v.revision && row.material_generation() != Some(v.generation));
+    let outcome = host.decide(
+        (Purpose::Decide, b),
+        negative,
+        Some(&mut row),
+        TTL,
+        SystemTime::now() + TTL,
+    );
+    assert!(outcome == Err(Error::Rejected));
+    assert_eq!(host.counts(), (1, 0));
+    assert!(host.inspect((Purpose::Inspect, b)) == Ok(Outcome::Pending));
+}
+
+#[tokio::test]
+async fn both_decisions_require_the_current_binding() {
+    let (mut host, mut b, who, pool) = setup(2);
+    let p = input();
+    let mut row = pool
+        .create(
+            Identity {
+                subject: Uuid::new_v4(),
+                ..who
+            },
+            p.to_vec(),
+        )
+        .await
+        .unwrap();
+    for value in [input(), p] {
+        let work = host.start((Purpose::Start, b), Some(&row)).unwrap();
+        let decision = work.verify(&pool, value.to_vec()).await;
+        assert!(
+            host.decide(
+                (Purpose::Decide, b),
+                decision,
+                Some(&mut row),
+                TTL,
+                SystemTime::now() + TTL
+            ) == Err(Error::Rejected)
+        );
+        assert!(host.inspect((Purpose::Inspect, b)) == Ok(Outcome::Pending));
+        b.attempt = Uuid::new_v4();
+        b.action = Uuid::new_v4();
+    }
+    assert_eq!(host.counts(), (2, 0));
+}

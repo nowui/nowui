@@ -60,7 +60,6 @@ struct Attempt {
     owner: Uuid,
     binding: Binding,
     deadline: Instant,
-    credential_revision: Option<Uuid>,
     expires_at: SystemTime,
     outcome: Outcome,
 }
@@ -95,6 +94,8 @@ pub struct Work {
 
 pub struct Decision {
     owner: Uuid,
+    original: Option<Credential>,
+    supported: bool,
     verified: Result<Verified>,
 }
 
@@ -103,7 +104,36 @@ impl Work {
         let stored = self.stored.as_ref().map(|c| (c, c.revision()));
         Decision {
             owner: self.owner,
+            supported: self.stored.as_ref().is_none_or(|c| {
+                c.record_version()
+                    .is_some_and(|v| v.identity.scope == self.scope && passwords.accepts_record(v))
+            }),
             verified: passwords.verify(self.scope, stored, input).await,
+            original: self.stored,
+        }
+    }
+}
+
+impl Decision {
+    // 占位计算不能把失效的原材料或已变化的绑定记成口令错误。
+    fn check<A: LoginAuthority>(
+        &self,
+        authority: &A,
+        binding: &Binding,
+        current: Option<&Credential>,
+    ) -> Result<()> {
+        match (&self.original, current) {
+            (None, None) => Ok(()),
+            (Some(old), Some(row))
+                if self.supported
+                    && row.unchanged(old)
+                    && row
+                        .active_identity()
+                        .is_some_and(|id| authority.current_binding(binding, id)) =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::Rejected),
         }
     }
 }
@@ -164,7 +194,6 @@ impl<A: LoginAuthority> Logins<A> {
             binding,
             deadline,
             expires_at,
-            credential_revision: credential.map(Credential::revision),
             outcome: Outcome::Pending,
         });
         Ok(Work {
@@ -200,10 +229,15 @@ impl<A: LoginAuthority> Logins<A> {
         absolute_end: SystemTime,
     ) -> Result<Outcome> {
         let original = self.original(request, Purpose::Decide)?;
-        if original.owner != decision.owner
-            || original.outcome != Outcome::Pending
-            || credential.as_deref().map(Credential::revision) != original.credential_revision
-        {
+        if original.owner != decision.owner || original.outcome != Outcome::Pending {
+            return Err(Error::Rejected);
+        }
+        decision.check(
+            &self.auth.authority,
+            &original.binding,
+            credential.as_deref(),
+        )?;
+        if Instant::now() >= original.deadline || SystemTime::now() >= original.expires_at {
             return Err(Error::Rejected);
         }
         let attempt = self.latest.as_mut().ok_or(Error::Rejected)?;
@@ -211,15 +245,6 @@ impl<A: LoginAuthority> Logins<A> {
             Ok(proof) => {
                 let current = credential.ok_or(Error::Rejected)?;
                 let identity = current.active_identity().ok_or(Error::Rejected)?;
-                if !self
-                    .auth
-                    .authority
-                    .current_binding(&attempt.binding, identity)
-                    || Instant::now() >= attempt.deadline
-                    || SystemTime::now() >= attempt.expires_at
-                {
-                    return Err(Error::Rejected);
-                }
                 let end = absolute_end.min(self.auth.approval.expires_at);
                 let expires_at = expiry(SystemTime::now(), lifetime, end)?;
                 let session_deadline = deadline(expires_at)?;

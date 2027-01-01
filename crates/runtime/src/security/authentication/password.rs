@@ -129,6 +129,16 @@ impl Credential {
         }
     }
 
+    pub(super) fn unchanged(&self, original: &Self) -> bool {
+        self.identity == original.identity
+            && self.revision == original.revision
+            && self
+                .material
+                .as_ref()
+                .zip(original.material.as_ref())
+                .is_some_and(|(m, old)| m.unchanged(old))
+    }
+
     pub(super) fn active_identity(&self) -> Option<Identity> {
         self.material_generation().map(|_| self.identity)
     }
@@ -216,7 +226,7 @@ impl Passwords {
         cost == self.current || Some(cost) == self.previous
     }
 
-    fn accepts_record(&self, v: RecordVersion) -> bool {
+    pub(super) fn accepts_record(&self, v: RecordVersion) -> bool {
         v.identity.valid()
             && !v.revision.is_nil()
             && !v.generation.is_nil()
