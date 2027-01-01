@@ -42,7 +42,8 @@ static PROCESS: OnceLock<Capacity> = OnceLock::new();
 
 pub(super) struct Capacity {
     slots: Arc<Semaphore>,
-    pub pool_size: u32,
+    pub pool_size: Option<u32>,
+    pub background_size: u32,
     pub online: BatchExecutor,
     #[cfg(feature = "security-openssl")]
     pub recovery: BatchExecutor,
@@ -52,26 +53,37 @@ pub(super) struct Capacity {
 impl CapacityLimits {
     /// 必须在首次建池前调用。进程内不得重新分配已被连接或请求占用的份额。
     pub fn install(self) -> Result<()> {
-        PROCESS.set(self.allocate()?).map_err(|_| Error::Plan)
+        PROCESS.set(self.allocate(false)?).map_err(|_| Error::Plan)
     }
 
-    fn allocate(self) -> Result<Capacity> {
+    /// 仅运行 Worker 和 Scheduler 的独立进程可选。不能借该份额打开普通业务池。
+    pub fn install_background(self) -> Result<()> {
+        PROCESS.set(self.allocate(true)?).map_err(|_| Error::Plan)
+    }
+
+    fn allocate(self, background_only: bool) -> Result<Capacity> {
         let share = self
             .connections
             .checked_sub(self.reserved)
             .and_then(|n| n.checked_div(self.max_replicas))
             .ok_or(Error::Plan)?;
-        // 每池要能同时容纳三类工作和常驻准入连接。各池共用请求额度。
+        // 普通池同时容纳三类工作和常驻准入连接。任务池只用后台额度。
         let pool_size = [self.online, self.recovery, self.background]
             .into_iter()
             .try_fold(1u32, u32::checked_add)
             .ok_or(Error::Plan)?;
-        if self.recovery == 0 || pool_size > share || share as usize > Semaphore::MAX_PERMITS {
+        let required = if background_only {
+            self.background
+        } else {
+            pool_size
+        };
+        if self.recovery == 0 || required > share || share as usize > Semaphore::MAX_PERMITS {
             return Err(Error::Plan);
         }
         Ok(Capacity {
             slots: Arc::new(Semaphore::new(share as usize)),
-            pool_size,
+            pool_size: (!background_only).then_some(pool_size),
+            background_size: self.background,
             online: executor(self.online, self.online_bytes)?,
             #[cfg(feature = "security-openssl")]
             recovery: executor(self.recovery, MAX_REQUEST_BYTES)?,
@@ -102,7 +114,7 @@ impl Capacity {
 pub(super) fn process() -> &'static Capacity {
     PROCESS.get_or_init(|| {
         CapacityLimits::default()
-            .allocate()
+            .allocate(false)
             .expect("本地容量配置无效")
     })
 }
@@ -157,6 +169,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn background_process_cannot_open_a_full_pool() {
+        let limits = CapacityLimits {
+            connections: 6,
+            reserved: 2,
+            max_replicas: 2,
+            ..CapacityLimits::default()
+        };
+        assert!(limits.allocate(false).is_err());
+        let budget = limits.allocate(true).unwrap();
+        assert_eq!(budget.pool_size, None);
+        assert_eq!(budget.background_size, 1);
+        let _tasks = budget.connections(budget.background_size).unwrap();
+        let _owner = budget.connections(1).unwrap();
+        assert_eq!(budget.connections(1).unwrap_err(), Error::Busy);
+        assert!(
+            CapacityLimits {
+                background: 3,
+                ..limits
+            }
+            .allocate(true)
+            .is_err()
+        );
+    }
+
+    #[test]
     fn reserve_pools_and_drivers_at_peak() {
         let limits = CapacityLimits {
             connections: 80,
@@ -164,9 +201,9 @@ mod tests {
             max_replicas: 5,
             ..CapacityLimits::default()
         };
-        let budget = limits.allocate().unwrap();
-        let pool = budget.connections(budget.pool_size).unwrap();
-        let _second = budget.connections(budget.pool_size).unwrap();
+        let budget = limits.allocate(false).unwrap();
+        let pool = budget.connections(budget.pool_size.unwrap()).unwrap();
+        let _second = budget.connections(budget.pool_size.unwrap()).unwrap();
         let _owners = budget.connections(2).unwrap();
         assert_eq!(budget.connections(1).unwrap_err(), Error::Busy);
         drop(pool);
@@ -176,7 +213,7 @@ mod tests {
                 max_replicas: 0,
                 ..limits
             }
-            .allocate()
+            .allocate(false)
             .is_err()
         );
         assert!(
@@ -184,7 +221,7 @@ mod tests {
                 reserved: 81,
                 ..limits
             }
-            .allocate()
+            .allocate(false)
             .is_err()
         );
         assert!(
@@ -192,7 +229,7 @@ mod tests {
                 recovery: 0,
                 ..limits
             }
-            .allocate()
+            .allocate(false)
             .is_err()
         );
         assert!(
@@ -200,7 +237,7 @@ mod tests {
                 online: u32::MAX,
                 ..limits
             }
-            .allocate()
+            .allocate(false)
             .is_err()
         );
         assert!(
@@ -208,14 +245,14 @@ mod tests {
                 background: 9,
                 ..limits
             }
-            .allocate()
+            .allocate(false)
             .is_err()
         );
     }
 
     #[test]
     fn plans_share_online_capacity_and_leave_room_for_other_work() {
-        let limits = CapacityLimits::default().allocate().unwrap();
+        let limits = CapacityLimits::default().allocate(false).unwrap();
         let small = limits.online.within(8).unwrap();
         let large = limits.online.within(MAX_REQUEST_BYTES).unwrap();
         assert_eq!(admit(&small, 9).err(), Some(Error::Limit));

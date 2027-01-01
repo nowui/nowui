@@ -33,7 +33,7 @@ impl<A: Authority> Worker<A> {
         if scope.is_nil() || installation.len() != 64 {
             return Err(Error::Plan);
         }
-        let (pool, target) = database.pool()?;
+        let (pool, target) = database.background_pool()?;
         Ok(Self {
             pool,
             target,
@@ -56,7 +56,7 @@ impl<A: Authority> Worker<A> {
         }
         Deadline::run(async |deadline| {
             let _permit = capacity::admit(&capacity::process().background, 0)?;
-            let (pool, target) = database.pool()?;
+            let (pool, target) = database.background_pool()?;
             let conn = Lease::acquire(&pool).await?;
             target.verify(conn.shared()).await?;
             conn.release();

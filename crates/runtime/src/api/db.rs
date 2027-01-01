@@ -223,6 +223,15 @@ impl Database {
     }
 
     pub(super) fn pool(self) -> Result<(Pool, Arc<Target>)> {
+        let size = super::capacity::process().pool_size.ok_or(Error::Plan)?;
+        self.open_pool(size)
+    }
+
+    pub(super) fn background_pool(self) -> Result<(Pool, Arc<Target>)> {
+        self.open_pool(super::capacity::process().background_size)
+    }
+
+    fn open_pool(self, size: u32) -> Result<(Pool, Arc<Target>)> {
         let config = self.config()?;
         let target = Arc::new(Target {
             #[cfg(feature = "security-openssl")]
@@ -243,9 +252,9 @@ impl Database {
         #[cfg(not(feature = "security-openssl"))]
         let manager = Manager::new(config, NoTls);
         let capacity = super::capacity::process();
-        let allocation = capacity.connections(capacity.pool_size)?;
+        let allocation = capacity.connections(size)?;
         let pool = Pool::builder(manager)
-            .max_size(capacity.pool_size as usize)
+            .max_size(size as usize)
             .post_create(Hook::async_fn(move |connection, _| {
                 // 所有克隆共享同一池和这一份配额，空闲连接仍占名额。
                 let _keep = &allocation;
