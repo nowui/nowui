@@ -12,6 +12,7 @@ import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import type { KeyGroup } from "./keys.js"
 import { maxRoots, page, spanKey, type Page } from "./locations.js"
+import { migrationEvidence, type MigrationEvidence } from "./migration.js"
 import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type FieldSite,
   type OperationOrigin } from "./operation.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
@@ -488,7 +489,7 @@ export class ApiGraph {
   }
 
   // changeIndex 只在这一份编译器差异内有效。提议未证明核验、执行或恢复。
-  traceMigration(previous: ApiGraph, diff: unknown, changeIndex: number, offset?: string) {
+  traceMigration(previous: ApiGraph, diff: unknown, changeIndex: number, offset?: string, evidence?: MigrationEvidence) {
     const report = record(diff)
     if (report.previousBuildId !== previous.#buildId || report.buildId !== this.#buildId) {
       return { kind: "gap", reason: "build-mismatch" } as const
@@ -519,7 +520,8 @@ export class ApiGraph {
       throw new Error("受影响操作在两版装配中均不存在")
     }
     const basis = record(migration.basis)
-    const part = page(ids, offset, ["migration", report, changeIndex])
+    const observed = migrationEvidence(report, evidence)
+    const part = page(ids, offset, ["migration", report, changeIndex, observed])
     if (!part) return { kind: "gap", reason: "stale-offset" } as const
     const operations = part.items.map(operationId => ({
       operationId, before: previous.#selectedOperation(operationId), after: this.#selectedOperation(operationId),
@@ -530,7 +532,7 @@ export class ApiGraph {
       conflictingId: proposal.conflictingId === null ? null : text(proposal.conflictingId),
       before, after, operations, ...part.next,
       ...(basis.verificationId != null && { referencedVerificationId: text(basis.verificationId) }),
-      verification: "unknown" as const, execution: "unknown" as const, recoveryPoint: "unknown" as const,
+      ...observed, recoveryPoint: "unknown" as const,
     }
   }
 

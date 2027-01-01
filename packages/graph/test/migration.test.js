@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { test } from "node:test"
 import { ApiGraph } from "../dist/index.js"
 
 const span = start => ({ file: "schema.ts", start, end: start + 1 })
-function graph(buildId, modelId, position, selected = []) {
+function graph(buildId, modelId, position, selected = [], table = modelId) {
   const project = { id: "project", name: "project", version: "1", manifest: "package.json" }
   const field = (id, name, kind, column, site) => ({
     id, name, kind, column, span: site, references: null, nullable: false, default: null,
@@ -20,7 +21,7 @@ function graph(buildId, modelId, position, selected = []) {
     assembly: { project, application: { id: "application", span: span(1) },
       sdkVersion: "1", sdkAbi: "1", modules: [], imports: [],
       groups: [{ moduleId: project.id, name: "ops", span: span(7), selectedAt: span(8), members }] },
-    models: [{ id: modelId, moduleId: project.id, name: modelId, table: modelId, span: span(2),
+    models: [{ id: modelId, moduleId: project.id, name: modelId, table, span: span(2),
       fields: [
         field("key", "key", "primaryKey", "key", span(position)),
         ...["version", "createdAt", "updatedAt"].map((kind, i) =>
@@ -68,4 +69,52 @@ test("迁移下标只对应本报告的差异，字段归属和物理位置逐�
   proposal.after.table = "b"
   change.afterSpan = change.beforeSpan
   assert.throws(trace, /迁移位置/)
+})
+
+test("迁移提交绑定原字节、两份账本和事务内复验，不能代替恢复点", () => {
+  const previousBuildId = "a".repeat(64)
+  const buildId = "b".repeat(64)
+  const previous = graph(previousBuildId, "a", 3)
+  const current = graph(buildId, "a", 4, [], "b")
+  const targetDigest = "c".repeat(64)
+  const previousStructureDigest = "d".repeat(64)
+  const targetStructureDigest = "e".repeat(64)
+  const ledger = { releaseId: "old", targetDigest, buildId: previousBuildId,
+    structureDigest: previousStructureDigest, migrationDigest: "f".repeat(64) }
+  const report = { previousBuildId, buildId,
+    changes: [{ entity: "model", id: "a", aspect: "table", before: "a", after: "b", beforeSpan: span(2), afterSpan: span(2), operationIds: [] }],
+    migration: { status: "reviewRequired", previousStructureDigest, targetStructureDigest,
+      basis: { targetDigest, ledger, verificationId: "before" }, blockers: [],
+      proposals: [{ changeIndex: 0, kind: "rename", before: { table: "a", column: null }, after: { table: "b", column: null }, conflictingId: null }] } }
+  const bytes = value => Buffer.from(JSON.stringify(value))
+  const diffBytes = bytes(report)
+  const execution = { outcome: "committed", previousReleaseId: "old", transactionId: "42",
+    verificationId: "after", checkedAt: "time", snapshot: "snapshot",
+    ledger: { releaseId: "next", buildId, targetDigest, structureDigest: targetStructureDigest,
+      migrationDigest: createHash("sha256").update(diffBytes).digest("hex") } }
+  const trace = (evidence, offset) => current.traceMigration(previous, report, 0, offset, evidence)
+  const observed = trace({ diffBytes, execution: bytes(execution) })
+  assert.equal(observed.execution.outcome, "committed")
+  assert.equal(observed.verification.phase, "in-transaction")
+  assert.equal(observed.recoveryPoint, "unknown")
+  assert.equal(trace({ execution }).execution, "unknown")
+  assert.equal(trace({ diffBytes }).execution, "unknown")
+  assert.equal(trace({ diffBytes, execution: {} }).execution, "unknown")
+  assert.equal(trace(undefined, observed.offset).reason, "stale-offset")
+  for (const key of ["migrationDigest", "structureDigest", "targetDigest", "buildId"]) {
+    assert.throws(() => trace({ diffBytes, execution: {
+      ...execution, ledger: { ...execution.ledger, [key]: "0".repeat(64) },
+    } }), /账本/)
+  }
+  for (const patch of [{ previousReleaseId: "other" }, { transactionId: "" }, { verificationId: "before" },
+    { outcome: "failed" }, { snapshot: null }]) {
+    assert.throws(() => trace({ diffBytes, execution: { ...execution, ...patch } }))
+  }
+  const duplicate = Buffer.from('{"outcome"\n:"failed",' + JSON.stringify(execution).slice(1))
+  assert.throws(() => trace({ diffBytes, execution: duplicate }), /重复键/)
+  const reordered = bytes({ buildId, ...report })
+  assert.throws(() => trace({ diffBytes: reordered, execution }), /原件/)
+  report.migration.blockers.push("manualResolutionRequired")
+  assert.throws(() => trace({ diffBytes, execution }), /原件/)
+  assert.throws(() => trace({ diffBytes: bytes(report), execution }), /阻断/)
 })

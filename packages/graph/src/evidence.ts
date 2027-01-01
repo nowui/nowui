@@ -15,7 +15,7 @@ export function checkReportKeys(line: string) {
         i++
       }
       let next = i + 1
-      while (line[next] === " " || line[next] === "\t") next++
+      while (line[next] === " " || line[next] === "\t" || line[next] === "\r" || line[next] === "\n") next++
       if (line[next] !== ":") continue
       const key: string = JSON.parse(line.slice(start, i + 1))
       const keys = objects.at(-1)!
