@@ -148,12 +148,22 @@ impl BoundField {
                     cmd.max_items,
                 )
             }
-            (Action::BoundedQuery(q), Path::Masked(name, rule)) if q.model == model.name => {
-                let ReadBound::Limit { limit, .. } = q.bound else {
-                    return Err(Error::Rejected);
+            (action, Path::Masked(name, rule)) => {
+                let (projection, limit) = match action {
+                    Action::Query(q) if q.model == model.name => {
+                        (&q.projection, q.page.max_page_size)
+                    }
+                    Action::BoundedQuery(q) if q.model == model.name => {
+                        let ReadBound::Limit { limit, .. } = q.bound else {
+                            return Err(Error::Rejected);
+                        };
+                        (&q.projection, limit)
+                    }
+                    _ => return Err(Error::Rejected),
                 };
-                if !q.projection.iter().any(|p| {
+                if !projection.iter().any(|p| {
                     p.name == name
+                        && p.field.model == model.name
                         && p.field.field == field.name
                         && p.masked.as_ref().is_some_and(|m| m.mask == Mask::Phone)
                 }) {
