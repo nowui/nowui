@@ -1,7 +1,7 @@
 //! 将真实的父项插入、原项展开和子项插入编译为一个事务计划。
 use crate::{
     Catalog, Result,
-    command::{Batch, MAX_BATCH_ITEMS, batch},
+    command::{Batch, MAX_BATCH_ITEMS, batch, valid_batch},
     error, field, input,
 };
 use nowui_ir::{Create, Field, FieldKind, FieldRef, Insert, InsertValue, KeyPrefix, Model};
@@ -19,15 +19,55 @@ fn insert(
     source: &input::Insert,
     model: &Model,
     batch: &Batch<'_>,
-    generated: &Field,
     nested: Option<&input::Parameter>,
 ) -> Result<Insert> {
     let mut used = HashSet::new();
     if let Some(input) = nested {
         used.insert(&input.name);
     }
-    let mut assigned = HashSet::from([&generated.id]);
     let mut values = Vec::new();
+    for value in &source.values {
+        let target = field(model, &value.field, &value.span)?;
+        let parameter = batch.row.parameter(&value.input, &value.input_span)?;
+        let input_constraint =
+            parameter.check_source(target, &model.name, parameter.optional, &value.input_span)?;
+        used.insert(&parameter.name);
+        values.push(InsertValue {
+            field: target.name.clone(),
+            input: parameter.name.clone(),
+            optional: parameter.optional,
+            input_span: value.input_span.clone(),
+            input_constraint,
+            span: value.span.clone(),
+        });
+    }
+    batch.row.check_used(&used)?;
+    Ok(Insert {
+        model: model.name.clone(),
+        items: source.items.clone(),
+        min_items: batch.min,
+        max_items: batch.max,
+        key: key(model).name.clone(),
+        values,
+        span: source.span.clone(),
+        execute: source.execute.clone(),
+    })
+}
+
+fn check_insert(
+    source: &Insert,
+    model: &Model,
+    generated: &Field,
+    nested: Option<&String>,
+) -> Result<()> {
+    if source.items.is_empty() || source.key != key(model).name || source.values.len() > 32 {
+        return Err(error(
+            &source.span,
+            "创建须使用具名数组和本表主键，输入赋值最多 32 列",
+        ));
+    }
+    let mut used: HashSet<_> = nested.into_iter().collect();
+    let mut assigned = HashSet::from([&generated.id]);
     for value in &source.values {
         let target = field(model, &value.field, &value.span)?;
         if matches!(target.kind, FieldKind::Decimal | FieldKind::Currency) {
@@ -41,28 +81,16 @@ fn insert(
                 "主键、版本和系统时间由系统生成，子项外键只接收所属父键",
             ));
         }
-        let parameter = batch.row.parameter(&value.input, &value.input_span)?;
-        let input_constraint =
-            parameter.check_source(target, &model.name, parameter.optional, &value.input_span)?;
-        if parameter.optional && target.default.is_none() {
+        if value.optional && target.default.is_none() {
             return Err(error(
                 &value.input_span,
                 "可省略的创建字段必须具备创建默认值",
             ));
         }
-        if !used.insert(&parameter.name) || !assigned.insert(&target.id) {
+        if value.input.is_empty() || !used.insert(&value.input) || !assigned.insert(&target.id) {
             return Err(error(&value.span, "每项输入须与实际写入列一一对应"));
         }
-        values.push(InsertValue {
-            field: target.name.clone(),
-            input: parameter.name.clone(),
-            optional: parameter.optional,
-            input_span: value.input_span.clone(),
-            input_constraint,
-            span: value.span.clone(),
-        });
     }
-    batch.row.check_used(&used)?;
     for target in &model.fields {
         if target.kind != FieldKind::PrimaryKey
             && !target.kind.is_system()
@@ -75,23 +103,10 @@ fn insert(
             ));
         }
     }
-    Ok(Insert {
-        model: model.name.clone(),
-        items: source.items.clone(),
-        min_items: batch.min,
-        max_items: batch.max,
-        key: key(model).name.clone(),
-        values,
-        span: source.span.clone(),
-        execute: source.execute.clone(),
-    })
+    Ok(())
 }
 
-pub fn child_foreign_key<'a>(
-    child: &'a Model,
-    parent: &Model,
-    link: &FieldRef,
-) -> Result<&'a Field> {
+fn child_foreign_key<'a>(child: &'a Model, parent: &Model, link: &FieldRef) -> Result<&'a Field> {
     let foreign = field(child, &link.field, &link.span)?;
     if link.model != child.name
         || link.via.is_some()
@@ -120,20 +135,50 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, create: &input::Create)
         min: array.min_items,
         max: array.max_items.unwrap_or(MAX_BATCH_ITEMS),
     };
-    if children.min > children.max
-        || children.max > MAX_BATCH_ITEMS
-        || parents.min * (children.min + 1) > MAX_BATCH_ITEMS
-    {
-        return Err(error(
-            &nested.span,
-            "各数组范围须有效且父子项合计不能超过 100 项",
-        ));
-    }
-
     let path = &create.path;
     if path.key != key(parent).name {
         return Err(error(&path.key_span, "文本拼接必须使用本次生成的父项主键"));
     }
+    let insert_parent = insert(&create.parent, parent, &parents, Some(nested))?;
+    let result = crate::command_result::created(catalog, parent, &insert_parent, &create.result)?;
+    let plan = Create {
+        parent: insert_parent,
+        child: insert(&create.child, child, &children, None)?,
+        max_total_items: MAX_BATCH_ITEMS,
+        path: KeyPrefix {
+            field: path.field.clone(),
+            prefix: path.prefix.clone(),
+            key_span: path.key_span.clone(),
+            span: path.span.clone(),
+        },
+        foreign_key: create.foreign_key.clone(),
+        result,
+        recovery: create.recovery,
+        recovery_span: create.recovery_span.clone(),
+        sites: create.sites.clone(),
+    };
+    check(&plan, parent, child)?;
+    Ok(plan)
+}
+
+/// 源码编译与计划重读共用，先验证两层范围再计算合计，避免异常大值溢出。
+pub fn check(create: &Create, parent: &Model, child: &Model) -> Result<()> {
+    let parents = &create.parent;
+    let children = &create.child;
+    if !valid_batch(parents.min_items, parents.max_items) {
+        return Err(error(&parents.span, "父项数组范围须在 1 至 100 内"));
+    }
+    if children.min_items > children.max_items
+        || children.max_items > MAX_BATCH_ITEMS
+        || create.max_total_items > MAX_BATCH_ITEMS
+        || parents.min_items * (children.min_items + 1) > create.max_total_items
+    {
+        return Err(error(
+            &children.span,
+            "各数组范围须有效且父子项合计不能超过 100 项",
+        ));
+    }
+    let path = &create.path;
     let target = field(parent, &path.field, &path.span)?;
     // 规范 UUID 字符串含连字符，共 36 个字符。
     if target.kind != FieldKind::Text
@@ -149,22 +194,6 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, create: &input::Create)
     }
     let link = &create.foreign_key;
     let foreign = child_foreign_key(child, parent, link)?;
-    let insert_parent = insert(&create.parent, parent, &parents, target, Some(nested))?;
-    let result = crate::command_result::created(catalog, parent, &insert_parent, &create.result)?;
-    Ok(Create {
-        parent: insert_parent,
-        child: insert(&create.child, child, &children, foreign, None)?,
-        max_total_items: MAX_BATCH_ITEMS,
-        path: KeyPrefix {
-            field: path.field.clone(),
-            prefix: path.prefix.clone(),
-            key_span: path.key_span.clone(),
-            span: path.span.clone(),
-        },
-        foreign_key: link.clone(),
-        result,
-        recovery: create.recovery,
-        recovery_span: create.recovery_span.clone(),
-        sites: create.sites.clone(),
-    })
+    check_insert(parents, parent, target, Some(&children.items))?;
+    check_insert(children, child, foreign, None)
 }

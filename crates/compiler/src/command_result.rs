@@ -73,19 +73,23 @@ pub fn updated(
 
 /// 重读已保存的结果时也要按真实操作核对。内容摘要不能证明选择了正确的字段。
 pub fn check_plan(plan: &ApiPlan) -> Result<()> {
-    let models: HashMap<_, _> = plan.models.iter().map(|m| (&m.name, m)).collect();
+    let models: HashMap<_, _> = plan
+        .models
+        .iter()
+        .map(|m| ((&m.module_id, &m.name), m))
+        .collect();
     for op in &plan.operations {
         let table = |name: &String| {
             models
-                .get(name)
+                .get(&(&op.module_id, name))
                 .copied()
-                .filter(|m| m.module_id == op.module_id && op.service_calls.is_empty())
+                .filter(|_| op.service_calls.is_empty())
                 .ok_or_else(|| error(&op.span, "结果只支持根命令直接写入本模块的模型"))
         };
         match &op.action {
             Action::Create(c) => {
                 let parent = table(&c.parent.model)?;
-                crate::create::child_foreign_key(table(&c.child.model)?, parent, &c.foreign_key)?;
+                crate::create::check(c, parent, table(&c.child.model)?)?;
                 check_created(parent, &c.parent, &c.result)?;
             }
             Action::Command(c) => {
