@@ -142,6 +142,33 @@ function collectCallbacks(names: ReadonlyMap<ts.Node, Binding>, callbacks: Map<t
   }
 }
 
+// 只沿本端 useState 第二个常量绑定及其 const 别名取实际调用，引用自身不代表调用。
+function collectStateWrites(calls: readonly ts.CallExpression[], names: ReadonlyMap<ts.Node, Binding>,
+  uses: ReadonlyMap<Binding, ts.Node[]>, writes: Set<ts.Node>) {
+  const setters = new Set<Binding>()
+  for (const call of calls) {
+    const decl = call.parent
+    if (!ts.isVariableDeclaration(decl) || decl.initializer !== call || !ts.isArrayBindingPattern(decl.name) ||
+      !ts.isVariableDeclarationList(decl.parent) || !(decl.parent.flags & ts.NodeFlags.Const)) continue
+    const item = decl.name.elements[1]
+    if (!item || !ts.isBindingElement(item) || !item.name) continue
+    const setter = names.get(item.name)
+    if (setter) setters.add(setter)
+  }
+  for (const setter of setters) {
+    for (let use of uses.get(setter) ?? []) {
+      while (ts.isParenthesizedExpression(use.parent)) use = use.parent
+      const parent = use.parent
+      if (ts.isCallExpression(parent) && parent.expression === use) writes.add(parent)
+      else if (ts.isVariableDeclaration(parent) && parent.initializer === use && ts.isIdentifier(parent.name) &&
+        ts.isVariableDeclarationList(parent.parent) && parent.parent.flags & ts.NodeFlags.Const) {
+        const alias = names.get(parent.name)
+        if (alias) setters.add(alias)
+      }
+    }
+  }
+}
+
 export async function checkClientCalls(project: Project, sdk: string, files: Iterable<ts.SourceFile>) {
   const escaped = new Set<Binding>()
   const indirect = new Map<Binding, ts.Node>()
@@ -156,10 +183,12 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const pageSites: PageSite[] = []
   const owners = new Map<ts.Node, PageSite | undefined>()
   const stateCalls: ts.CallExpression[] = []
+  const writes = new Set<ts.Node>()
   const navigation = new Set<ts.Node>()
   const paths = new Map<string, ts.StringLiteral>()
   for (const source of files) {
     // 收齐本文件的分批绑定再核对计数和回调，不为每处调用重查符号。
+    const firstState = stateCalls.length
     const bindings = new Map<ts.Node, Binding>()
     for (const nodes of batches(source)) {
       const uses = nodes.filter(node => (ts.isIdentifier(node) || ts.isStringLiteral(node)) && !ts.isImportSpecifier(node.parent) &&
@@ -235,6 +264,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     }
     await collectCountedLoops(project, bindings, iterations)
     collectCallbacks(bindings, callbacks)
+    if (firstState < stateCalls.length) collectStateWrites(stateCalls.slice(firstState), bindings, references, writes)
   }
   // 别名可能在另一文件中先被引用。按绑定查所有用处，不能经别名绕过 JSX 的父子核对。
   for (const alias of aliases) {
@@ -246,5 +276,5 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     }
   }
   const { navigations, calls } = await checkNavigations(project, navigation, references, owners, pages)
-  return { pages, pageSites, navigations, calls, iterations, callbacks, renders, lifecycle, stateCalls, owners, translations, escaped, indirect, references }
+  return { pages, pageSites, navigations, calls, writes, iterations, callbacks, renders, lifecycle, stateCalls, owners, translations, escaped, indirect, references }
 }

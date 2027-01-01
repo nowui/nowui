@@ -393,6 +393,38 @@ test("计数步进和数组长度按实际绑定判定，括号不改变遍历�
   ])
 })
 
+test("仅同步求值到本端状态更新时报告原调用，事件注册、只读和同名局部函数不触发", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "main.ts")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const source = `
+    import { useState as state } from "./source.js"
+    function Screen() {
+      const [, set] = state(false)
+      const update = (set)
+      function act() { (update)(true) }
+      function setup() { act() }
+      function render() { set(false) }
+      function register() { const set = () => 0; set(); return { onClick: act } }
+    }
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const layer = createFileSystemLayer([[entry, source],
+    [sdk, "export declare function useState(v:boolean): readonly [boolean, (next:boolean)=>void]"]])
+  const { snapshot, id } = await createProject(api, config, entry, layer)
+  const project = snapshot.getProject(id)
+  const file = await project.program.getSourceFile(entry)
+  paths.set(file, "main.ts")
+  const { iterations, callbacks, writes } = await checkClientCalls(project, sdk, [file])
+  const [, , act, setup, render, register] = file.statements[1].body.statements
+  const inspect = roots => checkEvaluation(project, new Set(), iterations, callbacks, new Map(),
+    { setup: [], row: [], render: [], event: [act], lifecycle: [act], ...roots }, writes)
+  const cut = span => source.slice(span.start, span.end)
+  await assert.rejects(inspect({ setup: [setup] }), ({ diagnostic }) =>
+    cut(diagnostic.span) === "(update)(true)" && cut(diagnostic.related[0].span) === "act()")
+  await assert.rejects(inspect({ render: [render] }), ({ diagnostic }) => cut(diagnostic.span) === "set(false)")
+  assert.deepEqual(await inspect({ render: [register] }), [])
+})
+
 test("同一函数逐项调用不同的实参，区分注册、改绑和实际调用", async () => {
   const { config, root, entry } = projectPaths(tsconfig, "main.ts")
   const source = `

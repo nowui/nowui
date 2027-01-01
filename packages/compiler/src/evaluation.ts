@@ -89,7 +89,8 @@ function* argumentPairs(call: ts.CallExpression, block: ts.Node, callbacks: Call
 }
 
 export async function checkEvaluation(project: Project, navigations: Set<ts.Node>, iterations: Set<ts.Node>,
-  callbacks: Callbacks, requests: Map<ts.CallExpression, SourceSpan>, roots: Record<Origin["kind"], Iterable<ts.Node>>) {
+  callbacks: Callbacks, requests: Map<ts.CallExpression, SourceSpan>, roots: Record<Origin["kind"], Iterable<ts.Node>>,
+  writes?: ReadonlySet<ts.Node>) {
   const sites = new Map([...requests].map(([call, span]) => [call, { span, origins: [] as Origin[] }]))
   const bodies = new Map<ts.Node, ts.Node | undefined>()
   const graph = new Map<ts.Node, Step[]>()
@@ -167,9 +168,10 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
         const call = step.call
         const loop = row ?? step.row
         const site = sites.get(call)
-        if ((site && (evaluating || loop)) || (evaluating && navigations.has(call))) {
+        const write = evaluating && writes?.has(call)
+        if ((site && (evaluating || loop)) || write || (evaluating && navigations.has(call))) {
           const perRow = site && (loop || kind === "row")
-          const reason = !site ? "页面或组件求值时不能导航" :
+          const reason = write ? "页面或组件求值时不能更新状态" : !site ? "页面或组件求值时不能导航" :
             perRow ? "不能按行分别发起请求" : "页面或组件求值时不能发起请求"
           const hint = perRow ? "在共同加载动作中批量取得数据，再按行使用结果。" :
             "请将操作放入事件或生命周期回调，不要在求值时立即调用。"
