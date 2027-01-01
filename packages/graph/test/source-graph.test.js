@@ -607,8 +607,9 @@ test("列表逐项回查原行键和本层回调，引用未查全时保留已�
   assert.ok(key.bindings.some(b => b.kind === "clientList"))
 })
 
-function listFixture() {
-  const facts = clientFacts("app"), { client, revision } = facts
+function listFixture(target = "wechat") {
+  const web = target === "browser"
+  const facts = clientFacts(web ? "web" : "app"), { client, revision } = facts
   const { application, sdk, theme, entry } = client
   const { declaration, span, setupSpan, route } = client.pages[0]
   const at = (start, end) => ({ file: span.file, start, end })
@@ -645,12 +646,15 @@ function listFixture() {
   const sources = facts.coverage.map(({ file }) => ({ file, length: 310, sha256: hash(file) }))
   const source = { entry, sdk, theme, application, sources, initialRoute: client.routes[0] }
   const page = { declaration, span, setupSpan, pathSpan: route.pathSpan }
-  const input = encode({ kind: "client", target: "app", ...source, page: { ...page, path: "/", root } })
-  const plan = { kind: "appNavigation", buildId: "", origin: { ...source, compilerVersion: "test", revision: hash(input) },
-    root: { route: "/", page, content: root } }
+  const input = encode({ kind: "client", target: client.target, ...source, page: { ...page, path: "/", root } })
+  const base = { buildId: "", origin: { ...source, compilerVersion: "test", revision: hash(input) } }
+  const plan = web ? { ...base, kind: "webDocument", document: { address: "/", page, body: root } }
+    : { ...base, kind: "appNavigation", root: { route: "/", page, content: root } }
   const buildId = plan.buildId = hash(encode(plan))
-  const js = "pages/home/index.js", view = "pages/home/index.wxml"
-  const generated = new Map(["app.js", "app.json", "app.wxss", "pages/home/index.json"].map(path => [path, Buffer.alloc(0)]))
+  const js = "pages/home/index.js", view = web ? "app/page.jsx" : "pages/home/index.wxml"
+  const paths = web ? ["app/layout.jsx", "app/base.css", "package.json", "next.config.mjs", "pnpm-lock.yaml", "pnpm-workspace.yaml"]
+    : ["app.js", "app.json", "app.wxss", "pages/home/index.json"]
+  const generated = new Map(paths.map(path => [path, Buffer.alloc(0)]))
   const sites = new Map()
   function mark(path, parts) {
     const bytes = []
@@ -661,17 +665,49 @@ function listFixture() {
     }))
     generated.set(path, Buffer.from(bytes))
   }
-  mark(js, [...rows.map(r => ["text", r.textSpan, JSON.stringify(r.text)]),
-    ["rowKey", loop.keySpan, "rowsHost"], ["items", loop.itemsSpan, "texts"]])
-  mark(view, [["list", spec.tagSpan, "view"], ...rows.map((_, i) => ["read", label.expressionSpan, `rows[${i}].text`])])
-  const map = () => encode({ buildId, target: "wechat", files: [...generated].map(([path, bytes]) =>
+  if (web) {
+    mark(view, [["list", spec.tagSpan, "ol"], ...rows.flatMap(r =>
+      [["read", label.expressionSpan, "li"], ["text", r.textSpan, JSON.stringify(r.text)]])])
+  } else {
+    mark(js, [...rows.map(r => ["text", r.textSpan, JSON.stringify(r.text)]),
+      ["rowKey", loop.keySpan, "rowsHost"], ["items", loop.itemsSpan, "texts"]])
+    mark(view, [["list", spec.tagSpan, "view"], ...rows.map((_, i) => ["read", label.expressionSpan, `rows[${i}].text`])])
+  }
+  const map = () => encode({ buildId, target, files: [...generated].map(([path, bytes]) =>
     ({ path, sha256: hash(bytes), sites: sites.get(path) ?? [] })) })
   const signal = new AbortController().signal
-  const basis = { revision, sources, buildId, signal, target: "wechat", sourceMapSha256: hash(map()) }
-  const host = { signal, target: "wechat", clientBuild: buildId, list: encode(spec) }
-  const files = { host, plan: encode(plan), input, sourceMap: map(), generated }
+  const basis = { revision, sources, buildId, signal, target, sourceMapSha256: hash(map()) }
+  const host = { signal, target, clientBuild: buildId, list: encode(spec) }
+  const files = { ...(!web && { host }), plan: encode(plan), input, sourceMap: map(), generated }
   return { graph, facts, files, basis, sites, rows, js, view, map, hash, query: { span: label.expressionSpan } }
 }
+
+test("浏览器列表逐行展开同一读取，核全套模板和当前批准，不能借用行窗口", () => {
+  const { graph, files, basis, sites, rows, view, map, hash, query, facts } = listFixture("browser")
+  const open = (data = files, current = basis) => listGenerated(graph, data, () => current)
+  const lookup = open()
+  const [tag, first, a, second, b] = sites.get(view)
+  assert.deepEqual(lookup(query), [first, second].map(site => ({ path: view, ...site })))
+  assert.deepEqual(lookup({ path: view, offset: tag.start }), [{ path: view, ...tag }])
+  assert.deepEqual(lookup({ span: rows[1].textSpan }), [{ path: view, ...b }])
+  for (const span of [rows[0].keySpan, facts.client.lists[0].keySpan, facts.client.lists[0].itemsSpan]) {
+    assert.deepEqual(lookup({ span }), [])
+  }
+  assert.throws(() => locateGenerated(graph, basis, files, query))
+  assert.equal(open({ ...files, host: listFixture().files.host })(query), undefined)
+  const incomplete = new Map(files.generated)
+  incomplete.delete("next.config.mjs")
+  assert.equal(open({ ...files, generated: incomplete })(query), undefined)
+  ;[a.span, b.span] = [b.span, a.span]
+  const sourceMap = map()
+  assert.equal(open({ ...files, sourceMap }, { ...basis, sourceMapSha256: hash(sourceMap) })(query), undefined)
+  const live = new AbortController()
+  const read = open(files, { ...basis, signal: live.signal })
+  live.abort()
+  assert.equal(read(query), undefined)
+  assert.equal(open()(query).length, 2)
+  assert.equal(read(query), undefined)
+})
 
 test("微信列表逐项定位同文及重复的读取表达式，换位或撤回源引用时整件失效", () => {
   const { graph, facts, files, basis, sites, rows, js, view, map, hash, query } = listFixture()
