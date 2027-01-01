@@ -1,13 +1,25 @@
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { algorithm } from "./theme.mjs"
 import { test } from "node:test"
 import "./theme.test.mjs"
 import "./localization.test.mjs"
 import { execFileSync } from "node:child_process"
-import { copyFileSync, cpSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs"
+import { copyFileSync, cpSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const tsc = fileURLToPath(new URL("./bin/tsc", import.meta.resolve("typescript/package.json")))
+
+test("主题元数据绑定本端交付声明和算法原件", () => {
+  const digest = file => createHash("sha256").update(readFileSync(file)).digest("hex")
+  assert.deepEqual(JSON.parse(readFileSync("dist/theme.json", "utf8")), {
+    target: basename(process.cwd()), algorithm,
+    source: digest(new URL("./theme.mjs", import.meta.url)),
+    types: digest("dist/index.d.ts")
+  })
+})
 
 test("仅用交付声明推导本端页面、导航及 TSX", () => {
   const current = basename(process.cwd())
@@ -119,6 +131,13 @@ const detail = page({
   setup({ id }) { return { render: () => <Text>{id.toUpperCase()}</Text> } }
 })
 const app = application({ initialRoute: home.route })
+application({ initialRoute: home.route, theme: "#123abc" })
+// @ts-expect-error 缺省品牌与显式 undefined 分开
+application({ initialRoute: home.route, theme: undefined })
+// @ts-expect-error 只接受品牌色，不能给入整套色表
+application({ initialRoute: home.route, theme: { light: "#abcdef" } })
+// @ts-expect-error 缺少颜色前缀
+application({ initialRoute: home.route, theme: "abcdef" })
 navigate(home.route)
 navigate(detail.route, { id: "a" })
 // @ts-expect-error 页面不可调用

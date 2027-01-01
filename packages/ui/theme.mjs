@@ -1,5 +1,6 @@
 // 版本同时固定候选、合成与择优规则。仅核实不透明 sRGB8 承载面。
 export const algorithm = "linear-srgb8-64-v1"
+export const defaultBrand = "#4488ff"
 const black = "#000000"
 const white = "#ffffff"
 const limits = Object.freeze({ text: 4.5, largeText: 3, boundary: 3 })
@@ -112,7 +113,7 @@ function palette(brand, dark) {
 }
 
 export function deriveTheme(input) {
-  const brand = color(input)
+  const brand = color(arguments.length === 0 ? defaultBrand : input)
   return { algorithm, brand, light: palette(brand, false), dark: palette(brand, true) }
 }
 

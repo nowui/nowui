@@ -12,11 +12,14 @@ test("不以显示精度裁决对比度，未知或互相冲突的承载面须�
   assert.throws(() => against("text", "#777777", "text", ["#000000", "#777777", "#ffffff"]), /text.*text.*#000000, #777777, #ffffff/)
   assert.throws(() => against("text", "#777777", "text", [undefined]))
   assert.throws(() => deriveTheme("#12345680"))
+  assert.throws(() => deriveTheme("#fff"))
+  assert.throws(() => deriveTheme(undefined))
 })
 
 test("原种子须通过全组，按最终亮暗通道核前景和边界", () => {
   const theme = deriveTheme("#4488FF")
   assert.deepEqual(theme, deriveTheme("#4488ff"))
+  assert.deepEqual(theme, deriveTheme())
   assert.equal(theme.dark.solid.base, "#4488ff")
   assert.equal(theme.light.solid.base, "#4183f6")
   for (const table of [theme.light, theme.dark]) {
