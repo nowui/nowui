@@ -3,7 +3,7 @@ import type { ResourceFacts } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
 import { bindArtifact, clientInput, hash, read, type ArtifactCheck, type SourceBasis } from "./artifact.js"
 import { count, list, location, record, text } from "./evidence.js"
-import { matchGenerated, type GeneratedQuery } from "./generated.js"
+import { matchGenerated, matchesLabel, type GeneratedQuery } from "./generated.js"
 
 type Member = Pick<ResourceFacts["entries"][number], "name" | "sha256" | "width" | "height" | "directional"> & { file: string }
 type Target = "browser" | "wechat"
@@ -68,11 +68,8 @@ function positions(web: boolean) {
     return { kind, span: location(at) }
   }
   function verify(kind: string, _index: number, fragment: string) {
-    if (kind === "accessibilityLabel") {
-      check(fragment.startsWith('"') && fragment.endsWith('"') && !/[<>&\u2028\u2029]/u.test(fragment))
-      fragment = JSON.parse(fragment)
-    }
-    check(fragment === fragments.get(kind))
+    const value = fragments.get(kind)
+    check(kind === "accessibilityLabel" ? matchesLabel(fragment, value) : fragment === value)
   }
   function meaning(image: Record<string, unknown>, hidden: string) {
     if (image.decorative !== undefined) return site("decorative", image.decorative, hidden)

@@ -2412,8 +2412,10 @@ test("浏览器输入名称须回到原属性，输入与回显共用状态，�
   const encode = value => Buffer.from(JSON.stringify(value))
   const graph = new SourceGraph(facts), path = "app/Editor.jsx"
   const earlyRead = "field.current.value"
-  const source = `useState(""); const early = ${earlyRead}; function change(event) { const next = event.currentTarget.value; setValue(next) } ` +
-    '<input aria-label={"A\\u0026B"} value={value} onChange={change} /><span>{value}</span>'
+  // 生成代码可改局部名称、空白和属性次序，原绑定和每次出现仍须核实。
+  const source = `const [value, write] = useState(""); const early = ${earlyRead}; ` +
+    'function edit(event) { const draft = event.currentTarget.value; write(draft) } ' +
+    '<input onChange={edit}\naria-label = {"A\\u0026B"} value={value} /><span>{value}</span>'
   let offset = 0
   function mark(kind, span, fragment) {
     const start = source.indexOf(kind === "read" ? fragment + "}" : fragment, offset)
@@ -2421,41 +2423,53 @@ test("浏览器输入名称须回到原属性，输入与回显共用状态，�
     offset = start + fragment.length
     return { kind, span, start, end: offset }
   }
-  const sites = [mark("state", span, "useState"), mark("initial", initialSpan, '""'), mark("event", handler, "change"),
-    mark("parameter", parameterSpan, "next"), mark("update", update.setterSpan, "setValue"),
-    mark("argument", update.argumentSpan, "next"), mark("input", input.tagSpan, "input"),
-    mark("accessibilityLabel", labelSpan, '"A\\u0026B"'), mark("read", field, "value"),
-    mark("event", handler, "change"), mark("read", display, "value")]
-  const generated = new Map([path, "app/base.css", "app/layout.jsx", "app/page.jsx", "package.json", "next.config.mjs",
-    "pnpm-lock.yaml", "pnpm-workspace.yaml"].map(name => [name, Buffer.from(name === path ? source : "")]))
-  function locate(root, marks = sites) {
+  const sites = [mark("state", span, "useState"), mark("initial", initialSpan, '""'), mark("event", handler, "edit"),
+    mark("parameter", parameterSpan, "draft"), mark("update", update.setterSpan, "write"),
+    mark("argument", update.argumentSpan, "draft"), mark("input", input.tagSpan, "input"),
+    mark("event", handler, "edit"), mark("accessibilityLabel", labelSpan, '"A\\u0026B"'),
+    mark("read", field, "value"), mark("read", display, "value")]
+  function project(marks = sites, code = source) {
+    const generated = new Map([path, "app/base.css", "app/layout.jsx", "app/page.jsx", "package.json", "next.config.mjs",
+      "pnpm-lock.yaml", "pnpm-workspace.yaml"].map(name => [name, Buffer.from(name === path ? code : "")]))
     const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId })
     const files = Array.from(generated, ([name, bytes]) => ({ path: name, sha256: hash(bytes), sites: name === path ? marks : [] }))
     const sourceMap = encode({ target: "browser", buildId, files })
-    return locateGenerated(graph, { target: "browser", revision, buildId, sources, sourceMapSha256: hash(sourceMap) },
-      { plan, sourceMap, generated }, root)
+    return { basis: { target: "browser", revision, buildId, sources, sourceMapSha256: hash(sourceMap) },
+      files: { plan, sourceMap, generated } }
   }
-  assert.deepEqual(locate({ span: handler }).map(h => h.start), [source.indexOf("change"), source.lastIndexOf("change")])
+  const original = project()
+  function locate(root, { basis, files } = original) {
+    return locateGenerated(graph, basis, files, root)
+  }
+  assert.deepEqual(locate({ span: handler }).map(h => h.start), [source.indexOf("edit"), source.lastIndexOf("edit")])
   for (const site of sites) assert.deepEqual(locate({ path, offset: site.start }), [{ ...site, path }])
-  assert.deepEqual(locate({ span: labelSpan }), [{ ...sites[7], path }])
+  assert.deepEqual(locate({ span: labelSpan }), [{ ...sites[8], path }])
   const [sourceLabel] = graph.query({ revision, roots: [{ span: labelSpan }] }).results
   assert.deepEqual(sourceLabel.bindings[0].component.attributes.find(a => a.name === "accessibilityLabel").span, attribute)
-  assert.throws(() => locate({ span }, sites.toSpliced(7, 1)))
-  generated.set(path, Buffer.from(source.replace("aria-label", "data-blank")))
-  assert.throws(() => locate({ span: labelSpan }))
-  generated.set(path, Buffer.from(source))
+  // 即便映射来自本次生成，也不能缺少名称、漏掉回调或重复挪用另一处读取。
+  for (const marks of [sites.toSpliced(8, 1), sites.toSpliced(7, 1), sites.with(9, { ...sites[9], span: display })]) {
+    assert.throws(() => locate({ span }, project(marks)), /生成位置/)
+  }
   for (const wrong of [undefined, "   ", "A<B"]) {
     state.input.label = wrong
-    assert.throws(() => locate({ span: labelSpan }))
+    assert.throws(() => locate({ span: labelSpan }, project()))
   }
   state.input.label = label
   state.input.labelSpan = attribute
-  assert.throws(() => locate({ span }, sites.with(7, { ...sites[7], span: attribute })))
+  assert.throws(() => locate({ span }, project(sites.with(8, { ...sites[8], span: attribute }))), /生成位置/)
   state.input.labelSpan = labelSpan
   const early = source.indexOf(earlyRead)
   assert.deepEqual(locate({ path, offset: early }), [])
-  assert.throws(() => locate({ span }, sites.with(2, { ...sites[2], start: early, end: early + earlyRead.length })))
-  assert.throws(() => locate({ span }, sites.with(8, { ...sites[8], span: display })))
+  const prop = source.indexOf("value={value}")
+  assert.deepEqual(locate({ path, offset: prop }), [])
+  // 重算文件和映射不能替换宿主独立核准的原件。同文的属性名也不能替代右值。
+  for (const altered of [
+    project(sites.with(9, { ...sites[9], start: prop, end: prop + 5 })),
+    project(sites.with(2, { ...sites[2], start: early, end: early + earlyRead.length })),
+    project(sites, source.replace("aria-label", "data-blank")),
+  ]) {
+    assert.throws(() => locate({ span }, { basis: original.basis, files: altered.files }), /受信构建/)
+  }
   let version = coverage.version
   function replace(references) {
     assert.ok(graph.update(revision, { revision, declarations: [], references,
@@ -2468,7 +2482,7 @@ test("浏览器输入名称须回到原属性，输入与回显共用状态，�
     assert.equal(locate({ span: use.span }).length, 1)
   }
   state.button = {}
-  assert.throws(() => locate({ span }))
+  assert.throws(() => locate({ span }, project()), /生成位置/)
 })
 
 test("状态读写按同一声明核对，原生错误位置与生成代码区分读取、点击及设置值", () => {
