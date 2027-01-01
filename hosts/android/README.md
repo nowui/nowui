@@ -2,11 +2,38 @@
 
 将本目录的 Kotlin 源码纳入 Android Views 应用。当前入口使用 API 34 及以上的预测返回回调，窗口须采用边到边布局并启用系统返回回调。正文根视图独占系统栏、缺口和输入法的边距，外围不要再加同一份边距。
 
-按应用的每个 ABI 构建 `nowui-client` 的 Rust 静态库，并用同架构 NDK 编译 `src/main/c/text_plan.c`，包含路径为 `crates/client/include`。与静态库链接成 `libnowui_android.so`。压缩时保留 JNI 入口的类名和方法名。
+## 按 ABI 链接
+
+应用通过 CMake 3.22 或更高版本使用本目录的 `CMakeLists.txt`。由构建方为选定的每个 ABI 独立提供同版 Rust 静态库，放在 `<NOWUI_CLIENT_ROOT>/<ABI>/libnowui_client.a`。设置 `NOWUI_CLIENT_ROOT` 为绝对目录。CMake 不下载工具、不构建 Rust，也不从其他架构寻找替代品。
+
+| Android ABI | Rust 目标 |
+| --- | --- |
+| arm64-v8a | aarch64-linux-android |
+| armeabi-v7a | armv7-linux-androideabi |
+| x86 | i686-linux-android |
+| x86_64 | x86_64-linux-android |
+
+在仓库根目录，已配置对应 NDK、CMake、Ninja 及 Rust 目标时，可按下例构建 arm64-v8a。每个 ABI 使用独立的构建目录。
+
+```sh
+NOWUI_CLIENT_ROOT="$PWD/target/android/rust"
+cargo rustc --locked --release -p nowui-client --lib --target aarch64-linux-android --crate-type staticlib
+mkdir -p "$NOWUI_CLIENT_ROOT/arm64-v8a"
+cp target/aarch64-linux-android/release/libnowui_client.a "$NOWUI_CLIENT_ROOT/arm64-v8a/"
+cmake -S hosts/android -B target/android/arm64-v8a -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-34 \
+  -DNOWUI_CLIENT_ROOT="$NOWUI_CLIENT_ROOT"
+cmake --build target/android/arm64-v8a --target nowui_android
+```
+
+配置时缺库即停止。链接前用 NDK 的 LLVM 工具核对完整归档中每个成员的 ELF 架构，空包、薄归档及混合架构均拒绝。此检查无法证明产物来源、Android API 兼容性或版本。构建方仍须核实这些条件。NDK 负责将 JNI 桥和静态库链接为 `libnowui_android.so`，应用须逐 ABI 核对最终包内的共享库，压缩时保留 JNI 入口的类名和方法名。
 
 ```proguard
 -keep class nowui.android.TextReader { native <methods>; }
 ```
+
+## 窗口接入
 
 每个窗口继承 `TextActivity`，从独立批准的安装记录提供 `currentInstallation()`。该方法同步读取当前记录，失效返回 `null`。在主线程调用 `mountTexts` 并传入完整清单和唯一页块。调用前由宿主完成文件读取，调用期间不得修改字节。核验失败会抛出异常，原页保持原状。不得直接从候选清单推导批准。
 
