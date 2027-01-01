@@ -6,13 +6,31 @@ import NowUITexts
 /// 仅限受信启动观察。正式采用还需同一启动的安装、许可和持久记录。
 @MainActor
 final class FirstFrame {
-    struct Stamp: Equatable {
+    struct Stamp: Equatable, Sendable {
         let installation: TextInstallation
         let window, windowGeneration, display, mount, environment, revision: UInt64
     }
-    enum Step { case mounted, drawn, afterFrame }
+    enum Step: Sendable { case mounted, drawn, afterFrame }
+
+    struct Observation: ~Copyable, Sendable {
+        let binding: LaunchBinding
+        let stamp: Stamp
+        let step: Step
+        let previous: Data
+        let revision: UInt64
+
+        fileprivate init(_ binding: LaunchBinding, _ stamp: Stamp, _ step: Step,
+                         _ previous: Data, _ revision: UInt64) {
+            self.binding = binding
+            self.stamp = stamp
+            self.step = step
+            self.previous = previous
+            self.revision = revision
+        }
+    }
 
     private weak var root: StateRoot?
+    private let binding: LaunchBinding
     private let stamp: Stamp
     private var validate: (@MainActor () -> Bool)?
     private var checking = false
@@ -21,8 +39,9 @@ final class FirstFrame {
     private var drewButton = false
     private var next: Step? = .mounted
 
-    init(_ root: StateRoot, _ stamp: Stamp, validate: @escaping @MainActor () -> Bool) {
+    init(_ root: StateRoot, _ binding: LaunchBinding, _ stamp: Stamp, validate: @escaping @MainActor () -> Bool) {
         self.root = root
+        self.binding = binding
         self.stamp = stamp
         self.validate = validate
     }
@@ -45,9 +64,11 @@ final class FirstFrame {
         return true
     }
 
-    func take(_ step: Step) -> Stamp? {
+    /// 观察前固定受信上一份记录。异步持久化不得把旧信号贴到更新后的修订上。
+    func take(_ step: Step, previous: Data, revision: UInt64) -> Observation? {
         guard !painting, !checking else { cancel(); return nil }
-        guard step == next, current(), let root else { return nil }
+        guard step == next, revision != 0, !previous.isEmpty, previous.count <= NOWUI_MAX_BYTES,
+              binding.matches(stamp), current(), let root else { return nil }
         next = nil
         switch step {
         case .mounted:
@@ -69,7 +90,7 @@ final class FirstFrame {
         case .afterFrame:
             cancel()
         }
-        return stamp
+        return Observation(binding, stamp, step, previous, revision)
     }
 
     fileprivate func drawn(_ view: NSView, _ dirty: NSRect) {

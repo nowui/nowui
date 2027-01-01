@@ -168,3 +168,40 @@ fn restart_requires_health_and_fresh_evidence() {
     );
     assert!(state.quarantine().is_empty());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn observation_matches_only_one_step_of_the_original_launch() {
+    let state = probe();
+    let mut next = state.advance().unwrap();
+    next.record.phase = Phase::Waiting(Signal::FirstFrame);
+    let bytes = next.encode().unwrap();
+    assert!(
+        state
+            .matches_health(BOOT, Signal::RootMounted, &bytes)
+            .unwrap()
+    );
+    assert_eq!(
+        state.matches_health(BOOT, Signal::FirstFrame, &bytes),
+        Err(Error::Phase)
+    );
+    let other = Launch {
+        window: NonZeroU64::MIN,
+        ..BOOT
+    };
+    assert_eq!(
+        state.matches_health(other, Signal::RootMounted, &bytes),
+        Err(Error::Stale)
+    );
+    // 同一步不能夹带受理、暂存或其他状态变动，也不能代替宿主授权。
+    next.record.phase = Phase::Healthy;
+    assert!(
+        !state
+            .matches_health(BOOT, Signal::RootMounted, &next.encode().unwrap())
+            .unwrap()
+    );
+    assert_eq!(
+        state.health(BOOT, Signal::RootMounted, &Missing),
+        Err(Error::Denied(Refusal::Unknown))
+    );
+}

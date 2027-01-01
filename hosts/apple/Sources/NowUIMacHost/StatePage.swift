@@ -87,13 +87,13 @@ final class StatePage: NSObject {
               button.isEnabled == enabled, handle != nil else { throw TextFailure.invalid }
     }
 
-    private func observe(_ candidate: StateRoot, _ installation: TextInstallation,
+    private func observe(_ candidate: StateRoot, _ binding: LaunchBinding,
                          _ frame: NowuiStateFrame, _ data: [UInt8]) {
-        let stamp = FirstFrame.Stamp(installation: installation, window: frame.target.window,
+        let stamp = FirstFrame.Stamp(installation: binding.installation, window: frame.target.window,
             windowGeneration: frame.target.generation, display: frame.display, mount: frame.mount,
             environment: frame.environment, revision: frame.revision)
         let bytes = Array(data.prefix(Int(frame.title.offset + frame.title.length)))
-        let watch = FirstFrame(candidate, stamp) { [weak self, weak candidate, weak window] in
+        let watch = FirstFrame(candidate, binding, stamp) { [weak self, weak candidate, weak window] in
             guard let self, !rendering, let candidate, let window,
                   handle != nil, (try? environmentID()) == stamp.environment,
                   root === candidate, self.window === window,
@@ -113,7 +113,7 @@ final class StatePage: NSObject {
         candidate.needsDisplay = true
     }
 
-    func render(click: Bool = false, observe installation: TextInstallation? = nil) throws {
+    func render(click: Bool = false, observe binding: LaunchBinding? = nil) throws {
         guard !rendering, !click || firstFrame == nil, let window,
               let original = window.contentView, let page = handle else {
             throw TextFailure.unavailable
@@ -181,8 +181,8 @@ final class StatePage: NSObject {
                 try verify(candidate)
                 try candidate.confirm(frame, data: data)
                 try checkButton(candidate.button, enabled: true)
-                if let installation {
-                    observe(candidate, installation, frame, data)
+                if let binding {
+                    observe(candidate, binding, frame, data)
                 }
             }
         } catch {

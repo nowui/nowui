@@ -2,6 +2,8 @@
 //! 两端各有唯一所有者。生产端在堆上固定到消费端结束，队列借用不跨过销毁。
 use super::*;
 mod image;
+#[cfg(target_os = "macos")]
+mod launch;
 mod list;
 mod state;
 mod texts;
