@@ -60,15 +60,18 @@ function gap(reason: string) {
 /** 只核对本次装配的写入口和装载快照。报告不包含一次请求前后的集合版本。 */
 function collectionEvidence(raw: unknown, locks: readonly LockScope[], declared: ReadonlyMap<string, LockScope>,
   models: ReadonlyMap<string, Model>, read?: Request["collection"]) {
-  if (raw === undefined) return read ? gap("collection-evidence-missing") : undefined
+  if (raw === undefined) {
+    if (read || locks.some(lock => lock.memberFieldId)) return gap("collection-evidence-missing")
+    return
+  }
   if (!declared.size) return gap("collection-role-mismatch")
   if (!read && !locks.length) return
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return gap("invalid-collection-evidence")
   const data = record(raw)
   const fields = ["moduleId", "modelId", "foreignKeyId", "parentModelId", "parentKeyId",
-    "operationIds", "newWritesProtected", "existingScopesValidated", "differences"]
+    "operationIds", "newWritesProtected", "existingScopesValidated", "differences", "save"]
   if (Object.keys(data).some(key => !fields.includes(key))) return gap("invalid-collection-evidence")
-  // deleteLockScope 已核对每个实际写点均为同一角色的带锁删除。单根查询也须核对其余根。
+  // 同一根保存的两处写点共用一份批准。单根查询也须核对该角色的其余入口。
   const writers = [...declared.values()].filter(lock => lock.modelId === data.modelId)
   const role = writers[0]
   if (!role) return gap("collection-role-mismatch")
@@ -86,11 +89,23 @@ function collectionEvidence(raw: unknown, locks: readonly LockScope[], declared:
   if (!Array.isArray(operationIds) || operationIds.length !== writers.length) return gap("collection-writers-mismatch")
   const ids = new Set(operationIds)
   if (writers.some(lock => !ids.has(lock.operationId))) return gap("collection-writers-mismatch")
+  const saves = writers.filter(lock => lock.memberFieldId)
+  const selected = saves[0]
+  if (selected && data.save === undefined) return gap("collection-save-missing")
+  if (data.save !== undefined) {
+    if (!selected || saves.length !== 1 || !data.save || typeof data.save !== "object" || Array.isArray(data.save)) {
+      return gap("collection-save-mismatch")
+    }
+    const save = record(data.save)
+    if (Object.keys(save).length !== 3 || save.operationId !== selected.operationId ||
+      save.lockId !== selected.lockId || save.memberFieldId !== selected.memberFieldId) return gap("collection-save-mismatch")
+  }
   if (typeof newWritesProtected !== "boolean" || typeof existingScopesValidated !== "boolean" ||
     !Array.isArray(differences) || !differences.every((value): value is string => typeof value === "string" && !!value.trim())) {
     return gap("invalid-collection-evidence")
   }
   return { moduleId, modelId, foreignKeyId, parentModelId, parentKeyId,
+    ...(selected && { save: { operationId: selected.operationId, lockId: selected.lockId, memberFieldId: selected.memberFieldId } }),
     operationIds: writers.map(lock => lock.operationId), newWritesProtected, existingScopesValidated, differences }
 }
 
@@ -109,7 +124,7 @@ export function protection(
 
   const pending = new Map(dependencies.map(model => [model.origin.id, model]))
   const lockGap = lockApprovalGap(declaredLocks, report.deleteLocks)
-  const deleteLocks: LockScope[] = []
+  const selectedLocks: LockScope[] = []
   // 报告须覆盖全部根声明。字段反查只展示该角色，并核实外键和父主键两侧的结构。
   if (!lockGap && request) {
     for (const lock of declaredLocks.values()) {
@@ -122,12 +137,13 @@ export function protection(
         if (!other) return gap("model-not-verified")
         pending.set(other.origin.id, other)
       } else if (request.operationId !== lock.operationId) continue
-      deleteLocks.push(lock)
+      selectedLocks.push(lock)
     }
   }
+  const deleteLocks = selectedLocks.filter(lock => !lock.memberFieldId)
   const read = request && "collection" in request ? request : undefined
   const collection = lockGap ? undefined
-    : collectionEvidence(report.collectionVersion, deleteLocks, declaredLocks, pending, read?.collection)
+    : collectionEvidence(report.collectionVersion, selectedLocks, declaredLocks, pending, read?.collection)
   const models = []
   const seen = new Set<string>()
   let missingUnique = false

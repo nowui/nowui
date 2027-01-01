@@ -35,7 +35,7 @@ export function systemFields(owner: Declaration, fields: ReadonlyMap<string, Fie
 
 export interface SystemWrite {
   field: FieldOrigin
-  stage: "insertParent" | "insertChild" | "update"
+  stage: "insertParent" | "insertChild" | "insert" | "update"
   execute: SourceSpan
   branchIndex?: number
 }

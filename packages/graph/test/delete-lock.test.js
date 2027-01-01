@@ -366,3 +366,29 @@ test("缺失的锁证据不能由行数补齐，资源组和绑定矛盾时拒�
   assert.equal(inspect([check]).item.lock.checkMatched, false)
   assert.equal(inspect([check, acquire]).reason, "lock-check-incomplete")
 })
+
+test("整组保存按根和目标成员列独立核准，不借用同锁的删除批准", () => {
+  const locks = deleteLockScope(selectedWrites([command]))
+  const direct = locks.get("op")
+  const save = { operationId: "save", lockId: direct.lockId, memberFieldId: "link/right" }
+  locks.set("save", { ...direct, ...save })
+  const version = {
+    moduleId: "module", modelId: "link", foreignKeyId: "link/left", parentModelId: "parent", parentKeyId: "parent/id",
+    operationIds: ["op", "save"], newWritesProtected: true, existingScopesValidated: true, differences: [], save,
+  }
+  const inspect = (collectionVersion, deleteLocks = [direct]) =>
+    inspectReport(locks, { modelId: "link" }, { collectionVersion, deleteLocks })
+  const snapshot = inspect(version)
+  assert.equal(snapshot.admission, "snapshot-only")
+  assert.deepEqual(snapshot.deleteLocks, [direct])
+  assert.deepEqual(snapshot.collectionVersion.save, save)
+  assert.equal(inspect(undefined).reason, "collection-evidence-missing")
+  assert.equal(inspect({ ...version, save: undefined }).reason, "collection-save-missing")
+  assert.equal(inspect({ ...version, operationIds: ["op", "save", "save"] }).reason, "collection-writers-mismatch")
+  for (const wrong of [null, { ...save, memberFieldId: "link/left" }, { ...save, operationId: "op" }, { ...save, lockId: "other" }]) {
+    assert.equal(inspect({ ...version, save: wrong }).reason, "collection-save-mismatch")
+  }
+  assert.equal(inspect(version, [direct, save]).reason, "lock-approval-mismatch")
+  locks.delete("op")
+  assert.deepEqual(inspect({ ...version, operationIds: ["save"] }, []).collectionVersion.save, save)
+})

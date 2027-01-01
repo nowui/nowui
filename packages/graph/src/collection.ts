@@ -4,22 +4,22 @@ import { count, location, publicName, record } from "./evidence.js"
 import { directField } from "./grouped.js"
 import { addDistinctSpan, inside } from "./keys.js"
 import { ordered, spanKey } from "./locations.js"
-import type { ApiUse, FieldOrigin, OperationOrigin, model } from "./operation.js"
+import type { ApiUse, FieldOrigin, OperationOrigin, model, operation } from "./operation.js"
 
 type Model = ReturnType<typeof model>
 
-function fields(raw: unknown, names: string[]) {
+export function fields(raw: unknown, names: string[]) {
   const data = record(raw)
-  if (Object.keys(data).some(name => !names.includes(name))) throw new Error("整组读取包含未支持的设置")
+  if (Object.keys(data).some(name => !names.includes(name))) throw new Error("整组操作包含未支持的设置")
   return data
 }
 
-function name(value: unknown) {
-  if (value === "__proto__") throw new Error("整组读取不能使用保留名称")
+export function name(value: unknown) {
+  if (value === "__proto__") throw new Error("整组操作不能使用保留名称")
   return publicName(value)
 }
 
-function projection(raw: unknown, owner: Model, path: string, resultName: string, role: "read" | "collectionVersion") {
+export function projection(raw: unknown, owner: Model, path: string, role: "read" | "collectionVersion" = "read") {
   const value = fields(raw, ["name", "field", "span"])
   const use = directField(value.field, owner, path, role)
   const span = location(value.span)
@@ -28,7 +28,7 @@ function projection(raw: unknown, owner: Model, path: string, resultName: string
   const validEnd = role === "collectionVersion" ? reference.end < span.end : reference.end === span.end
   if (reference.start === span.start || !validEnd) throw new Error("整组读取的原列位置与响应属性的写法不符")
   if (role === "read") use.permission = role
-  return { ...use, output: name(value.name), resultName, span, reference }
+  return { ...use, name: name(value.name), span, reference }
 }
 
 function match(raw: unknown, field: FieldOrigin, path: string) {
@@ -46,16 +46,13 @@ function match(raw: unknown, field: FieldOrigin, path: string) {
 }
 
 /** 父键划定范围。集合版本指向范围外键，不能用父行版本或同表另一侧外键代替。 */
-export function collectionQuery(action: Record<string, unknown>, origin: OperationOrigin, parent: Model, child: Model) {
-  fields(action, ["kind", "scope", "scopeSpan", "key", "version", "parent", "one", "onMissing", "items", "itemsSpan",
-    "itemsBindingSpan", "resultSpan", "member", "filter", "orderBy", "groupSpan", "maxItems"])
-  const scope = name(action.scope)
-  const items = name(action.items)
+export function collectionSource(action: Record<string, unknown>, origin: OperationOrigin, parent: Model, child: Model) {
   const maxItems = count(action.maxItems)
-  const key = projection(action.key, parent, "action.key", scope, "read")
-  const version = projection(action.version, child, "action.version", scope, "collectionVersion")
-  const member = projection(action.member, child, "action.member", items, "read")
-  if (scope === items || key.output === version.output || maxItems < 1 || maxItems > 100) {
+  const key = projection(action.key, parent, "action.key")
+  const version = projection(action.version, child, "action.version", "collectionVersion")
+  const member = projection(action.member, child, "action.member")
+  if (!ordered(key.span, version.span)) throw new Error("整组范围声明须依次提供父主键和集合版本")
+  if (key.name === version.name || maxItems < 1 || maxItems > 100) {
     throw new Error("整组读取的同级名称不能重复，成员上限须为 1 至 100")
   }
   if (parent === child || parent.origin.moduleId !== origin.moduleId || child.origin.moduleId !== origin.moduleId ||
@@ -80,25 +77,9 @@ export function collectionQuery(action: Record<string, unknown>, origin: Operati
   const term = fields(action.orderBy, ["field", "direction", "span"])
   const sort = directField(term.field, child, "action.orderBy", "order")
   if (sort.field !== member.field || term.direction !== "asc") throw new Error("整组读取须按成员原列升序排列")
-  const order: ApiUse = { ...sort, permission: "order", direction: "asc", span: location(term.span) }
+  const order = { ...sort, permission: "order" as const, direction: "asc", span: location(term.span), reference: sort.span }
 
   const one = location(action.one)
-  const onMissing = missingResult(action.onMissing)
-  const itemsBindingSpan = location(action.itemsBindingSpan)
-  const scopeSpan = location(action.scopeSpan)
-  const resultSpan = location(action.resultSpan)
-  const itemsSpan = location(action.itemsSpan)
-  if (!ordered(origin.span, onMissing.declarationSpan, onMissing.bindingSpan, lookup.span, one, onMissing.testSpan,
-    onMissing.failSpan, itemsBindingSpan, filter.span, order.span, sort.span, origin.execute, scopeSpan, resultSpan)) {
-    throw new Error("整组读取须按父行、判空、成员查询和返回的顺序定位")
-  }
-  const declarations: SourceSpan[] = []
-  for (const site of [lookup.input.sourceSpan, key.span, version.span, member.span, onMissing.responseSpan, itemsSpan, group.span]) {
-    if (!ordered(site) || site.file === origin.span.file && site.end > origin.span.start) {
-      throw new Error("整组读取的同文件声明须先于本次操作")
-    }
-    addDistinctSpan(declarations, site)
-  }
   const relation = {
     moduleId: child.origin.moduleId, modelId: child.origin.id, foreignKeyId: version.field.id,
     parentModelId: parent.origin.id, parentKeyId: key.field.id,
@@ -112,9 +93,61 @@ export function collectionQuery(action: Record<string, unknown>, origin: Operati
     join: [parentKeyId, foreignKeyId], order: [member.field.id],
     create: [modelId], delete: [modelId], write: [foreignKeyId, member.field.id],
   }
+  return { key, version, member, lookup, filter, order, one, relation, group, requirements, maxItems }
+}
+
+export function checkDeclarations(origin: OperationOrigin, sites: SourceSpan[]) {
+  const declarations: SourceSpan[] = []
+  for (const site of sites) {
+    if (!ordered(site) || site.file === origin.span.file && site.end > origin.span.start) {
+      throw new Error("整组操作的同文件声明须先于本次操作")
+    }
+    addDistinctSpan(declarations, site)
+  }
+}
+
+/** 只有同时装配同一角色的读写时才比较容量，不能用截断读取提交整组。 */
+export function checkCollectionCapacities(entries: Iterable<ReturnType<typeof operation>>) {
+  const scopes = new Map<string, { read: boolean; save: boolean; limits: Set<number> }>()
+  for (const entry of entries) {
+    const source = "collection" in entry ? entry.collection : "save" in entry ? entry.save : undefined
+    if (!source) continue
+    const { moduleId, parentKeyId, foreignKeyId } = source.relation
+    const key = [moduleId, parentKeyId, foreignKeyId].join("/")
+    const scope = scopes.get(key) ?? { read: false, save: false, limits: new Set<number>() }
+    scope.read ||= "collection" in entry
+    scope.save ||= "save" in entry
+    scope.limits.add(source.maxItems)
+    if (scope.read && scope.save && scope.limits.size > 1) throw new Error("同一集合的整组读取与保存容量不一致")
+    scopes.set(key, scope)
+  }
+}
+
+export function collectionQuery(action: Record<string, unknown>, origin: OperationOrigin, parent: Model, child: Model) {
+  fields(action, ["kind", "scope", "scopeSpan", "key", "version", "parent", "one", "onMissing", "items", "itemsSpan",
+    "itemsBindingSpan", "resultSpan", "member", "filter", "orderBy", "groupSpan", "maxItems"])
+  const scope = name(action.scope)
+  const items = name(action.items)
+  if (scope === items) throw new Error("整组读取的范围和成员名称不能重复")
+  const { key, version, member, lookup, filter, order, one, relation, group, requirements, maxItems } =
+    collectionSource(action, origin, parent, child)
+  const onMissing = missingResult(action.onMissing)
+  const itemsBindingSpan = location(action.itemsBindingSpan)
+  const scopeSpan = location(action.scopeSpan)
+  const resultSpan = location(action.resultSpan)
+  const itemsSpan = location(action.itemsSpan)
+  if (!ordered(origin.span, onMissing.declarationSpan, onMissing.bindingSpan, lookup.span, one, onMissing.testSpan,
+    onMissing.failSpan, itemsBindingSpan, filter.span, order.span, order.reference, origin.execute, scopeSpan, resultSpan)) {
+    throw new Error("整组读取须按父行、判空、成员查询和返回的顺序定位")
+  }
+  checkDeclarations(origin, [lookup.input.sourceSpan, key.span, version.span, member.span, onMissing.responseSpan,
+    itemsSpan, group.span])
   const collection = {
     relation, group, requirements, scope, scopeSpan, one, onMissing, items, itemsSpan, itemsBindingSpan, resultSpan, maxItems,
   }
-  const uses: ApiUse[] = [key, version, lookup, member, filter, order]
+  function output({ name, ...use }: typeof key, resultName: string): ApiUse {
+    return { ...use, output: name, resultName }
+  }
+  const uses: ApiUse[] = [output(key, scope), output(version, scope), lookup, output(member, items), filter, order]
   return { collection, uses }
 }

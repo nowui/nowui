@@ -10,7 +10,7 @@ export interface WriteSite {
   role: "writeTarget"
   operation: OperationOrigin
   model: OperationOrigin["model"]
-  stage: "insertParent" | "insertChild" | "update" | "delete"
+  stage: "insertParent" | "insertChild" | "insert" | "update" | "delete"
   span: SourceSpan
   execute: SourceSpan
   branch?: VariantBranch
@@ -28,6 +28,11 @@ export function selectedWrites(operations: Iterable<Operation>) {
       const { parent, child } = entry.creation
       sites.push({ ...root, stage: "insertParent", model: parent.model, span: parent.span, execute: parent.execute })
       sites.push({ ...root, stage: "insertChild", model: child.model, span: child.span, execute: child.execute })
+    } else if ("save" in entry) {
+      for (const stage of ["delete", "insert"] as const) {
+        const { span, execute } = entry.save[stage]
+        sites.push({ ...root, stage, model: origin.model, span, execute, lock: entry.lock })
+      }
     } else if (variant) {
       for (const branch of variant.branches) {
         sites.push({ ...root, stage: "update", model: origin.model, span: branch.batch.span, execute: branch.execute, branch })

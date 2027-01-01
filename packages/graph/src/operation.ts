@@ -3,6 +3,7 @@ import { serviceCalls, type ServiceCall } from "./assembly.js"
 import { count, flag, list, location, publicName, record, text } from "./evidence.js"
 import { missingResult } from "./error-codes.js"
 import { collectionQuery } from "./collection.js"
+import { collectionSave } from "./collection-save.js"
 import { aggregateQuery, childScope, grouped, totalQuery } from "./grouped.js"
 import { creation } from "./creation.js"
 import { batchCommand, deleteLock, updatePrecondition, variantCommand } from "./command.js"
@@ -38,9 +39,11 @@ export interface EnumValue {
   span: SourceSpan
 }
 
+export type Lock = ReturnType<typeof deleteLock> | ReturnType<typeof collectionSave>["lock"]
+
 export type FieldSite =
   | { role: "use"; operation: OperationOrigin; use: ApiUse }
-  | { role: "lockCandidate"; operation: OperationOrigin; lock: ReturnType<typeof deleteLock>; service?: ServiceCall }
+  | { role: "lockCandidate"; operation: OperationOrigin; lock: Lock; service?: ServiceCall }
   | { role: "systemWrite"; operation: OperationOrigin; write: SystemWrite }
 
 interface FieldDetails {
@@ -76,7 +79,7 @@ function fieldDetails(field: FieldOrigin, raw: unknown): FieldDetails {
 export interface OperationOrigin extends Declaration {
   moduleId: string
   kind: "query" | "boundedQuery" | "groupedQuery" | "aggregateQuery" | "totalQuery" | "collectionQuery"
-    | "command" | "variantCommand" | "create" | "delete"
+    | "command" | "variantCommand" | "create" | "delete" | "collectionSave"
   model: Declaration & { moduleId: string; table: string }
   execute: SourceSpan
 }
@@ -89,6 +92,9 @@ export interface ApiUse {
   span: SourceSpan
   field: FieldOrigin
   reference?: SourceSpan
+  /** 事务内的读取及引用不属于请求字段或公开结果。 */
+  localName?: string
+  localSource?: { path: string; span: SourceSpan }
   join?: {
     from: FieldOrigin
     to: FieldOrigin
@@ -322,12 +328,12 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   const kind = action.kind
   const service = calls.at(-1)?.declaration
   if (kind !== "query" && kind !== "boundedQuery" && kind !== "groupedQuery" && kind !== "aggregateQuery" &&
-    kind !== "totalQuery" && kind !== "collectionQuery" && kind !== "command" &&
+    kind !== "totalQuery" && kind !== "collectionQuery" && kind !== "collectionSave" && kind !== "command" &&
     kind !== "variantCommand" && kind !== "create" && kind !== "delete") {
     throw new Error("无法解释此操作种类")
   }
-  if (kind !== "delete" && (action.lock !== undefined || calls.some(call => call.lock))) {
-    throw new Error("参数锁仅支持集合删除")
+  if (kind !== "delete" && kind !== "collectionSave" && (action.lock !== undefined || calls.some(call => call.lock))) {
+    throw new Error("参数锁仅支持集合删除和整组保存")
   }
   if (kind === "delete" && service && (calls.length !== 1 || !calls[0]?.lock || !action.lock)) {
     throw new Error("服务删除须由根操作一次同步传入已锁资源")
@@ -346,7 +352,8 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   }
   const variant = kind === "variantCommand" ? variantCommand(action, models) : undefined
   const modelName = variant?.modelName ?? text(kind === "create" ? record(action.parent).model
-    : kind === "collectionQuery" ? record(record(action.key).field).model : action.model)
+    : kind === "collectionQuery" ? record(record(action.key).field).model
+    : kind === "collectionSave" ? record(record(action.version).field).model : action.model)
   const base = required(models.get(modelName))
   const origin: OperationOrigin = {
     ...declaration(value), moduleId: text(value.moduleId), kind, model: base.origin, execute: location(value.execute),
@@ -355,6 +362,11 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     if (service) throw new Error("整组读取须由根操作直接执行")
     const child = required(models.get(text(record(record(action.version).field).model)))
     return { origin, ...collectionQuery(action, origin, base, child) }
+  }
+  if (kind === "collectionSave") {
+    if (service) throw new Error("整组保存须由根操作直接执行")
+    const parent = required(models.get(text(record(record(action.key).field).model)))
+    return { origin, ...collectionSave(action, origin, parent, base) }
   }
   if (kind === "create") {
     const child = required(models.get(text(record(action.child).model)))
