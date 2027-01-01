@@ -214,25 +214,29 @@ const numericKey = <Table items={rows} rowKey="rank" columns={[{ colKey: "label"
 const noColumns = <Table items={rows} rowKey="id" columns={[]} />
 type Branch = { id: string, label: string, nodes: readonly Branch[] }
 declare const roots: readonly Branch[]
-const tree = <Tree items={roots} rowKey="id" childrenKey="nodes">{row => {
+const tree = <Tree items={roots} rowKey="id" childrenKey="nodes" accessibilityLabel={title}>{row => {
   // @ts-expect-error 原行只读
   row.id = title
   return <Text>{row.label.toUpperCase()}</Text>
 }}</Tree>
+// @ts-expect-error 每行正文不能代替整棵树的名称
+const unnamedTree = <Tree items={roots} rowKey="id" childrenKey="nodes">{row => <Text>{row.label}</Text>}</Tree>
+// @ts-expect-error 必须提供字符串名称
+const undefinedName = <Tree items={roots} rowKey="id" childrenKey="nodes" accessibilityLabel={undefined}>{row => caption}</Tree>
 const leaf = { id: "a", nodes: [] }
 const branches = [leaf, { id: "b", nodes: [{ id: "c", nodes: [] }] }]
-const nestedTree = <Tree items={branches} rowKey="id" childrenKey="nodes">{row => <Text>{row.id}</Text>}</Tree>
+const nestedTree = <Tree items={branches} rowKey="id" childrenKey="nodes" accessibilityLabel="层级">{row => <Text>{row.id}</Text>}</Tree>
 // @ts-expect-error 第一行空分支不能掩盖后续子项缺键
-const missingKey = <Tree items={[leaf, { id: "b", nodes: [{ nodes: [] }] }]} rowKey="id" childrenKey="nodes">{row => caption}</Tree>
+const missingKey = <Tree items={[leaf, { id: "b", nodes: [{ nodes: [] }] }]} rowKey="id" childrenKey="nodes" accessibilityLabel={title}>{row => caption}</Tree>
 // @ts-expect-error 子项行键不能混入数字
-const mixedKeys = <Tree items={[leaf, { id: "b", nodes: [leaf, { id: 1, nodes: [] }] }]} rowKey="id" childrenKey="nodes">{row => caption}</Tree>
+const mixedKeys = <Tree items={[leaf, { id: "b", nodes: [leaf, { id: 1, nodes: [] }] }]} rowKey="id" childrenKey="nodes" accessibilityLabel={title}>{row => caption}</Tree>
 declare const unchecked: readonly { id: string, nodes: any[] }[]
 // @ts-expect-error 不能由未约束的子项推断出同类行
-const unknownChildren = <Tree items={unchecked} rowKey="id" childrenKey="nodes">{row => caption}</Tree>
+const unknownChildren = <Tree items={unchecked} rowKey="id" childrenKey="nodes" accessibilityLabel={title}>{row => caption}</Tree>
 // @ts-expect-error 文字字段不是子数组
-const wrongBranch = <Tree items={roots} rowKey="id" childrenKey="label">{row => caption}</Tree>
+const wrongBranch = <Tree items={roots} rowKey="id" childrenKey="label" accessibilityLabel={title}>{row => caption}</Tree>
 // @ts-expect-error 行函数只接当前行
-const withIndex = <Tree items={roots} rowKey="id" childrenKey="nodes">{(row, index?: number) => caption}</Tree>
+const withIndex = <Tree items={roots} rowKey="id" childrenKey="nodes" accessibilityLabel={title}>{(row, index?: number) => caption}</Tree>
 ` : `
 // @ts-expect-error 表格仅由 Web 根导出
 import { Table } from "@nowui/app"
