@@ -5,6 +5,17 @@ use super::{
 };
 use std::time::SystemTime;
 
+// 驱动将 TIMESTAMPTZ 截到微秒，不能把保留期静默缩短。
+fn validate_retention(until: SystemTime) -> Result<()> {
+    let distance = until
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_else(|e| e.duration());
+    if !distance.subsec_nanos().is_multiple_of(1000) || distance.as_micros() > i64::MAX as u128 {
+        return Err(Error::Input);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Uploading,
@@ -82,6 +93,7 @@ impl<A: Authority> FileHandle<A> {
         retain_until: SystemTime,
         stop: Instant,
     ) -> Result<()> {
+        validate_retention(retain_until)?;
         let g = self
             .transfer
             .guard(proof, Action::Register(retain_until), stop);
@@ -351,5 +363,17 @@ fn pending_deletion_cannot_restart_or_publish() {
     for s in [State::Removing, State::Removed] {
         assert!(transition(s, Action::Reclaim).is_err());
         assert!(transition(s, Action::Confirm).is_err());
+    }
+}
+
+#[test]
+fn retention_has_no_fractional_microseconds() {
+    use std::time::Duration;
+    let epoch = SystemTime::UNIX_EPOCH;
+    for ns in [0, 1, 999, 1000, 1001, 999_999_000, 999_999_999] {
+        let delta = Duration::from_nanos(ns);
+        for when in [epoch + delta, epoch - delta] {
+            assert_eq!(validate_retention(when).is_ok(), ns % 1000 == 0);
+        }
     }
 }
