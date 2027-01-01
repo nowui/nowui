@@ -539,6 +539,7 @@ version = "0.0.1"
 name = "nowui-compiler"
 version = "0.0.1"
 dependencies = [
+ "nowui-client",
  "nowui-ir",
  "serde",
  "serde_json",
