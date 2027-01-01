@@ -101,6 +101,29 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         return { [weak root] in root?.stop() }
     }
 
+    /// 每窗按实际像素预留位图与绘制暂存。reserve 返回本次预留的唯一归还动作。
+    /// 安装或环境失效时，宿主须同步撤销 current 并调用本次挂载返回的停止动作。
+    public func mountImage(manifest: [UInt8], page: [UInt8],
+                           current: @escaping @MainActor () -> ImageInstallation?,
+                           reserve: @MainActor (Int) -> (@MainActor () -> Void)?) throws -> @MainActor () -> Void {
+        let root: ImageRoot = try mountStatic { approved, original, lifetime in
+            guard let image = current(), original() == approved else { throw TextFailure.unavailable }
+            try image.check(current: approved, manifest: manifest, page: page)
+            let valid: @MainActor () -> Bool = { [weak self] in
+                guard let self, !self.closed, self.installation() == approved else { return false }
+                return current() === image && !self.closed
+            }
+            // Rust 已经核过两项之和不超过本次 Int 范围内的峰值额度。
+            let bytes = (image.rowBytes + 4 * image.pixelWidth) * image.pixelHeight
+            guard valid(), let window = controller.window,
+                  window.convertToBacking(NSRect(x: 0, y: 0, width: image.width, height: image.height)).size
+                    == NSSize(width: image.pixelWidth, height: image.pixelHeight),
+                  let release = reserve(bytes) else { throw TextFailure.unavailable }
+            return try ImageRoot(host: self, approval: image, lifetime: lifetime, current: valid, release: release)
+        }
+        return { [weak root] in root?.stop() }
+    }
+
     private func mountStatic<Root: NSView>(
         _ make: (TextInstallation, @MainActor () -> TextInstallation?, ControlLifetime) throws -> Root
     ) throws -> Root {
@@ -118,21 +141,30 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard let approved = current(original) else { throw TextFailure.unavailable }
         let root = try make(approved, { current(original) }, lifetime)
         guard current(original) == approved else { throw TextFailure.unavailable }
-        // 换根会触发窗口回调。新内容在最后一次核准前保持隐藏。
-        root.isHidden = true
-        window.contentView = root
-        guard current(root) == approved, root.window === window else {
+        // 换根和切换可见性都可能同步触发宿主回调。先隐藏，复核通过才展示。
+        let items = menu.items
+        func ready() -> Bool {
+            current(root) == approved && (root as? ImageRoot)?.ready != false
+                && !closed && window.contentView === root && root.window === window
+        }
+        func withdraw() -> TextFailure {
             (root as? ListRoot)?.stop()
+            (root as? ImageRoot)?.stop()
             if !closed, window.contentView === root {
                 // 安装资格已经不明，不能重新展示此前安装的页面。
                 window.contentView = original === editor ? original : nil
+                if !closed, let editor, window.contentView === editor { menu.items = items }
             }
-            throw TextFailure.unavailable
+            return .unavailable
         }
+        root.isHidden = true
+        window.contentView = root
+        menu.removeAllItems()
+        guard ready() else { throw withdraw() }
+        root.isHidden = false
+        guard ready(), !root.isHidden else { throw withdraw() }
         editor?.delegate = nil
         editor = nil
-        menu.removeAllItems()
-        root.isHidden = false
         return root
     }
 
