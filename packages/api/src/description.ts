@@ -1,8 +1,8 @@
-import type { candidate } from "./candidate.js"
+import type { receiptCandidate } from "./candidate.js"
 import { maxBytes } from "./json.js"
 import type { Batch } from "./submit.js"
 
-type Candidate = ReturnType<typeof candidate>
+type Candidate = Pick<ReturnType<typeof receiptCandidate>, "context" | "operations">
 
 function batch(input: Batch) {
   const changes = input.fields.filter(field => field.optional).map(field => field.name)

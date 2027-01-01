@@ -181,3 +181,59 @@ export function receiptCheck(installed: Installation, host: Reader) {
     }
   }
 }
+
+type Check = ReturnType<typeof receiptCheck>
+type ReceiptHost = Writer & Reader & {
+  context: Context, type: ReceiptType, generation: string, service: ServiceHistory
+  signal: AbortSignal, current: (generation: string) => boolean
+  install: (check: Check) => Check
+}
+
+// 每个包实例仅绑定一次。宿主按实际安装文件和私有批准核实代次，不能把旧实例挂到新代次。
+export function receipts(context: Context, bind: (context: Context, type: ReceiptType) => ReceiptHost,
+  encoders: Encoders = {}) {
+  const roots: { live: () => boolean, attach: () => boolean }[] = []
+  let generation: string | undefined
+  let ready = false
+  let closed = false
+  function operation(command: Update) {
+    if (closed) throw new Error("已完成回执装配")
+    const type = receiptType(context, command)
+    const host = bind(context, type)
+    const { generation: original, signal, service, current } = host
+    if (host.context !== context || host.type !== type || !(signal instanceof AbortSignal) ||
+        typeof original !== "string" || !original || (generation !== undefined && original !== generation) ||
+        !validHistory(service) || typeof host.install !== "function") throw new Error("缺少同版回执装配")
+    generation = original
+    const installed = { context, command, service: Object.freeze({ ...service }) }
+    let valid = true
+    function live() {
+      try {
+        valid = valid && !signal.aborted && host.generation === original && host.signal === signal &&
+          current(original) === true && !signal.aborted
+      } catch {
+        valid = false
+      }
+      return valid
+    }
+    const authorizeCheck: Authority["authorizeCheck"] = (root, ticket) => {
+      if (!ready || !live()) throw new Error()
+      const grant = host.authorizeCheck(root, ticket)
+      return { ticket: grant.ticket, signal: AbortSignal.any([signal, grant.signal]),
+        current: () => live() && grant.current() === true }
+    }
+    const { history, restore, lookup, confirmSeal, authorize, digest, register, submit } = host
+    const check = receiptCheck(installed, { authorizeCheck, history, restore, lookup, ...(confirmSeal && { confirmSeal }) })
+    const update = receiptUpdate(installed, { authorizeCheck, history, authorize, digest, register, submit }, encoders)
+    roots.push({ live, attach: () => host.install(check) === check })
+    return update
+  }
+  function activate() {
+    if (closed) throw new Error("已完成回执装配")
+    closed = true
+    if (!roots.length || !roots.every(root => root.live() && root.attach()) ||
+        !roots.every(root => root.live())) throw new Error("回执核对未完整装配")
+    ready = true
+  }
+  return { operation, activate }
+}
