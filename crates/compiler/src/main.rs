@@ -65,8 +65,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         };
         let plan = read_plan(plan)?;
         let scope = read_scope(scope)?;
-        let candidate =
-            nowui_compiler::candidate::project(&plan, &scope).map_err(Failure::configuration)?;
+        let candidate = nowui_compiler::candidate::project_offline(&plan, &scope)?;
         return write(&candidate);
     }
     if args.first().is_some_and(|command| command == "diff") {
@@ -77,8 +76,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
                     &read_scope(old)?,
                     &read_plan(after)?,
                     &read_scope(new)?,
-                )
-                .map_err(Failure::configuration)?;
+                )?;
                 return write(&result);
             }
             [_, _, _] => nowui_compiler::evolution::Evidence::default(),

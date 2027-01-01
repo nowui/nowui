@@ -1,5 +1,5 @@
 //! 从同一份正式计划裁取候选。批准范围由构建侧提供，不能作为运行时授权。
-use crate::{Diagnostic, diagnostic::error, digest, model::has_current_system_fields};
+use crate::{Diagnostic, Failure, diagnostic::error, digest, model::has_current_system_fields};
 use nowui_ir::{Action, ApiPlan, Operation, OperationGroup, SourceSpan, uuid_v4};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -160,20 +160,13 @@ fn requires_receipt(action: &Action) -> bool {
     )
 }
 
-/// 受信宿主在 read_plan 后对同一份范围先核集合，再用 project 核每项合同。
-/// 整组未批准时不交付。此检查不授予权限，也不证明运行时具备恢复能力。
-pub fn check_scope_groups(plan: &ApiPlan, scope: &Scope) -> Result<(), Box<Diagnostic>> {
+fn check_scope_groups(
+    plan: &ApiPlan,
+    scope: &Scope,
+    approved: &HashMap<&str, &Selection>,
+) -> Result<(), Box<Diagnostic>> {
     let assembly = &plan.assembly;
     let app = &assembly.application.span;
-    check_scope(plan, scope).map_err(|message| error(app, message))?;
-    let approved: HashSet<_> = scope
-        .operations
-        .iter()
-        .map(|s| s.operation_id.as_str())
-        .collect();
-    if approved.len() != scope.operations.len() {
-        return Err(error(app, "批准范围重复列出了同一操作"));
-    }
     let files = crate::diagnostic::source_files(assembly);
     let mut missing = None;
     let mut found = 0;
@@ -184,7 +177,7 @@ pub fn check_scope_groups(plan: &ApiPlan, scope: &Scope) -> Result<(), Box<Diagn
         if !group
             .members
             .iter()
-            .any(|m| approved.contains(m.id.as_str()))
+            .any(|m| approved.contains_key(m.id.as_str()))
         {
             continue;
         }
@@ -197,7 +190,7 @@ pub fn check_scope_groups(plan: &ApiPlan, scope: &Scope) -> Result<(), Box<Diagn
             let target = declared_target(root, declaration)
                 .filter(|_| files.contains(declaration.file.as_str()))
                 .ok_or_else(|| error(&member.span, "无法由所属模块的真实声明核实操作目标"))?;
-            let selected = approved.contains(member.id.as_str());
+            let selected = approved.contains_key(member.id.as_str());
             if selected != (target == scope.target) && (selected || missing.is_none()) {
                 let mut problem = if selected {
                     error(&member.span, "操作的声明目标与批准目标不符")
@@ -223,37 +216,62 @@ pub fn check_scope_groups(plan: &ApiPlan, scope: &Scope) -> Result<(), Box<Diagn
     if let Some(problem) = missing {
         return Err(problem);
     }
-    for op in &plan.operations {
-        if approved.contains(op.id.as_str()) && requires_receipt(&op.action) {
-            return Err(error(&op.span, "回执命令缺少独立核对能力和授权，禁止交付"));
-        }
-    }
     Ok(())
 }
 
-pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>, String> {
+/// 同一份已重读计划和批准范围必须同时满足集合与逐项合同。发布资格由宿主另核。
+pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>, Failure> {
+    let selections = selections(plan, scope)?;
+    check_scope_groups(plan, scope, &selections).map_err(|d| Failure::invalid_plan(plan, *d))?;
+    project_members(plan, scope, selections)
+}
+
+/// 仅用于离线试编与差异核对，允许单独检查集合中的部分操作。
+pub fn project_offline<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>, Failure> {
+    project_members(plan, scope, selections(plan, scope)?)
+}
+
+fn selections<'a>(
+    plan: &ApiPlan,
+    scope: &'a Scope,
+) -> Result<HashMap<&'a str, &'a Selection>, Failure> {
+    let invalid =
+        |message| Failure::invalid_plan(plan, *error(&plan.assembly.application.span, message));
     if plan.requires_protection() {
-        return Err("受保护计划尚不支持客户端候选".into());
+        return Err(invalid("受保护计划尚不支持客户端候选"));
     }
-    check_scope(plan, scope)?;
+    check_scope(plan, scope).map_err(invalid)?;
     for model in &plan.models {
         if !has_current_system_fields(model) {
-            return Err(format!(
-                "{} 的系统字段须在模型末尾依次为 version、createdAt、updatedAt，源码位置须与模型一致",
-                model.name
+            return Err(Failure::invalid_plan(
+                plan,
+                *error(
+                    &model.span,
+                    format!(
+                        "{} 的系统字段须在模型末尾依次为 version、createdAt、updatedAt，源码位置须与模型一致",
+                        model.name
+                    ),
+                ),
             ));
         }
     }
-    let mut selections = HashMap::new();
+    let mut selected = HashMap::new();
     for selection in &scope.operations {
-        if selections
-            .insert(&selection.operation_id, selection)
+        if selected
+            .insert(selection.operation_id.as_str(), selection)
             .is_some()
         {
-            return Err("批准范围重复列出了同一操作".into());
+            return Err(invalid("批准范围重复列出了同一操作"));
         }
     }
+    Ok(selected)
+}
 
+fn project_members<'a>(
+    plan: &'a ApiPlan,
+    scope: &'a Scope,
+    mut selections: HashMap<&str, &'a Selection>,
+) -> Result<Candidate<'a>, Failure> {
     // 依正式计划顺序交付。批准清单调序不改变候选版本。
     let mut operations = Vec::new();
     let mut names = HashSet::from([
@@ -265,58 +283,21 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
         "then",
     ]);
     for op in &plan.operations {
-        let Some(selection) = selections.remove(&op.id) else {
+        let Some(selection) = selections.remove(op.id.as_str()) else {
             continue;
         };
-        if op.access.is_some() {
-            return Err("带访问例外的操作尚不支持客户端候选".into());
-        }
-        check_target(plan, op, &scope.target)?;
-        if !names.insert(&op.name) || !contract::public_name(&op.name) {
-            return Err("公开操作名冲突或不能安全导出".into());
-        }
-        if selection.branches.is_some() && !matches!(op.action, Action::VariantCommand(_)) {
-            return Err("只有互斥命令可以逐支批准输入".into());
-        }
-        if requires_receipt(&op.action) {
-            return Err("回执命令缺少独立核对能力和授权，禁止交付".into());
-        }
-        let command = matches!(
-            op.action,
-            Action::Command(_)
-                | Action::Delete(_)
-                | Action::VariantCommand(_)
-                | Action::CollectionSave(_)
-        );
-        if command && selection.kind != SelectionKind::Command {
-            return Err("命令须在本次批准中显式指定 kind 为 command".into());
-        }
-        if !command && selection.kind == SelectionKind::Command {
-            return Err("命令批准不能用于查询".into());
-        }
-        let operation = match &op.action {
-            Action::BoundedQuery(q) => contract::bounded(plan, op, q, selection)?,
-            Action::CollectionSave(_) => return Err("当前候选不支持整组保存".into()),
-            Action::CollectionQuery(_) => return Err("当前候选不支持整组读取".into()),
-            Action::Query(q) if op.service_calls.is_empty() => {
-                contract::page(plan, op, q, selection)?
-            }
-            Action::GroupedQuery(q) if op.service_calls.is_empty() => {
-                contract::cursor(plan, op, q, selection)?
-            }
-            Action::AggregateQuery(q) if op.service_calls.is_empty() => {
-                contract::totals(plan, op, q, selection)?
-            }
-            Action::TotalQuery(_) => return Err("当前候选不支持无分组总计".into()),
-            Action::Command(update) => contract::update(plan, op, update, selection)?,
-            Action::Delete(delete) => contract::delete(plan, op, delete, selection)?,
-            Action::VariantCommand(variant) => contract::variant(plan, op, variant, selection)?,
-            _ => return Err("当前候选不支持此操作的服务转调".into()),
-        };
+        let operation = project_member(plan, op, &scope.target, selection, &mut names)
+            .map_err(|message| Failure::invalid_plan(plan, *error(&op.span, message)))?;
         operations.push(operation);
     }
     if !selections.is_empty() {
-        return Err("批准范围含未选用或不存在的操作".into());
+        return Err(Failure::invalid_plan(
+            plan,
+            *error(
+                &plan.assembly.application.span,
+                "批准范围含未选用或不存在的操作",
+            ),
+        ));
     }
 
     let mut candidate = Candidate {
@@ -330,6 +311,59 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
         max_response_bytes: 256 * 1024,
         operations,
     };
-    candidate.candidate_id = digest(&candidate)?;
+    candidate.candidate_id = digest(&candidate).map_err(Failure::tool)?;
     Ok(candidate)
+}
+
+fn project_member<'a>(
+    plan: &'a ApiPlan,
+    op: &'a Operation,
+    target: &Target,
+    selection: &'a Selection,
+    names: &mut HashSet<&'a str>,
+) -> Result<Contract<'a>, String> {
+    if op.access.is_some() {
+        return Err("带访问例外的操作尚不支持客户端候选".into());
+    }
+    check_target(plan, op, target)?;
+    if !names.insert(&op.name) || !contract::public_name(&op.name) {
+        return Err("公开操作名冲突或不能安全导出".into());
+    }
+    if selection.branches.is_some() && !matches!(op.action, Action::VariantCommand(_)) {
+        return Err("只有互斥命令可以逐支批准输入".into());
+    }
+    if requires_receipt(&op.action) {
+        return Err("回执命令缺少独立核对能力和授权，禁止交付".into());
+    }
+    let command = matches!(
+        op.action,
+        Action::Command(_)
+            | Action::Delete(_)
+            | Action::VariantCommand(_)
+            | Action::CollectionSave(_)
+    );
+    if command && selection.kind != SelectionKind::Command {
+        return Err("命令须在本次批准中显式指定 kind 为 command".into());
+    }
+    if !command && selection.kind == SelectionKind::Command {
+        return Err("命令批准不能用于查询".into());
+    }
+    let operation = match &op.action {
+        Action::BoundedQuery(q) => contract::bounded(plan, op, q, selection)?,
+        Action::CollectionSave(_) => return Err("当前候选不支持整组保存".into()),
+        Action::CollectionQuery(_) => return Err("当前候选不支持整组读取".into()),
+        Action::Query(q) if op.service_calls.is_empty() => contract::page(plan, op, q, selection)?,
+        Action::GroupedQuery(q) if op.service_calls.is_empty() => {
+            contract::cursor(plan, op, q, selection)?
+        }
+        Action::AggregateQuery(q) if op.service_calls.is_empty() => {
+            contract::totals(plan, op, q, selection)?
+        }
+        Action::TotalQuery(_) => return Err("当前候选不支持无分组总计".into()),
+        Action::Command(update) => contract::update(plan, op, update, selection)?,
+        Action::Delete(delete) => contract::delete(plan, op, delete, selection)?,
+        Action::VariantCommand(variant) => contract::variant(plan, op, variant, selection)?,
+        _ => return Err("当前候选不支持此操作的服务转调".into()),
+    };
+    Ok(operation)
 }

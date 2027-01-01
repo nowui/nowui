@@ -101,10 +101,13 @@ pub fn compare_candidates(
     previous_scope: &Scope,
     next: &ApiPlan,
     next_scope: &Scope,
-) -> Result<Delivery, String> {
-    let old = candidate::project(previous, previous_scope)?;
-    let new = candidate::project(next, next_scope)?;
-    let changes = changes(&approved(previous, &old)?, &approved(next, &new)?);
+) -> Result<Delivery, crate::Failure> {
+    let old = candidate::project_offline(previous, previous_scope)?;
+    let new = candidate::project_offline(next, next_scope)?;
+    let changes = changes(
+        &approved(previous, &old).map_err(crate::Failure::configuration)?,
+        &approved(next, &new).map_err(crate::Failure::configuration)?,
+    );
     let affected = changes
         .iter()
         .flat_map(|change| change.operation_ids.iter().map(String::as_str))
