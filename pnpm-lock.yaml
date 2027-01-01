@@ -182,7 +182,11 @@ importers:
         specifier: workspace:0.0.1
         version: link:../core
 
-  packages/app: {}
+  packages/app:
+    dependencies:
+      '@nowui/core':
+        specifier: workspace:0.0.1
+        version: link:../core
 
   packages/compiler:
     dependencies:
@@ -198,7 +202,11 @@ importers:
         specifier: workspace:*
         version: link:../compiler
 
-  packages/web: {}
+  packages/web:
+    dependencies:
+      '@nowui/core':
+        specifier: workspace:0.0.1
+        version: link:../core
 
 packages:
 
