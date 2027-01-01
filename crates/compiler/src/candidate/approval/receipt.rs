@@ -1,6 +1,6 @@
 //! 只读核对能力跟随原命令，不产生第二个业务操作。以下记录只在受信宿主内传递。
 use super::Approval;
-use crate::candidate::{check_scope_groups, project_members, selections};
+use crate::candidate::{check_scope_groups, project_members, selections, valid_digest};
 use crate::{Failure, read_plan};
 use nowui_ir::{Action, ApiPlan, FieldKind, Operation};
 use std::time::SystemTime;
@@ -45,13 +45,6 @@ pub struct ReceiptHistory {
 }
 
 type Evidence = (ReceiptApproval, ReceiptHistory);
-
-fn valid_digest(id: &str) -> bool {
-    id.len() == 64
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
 
 fn verify(
     check: &ReceiptCheck,
