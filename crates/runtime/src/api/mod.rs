@@ -37,6 +37,8 @@ pub use protection::Report;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 pub use trace::{Outcome, ResultCheck, Trace};
+#[cfg(feature = "security-openssl")]
+pub use write::authorization;
 
 use crate::{BatchExecutor, BatchLimits, Rejection};
 use deadpool_postgres::Pool;

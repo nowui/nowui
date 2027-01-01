@@ -1,3 +1,5 @@
+#[cfg(feature = "security-openssl")]
+pub mod authorization;
 mod collection;
 mod currency;
 mod locked_delete;
@@ -150,6 +152,15 @@ impl<'a> Update<'a> {
         })
     }
 
+    fn check_filters(&self, grant: &Grant) -> Result<()> {
+        allow(&grant.filter, self.model, self.key)?;
+        allow(&grant.filter, self.model, self.version)?;
+        if let Some((column, _)) = self.precondition {
+            allow(&grant.filter, self.model, column)?;
+        }
+        Ok(())
+    }
+
     fn groups<'c>(
         &self,
         cmd: &'c Command,
@@ -158,25 +169,33 @@ impl<'a> Update<'a> {
         trace: &mut Trace,
     ) -> Result<(Groups, Option<Pending<'c>>)> {
         let allowed = grant.keys(self.model)?;
-        allow(&grant.filter, self.model, self.key)?;
-        allow(&grant.filter, self.model, self.version)?;
-        if let Some((column, _)) = self.precondition {
-            allow(&grant.filter, self.model, column)?;
-        }
+        self.check_filters(grant)?;
         // 写入资格不能代替读回。读回只涉及同一组已核权的原主键。
         if cmd.result.is_some() {
             allow(&grant.read, self.model, self.key)?;
             allow(&grant.read, self.model, self.version)?;
             allow(&grant.order, self.model, self.key)?;
         }
+        self.group_changes(cmd, items, trace, |_, key, column| match column {
+            None if allowed.contains(&key) => Ok(()),
+            None => Err(Error::Forbidden),
+            Some(column) => allow(&grant.write, self.model, column),
+        })
+    }
+
+    fn group_changes<'c>(
+        &self,
+        cmd: &'c Command,
+        items: &[&str],
+        trace: &mut Trace,
+        mut authorize: impl FnMut(usize, uuid::Uuid, Option<&Field>) -> Result<()>,
+    ) -> Result<(Groups, Option<Pending<'c>>)> {
         let mut seen = HashSet::new();
         let mut prepare = |index, raw: &str| {
             let input::Object(mut row) = input::object(raw)?;
             let key = input::value(self.key, row.remove(&cmd.key.input).ok_or(Error::Input)?)?;
             let key = input::key(key.as_str().ok_or(Error::Input)?)?;
-            if !allowed.contains(&key) {
-                return Err(Error::Forbidden);
-            }
+            authorize(index, key, None)?;
             if !seen.insert(key) {
                 return Err(Error::Input);
             }
@@ -189,7 +208,7 @@ impl<'a> Update<'a> {
             for (i, assignment) in cmd.set.iter().enumerate() {
                 if let Some(raw) = row.remove(&assignment.input) {
                     let column = self.columns[i];
-                    allow(&grant.write, self.model, column)?;
+                    authorize(index, key, Some(column))?;
                     mask.push(i);
                     values.push(input::request_value(
                         column,

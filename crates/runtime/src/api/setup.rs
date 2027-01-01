@@ -526,10 +526,19 @@ fn validate_system_fields(table: &Model) -> Result<()> {
 }
 
 pub fn validate(plan: &ApiPlan, collection: Option<&super::CollectionVersion>) -> Result<()> {
-    // 此入口只有普通物理列和静态操作授权。不能在建表或建连后才发现缺少受信宿主。
+    // 普通入口只有静态操作授权，例外根只能由独立受信宿主裁决。
+    if plan.has_access_exceptions() {
+        return Err(Error::Plan);
+    }
+    validate_structure(plan, collection)
+}
+
+pub(super) fn validate_structure(
+    plan: &ApiPlan,
+    collection: Option<&super::CollectionVersion>,
+) -> Result<()> {
     if plan.check_protection().is_err()
         || plan.requires_protection()
-        || plan.has_access_exceptions()
         || plan.assembly.invalid_group_span().is_some()
     {
         return Err(Error::Plan);
