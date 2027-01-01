@@ -18,7 +18,7 @@ import { aggregateConsumers, consumers } from "./grouped.js"
 import { groupSet, type KeyGroup } from "./keys.js"
 import { digest, maxRoots, ordered, page, spanKey, type Page } from "./locations.js"
 import { smsReader, type BindSmsAttempt, type SmsScope } from "./sms-attempt.js"
-import { storeReader, type BindStoreObservation } from "./store-observation.js"
+import { storeReader, type BindStoreObservation, type RotationReader, type StoreReader, type StoreScope } from "./store-observation.js"
 import { switchSites } from "./switch.js"
 import { migrationEvidence, switchEvidence, type MigrationEvidence, type SwitchEvidence } from "./migration.js"
 import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type FieldSite,
@@ -644,7 +644,9 @@ export class ApiGraph {
   }
 
   /** 受控存储单独核对同组双根。普通执行、准入和候选均不借用这份观察。 */
-  bindStoreObservation(scope: Omit<PageScope, "access">, bind: BindStoreObservation) {
+  bindStoreObservation(scope: StoreScope & { purpose: "contentRotation" }, bind: BindStoreObservation): RotationReader | undefined
+  bindStoreObservation(scope: StoreScope & { purpose?: never }, bind: BindStoreObservation): StoreReader | undefined
+  bindStoreObservation(scope: StoreScope, bind: BindStoreObservation) {
     if (!this.#sensitive || this.#hasAccessExceptions || this.#authentication.size ||
       this.#models.size !== 1 || this.#operations.size !== 2) return
     const roots = [...this.#operations.values()]

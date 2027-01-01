@@ -1,3 +1,4 @@
+import { contentRotation } from "./content-rotation.js"
 import { count, list, only, record, text } from "./evidence.js"
 import { observeBound, type Observer } from "./observation.js"
 import type { model, operation } from "./operation.js"
@@ -7,7 +8,7 @@ import { checkUpdateLock, connectionUsage, measured, statement } from "./trace.j
 
 type Model = ReturnType<typeof model>
 type Root = ReturnType<typeof operation>
-type StoreScope = Omit<PageScope, "access">
+export type StoreScope = Omit<PageScope, "access"> & { purpose?: "contentRotation" }
 type Ticket = Readonly<StoreScope & {
   moduleId: string
   modelId: string
@@ -19,8 +20,13 @@ type Ticket = Readonly<StoreScope & {
   nullableFieldId: string
 }>
 
-/** 宿主独立核准安装、用途和本次观察资格。只接脱离业务值的原生轨迹。 */
+/** 宿主独立核准安装、用途和本次观察资格。内容轮换只接独立获准的阶段与计数，普通读写只接原生轨迹。 */
 export type BindStoreObservation = (ticket: Ticket) => Observer<Ticket> | undefined
+
+type Observed = ReturnType<NonNullable<ReturnType<typeof storeReader>>>
+type Rotation = ReturnType<typeof contentRotation>
+export type StoreReader = () => Exclude<Observed, NonNullable<Rotation>>
+export type RotationReader = () => Rotation
 
 export function storeReader(scope: StoreScope, applicationId: string, buildId: string, model: Model,
   roots: readonly Root[], bind: BindStoreObservation) {
@@ -46,11 +52,14 @@ export function storeReader(scope: StoreScope, applicationId: string, buildId: s
     columns.some(f => !f.maxLength || f.maxLength > 4096 ||
       !filters.some(u => u.field === f && u.protectedInput && u.input?.optional === f.nullable) ||
       !masked.some(u => u.field === f) || !writes.some(u => u.field === f && u.protectedInput))) return
-  const ticket = Object.freeze({ applicationId, buildId, operationId, domain, environment, targetDigest,
+  const { purpose } = scope
+  if ("purpose" in scope && (purpose !== "contentRotation" || operationId !== write.origin.id)) return
+  const ticket = Object.freeze({ ...(purpose && { purpose }), applicationId, buildId, operationId, domain, environment, targetDigest,
     moduleId: model.origin.moduleId, modelId: model.origin.id, keyId: model.key.id, versionId: version.id,
     readOperationId: read.origin.id, writeOperationId: write.origin.id, uniqueFieldId: required.id, nullableFieldId: nullable.id })
   return observeBound(ticket, bind, ({ trace }) => {
     const data = original(trace)
+    if (purpose === "contentRotation") return contentRotation(data, buildId, operationId)
     only(data, ["traceId", "buildId", "operationId", "verificationStatus", "connection", "outcome", "inputCount",
       "sqlCount", "driverCallCount", "protectionCheckCount", "groupCount", "resultCount", "statements"])
     text(data.traceId)
