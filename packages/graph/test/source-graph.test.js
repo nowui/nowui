@@ -681,3 +681,36 @@ test("状态调用不能借用其他声明、越界初值或重复绑定", () =>
     assert.throws(() => new SourceGraph(facts), /状态调用/)
   }
 })
+
+test("同次已核消费调用按四处原位置反查，失败或局部缺证不发布联合事实", () => {
+  const facts = clientFacts()
+  const { revision, client } = facts
+  const at = (start, end) => ({ file: client.entry.file, start, end })
+  const call = { name: "load", operationId: "00000000-0000-4000-8000-000000000003",
+    span: at(200, 222), requestSpan: at(200, 207), operationSpan: at(208, 212), inputSpan: at(214, 221) }
+  facts.consumer = { revision, status: "checked", calls: [call], installation: {
+    consumerProjectId: client.application.id, declarationSha256: "a".repeat(64), mapSha256: "b".repeat(64),
+    files: [{ name: "index.js", sha256: "c".repeat(64) }],
+  } }
+  const roots = [call.span, call.requestSpan, call.operationSpan, call.inputSpan].map(span => ({ span }))
+  const graph = new SourceGraph(facts)
+  for (const result of graph.query({ revision, roots }).results) {
+    assert.deepEqual(result.bindings.map(b => [b.kind, b.call]), [["clientCall", call]])
+  }
+  for (const edit of [f => delete f.client, f => f.consumer.status = "incomplete",
+    f => f.consumer.revision = "other", f => delete f.consumer.installation.files,
+    f => f.coverage[0].status = "incomplete"]) {
+    const copy = structuredClone(facts)
+    edit(copy)
+    assert.ok(new SourceGraph(copy).query({ revision, roots }).results.every(r => r.kind === "gap"))
+  }
+  for (const edit of [c => c.installation.consumerProjectId = client.packages[1].id,
+    c => c.calls.push(call), c => c.calls[0].inputSpan = call.operationSpan,
+    c => { for (const key of ["span", "requestSpan", "operationSpan", "inputSpan"]) c.calls[0][key].file = "other.ts" }]) {
+    const copy = structuredClone(facts)
+    edit(copy.consumer)
+    assert.throws(() => new SourceGraph(copy))
+  }
+  assert.ok(graph.update(revision, { revision: "failed", declarations: [], references: [] }))
+  assert.ok(graph.query({ revision: "failed", roots }).results.every(r => r.kind === "gap"))
+})

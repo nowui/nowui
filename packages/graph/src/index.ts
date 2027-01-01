@@ -170,7 +170,8 @@ function buildIndex(facts: SourceFacts) {
       const site = declarations.get(spanKey(span))?.[0]
       return site?.kind === "declaration" ? site.declaration : undefined
     },
-    id => byId.get(id)?.references ?? [])
+    id => byId.get(id)?.references ?? [],
+    facts.consumer && [...files.values()].every(part => part.scope.status === "checked") ? facts.consumer : undefined)
   return { revision, byId, declarations, files, pending, client }
 }
 

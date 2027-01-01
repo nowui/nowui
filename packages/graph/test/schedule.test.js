@@ -25,7 +25,7 @@ test("登记与游标同次确认，独立核权查后续任务，历史页不�
     }) }
   } })
   assert.equal(result.transaction, "committed")
-  assert.deepEqual(result.triggered[0], { atMicros: "0", registeredAt: null, firstEffectStartedAt: null, progress: null })
+  assert.deepEqual(result.triggered[0], { atMicros: "0", registeredAt: null, firstStartedAt: null, firstEffectStartedAt: null, progress: null })
   assert.equal(result.triggered[1].progress.remaining, 1)
   assert.equal(view(dispatch).transaction, "unknown")
   const page = view({ ...history, afterMicros: "0", triggered: [registered({ task: 0, atMicros: "60000000" })] })
@@ -82,7 +82,7 @@ test("历史页独立核登记及首段效果语句时间，不授予任务查�
   const [first, second] = history.triggered
   const page = view({ ...history, triggered: [{ ...first, firstEffectStartedAt: "120000007" }, second] })
   assert.deepEqual(page.triggered[0], { atMicros: "0", registeredAt: "120000002",
-    firstEffectStartedAt: "120000007", progress: null })
+    firstStartedAt: null, firstEffectStartedAt: "120000007", progress: null })
   assert.equal(page.transaction, "unknown")
   const claimed = view(history, { worker: (observation, task) => ({
     observation, ...tasks[task], bind: ticket => host(ticket, { total: 1, segment: 1, through: 0,
@@ -96,4 +96,18 @@ test("历史页独立核登记及首段效果语句时间，不授予任务查�
   }
   assert.equal(view({ ...history, triggered: window.triggered }), undefined)
   assert.equal(view({ ...dispatch, triggered: history.triggered }), undefined)
+})
+
+test("首次开始与首段已提交效果独立取证，不以领取或效果反推开始", () => {
+  const [first, second] = history.triggered
+  const page = view({ ...history, triggered: [
+    { ...first, firstStartedAt: "120000003" },
+    { ...second, firstStartedAt: "120000004", firstEffectStartedAt: "120000009" },
+  ] })
+  assert.deepEqual(page.triggered.map(t => [t.firstStartedAt, t.firstEffectStartedAt]),
+    [["120000003", null], ["120000004", "120000009"]])
+  for (const firstStartedAt of ["01", -1, "9223372036854775808", false]) {
+    assert.equal(view({ ...history, triggered: [{ ...first, firstStartedAt }] }), undefined)
+  }
+  assert.equal(view({ ...dispatch, triggered: [{ ...window.triggered[0], firstStartedAt: "0" }] }), undefined)
 })

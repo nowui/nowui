@@ -9,7 +9,7 @@ type Sample = Observation<Ticket>
 /**
  * 宿主核准同一安装范围、计划、原修订、时区规则和查阅资格。只接登记结果或历史页，不接预览。
  * 所有瞬时为非负 Unix 微秒十进制串。task 是当页按真实任务首次出现分配的零起下标。
- * 历史项的 registeredAt、firstEffectStartedAt 来自同一快照的触发记录和首段效果审计。
+ * 历史项按同一快照分别取登记、首次开始和首段已提交效果的语句开始时间。
  * 只有确认触发、任务和游标同事务提交才给 confirm。独立查任务时另核原输入、分片和查阅权。
  */
 export type BindScheduleObservation = (ticket: Ticket) => Observer<Ticket> & {
@@ -55,13 +55,15 @@ function inspect(sample: Sample, host: NonNullable<ReturnType<BindScheduleObserv
 
   const rows = list(data.triggered)
   if (rows.length > 100) return
-  const times: { atMicros: string; registeredAt: string | null; firstEffectStartedAt: string | null }[] = []
+  const times: { atMicros: string; registeredAt: string | null; firstStartedAt: string | null; firstEffectStartedAt: string | null }[] = []
   for (const raw of rows) {
     const row = record(raw)
-    let registeredAt = null, firstEffectStartedAt = null
+    let registeredAt = null, firstStartedAt = null, firstEffectStartedAt = null
     if (kind === "history") {
-      only(row, ["trigger", "registeredAt", "firstEffectStartedAt"])
+      only(row, ["trigger", "registeredAt", "firstStartedAt", "firstEffectStartedAt"])
       registeredAt = micros(row.registeredAt)
+      // 首次开始只认持有代次的独立记录。旧历史未采集时不拿领取或效果时间补齐。
+      if ("firstStartedAt" in row && row.firstStartedAt !== null) firstStartedAt = micros(row.firstStartedAt)
       // 仅已提交首段的数据库语句开始时间。缺记不能推断任务未启动。
       if (row.firstEffectStartedAt !== null) firstEffectStartedAt = micros(row.firstEffectStartedAt)
     }
@@ -70,7 +72,7 @@ function inspect(sample: Sample, host: NonNullable<ReturnType<BindScheduleObserv
     const atMicros = micros(trigger.atMicros)
     const at = BigInt(atMicros)
     if (trigger.task !== times.length || through === null || at < from || at <= previous || at > through) return
-    times.push({ atMicros, registeredAt, firstEffectStartedAt })
+    times.push({ atMicros, registeredAt, firstStartedAt, firstEffectStartedAt })
     previous = at
   }
 
