@@ -195,6 +195,41 @@ async function lint(args: string[]) {
   }
 }
 
+// CLI 只查询给定原件。不能悄悄丢弃请求中的范围，也不回显任意输入。
+function queryFields(value: unknown, allowed: string[]) {
+  const data = record(value)
+  for (const key of Object.keys(data)) {
+    if (key === "snapshot" || key === "targets") throw new CliError(`当前本地查询不支持 ${key}，请核对所选原件`)
+    if (!allowed.includes(key)) throw new CliError("本地查询包含不支持的字段，请核对查询和起点")
+  }
+  return data
+}
+
+function checkQueryFields(value: unknown, api: boolean) {
+  const query = queryFields(value, api
+    ? ["revision", "buildId", "targetDigest", "candidate", "roots"]
+    : ["revision", "roots"])
+  if (query.candidate !== undefined) queryFields(query.candidate, ["consumerProjectId", "target", "candidateId"])
+  if (!Array.isArray(query.roots)) return // 起点数量及各字段含义由原查询核对。
+  for (const item of query.roots) {
+    const root = record(item)
+    if ("span" in root) {
+      queryFields(root, ["span", "offset"])
+      queryFields(root.span, ["file", "start", "end"])
+    } else if (!api) {
+      queryFields(root, ["id", "file", "offset"])
+    } else if ("operationId" in root) {
+      queryFields(root, "sampleId" in root
+        ? ["operationId", "sampleId", "verificationId", "offset"]
+        : ["operationId", "traceId", "inputPath", "callOffset", "offset"])
+    } else if ("modelId" in root) {
+      queryFields(root, ["modelId", "fieldId", "enumKey", "verificationId", "offset"])
+    } else {
+      queryFields(root, ["serviceId", "lockId", "moduleId", "offset"])
+    }
+  }
+}
+
 async function graph(args: string[]) {
   const { values } = parseArgs({
     args,
@@ -208,6 +243,7 @@ async function graph(args: string[]) {
   const input = required(values.query, "query")
   if (Buffer.byteLength(input) > 256 * 1024) throw new RangeError("查询超过 256 KiB")
   const query = parseJson(input)
+  checkQueryFields(query, !!values.plan)
   if (values.generated !== undefined && (!values.plan || !values.facts || !values["candidate-check"])) {
     throw new CliError("核对生成件需要计划、候选核对结果和消费源码事实")
   }

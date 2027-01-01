@@ -170,6 +170,44 @@ test("正式编译器不可用时检查未完成，不能伪造源码错误", ()
   assert.ok(!("buildId" in output))
 })
 
+test("Graph CLI 拒绝未支持的范围和嵌套字段，不回显自报内容", async () => {
+  await using dir = await mkdtempDisposable(join(dist, "query-"))
+  const facts = join(dir.path, "facts.json")
+  const plan = join(dir.path, "plan.json")
+  const revision = "r", buildId = "b", marker = "private-input-marker"
+  const span = { file: "src/main.ts", start: 0, end: 1 }
+  const project = { id: "00000000-0000-4000-8000-000000000001", name: "root", version: "1", manifest: "package.json" }
+  const application = { id: "00000000-0000-4000-8000-000000000002", span }
+  await writeFile(facts, JSON.stringify({ revision, declarations: [], references: [] }))
+  await writeFile(plan, JSON.stringify({ revision, buildId, maxRequestBytes: 1, operations: [], models: [],
+    assembly: { project, application, sdkVersion: "1", sdkAbi: "1", imports: [], modules: [], groups: [] } }))
+  const source = { revision, roots: [{ span }] }
+  const api = { revision, buildId, roots: [{ operationId: "op" }] }
+  const candidate = { consumerProjectId: project.id, target: "web", candidateId: "id" }
+  const args = (flag, path, query) => ["graph", flag, path, "--query", JSON.stringify(query)]
+  assert.equal(run(...args("--facts", facts, source)).status, 0)
+  assert.equal(run(...args("--plan", plan, { ...api, targetDigest: "digest", roots: [
+    ...api.roots, { operationId: "op", traceId: "t", inputPath: [0] },
+    { operationId: "op", sampleId: "s", verificationId: "v" },
+    { modelId: "m", fieldId: "f", verificationId: "v" }, { span },
+  ] })).status, 0)
+  for (const [flag, path, query, reason] of [
+    ["--facts", facts, { ...source, snapshot: marker }, /不支持 snapshot/],
+    ["--plan", plan, { ...api, targets: [marker] }, /不支持 targets/],
+    ["--plan", plan, { ...api, [marker]: true }, /不支持的字段/],
+    ["--plan", plan, { ...api, candidate: { ...candidate, [marker]: true } }, /不支持的字段/],
+    ["--facts", facts, { revision, roots: [{ span }, { span: { ...span, [marker]: true } }] }, /不支持的字段/],
+    ["--facts", facts, { revision, roots: [{ span, file: marker }] }, /不支持的字段/],
+    ["--plan", plan, { ...api, roots: [{ operationId: "op", [marker]: true }] }, /不支持的字段/],
+  ]) {
+    const result = spawnSync(process.execPath, [join(dist, "cli.js"), ...args(flag, path, query)], { encoding: "utf8" })
+    assert.equal(result.status, 2)
+    assert.equal(result.stdout, "")
+    assert.match(JSON.parse(result.stderr).error, reason)
+    assert.ok(!result.stderr.includes(marker))
+  }
+})
+
 test("参数和文件读取失败不回显原始参数或路径", () => {
   const marker = "private-input-marker"
   for (const args of [["lint", "--" + marker], ["graph", "--facts", marker, "--query", "{}"]]) {
