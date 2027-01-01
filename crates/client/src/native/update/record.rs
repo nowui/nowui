@@ -162,10 +162,12 @@ impl State {
         }
         let mut previous = 0;
         let mut seen = std::collections::BTreeSet::new();
+        let mut windows = std::collections::BTreeSet::new();
         for &(failed, _) in self.quarantine() {
             if failed.scope != self.scope()
                 || failed.generation.get() >= self.revision()
                 || failed.generation.get() <= previous
+                || !windows.insert(failed.window)
                 || !seen.insert(failed.release.manifest_sha256)
             {
                 return false;
@@ -189,6 +191,7 @@ impl State {
             Phase::Recovery => return false,
         };
         active.scope == self.scope()
+            && !windows.contains(&active.window)
             && active.generation.get() <= self.revision()
             && self.revision() - active.generation.get() >= steps
             && !self.isolated(active.release)

@@ -98,7 +98,7 @@ fn reopen_requires_exact_record_scope_and_revision() {
 }
 
 #[test]
-fn history_cannot_reassign_an_intermediate_serial() {
+fn history_cannot_reassign_a_window_or_an_intermediate_serial() {
     let earlier = Release {
         serial: NonZeroU64::MIN,
         manifest_sha256: [3; 32],
@@ -124,6 +124,15 @@ fn history_cannot_reassign_an_intermediate_serial() {
     state.record.phase = Phase::Waiting(Signal::RootMounted);
     state.record.active = Some(Launch {
         generation: NonZeroU64::new(9).unwrap(),
+        ..BOOT
+    });
+    assert_eq!(
+        State::restore(SCOPE, 9, &state.encode().unwrap()),
+        Err(Error::InvalidRecord)
+    );
+    state.record.active = Some(Launch {
+        generation: NonZeroU64::new(9).unwrap(),
+        window: NonZeroU64::MIN,
         release: Release {
             manifest_sha256: [5; 32],
             ..failed.release

@@ -236,17 +236,17 @@ impl State {
         authority: &impl Authority,
     ) -> Result<Self, Error> {
         authority.check(self, Check::Exclusive(action))?;
+        // 已结束且不在记录中的窗口，仍由宿主保证编号不再分配。
+        if self.active().is_some_and(|a| a.window == window)
+            || self.quarantine().iter().any(|(a, _)| a.window == window)
+        {
+            return Err(Error::Stale);
+        }
         authority.check(self, Check::Preserve(action))?;
         let mut next = self.advance()?;
         let recovering = matches!(action, Switch::Recover(..));
         let candidates = match action {
-            Switch::Restart => {
-                let current = self.active().ok_or(Error::Phase)?;
-                if current.window == window {
-                    return Err(Error::Stale);
-                }
-                [Some(current.release), None]
-            }
+            Switch::Restart => [Some(self.active().ok_or(Error::Phase)?.release), None],
             Switch::Recover(failed, fault) => {
                 next.isolate(failed, fault)?;
                 [
