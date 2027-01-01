@@ -2,7 +2,7 @@ import { count, flag, list, record, text } from "./evidence.js"
 import { currencyCheck, requiresCurrencyCheck } from "./currency-trace.js"
 import type { operation } from "./operation.js"
 import { measured, readSource, statement, writeConditions } from "./trace.js"
-import { writeColumns } from "./write-trace.js"
+import { recordedBranch, writeColumns } from "./write-trace.js"
 
 const nodeTypes = new Set([
   "Aggregate", "Bitmap Heap Scan", "Bitmap Index Scan", "Function Scan", "Gather", "Gather Merge",
@@ -116,14 +116,18 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
     explainSqlCount !== null && explainSqlCount !== targets.length) return gap("sample-count-mismatch")
 
   const { kind } = target.origin
+  const branch = recordedBranch(target, sample.branchIndex)
+  if (typeof branch === "string") return gap(branch)
+  if (target.variant && !branch) return gap("branch-unrecorded")
+  const batch = branch?.batch ?? target.batch
   if (analyzed) {
     const summary = kind === "aggregateQuery" || kind === "totalQuery"
     const supported = kind === "query" || kind === "groupedQuery" || summary
     if (!supported || targets.length !== 1 || inputCount !== 1 ||
       before.length > (kind === "groupedQuery" ? 2 : 0)) return gap("sample-stage-mismatch")
     if (summary && preparationDriverCallCount) return gap("sample-count-mismatch")
-  } else if (kind !== "command" || !target.batch || inputCount < target.batch.minItems ||
-    inputCount > target.batch.maxItems || before.length || !targets.length || targets.length > inputCount + 1) {
+  } else if (kind !== "command" && !branch || !batch || inputCount < batch.minItems ||
+    inputCount > batch.maxItems || before.length || !targets.length || targets.length > inputCount + 1) {
     return gap("estimate-mismatch")
   }
 
@@ -148,7 +152,7 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
     const guards = analyzed ? {} : writeConditions(target, observed, item.conditionIndexes)
     if ("kind" in guards) return guards
     if (!analyzed && !plans.length && observed.kind === "currencyCheck") {
-      preRead = currencyCheck(target, observed, undefined, inputCount, "estimate")
+      preRead = currencyCheck(target, observed, undefined, inputCount, "estimate", branch)
       if (!preRead) return gap("estimate-mismatch")
       plans.push({ ...preRead.statement, ...guards })
       continue
@@ -162,9 +166,10 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
         : "total" in target ? target.total : undefined
       plans.push({ ...observed, ...source, ...(aggregateSource && { aggregateSource }) })
     } else {
-      const source = writeColumns(target, observed.kind, observed.columns)
+      const source = writeColumns(target, observed.kind, observed.columns, branch)
       if (!source || !observed.inputIndexes.length) return gap("estimate-mismatch")
-      if (!preRead && requiresCurrencyCheck(target.uses, source.paths)) {
+      if (branch && observed.inputIndexes.length !== inputCount) return gap("branch-input-mismatch")
+      if (!preRead && requiresCurrencyCheck(branch?.uses ?? target.uses, source.paths)) {
         return gap("incomplete-estimate")
       }
       for (const i of observed.inputIndexes) {
@@ -178,6 +183,7 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
   if (!analyzed && seen.size !== inputCount) return gap("incomplete-estimate")
   return {
     kind: "explain" as const, sampleId, verificationId, analyzed, inputCount,
+    ...(branch && { branchIndex: branch.index }),
     preparationSqlCount, preparationDriverCallCount, preparation,
     explainSqlCount, explainDriverCallCount: measured(sample.explainDriverCallCount), plans,
     nodes: nodesOf(targets, analyzed),

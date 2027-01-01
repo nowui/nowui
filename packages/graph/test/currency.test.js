@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { currencyUpdates } from "../dist/decimal.js"
 import { explain } from "../dist/explain.js"
+import { operation } from "../dist/operation.js"
 import { execution } from "../dist/trace.js"
 
 // 合成记录只检查归因。
@@ -145,4 +146,59 @@ test("独立估算允许同一项先核对再更新，不得混入命中和币�
   assert.equal(inspect().reason, "sample-result-conflict")
   plans.shift()
   assert.equal(inspect().reason, "incomplete-estimate")
+})
+
+test("互斥更新只核所选分支，预读与赋值共用原项和执行点，估算独立核支", () => {
+  const span = (start, end = start + 1) => ({ file: "api.ts", start, end })
+  const fields = new Map([...uses.map(u => u.field), { name: "n", kind: "integer" }]
+    .map(f => [f.name, { id: f.name, ...f }]))
+  const model = { origin: { name: "Row" }, fields, currencyBindings: amounts.map(amount => ({ amount, currency })) }
+  const assign = (field, at) => ({ field, input: field, span: span(at, at + 3), inputSpan: span(at + 2) })
+  const branches = ["n", "a"].map((name, i) => {
+    const start = 10 + 20 * i
+    return { name, span: span(5 + i), execute: span(start + 15), command: {
+      model: "Row", items: "rows", span: span(start), recovery: null, minItems: 1, maxItems: i + 1,
+      set: [assign(name, start + 2)], key: assign("id", start + 6), version: assign("v", start + 10),
+    } }
+  })
+  const target = operation({ id: "op", name: "change", moduleId: "root", span: span(1), execute: span(9),
+    action: { kind: "variantCommand", source: "data", tag: "kind", span: span(2, 8), tagSpan: span(3), branches },
+  }, new Map([["Row", model]]))
+  const { trace, read, updates } = example()
+  const write = updates[2]
+  const plain = { ...write, columns: ["n"] }
+  const pre = { ...read, inputIndexes: [0], matchedIndexes: [0], bindingElementCount: 2, rowCount: 1,
+    currencyChecks: read.currencyChecks.slice(0, 1) }
+  const run = (branchIndex, statements, change = {}) => execution(target, "build", {
+    ...trace, branchIndex, statements, inputCount: 1, groupCount: 1,
+    sqlCount: statements.length, driverCallCount: statements.length, ...change,
+  }, [0])
+  const cost = (branchIndex, statements) => explain(target, "build", "s", "v", {
+    kind: "explain", buildId: "build", operationId: "op", verificationId: "v", sampleId: "s",
+    analyzed: false, inputCount: 1, preparation: [], branchIndex,
+    plans: statements.map(({ kind, columns, inputIndexes }) => ({
+      statement: { kind, columns, inputIndexes, matchedIndexes: [] }, root: { "Node Type": "Result" },
+    })),
+  })
+  const full = run(1, [pre, write])
+  assert.deepEqual([full.item.effect, full.groupCount, full.item.statementIndex], ["committed", 1, 1])
+  assert.deepEqual(full.item.currencyCheck.currencyChecks[0].paths, ["action.branches[1].command.set[0]"])
+  assert.deepEqual(full.statements.map(s => s.execute), [branches[1].execute, branches[1].execute])
+  const rollback = run(1, [pre], { outcome: "rolledBack" })
+  assert.equal(rollback.item.kind, "not-executed")
+  assert.equal(rollback.item.currencyCheck.matched, true)
+  assert.equal(run(1, [pre], { outcome: "rolledBack", inputCount: 2 }).reason, "currency-check-mismatch")
+  assert.equal(run(1, [write]).reason, "currency-check-unrecorded")
+  assert.equal(run(1, [pre, write, write]).reason, "branch-group-mismatch")
+  assert.equal(run(0, [plain], { inputCount: 2 }).reason, "input-count-mismatch")
+  assert.equal("currencyCheck" in run(0, [plain]).item, false)
+  assert.equal(cost(0, [plain]).kind, "explain")
+  const estimate = cost(1, [pre, write])
+  assert.equal(estimate.branchIndex, 1)
+  assert.deepEqual(estimate.plans.map(p => p.execute), full.statements.map(s => s.execute))
+  assert.equal(cost(1, [write]).reason, "incomplete-estimate")
+  for (const bad of [undefined, -1, 0]) {
+    assert.equal(run(bad, [pre, write]).kind, "gap")
+    assert.equal(cost(bad, [pre, write]).kind, "gap")
+  }
 })

@@ -10,7 +10,7 @@ import { creation } from "./creation.js"
 import { batchCommand, deleteLock, updatePrecondition, variantCommand } from "./command.js"
 import { commandResult } from "./command-result.js"
 import { constraints, requestInput, type InputConstraint } from "./constraints.js"
-import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec } from "./decimal.js"
+import { currencyBindings, currencyUpdates, decimalSpec, type CurrencyBinding, type CurrencyUpdate, type DecimalSpec } from "./decimal.js"
 import { keyGroups, uniqueBound, type KeyGroup } from "./keys.js"
 import { ordered, spanKey } from "./locations.js"
 import { checkOrder } from "./order.js"
@@ -335,7 +335,7 @@ export function required<T>(value: T | undefined): T {
 }
 
 export function operation(value: Record<string, unknown>, models: Map<string, ReturnType<typeof model>>,
-  calls = serviceCalls(value.serviceCalls)) {
+  calls = serviceCalls(value.serviceCalls), updates: CurrencyUpdate[] = []) {
   const action = record(value.action)
   const kind = action.kind
   if ("intent" in action || "access" in action || "accessSpan" in action || "parameterSpan" in action) {
@@ -394,7 +394,13 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     const child = required(models.get(text(record(action.child).model)))
     return { origin, ...creation(action, base, child, origin.execute) }
   }
-  if (variant) return { origin, uses: variant.uses, variant: variant.variant }
+  if (variant) {
+    // 两支可以写同一列，各自按本支赋值核对模型上的全部金额约束。
+    for (const branch of variant.variant.branches) {
+      updates.push(...currencyUpdates(base.currencyBindings, variant.uses.filter(use => use.branchIndex === branch.index)))
+    }
+    return { origin, uses: variant.uses, variant: variant.variant }
+  }
   if (kind === "command" || kind === "delete") {
     const { batch, uses } = batchCommand(action, base, kind)
     if (kind === "command" && service && batch.recovery !== null) throw new Error("转调更新不支持回执")
@@ -404,6 +410,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     if (action.precondition !== undefined) {
       uses.push(updatePrecondition(action.precondition, base, origin, batch, uses))
     }
+    if (kind === "command") updates.push(...currencyUpdates(base.currencyBindings, uses))
     if (kind === "command" && action.result !== undefined) {
       if (batch.recovery !== null) throw new Error("带结果的集合更新不能声明回执")
       const result = commandResult(action.result, base, kind, batch.maxItems, uses)

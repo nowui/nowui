@@ -5,6 +5,17 @@ import type { LockStages } from "./lock-trace.js"
 import type { ApiUse, operation } from "./operation.js"
 
 type Creation = ReturnType<typeof creation>["creation"]
+export type RecordedBranch = VariantBranch & { uses: ApiUse[] }
+
+/** 估算和执行只认原记录选中的分支。没有判别结果时保留未选状态。 */
+export function recordedBranch(target: ReturnType<typeof operation>, index: unknown) {
+  if (index === undefined) return
+  if (!target.variant) return "unexpected-branch"
+  if (typeof index !== "number" || !Number.isSafeInteger(index)) return "invalid-branch-index"
+  const branch = target.variant.branches[index]
+  if (!branch) return "invalid-branch-index"
+  return { ...branch, uses: target.uses.filter(use => use.branchIndex === index) }
+}
 
 /** 路径表先列全部父项，再列各父项的原子项。只核对显式记录，不依赖 SQL 的返回顺序。 */
 export function inputPaths(plan: Creation, total: number, raw: unknown) {
@@ -32,11 +43,11 @@ export function inputPaths(plan: Creation, total: number, raw: unknown) {
 }
 
 /** 语句中的列是本组实际赋值的列。创建缺项采用模型默认值，更新缺项保持原值。 */
-export function writeColumns(target: ReturnType<typeof operation>, kind: string, columns: string[], branch?: VariantBranch) {
+export function writeColumns(target: ReturnType<typeof operation>, kind: string, columns: string[], branch?: RecordedBranch) {
   const provided = new Set(columns)
   if (!columns.length || provided.size !== columns.length) return null
   if (kind === "update" && (target.origin.kind === "command" || branch)) {
-    const writes = target.uses.filter(u => u.role === "write" && u.branchIndex === branch?.index)
+    const writes = (branch?.uses ?? target.uses).filter(u => u.role === "write")
     const fields = writes.filter(u => provided.has(u.field.name))
     if (fields.length !== columns.length || fields.some((u, i) => u.field.name !== columns[i])) return null
     const omitted = writes.filter(u => !provided.has(u.field.name)).map(u => u.path)

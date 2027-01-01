@@ -1,12 +1,12 @@
 import type { ApiUse, operation } from "./operation.js"
-import { isPrecondition, type VariantBranch } from "./command.js"
+import { isPrecondition } from "./command.js"
 import { saveStages } from "./collection-trace.js"
 import { currencyCheck, requiresCurrencyCheck } from "./currency-trace.js"
 import { count, list, record, text } from "./evidence.js"
 import { groupSet } from "./keys.js"
 import { lockStages, type LockStages } from "./lock-trace.js"
 import { failureReason } from "./protection.js"
-import { inputPaths, writeColumns, writeItem } from "./write-trace.js"
+import { inputPaths, recordedBranch, writeColumns, writeItem } from "./write-trace.js"
 
 /** 只保留本次要查的记录。重复投递只取一次，同一身份内容冲突则停止归因。 */
 export function collectRecords(key: "traceId" | "verificationId" | "sampleId", ids: Set<string>, records: Iterable<unknown>) {
@@ -429,17 +429,14 @@ function inspectExecution(target: ReturnType<typeof operation>, buildId: string,
   })) return gap("unexpected-current-index")
   // 判别字段只选一次，整组共享同一支。拒绝时可能还未识别分支，不能从列名猜测。
   const { branchIndex, invalidInputIndex } = trace
-  let branch: VariantBranch | undefined
+  const branch = recordedBranch(target, branchIndex)
+  if (typeof branch === "string") return gap(branch)
   if (!target.variant) {
-    if (branchIndex !== undefined || invalidInputIndex !== undefined) return gap("unexpected-branch")
-  } else if (branchIndex === undefined) {
+    if (invalidInputIndex !== undefined) return gap("unexpected-branch")
+  } else if (!branch) {
     if (sqlCount || driverCallCount || protectionCheckCount || invalidInputIndex !== undefined ||
       outcome === "committed") return gap("branch-unrecorded")
   } else {
-    if (typeof branchIndex !== "number" || !Number.isSafeInteger(branchIndex)) return gap("invalid-branch-index")
-    branch = target.variant.branches[branchIndex]
-    if (!branch) return gap("invalid-branch-index")
-    if (sqlCount > 1 || groupCount !== null && groupCount > 1) return gap("branch-group-mismatch")
     if (driverCallCount !== null && driverCallCount !== sqlCount) return gap("driver-count-mismatch")
   }
   if (invalidInputIndex !== undefined && (typeof invalidInputIndex !== "number" ||
@@ -484,7 +481,7 @@ function inspectExecution(target: ReturnType<typeof operation>, buildId: string,
     }
   }
   const preRead = first?.kind === "currencyCheck" ? currencyCheck(target, statement(first), first.currencyChecks,
-    inputCount, sqlCount > 1 ? "beforeUpdate" : "checkOnly") : undefined
+    inputCount, sqlCount > 1 ? "beforeUpdate" : "checkOnly", branch) : undefined
   if (first?.kind === "currencyCheck" && !preRead) return gap("currency-check-mismatch")
   const preReadConditions = preRead ? writeConditions(target, preRead.statement, first?.conditionIndexes) : {}
   if ("kind" in preReadConditions) return preReadConditions
@@ -493,6 +490,7 @@ function inspectExecution(target: ReturnType<typeof operation>, buildId: string,
   }
   const preliminary = locked?.stages ?? (updateLock ? [updateLock] : preRead ? [{ ...preRead.statement, ...preReadConditions }] : [])
   const writes = sqlCount - preliminary.length
+  if (branch && (writes > 1 || groupCount !== null && groupCount > 1)) return gap("branch-group-mismatch")
   if (!query && groupCount !== null && (groupCount < writes || groupCount > inputCount ||
     outcome === "committed" && groupCount !== writes)) return gap("group-count-mismatch")
   if (query && sqlCount > (grouped ? 3 : 1)) return { ...gap("unexpected-read-count"), sqlCount }
@@ -580,7 +578,7 @@ function inspectExecution(target: ReturnType<typeof operation>, buildId: string,
       const assignments = locked ? { paths: locked.paths, execute: target.origin.execute }
         : writeColumns(target, kind, columns, branch)
       if (!assignments || !inputIndexes.length) return gap("assignment-not-found")
-      if (kind === "update" && !preRead && requiresCurrencyCheck(target.uses, assignments.paths)) {
+      if (kind === "update" && !preRead && requiresCurrencyCheck(branch?.uses ?? target.uses, assignments.paths)) {
         return gap("currency-check-unrecorded")
       }
       const guards = writeConditions(target, observed, item.conditionIndexes)
@@ -624,7 +622,7 @@ function inspectExecution(target: ReturnType<typeof operation>, buildId: string,
   const item = inputPath && (processedOnly ? gap("input-count-unrecorded")
     : target.variant && !branch ? gap("branch-unrecorded")
     : create && !originals ? gap("input-paths-unrecorded")
-    : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses, preRead, locked, updateLock))
+    : writeItem(inputPath, inputCount, originals, linked, outcome, branch?.uses ?? target.uses, preRead, locked, updateLock))
   // 更新按真实主键排序，脱敏记录没有键值，不能由输入或语句顺序推算结果行号。
   const row = item?.kind === "write" && inputPath?.length === 1 && target.result &&
     evidence?.resultCheck === "passed" && evidence.resultDelivery === "responseRecorded"
