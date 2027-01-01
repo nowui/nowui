@@ -16,13 +16,14 @@ function readers(reference, signal, authorized, release) {
 
   function borrow() {
     if (!current()) return
-    let returned = false
+    let held = reference
     count++
     return Object.freeze({
-      current: () => !returned && current() ? reference : undefined,
+      // 核权可能同步归还本次借用，返回时只取仍持有的引用。
+      current: () => held && current() ? held : undefined,
       release() {
-        if (returned) return false
-        returned = true
+        if (!held) return false
+        held = undefined
         if (--count === 0 && closed) release(reference)
         return true
       }
@@ -38,10 +39,12 @@ async function request(ticket, host, adopt) {
   // 迟到引用也交还原分配方，由宿主转回资源所属线程释放。
   const release = host.release.bind(host)
   let valid = true, settled = false
+  const attached = () => host.installation === installation && !signal.aborted
   function authorized(reference) {
+    if (!valid) return false
     try {
-      valid = valid && !signal.aborted && host.installation === installation &&
-        host.current(ticket, reference) === true && host.installation === installation && !signal.aborted
+      // 只撤销资格，外层回调成功也不能覆盖嵌套检查的失效。
+      if (!attached() || host.current(ticket, reference) !== true || !attached()) valid = false
     } catch {
       valid = false
     }

@@ -202,3 +202,41 @@ test("只交受信空标识，任务结束后仍等独立读者归还", async ()
   assert(reader.release())
   assert.equal(releases[1], value)
 })
+
+test("读者在核权中归还，外层取用不再交付", async () => {
+  const { select, host, requests, releases } = setup()
+  const task = select(library, borrow => {
+    const reader = borrow()
+    host.current = () => reader.release()
+    assert.equal(reader.current(), undefined)
+    assert.equal(reader.release(), false)
+  })
+  const { ticket, finish } = requests[0]
+  finish(ticket, "selected", ref())
+  await task.done
+  assert.equal(releases.length, 1)
+})
+
+test("嵌套核权失效后，外层成功不能恢复出借", async () => {
+  const { select, host, requests, releases } = setup()
+  const task = select(library, borrow => {
+    const a = borrow(), b = borrow()
+    let inner
+    host.current = () => {
+      host.current = () => false
+      inner = b.current()
+      host.current = () => true
+      return true
+    }
+    assert.equal(a.current(), undefined)
+    assert.equal(inner, undefined)
+    assert.equal(a.current(), undefined)
+    assert.equal(borrow(), undefined)
+    a.release()
+    b.release()
+  })
+  const { ticket, finish } = requests[0]
+  finish(ticket, "selected", ref())
+  await task.done
+  assert.equal(releases.length, 1)
+})
