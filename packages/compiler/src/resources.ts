@@ -69,9 +69,10 @@ export function resourceDirectory(raw: string, target: "web" | "app") {
   if (typeof raw !== "string" || Buffer.byteLength(raw) > maxBytes) {
     throw new ApiError(span(catalog), "资源清单须为不超过 16 MiB 的文本")
   }
-  const { data, at } = document(catalog, raw, "资源目录")
+  const { data, at, literalAt } = document(catalog, raw, "资源目录")
   const entries = new Map<string, { entry: Entry, file: string }>()
   let expected = `import type { Resource } from "@nowui/${target}"\nexport declare const resources: {\n`
+  const size = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0
   const fields = []
   for (const name of Object.keys(data)) {
     const item = data[name]
@@ -89,20 +90,26 @@ export function resourceDirectory(raw: string, target: "web" | "app") {
       throw new ApiError(at(name, "file"), "请直接引用本应用资源目录内的文件")
     }
     if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) throw new ApiError(at(name, "sha256"), "资源摘要无效")
-    if (![width, height].every(n => typeof n === "number" && Number.isSafeInteger(n) && n > 0) ||
-      typeof directional !== "boolean") throw new ApiError(at(name), "请核对资源原始尺寸与方向标记")
-    fields.push({ name, kind, file, sha256 } as const)
+    if (!size(width) || !size(height) || typeof directional !== "boolean") {
+      throw new ApiError(at(name), "请核对资源原始尺寸与方向标记")
+    }
+    fields.push({ name, kind, file, sha256, width, height, directional } as const)
   }
   // 与原件索引的种类目录、成员名顺序一致，不依赖 JSON 属性顺序。
   fields.sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === "icon" ? -1 : 1
     return a.name < b.name ? -1 : 1
   })
-  for (const { name, kind, file, sha256 } of fields) {
+  for (const { name, kind, file, sha256, width, height, directional } of fields) {
     expected += "  readonly "
     const declaration = { file: index, start: expected.length, end: expected.length + name.length }
     expected += `${name}: Resource<"${kind}", "${name}">\n`
-    entries.set(name, { entry: { name, kind, sha256, span: at(name), declaration }, file: directory + file })
+    const entry = {
+      name, kind, sha256, span: at(name), declaration, width, height, directional,
+      widthSpan: literalAt(name, "width"), heightSpan: literalAt(name, "height"),
+      directionalSpan: literalAt(name, "directional"),
+    }
+    entries.set(name, { entry, file: directory + file })
   }
   return { entries, expected: expected + "}\n" }
 }

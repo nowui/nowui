@@ -146,6 +146,13 @@ export interface ResourceFacts {
     readonly kind: "icon" | "image"
     readonly declaration: SourceSpan
     readonly sha256: string
+    // 原目录声明的固有尺寸和方向语义，不代表实际解码、显示或镜像。
+    readonly width: number
+    readonly height: number
+    readonly directional: boolean
+    readonly widthSpan: SourceSpan
+    readonly heightSpan: SourceSpan
+    readonly directionalSpan: SourceSpan
   })[]
   readonly uses: readonly (NamedSite & { readonly attributeSpan: SourceSpan })[]
 }
