@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
+import { lowerState } from "./lower-state.js"
 import { children, lowerClick, lowerReference } from "./lower-navigation.js"
 import { ApiError, check, location } from "./api/source.js"
 import type { ClientSource } from "./client.js"
@@ -86,6 +87,9 @@ export async function lowerClient(project: Project, client: ClientSource, files:
   let foundEntry = false
   const [nav, extraNav] = client.navigations ?? []
   if (extraNav) throw new ApiError(extraNav.span, "仅支持一个导航动作")
+  const [state, secondState] = client.states ?? []
+  if (secondState) throw new ApiError(secondState.span, "仅支持一个字符串状态")
+  if (state && (nav || !same(state.owner, declaration))) throw new ApiError(state.span, "只支持初始单页 setup 的状态")
   const dest = nav && client.pages.find(p => same(p.declaration, nav.target))
   if (nav && (!nav.source || !same(nav.source, declaration) || !dest?.route || dest === page ||
     dest.route.params.length !== 1)) throw new ApiError(nav.span, "需要独立目标页和单个字符串参数")
@@ -125,7 +129,7 @@ export async function lowerClient(project: Project, client: ClientSource, files:
   if (!call) throw new ApiError(declaration, "找不到当前初始页面")
   sources.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0)
   const prefix: ts.Statement[] = []
-  const { root, path, renderSpan } = renderPage(call, false, nav ? prefix : undefined)
+  const { root, path, renderSpan } = renderPage(call, false, nav || state ? prefix : undefined)
   const tags = new Map(client.components.map(site => [site.span.file + ":" + site.span.start, site]))
   function component(element: ts.JsxElement) {
     const at = location(element)
@@ -143,6 +147,13 @@ export async function lowerClient(project: Project, client: ClientSource, files:
   const container = tag(root, "Page")
   const result = { kind: "client", sources, target, application: { ...application }, entry, sdk, theme, initialRoute } as const
   const home = { declaration, span, setupSpan, renderSpan, path, pathSpan }
+  if (state) {
+    const { text, button, expressionSpan, clickSpan, handlerSpan, update, ...init } =
+      await lowerState(project, root, prefix, state, sdk.name)
+    const body = { ...init, text: { ...tag(text, "Text"), expressionSpan },
+      button: { ...tag(button, "Button"), ...literal(button), clickSpan, handlerSpan, update } }
+    return { ...result, page: { ...home, root: { ...container, texts: [], state: body } } }
+  }
   if (nav) {
     if (!dest?.route || !targetCall) throw new ApiError(nav.span, "未能定位导航目标")
     const param = dest.route.params[0]!

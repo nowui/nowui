@@ -2,6 +2,7 @@
 mod button;
 mod layout;
 mod navigation;
+mod state;
 
 use crate::{Failure, candidate::Target, valid_digest};
 use nowui_ir::{Package, SourceSpan, client::*, uuid_v4};
@@ -136,9 +137,17 @@ impl Input {
             return false;
         }
         if let Some(target) = p.destination.as_deref() {
-            return root.layout.is_none()
+            return root.state.is_none()
+                && target.root.state.is_none()
+                && root.layout.is_none()
                 && target.root.layout.is_none()
                 && self.valid_navigation(target);
+        }
+        if let Some(state) = &root.state {
+            return root.texts.is_empty()
+                && root.button.is_none()
+                && root.layout.is_none()
+                && self.valid_state(state);
         }
         if let Some(layout) = &root.layout {
             return root.texts.is_empty() && root.button.is_none() && self.valid_layout(layout);

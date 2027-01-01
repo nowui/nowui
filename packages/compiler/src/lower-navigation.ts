@@ -17,25 +17,25 @@ function onlyElement(root: ts.JsxElement) {
   return item
 }
 
-async function imported(project: Project, id: ts.Identifier, sdk?: string) {
+export async function imported(project: Project, id: ts.Identifier, sdk?: string) {
   const symbol = await project.checker.getSymbolAtLocation(id)
   const declaration = await symbol?.declarations[0]?.resolve()
   check(declaration && ts.isImportSpecifier(declaration), id, "需要直接具名导入")
   const statement = declaration.parent.parent.parent
   check(ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier) &&
     (sdk ? statement.moduleSpecifier.text === sdk : statement.moduleSpecifier.text.startsWith(".")),
-    id, "导航须使用本端 SDK 和本地目标页面")
+    id, sdk ? "须直接导入本端 SDK" : "须直接导入本地目标页面")
   return location(statement.moduleSpecifier)
 }
 
-function inlineAction(button: ts.JsxElement) {
+export function inlineAction(button: ts.JsxElement) {
   const [click, other] = button.openingElement.attributes.properties
   check(click && ts.isJsxAttribute(click) && ts.isIdentifier(click.name) && click.name.text === "onClick" &&
     click.initializer && ts.isJsxExpression(click.initializer), click ?? button, "需要直接声明 onClick")
-  check(!other, other ?? button, "导航按钮暂不支持其他属性")
+  check(!other, other ?? button, "点击按钮暂不支持其他属性")
   const handler = click.initializer.expression
   check(handler && ts.isArrowFunction(handler) && !handler.parameters.length && !handler.modifiers?.length &&
-    ts.isCallExpression(handler.body), handler ?? click, "点击处理器须直接调用导航")
+    ts.isCallExpression(handler.body), handler ?? click, "点击处理器须用无参箭头直接调用一次动作")
   return { click, handler, go: handler.body, details: {} }
 }
 
