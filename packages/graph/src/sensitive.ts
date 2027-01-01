@@ -93,6 +93,7 @@ export function protectedInputs(action: Record<string, unknown>, uses: ApiUse[])
 
 export function checkSensitiveSites(scope: ReturnType<typeof assembly>, models: Iterable<ReturnType<typeof model>>,
   operations: Iterable<ReturnType<typeof operation>>) {
+  scope.checkProtectedPaths()
   const sites: {
     first: SourceSpan
     end: number

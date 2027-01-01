@@ -194,6 +194,32 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
     }
   }
 
+  // 受保护计划也会通过包和未选集合反查来源。构建摘要不能证明路径属于声明方。
+  function checkProtectedPaths() {
+    if (project.manifest !== "package.json") throw new Error("应用清单须位于工程根目录")
+    for (const { owner, sites } of modules.values()) {
+      moduleFile(owner.manifest, owner.manifest)
+      for (const site of sites) {
+        if (site.role === "group") moduleFile(owner.manifest, site.group.span.file)
+        if (site.role === "member") moduleFile(owner.manifest, site.declaration.file)
+        if (site.role !== "import" || site.consumerId !== owner.id) continue
+        const provider = lookup(site.providerId).owner
+        const source = moduleFile(owner.manifest, site.span.file)
+        moduleFile(provider.manifest, site.target)
+        if (owner.id === provider.id) {
+          const relative = site.specifier
+          const local = posix.join(posix.dirname(source), relative)
+          if (!/^\.{1,2}\//.test(relative) || !relative.endsWith(".js") || !ordinaryPath(local) ||
+            !ordinaryPath(relative.replace(/^(?:\.{1,2}\/)+/, ""))) {
+            throw new Error("包内导入须使用本包相对路径")
+          }
+        } else if (!ordinaryPath(site.specifier) || !site.specifier.startsWith(provider.name + "/")) {
+          throw new Error("跨包导入须使用提供方的公开子路径")
+        }
+      }
+    }
+  }
+
   function checkLockProvider(op: OperationOrigin, lock: Lock, service?: ServiceCall) {
     const provider = lookup(lock.moduleId).owner
     const directory = posix.dirname(provider.manifest)
@@ -231,7 +257,7 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
       }
     }
   }
-  return { context, modules, members, callers, registerCalls, checkLockProvider }
+  return { context, modules, members, callers, registerCalls, checkLockProvider, checkProtectedPaths }
 }
 
 export function checkSelection(membership: Membership | undefined, operation: Declaration & { moduleId: string }) {
