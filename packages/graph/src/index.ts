@@ -183,7 +183,11 @@ function buildIndex(facts: SourceFacts) {
         return site?.kind === "declaration" ? site.declaration : undefined
       },
       id => byId.get(id)?.references ?? [],
-      span => files.get(span.file)?.bindings.get(spanKey(span))?.length === 1,
+      (span, target) => {
+        const refs = files.get(span.file)?.bindings.get(spanKey(span))
+        const ref = refs?.[0]
+        return refs?.length === 1 && ref?.kind === "reference" && (target === undefined || ref.declaration.id === target)
+      },
       triggers.matches, consumer)
     // 调用与触发点可能分属不同文件，联合查询依赖本次消费入口的完整覆盖。
     const coverage = consumer && digest(Array.from(files.values(), part => part.report))

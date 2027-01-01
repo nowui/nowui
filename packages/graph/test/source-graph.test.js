@@ -1172,6 +1172,55 @@ function listFixture(target = "wechat") {
   return { graph, facts, files, basis, sites, rows, js, view, map, hash, query: { span: label.expressionSpan } }
 }
 
+test("状态列表逐跳核对原赋值，更正缺失、改绑或歧义时只撤下本列表", () => {
+  for (const indirect of [false, true]) {
+    const { facts } = listFixture()
+    const { client, revision } = facts
+    const [list] = client.lists
+    const { sourceSpan, itemsSpan } = list
+    const pos = (start, end) => ({ file: sourceSpan.file, start, end })
+    const setter = pos(110, 113), key = pos(42, 44)
+    client.states = [{ owner: client.pages[0].declaration, span: pos(118, 128), initialSpan: pos(125, 127),
+      bindings: [sourceSpan, setter] }]
+    list.declarations = [key]
+    facts.declarations.push({ id: "setter", name: "set", span: setter }, { id: "key", name: list.rowKey, span: key })
+    const path = [itemsSpan]
+    if (indirect) {
+      list.aliases = [155, 135].map(start => ({ declaration: pos(start, start + 4), initializer: pos(start + 7, start + 11) }))
+      for (const { declaration, initializer } of list.aliases) {
+        const id = String(declaration.start)
+        facts.declarations.push({ id, name: "rows", span: declaration })
+        facts.references.find(r => r.target === "rows").target = id
+        facts.references.push({ target: "rows", span: initializer })
+        path.push(initializer)
+      }
+      facts.coverage[1].referenceCount += list.aliases.length
+    }
+    const graph = new SourceGraph(facts)
+    const bindings = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+    const has = (span, kind) => bindings(span).some(b => b.kind === kind)
+    const report = facts.coverage[1]
+    const original = facts.references.filter(r => r.span.file === sourceSpan.file)
+    let version = report.version
+    function correct(references) {
+      const coverage = [{ ...report, replaces: version, version: ++version, referenceCount: references.length }]
+      assert.ok(graph.update(revision, { revision, declarations: [], references, coverage }))
+    }
+    for (const span of path) {
+      const other = original.filter(r => r.span !== span)
+      const wrong = { target: "setter", span }
+      for (const refs of [other, [...other, wrong], [...original, wrong]]) {
+        assert.ok(has(span, "clientList"))
+        correct(refs)
+        for (const site of [sourceSpan, itemsSpan, key]) assert.ok(!has(site, "clientList"))
+        assert.ok(has(key, "declaration") && has(sourceSpan, "clientState") && has(itemsSpan, "clientComponent"))
+        correct(original)
+        assert.ok(has(key, "clientList"))
+      }
+    }
+  }
+})
+
 test("原生只读列表按清单逐行定位，同文不共用原项，改绑与撤权使旧定位失效", () => {
   const encode = value => Buffer.from(JSON.stringify(value))
   for (const target of ["macOS", "iOS"]) {

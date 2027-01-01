@@ -181,6 +181,8 @@ export interface ListSite {
   readonly span: SourceSpan
   readonly itemsSpan: SourceSpan
   readonly sourceSpan: SourceSpan
+  // 仅状态集合经过常量别名时提供，从 items 逐跳指向状态首绑定。
+  readonly aliases?: readonly { readonly declaration: SourceSpan; readonly initializer: SourceSpan }[]
   readonly rowKey: string
   readonly keySpan: SourceSpan
   // 显式行类型取原字段声明，推导的对象数组保留每项声明。

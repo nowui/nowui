@@ -1,5 +1,5 @@
 import type { ClientFacts, Declaration, ListSite, SourceSpan } from "@nowui/compiler"
-import { spanKey } from "./locations.js"
+import { ordered, spanKey } from "./locations.js"
 
 export type ListBinding = { kind: "clientList"; list: ListSite }
 
@@ -10,7 +10,7 @@ function check(ok: unknown): asserts ok {
 // 行键可来自显式行类型，也可来自逐项推导的属性。只使用编译器保留的位置，不用首项代替其余项。
 export function listSites(client: ClientFacts, selected: ReadonlySet<string>,
   resolve: (s: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
-  link: (key: string, binding: ListBinding) => void) {
+  uniqueReference: (span: SourceSpan, target: string) => boolean, link: (key: string, binding: ListBinding) => void) {
   const components = client.components.filter(c => c.origin.kind === "sdk" && c.name === "List")
   if (!components.length) return check(client.lists === undefined)
   check(client.lists && components.length === client.lists.length)
@@ -18,7 +18,9 @@ export function listSites(client: ClientFacts, selected: ReadonlySet<string>,
     check(selected.has(file))
     return Object.freeze({ file, start, end })
   }
-  for (const [index, raw] of client.lists.entries()) {
+  const stateBindings = new Map(client.states?.flatMap(s => s.bindings.map((binding, index) =>
+    [spanKey(binding), index] as const)))
+  lists: for (const [index, raw] of client.lists.entries()) {
     const component = components[index]!
     const { span, itemsSpan, keySpan, rowKey, sourceSpan, callbackSpan, rowSpan } = raw
     check(spanKey(component.span) === spanKey(span) && typeof rowKey === "string" && rowKey.length &&
@@ -40,7 +42,24 @@ export function listSites(client: ClientFacts, selected: ReadonlySet<string>,
       positions.push(ref)
     }
     const inline = spanKey(sourceSpan) === spanKey(itemsSpan)
-    check((inline || resolve(sourceSpan)) && raw.declarations.length)
+    const source = resolve(sourceSpan)
+    check((inline || source) && raw.declarations.length)
+    const bindingIndex = stateBindings.get(spanKey(sourceSpan))
+    if (raw.aliases !== undefined) check(bindingIndex === 0 && raw.aliases.length)
+    const aliases = []
+    if (bindingIndex !== undefined) {
+      // 同修订可单独更正引用。只沿编译器已核实的常量赋值，缺一跳就撤下本列表。
+      let input = itemsSpan
+      for (const { declaration, initializer } of raw.aliases ?? []) {
+        const alias = resolve(declaration)
+        if (!alias || stateBindings.has(spanKey(declaration)) ||
+            !ordered(declaration, initializer) || !uniqueReference(input, alias.id)) continue lists
+        positions.push(declaration, initializer)
+        aliases.push(Object.freeze({ declaration: copy(declaration), initializer: copy(initializer) }))
+        input = initializer
+      }
+      if (!source || bindingIndex !== 0 || !uniqueReference(input, source.id)) continue
+    }
     const declarations = Object.freeze(raw.declarations.map((site, i) => {
       const prior = raw.declarations[i - 1]
       const field = resolve(site)
@@ -52,7 +71,8 @@ export function listSites(client: ClientFacts, selected: ReadonlySet<string>,
       return copy(site)
     }))
     const list = Object.freeze({ span: copy(span), itemsSpan: copy(itemsSpan), sourceSpan: copy(sourceSpan),
-      rowKey, keySpan: copy(keySpan), declarations, callbackSpan: copy(callbackSpan), rowSpan: copy(rowSpan) })
+      ...(aliases.length && { aliases: Object.freeze(aliases) }), rowKey, keySpan: copy(keySpan), declarations,
+      callbackSpan: copy(callbackSpan), rowSpan: copy(rowSpan) })
     const binding = Object.freeze({ kind: "clientList" as const, list })
     for (const key of new Set(positions.map(spanKey))) link(key, binding)
   }
