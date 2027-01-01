@@ -130,6 +130,14 @@ impl Api {
         )?;
         let rows = &request.rows;
         let admission = self.authorize(op, &mut trace).await?;
+        // 更新先按真实赋值列核权、分组并生成估算目标，超限不占用连接。
+        let estimates = match request.update {
+            Some(cmd) if stage == "update" => {
+                Some(self.updates(cmd, grant, rows, &mut trace)?.estimates()?)
+            }
+            Some(_) => return Err(Error::Input),
+            None => None,
+        };
         let mut conn = admission.acquire(&self.pool, &mut trace).await?;
         let tx = conn
             .client()
@@ -156,12 +164,8 @@ impl Api {
                         .await?,
                 ],
             ),
-            Action::Command(_) | Action::VariantCommand(_) if stage == "update" => {
-                let cmd = request.update.ok_or(Error::Plan)?;
-                (
-                    false,
-                    self.updates(cmd, grant, rows, &mut trace)?.estimates()?,
-                )
+            Action::Command(_) | Action::VariantCommand(_) => {
+                (false, estimates.ok_or(Error::Plan)?)
             }
             _ => return Err(Error::Input),
         };
