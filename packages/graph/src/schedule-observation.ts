@@ -9,6 +9,7 @@ type Sample = Observation<Ticket>
 /**
  * 宿主核准同一安装范围、计划、原修订、时区规则和查阅资格。只接登记结果或历史页，不接预览。
  * 所有瞬时为非负 Unix 微秒十进制串。task 是当页按真实任务首次出现分配的零起下标。
+ * 历史项的 registeredAt、firstEffectStartedAt 来自同一快照的触发记录和首段效果审计。
  * 只有确认触发、任务和游标同事务提交才给 confirm。独立查任务时另核原输入、分片和查阅权。
  */
 export type BindScheduleObservation = (ticket: Ticket) => Observer<Ticket> & {
@@ -54,14 +55,22 @@ function inspect(sample: Sample, host: NonNullable<ReturnType<BindScheduleObserv
 
   const rows = list(data.triggered)
   if (rows.length > 100) return
-  const times: string[] = []
+  const times: { atMicros: string; registeredAt: string | null; firstEffectStartedAt: string | null }[] = []
   for (const raw of rows) {
-    const trigger = record(raw)
+    const row = record(raw)
+    let registeredAt = null, firstEffectStartedAt = null
+    if (kind === "history") {
+      only(row, ["trigger", "registeredAt", "firstEffectStartedAt"])
+      registeredAt = micros(row.registeredAt)
+      // 仅已提交首段的数据库语句开始时间。缺记不能推断任务未启动。
+      if (row.firstEffectStartedAt !== null) firstEffectStartedAt = micros(row.firstEffectStartedAt)
+    }
+    const trigger = kind === "history" ? record(row.trigger) : row
     only(trigger, ["atMicros", "task"])
     const atMicros = micros(trigger.atMicros)
     const at = BigInt(atMicros)
     if (trigger.task !== times.length || through === null || at < from || at <= previous || at > through) return
-    times.push(atMicros)
+    times.push({ atMicros, registeredAt, firstEffectStartedAt })
     previous = at
   }
 
@@ -76,18 +85,18 @@ function inspect(sample: Sample, host: NonNullable<ReturnType<BindScheduleObserv
       list(proof.tasks).length !== times.length) return
     for (const [i, task] of proof.tasks.entries()) {
       only(record(task), ["task", "dueMicros"])
-      if (task.task !== i || task.dueMicros !== times[i]) return
+      if (task.task !== i || task.dueMicros !== times[i]?.atMicros) return
     }
   }
 
   const triggered = []
   const checks: (() => boolean)[] = []
-  for (const [i, atMicros] of times.entries()) {
+  for (const [i, time] of times.entries()) {
     if (host.worker && (host.signal.aborted || host.current() !== true)) return
     const link = host.worker?.(sample, i)
     if (link !== undefined) {
       only(record(link), ["observation", "task", "dueMicros", "bind"])
-      if (link.observation !== sample || link.task !== i || link.dueMicros !== atMicros || typeof link.bind !== "function") return
+      if (link.observation !== sample || link.task !== i || link.dueMicros !== time.atMicros || typeof link.bind !== "function") return
     }
     // 后续任务的核权可能使先前的查阅失效。交付整页前复查所有有结果的绑定。
     const progress = link && bindWorkerObservation(ticket => {
@@ -98,7 +107,7 @@ function inspect(sample: Sample, host: NonNullable<ReturnType<BindScheduleObserv
       }
       return worker
     })?.()
-    triggered.push({ atMicros, progress: progress ?? null })
+    triggered.push({ ...time, progress: progress ?? null })
   }
   if (!checks.every(check => check())) return
   return { kind, throughMicros, more, transaction: proof ? "committed" : "unknown", triggered } as const

@@ -5,7 +5,8 @@ import { bindScheduleObservation } from "../dist/index.js"
 const window = { fromMicros: "0", untilMicros: "120000001", throughMicros: "120000000",
   triggered: [{ atMicros: "0", task: 0 }, { atMicros: "60000000", task: 1 }] }
 const dispatch = { ...window, kind: "dispatch", expectedMicros: null, more: false }
-const history = { ...window, kind: "history", afterMicros: null }
+const registered = trigger => ({ trigger, registeredAt: "120000002", firstEffectStartedAt: null })
+const history = { ...window, kind: "history", afterMicros: null, triggered: window.triggered.map(registered) }
 const tasks = window.triggered.map(({ atMicros, task }) => ({ task, dueMicros: atMicros }))
 const confirm = observation => ({ observation, throughMicros: window.throughMicros, tasks })
 function host(ticket, data) {
@@ -24,10 +25,10 @@ test("登记与游标同次确认，独立核权查后续任务，历史页不�
     }) }
   } })
   assert.equal(result.transaction, "committed")
-  assert.deepEqual(result.triggered[0], { atMicros: "0", progress: null })
+  assert.deepEqual(result.triggered[0], { atMicros: "0", registeredAt: null, firstEffectStartedAt: null, progress: null })
   assert.equal(result.triggered[1].progress.remaining, 1)
   assert.equal(view(dispatch).transaction, "unknown")
-  const page = view({ ...history, afterMicros: "0", triggered: [{ task: 0, atMicros: "60000000" }] })
+  const page = view({ ...history, afterMicros: "0", triggered: [registered({ task: 0, atMicros: "60000000" })] })
   assert.equal(page.transaction, "unknown")
   assert.equal(page.more, null)
   assert.equal(view(history, { confirm }), undefined)
@@ -75,4 +76,24 @@ test("读后续任务时首项查阅失效，整页停止交付", () => {
     } }
   } })
   assert.equal(result, undefined)
+})
+
+test("历史页独立核登记及首段效果语句时间，不授予任务查阅权，不从领取推断开始", () => {
+  const [first, second] = history.triggered
+  const page = view({ ...history, triggered: [{ ...first, firstEffectStartedAt: "120000007" }, second] })
+  assert.deepEqual(page.triggered[0], { atMicros: "0", registeredAt: "120000002",
+    firstEffectStartedAt: "120000007", progress: null })
+  assert.equal(page.transaction, "unknown")
+  const claimed = view(history, { worker: (observation, task) => ({
+    observation, ...tasks[task], bind: ticket => host(ticket, { total: 1, segment: 1, through: 0,
+      rejected: 0, generation: 1, cancelled: false, allowReject: false }),
+  }) })
+  assert.equal(claimed.triggered[0].progress.generation, 1)
+  assert.equal(claimed.triggered[0].firstEffectStartedAt, null)
+  for (const change of [{ registeredAt: undefined }, { registeredAt: 1 }, { firstEffectStartedAt: "01" },
+    { firstEffectStartedAt: undefined }, { holder: true }]) {
+    assert.equal(view({ ...history, triggered: [{ ...first, ...change }] }), undefined)
+  }
+  assert.equal(view({ ...history, triggered: window.triggered }), undefined)
+  assert.equal(view({ ...dispatch, triggered: history.triggered }), undefined)
 })
