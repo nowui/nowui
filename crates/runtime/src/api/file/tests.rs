@@ -1,6 +1,8 @@
 use super::*;
 use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
 
+// 共用默认进程唯一核对槽，两个完整传输用例各自独立占用。
+static TRANSFER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 struct Root(PathBuf);
 impl Drop for Root {
     fn drop(&mut self) {
@@ -46,6 +48,7 @@ fn stop() -> Instant {
 
 #[tokio::test]
 async fn pinned_parts_and_independent_confirmation() {
+    let _only = TRANSFER.lock().await;
     let bytes = b"0123456789";
     let (_root, mut x) = fixture(bytes);
     let end = Step::Complete;
@@ -107,6 +110,7 @@ async fn pinned_parts_and_independent_confirmation() {
 
 #[tokio::test]
 async fn empty_requires_eof_and_failed_assembly_is_not_replayed() {
+    let _only = TRANSFER.lock().await;
     let (_a, x) = fixture(b"");
     x.send(true, Step::Complete, None, stop()).await.unwrap();
     assert!(
@@ -206,4 +210,30 @@ fn visible_link_is_not_confirmation_during_publication() {
         obj.inspect(&check, Step::Complete),
         Ok(Status::Verified)
     ));
+}
+
+#[tokio::test]
+async fn recovery_and_physical_removal_have_independent_capacity() {
+    let _only = TRANSFER.lock().await;
+    let pool = capacity::process();
+    let _online = capacity::admit(&pool.online, MAX_REQUEST_BYTES).unwrap();
+    let _query = capacity::admit(Action::Inspect(Step::Complete).budget(), 1).unwrap();
+    let _clean = capacity::admit(Action::Reclaim.budget(), 1).unwrap();
+    assert!(matches!(
+        capacity::admit(Action::Metadata.budget(), 0),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(
+        capacity::admit(Action::ConfirmRemoval.budget(), 0),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(
+        capacity::admit(Action::Upload(Step::Part(0)).budget(), 1),
+        Err(Error::Busy)
+    ));
+    assert!(std::ptr::eq(
+        Action::InspectRemoval.budget(),
+        &pool.recovery
+    ));
+    assert!(std::ptr::eq(Action::Reclaim.budget(), &pool.background));
 }

@@ -45,7 +45,7 @@ pub(super) struct Capacity {
     pub pool_size: Option<u32>,
     pub background_size: u32,
     pub online: BatchExecutor,
-    #[cfg(feature = "security-openssl")]
+    #[cfg(any(unix, feature = "security-openssl"))]
     pub recovery: BatchExecutor,
     pub background: BatchExecutor,
 }
@@ -85,7 +85,7 @@ impl CapacityLimits {
             pool_size: (!background_only).then_some(pool_size),
             background_size: self.background,
             online: executor(self.online, self.online_bytes)?,
-            #[cfg(feature = "security-openssl")]
+            #[cfg(any(unix, feature = "security-openssl"))]
             recovery: executor(self.recovery, MAX_REQUEST_BYTES)?,
             background: executor(self.background, MAX_REQUEST_BYTES)?,
         })
@@ -271,7 +271,7 @@ mod tests {
         let _second = admit(&large, MAX_REQUEST_BYTES - 8).unwrap();
         assert_eq!(admit(&large, 1).err(), Some(Error::Busy));
         let _maintenance = admit(&limits.background, 1).unwrap();
-        #[cfg(feature = "security-openssl")]
+        #[cfg(any(unix, feature = "security-openssl"))]
         let _lookup = admit(&limits.recovery, 1).unwrap();
         drop(first);
         assert!(admit(&small, 8).is_ok());

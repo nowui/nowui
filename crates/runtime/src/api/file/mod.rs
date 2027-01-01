@@ -75,6 +75,26 @@ pub enum Action {
     Read(Purpose, Option<Block>),
 }
 
+impl Action {
+    fn budget(self) -> &'static crate::BatchExecutor {
+        let pool = capacity::process();
+        match self {
+            Self::Inspect(_)
+            | Self::InspectReference(_)
+            | Self::Metadata
+            | Self::InspectRemoval => &pool.recovery,
+            Self::Reclaim | Self::ConfirmRemoval => &pool.background,
+            Self::Register(_)
+            | Self::Upload(_)
+            | Self::Confirm
+            | Self::Read(..)
+            | Self::Attach(_)
+            | Self::Detach(_)
+            | Self::Retire => &pool.online,
+        }
+    }
+}
+
 /// 必须独立核实当前受信安装、主体、整份原上传合同及本次具体用途。不得阻塞。
 pub trait Authority: Send + Sync + 'static {
     type Proof: Send + Sync + 'static;
@@ -170,7 +190,7 @@ impl<A: Authority> Guard<A> {
             }
             _ => 0,
         };
-        let permit = capacity::admit(&capacity::process().online, bytes)?;
+        let permit = capacity::admit(self.action.budget(), bytes)?;
         self.permit.set(permit).map_err(|_| Error::Busy)
     }
     fn check(&self) -> Result<()> {
