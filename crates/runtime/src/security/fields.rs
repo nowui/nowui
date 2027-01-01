@@ -185,16 +185,6 @@ impl BoundField {
         })
     }
 
-    fn check_text(&self, text: &str) -> Result<()> {
-        if text.len() > 4 * self.max_length as usize
-            || text.contains('\0')
-            || text.chars().count() > self.max_length as usize
-        {
-            return Err(Error::InvalidInput);
-        }
-        Ok(())
-    }
-
     fn batch<T, R>(
         &self,
         items: &[Item<T>],
@@ -246,17 +236,7 @@ impl BoundField {
             return Err(Error::Rejected);
         }
         self.batch(items, |resource, value| {
-            let mut encoded = Zeroizing::new(Vec::new());
-            match value {
-                None if self.nullable => encoded.push(0),
-                None => return Err(Error::InvalidInput),
-                Some(text) => {
-                    self.check_text(text)?;
-                    encoded.reserve(1 + text.len());
-                    encoded.push(1);
-                    encoded.extend_from_slice(text.as_bytes());
-                }
-            }
+            let encoded = encode_text(*value, self.nullable, self.max_length)?;
             keys.seal(subject, self.usage, resource, &encoded)
                 .map(ProtectedText)
         })
@@ -278,13 +258,42 @@ impl BoundField {
                 [0] if self.nullable => Ok(None),
                 [1, raw @ ..] => {
                     let text = std::str::from_utf8(raw).map_err(|_| Error::Rejected)?;
-                    self.check_text(text).map_err(|_| Error::Rejected)?;
+                    check_text(text, self.max_length).map_err(|_| Error::Rejected)?;
                     rule.display(text).map(Some)
                 }
                 _ => Err(Error::Rejected),
             }
         })
     }
+}
+
+fn check_text(text: &str, max_length: u32) -> Result<()> {
+    if text.len() > 4 * max_length as usize
+        || text.contains('\0')
+        || text.chars().count() > max_length as usize
+    {
+        return Err(Error::InvalidInput);
+    }
+    Ok(())
+}
+
+pub(super) fn encode_text(
+    value: Option<&str>,
+    nullable: bool,
+    max_length: u32,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let mut encoded = Zeroizing::new(Vec::new());
+    match value {
+        None if nullable => encoded.push(0),
+        None => return Err(Error::InvalidInput),
+        Some(text) => {
+            check_text(text, max_length)?;
+            encoded.reserve(1 + text.len());
+            encoded.push(1);
+            encoded.extend_from_slice(text.as_bytes());
+        }
+    }
+    Ok(encoded)
 }
 
 #[cfg(test)]

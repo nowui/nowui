@@ -1,6 +1,7 @@
 use super::{
     Authority, Error, Purpose, Resource, Result, Scope, Usage,
-    provider::{OpenSslProvider, ProtectionKey, Sealed, SigningKey, VerificationKey},
+    lookup::{Binding, Request, Tag},
+    provider::{LookupKey, OpenSslProvider, ProtectionKey, Sealed, SigningKey, VerificationKey},
 };
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -18,6 +19,7 @@ pub struct Signature {
 
 enum Material {
     Field(ProtectionKey),
+    Lookup(LookupKey),
     Signing {
         signer: Option<SigningKey>,
         verifier: VerificationKey,
@@ -62,6 +64,7 @@ impl<A: Authority> EphemeralKeys<A> {
         getrandom::fill(&mut random).map_err(|_| Error::Unavailable)?;
         let generation = uuid::Builder::from_random_bytes(random).into_uuid();
         let material = match scope.purpose {
+            Purpose::Lookup => Material::Lookup(self.provider.generate_lookup_key()?),
             Purpose::Field => Material::Field(self.provider.generate_protection_key()?),
             Purpose::Signing => {
                 let (signer, verifier) = self.provider.generate_signing_pair()?;
@@ -132,9 +135,11 @@ impl<A: Authority> EphemeralKeys<A> {
         }
         let versions = self.scopes.get(&resource.scope).ok_or(Error::Rejected)?;
         let generation = match (resource.scope.purpose, usage, prior) {
-            (Purpose::Field, Usage::Encrypt | Usage::ProtectInput { .. }, None)
+            (Purpose::Lookup, Usage::Index(_), None)
+            | (Purpose::Field, Usage::Encrypt | Usage::ProtectInput { .. }, None)
             | (Purpose::Signing, Usage::Sign, None) => versions.current,
-            (Purpose::Field, Usage::Decrypt | Usage::Mask { .. }, Some(id))
+            (Purpose::Lookup, Usage::Lookup(_), Some(id))
+            | (Purpose::Field, Usage::Decrypt | Usage::Mask { .. } | Usage::Recheck(_), Some(id))
             | (Purpose::Signing, Usage::Verify, Some(id)) => id,
             _ => return Err(Error::Rejected),
         };
@@ -145,6 +150,67 @@ impl<A: Authority> EphemeralKeys<A> {
         self.authority
             .authorize(subject, usage, resource, generation)?;
         Ok((generation, &key.material))
+    }
+
+    pub(super) fn index_tag(
+        &self,
+        subject: Uuid,
+        binding: Binding,
+        resource: &Resource,
+        encoded: &[u8],
+    ) -> Result<(Uuid, Tag)> {
+        let (generation, Material::Lookup(key)) =
+            self.resolve(subject, Usage::Index(binding), resource, None)?
+        else {
+            return Err(Error::Rejected);
+        };
+        Ok((
+            generation,
+            self.provider
+                .lookup(key, &binding.context(generation), encoded)?,
+        ))
+    }
+
+    pub(super) fn query_tag(
+        &self,
+        subject: Uuid,
+        request: Request,
+        prior: Option<Uuid>,
+        encoded: &[u8],
+    ) -> Result<(Uuid, Tag)> {
+        let versions = self
+            .scopes
+            .get(&request.binding.scope)
+            .ok_or(Error::Rejected)?;
+        let generation = prior.unwrap_or(versions.current);
+        let Some(Key {
+            material: Material::Lookup(key),
+            revoked: false,
+        }) = versions.keys.get(&generation)
+        else {
+            return Err(Error::Rejected);
+        };
+        if subject.is_nil() {
+            return Err(Error::InvalidInput);
+        }
+        self.authority
+            .authorize_lookup(subject, &request, generation)?;
+        Ok((
+            generation,
+            self.provider
+                .lookup(key, &request.binding.context(generation), encoded)?,
+        ))
+    }
+
+    pub(super) fn check_candidate(
+        &self,
+        subject: Uuid,
+        request: Request,
+        resource: &Resource,
+        generation: Uuid,
+    ) -> Result<()> {
+        self.resolve(subject, Usage::Lookup(request), resource, Some(generation))?;
+        Ok(())
     }
 
     pub fn encrypt(&self, subject: Uuid, resource: &Resource, bytes: &[u8]) -> Result<Protected> {
@@ -242,6 +308,7 @@ fn context(resource: &Resource, generation: Uuid) -> Vec<u8> {
     bytes.push(match scope.purpose {
         Purpose::Field => 1,
         Purpose::Signing => 2,
+        Purpose::Lookup => 3,
     });
     for id in [
         scope.environment,
