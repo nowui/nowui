@@ -197,7 +197,22 @@ const checkedText = <Input checked />
 const defaults = { defaultValue: title }
 // @ts-expect-error 展开不能提供第二个初值
 const conflicting = <Input {...defaults} value={title} accessibilityLabel={title} onChange={() => {}} />
-declare const rows: readonly { id: string, rank: number, optional?: string, nil: string | null }[]
+declare const rows: readonly { id: string, label: string, rank: number, optional?: string, nil: string | null }[]
+${current === "web" ? `
+import { Table } from "@nowui/web"
+const table = <Table items={rows} rowKey="id" columns={[{ colKey: "label", title }, { colKey: "id", title: "ID" }]} />
+// @ts-expect-error 列不能扩充行字段
+const missingColumn = <Table items={rows} rowKey="id" columns={[{ colKey: "other", title }]} />
+// @ts-expect-error 可空字段不能作为必有文本列
+const nullableColumn = <Table items={rows} rowKey="id" columns={[{ colKey: "nil", title }]} />
+// @ts-expect-error 行键沿用 List 的字符串约束
+const numericKey = <Table items={rows} rowKey="rank" columns={[{ colKey: "label", title }]} />
+// @ts-expect-error 至少声明一列
+const noColumns = <Table items={rows} rowKey="id" columns={[]} />
+` : `
+// @ts-expect-error 表格仅由 Web 根导出
+import { Table } from "@nowui/app"
+`}
 const list = <List items={rows} rowKey="id">{row => {
   // @ts-expect-error 行只读
   row.id = title
