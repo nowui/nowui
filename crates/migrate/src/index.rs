@@ -157,7 +157,7 @@ pub async fn start(
         .await
         .map_err(|_| Error("无法核准建索引前的结构"))?;
     check_report(&before, &approved.target_digest)?;
-    let present = ledger::check_scope(&tx, api.plan(), &release.step).await?;
+    let present = ledger::check_scope(&tx, api.plan(), &release.step, false).await?;
     if present != (evidence.data_state() == DataState::Present) {
         return Err(Error("实库存量状态已改变"));
     }

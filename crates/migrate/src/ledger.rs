@@ -8,7 +8,12 @@ use crate::{
     plan::{Change, Release, Step},
 };
 
-pub async fn check_scope(tx: &Transaction<'_>, plan: &ApiPlan, step: &Step) -> Result<bool> {
+pub async fn check_scope(
+    tx: &Transaction<'_>,
+    plan: &ApiPlan,
+    step: &Step,
+    receipts: bool,
+) -> Result<bool> {
     let tables: Vec<_> = plan.models.iter().map(|m| m.table.as_str()).collect();
     let baseline = matches!(step, Step::Baseline);
     let index_history = !baseline && crate::index::check_pending(tx, step).await?;
@@ -26,11 +31,12 @@ pub async fn check_scope(tx: &Transaction<'_>, plan: &ApiPlan, step: &Step) -> R
             SELECT FROM pg_catalog.pg_class
             WHERE relnamespace=current_schema()::regnamespace AND relkind NOT IN ('i','I')
               AND relname <> '__nowui_build' AND NOT (relname=ANY($1::text[]))
+              AND (NOT $5 OR relname NOT IN ('__nowui_receipts','__nowui_receipt_origin'))
               AND ($2 OR relname <> '__nowui_migrations')
               AND (NOT $3 OR relname <> '__nowui_backfill')
               AND (NOT $4 OR relname <> '__nowui_index_step')
         )",
-            &[&tables, &baseline, &switching, &index_history],
+            &[&tables, &baseline, &switching, &index_history, &receipts],
         )
         .await?
         .try_get(0)?;
