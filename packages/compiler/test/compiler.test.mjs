@@ -7,7 +7,9 @@ import { Compiler } from "@nowui/compiler"
 import { API } from "typescript/async"
 import { createFileSystemLayer } from "typescript/fs"
 import { paths } from "../dist/api/source.js"
+import { componentSites } from "../dist/components.js"
 import { checkEvaluation } from "../dist/evaluation.js"
+import { checkIndexLists } from "../dist/index-lists.js"
 import { checkClientCalls } from "../dist/pages.js"
 import { checkLists } from "../dist/lists.js"
 import { lowerTable } from "../dist/lower-table.js"
@@ -217,6 +219,49 @@ test("表格同标题按行字段定位，重复列回指初次选用", async ()
   assert.deepEqual(indirect.sourceSpan, table.sourceSpan)
   assert.deepEqual(indirect.aliases.map(a => [original(a.declaration), original(a.initializer)]),
     [["visible", "one"], ["one", "rows"]])
+})
+
+test("App 索引段按原绑定引用直属列表，行键可跨段复用，段值在同一索引内判重", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "index.tsx")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const types = `
+    declare global { namespace JSX { interface ElementChildrenAttribute { children: unknown } } }
+    export declare function IndexList(p: { children: unknown }): unknown
+    export declare function IndexSection(p: { value: string, label: string, children: unknown }): unknown
+    export declare function List<T>(p: { items: T[], rowKey: string, children: (r: T) => unknown }): unknown
+  `
+  const source = `
+    import { IndexList, IndexSection as Part, List } from "./source.js"
+    const rows = [{ k: "1" }]
+    const view = <IndexList>
+      <Part value="A" label="X"><List items={rows} rowKey="k">{r => r.k}</List></Part>
+      <Part value="B" label="X"><List items={rows} rowKey="k">{r => r.k}</List></Part>
+    </IndexList>
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  async function inspect(text) {
+    const layer = createFileSystemLayer([[entry, text], [sdk, types]])
+    const current = await createProject(api, config, entry, layer)
+    await using snapshot = current.snapshot
+    const project = snapshot.getProject(current.id)
+    const file = await project.program.getSourceFile(entry)
+    paths.set(file, "index.tsx")
+    const { indexes, lists } = await componentSites(project, sdk, [file], new Set())
+    const checked = await checkLists(project, lists, new Set())
+    const [index] = checkIndexLists("app", indexes, lists)
+    assert.deepEqual(index.sections.map(s => s.listSpan), checked.lists.map(l => l.span))
+    assert.deepEqual(index.sections.map(s => text.slice(s.valueSpan.start, s.valueSpan.end)), ['"A"', '"B"'])
+  }
+  await inspect(source)
+  const duplicate = source.replace('"B"', '{"\\u0041"}')
+  await assert.rejects(inspect(duplicate), ({ diagnostic }) =>
+    diagnostic.span.start === duplicate.indexOf('"\\u0041"') &&
+    diagnostic.related[0].span.start === duplicate.indexOf('"A"'))
+  for (const label of ['" "', '{" " as const}', '{"\\ud800"}']) {
+    const invalid = source.replace('"X"', label)
+    await assert.rejects(inspect(invalid), ({ diagnostic }) =>
+      diagnostic.span.start === invalid.indexOf('"', source.indexOf('"X"')))
+  }
 })
 
 test("固定树按所选数组定位直接父项，跨层判重并拒绝改写原分支", async () => {
