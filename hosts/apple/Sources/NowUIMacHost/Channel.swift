@@ -36,6 +36,17 @@ final class Channel {
         consumer = c
     }
 
+    func inputIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation) throws -> NowuiInputIndex {
+        guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
+        else { throw TextFailure.unavailable }
+        var record = approved.record
+        let size = record.size
+        var index = NowuiInputIndex()
+        try Self.check(nowui_input_index(producer, target, &record, size, manifest, m, page, p,
+                                         &index, UInt32(MemoryLayout<NowuiInputIndex>.stride)))
+        return index
+    }
+
     func post(source: UInt64, mount: UInt64, micros: Int64, bytes: [UInt8]) throws -> UInt64 {
         guard !stopped else { throw Failure(status: UInt32(NOWUI_CLOSED)) }
         guard bytes.count <= config.bytes else { throw Failure(status: UInt32(NOWUI_LIMIT)) }

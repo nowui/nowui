@@ -34,6 +34,14 @@
 
 格式正确的值也可能属于另一行。采用前还需核对原记录键、字段、合同、修订及当前授权。草稿只恢复获准且已确认保存的字段。
 
+## 在 macOS 窗口编辑单行文本
+
+在主线程调用 `WindowHost.mountInput(manifest:page:)`，保存返回的停止动作。Rust 按原窗口和安装核准单个输入框、空初值、辅助名称及同一状态的回显绑定。挂载后按需调用 `focus()`。安装或展示资格失效时立即执行停止动作，清空本次编辑与回显。重新获准须重新挂载。
+
+选区和组字由原窗口的 AppKit 编辑器保管。组字期间不覆盖回显，不换页或关闭。首次确认更改时先标记未保存，再复核安装并更新下方正文，避免复核期间同步关窗丢稿。正文按 UTF-8 原文判等。未保存时请求关闭须先确认放弃。此页只在窗口内编辑，不持久化或发送。
+
+Flutter OHOS `a82fc2f1` 的 macOS `FlutterTextInputPlugin.mm` 在 `setMarkedText`、`unmarkText` 分开处理组字和确认，`FlutterTextInputSemanticsObject.mm` 的 `updateString:withSelection:` 核对当前编辑器。这里每次从原控件取得当前编辑器，仅更新独立的回显控件，避免另存选区再写回共用编辑器。
+
 ## 在 macOS 窗口显示固定列表
 
 在主线程调用 `WindowHost.mountList(manifest:page:)`，保存本次返回的停止动作。Rust 核对当前安装、完整清单、页块和逐行预算，再返回原页内的字节范围。宿主在换根期间复核安装。AppKit 复用行控件，按需读取正文。原键按 UTF-8 字节判等，不显示在控件或辅助名称中。
