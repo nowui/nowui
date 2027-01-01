@@ -147,8 +147,8 @@ function controls(input: Record<string, unknown>, output: Record<string, unknown
   }
 }
 
-function matchesContract(bytes: Uint8Array, candidate: Candidate, operations: Operations) {
-  if (!candidate.limits) return false
+function verifiedOperations(bytes: Uint8Array, candidate: Candidate, operations: Operations) {
+  if (!candidate.limits) return
   const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
   const view = JSON.parse(raw, exactNumber)
   checkReportKeys(raw)
@@ -160,8 +160,12 @@ function matchesContract(bytes: Uint8Array, candidate: Candidate, operations: Op
       errors: common, ...(declaredError && { declaredError }) }
   })
   return isDeepStrictEqual(view, { formatVersion: 1, candidateId: candidate.identity.candidateId,
-    ...candidate.limits, operations: expected })
+    ...candidate.limits, operations: expected }) ? expected : undefined
 }
+
+type PublicOperation = NonNullable<ReturnType<typeof verifiedOperations>>[number]
+interface VerifiedView { operationId: string; operation: PublicOperation }
+export type VerifiedViews = Map<string, VerifiedView>
 
 // 只证明受信生成目录与实装包一致。缺件或不符仍保留声明、映射与调用位置。
 function artifacts(candidate: Candidate, operations: Operations, installed: unknown, generated: ConsumerEvidence["files"]) {
@@ -171,12 +175,14 @@ function artifacts(candidate: Candidate, operations: Operations, installed: unkn
   const names = expectedFiles(candidate)
   const core = names.has("calendar.js") || names.has("decimal.js")
   const hashes = new Map<string, string>()
+  let views: PublicOperation[] | undefined
   for (const { name, bytes } of generated) {
     if (!names.has(name) || hashes.has(name)) return gap("generated-files-mismatch")
     if (!bytes.byteLength) return gap("generated-files-missing")
     if (name === "api-contract.json") {
       try {
-        if (!matchesContract(bytes, candidate, operations)) return gap("contract-mismatch")
+        views = verifiedOperations(bytes, candidate, operations)
+        if (!views) return gap("contract-mismatch")
       } catch {
         return gap("contract-mismatch")
       }
@@ -202,7 +208,7 @@ function artifacts(candidate: Candidate, operations: Operations, installed: unkn
     files.push({ name, sha256: hash })
   }
   if (hashes.size) return gap("installation-files-missing")
-  return { kind: "matched" as const, files }
+  return { kind: "matched" as const, files, views }
 }
 
 // 只接收编译器已绑定的直接调用，保留原导出名和各个本地位置，不读取参数值。
@@ -234,7 +240,8 @@ function indexCalls(raw: unknown, candidate: Candidate, operations: Operations) 
   return byOperation
 }
 
-export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candidate: Candidate, operations: Operations) {
+export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candidate: Candidate, operations: Operations,
+  views?: VerifiedViews) {
   const { facts, declaration, map } = evidence
   const revision = text(facts.revision)
   const source = facts.consumer
@@ -252,9 +259,18 @@ export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candi
   checkMap(map, buildId, candidate, operations)
 
   const installation = { consumerProjectId, declarationSha256, mapSha256 }
+  const checked = artifacts(candidate, operations, source.installation.files, evidence.files)
+  // 只在整包一致后保留已经核准的单项合同，不向源码反查结果附加其他操作。
+  if (views && checked.kind === "matched" && checked.views) {
+    let index = 0
+    for (const operationId of candidate.links.keys()) {
+      const operation = checked.views[index++]!
+      views.set(operation.name, { operationId, operation })
+    }
+  }
   // checked 的范围仅为本次入口加载的源码中的直接调用。
   const info = { kind: "installation", scope: "entry-direct-calls", revision, status: source.status, installation,
-    artifacts: artifacts(candidate, operations, source.installation.files, evidence.files) } as const
+    artifacts: checked.kind === "gap" ? checked : { kind: checked.kind, files: checked.files } } as const
   const calls = indexCalls(source.calls, candidate, operations)
   const stamps = new Map(Array.from(calls, ([id, sites]) => [id, digest(sites)]))
   return (operationId: string, offset?: string) => {
@@ -265,3 +281,46 @@ export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candi
 }
 
 export type ConsumerPage = NonNullable<ReturnType<ReturnType<typeof consumerIndex>>>
+
+export type ViewPurpose = "suggestion" | "form" | "ai"
+type ViewTicket = Readonly<{
+  context: Readonly<Candidate["identity"] & { buildId: string }>
+  operationId: string
+  purpose: ViewPurpose
+}>
+export type AuthorizeView = (ticket: ViewTicket) => {
+  ticket: ViewTicket
+  signal: AbortSignal
+  current: () => boolean
+}
+
+/** 宿主以本次票据核实用途和当前批准代次，旧实例失效后不再取新授权。 */
+export function bindView(view: VerifiedView | undefined, candidate: Candidate | undefined,
+  buildId: string, purpose: ViewPurpose, authorize: AuthorizeView) {
+  if (!view || !candidate || !["suggestion", "form", "ai"].includes(purpose)) return
+  const context = Object.freeze({ ...candidate.identity, buildId })
+  const ticket = Object.freeze({ context, operationId: view.operationId, purpose })
+  try {
+    const grant = authorize(ticket)
+    if (grant.ticket !== ticket) return
+    const { signal, current } = grant
+    if (!(signal instanceof AbortSignal) || typeof current !== "function") return
+    let valid = true
+    function active() {
+      try {
+        valid = valid && !signal.aborted && current() === true && !signal.aborted
+      } catch {
+        valid = false
+      }
+      return valid
+    }
+    if (!active()) return
+    return () => {
+      if (!active()) return
+      const result = structuredClone(view.operation)
+      if (active()) return result
+    }
+  } catch {
+    return
+  }
+}
