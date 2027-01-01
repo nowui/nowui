@@ -18,6 +18,12 @@ target/debug/nowui-compiler diff target/enabled.json target/disabled.json
 
 编译成功时标准输出为一份 `ApiPlan`。失败时退出码非零，诊断写到标准错误。保存候选版本时请使用新路径，确认成功后再交付。Node 只执行框架自己的前端，应用源码只参与官方 TypeScript 绑定和检查。
 
+## 检查客户端编辑稿
+
+Web 和 App 各用一个独立配置，入口为 `src/main.tsx`。在 `tsconfig.json` 里启用 `strict`、`exactOptionalPropertyTypes`、`noUncheckedIndexedAccess` 和 `noEmit`。模块解析用 `Bundler`，类型环境用 `lib: ["ES2024"]` 和 `types: []`，JSX 使用 `preserve`，`jsxImportSource` 指向本端直接依赖的 [SDK](../ui/README.md)。
+
+`Compiler.analyze` 在同一份 TypeScript 快照内检查入口、路由和公开依赖。成功时从 `facts.client` 读取本次修订、端、工程、导入位置和实际加载的 SDK 声明摘要。外部模块仅能编辑本次已加载的源码。检查失败时丢弃旧修订的客户端事实。此处只核对来源，目标生成和交付需要各自的构建结果。
+
 ## 安装到独立工具目录
 
 先完成上述构建。以下命令创建一个新工具目录，安装同版的 Rust 命令、npm 包及其 TypeScript 依赖。请将工具放在受信任的位置，与被分析的工程分开。
