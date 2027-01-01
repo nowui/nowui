@@ -17,6 +17,7 @@ import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import { groupSet, type KeyGroup } from "./keys.js"
 import { digest, maxRoots, ordered, page, spanKey, type Page } from "./locations.js"
+import { loginSessionReader, type BindLoginSession, type LoginSessionScope } from "./login-session.js"
 import { smsReader, type BindSmsAttempt, type SmsScope } from "./sms-attempt.js"
 import { storeReader, type BindStoreObservation, type LookupReader, type RotationReader, type StoreReader, type StoreScope } from "./store-observation.js"
 import { switchSites } from "./switch.js"
@@ -670,16 +671,27 @@ export class ApiGraph {
       this.#authentication.get(scope.operationId), bind)
   }
 
+  #completeAuthentication() {
+    if (this.#hasAuthenticationPages) return true
+    const selected = [...this.#assembly.members.values()].filter(m => m.group.selectedAt)
+    try {
+      checkAuthenticationGroups(selected, this.#authentication, this.#fields.values(), false)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** 原登录只定位来源。服务提交、交付判定、设备接管各自取证。 */
+  bindLoginSession(scope: LoginSessionScope, bind: BindLoginSession) {
+    if (!this.#completeAuthentication()) return
+    return loginSessionReader(scope, this.#assembly.context.application.id, this.#buildId,
+      this.#authentication.get(scope.operationId), bind)
+  }
+
   /** 两个短信根只在同版选用的完整认证集合内提供匿名阶段观察。 */
   bindSmsAttempt(scope: SmsScope, bind: BindSmsAttempt) {
-    if (!this.#hasAuthenticationPages) {
-      const selected = [...this.#assembly.members.values()].filter(m => m.group.selectedAt)
-      try {
-        checkAuthenticationGroups(selected, this.#authentication, this.#fields.values(), false)
-      } catch {
-        return
-      }
-    }
+    if (!this.#completeAuthentication()) return
     return smsReader(scope, this.#assembly.context.application.id, this.#buildId,
       this.#authentication.get(scope.operationId), bind)
   }
