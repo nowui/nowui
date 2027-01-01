@@ -5,7 +5,7 @@ import { assembly, checkSelection, serviceCalls, type AssemblySite, type Members
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { checkCollectionCapacities } from "./collection.js"
 import { saveConsumers } from "./collection-save.js"
-import { isPrecondition, type VariantBranch } from "./command.js"
+import { checkBatchSites, isPrecondition, type VariantBranch } from "./command.js"
 import { consumerIndex, type ConsumerEvidence, type ConsumerPage } from "./consumer.js"
 import { currencyProjections, currencyUpdates, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
 import { deleteLockScope } from "./delete-lock.js"
@@ -229,12 +229,17 @@ export class ApiGraph {
       }
       this.#operations.set(op.id, entry)
       const base = required(models.get(op.model.name))
-      if (this.#sensitive) {
+      if (this.#sensitive && op.kind === "command" && entry.batch) {
+        if (calls.length || entry.batch.recovery !== null || entry.result || entry.uses.some(isPrecondition)) {
+          throw new Error("受保护更新仅支持无回执、无结果、无额外守卫的直接根命令")
+        }
+        checkBatchSites(op.span, op.execute, entry.batch, entry.uses)
+      } else if (this.#sensitive) {
         const bound = entry.bounded?.bound
         const order = entry.uses.filter(use => use.role === "order")
         if (calls.length || bound?.kind !== "limit" || bound.limit < 1 || bound.limit > 100 ||
           order.length !== 1 || order[0]?.field !== base.key) {
-          throw new Error("受保护计划仅支持按本表主键排序的限量根查询")
+          throw new Error("受保护计划只支持直接根更新或按本表主键排序的限量根查询")
         }
       }
       const dependencies = new Set([base])
@@ -401,8 +406,9 @@ export class ApiGraph {
         const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery" || totals)
         const via = use.join?.projection ? use.join : undefined
         const aggregated = totals && use.role === "aggregate"
-        if (use.masked || collection || save || via || aggregated || use.field.system || pageInput || sorted || isPrecondition(use) || use.inputConstraint ||
-          use.input?.sourceSpan || branch || result) {
+        const protectedUpdate = this.#sensitive && op.kind === "command"
+        if (protectedUpdate || use.masked || collection || save || via || aggregated || use.field.system ||
+          pageInput || sorted || isPrecondition(use) || use.inputConstraint || use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
           if (aggregated) use.permission = "aggregate"
           // 目标列可能就是关联主键。一次投影对同一字段只登记一次。
@@ -421,7 +427,8 @@ export class ApiGraph {
         const pair = collection?.group ?? save?.group
         const groupColumn = pair?.fields.find(column => column.field === use.field)
         this.#bind(site, use.span, use.field.span, use.field.sensitive?.span, use.masked?.span, use.masked?.ruleSpan,
-          use.reference, use.input?.span, use.input?.sourceSpan, use.inputAlias?.span, use.inputAlias?.sourceSpan,
+          use.protectedInput?.span, use.protectedInput?.sourceSpan, use.reference, use.input?.span,
+          use.input?.sourceSpan, use.inputAlias?.span, use.inputAlias?.sourceSpan,
           use.inputConstraint?.sourceSpan, use.inputConstraint?.span,
           proof?.whereSpan, proof?.group.span, member?.span, proof?.kind === "uniqueSet" ? proof.itemsSpan : undefined,
           predicate?.span, predicate?.fieldSpan,

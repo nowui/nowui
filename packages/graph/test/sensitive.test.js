@@ -123,3 +123,67 @@ test("保护声明不能错序或互借位置，去掉两个标记也不能冒�
     for (const property of row) delete property.masked
   }, /直接投影须在原列处结束/)
 })
+
+function updatePlan(edit = () => {}) {
+  const data = plan()
+  const model = data.models[0]
+  const [key, a, b] = model.fields
+  const ordinary = { ...key, name: "c", column: "c", kind: "boolean", id: randomUUID(), span: span(7) }
+  model.fields.splice(1, 0, ordinary)
+  const assign = (field, start) => ({ field, input: field, span: span(start, start + 12), inputSpan: span(start + 2, start + 12) })
+  const protectedInputs = [a, b].map(({ id, name }, i) => {
+    const start = 120 + 30 * i
+    return { fieldId: id, input: name, span: span(start, start + 28), sourceSpan: span(start + 5) }
+  })
+  const action = { kind: "command", model: model.name, recovery: null, items: "rows", minItems: 1, maxItems: 100,
+    span: span(190), key: assign("key", 250), version: assign("version", 265), protectedInputs,
+    set: [assign(a.name, 200), assign(ordinary.name, 215), { ...assign(b.name, 230),
+      inputConstraint: { fieldId: b.id, sourceSpan: span(155), span: span(157, 166), maxLength: 16 } }] }
+  const op = { id: randomUUID(), name: "update", moduleId: model.moduleId, span: span(180), execute: span(280), action }
+  data.operations.push(op)
+  data.assembly.groups[0].members.push({ id: op.id, name: op.name, span: span(8), declaration: op.span })
+  edit(action, model)
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  return data
+}
+
+test("普通赋值不占用保护输入，局部约束、请求声明与脱敏展示分别追到原列", () => {
+  const data = updatePlan()
+  const graph = new ApiGraph(data)
+  const { revision, buildId } = data
+  const operationId = data.operations[1].id
+  const query = root => graph.query({ revision, buildId, roots: [root] }).results[0]
+  const result = query({ operationId, traceId: "unverified" })
+  assert.equal(result.execution.reason, "sensitive-static-only")
+  const writes = result.uses.filter(use => use.role === "write")
+  assert.deepEqual(writes.map(use => use.protectedInput?.input), ["a", undefined, "b"])
+  assert.equal(writes[2].inputConstraint.maxLength, 16)
+  assert.equal(writes[2].field.maxLength, 32)
+  assert.equal(writes[2].field.nullable, true)
+  for (const use of writes) {
+    const model = query({ modelId: use.field.modelId, fieldId: use.field.id })
+    assert.deepEqual(model.inputSites.map(site => site.use), [use])
+    if (!use.protectedInput) continue
+    assert.equal(model.projectionSites[0].use.permission, "masked")
+    assert.equal(use.permission, "write")
+    assert.equal(use.input.optional, true)
+    for (const span of [use.protectedInput.span, use.protectedInput.sourceSpan, use.span, use.input.span]) {
+      assert.deepEqual(query({ span }).sites.filter(s => s.role === "use").map(s => s.use), [use])
+    }
+  }
+})
+
+test("受保护请求来源和赋值须逐项匹配，不能省略、互借或追加无关用途", () => {
+  const reject = (edit, reason) => assert.throws(() => new ApiGraph(updatePlan(edit)), reason)
+  reject(a => delete a.protectedInputs, /缺少请求来源/)
+  reject(a => a.protectedInputs = null, /数组/)
+  reject(a => a.protectedInputs = [], /逐项对应/)
+  reject(a => a.protectedInputs.push(a.protectedInputs[0]), /逐项对应/)
+  reject(a => a.protectedInputs.reverse(), /赋值顺序/)
+  reject(a => a.protectedInputs[0].input = "c", /请求名/)
+  reject((a, m) => a.protectedInputs[0].fieldId = m.fields[1].id, /字段身份/)
+  reject(a => a.protectedInputs[1].sourceSpan = span(154), /局部限制/)
+  reject(a => a.protectedInputs[1].span.end = 170, /局部限制/)
+  reject(a => a.protectedInputs[0].span.end = 151, /声明位置重叠/)
+  reject(a => a.recovery = "receipt", /无回执/)
+})

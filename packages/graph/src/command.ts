@@ -3,6 +3,7 @@ import type { ServiceCall } from "./assembly.js"
 import { requestInput } from "./constraints.js"
 import { count, list, location, only, permanentId, publicName, record, text } from "./evidence.js"
 import { constantCondition } from "./grouped.js"
+import { protectedInputs } from "./sensitive.js"
 import { ordered, spanKey } from "./locations.js"
 import type { ApiUse, model, OperationOrigin } from "./operation.js"
 
@@ -54,6 +55,8 @@ export function batchCommand(action: Record<string, unknown>, base: Model, kind:
     if (branchIndex !== undefined && set.length !== 1) throw new Error("每个互斥分支须更新一列")
     if (!set.length || set.length > 32) throw new Error("集合更新须有 1 至 32 个赋值")
     set.forEach((item, i) => assign(item, "write", `set[${i}]`))
+    if (branchIndex !== undefined && "protectedInputs" in action) throw new Error("互斥分支不支持受保护输入")
+    protectedInputs(action, uses)
   }
   const batch = {
     span: location(action.span), items: text(action.items), minItems: count(action.minItems),
@@ -74,7 +77,7 @@ export function isPrecondition(use: ApiUse) {
 type Batch = ReturnType<typeof batchCommand>["batch"]
 
 // 键、旧版本和可能的状态比较可换序，不能指向赋值或彼此的位置。
-function checkBatchSites(start: SourceSpan, execute: SourceSpan, batch: Batch, uses: ApiUse[], state?: SourceSpan) {
+export function checkBatchSites(start: SourceSpan, execute: SourceSpan, batch: Batch, uses: ApiUse[], state?: SourceSpan) {
   const set: SourceSpan[] = []
   const guards = state ? [state] : []
   for (const { role, span, input } of uses) {
