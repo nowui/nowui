@@ -27,6 +27,26 @@ pub enum Mask {
     Phone,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProtectedInput {
+    pub field_id: String,
+    pub input: String,
+    /// 请求行属性和其中引用的模型原列名。
+    pub span: SourceSpan,
+    pub source_span: SourceSpan,
+}
+
+pub(super) fn inputs<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ProtectedInput>, D::Error> {
+    let inputs = Vec::<ProtectedInput>::deserialize(d)?;
+    if inputs.is_empty() {
+        return Err(serde::de::Error::custom(
+            "没有受保护输入时须省略 protectedInputs",
+        ));
+    }
+    Ok(inputs)
+}
+
 // 只允许省略，显式 null 不能降级为普通字段。
 pub(super) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
@@ -39,7 +59,7 @@ fn masked(p: &Projection) -> bool {
 }
 
 // 即使模型标记被移除，也须发现残留在其他操作中的脱敏用途。
-fn has_mask(action: &Action) -> bool {
+fn has_protected_use(action: &Action) -> bool {
     match action {
         Action::Query(q) => q.projection.iter().any(masked),
         Action::BoundedQuery(q) => q.projection.iter().any(masked),
@@ -56,12 +76,16 @@ fn has_mask(action: &Action) -> bool {
         .into_iter()
         .any(masked),
         Action::Create(c) => c.result.projection.iter().any(masked),
-        Action::Command(c) => c.result.iter().any(|r| r.projection.iter().any(masked)),
+        Action::Command(c) => {
+            !c.protected_inputs.is_empty()
+                || c.result.iter().any(|r| r.projection.iter().any(masked))
+        }
         Action::VariantCommand(c) => c.branches.iter().any(|b| {
-            b.command
-                .result
-                .iter()
-                .any(|r| r.projection.iter().any(masked))
+            !b.command.protected_inputs.is_empty()
+                || b.command
+                    .result
+                    .iter()
+                    .any(|r| r.projection.iter().any(masked))
         }),
         Action::AggregateQuery(_) | Action::TotalQuery(_) | Action::Delete(_) => false,
     }
@@ -119,7 +143,10 @@ impl ApiPlan {
         self.models
             .iter()
             .any(|m| m.fields.iter().any(|f| f.sensitive.is_some()))
-            || self.operations.iter().any(|op| has_mask(&op.action))
+            || self
+                .operations
+                .iter()
+                .any(|op| has_protected_use(&op.action))
     }
 
     pub fn check_protection(&self) -> Result<(), (&SourceSpan, &'static str)> {

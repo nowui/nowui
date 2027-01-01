@@ -332,6 +332,7 @@ pub fn update(
         min_items: input.min,
         max_items: input.max,
         set,
+        protected_inputs: Vec::new(),
         key,
         version,
         precondition: command.precondition.clone(),
