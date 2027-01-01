@@ -92,5 +92,6 @@ export function sessions(host: SessionHost, live: () => boolean, signal: AbortSi
     done.resolve(allowed ? end(original) : "unknown")
     return exit
   }
-  return { session, renew, logout }
+  // 受信宿主与本装配共用同一信号。退出时即使不能调用远端，也会同步停止本地展示。
+  return { session, renew, logout, lifetime: signal }
 }

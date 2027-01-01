@@ -1,15 +1,15 @@
 import { showHost } from "../ui/show-host.mjs"
 import { initialRead } from "./initial-read.mjs"
 
-// 同一受信装配按已接管的会话代次绑定一次。local 是 sessions 退出时同步中止的信号。
+// 同一受信装配按已接管的会话代次绑定一次。authenticationCalls 的 lifetime 同时覆盖本地退出与装配撤销。
 // 原查询、任职、页面和任务仍逐次核权。换代须中止原会话信号，不能借后继继续展示。
-export function sessionReads(local, session, currentSession) {
-  if (!(local instanceof AbortSignal) || !session || !Object.isFrozen(session) ||
+export function sessionReads(lifetime, session, currentSession) {
+  if (!(lifetime instanceof AbortSignal) || !session || !Object.isFrozen(session) ||
       !(session.signal instanceof AbortSignal) || typeof currentSession !== "function") {
     throw new TypeError("缺少原会话作用域")
   }
   const lost = new AbortController()
-  const signal = AbortSignal.any([local, session.signal, lost.signal])
+  const signal = AbortSignal.any([lifetime, session.signal, lost.signal])
 
   function live() {
     if (signal.aborted) return false
