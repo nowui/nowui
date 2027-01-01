@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { createHash } from "node:crypto"
 import { clientArtifact, clientInput, clientPlan } from "../dist/artifact.js"
 import { locateNativeFailure, nativeIconFailure, nativeImageFailure, nativeListFailure } from "../dist/native.js"
-import { imageGenerated } from "../dist/image-generated.js"
+import { iconGenerated, imageGenerated } from "../dist/image-generated.js"
 import { listGenerated } from "../dist/list-generated.js"
 import { locateGenerated } from "../dist/generated.js"
 import { showGenerated, showSources } from "../dist/show.js"
@@ -722,6 +722,59 @@ test("单图按资源目录与原属性核对同文件的两次使用，普通�
     edit(changed.client.resources)
     assert.throws(() => clientInput(new SourceGraph(changed), basis, files))
   }
+})
+
+test("浏览器图标按独立布局框核对样式和辅助语义，读取元数据撤权后不取原件", () => {
+  const bytes = Buffer.from("<svg/>")
+  const { graph, files, basis, spec, hash, encode } = imageFixture("a.svg", bytes, "web", { icon: true })
+  const [entry] = spec.resources.entries
+  const { name, file, sha256, width, height, directional } = entry
+  const source = { name, file, sha256, width, height, directional }
+  const signal = new AbortController().signal, frame = { width: 24, height: 30 }
+  const pin = { generation: 1, archiveSha256: "b".repeat(64) }
+  const approval = { ...pin, source, buildId: basis.buildId, target: frame }
+  const host = { ...pin, signal, usage: "browserMask", frame, source: bytes }
+  const url = "/images/" + sha256 + ".svg"
+  const generated = new Map(["app/layout.jsx", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+    "next.config.mjs"].map(path => [path, Buffer.alloc(0)]))
+  generated.set("public" + url, bytes)
+  const positions = new Map()
+  function add(path, code, fragments) {
+    const sites = fragments.map(([kind, span, text]) => {
+      const start = Buffer.byteLength(code)
+      code += text + " "
+      return { kind, span, start, end: start + Buffer.byteLength(text) }
+    })
+    generated.set(path, Buffer.from(code))
+    positions.set(path, sites)
+  }
+  add("app/page.jsx", "", [["icon", spec.tagSpan, "span"], ["decorative", spec.decorative, 'aria-hidden="true"']])
+  add("app/base.css", ".icon{display:block;width:24px;height:30px}", [
+    ["source", spec.source.span, JSON.stringify(url)],
+    ["directional", entry.directionalSpan, ".icon:dir(rtl){transform:scaleX(-1)}"]])
+  const sourceMap = encode({ target: "browser", buildId: basis.buildId,
+    files: [...generated].map(([path, b]) => ({ path, sha256: hash(b), sites: positions.get(path) ?? [] })) })
+  const data = { input: files.input, plan: files.plan, sourceMap, generated, host }
+  const ticket = { ...basis, signal, target: "browser", approval, sourceMapSha256: hash(sourceMap) }
+  let active = ticket
+  const open = (h = host) => iconGenerated(graph, { ...data, host: h }, () => active)
+  const locate = open(), query = { span: spec.source.span }
+  for (const [path, sites] of positions) for (const site of sites) {
+    assert.deepEqual(locate({ span: site.span }), [{ ...site, path }])
+    assert.deepEqual(locate({ path, offset: site.start }), [{ ...site, path }])
+  }
+  assert.deepEqual(locate({ span: entry.widthSpan }), [])
+  assert.equal(imageGenerated(graph, data, () => ticket)(query), undefined)
+  assert.throws(() => locateGenerated(graph, ticket, data, query))
+  active = { ...ticket, approval: { ...approval, target: { width, height } } }
+  assert.equal(open({ ...host, frame: { width, height } })(query), undefined)
+  active = ticket
+  let reads = 0
+  const stale = open({ ...host, get frame() { active = undefined; return frame }, get source() { reads++; return bytes } })
+  assert.equal(stale(query), undefined)
+  active = ticket
+  assert.equal(stale(query), undefined)
+  assert.equal(reads, 0)
 })
 
 test("静态图片逐用途核独立批准和生成区间，同字节不能串用位置或复用旧批准", () => {
