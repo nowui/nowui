@@ -3,6 +3,7 @@
 mod install;
 mod lease;
 mod segment;
+pub use install::Layout;
 pub use lease::{Claim, Ticket};
 pub use segment::{Decision, Progress, Record};
 
@@ -56,6 +57,9 @@ pub enum Request<'a> {
     Cancel(Identity),
     Commit(&'a Ticket, &'a [Decision]),
     Inspect(Identity),
+    Define(&'a super::schedule::Plan),
+    Dispatch(&'a super::schedule::Plan),
+    ReadSchedule(&'a super::schedule::Plan),
 }
 
 /// 必须核实际范围、操作、源版本和映射，并在失效或无法核实时拒绝。
@@ -71,6 +75,7 @@ pub struct Worker<A> {
     scope: Uuid,
     installation: String,
     authority: A,
+    layout: Layout,
 }
 
 pub(super) fn registration_size(tasks: &[Task]) -> Result<usize> {
@@ -112,7 +117,14 @@ pub(super) fn registration_size(tasks: &[Task]) -> Result<usize> {
 }
 
 impl<A: Authority> Worker<A> {
-    fn authorize(&self, request: Request<'_>) -> Result<()> {
+    pub(super) fn authorize(&self, request: Request<'_>) -> Result<()> {
+        if matches!(
+            request,
+            Request::Define(_) | Request::Dispatch(_) | Request::ReadSchedule(_)
+        ) && self.layout != Layout::Scheduled
+        {
+            return Err(Error::Plan);
+        }
         if self.target.changed() {
             return Err(Error::Protection);
         }
@@ -120,6 +132,34 @@ impl<A: Authority> Worker<A> {
             return Err(Error::Forbidden);
         }
         Ok(())
+    }
+
+    pub(super) async fn read<T>(
+        &self,
+        request: Request<'_>,
+        query: impl AsyncFnOnce(&Transaction<'_>) -> Result<Vec<tokio_postgres::Row>>,
+        decode: impl FnOnce(&[tokio_postgres::Row]) -> Result<T>,
+    ) -> Result<T> {
+        let _permit = capacity::admit(&capacity::process().background, MAX_ITEMS * 128)?;
+        capacity::read(async {
+            self.authorize(request)?;
+            let mut conn = Lease::acquire(&self.pool).await?;
+            let tx = conn
+                .client()
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await?;
+            self.check(&tx).await?;
+            self.authorize(request)?;
+            let rows = query(&tx).await?;
+            tx.commit().await?;
+            conn.release();
+            let result = decode(&rows)?;
+            self.authorize(request)?;
+            Ok(result)
+        })
+        .await
     }
 
     pub(super) async fn write<T>(

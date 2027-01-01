@@ -2,10 +2,31 @@ use super::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// 安装范围在建表和每次打开时都由受信宿主固定。普通后台处理不需要调度表。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    Tasks,
+    Scheduled,
+}
+
+impl Layout {
+    fn ddl(self) -> &'static str {
+        match self {
+            Self::Tasks => include_str!("tables.sql"),
+            Self::Scheduled => concat!(
+                include_str!("tables.sql"),
+                "\n",
+                include_str!("../schedule/tables.sql")
+            ),
+        }
+    }
+}
+
 impl<A: Authority> Worker<A> {
     pub fn bind(
         database: Database,
         scope: Uuid,
+        layout: Layout,
         authority: A,
         installation: String,
     ) -> Result<Self> {
@@ -18,12 +39,18 @@ impl<A: Authority> Worker<A> {
             target,
             scope,
             authority,
+            layout,
             installation,
         })
     }
 
     /// 仅由受信初始化进程显式调用。普通服务启动不会建表。
-    pub async fn initialize(database: Database, owner: Database, scope: Uuid) -> Result<String> {
+    pub async fn initialize(
+        database: Database,
+        owner: Database,
+        scope: Uuid,
+        layout: Layout,
+    ) -> Result<String> {
         if scope.is_nil() {
             return Err(Error::Plan);
         }
@@ -37,9 +64,9 @@ impl<A: Authority> Worker<A> {
             let tx = admin.transaction().await?;
             target.verify_owner(tx.client(), owner.user()).await?;
             let role = nowui_ir::quote_identifier(&target.user);
-            tx.batch_execute(&include_str!("tables.sql").replace("{role}", &role))
+            tx.batch_execute(&layout.ddl().replace("{role}", &role))
                 .await?;
-            let id = fingerprint(&tx, &target, scope).await?;
+            let id = fingerprint(&tx, &target, scope, layout).await?;
             deadline.dispatch()?;
             tx.commit().await.map_err(|_| Error::CommitUnknown)?;
             Ok(id)
@@ -52,16 +79,28 @@ impl<A: Authority> Worker<A> {
             "LOCK TABLE __nowui_task, __nowui_task_record, __nowui_task_audit IN ACCESS SHARE MODE",
         )
         .await?;
+        if self.layout == Layout::Scheduled {
+            tx.batch_execute("LOCK TABLE __nowui_schedule, __nowui_trigger IN ACCESS SHARE MODE")
+                .await?;
+        }
         self.target.verify(tx.client()).await?;
-        if fingerprint(tx, &self.target, self.scope).await? != self.installation {
+        if fingerprint(tx, &self.target, self.scope, self.layout).await? != self.installation {
             return Err(Error::Protection);
         }
         Ok(())
     }
 }
 
-async fn fingerprint(tx: &Transaction<'_>, target: &Target, scope: Uuid) -> Result<String> {
-    let tables = &["__nowui_task", "__nowui_task_record", "__nowui_task_audit"][..];
+async fn fingerprint(
+    tx: &Transaction<'_>,
+    target: &Target,
+    scope: Uuid,
+    layout: Layout,
+) -> Result<String> {
+    let mut tables = vec!["__nowui_task", "__nowui_task_record", "__nowui_task_audit"];
+    if layout == Layout::Scheduled {
+        tables.extend(["__nowui_schedule", "__nowui_trigger"]);
+    }
     let mut facts = BTreeMap::new();
     for r in tx
         .query(
@@ -89,11 +128,6 @@ async fn fingerprint(tx: &Transaction<'_>, target: &Target, scope: Uuid) -> Resu
     if facts.len() != tables.len() {
         return Err(Error::Protection);
     }
-    nowui_ir::digest(&(
-        target.observed()?,
-        scope.as_bytes(),
-        include_str!("tables.sql"),
-        facts,
-    ))
-    .map_err(|_| Error::Protection)
+    nowui_ir::digest(&(target.observed()?, scope.as_bytes(), layout.ddl(), facts))
+        .map_err(|_| Error::Protection)
 }

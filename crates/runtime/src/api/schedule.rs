@@ -1,5 +1,8 @@
 //! 按地区当地时间每天触发。精度为分钟，跳过不存在的当地时刻，停机后逐点补跑。
 //! 修订区间左闭右开。所有持久时间均为 Unix 微秒，不能用当地显示值作唯一键。
+mod registration;
+pub use registration::{Dispatch, History, Plan, Trigger};
+
 use super::{Error, Result, input::MAX_ITEMS};
 use jiff::{
     Timestamp,
@@ -48,7 +51,7 @@ fn instant(micros: i64) -> Result<Timestamp> {
 }
 
 impl Daily {
-    fn zone(&self) -> Result<TimeZone> {
+    fn prepare(&self) -> Result<(TimeZone, Vec<Time>)> {
         if self.plan.is_nil()
             || self.revision.is_nil()
             || self.from_micros >= self.until_micros
@@ -64,18 +67,19 @@ impl Daily {
         let (name, data) = jiff_tzdb::get(&self.zone)
             .filter(|(name, _)| *name == self.zone)
             .ok_or(Error::Plan)?;
-        TimeZone::tzif(name, data).map_err(|_| Error::Plan)
-    }
-
-    /// 同一修订的候选共用起点，按实际瞬时去重后再限量。
-    /// 预览不推进进度。持久游标只能随同批任务一起提交。
-    pub fn preview(&self, through: Option<i64>, now: i64, limit: usize) -> Result<Window> {
-        let zone = self.zone()?;
+        let zone = TimeZone::tzif(name, data).map_err(|_| Error::Plan)?;
         let times = self
             .times
             .iter()
             .map(|t| Time::new(t.hour, t.minute, 0, 0).map_err(|_| Error::Plan))
             .collect::<Result<Vec<_>>>()?;
+        Ok((zone, times))
+    }
+
+    /// 同一修订的候选共用起点，按实际瞬时去重后再限量。
+    /// 预览不推进进度。持久游标只能随同批任务一起提交。
+    pub fn preview(&self, through: Option<i64>, now: i64, limit: usize) -> Result<Window> {
+        let (zone, times) = self.prepare()?;
         if !(1..=MAX_ITEMS).contains(&limit) {
             return Err(Error::Limit);
         }

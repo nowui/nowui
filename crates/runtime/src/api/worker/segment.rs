@@ -130,75 +130,64 @@ impl<A: Authority> Worker<A> {
         }
         let l = key.lane;
         let request = Request::Inspect(key);
-        let _permit = capacity::admit(&capacity::process().background, MAX_ITEMS * 128)?;
-        capacity::read(async {
-            self.authorize(request)?;
-            let mut conn = Lease::acquire(&self.pool).await?;
-            let tx = conn
-                .client()
-                .build_transaction()
-                .read_only(true)
-                .start()
-                .await?;
-            self.check(&tx).await?;
-            self.authorize(request)?;
-            let rows = tx
-                .query(
-                    include_str!("inspect.sql"),
-                    &[
-                        &key.id,
-                        &l.source_revision,
-                        &l.mapping_revision,
-                        &l.shard,
-                        &after,
-                    ],
-                )
-                .await?;
-            tx.commit().await?;
-            conn.release();
-            let result = rows
-                .first()
-                .map(|first| -> Result<Progress> {
-                    if !first.try_get::<_, bool>("valid")? {
-                        return Err(Error::Protection);
-                    }
-                    let mut records = vec![];
-                    for row in &rows {
-                        if let Some(position) = row.try_get::<_, Option<i32>>("position")? {
-                            let rejection = row
-                                .try_get::<_, Option<i32>>("reason")?
-                                .map(|v| {
-                                    u16::try_from(v)
-                                        .ok()
-                                        .and_then(NonZeroU16::new)
-                                        .ok_or(Error::Protection)
-                                })
-                                .transpose()?;
-                            records.push(Record {
-                                position,
-                                decision: Decision {
-                                    item: row.try_get("item")?,
-                                    rejection,
-                                },
-                                audit: row.try_get("audit")?,
-                            });
+        self.read(
+            request,
+            async |tx| {
+                Ok(tx
+                    .query(
+                        include_str!("inspect.sql"),
+                        &[
+                            &key.id,
+                            &l.source_revision,
+                            &l.mapping_revision,
+                            &l.shard,
+                            &after,
+                        ],
+                    )
+                    .await?)
+            },
+            |rows| {
+                rows.first()
+                    .map(|first| -> Result<Progress> {
+                        if !first.try_get::<_, bool>("valid")? {
+                            return Err(Error::Protection);
                         }
-                    }
-                    Ok(Progress {
-                        through: first.try_get("through")?,
-                        total: first.try_get("total")?,
-                        cancelled: first.try_get("cancelled")?,
-                        generation: first.try_get("generation")?,
-                        expires: first.try_get("until_at")?,
-                        due: first.try_get("due")?,
-                        rejected: first.try_get("rejected")?,
-                        records,
+                        let mut records = vec![];
+                        for row in rows {
+                            if let Some(position) = row.try_get::<_, Option<i32>>("position")? {
+                                let rejection = row
+                                    .try_get::<_, Option<i32>>("reason")?
+                                    .map(|v| {
+                                        u16::try_from(v)
+                                            .ok()
+                                            .and_then(NonZeroU16::new)
+                                            .ok_or(Error::Protection)
+                                    })
+                                    .transpose()?;
+                                records.push(Record {
+                                    position,
+                                    decision: Decision {
+                                        item: row.try_get("item")?,
+                                        rejection,
+                                    },
+                                    audit: row.try_get("audit")?,
+                                });
+                            }
+                        }
+                        Ok(Progress {
+                            through: first.try_get("through")?,
+                            total: first.try_get("total")?,
+                            cancelled: first.try_get("cancelled")?,
+                            generation: first.try_get("generation")?,
+                            expires: first.try_get("until_at")?,
+                            due: first.try_get("due")?,
+                            rejected: first.try_get("rejected")?,
+                            records,
+                        })
                     })
-                })
-                .transpose()?;
-            self.authorize(request)?;
-            Ok(result)
-        })
+                    .transpose()
+            },
+        )
         .await
     }
 }
