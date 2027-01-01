@@ -70,13 +70,17 @@ pub async fn initialize_with_evidence(
     {
         return Err(Error::Plan);
     }
-    let ddl = include_str!("receipt/install.sql")
-        .replace("@schema", &quote(&api.target.schema))
-        .replace("@epoch", &epoch.to_string())
-        .replace("@writer", &quote(&api.target.user));
+    let ddl = installation_sql(api, epoch);
     api.initialize_schema(fixtures, Some(owner), Some(&ddl))
         .await?
         .ok_or(Error::Protection)
+}
+
+fn installation_sql(api: &Api, epoch: Uuid) -> String {
+    include_str!("receipt/install.sql")
+        .replace("@schema", &quote(&api.target.schema))
+        .replace("@epoch", &epoch.to_string())
+        .replace("@writer", &quote(&api.target.user))
 }
 
 pub struct ReceiptUpdate<'a, A> {
