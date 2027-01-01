@@ -39,6 +39,29 @@ return {
 
 列表和表格共用行键检查。固定数组中直接写出的行键不能是空串或重复值。动态记录由宿主核实键的稳定性与唯一性。换页后缺少某行，不能据此判定该行已删除。
 
+### App 索引列表
+
+从 `@nowui/app` 导入 [IndexList 和 IndexSection](../app/index-list.d.ts)，每个分区直接放一个 `List`。在页面的 `setup` 里分别声明各段的行。
+
+```tsx
+const recent = [{ id: "a", name: "甲" }]
+const all = [{ id: "a", name: "甲" }, { id: "b", name: "乙" }]
+return {
+  render: () => <Page>
+    <IndexList>
+      <IndexSection value="recent" label="最近">
+        <List items={recent} rowKey="id">{row => <Text>{row.name}</Text>}</List>
+      </IndexSection>
+      <IndexSection value="all" label="全部">
+        <List items={all} rowKey="id">{row => <Text>{row.name}</Text>}</List>
+      </IndexSection>
+    </IndexList>
+  </Page>
+}
+```
+
+`value` 是同一索引列表内唯一的固定字符串，`label` 是分区名称。上例的两行“甲”分属两个列表，各自在所属列表内按 `id` 识别。当前支持编写检查和源码定位，生成目标尚未接入分区滚动。
+
 ### Web 树
 
 从 `@nowui/web` 导入 `Tree`。在 `setup` 中声明根节点，`childrenKey` 指定每个节点存放子数组的字段。整棵树共用一个行键范围，即使两个节点分属不同分支，也要使用不同的键。
