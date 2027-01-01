@@ -2,7 +2,8 @@
 use super::texts::{Record, installed};
 use super::{Status, boundary, input, required};
 use crate::native::{
-    self, Capabilities, Host, Image, ImageAccess, ImageMember, ImageSize, Installation, Target,
+    self, Capabilities, Host, Icon, Image, ImageAccess, ImageMember, ImageSize, Installation,
+    Target,
     image::{Approval, Budget, Decode, Images, Pin, Slot, Usage},
     update::Refusal,
 };
@@ -85,7 +86,15 @@ impl<'a> Asset<'a> {
     }
 }
 
+// 由受信宿主选择入口，绝不按候选页声称的用途授权。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Image,
+    MonochromeBoundary,
+}
+
 struct Snapshot<'a> {
+    purpose: Purpose,
     installation: &'a Installation<'a>,
     permit: &'a Permit,
     source: Asset<'a>,
@@ -100,29 +109,40 @@ impl Images for Snapshot<'_> {
         let scratch_bytes = (4 * u64::from(p.pixel_width))
             .checked_mul(u64::from(p.pixel_height))
             .ok_or(Refusal::Ineligible)?;
-        // 前三项为页面、内容、图片。每个实际槽位占用一个引用。
-        let width = 5 + u32::from(self.fallback.is_some());
-        let reference = width + 2;
-        let image = Image {
-            reference: 3,
-            source: self.source.entry(4),
-            fallback: self.fallback.as_ref().map(|f| f.entry(5)),
-            width: ImageSize {
-                reference: width,
-                value: p.width,
-            },
-            height: ImageSize {
-                reference: width + 1,
-                value: p.height,
-            },
-            access: if self.label.is_empty() {
+        let access = |reference| {
+            if self.label.is_empty() {
                 ImageAccess::Decorative { reference }
             } else {
                 ImageAccess::Label {
                     reference,
                     value: self.label,
                 }
-            },
+            }
+        };
+        let source = self.source.entry(4);
+        let usage = match self.purpose {
+            Purpose::Image => {
+                let width = 5 + u32::from(self.fallback.is_some());
+                Usage::Image(Image {
+                    reference: 3,
+                    source,
+                    fallback: self.fallback.as_ref().map(|f| f.entry(5)),
+                    width: ImageSize {
+                        reference: width,
+                        value: p.width,
+                    },
+                    height: ImageSize {
+                        reference: width + 1,
+                        value: p.height,
+                    },
+                    access: access(width + 2),
+                })
+            }
+            Purpose::MonochromeBoundary => Usage::MonochromeBoundary(Icon {
+                reference: 3,
+                source,
+                access: access(5),
+            }),
         };
         Ok(Approval {
             target: Target::MacOs,
@@ -133,7 +153,7 @@ impl Images for Snapshot<'_> {
                 archive_sha256: p.archive_sha256,
                 approval: p.approval.try_into().map_err(|_| Refusal::Ineligible)?,
             },
-            usage: Usage::Image(image),
+            usage,
             decode: Decode {
                 pixel_width: p.pixel_width,
                 pixel_height: p.pixel_height,
@@ -177,6 +197,50 @@ unsafe extern "C" fn nowui_check_image(
     approval_size: u32,
     member_size: u32,
 ) -> u32 {
+    unsafe {
+        check(
+            Purpose::Image,
+            (record, size),
+            (manifest, manifest_length),
+            (page, page_length),
+            (permit, approval_size),
+            member_size,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn nowui_check_monochrome_icon(
+    record: *const Record,
+    size: u32,
+    manifest: *const u8,
+    manifest_length: u32,
+    page: *const u8,
+    page_length: u32,
+    permit: *const Permit,
+    approval_size: u32,
+    member_size: u32,
+) -> u32 {
+    unsafe {
+        check(
+            Purpose::MonochromeBoundary,
+            (record, size),
+            (manifest, manifest_length),
+            (page, page_length),
+            (permit, approval_size),
+            member_size,
+        )
+    }
+}
+
+unsafe fn check(
+    purpose: Purpose,
+    (record, size): (*const Record, u32),
+    (manifest, manifest_length): (*const u8, u32),
+    (page, page_length): (*const u8, u32),
+    (permit, approval_size): (*const Permit, u32),
+    member_size: u32,
+) -> u32 {
     boundary(|| {
         if approval_size != size_of::<Permit>() as u32 || member_size != size_of::<Member>() as u32
         {
@@ -192,7 +256,18 @@ unsafe extern "C" fn nowui_check_image(
             if p.approved != unsafe { *record } {
                 return Err(Status::Stale);
             }
+            // 图标页没有布局尺寸或回退槽。独立批准的逻辑框仍须由宿主对照实际窗口。
+            let icon = purpose == Purpose::MonochromeBoundary;
+            let dimension = 1..(1_u64 << 53);
+            if icon
+                && (!p.fallback.is_null()
+                    || !dimension.contains(&p.width)
+                    || !dimension.contains(&p.height))
+            {
+                return Err(Status::Unverified);
+            }
             let images = Snapshot {
+                purpose,
                 installation: now,
                 permit: p,
                 source: unsafe { Asset::read(p.source)? },
@@ -206,7 +281,8 @@ unsafe extern "C" fn nowui_check_image(
             let host = Host {
                 capabilities: Capabilities {
                     content: true,
-                    image: true,
+                    image: !icon,
+                    icon,
                     ..Default::default()
                 },
                 ..*now.host
@@ -220,7 +296,7 @@ unsafe extern "C" fn nowui_check_image(
             let page = unsafe { input(page, page_length)? };
             let checked =
                 native::admit(&current, manifest, &[page]).map_err(|_| Status::Unverified)?;
-            if !checked.stats().required.image {
+            if checked.stats().required != host.capabilities {
                 return Err(Status::Unverified);
             }
             Ok(())
