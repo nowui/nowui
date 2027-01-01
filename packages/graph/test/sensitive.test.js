@@ -377,3 +377,52 @@ test("认证拒绝错列、异常位置、额外输入及普通命令的提交�
   const answer = new ApiGraph(data).query({ revision: data.revision, buildId: data.buildId, roots: [{ operationId }] })
   assert.equal(answer.results[0].execution.reason, "not-selected")
 })
+
+test("访问例外属于根操作，声明不证明授权，也不能替代认证意图", () => {
+  function ordinary(access) {
+    const data = plan()
+    const op = data.operations[0]
+    for (const field of data.models[0].fields) delete field.sensitive
+    for (const projection of op.action.projection) {
+      delete projection.masked
+      projection.span.end = projection.field.span.end
+    }
+    op.span = span(76)
+    data.assembly.groups[0].members[0].declaration = op.span
+    if (access !== undefined) op.access = access
+    data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+    return data
+  }
+  for (const mode of [undefined, "public", "authenticated"]) {
+    const access = mode && { mode, span: span(80, 82 + mode.length) }
+    const data = ordinary(access)
+    const { revision, buildId } = data
+    const { id: operationId, name } = data.operations[0]
+    const graph = new ApiGraph(data)
+    const answer = graph.query({ revision, buildId, roots: [{ operationId }] })
+    assert.equal(answer.authorization, "requirements-only")
+    assert.deepEqual(answer.results[0].origin.access, access)
+    assert.equal(answer.results[0].execution.reason, "no-trace-requested")
+    if (!access) continue
+    const [site] = graph.query({ revision, buildId, roots: [{ span: access.span }] }).results[0].sites
+    assert.equal(site.role, "access")
+    assert.equal(site.operation.id, operationId)
+    const scope = { buildId, providerApplicationId: data.assembly.application.id, consumerProjectId: randomUUID(),
+      target: "web", operations: [{ operationId, input: [], output: [] }] }
+    const candidate = { ...scope, formatVersion: 1, candidateId: randomUUID(), operations: [{ operationId, name }] }
+    const evidenceId = createHash("sha256").update(JSON.stringify([data, scope, candidate])).digest("base64url")
+    assert.throws(() => new ApiGraph(data, { scope: "candidate", complete: true, approval: scope, candidate, evidenceId }),
+      /带访问例外的操作/)
+    access.mode = mode === "public" ? "authenticated" : "public"
+    access.span.end = 82 + access.mode.length
+    assert.throws(() => new ApiGraph(data), /构建标识/)
+  }
+  const access = { mode: "public", span: span(80, 88) }
+  for (const invalid of [null, { ...access, mode: "other" }, { ...access, extra: true },
+    ...[span(77, 85), span(80, 87), span(98, 106), { ...span(80, 88), file: "other.ts" }]
+      .map(span => ({ ...access, span }))]) {
+    assert.throws(() => new ApiGraph(ordinary(invalid)), /对象|访问例外/)
+  }
+  const duplicate = authPlan("loginWithSms", (_, data) => { data.operations[0].access = access })
+  assert.throws(() => new ApiGraph(duplicate), /认证声明/)
+})

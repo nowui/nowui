@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
-import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
+import { assembly, checkSelection, rootAccess, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { authentication, type Authentication } from "./authentication.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { checkCollectionCapacities } from "./collection.js"
@@ -72,7 +72,7 @@ type Site =
   | { role: "foreignKey"; from: FieldOrigin; to: FieldOrigin }
   | { role: "keyGroup"; group: KeyGroup; memberIndex?: number }
   | { role: "keyPredicate"; group: Extract<KeyGroup, { kind: "partialUnique" }> }
-  | { role: "operation" | "execute" | "source" | "page" | "batch" | "bound" | "result"; operation: OperationOrigin }
+  | { role: "operation" | "execute" | "access" | "source" | "page" | "batch" | "bound" | "result"; operation: OperationOrigin }
   | { role: "commandResult"; operation: OperationOrigin; result: NonNullable<Operation["result"]> }
   | FieldSite
   | { role: "groupStep"; operation: OperationOrigin; step: string; declaredError?: string }
@@ -253,6 +253,12 @@ export class ApiGraph {
       const entry: Operation = operation(data, models, calls)
       const op = entry.origin
       checkSelection(selected[index], op)
+      if ("access" in data) {
+        if (entry.lock || op.kind === "collectionSave") throw new Error("带参数锁的命令暂不支持访问例外")
+        const owner = required(this.#assembly.modules.get(op.moduleId)).owner
+        op.access = rootAccess(data.access, op, owner.manifest, calls[0]?.call ?? op.execute)
+        this.#bind({ role: "access", operation: op }, op.access.span)
+      }
       if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
       if (calls.length) {
         if (op.kind === "query") throw new Error("分页须由根操作直接执行")
@@ -538,9 +544,10 @@ export class ApiGraph {
     if (this.#sensitive) {
       checkSensitiveSites(this.#assembly, this.#models.values(), this.#operations.values(), this.#authentication.values())
       if (candidateCheck !== undefined) throw new Error("受保护计划不支持客户端候选")
-      // 即使两个字段类型和规则相同，改换投影来源也不能沿用原编译构建。
+    }
+    if (this.#sensitive || operations.some(op => "access" in op)) {
       const id = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
-      if (id !== this.#buildId) throw new Error("受保护计划与原构建标识不符")
+      if (id !== this.#buildId) throw new Error(this.#sensitive ? "受保护计划与原构建标识不符" : "访问例外与原构建标识不符")
     }
     if (candidateCheck !== undefined) {
       this.#candidate = candidateIndex(data, candidateCheck, application.id, this.#operations, this.#models)
@@ -690,7 +697,7 @@ export class ApiGraph {
     const op = this.#operations.get(id)?.origin
     if (!op) return { kind: "gap", reason: "not-in-selected-plan" } as const
     return { kind: "selected" as const, moduleId: op.moduleId, providerModuleId: op.model.moduleId,
-      name: op.name, span: op.span }
+      name: op.name, span: op.span, ...(op.access && { access: op.access }) }
   }
 
   #migrationSite(entity: "model" | "field", id: string, span: unknown, physical: unknown) {

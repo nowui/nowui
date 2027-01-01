@@ -81,6 +81,7 @@ function fieldDetails(field: FieldOrigin, raw: unknown): FieldDetails {
 }
 
 export interface OperationOrigin extends Declaration {
+  access?: { mode: "public" | "authenticated"; span: SourceSpan }
   moduleId: string
   kind: "query" | "boundedQuery" | "groupedQuery" | "aggregateQuery" | "totalQuery" | "collectionQuery"
     | "command" | "variantCommand" | "create" | "delete" | "collectionSave"

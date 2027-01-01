@@ -51,6 +51,7 @@ export function serviceCalls(raw: unknown) {
   if (raw === undefined) return []
   return list(raw).map(value => {
     const edge = record(value)
+    if ("access" in edge) throw new Error("服务调用不能声明根操作访问例外")
     return {
       serviceId: edge.serviceId === null ? null : text(edge.serviceId),
       moduleId: text(edge.moduleId), name: text(edge.name),
@@ -62,6 +63,24 @@ export function serviceCalls(raw: unknown) {
 }
 
 export type ServiceCall = ReturnType<typeof serviceCalls>[number]
+
+// 服务执行点可能在另一个模块。根操作的访问声明只能在首次转调之前。
+export function rootAccess(raw: unknown, op: OperationOrigin, manifest: string,
+  boundary: SourceSpan): NonNullable<OperationOrigin["access"]> {
+  const data = record(raw)
+  const mode = data.mode
+  if ((mode !== "authenticated" && mode !== "public") || Object.keys(data).length !== 2) {
+    throw new Error("根操作访问例外须指定合法模式和声明位置")
+  }
+  const span = location(data.span)
+  moduleFile(manifest, span.file)
+  if (span.file !== op.span.file || span.file !== boundary.file ||
+    op.span.start >= op.span.end || op.span.end >= span.start ||
+    span.end - span.start < mode.length + 2 || span.end >= boundary.start || boundary.start >= boundary.end) {
+    throw new Error("访问例外须定位到根操作声明和执行点之间的访问字面量")
+  }
+  return { mode, span }
+}
 
 interface ServiceSite {
   role: "serviceCall"
