@@ -1,5 +1,6 @@
 //! 仅供受信宿主在独立空模式下核对短信登录事务。这里不接收号码、验证码或设备凭据。
 mod attempt;
+pub mod delivery;
 mod install;
 use super::login_session::{Issuer, Purpose as SessionPurpose, Request, SessionAuthority};
 use crate::api::capacity;
@@ -99,6 +100,7 @@ pub trait SmsAuthority: Authority {
 pub struct Sms<A> {
     auth: BoundAuthentication<A>,
     policy: Policy,
+    routes: std::collections::BTreeMap<Uuid, delivery::Destination>,
     pool: Pool,
     target: Arc<Target>,
     catalog: String,
@@ -148,7 +150,9 @@ impl<A: SmsAuthority> Sms<A> {
         .await
         .map_err(|_| Error::Busy)?
     }
+}
 
+impl<A: delivery::Routing> Sms<A> {
     /// 替换有效代次和创建待发记录一同提交。仅返回申请定位。此处没有发送动作。
     pub async fn issue(&self, request: A::Request) -> Result<Uuid> {
         let _permit = capacity::admit(&capacity::process().online, 0)?;
@@ -177,6 +181,7 @@ impl<A: SmsAuthority> Sms<A> {
             return Err(Error::Forbidden);
         }
 
+        let route = self.destination(b)?;
         let mut lease = self.acquire().await?;
         let tx = lease.client().transaction().await?;
         self.check(&tx).await?;
@@ -198,9 +203,17 @@ impl<A: SmsAuthority> Sms<A> {
         if changed != 1 {
             return Err(Error::Forbidden);
         }
-        tx.execute("INSERT INTO login_delivery (verification,request,target,subject,revision,material,expires_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7)", &[&id,&issue.request,&b.target,&b.subject,&b.revision,&issue.material,&end]).await?;
-        if !self.auth.authority.current_binding(b) || end <= SystemTime::now() {
+        tx.execute(
+            "INSERT INTO login_delivery
+             (verification,request,target,subject,revision,material,expires_at,provider,binding,template)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            &[&id, &issue.request, &b.target, &b.subject, &b.revision, &issue.material, &end,
+              &route.provider, &route.binding, &route.template],
+        ).await?;
+        if !self.auth.authority.current_binding(b)
+            || self.destination(b)? != route
+            || end <= SystemTime::now()
+        {
             return Err(Error::Forbidden);
         }
         self.validate(root, &proof)?;

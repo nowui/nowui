@@ -18,7 +18,26 @@ CREATE TABLE login_delivery (
     subject uuid NOT NULL,
     revision uuid NOT NULL,
     material uuid NOT NULL UNIQUE,
-    expires_at timestamptz NOT NULL
+    expires_at timestamptz NOT NULL,
+    provider uuid NOT NULL,
+    binding uuid NOT NULL,
+    template uuid NOT NULL,
+    delivery_attempt uuid UNIQUE,
+    reserved_at timestamptz,
+    status text CHECK (status IN ('accepted','delivered','failed')),
+    CHECK ((delivery_attempt IS NULL) = (reserved_at IS NULL)),
+    CHECK (delivery_attempt IS NOT NULL OR status IS NULL)
+);
+
+-- 只保留原协议事件身份、内容摘要和结论。请求核验由受信入口逐次记录。
+CREATE TABLE login_delivery_event (
+    provider uuid NOT NULL,
+    event uuid NOT NULL,
+    attempt uuid NOT NULL,
+    digest bytea NOT NULL CHECK (octet_length(digest)=32),
+    status text NOT NULL CHECK (status IN ('accepted','delivered','failed')),
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY(provider,event)
 );
 
 -- 受理时固定动作、设备、原证明和处理方。只允许待裁决变为终态。
@@ -48,7 +67,10 @@ CREATE TABLE login_session (
 );
 GRANT SELECT ON login_binding, login_delivery, login_attempt, login_session TO {role};
 GRANT UPDATE (active, issued_at, requests, admitted, failures) ON login_binding TO {role};
-GRANT INSERT ON login_delivery, login_attempt TO {role};
+GRANT INSERT ON login_attempt TO {role};
+GRANT INSERT (verification,request,target,subject,revision,material,expires_at,provider,binding,template),
+      UPDATE (delivery_attempt,reserved_at,status) ON login_delivery TO {role};
+GRANT SELECT, INSERT (provider,event,attempt,digest,status) ON login_delivery_event TO {role};
 GRANT INSERT (verification, attempt, family, generation, expires_at),
       UPDATE (generation, active_until, revoked) ON login_session TO {role};
 GRANT UPDATE (decided_at, matched) ON login_attempt TO {role};

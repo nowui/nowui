@@ -5,17 +5,18 @@ use std::collections::BTreeMap;
 use tokio_postgres::Transaction;
 
 impl Issuer {
-    fn tables(self) -> [&'static str; 4] {
+    fn tables(self) -> &'static [&'static str] {
         match self {
-            Self::Password => [
+            Self::Password => &[
                 "password_device",
                 "password_account",
                 "password_attempt",
                 "password_session",
             ],
-            Self::Sms => [
+            Self::Sms => &[
                 "login_binding",
                 "login_delivery",
+                "login_delivery_event",
                 "login_attempt",
                 "login_session",
             ],
@@ -29,7 +30,7 @@ impl Issuer {
         approval: &Approval,
         expected: &str,
     ) -> Result<()> {
-        // 表名仅取自上面的固定清单。先锁同组四张表，再核查写节点及安装原件。
+        // 表名仅取自上面的固定清单。先锁同组的表，再核查写节点及安装原件。
         tx.batch_execute(&format!(
             "LOCK TABLE {} IN ACCESS SHARE MODE",
             self.tables().join(",")
@@ -52,10 +53,7 @@ impl Issuer {
         let user = &target.user;
         let mut facts = BTreeMap::new();
         for row in tx
-            .query(
-                include_str!("catalog.sql"),
-                &[&tables.as_slice(), user, &true],
-            )
+            .query(include_str!("catalog.sql"), &[&tables, user, &true])
             .await?
         {
             let name: String = row.try_get(0)?;

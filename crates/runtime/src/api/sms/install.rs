@@ -13,7 +13,10 @@ impl<A: SmsAuthority> Sms<A> {
         bindings: &[Binding],
         database: Database,
         owner: Database,
-    ) -> Result<Self> {
+    ) -> Result<Self>
+    where
+        A: delivery::Routing,
+    {
         let auth = BoundAuthentication::bind(plan, scope, authority).map_err(|_| Error::Plan)?;
         policy.validate()?;
         if bindings.is_empty()
@@ -21,6 +24,16 @@ impl<A: SmsAuthority> Sms<A> {
             || bindings.iter().any(|b| !b.valid())
         {
             return Err(Error::Input);
+        }
+        let mut routes = std::collections::BTreeMap::new();
+        for &b in bindings {
+            let route = auth
+                .authority
+                .destination(b)
+                .map_err(|_| Error::Forbidden)?;
+            if !route.valid() || routes.insert(b.revision, route).is_some() {
+                return Err(Error::Plan);
+            }
         }
         let (pool, target) = database.pool()?;
         let check = Lease::acquire(&pool).await?;
@@ -49,10 +62,26 @@ impl<A: SmsAuthority> Sms<A> {
         let catalog = Issuer::Sms
             .fingerprint(&tx, &target, &auth.approval)
             .await?;
+        for &b in bindings {
+            let route = auth
+                .authority
+                .destination(b)
+                .map_err(|_| Error::Forbidden)?;
+            if !auth.authority.current_binding(b) || routes.get(&b.revision) != Some(&route) {
+                return Err(Error::Forbidden);
+            }
+        }
+        if auth.authority.current(scope.application).as_ref().ok() != Some(&auth.approval)
+            || auth.approval.expires_at <= SystemTime::now()
+            || target.changed()
+        {
+            return Err(Error::Forbidden);
+        }
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(Self {
             auth,
             policy,
+            routes,
             pool,
             target,
             catalog,

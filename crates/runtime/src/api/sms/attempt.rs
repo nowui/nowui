@@ -58,7 +58,7 @@ impl<A: SmsAuthority> BoundAuthentication<A> {
 
 impl<A: SmsAuthority> Sms<A> {
     // 先按固定目标锁定绑定，再重取当前时间与修订。重发、停用和并发消费共用这把锁。
-    async fn active(
+    pub(super) async fn active(
         &self,
         tx: &Transaction<'_>,
         verification: Uuid,
@@ -90,7 +90,9 @@ impl<A: SmsAuthority> Sms<A> {
         }
         Ok((binding, row.try_get(3)?, row.try_get(4)?))
     }
+}
 
+impl<A: super::delivery::Routing> Sms<A> {
     /// 只核当前申请是否仍待发，不交付引用，不确认发送。实际投递前仍须核验。
     pub async fn pending(&self, request: A::Request) -> Result<()> {
         let _permit = capacity::admit(&capacity::process().recovery, 0)?;
@@ -108,15 +110,32 @@ impl<A: SmsAuthority> Sms<A> {
         let mut lease = self.acquire().await?;
         let tx = lease.client().transaction().await?;
         self.check(&tx).await?;
-        let (_, _, end) = self.active(&tx, id).await?;
+        let (binding, _, end) = self.active(&tx, id).await?;
+        let route = self.destination(binding)?;
+        if tx
+            .query_opt(
+                "SELECT 1 FROM login_delivery WHERE verification=$1 AND delivery_attempt IS NULL
+                 AND provider=$2 AND binding=$3 AND template=$4",
+                &[&id, &route.provider, &route.binding, &route.template],
+            )
+            .await?
+            .is_none()
+        {
+            return Err(Error::Conflict);
+        }
         tx.commit().await?;
         lease.release();
-        if end <= SystemTime::now() {
+        if self.destination(binding)? != route
+            || !self.auth.authority.current_binding(binding)
+            || end <= SystemTime::now()
+        {
             return Err(Error::Forbidden);
         }
         self.validate(root, &proof)
     }
+}
 
+impl<A: SmsAuthority> Sms<A> {
     pub async fn start(&self, request: A::Request) -> Result<Work> {
         let _permit = capacity::admit(&capacity::process().online, 0)?;
         capacity::Deadline::run(async |deadline| self.start_once(request, deadline).await).await
