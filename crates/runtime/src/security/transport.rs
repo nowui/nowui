@@ -1,10 +1,10 @@
-//! 可信宿主按链路提供独立的双向 TLS 策略。仅支持阻塞字节流，超时由宿主设置。
-//! 每次连接重新验证。吊销来源、策略更新和阻塞 I/O 的中断由宿主负责。
+//! 可信宿主按链路提供独立的双向 TLS 策略。采用与服务相同的异步字节流。
+//! 每次连接重新验证。吊销来源、策略更新和超时与中断由宿主负责。
 #![forbid(unsafe_code)]
 
 use openssl::{
     provider::Provider,
-    ssl::{Ssl, SslContext, SslMethod, SslSessionCacheMode, SslStream, SslVerifyMode, SslVersion},
+    ssl::{Ssl, SslContext, SslMethod, SslSessionCacheMode, SslVerifyMode, SslVersion},
     stack::Stack,
     x509::{
         X509ExtendedKeyUsage, X509KeyUsage, X509PurposeId, X509Ref, X509StoreContext,
@@ -14,13 +14,18 @@ use openssl::{
     },
 };
 use std::{
-    io::{self, Read, Write},
+    io,
+    pin::Pin,
     sync::Arc,
+    task::{Context, Poll},
 };
 
 pub mod policy;
+pub(crate) mod postgres;
 use policy::{Credentials, Lease, Scope};
-use zeroize::Zeroizing;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio_openssl::SslStream;
+use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(test)]
 mod tests;
@@ -175,7 +180,11 @@ impl Endpoint {
     }
 
     /// 仅证明本端已核准对端。客户端还须由上层协议确认服务端接受了本次请求。
-    pub fn handshake<S: Read + Write>(&self, scope: Scope, stream: S) -> Result<Channel<S>, Error> {
+    pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        scope: Scope,
+        stream: S,
+    ) -> Result<Channel<S>, Error> {
         if scope != self.lease.scope {
             return Err(Error::Rejected);
         }
@@ -187,8 +196,8 @@ impl Endpoint {
         verify_peer(ssl.param_mut(), self.role, &self.peer_dns)?;
         let mut stream = SslStream::new(ssl, stream)?;
         match self.role {
-            Role::Client => stream.connect(),
-            Role::Server => stream.accept(),
+            Role::Client => Pin::new(&mut stream).connect().await,
+            Role::Server => Pin::new(&mut stream).accept().await,
         }
         .map_err(|_| Error::Rejected)?;
         let tls = stream.ssl();
@@ -224,59 +233,89 @@ pub struct Channel<S> {
     lease: Arc<Lease>,
 }
 
-impl<S: Read + Write> Channel<S> {
+impl<S> Channel<S> {
     pub fn negotiated(&self) -> (&'static str, &'static str) {
         self.negotiated
     }
 
-    /// 从连接池取用时按本次真实环境和用途核对。禁止直接复用裸流。
-    pub fn bind(&mut self, scope: Scope) -> Result<Session<'_, S>, Error> {
+    /// 连接交给上层协议前，按本次真实环境和用途核对。
+    pub fn bind(self, scope: Scope) -> Result<Session<S>, Error> {
+        self.check(scope)?;
+        Ok(Session {
+            channel: self,
+            staging: Zeroizing::new(Vec::new()),
+        })
+    }
+
+    fn check(&self, scope: Scope) -> Result<(), Error> {
         if scope != self.lease.scope {
             return Err(Error::Rejected);
         }
         drop(self.lease.check()?);
-        Ok(Session(self))
+        Ok(())
     }
 }
 
-pub struct Session<'a, S>(&'a mut Channel<S>);
+/// 已绑定到唯一链路范围，不能将会话转交其他用途。
+pub struct Session<S> {
+    channel: Channel<S>,
+    staging: Zeroizing<Vec<u8>>,
+}
 
 fn denied(_: Error) -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
 
-impl<S: Read + Write> Read for Session<'_, S> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let channel = &mut self.0;
-        drop(channel.lease.check().map_err(denied)?);
-        // 每次至多接收一个 TLS 明文记录。撤销期间收到的字节不得进入调用者缓冲。
-        let mut staging = Zeroizing::new(vec![0; buf.len().min(16 * 1024)]);
-        let result = channel.stream.read(&mut staging);
-        let _active = channel.lease.check().map_err(denied)?;
-        let count = result?;
-        buf[..count].copy_from_slice(&staging[..count]);
-        Ok(count)
-    }
-}
-
-impl<S: Read + Write> Session<'_, S> {
-    // 已交给底层的写入无法撤回。返回拒绝时交付状态未知，不得自动重发。
-    fn send<T>(
-        &mut self,
-        action: impl FnOnce(&mut SslStream<S>) -> io::Result<T>,
-    ) -> io::Result<T> {
-        drop(self.0.lease.check().map_err(denied)?);
-        let result = action(&mut self.0.stream);
-        let _active = self.0.lease.check().map_err(denied)?;
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Session<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        drop(this.channel.lease.check().map_err(denied)?);
+        // 已撤销的内容不得接触调用者缓冲。每连接复用至多一个 TLS 明文记录。
+        let size = buf.remaining().min(16 * 1024);
+        if this.staging.len() < size {
+            this.staging.resize(size, 0);
+        }
+        let mut pending = ReadBuf::new(&mut this.staging[..size]);
+        let result = Pin::new(&mut this.channel.stream).poll_read(cx, &mut pending);
+        let active = this.channel.lease.check();
+        if active.is_ok() && matches!(result, Poll::Ready(Ok(()))) {
+            buf.put_slice(pending.filled());
+        }
+        pending.filled_mut().zeroize();
+        let _active = active.map_err(denied)?;
         result
     }
 }
 
-impl<S: Read + Write> Write for Session<'_, S> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.send(|stream| stream.write(buf))
+impl<S: Unpin> Session<S> {
+    // 交给底层的写入无法撤回。复核失败时交付状态未知，不得自动重发。
+    fn send<T>(
+        &mut self,
+        action: impl FnOnce(Pin<&mut SslStream<S>>) -> Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        drop(self.channel.lease.check().map_err(denied)?);
+        let result = action(Pin::new(&mut self.channel.stream));
+        let _active = self.channel.lease.check().map_err(denied)?;
+        result
     }
-    fn flush(&mut self) -> io::Result<()> {
-        self.send(Write::flush)
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Session<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.send(|stream| stream.poll_write(cx, buf))
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.send(|stream| stream.poll_flush(cx))
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.send(|stream| stream.poll_shutdown(cx))
     }
 }

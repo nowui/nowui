@@ -11,6 +11,8 @@ use tokio_postgres::{
 };
 
 use super::{Error, Result, calendar, input};
+#[cfg(feature = "security-openssl")]
+use crate::security::transport::{Endpoint, policy::Scope, postgres::Connector};
 
 pub const CONNECTIONS: usize = 4;
 // 同一根事务内的创建和各列组更新共用数据库事务时间。
@@ -22,6 +24,9 @@ pub struct Database {
     port: u16,
     name: String,
     user: String,
+    #[cfg(feature = "security-openssl")]
+    #[serde(skip)]
+    transport: Option<Connector>,
     password: String,
     schema: String,
 }
@@ -31,12 +36,18 @@ pub(super) struct Target {
     pub schema: String,
     name: String,
     pub user: String,
+    #[cfg(feature = "security-openssl")]
+    transport: Option<Connector>,
     observed: OnceLock<String>,
     changed: AtomicBool,
 }
 
 impl Target {
     pub fn changed(&self) -> bool {
+        #[cfg(feature = "security-openssl")]
+        if self.transport.as_ref().is_some_and(|tls| !tls.active()) {
+            return true;
+        }
         self.changed.load(Ordering::Acquire)
     }
 
@@ -128,6 +139,24 @@ impl Target {
 }
 
 impl Database {
+    /// 仅由可信宿主在创建执行器前绑定，业务配置不能传入端点或改变目的地。
+    #[cfg(feature = "security-openssl")]
+    pub fn with_tls(mut self, endpoint: Arc<Endpoint>, scope: Scope) -> Result<Self> {
+        if self.transport.is_some() {
+            return Err(Error::Protection);
+        }
+        self.transport = Some(Connector::new(endpoint, scope).map_err(|_| Error::Protection)?);
+        Ok(self)
+    }
+
+    fn secure_config(&self) -> Result<Option<Config>> {
+        #[cfg(feature = "security-openssl")]
+        if let Some(tls) = &self.transport {
+            return tls.config().map(Some).map_err(|_| Error::Protection);
+        }
+        Ok(None)
+    }
+
     fn config(&self) -> Result<Config> {
         if !self.schema.starts_with("nu_")
             || self.schema.len() > 63
@@ -138,8 +167,14 @@ impl Database {
         {
             return Err(Error::Plan);
         }
-        let mut config = Config::new();
-        config.host("127.0.0.1").port(self.port).user(&self.user).password(&self.password)
+        let mut config = if let Some(tls) = self.secure_config()? {
+            tls
+        } else {
+            let mut local = Config::new();
+            local.host("127.0.0.1");
+            local
+        };
+        config.port(self.port).user(&self.user).password(&self.password)
             .dbname(&self.name).connect_timeout(Duration::from_secs(3))
             .options(format!("-c search_path={} -c statement_timeout=5000 -c lock_timeout=2000 -c idle_in_transaction_session_timeout=6000", self.schema));
         Ok(config)
@@ -150,12 +185,25 @@ impl Database {
         if !self.owner_for(target) {
             return Err(Error::Plan);
         }
+        #[cfg(feature = "security-openssl")]
+        if let Some(tls) = &self.transport {
+            let (client, connection) = self.config()?.connect(tls.clone()).await?;
+            tokio::spawn(connection);
+            return Ok(client);
+        }
         let (client, connection) = self.config()?.connect(NoTls).await?;
         tokio::spawn(connection);
         Ok(client)
     }
 
     fn owner_for(&self, target: &Target) -> bool {
+        #[cfg(feature = "security-openssl")]
+        match (&self.transport, &target.transport) {
+            (None, None) => (),
+            (Some(owner), Some(service))
+                if owner.active() && service.active() && owner.same_server(service) => {}
+            _ => return false,
+        }
         self.port == target.port
             && self.name == target.name
             && self.schema == target.schema
@@ -169,6 +217,8 @@ impl Database {
     pub(super) fn pool(self) -> Result<(Pool, Arc<Target>)> {
         let config = self.config()?;
         let target = Arc::new(Target {
+            #[cfg(feature = "security-openssl")]
+            transport: self.transport.clone(),
             port: self.port,
             schema: self.schema,
             name: self.name,
@@ -177,7 +227,14 @@ impl Database {
             changed: AtomicBool::new(false),
         });
         let check = target.clone();
-        let pool = Pool::builder(Manager::new(config, NoTls))
+        #[cfg(feature = "security-openssl")]
+        let manager = match self.transport {
+            Some(tls) => Manager::new(config, tls),
+            None => Manager::new(config, NoTls),
+        };
+        #[cfg(not(feature = "security-openssl"))]
+        let manager = Manager::new(config, NoTls);
+        let pool = Pool::builder(manager)
             // 为准入检查单独预留一条连接，业务执行器仍只接纳原有并发量。
             .max_size(CONNECTIONS + 1)
             .post_create(Hook::async_fn(move |connection, _| {
@@ -560,6 +617,8 @@ mod tests {
     #[test]
     fn owner_must_be_distinct_on_the_same_loopback_target() {
         let target = Target {
+            #[cfg(feature = "security-openssl")]
+            transport: None,
             port: 5432,
             schema: "nu_test".into(),
             name: "db".into(),
@@ -568,6 +627,8 @@ mod tests {
             changed: AtomicBool::new(false),
         };
         let mut owner = Database {
+            #[cfg(feature = "security-openssl")]
+            transport: None,
             port: target.port,
             schema: target.schema.clone(),
             name: target.name.clone(),
@@ -585,6 +646,8 @@ mod tests {
     #[test]
     fn changed_target_stops_old_and_new_connections_in_the_pool() {
         let target = Arc::new(Target {
+            #[cfg(feature = "security-openssl")]
+            transport: None,
             port: 5432,
             name: "db".into(),
             user: "role".into(),

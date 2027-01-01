@@ -7,9 +7,10 @@ rust-version.workspace = true
 
 [features]
 migration = []
-security-openssl = ["dep:openssl", "dep:zeroize"]
+security-openssl = ["dep:openssl", "dep:zeroize", "dep:tokio-openssl", "tokio/io-util"]
 
 [dependencies]
+tokio-openssl = { version = "=0.6.5", optional = true }
 openssl = { version = "=0.10.83", optional = true }
 zeroize = { version = "=1.9.2", optional = true }
 nowui-ir = { path = "../ir" }
@@ -26,3 +27,6 @@ getrandom = "=0.4.4"
 hmac = "=0.13.0"
 sha2 = "=0.11.3"
 futures-util = { version = "=0.3.34", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "=1.55.1", features = ["macros", "rt"] }

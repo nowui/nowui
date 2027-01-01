@@ -11,46 +11,12 @@ use openssl::{
     x509::{extension::*, *},
 };
 use std::{
-    io::{self, Cursor, Read, Write},
-    sync::mpsc::{Receiver, Sender, channel},
+    io,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use uuid::Uuid;
-struct Pipe(
-    Sender<Vec<u8>>,
-    Receiver<Vec<u8>>,
-    Cursor<Vec<u8>>,
-    Option<Sender<()>>,
-);
-impl Write for Pipe {
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        self.0
-            .send(b.to_vec())
-            .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        Ok(b.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-impl Read for Pipe {
-    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        if b.is_empty() {
-            return Ok(0);
-        }
-        if self.2.position() as usize == self.2.get_ref().len() {
-            if let Some(signal) = self.3.take() {
-                signal.send(()).unwrap();
-            }
-            self.2 = Cursor::new(
-                self.1
-                    .recv_timeout(Duration::from_secs(2))
-                    .map_err(|_| io::ErrorKind::TimedOut)?,
-            );
-        }
-        self.2.read(b)
-    }
-}
+
 struct Id(X509, PKey<Private>);
 fn issue(
     n: u32,
@@ -155,32 +121,32 @@ const SCOPE: Scope = Scope {
     purpose: Purpose::Api,
 };
 
-fn connect(client: &Endpoint, server: &Endpoint) -> Result<(Channel<Pipe>, Channel<Pipe>), Error> {
-    let (a, b) = channel();
-    let (c, d) = channel();
-    std::thread::scope(|scope| {
-        let handle =
-            scope.spawn(move || server.handshake(SCOPE, Pipe(a, d, Cursor::default(), None)));
-        let first = client.handshake(SCOPE, Pipe(c, b, Cursor::default(), None));
-        let second = handle.join().unwrap();
-        Ok((first?, second?))
-    })
+async fn connect(
+    client: &Endpoint,
+    server: &Endpoint,
+) -> Result<(Channel<DuplexStream>, Channel<DuplexStream>), Error> {
+    let (a, b) = duplex(8 * 1024);
+    let attempts =
+        async { tokio::try_join!(client.handshake(SCOPE, a), server.handshake(SCOPE, b)) };
+    tokio::time::timeout(Duration::from_secs(2), attempts)
+        .await
+        .unwrap()
 }
 
-fn exchange(client: &Endpoint, server: &Endpoint) -> Result<(), Error> {
-    let (mut a, mut b) = connect(client, server)?;
+async fn exchange(client: &Endpoint, server: &Endpoint) -> Result<(), Error> {
+    let (a, b) = connect(client, server).await?;
     let expected = ("TLSv1.3", server.profile.suite());
     assert_eq!(a.negotiated(), expected);
     assert_eq!(b.negotiated(), expected);
-    b.bind(SCOPE)?.write_all(&[1]).unwrap();
+    b.bind(SCOPE)?.write_all(&[1]).await.unwrap();
     let mut reply = [0];
-    a.bind(SCOPE)?.read_exact(&mut reply).unwrap();
+    a.bind(SCOPE)?.read_exact(&mut reply).await.unwrap();
     assert_eq!(reply, [1]);
     Ok(())
 }
 
-#[test]
-fn requires_the_selected_profile_on_both_ends() -> Result<(), Error> {
+#[tokio::test]
+async fn requires_the_selected_profile_on_both_ends() -> Result<(), Error> {
     let regular = Pair::new(false)?;
     let gm = Pair::new(true)?;
     let aes = Profile::Aes128GcmSha256;
@@ -200,7 +166,7 @@ fn requires_the_selected_profile_on_both_ends() -> Result<(), Error> {
         let client = left.activate(pair(first).credentials(Role::Client))?;
         let server = right.activate(pair(second).credentials(Role::Server))?;
         assert_eq!(
-            exchange(&client, &server),
+            exchange(&client, &server).await,
             if first == second {
                 Ok(())
             } else {
@@ -267,14 +233,15 @@ fn verifies_trust_names_usage_and_expiry() -> Result<(), Error> {
     Ok(())
 }
 
-#[test]
-fn rotation_invalidates_old_connections_and_rejects_same_name_substitutes() -> Result<(), Error> {
+#[tokio::test]
+async fn rotation_invalidates_old_connections_and_rejects_same_name_substitutes()
+-> Result<(), Error> {
     let mut pair = Pair::new(true)?;
     let mut left = Policy::new(SCOPE, Role::Client, Profile::Sm4GcmSm3)?;
     let mut right = Policy::new(SCOPE, Role::Server, Profile::Sm4GcmSm3)?;
     let client = left.activate(pair.credentials(Role::Client))?;
     let server = right.activate(pair.credentials(Role::Server))?;
-    let (mut a, mut b) = connect(&client, &server)?;
+    let (a, b) = connect(&client, &server).await?;
     for wrong in [
         Purpose::Database,
         Purpose::Cache,
@@ -301,8 +268,8 @@ fn rotation_invalidates_old_connections_and_rejects_same_name_substitutes() -> R
             }),
             Err(Error::Rejected)
         ));
-        assert!(a.bind(wrong).is_err());
-        assert_blocked(&client, wrong);
+        assert!(a.check(wrong).is_err());
+        assert_blocked(&client, wrong).await;
     }
     let mut old = b.bind(SCOPE)?;
     pair.server = issue(
@@ -315,70 +282,175 @@ fn rotation_invalidates_old_connections_and_rejects_same_name_substitutes() -> R
     )?;
     let replacement = right.activate(pair.credentials(Role::Server))?;
     assert_eq!(
-        old.write(&[1]).unwrap_err().kind(),
+        old.write(&[1]).await.unwrap_err().kind(),
         io::ErrorKind::PermissionDenied
     );
-    assert!(old.flush().is_err());
-    assert_blocked(&server, SCOPE);
-    assert_eq!(exchange(&client, &replacement), Err(Error::Rejected));
+    assert!(old.flush().await.is_err());
+    assert_blocked(&server, SCOPE).await;
+    assert_eq!(exchange(&client, &replacement).await, Err(Error::Rejected));
     let updated = left.activate(pair.credentials(Role::Client))?;
     assert!(a.bind(SCOPE).is_err());
-    exchange(&updated, &replacement)?;
+    exchange(&updated, &replacement).await?;
     Ok(())
 }
 
-#[test]
-fn withdrawal_during_blocking_read_leaves_the_destination_untouched() -> Result<(), Error> {
-    let pair = Pair::new(true)?;
-    let mut left = Policy::new(SCOPE, Role::Client, Profile::Sm4GcmSm3)?;
-    let mut right = Policy::new(SCOPE, Role::Server, Profile::Sm4GcmSm3)?;
-    let client = left.activate(pair.credentials(Role::Client))?;
-    let server = right.activate(pair.credentials(Role::Server))?;
-    let (mut a, mut b) = connect(&client, &server)?;
-    let (signal, waiting) = channel();
-    a.stream.get_mut().3 = Some(signal);
-    let worker = std::thread::spawn(move || {
-        let mut destination = [7; 4];
-        let error = a.bind(SCOPE).unwrap().read(&mut destination).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(destination, [7; 4]);
-        assert!(a.bind(SCOPE).is_err());
-    });
-    waiting.recv_timeout(Duration::from_secs(2)).unwrap();
-    left.revoke();
-    b.bind(SCOPE)?.write_all(&[1; 4]).unwrap();
-    worker.join().unwrap();
-    assert_blocked(&client, SCOPE);
-    Ok(())
-}
-
-fn assert_blocked(endpoint: &Endpoint, scope: Scope) {
-    let mut probe = Cursor::new(Vec::new());
+async fn assert_blocked(endpoint: &Endpoint, scope: Scope) {
+    let (a, mut b) = duplex(1024);
     assert!(matches!(
-        endpoint.handshake(scope, &mut probe),
+        endpoint.handshake(scope, a).await,
         Err(Error::Rejected)
     ));
-    assert!(probe.into_inner().is_empty());
+    assert_eq!(b.read(&mut [0u8]).await.unwrap(), 0);
 }
 
-#[test]
-fn withdrawal_in_a_write_does_not_confirm_delivery() -> Result<(), Error> {
+#[tokio::test]
+async fn withdrawal_during_pending_read_leaves_the_destination_untouched() -> Result<(), Error> {
     let pair = Pair::new(true)?;
     let mut left = Policy::new(SCOPE, Role::Client, Profile::Sm4GcmSm3)?;
     let mut right = Policy::new(SCOPE, Role::Server, Profile::Sm4GcmSm3)?;
     let client = left.activate(pair.credentials(Role::Client))?;
     let server = right.activate(pair.credentials(Role::Server))?;
-    let (mut a, mut b) = connect(&client, &server)?;
+    let (a, b) = connect(&client, &server).await?;
+    let mut stream = a.bind(SCOPE)?;
+    let mut destination = [7; 4];
+    let mut read = std::pin::pin!(stream.read(&mut destination));
+    assert!(
+        read.as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
+    left.revoke();
+    b.bind(SCOPE)?.write_all(&[1; 4]).await.unwrap();
+    assert_eq!(
+        read.await.unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(destination, [7; 4]);
+    assert_blocked(&client, SCOPE).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdrawal_in_a_write_does_not_confirm_delivery() -> Result<(), Error> {
+    let pair = Pair::new(true)?;
+    let mut left = Policy::new(SCOPE, Role::Client, Profile::Sm4GcmSm3)?;
+    let mut right = Policy::new(SCOPE, Role::Server, Profile::Sm4GcmSm3)?;
+    let client = left.activate(pair.credentials(Role::Client))?;
+    let server = right.activate(pair.credentials(Role::Server))?;
+    let (a, b) = connect(&client, &server).await?;
     let mut session = a.bind(SCOPE)?;
-    let result = session.send(|stream| {
-        let sent = stream.write(&[1]);
-        left.revoke();
-        sent
-    });
+    let result = std::future::poll_fn(|cx| {
+        session.send(|stream| {
+            use tokio::io::AsyncWrite;
+            let result = stream.poll_write(cx, &[1]);
+            left.revoke();
+            result
+        })
+    })
+    .await;
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-    assert!(session.write(&[2]).is_err());
+    assert!(session.write(&[2]).await.is_err());
     let mut received = [0];
-    b.bind(SCOPE)?.read_exact(&mut received).unwrap();
+    b.bind(SCOPE)?.read_exact(&mut received).await.unwrap();
     assert_eq!(received, [1]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn database_uses_approved_scope_and_certificate_on_every_connection() -> Result<(), Error> {
+    use super::postgres::Connector;
+    use std::sync::Arc;
+    use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
+    let scope = Scope {
+        purpose: Purpose::Database,
+        ..SCOPE
+    };
+    for profile in [
+        Profile::Aes128GcmSha256,
+        Profile::Sm4GcmSm3,
+        Profile::Sm4CcmSm3,
+    ] {
+        let gm = profile != Profile::Aes128GcmSha256;
+        let pair = Pair::new(gm)?;
+        let mut left = Policy::new(scope, Role::Client, profile)?;
+        let mut right = Policy::new(scope, Role::Server, profile)?;
+        let client = Arc::new(left.activate(Credentials {
+            scope,
+            ..pair.credentials(Role::Client)
+        })?);
+        let server = Arc::new(right.activate(Credentials {
+            scope,
+            ..pair.credentials(Role::Server)
+        })?);
+        assert!(Connector::new(client.clone(), SCOPE).is_err());
+        assert!(Connector::new(server.clone(), scope).is_err());
+        let mut factory = Connector::new(client, scope).unwrap();
+        let make = |factory: &mut Connector, name: &str| {
+            <Connector as MakeTlsConnect<DuplexStream>>::make_tls_connect(factory, name)
+        };
+        assert!(make(&mut factory, "wrong.invalid").is_err());
+        let connector = make(&mut factory, "server.invalid").unwrap();
+        let (a, b) = duplex(8192);
+        let (first, second) = tokio::join!(connector.connect(a), server.handshake(scope, b));
+        let mut connection = first.unwrap();
+        let hash = if gm {
+            MessageDigest::sm3()
+        } else {
+            MessageDigest::sha256()
+        };
+        assert_eq!(
+            connection.binding.as_slice(),
+            pair.server.0.digest(hash)?.as_ref()
+        );
+        let mut receiver = second?.bind(scope)?;
+        connection.write_all(&[1]).await.unwrap();
+        let mut buf = [0];
+        receiver.read_exact(&mut buf).await.unwrap();
+        assert_eq!(buf, [1]);
+        left.revoke();
+        assert!(make(&mut factory, "server.invalid").is_err());
+        assert!(connection.write_all(&[2]).await.is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn postgres_rejects_unencrypted_transport_before_sending_startup() -> Result<(), Error> {
+    use super::postgres::Connector;
+    use tokio_postgres::config::{ChannelBinding, SslMode};
+    let pair = Pair::new(false)?;
+    let scope = Scope {
+        purpose: Purpose::Database,
+        ..SCOPE
+    };
+    let mut policy = Policy::new(scope, Role::Client, Profile::Aes128GcmSha256)?;
+    let endpoint = policy.activate(Credentials {
+        scope,
+        ..pair.credentials(Role::Client)
+    })?;
+    let tls = Connector::new(endpoint.into(), scope).unwrap();
+    let mut config = tls.config().unwrap();
+    assert_eq!(config.get_ssl_mode(), SslMode::Require);
+    assert_eq!(config.get_channel_binding(), ChannelBinding::Require);
+    assert_eq!(
+        config.get_hostaddrs(),
+        &[std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)]
+    );
+    config.user("reader");
+    let (a, mut b) = duplex(1024);
+    let peer = async {
+        let mut request = [0; 8];
+        b.read_exact(&mut request).await.unwrap();
+        b.write_all(b"N").await.unwrap();
+        assert_eq!(b.read(&mut [0]).await.unwrap(), 0);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(config.connect_raw(a, tls.clone()), peer)
+    })
+    .await
+    .unwrap();
+    assert!(result.is_err());
+    policy.revoke();
+    assert!(tls.config().is_err());
     Ok(())
 }
