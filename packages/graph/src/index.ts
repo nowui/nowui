@@ -248,3 +248,4 @@ export type { AuthorizeView, ConsumerEvidence, ViewPurpose } from "./consumer.js
 export type { ApiUse } from "./operation.js"
 export type { MigrationEvidence, SwitchEvidence } from "./migration.js"
 export type { ReceiptAuthority, ReceiptInstallation } from "./receipt-candidate.js"
+export type { BindPasswordAttempt, PasswordScope } from "./password-attempt.js"
