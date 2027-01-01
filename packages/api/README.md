@@ -3,6 +3,7 @@
 服务端用原生 TypeScript 声明模型、查询与集合写入。业务声明由编译器静态读取，Rust Server 执行经过检查的计划。导入 SDK 不会执行查询。直接在 JavaScript 里调用 `db` 会报错。
 
 - `Model` 声明一个主键和持久字段。静态的 `.fields` 保留字段信息，实例类型描述一行只读值。系统版本为 `bigint`。
+- 父行的 `Response` 可用 `Field.collectionVersion(子模型.fields.外键)` 声明集合版本。它保留原非空外键，必须返回正 Int64，解码为 `bigint`。集合范围、版本来源和同一快照中的完整成员由编译器与服务核对。父行版本不能替代集合版本。
 - `Request.page` 声明筛选条件。输入可省略页码和页长，Server 只为缺项补入 1 和 20。`Response.page` 返回只读的 `list` 和 `bigint` 类型的 `total`。
 - `api.query` 中用 `db.select` 选择响应行，`Field.via` 描述外键关联。`wherePresent` 仅在字段缺省时跳过，`false` 仍参与查询。
 - 有唯一条件时用 `.one()`，结果是一行或 `null`。按有限键集取行用 `.list()`，全局前几项用稳定排序和 `.limit(k).list()`。按组限量另用 `.takePer()`。

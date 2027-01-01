@@ -24,7 +24,7 @@ type Variant<Tag extends string, B extends Branches> = {
   [K in keyof B]: Readonly<Record<Tag, K>> & InstanceType<B[K]>
 }[keyof B]
 
-type Element = Nested | Column<unknown>
+type Element = Nested | Column<unknown, ValueKind>
 type ElementValue<E extends Element> = E extends Nested ? InstanceType<E> : E extends Column<infer T> ? T : never
 
 export type Rule = Scalar
@@ -32,6 +32,7 @@ export type Rule = Scalar
   | { kind: "object", item: Nested, nullable?: boolean }
   | { kind: "variant", tag: string, branches: Branches }
   | { kind: "via", reference: Column<string | null, "reference">, target: Column<unknown> }
+  | { kind: "collectionVersion", source: Column<string, "reference"> }
   | { kind: "count" }
   | { kind: "sum", source: Numeric, nullable: boolean }
   | { kind: "min" | "max", source: Comparable, nullable: boolean }
@@ -41,12 +42,13 @@ export type SortKey = string | number | bigint | Decimal | DateOnly | Instant | 
 type Comparable = Column<SortKey, Scalar["kind"]>
 type Total<T> = T extends number ? bigint : T extends bigint | Decimal ? Decimal : null
 type Kind = Rule["kind"]
+export type ValueKind = Exclude<Kind, "collectionVersion">
 type Tighten<K> = { nullable?: false } & (K extends "text" ? { maxLength?: number } :
   K extends "integer" ? Bounds : {})
 declare const value: unique symbol
 
 export function isScalar(rule: Rule): rule is Scalar {
-  return !["array", "object", "variant", "via", "sum", "count", "min", "max"].includes(rule.kind)
+  return !["array", "object", "variant", "via", "collectionVersion", "sum", "count", "min", "max"].includes(rule.kind)
 }
 
 export class Column<T, K extends Kind = Kind, Optional extends boolean = false, Default extends boolean = boolean> {
@@ -64,7 +66,8 @@ export class Column<T, K extends Kind = Kind, Optional extends boolean = false, 
     Object.freeze(this)
   }
 
-  optional(this: Column<T, K, false, Default>) {
+  optional(this: Column<T, Exclude<K, "collectionVersion">, false, Default>) {
+    if (this.rule.kind === "collectionVersion") throw new TypeError("集合版本不可省略")
     return new Column<T, K, true, Default>(this.rule as Rule & { kind: K }, true)
   }
 
@@ -141,6 +144,15 @@ export const Field = Object.freeze({
     return scalar<string, "reference", O>({ ...options, kind: "reference", target })
   },
 
+  // 保留子表原外键。由编译器核对它指向的父模型和本次读取的集合范围。
+  collectionVersion(source: Column<string, "reference">) {
+    if (!(source instanceof Column) || source.rule.kind !== "reference" || source.rule.nullable ||
+        source.isOptional || typeof source.rule.target !== "function") {
+      throw new TypeError("集合版本需要必填非空外键")
+    }
+    return new Column<bigint, "collectionVersion", false, false>({ kind: "collectionVersion", source }, false)
+  },
+
   text<const O extends Options<string> & { maxLength: number }>(options: O) {
     if (!Number.isSafeInteger(options.maxLength) || options.maxLength < 1) {
       throw new RangeError("文本长度上限必须是正的安全整数")
@@ -209,6 +221,7 @@ export const Field = Object.freeze({
   array<Item extends Element>(
     item: Item, { minItems = 0, maxItems = maxBatchItems }: { minItems?: number, maxItems?: number } = {}
   ) {
+    if ("rule" in item && item.rule.kind === "collectionVersion") throw new TypeError("集合版本不能用作数组项")
     if (!Number.isSafeInteger(minItems) || !Number.isSafeInteger(maxItems) ||
         minItems < 0 || minItems > maxItems || maxItems > maxBatchItems) {
       throw new RangeError("数组项数范围超出公共输入合同")
@@ -243,7 +256,8 @@ export const Field = Object.freeze({
     )
   },
 
-  via<Key extends string | null, T>(reference: Column<Key, "reference">, target: Column<T>) {
+  via<Key extends string | null, T>(reference: Column<Key, "reference">, target: Column<T, ValueKind>) {
+    if (target.rule.kind === "collectionVersion") throw new TypeError("集合版本不能经关联投影")
     return new Column<T | Extract<Key, null>, "via">({ kind: "via", reference, target }, false)
   }
 })

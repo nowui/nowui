@@ -1,7 +1,8 @@
-import { Field, isScalar, systemFields, type Column, type Fields, type Values } from "./fields.js"
+import { Field, isScalar, systemFields, type Column, type Fields, type ValueKind, type Values } from "./fields.js"
 
 type Role = "model" | "request" | "pageRequest" | "cursorRequest" | "response"
 type RequiredFields = Readonly<Record<string, Column<unknown>>>
+type InputFields<Optional extends boolean = boolean> = Readonly<Record<string, Column<unknown, ValueKind, Optional>>>
 type SystemFields = typeof systemFields
 type KeyGroup<F extends RequiredFields> = readonly [F[keyof F], ...F[keyof F][]]
 
@@ -29,7 +30,7 @@ function define<R extends Role, F extends Fields>(role: R, fields: F): Contract<
   return Declaration as Contract<R, F, Values<F>>
 }
 
-export function Model<F extends RequiredFields>(
+export function Model<F extends InputFields<false>>(
   fields: F & { [K in keyof SystemFields]?: never },
   constraints?: (fields: Readonly<F>) => Constraints<F>
 ) {
@@ -54,7 +55,7 @@ export function Model<F extends RequiredFields>(
   return Object.assign(model, { constraints })
 }
 
-function request<F extends Fields>(fields: F) {
+function request<F extends InputFields>(fields: F) {
   return define("request", fields)
 }
 
@@ -71,14 +72,14 @@ function pageOptions(fields: Fields, { maxPageSize = 100, defaultPageSize = 20 }
   return { page: Object.freeze({ maxPageSize, defaultPageSize }) }
 }
 
-function pageRequest<F extends Fields>(fields: F, options?: PageOptions) {
+function pageRequest<F extends InputFields>(fields: F, options?: PageOptions) {
   const metadata = pageOptions(fields, options)
   return Object.assign(define("pageRequest", {
     ...fields, pageIndex: Field.integer({ min: 1 }), pageSize: Field.integer({ min: 1 })
   }), metadata)
 }
 
-function cursorRequest<F extends Fields>(fields: F, options?: PageOptions) {
+function cursorRequest<F extends InputFields>(fields: F, options?: PageOptions) {
   const metadata = pageOptions(fields, options)
   return Object.assign(define("cursorRequest", {
     ...fields, cursor: Field.text({ maxLength: 4096 }).optional(), pageSize: Field.integer({ min: 1 })

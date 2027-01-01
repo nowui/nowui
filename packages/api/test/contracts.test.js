@@ -7,6 +7,38 @@ function unexpected() {
   assert.fail("SDK 不应执行声明中的回调")
 }
 
+test("集合版本保留来源外键，响应必须返回规范的正 Int64", () => {
+  const source = Field.reference(unexpected)
+  const revision = Field.collectionVersion(source)
+  assert.equal(revision.rule.source, source)
+  assert.ok(Object.isFrozen(revision.rule))
+  const scope = Response({ revision })
+  const read = api.query({ response: Response({ scope: Field.object(scope) }), execute: unexpected })
+  const decode = revision => read.decodeOutput(JSON.stringify({ scope: { revision } })).scope.revision
+  assert.equal(decode("1"), 1n)
+  assert.equal(decode("9223372036854775807"), 9223372036854775807n)
+  for (const raw of [undefined, null, 1, "0", "-1", "01", "+1", "9223372036854775808"]) {
+    assert.throws(() => decode(raw), /output\.scope\.revision /)
+  }
+})
+
+test("集合版本要求非空外键，只作必填的响应投影", () => {
+  const source = Field.reference(unexpected)
+  for (const wrong of [
+    null, Field.primaryKey(), Field.int64(), source.optional(), Field.reference(unexpected, { nullable: true }),
+    Field.reference(null), { ...source }
+  ]) assert.throws(() => Field.collectionVersion(wrong), /必填非空外键/)
+
+  const revision = Field.collectionVersion(source)
+  assert.throws(() => Model({ id: Field.primaryKey(), revision }), /持久化/)
+  assert.throws(() => revision.optional(), /不可省略/)
+  assert.throws(() => revision.with({ nullable: false }), /只能收紧标量/)
+  assert.throws(() => Field.array(revision), /数组项/)
+  assert.throws(() => Field.via(source, revision), /关联投影/)
+  const input = api.command({ request: Request({ revision }), execute: unexpected })
+  assert.throws(() => input.encodeInput({ revision: 1n }), /input\.revision .*响应投影/)
+})
+
 test("额外错误码按原文核对，不能重复或冒用框架错误", () => {
   const response = Response({ label: Field.text({ maxLength: 10 }) })
   const declare = errors => api.query({ errors, response, execute: unexpected })
