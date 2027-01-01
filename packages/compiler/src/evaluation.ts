@@ -3,6 +3,7 @@ import type { Project } from "typescript/async"
 import { ApiError, location, paths } from "./api/source.js"
 import type { RequestSite, SourceSpan } from "./facts.js"
 import { original } from "./pages.js"
+import { ungroup } from "./symbols.js"
 
 type Origin = RequestSite["origins"][number]
 type Step = { call: ts.CallExpression, row?: ts.Node }
@@ -95,8 +96,9 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
           continue
         }
         const edge = { call, ...(from && { from }) }
-        if (iterations.has(call.expression) && call.arguments[0]) {
-          pending.push({ node: call.arguments[0], from: edge, row: call.expression })
+        const method = ungroup(call.expression)
+        if (iterations.has(method) && call.arguments[0]) {
+          pending.push({ node: call.arguments[0], from: edge, row: method })
         } else {
           pending.push({ node: call.expression, from: edge, ...(loop && { row: loop }) })
         }

@@ -3,6 +3,10 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { Compiler } from "@nowui/compiler"
+import { API } from "typescript/async"
+import { createFileSystemLayer } from "typescript/fs"
+import { checkClientCalls } from "../dist/pages.js"
+import { createProject, projectPaths } from "../dist/project.js"
 
 const tsconfig = fileURLToPath(new URL("../fixtures/tsconfig.json", import.meta.url))
 const main = readFileSync(new URL("../fixtures/main.ts", import.meta.url), "utf8")
@@ -132,4 +136,23 @@ test("无法核实 SDK 绑定时不回显类型字面量，移除导入后恢复
     assert.equal(type.related[0].span.start, text.indexOf("field"))
     assert.equal(JSON.stringify(diagnostics).includes(marker), revision === "ordinary")
   }
+})
+
+test("计数步进和数组长度按实际绑定判定，括号不改变遍历来源", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "main.ts")
+  const source = `
+    const values: readonly number[] = []
+    const limit = { length: 2 }
+    for (let i = 0; (i < (values.length)); i = (i + 1)) {}
+    for (let i = 0; i < limit.length; ++i) {}
+    for (let i = 0, j = 2; i < values.length; i = j + 1) {}
+    let i = 0
+    while (i < values.length) { let i = 0; i++; break }
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const { snapshot, id } = await createProject(api, config, entry, createFileSystemLayer([[entry, source]]))
+  const project = snapshot.getProject(id)
+  const file = await project.program.getSourceFile(entry)
+  const { iterations } = await checkClientCalls(project, "", [file])
+  assert.deepEqual([...iterations].map(loop => loop.getStart()), [source.indexOf("for (")])
 })

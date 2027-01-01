@@ -5,7 +5,7 @@ import { object } from "./api/syntax.js"
 import { checkControlUse, isControl } from "./components.js"
 import type { PageSite } from "./facts.js"
 import { checkNavigations } from "./navigation.js"
-import { batches, isArrayCallback, isArrayMember } from "./symbols.js"
+import { batches, isArrayCallback, isArrayMember, ungroup } from "./symbols.js"
 
 // 类型导入参与类型检查，但不会把另一份页面声明注册到当前应用。
 export function importsValues(statement: ts.ImportDeclaration | ts.ExportDeclaration) {
@@ -53,7 +53,7 @@ async function checkSetup(project: Project, property: ts.ObjectLiteralElementLik
     for (const child of node.childrenIter()) collect(child)
   }
   function result(value: ts.Expression) {
-    while (ts.isParenthesizedExpression(value)) value = value.expression
+    value = ungroup(value)
     if (!ts.isObjectLiteralExpression(value)) return
     for (const item of value.properties) {
       if (!("name" in item) || !item.name || !(ts.isIdentifier(item.name) || ts.isStringLiteral(item.name))) continue
@@ -115,31 +115,41 @@ async function checkPage(project: Project, call: ts.CallExpression, lifecycle: t
   return { declaration, route, fn, site, render }
 }
 
-function advances(node: ts.Node) {
+// 返回步进读取的变量，稍后按同一 TS 符号核实 i = i + 1。
+function increment(node: ts.Node) {
   const step = node.parent
   if (ts.isPostfixUnaryExpression(step) || ts.isPrefixUnaryExpression(step)) {
-    return step.operator === ts.SyntaxKind.PlusPlusToken
+    return step.operator === ts.SyntaxKind.PlusPlusToken ? node : undefined
   }
-  return ts.isBinaryExpression(step) && step.left === node && step.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken &&
-    ts.isNumericLiteral(step.right) && step.right.text === "1"
+  if (!ts.isBinaryExpression(step) || step.left !== node) return
+  const rhs = ungroup(step.right)
+  if (step.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken) {
+    return ts.isNumericLiteral(rhs) && rhs.text === "1" ? node : undefined
+  }
+  if (step.operatorToken.kind !== ts.SyntaxKind.EqualsToken || !ts.isBinaryExpression(rhs) ||
+    rhs.operatorToken.kind !== ts.SyntaxKind.PlusToken) return
+  const amount = ungroup(rhs.right), counter = ungroup(rhs.left)
+  if (ts.isNumericLiteral(amount) && amount.text === "1" && ts.isIdentifier(counter)) return counter
 }
 
 // 只把同一计数变量推进到标准数组长度的循环视作遍历，单独的非空判断不算。
-async function countedLoop(project: Project, node: ts.Node, symbol: Binding) {
+async function countedLoop(project: Project, node: ts.Node, read: ts.Node, symbol: Binding) {
   const { LessThanToken, GreaterThanToken } = ts.SyntaxKind
   for (let child = node.parent, loop = child.parent; loop; child = loop, loop = loop.parent) {
     if (ts.isFunctionLike(loop) || ts.isForOfStatement(loop) || ts.isForInStatement(loop)) return
     if (!ts.isForStatement(loop) && !ts.isWhileStatement(loop) && !ts.isDoStatement(loop)) continue
     if (ts.isForStatement(loop) && loop.initializer === child) return
-    const test = ts.isForStatement(loop) ? loop.condition : loop.expression
+    const condition = ts.isForStatement(loop) ? loop.condition : loop.expression
+    const test = condition && ungroup(condition)
     if (!test || !ts.isBinaryExpression(test)) return
     const op = test.operatorToken.kind
     if (op !== LessThanToken && op !== GreaterThanToken) return
-    const [index, bound] = op === LessThanToken ? [test.left, test.right] : [test.right, test.left]
+    const index = ungroup(op === LessThanToken ? test.left : test.right)
+    const bound = ungroup(op === LessThanToken ? test.right : test.left)
     const variable = index === node.parent ? node : index
     if (!ts.isIdentifier(variable) || !ts.isPropertyAccessExpression(bound) || bound.name.text !== "length") return
-    const [counter, length] = await project.checker.getSymbolAtLocation([variable, bound.name])
-    if (counter === symbol && length && await isArrayMember(project, length)) return loop
+    const [counter, length, previous] = await project.checker.getSymbolAtLocation([variable, bound.name, read])
+    if (counter === symbol && previous === symbol && length && await isArrayMember(project, length)) return loop
     return
   }
 }
@@ -179,8 +189,9 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
             node.parent.name.text === "fields" && ts.isPropertyAccessExpression(node.parent.parent) &&
             node.parent.parent.expression === node.parent)) indirect.set(symbol, node)
         const target = symbol.flags & SymbolFlags.Alias ? await project.checker.getAliasedSymbol(symbol) : symbol
-        if (advances(node)) {
-          const loop = await countedLoop(project, node, symbol)
+        const read = increment(node)
+        if (read) {
+          const loop = await countedLoop(project, node, read, symbol)
           if (loop) iterations.add(loop)
         }
         if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node &&
