@@ -9,6 +9,7 @@ import {
   isImportSpecifier,
   isParenthesizedExpression,
   isPrivateIdentifier,
+  isPropertyAccessExpression,
   isShorthandPropertyAssignment,
   isStringLiteral,
   SyntaxKind,
@@ -28,6 +29,11 @@ const arrayCallbacks = new Set(["map", "flatMap", "forEach", "filter", "some", "
 export function ungroup(expression: Expression) {
   while (isParenthesizedExpression(expression)) expression = expression.expression
   return expression
+}
+
+export function memberName(node: Node) {
+  if (isPropertyAccessExpression(node)) return node.name
+  if (isElementAccessExpression(node) && isStringLiteral(node.argumentExpression)) return node.argumentExpression
 }
 
 export async function isArrayCallback(project: Project, symbol: TypeScriptSymbol) {

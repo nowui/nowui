@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { isAbsolute, resolve } from "node:path"
 import * as ts from "typescript/ast"
 import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
-import { batches, projectFiles, isArrayCallback } from "../symbols.js"
+import { batches, projectFiles, isArrayCallback, memberName } from "../symbols.js"
 import { check, checkComments, fail, paths } from "./source.js"
 import { Workspace } from "./workspace.js"
 
@@ -116,8 +116,7 @@ export class Bindings {
         if (!symbol) return
         const original = await this.#original(symbol)
         this.#nodes.set(node, original)
-        if (ts.isPropertyAccessExpression(parent) && parent.name === node &&
-          await isArrayCallback(this.project, original)) this.#arrayCallbacks.add(parent)
+        if (memberName(parent) === node && await isArrayCallback(this.project, original)) this.#arrayCallbacks.add(parent)
         if ((original.name === "Map" || original.name === "Set") && original.valueDeclaration) {
           const declaration = await original.valueDeclaration.resolve()
           if (declaration && await this.project.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
