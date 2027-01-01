@@ -21,14 +21,21 @@ fn lock_sql(schema: &str, tables: &[&str]) -> String {
 
 impl Api {
     /// 普通连接先证明实际写入环境。所有者只用于其独立事务，不借用在线准入。
-    pub async fn migration_owner(&self, owner: &Database) -> Result<MigrationOwner<'_>> {
+    pub async fn migration_owner(
+        &self,
+        owner: &Database,
+        expected_target: &str,
+    ) -> Result<MigrationOwner<'_>> {
         self.plan
             .clone()
             .verify_build_id()
             .map_err(|_| Error::Plan)?;
         let connection = Lease::acquire(&self.pool).await?;
-        self.target.verify(connection.shared()).await?;
+        let actual = self.target.verify(connection.shared()).await?;
         connection.release();
+        if actual != expected_target {
+            return Err(Error::Protection);
+        }
         let client = owner.owner(&self.target).await?;
         self.target
             .verify_owner_target(&client, owner.user(), false)

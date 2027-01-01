@@ -895,10 +895,44 @@ fn seed_statement(table: &Model, rows: &RawValue) -> Result<(String, Bindings)> 
     Ok((sql, bindings))
 }
 
+// 仅独立所有者初始化时使用。普通表沿用读、更新和保护表锁资格；
+// 插入与删除只授予本次装配已有相应用途的表。
+fn writer_grants(plan: &ApiPlan, writer: &str) -> Result<String> {
+    use nowui_ir::ModelWrite;
+    let writer = quote(writer);
+    let mut sql = format!("GRANT SELECT ON __nowui_build TO {writer};");
+    for table in &plan.models {
+        let mut insert = false;
+        let mut delete = false;
+        for (_, site) in plan
+            .model_writes(&table.module_id, &table.id)
+            .ok_or(Error::Plan)?
+        {
+            match site {
+                ModelWrite::CreateParent(_) | ModelWrite::CreateChild(_) => insert = true,
+                ModelWrite::Delete(_) => delete = true,
+                ModelWrite::Update(_) | ModelWrite::Variant(_) => {}
+                ModelWrite::CollectionInsert(_) | ModelWrite::CollectionDelete(_) => {
+                    return Err(Error::Plan);
+                }
+            }
+        }
+        sql.push_str("GRANT SELECT, UPDATE");
+        if insert {
+            sql.push_str(", INSERT");
+        }
+        if delete {
+            sql.push_str(", DELETE");
+        }
+        sql.push_str(&format!(" ON {} TO {writer};", quote(&table.table)));
+    }
+    Ok(sql)
+}
+
 impl Api {
     /// 仅供隔离验收显式调用。一次事务内初始化空 schema，已有对象不得覆盖。
     pub async fn initialize(&self, fixtures: &str, owner: Option<Database>) -> Result<()> {
-        if owner.is_some() != self.collection_version.is_some() {
+        if self.collection_version.is_some() && owner.is_none() {
             return Err(Error::Plan);
         }
         let input::Object(mut rows) = input::object(fixtures)?;
@@ -946,8 +980,11 @@ impl Api {
         if let Some(scope) = &self.collection_version {
             tx.batch_execute(&scope.install(&self.plan, &self.target.schema, &self.target.user)?)
                 .await?;
+        } else if owner.is_some() {
+            tx.batch_execute(&writer_grants(&self.plan, &self.target.user)?)
+                .await?;
         }
-        self.record_deployment(&tx).await?;
+        self.record_deployment(&tx, owner.is_some()).await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         conn.release();
         Ok(())
