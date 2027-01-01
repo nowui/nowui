@@ -4,6 +4,7 @@ import { pageWindow } from "../ui/pages.mjs"
 import { rowWindow } from "../ui/rows.mjs"
 import { viewQueue } from "./view.mjs"
 import "./rows-host.test.mjs"
+import "./show-drain.test.mjs"
 
 const text = '中🌿"\n'
 const bytes = patch => Buffer.byteLength(JSON.stringify(patch))
