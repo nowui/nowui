@@ -10,7 +10,7 @@ use crate::{
         read::PairedRows,
     },
 };
-use nowui_ir::{ApiPlan, DirectPage, FieldKind, Model, Operation, Query, RelatedPage};
+use nowui_ir::{AccessMode, ApiPlan, DirectPage, FieldKind, Model, Operation, Query, RelatedPage};
 use std::{
     collections::{BTreeSet, HashSet},
     time::{Duration, SystemTime},
@@ -19,6 +19,8 @@ use std::{
 /// 由宿主独立核准。三个用途列表分别按声明顺序给出原字段永久身份。
 pub struct PageApproval {
     pub root: Root,
+    /// 由批准原件提供。缺省时要求已登录且获得本操作授权。
+    pub access: Option<AccessMode>,
     pub module_id: String,
     pub model_id: String,
     pub read: Vec<String>,
@@ -98,7 +100,8 @@ pub(super) fn decide(
     snapshot: Snapshot,
     indexes: &[usize],
 ) -> Result<(Scope, Grant)> {
-    collect(root, proof, snapshot, page.model, None, |g| {
+    let access = page.operation.access.as_ref().map(|a| a.mode);
+    collect(root, access, proof, snapshot, page.model, None, |g| {
         g.operation_id == page.operation.id
             && page
                 .read
@@ -122,7 +125,7 @@ fn related(
     indexes: &[usize],
 ) -> Result<(Scope, Grant)> {
     let r = page.relation;
-    collect(root, proof, snapshot, r.child, Some(r.parent), |g| {
+    collect(root, None, proof, snapshot, r.child, Some(r.parent), |g| {
         g.operation_id == page.operation.id
             && allow(&g.join, r.child, r.foreign).is_ok()
             && allow(&g.join, r.parent, r.key).is_ok()
@@ -144,6 +147,7 @@ fn related(
 
 fn collect(
     root: Root,
+    access: Option<AccessMode>,
     proof: &Verified,
     snapshot: Snapshot,
     child: &Model,
@@ -153,7 +157,7 @@ fn collect(
     let now = SystemTime::now();
     let ctx = proof.context;
     if ctx.root != root
-        || !ctx.valid(None)
+        || !ctx.valid(access)
         || snapshot.current.context != ctx
         || proof.expires_at.min(snapshot.current.expires_at) <= now
     {
@@ -171,7 +175,11 @@ fn collect(
             return Err(Error::Forbidden);
         }
         let g = p.grant;
-        if p.context != ctx || !p.operation_allowed || p.expires_at <= now || !complete(&g) {
+        if p.context != ctx
+            || (access.is_none() && !p.operation_allowed)
+            || p.expires_at <= now
+            || !complete(&g)
+        {
             continue;
         }
         let keys = match g.keys(child) {
@@ -264,8 +272,11 @@ impl<'a, A: Authority> ControlledPage<'a, A> {
         source: &'a LocalSource<A>,
         database: Database,
     ) -> Result<Self> {
-        setup::validate_page(plan)?;
         let (op, base, query) = page.parts();
+        if matches!(page, Bound::Related(_)) && approval.access.is_some() {
+            return Err(Error::Plan);
+        }
+        setup::validate_page(plan, op, approval.access)?;
         let root = approval.root;
         if [
             root.scope.environment,
@@ -305,8 +316,9 @@ impl<'a, A: Authority> ControlledPage<'a, A> {
     }
 
     fn resolve(&self, a: &A, proof: &Verified, indexes: &[usize]) -> Result<(Scope, Grant)> {
+        let access = self.page.parts().0.access.as_ref().map(|a| a.mode);
         if proof.context.root != self.root
-            || !proof.context.valid(None)
+            || !proof.context.valid(access)
             || proof.expires_at <= SystemTime::now()
         {
             return Err(Error::Forbidden);
@@ -430,6 +442,36 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn access_exceptions_still_require_a_complete_path() {
+        let mut ctx = context();
+        let (model, _) = fixture(ctx, None);
+        let run = |ctx: super::super::Context, mode, complete| {
+            let mut p = path(ctx, Uuid::new_v4(), &[]);
+            p.operation_allowed = false;
+            collect(
+                ctx.root,
+                mode,
+                &verified(ctx),
+                Snapshot {
+                    current: verified(ctx),
+                    paths: vec![p],
+                },
+                &model,
+                None,
+                |_| complete,
+            )
+        };
+        let login = Some(AccessMode::Authenticated);
+        let public = Some(AccessMode::Public);
+        assert!(matches!(run(ctx, None, true), Err(Error::Forbidden)));
+        assert!(run(ctx, login, true).is_ok());
+        ctx.principal = Principal::Anonymous;
+        assert!(matches!(run(ctx, login, true), Err(Error::Forbidden)));
+        assert!(matches!(run(ctx, public, false), Err(Error::Forbidden)));
+        assert!(run(ctx, public, true).is_ok());
+    }
+
+    #[test]
     fn recheck_compares_both_ranges_of_each_path() {
         let ctx = context();
         let (child, _) = fixture(ctx, None);
@@ -438,6 +480,7 @@ mod tests {
         let run = |paths| {
             collect(
                 ctx.root,
+                None,
                 &verified(ctx),
                 Snapshot {
                     current: verified(ctx),

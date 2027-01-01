@@ -552,9 +552,18 @@ pub(super) fn validate_protected_pair(plan: &ApiPlan) -> Result<nowui_ir::Protec
 }
 
 #[cfg(feature = "security-openssl")]
-pub(super) fn validate_page(plan: &ApiPlan) -> Result<()> {
+pub(super) fn validate_page(
+    plan: &ApiPlan,
+    page: &Operation,
+    approved: Option<nowui_ir::AccessMode>,
+) -> Result<()> {
     plan.check_access().map_err(|_| Error::Plan)?;
-    if plan.has_access_exceptions() {
+    if page.access.as_ref().map(|a| a.mode) != approved
+        || plan
+            .operations
+            .iter()
+            .any(|op| op.id != page.id && op.access.is_some())
+    {
         return Err(Error::Plan);
     }
     validate_members(plan, None, true)
