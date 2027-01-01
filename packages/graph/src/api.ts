@@ -5,6 +5,7 @@ import { assembly, checkSelection, moduleFile, rootAccess, serviceCalls, type As
 import { auditReader, type AuditScope, type BindAuditObservation } from "./audit-observation.js"
 import { authentication, checkAuthenticationGroups, type Authentication } from "./authentication.js"
 import { completeReceiptGroups, original, receiptReader, type ReceiptAuthority, type ReceiptInstallation } from "./receipt-candidate.js"
+import { cacheReader, type BindCacheObservation, type CacheScope } from "./cache-observation.js"
 import { candidateIndex, projectCandidate, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { checkCollectionCapacities } from "./collection.js"
 import { saveConsumers } from "./collection-save.js"
@@ -614,7 +615,11 @@ export class ApiGraph {
     }
     this.#hasAccessExceptions = operations.some(op => "access" in op)
     const checkBuild = this.#sensitive || this.#hasAccessExceptions
-    this.#verifiedBuild = (checkBuild || operations.some(op => record(op.action).recovery === "receipt")) &&
+    const observable = operations.some(op => {
+      const action = record(op.action)
+      return action.recovery === "receipt" || action.kind === "boundedQuery" && record(action.bound).kind === "keySet"
+    })
+    this.#verifiedBuild = (checkBuild || observable) &&
       createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex") === this.#buildId
     if (checkBuild && !this.#verifiedBuild) {
       throw new Error(this.#sensitive ? "受保护计划与原构建标识不符" : "访问例外与原构建标识不符")
@@ -626,6 +631,14 @@ export class ApiGraph {
       if (!this.#candidate) throw new Error("关联消费源码需要同版候选核对记录")
       this.#consumer = consumerIndex(consumer, this.#buildId, this.#candidate, this.#operations, this.#views)
     }
+  }
+
+  /** 主键集缓存只按当前宿主票据取证，不改变普通读取的语句要求。 */
+  bindCacheObservation(scope: CacheScope, bind: BindCacheObservation) {
+    if (!this.#verifiedBuild || this.#sensitive || this.#hasAccessExceptions) return
+    const query = this.#operations.get(scope.operationId)
+    if (!query) return
+    return cacheReader(scope, this.#assembly.context.application.id, this.#buildId, query, bind)
   }
 
   /** 只核同版受控更新的本次审计。查证回执不能代替一次执行尝试。 */

@@ -240,7 +240,7 @@ function checkCollection(max: number, outcome: string, observed: ReturnType<type
 // 键集按原始键数计输入，缺失和重复都可能减少交付行数。不能据此反推哪些键命中。
 function checkBoundedRead(
   { bound, resultMaxItems }: NonNullable<ReturnType<typeof operation>["bounded"]>,
-  outcome: string, inputCount: number, sqlCount: number, resultCount: number | null,
+  outcome: string, inputCount: number, sqlCount: number, resultCount: number | null, loaded?: number,
 ) {
   if (outcome !== "read" && resultCount !== null) return gap("result-count-mismatch")
   if (outcome !== "read" && !sqlCount) return
@@ -248,7 +248,7 @@ function checkBoundedRead(
   if (keys ? inputCount < bound.minItems || inputCount > bound.maxItems : inputCount !== 1) {
     return gap("input-count-mismatch")
   }
-  const expected = keys && inputCount === 0 ? 0 : 1
+  const expected = keys && (loaded ?? inputCount) === 0 ? 0 : 1
   if (sqlCount !== expected) return { ...gap("unexpected-read-count"), sqlCount }
   const max = bound.kind === "limit" ? bound.limit : inputCount
   if (resultCount !== null && (resultCount > max || resultMaxItems !== null && resultCount > resultMaxItems)) {
@@ -291,6 +291,19 @@ const traceFields = new Set([
 export function execution(target: ReturnType<typeof operation>, buildId: string,
   trace: Record<string, unknown> | null | undefined, inputPath?: readonly number[],
   hasAccessExceptions = !!target.origin.access) {
+  return inspectExecution(target, buildId, trace, inputPath, hasAccessExceptions)
+}
+
+// 仅供受信缓存观察使用。依然按原请求核对总数，只有实际回源的键进入业务语句。
+export function cachedExecution(target: ReturnType<typeof operation>, buildId: string, trace: Record<string, unknown>,
+  cache: { loaded: number; loadedRows: number }) {
+  if (target.bounded?.bound.kind !== "keySet" || trace.outcome !== "read") return gap("cache-read-mismatch")
+  return inspectExecution(target, buildId, trace, undefined, false, cache)
+}
+
+function inspectExecution(target: ReturnType<typeof operation>, buildId: string,
+  trace: Record<string, unknown> | null | undefined, inputPath: readonly number[] | undefined,
+  hasAccessExceptions: boolean, cache?: { loaded: number; loadedRows: number }) {
   if (trace === undefined) return gap("trace-not-found")
   if (trace === null) return gap("conflicting-trace")
   const prototype = Object.getPrototypeOf(trace)
@@ -493,7 +506,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     if (resultCount !== null && (outcome !== "read" || resultCount !== 1)) return gap("result-count-mismatch")
   }
   if (bounded) {
-    const error = checkBoundedRead(bounded, outcome, inputCount, sqlCount, resultCount)
+    const error = checkBoundedRead(bounded, outcome, inputCount, sqlCount, resultCount, cache?.loaded)
     if (error) return error
     if ((bounded.bound.kind === "uniqueSet" || bounded.onMissing) &&
       driverCallCount !== null && driverCallCount !== sqlCount) {
@@ -552,7 +565,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
         return gap("row-count-mismatch")
       }
       if ((bounded || aggregate) && outcome === "read" && resultCount !== null && observed.rowCount !== null &&
-        resultCount !== observed.rowCount) return gap("result-count-mismatch")
+        (cache?.loadedRows ?? resultCount) !== observed.rowCount) return gap("result-count-mismatch")
       linked.push({ ...observed, ...source })
     } else {
       const { kind, columns, inputIndexes, matchedIndexes } = observed
