@@ -1,6 +1,4 @@
-import type { operation, OperationOrigin } from "./operation.js"
-
-type Operation = ReturnType<typeof operation>
+import type { WriteSite } from "./write-sites.js"
 
 export interface LockScope {
   operationId: string
@@ -14,37 +12,35 @@ export interface LockScope {
   providerModuleId?: string
 }
 
-function modelKey(model: OperationOrigin["model"]) {
+function modelKey(model: WriteSite["model"]) {
   return model.moduleId + "/" + model.id
 }
 
 /** 此处只核当前装配中的写入口，不能证明其他部署、脚本或整组替换都受保护。 */
-export function deleteLockScope(operations: ReadonlyMap<string, Operation>) {
+export function deleteLockScope(sites: readonly WriteSite[]) {
   const declared = new Map<string, LockScope>()
   const guarded = new Map<string, LockScope>()
-  for (const { origin, lock } of operations.values()) {
+  for (const { operation, model, lock } of sites) {
     if (!lock) continue
     const scope = {
-      operationId: origin.id, lockId: lock.id, mode: lock.mode,
+      operationId: operation.id, lockId: lock.id, mode: lock.mode,
       modelId: lock.foreignKey.field.modelId, foreignKeyId: lock.foreignKey.field.id,
       parentModelId: lock.key.field.modelId, parentKeyId: lock.key.field.id,
       ...(lock.serviceId && { serviceId: lock.serviceId, providerModuleId: lock.moduleId }),
     }
-    const key = modelKey(origin.model)
-    const prior = guarded.get(key)
-    if (prior && (prior.lockId !== scope.lockId || prior.foreignKeyId !== scope.foreignKeyId)) {
-      throw new Error("同一模型上的删除须按同一外键声明共同锁")
-    }
-    declared.set(origin.id, scope)
-    guarded.set(key, scope)
+    const key = modelKey(model)
+    declared.set(operation.id, scope)
+    if (!guarded.has(key)) guarded.set(key, scope)
   }
   if (!declared.size) return declared
-  for (const entry of operations.values()) {
-    const { origin, lock } = entry
-    const creation = "creation" in entry ? entry.creation : undefined
-    if (lock || !(entry.batch || entry.variant || creation)) continue
-    if (guarded.has(modelKey(origin.model)) || creation && guarded.has(modelKey(creation.child.model))) {
-      throw new Error(`同一模型存在未声明共同锁的写入口 ${origin.id}`)
+  for (const { operation, model, lock, execute } of sites) {
+    const owner = guarded.get(modelKey(model))
+    if (!owner) continue
+    if (!lock) {
+      throw new Error(`模型 ${model.id} 存在未声明共同锁的写入口 ${operation.id}（${execute.file}，偏移 ${execute.start}），需核对入口 ${owner.operationId}`)
+    }
+    if (owner.lockId !== lock.id || owner.foreignKeyId !== lock.foreignKey.field.id) {
+      throw new Error(`同一模型上的删除须按同一外键声明共同锁，涉及入口 ${owner.operationId} 和 ${operation.id}`)
     }
   }
   return declared

@@ -15,6 +15,7 @@ import { model, operation, required, type ApiUse, type EnumValue, type FieldOrig
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
 import { systemWrites, type SystemWrite } from "./system-fields.js"
 import { collectRecords, execution } from "./trace.js"
+import { selectedWrites, type WriteSite } from "./write-sites.js"
 
 export interface ApiQuery {
   revision: string
@@ -41,10 +42,17 @@ type Operation = ReturnType<typeof operation> & {
 type Projection = CandidateProjection & { consumer?: ConsumerPage }
 type LockSite = Extract<FieldSite, { role: "lockCandidate" }>
 
+type ModelItem = FieldOrigin | KeyGroup | CurrencyBinding | WriteSite | FieldSite | EnumValue
+type ModelEntry = ReturnType<typeof model> & {
+  items: ModelItem[]
+  writeCount: number
+}
+
 const missingSites = ["declarationSpan", "responseSpan", "bindingSpan", "testSpan", "failSpan"] as const
 
 type Site =
   | AssemblySite
+  | WriteSite
   | { role: "application"; id: string; span: SourceSpan }
   | { role: "model"; declaration: OperationOrigin["model"] }
   | { role: "field"; declaration: FieldOrigin }
@@ -86,6 +94,8 @@ type ApiResult =
   | (Page & { kind: "module"; module: Membership["group"]["module"]; sites: AssemblySite[] })
   | (Page & { kind: "sites"; sites: Site[] })
   | (Page & { kind: "model"; origin: OperationOrigin["model"]; fields: FieldOrigin[]; keyGroups: KeyGroup[];
+      writeSites?: WriteSite[]
+      writeCoverage?: { scope: "selected-operations"; siteCount: number; otherWriters: "unverified" }
       enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; systemSites?: FieldSite[]
       inputSites?: FieldSite[]; orderSites?: FieldSite[]; projectionSites?: FieldSite[]; aggregateSites?: FieldSite[]
       preconditionSites?: FieldSite[]; lockSites?: LockSite[]; resultSites?: FieldSite[]; protection: Verification })
@@ -105,7 +115,7 @@ export class ApiGraph {
   readonly #assembly: ReturnType<typeof assembly>
   readonly #candidate?: ReturnType<typeof candidateIndex>
   readonly #consumer?: ReturnType<typeof consumerIndex>
-  readonly #models = new Map<string, ReturnType<typeof model>>()
+  readonly #models = new Map<string, ModelEntry>()
   readonly #dependencies = new Map<string, ReturnType<typeof model>[]>()
   readonly #operations = new Map<string, Operation>()
   readonly #locks = new Map<string, LockSite[]>()
@@ -125,7 +135,9 @@ export class ApiGraph {
     for (const [index, raw] of list(data.models).entries()) {
       const entry = model(record(raw), index)
       if (this.#models.has(entry.origin.id)) throw new Error("模型身份重复")
-      this.#models.set(entry.origin.id, entry)
+      // 模型和写点只在装入时合并一次。分页读取不能反复扫描所有操作。
+      const items = [...entry.fields.values(), ...entry.keyGroups, ...entry.currencyBindings]
+      this.#models.set(entry.origin.id, { ...entry, items, writeCount: 0 })
       const { moduleId } = entry.origin
       if (!this.#assembly.modules.has(moduleId)) throw new Error("模型所属的包未出现在计划中")
       const models = byModule.get(moduleId) ?? new Map<string, ReturnType<typeof model>>()
@@ -401,7 +413,15 @@ export class ApiGraph {
       if (lockNames.has(qualified)) throw new Error("同一模块的同名锁不能指向不同身份")
       lockNames.add(qualified)
     }
-    this.#deleteLocks = deleteLockScope(this.#operations)
+    const writes = selectedWrites(this.#operations.values())
+    this.#deleteLocks = deleteLockScope(writes)
+    for (const site of writes) {
+      const target = required(this.#models.get(site.model.id))
+      target.items.push(site)
+      target.writeCount++
+      const calls = site.serviceCalls?.flatMap(call => [call.declaration, call.call]) ?? []
+      this.#bind(site, site.model.span, site.operation.span, site.span, site.execute, site.branch?.span, ...calls)
+    }
     if (candidateCheck !== undefined) {
       this.#candidate = candidateIndex(data, candidateCheck, application.id, this.#operations, this.#models)
     }
@@ -480,16 +500,16 @@ export class ApiGraph {
         const member = root.enumKey === undefined ? undefined : details?.enumValues?.get(root.enumKey)
         if (root.enumKey !== undefined && !member) return { kind: "gap", reason: "enum-key-not-found" }
         const items = member ? [member.field, member]
-          : details?.items ?? [...entry.fields.values(), ...entry.keyGroups, ...entry.currencyBindings]
+          : details?.items ?? entry.items
         const id = root.verificationId
         const verified = id ? protection(buildId, targetDigest, id, checks.get(id), [entry], undefined, this.#deleteLocks)
           : { kind: "gap" as const, reason: "static-only" }
         const basis = [revision, buildId, "model", root.modelId, root.fieldId, id, targetDigest]
         if (member) basis.push(member.key)
-        const part = verifiedPage(items, root.offset, basis, verified, events)
+        const part = verifiedPage<ModelItem>(items, root.offset, basis, verified, events)
         if (!part) return stale
         const bindings = part.items.filter(item => "amount" in item)
-        const sites = part.items.filter(item => "role" in item)
+        const sites = part.items.filter(item => "role" in item && item.role !== "writeTarget")
         const lockSites = sites.filter(site => site.role === "lockCandidate")
         const system = root.fieldId && entry.byId.get(root.fieldId)?.system
         const uses = sites.filter(site => site.role === "use")
@@ -502,6 +522,11 @@ export class ApiGraph {
         const inputSites = ordinary.filter(site => site.use.role !== "order" && site.use.role !== "aggregate" &&
           !isPrecondition(site.use) && !site.use.join?.projection)
         return { kind: "model" as const, origin: entry.origin,
+          ...(!details && {
+            writeSites: part.items.filter(item => "role" in item && item.role === "writeTarget"),
+            writeCoverage: { scope: "selected-operations" as const, siteCount: entry.writeCount,
+              otherWriters: "unverified" as const },
+          }),
           fields: part.items.filter(item => "column" in item),
           keyGroups: part.items.filter(item => "fields" in item),
           ...(details?.enumValues && { enumValues: part.items.filter(item => "key" in item) }),
