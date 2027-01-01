@@ -14,6 +14,8 @@ func hiddenWindows() async throws {
         for host in [a, b] {
             let window = try #require(host.controller.window)
             let editor = try #require(host.editor)
+            #expect(throws: TextFailure.self) { try host.mountTexts(manifest: [], page: []) }
+            #expect(window.contentView === editor)
             #expect(!window.isVisible && !window.isKeyWindow && window.firstResponder === editor)
             editor.insertText("a", replacementRange: NSRange(location: 0, length: 0))
             #expect(host.dirty)
@@ -60,4 +62,18 @@ func hiddenWindows() async throws {
         #expect(host.editor == nil)
     }
     #expect(!app.isActive && app.keyWindow == nil)
+}
+
+@Test
+func installationFields() {
+    let id = String(repeating: "a", count: 64)
+    func record(_ generation: UInt64, _ length: Int, _ build: String) -> TextInstallation? {
+        TextInstallation(generation: generation, manifestSHA256: [UInt8](repeating: 0, count: length),
+                         buildID: build, sdkABI: id, theme: id)
+    }
+    #expect(record(1, 32, id) != nil)
+    #expect(record(0, 32, id) == nil)
+    #expect(record(1, 31, id) == nil)
+    #expect(record(1, 32, id.uppercased()) == nil)
+    #expect(record(1, 32, String(id.dropFirst())) == nil)
 }
