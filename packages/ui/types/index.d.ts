@@ -61,3 +61,12 @@ export declare function t<K extends string, A extends Count>(
   key: Message<K, Count>,
   params: A & Record<Exclude<keyof A, keyof Count>, never>
 ): string
+
+type Sequence = { children: Element | readonly Element[] }
+type Single = { children: Element }
+export declare function PageSection(props: Sequence): Element
+export declare function Row(props: Sequence): Element
+export declare function Column(props: Sequence): Element
+export declare function Expanded(props: Single): Element
+export declare function ScrollView(props: Single): Element
+export declare function Divider(props: { children?: never }): Element

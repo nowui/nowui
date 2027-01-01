@@ -28,6 +28,7 @@ test("仅用交付声明推导本端页面、导航及 TSX", () => {
     }}))
     writeFileSync(join(dir.path, "check.tsx"), `
 import { application, page, navigate, Page, Text, Button, type Element, t, type Message } from "${sdk}"
+import { PageSection, Row, Column, Expanded, ScrollView, Divider } from "${sdk}"
 import { Text as ForeignText, type Element as ForeignElement, type Message as ForeignMessage } from "@nowui/${other}"
 
 declare const messages: {
@@ -65,6 +66,22 @@ const content = <Slot key="a" value={1} onChange={n => n.toFixed()}>
 </Slot>
 const progress = <Button loading disabled={false} onClick={() => {}}>Next</Button>
 const blocked = <Button disabled loading={false}>Next</Button>
+const layout = <ScrollView>
+  <Column>
+    <PageSection><Row><Expanded>{content}</Expanded>{blocked}</Row></PageSection>
+    <Divider />
+  </Column>
+</ScrollView>
+// @ts-expect-error 滚动区只能有一个内容根
+const multiple = <ScrollView>{content}{blocked}</ScrollView>
+// @ts-expect-error 弹性项不能省略内容
+const empty = <Expanded />
+// @ts-expect-error 分隔线不接收正文
+const divider = <Divider>{content}</Divider>
+// @ts-expect-error 不接收未声明的滚动参数
+const axis = <ScrollView axis="horizontal">{content}</ScrollView>
+// @ts-expect-error 布局不能夹带原始文字
+const rawText = <Row>{content}text</Row>
 const setup = () => ({ render: () => content })
 const view = page({ setup })
 const home = page({ route: { path: "/" }, setup })
