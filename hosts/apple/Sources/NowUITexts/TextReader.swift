@@ -22,7 +22,7 @@ public struct TextInstallation: Equatable, Sendable {
         self.theme = theme
     }
 
-    fileprivate var record: NowuiInstallation {
+    package var record: NowuiInstallation {
         var r = NowuiInstallation()
         r.version = NOWUI_VERSION
         r.size = UInt32(MemoryLayout<NowuiInstallation>.stride)

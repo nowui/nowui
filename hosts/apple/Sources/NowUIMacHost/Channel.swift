@@ -13,6 +13,7 @@ final class Channel {
     }
 
     private let config: NowuiConfig
+    var target: NowuiTarget { config.target }
     private let producer: OpaquePointer
     private let consumer: OpaquePointer
     private var outstanding: Set<UInt64> = []
@@ -44,6 +45,16 @@ final class Channel {
         try Self.check(nowui_post(producer, &message, bytes, UInt32(bytes.count), &sequence, &replaced))
         outstanding.insert(sequence)
         return sequence
+    }
+
+    /// 同步动作独占本次收发。已有消息仍交给原处理者，不从队首试取。
+    func click(source: UInt64, mount: UInt64, micros: Int64) throws -> (NowuiMessage, UInt64) {
+        guard outstanding.isEmpty else { throw Failure(status: UInt32(NOWUI_LIMIT)) }
+        let sequence = try post(source: source, mount: mount, micros: micros, bytes: [])
+        let input = try take()
+        try reclaim()
+        guard sequence == input.sequence else { throw Failure(status: UInt32(NOWUI_STALE)) }
+        return (input.message, sequence)
     }
 
     /// 使用本次实际取件的序号。发送后可能仍有前序动作排队。

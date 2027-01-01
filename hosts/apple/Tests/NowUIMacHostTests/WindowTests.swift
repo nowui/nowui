@@ -16,6 +16,10 @@ func hiddenWindows() async throws {
             let window = try #require(host.controller.window)
             let editor = try #require(host.editor)
             #expect(throws: TextFailure.self) { try host.mountTexts(manifest: [], page: []) }
+            #expect(throws: TextFailure.self) {
+                try host.mountState(manifest: [], page: [], display: 1, gap: 0, environment: { 1 },
+                                    report: { _ in Issue.record("未挂载的页面不应派发动作") })
+            }
             #expect(window.contentView === editor)
             #expect(!window.isVisible && !window.isKeyWindow && window.firstResponder === editor)
             editor.insertText("a", replacementRange: NSRange(location: 0, length: 0))
@@ -37,6 +41,9 @@ func hiddenWindows() async throws {
         _ = try a.channel.post(source: 1, mount: 1, micros: t, bytes: [0])
         let firstID = try b.channel.post(source: 1, mount: 1, micros: t, bytes: [1])
         let nextID = try b.channel.post(source: 1, mount: 1, micros: t+1, bytes: [2])
+        #expect(throws: Channel.Failure.self) {
+            _ = try b.channel.click(source: 2, mount: 1, micros: t+2)
+        }
         let initial = try b.channel.take()
         #expect(initial.sequence == firstID && initial.bytes == [1])
         a.requestClose()
