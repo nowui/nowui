@@ -1,22 +1,24 @@
-use nowui_server::{Server, explain_grant, serve};
+use nowui_server::{Observations, Server, explain_grant, serve};
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
+use std::num::NonZeroU32;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use nowui_ir::ApiPlan;
-use nowui_runtime::api::{Api, CollectionVersion, Database, DeleteLockApproval, Trace};
+use nowui_runtime::api::{Api, CollectionVersion, Database, DeleteLockApproval};
 use serde::Deserialize;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Settings {
     #[serde(default)]
     capacity: nowui_runtime::api::CapacityLimits,
+    #[serde(default = "all_traces")]
+    trace_every: NonZeroU32,
     port: u16,
     database: Database,
     build_id: String,
@@ -50,18 +52,8 @@ fn load(path: &str, private: bool) -> Result<String, &'static str> {
     Ok(text)
 }
 
-fn trace_writer() -> mpsc::Sender<Trace> {
-    let (sender, mut receiver) = mpsc::channel::<Trace>(128);
-    std::thread::spawn(move || {
-        let mut output = std::io::stdout().lock();
-        while let Some(trace) = receiver.blocking_recv() {
-            if serde_json::to_writer(&mut output, &trace).is_err() || writeln!(output).is_err() {
-                eprintln!("执行记录流已关闭");
-                break;
-            }
-        }
-    });
-    sender
+fn all_traces() -> NonZeroU32 {
+    NonZeroU32::MIN
 }
 
 #[tokio::main]
@@ -173,7 +165,9 @@ async fn main() -> Result<(), &'static str> {
             "请核对独立 schema、计划与样本，禁止自动重试"
         }),
         "serve" => {
-            let server = Arc::new(Server::new(api, settings.tokens, &input, trace_writer())?);
+            let observations = Observations::new(settings.trace_every, std::io::stdout())
+                .map_err(|_| "执行记录线程未能启动")?;
+            let server = Arc::new(Server::new(api, settings.tokens, &input, observations)?);
             let report = server
                 .api()
                 .refresh()
@@ -201,8 +195,24 @@ async fn main() -> Result<(), &'static str> {
             );
             let active = server.clone();
             tokio::spawn(async move {
+                let mut losses = (0, 0, 0, 0, 0);
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let stats = active.metrics();
+                    let current = (
+                        stats.sampled_out,
+                        stats.queue_full,
+                        stats.closed,
+                        stats.expired,
+                        stats.write_failed,
+                    );
+                    if current != losses {
+                        eprintln!(
+                            "追踪累计 未采样 {} 满载 {} 关闭 {} 过期 {} 写失败 {}",
+                            current.0, current.1, current.2, current.3, current.4
+                        );
+                        losses = current;
+                    }
                     match active.api().refresh().await {
                         Ok(report) => eprintln!(
                             "{}",

@@ -35,6 +35,10 @@ impl TlsServer {
         self.server.api()
     }
 
+    pub fn metrics(&self) -> super::Metrics {
+        self.server.metrics()
+    }
+
     pub async fn serve_connection<S>(&self, stream: S) -> Result<(), &'static str>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,

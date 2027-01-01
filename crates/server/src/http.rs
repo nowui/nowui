@@ -1,8 +1,5 @@
 use std::convert::Infallible;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::Server;
@@ -142,13 +139,7 @@ async fn handle(
         trace.trace_id.parse().expect("UUID 可用于响应头"),
     );
     trace.response_bytes = response.body().size_hint().exact();
-    if server.traces.try_send(trace).is_err() {
-        static DROPPED: AtomicU64 = AtomicU64::new(0);
-        let count = DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
-        if count.is_power_of_two() {
-            eprintln!("执行记录累计丢弃 {count} 条");
-        }
-    }
+    server.observations.record(trace);
     Ok(response)
 }
 
@@ -160,7 +151,12 @@ pub(super) async fn connection<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let service = service_fn(|request| handle(server, request, &current));
+    let service = service_fn(|request| async {
+        let observation = server.observations.begin();
+        let response = handle(server, request, &current).await?;
+        observation.finish(response.status());
+        Ok::<_, Infallible>(response)
+    });
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new())
         .header_read_timeout(Duration::from_secs(5))

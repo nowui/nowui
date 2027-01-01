@@ -1,7 +1,9 @@
 //! 可信宿主和本机联调共用 HTTP 限额、操作授权与响应处理。
 #![forbid(unsafe_code)]
 mod http;
+mod observation;
 pub use http::serve;
+pub use observation::{Metrics, Observations};
 
 #[cfg(feature = "security-openssl")]
 mod tls;
@@ -13,15 +15,14 @@ mod web;
 pub use web::WebOrigin;
 
 use nowui_ir::ApiPlan;
-use nowui_runtime::api::{Api, Grant, Trace};
+use nowui_runtime::api::{Api, Grant};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use tokio::sync::mpsc;
 
 pub struct Server {
     api: Api,
     users: HashMap<[u8; 32], Vec<Grant>>,
-    traces: mpsc::Sender<Trace>,
+    observations: Observations,
 }
 
 impl Server {
@@ -29,10 +30,18 @@ impl Server {
         api: Api,
         tokens: HashMap<String, String>,
         grants: &str,
-        traces: mpsc::Sender<Trace>,
+        observations: Observations,
     ) -> Result<Self, &'static str> {
         let users = users(tokens, grants, api.plan())?;
-        Ok(Self { api, users, traces })
+        Ok(Self {
+            api,
+            users,
+            observations,
+        })
+    }
+
+    pub fn metrics(&self) -> Metrics {
+        self.observations.metrics()
     }
 
     pub fn api(&self) -> &Api {
