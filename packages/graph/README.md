@@ -398,6 +398,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --r
 
 可选的 `evidence.batch` 只核对一次回填。扩展发布须已确认提交，且执行器的 `copy` 指向同一模型的原列和新增列。只接受 `newInTarget` 对应的字段新增差异（`field`、`presence`）。两列均须为可空文本，长度上限相同且在 1 至 4096 之间。发布和批次的 `batchSize` 须一致，范围为 1 至 100。每批至少一项且不得超过该上限。核对原键、旧版本和命中下标，只返回声明位置及批内状态。`verified` 是快照复核，不能作为单批回填证据。回滚时所有原项均未提交。单批记录不能证明全量完成或可恢复，列值为空也不能证明未处理。
 
+单列普通索引追加时，`traceMigration` 的 `index` 给出应用、模块、模型和原字段绑定，以及列名、字段声明和索引成员位置。将登记后建成的原件传入 `evidence.indexAttempt`，与 `diffBytes` 核对后可查 `indexAttempt.outcome` 为 `created`。最终发布记录另传 `execution`。两份记录须对应同一发布和原件，登记与发布事务须不同。核对通过才返回 `indexOid` 和提交结果。缺少任一份记录时提交状态为 `unknown`，记录矛盾时拒绝归因。交接结果不证明后续仍有效、查询采用了该索引或已有恢复点。
+
 ## 普通源码与查询限额
 
 普通源码查询使用 `graph --facts facts.json --query '{"revision":"输入版本","roots":[{"id":"快照内声明标识"}]}'`。facts.json 取自 `Compiler.analyze` 的 facts，也支持上面的 span 起点。快照内标识不能跨版本使用。
