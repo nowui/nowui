@@ -1093,3 +1093,60 @@ test("口令批次分开核末次库存、计算用量和驱动窗口，不据�
   signal.abort()
   assert.equal(read(), undefined)
 })
+
+test("查找轮换按相邻快照核双写与覆盖，换读和停用必须分别取证", () => {
+  const data = storePlan()
+  const graph = new ApiGraph(data)
+  const scope = { applicationId: data.assembly.application.id, operationId: data.operations[1].id,
+    buildId: data.buildId, environment: "test", domain: "isolated", targetDigest: randomUUID() }
+  const first = { oldCount: 6, newCount: 0, sameKeys: true, aligned: true, readNew: false, dualWrite: true,
+    changedOld: 0, changedNew: 0, changedContent: 0, changedRevision: 0, changedRows: 0 }
+  const write = { ...first, newCount: 1, changedNew: 1, changedOld: 1, changedContent: 1, changedRevision: 1,
+    changedRows: 1, pairedWrites: true, committed: 1, rolledBack: 1, overlap: true, conflict: "unique" }
+  const partial = { ...first, newCount: 1, partialDenied: true, conflict: "revision" }
+  const fill = { ...first, newCount: 6, changedNew: 5, filled: 5 }
+  const select = { ...first, newCount: 6, verifiedBoth: true, settled: true, readNew: true, readChecks: 3 }
+  const back = { ...select, readNew: false, equivalentReads: 3 }
+  const stop = { ...select, dualWrite: false }
+  const proof = { revocationApproved: true, fallbackRejected: true, oldReadRejected: true }
+  const base = { kind: "lookupRotation", operationId: scope.operationId, buildId: data.buildId, rows: 3,
+    twoUniqueFirstOnly: true, sameEquality: true, unchangedContentGeneration: true }
+  const controller = new AbortController()
+  function observe(snapshots, changes = {}, ticketScope = { ...scope, purpose: base.kind }) {
+    const trace = JSON.stringify({ ...base, snapshots, ...changes })
+    return graph.bindStoreObservation(ticketScope, ticket => ({
+      ticket, signal: controller.signal, current: () => true,
+      observe: ticket => ({ ticket, trace }),
+    }))?.()
+  }
+  const sequence = [first, write, partial, fill, select]
+  const active = observe(sequence)
+  assert.equal(active.revocation, "unknown")
+  assert.equal(active.snapshots[0].readChecks, null)
+  assert.equal(active.snapshots[1].overlap, true)
+  assert.equal(active.snapshots[2].committed, null)
+  assert.equal(active.snapshots[3].filled, 5)
+  const result = observe([...sequence, back, select, stop], proof)
+  assert.equal(result.revocation, "local")
+  assert.equal(result.snapshots.at(-3).equivalentReads, 3)
+  assert.deepEqual(Object.keys(result), ["kind", "snapshots", "revocation"])
+  assert.ok(!JSON.stringify(result).includes(scope.operationId))
+  for (const [i, patch] of [
+    [0, { oldCount: 5 }], [1, { pairedWrites: undefined }], [1, { changedNew: 0 }], [1, { rolledBack: 0 }],
+    [2, { conflict: "other" }], [3, { changedOld: 1 }], [3, { changedRevision: 1 }], [3, { filled: 4 }],
+    [4, { settled: false }], [4, { verifiedBoth: undefined }], [4, { extra: true }],
+  ]) assert.equal(observe(sequence.with(i, { ...sequence[i], ...patch })), undefined)
+  for (const patch of [{ sameEquality: false }, { unchangedContentGeneration: false }, { buildId: "other" },
+    { twoUniqueFirstOnly: undefined }, { kind: "contentRotation" }]) assert.equal(observe(sequence, patch), undefined)
+  assert.equal(observe([first, write, { ...partial, readNew: true }]), undefined)
+  assert.equal(observe([...sequence, { ...back, equivalentReads: 4 }]), undefined)
+  assert.equal(observe([...sequence, back, stop], proof), undefined)
+  assert.equal(observe([...sequence, stop, back], proof), undefined)
+  for (const key of Object.keys(proof)) {
+    assert.equal(observe([...sequence, stop], { ...proof, [key]: undefined }), undefined)
+  }
+  assert.equal(observe(sequence, {}, scope), undefined)
+  assert.equal(observe(sequence, {}, { ...scope, purpose: "contentRotation" }), undefined)
+  controller.abort()
+  assert.equal(observe(sequence), undefined)
+})
