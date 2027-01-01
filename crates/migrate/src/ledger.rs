@@ -46,13 +46,19 @@ pub async fn initialize(tx: &Transaction<'_>) -> Result<()> {
          )",
     )
     .await?;
-    check_owner(tx).await
+    check_owner(tx, "__nowui_migrations").await
 }
 
 // 部署表已锁定。账本必须为同一所有者的普通表，并且没有对其他角色的授权。
-async fn check_owner(tx: &Transaction<'_>) -> Result<()> {
-    tx.batch_execute("LOCK TABLE ONLY __nowui_migrations IN ACCESS EXCLUSIVE MODE")
-        .await?;
+pub async fn check_owner(tx: &Transaction<'_>, table: &'static str) -> Result<()> {
+    if !matches!(table, "__nowui_migrations" | "__nowui_backfill") {
+        return Err(Error("不支持的迁移记录表"));
+    }
+    tx.batch_execute(&format!(
+        "LOCK TABLE ONLY {} IN ACCESS EXCLUSIVE MODE",
+        quote_identifier(table)
+    ))
+    .await?;
     let valid: bool = tx.query_one(
         "SELECT c.relowner = n.nspowner AND c.relkind='r' AND c.relpersistence='p'
           AND NOT (c.relispartition OR c.relhassubclass OR c.relrowsecurity OR c.relhasrules)
@@ -61,7 +67,7 @@ async fn check_owner(tx: &Transaction<'_>) -> Result<()> {
           AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) a WHERE a.grantee<>c.relowner)
           AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=c.oid AND attacl IS NOT NULL)
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-         WHERE n.nspname=current_schema() AND c.relname='__nowui_migrations'", &[]
+         WHERE n.nspname=current_schema() AND c.relname=$1", &[&table]
     ).await?.try_get(0)?;
     if !valid {
         return Err(Error("账本的所有者、对象或访问范围不符"));
@@ -70,7 +76,7 @@ async fn check_owner(tx: &Transaction<'_>) -> Result<()> {
 }
 
 pub async fn check_head(tx: &Transaction<'_>, previous: &Ledger) -> Result<()> {
-    check_owner(tx).await?;
+    check_owner(tx, "__nowui_migrations").await?;
     // 不依赖数据库时钟或版本号的字典序判断最后一次发布。
     let confirmed: bool = tx
         .query_one(

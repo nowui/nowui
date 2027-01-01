@@ -1,7 +1,7 @@
 //! 只接受与同版编译器重算结果逐字一致、且已独立批准的迁移原件。
 use nowui_compiler::evolution::{self, DataState, Evidence, Ledger};
 use nowui_ir::{ApiPlan, FieldKind, KeyPredicate};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{Error, Result};
@@ -13,6 +13,19 @@ pub struct Approval {
     target_digest: String,
     migration_digest: String,
     evidence_digest: Option<String>,
+    copy: Option<TextCopy>,
+}
+
+/// 仅按批准的永久身份逐行原样复制，不从字段类型推断用途。
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextCopy {
+    pub application_id: String,
+    pub module_id: String,
+    pub model_id: String,
+    pub source_field_id: String,
+    pub target_field_id: String,
+    pub batch_size: i32,
 }
 
 pub struct Release {
@@ -26,8 +39,14 @@ pub enum Step {
     Upgrade {
         evidence: Box<Evidence>,
         next: Box<ApiPlan>,
-        rename: Option<Rename>,
+        change: Change,
     },
+}
+
+pub enum Change {
+    Operation,
+    Rename(Rename),
+    Extend(TextCopy),
 }
 
 pub struct Rename {
@@ -72,6 +91,9 @@ impl Approval {
 
     pub fn baseline(self, plan: &ApiPlan, original: Vec<u8>) -> Result<Release> {
         self.check(&original, None)?;
+        if self.copy.is_some() {
+            return Err(Error("建立初始账本时不能指定回填"));
+        }
         // 首次发布只取同一声明的结构摘要。空库与无账本需在目标事务内证明。
         let empty = Evidence::default();
         let report =
@@ -84,7 +106,7 @@ impl Approval {
     }
 
     pub fn upgrade(
-        self,
+        mut self,
         old: &ApiPlan,
         next: ApiPlan,
         raw: &[u8],
@@ -110,14 +132,14 @@ impl Approval {
         {
             return Err(Error("核对资料不足、发布身份重复或存在迁移阻断项"));
         }
-        let rename = permitted_change(old, &next, &report)?;
+        let change = permitted_change(old, &next, &report, self.copy.take())?;
         Ok(Release {
             ledger: self.ledger(&next, migration.target_structure_digest()),
             original,
             step: Step::Upgrade {
                 evidence: Box::new(evidence),
                 next: Box::new(next),
-                rename,
+                change,
             },
         })
     }
@@ -128,9 +150,48 @@ fn permitted_change(
     old: &ApiPlan,
     next: &ApiPlan,
     report: &evolution::Evolution<'_>,
-) -> Result<Option<Rename>> {
-    let unsupported = || Error("仅处理同一装配的纯操作变更或单个普通文本列改名");
+    copy: Option<TextCopy>,
+) -> Result<Change> {
+    let unsupported = || Error("仅处理同一装配的纯操作变更、单列改名或已核准的文本扩列");
     let migration = &report.migration;
+    if let Some(copy) = copy {
+        let [p] = migration.proposals() else {
+            return Err(unsupported());
+        };
+        let [c] = report.changes.as_slice() else {
+            return Err(unsupported());
+        };
+        if p.change_index != 0
+            || p.kind != "newInTarget"
+            || p.requires_rule
+            || c.entity != "field"
+            || c.id != copy.target_field_id
+            || c.aspect != "presence"
+            || !c.before.is_null()
+            || !c.operation_ids.is_empty()
+            || !(1..=100).contains(&copy.batch_size)
+        {
+            return Err(Error("复制需要单独新增的未使用文本列，每批 1 至 100 行"));
+        }
+        let extension = evolution::check_text_extension(
+            old,
+            next,
+            &copy.application_id,
+            &copy.module_id,
+            &copy.model_id,
+            &copy.source_field_id,
+            &copy.target_field_id,
+        )
+        .map_err(|_| Error("批准的来源或目标与扩列声明不一致"))?;
+        let location = p.after.as_ref().ok_or_else(unsupported)?;
+        if p.before.is_some()
+            || location.table != extension.model.table
+            || location.column.as_ref() != Some(&extension.target.column)
+        {
+            return Err(Error("新增提议和目标列的物理位置不符"));
+        }
+        return Ok(Change::Extend(copy));
+    }
     match migration.proposals() {
         [] if migration.previous_structure_digest() == migration.target_structure_digest()
             && !report.changes.is_empty()
@@ -139,7 +200,7 @@ fn permitted_change(
                 .iter()
                 .all(|c| c.entity == "operation" && c.aspect != "presence") =>
         {
-            Ok(None)
+            Ok(Change::Operation)
         }
         [p] if p.kind == "rename" && !p.requires_rule => {
             let change = report.changes.get(p.change_index).ok_or_else(unsupported)?;
@@ -172,7 +233,7 @@ fn permitted_change(
             if id != new_id || before.table != after.table || from == to {
                 return Err(unsupported());
             }
-            Ok(Some(Rename {
+            Ok(Change::Rename(Rename {
                 table: before.table.clone(),
                 from,
                 to,
@@ -195,6 +256,7 @@ mod tests {
             target_digest: "a".repeat(64),
             migration_digest: sha256(original),
             evidence_digest: None,
+            copy: None,
         };
         assert!(approval.check(original, None).is_ok());
         assert!(approval.check(original, Some(evidence)).is_err());

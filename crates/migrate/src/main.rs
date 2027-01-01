@@ -1,4 +1,5 @@
 //! 独立的隔离迁移入口。业务进程不接收迁移授权文件。
+mod batch;
 mod ledger;
 mod plan;
 
@@ -14,7 +15,7 @@ use nowui_runtime::api::{Api, Database, Report};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::Transaction;
 
-use plan::{Approval, Release, Step};
+use plan::{Approval, Change, Release, Step, TextCopy};
 
 #[derive(Debug)]
 struct Error(&'static str);
@@ -38,6 +39,8 @@ struct Settings {
 #[serde(rename_all = "camelCase")]
 struct Record<'a> {
     ledger: &'a Ledger,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copy: Option<&'a TextCopy>,
     previous_release_id: Option<&'a str>,
     transaction_id: String,
     verification_id: &'a str,
@@ -80,7 +83,9 @@ fn input(args: &[OsString]) -> Result<(Database, Database, ApiPlan, Release)> {
             let release = settings.approval.baseline(&old, bytes)?;
             Ok((settings.database, settings.owner, old, release))
         }
-        [mode, settings, old, next, evidence, original] if mode == "apply" => {
+        [mode, settings, old, next, evidence, original]
+            if mode == "apply" || mode == "backfill" =>
+        {
             let settings = load_settings(settings)?;
             let old = read_plan(&load(old, false)?)?;
             let next = read_plan(&load(next, false)?)?;
@@ -93,7 +98,7 @@ fn input(args: &[OsString]) -> Result<(Database, Database, ApiPlan, Release)> {
             Ok((settings.database, settings.owner, old, release))
         }
         _ => Err(Error(
-            "用法为 nowui-migrate baseline <配置> <初始计划> 或 nowui-migrate apply <配置> <上版计划> <目标计划> <核对资料> <差异原件>",
+            "用法为 nowui-migrate baseline <配置> <初始计划> 或 nowui-migrate apply|backfill <配置> <上版计划> <目标计划> <核对资料> <差异原件>",
         )),
     }
 }
@@ -114,25 +119,25 @@ async fn apply(
     check_report(&before, &release.ledger.target_digest)?;
     let present =
         ledger::check_scope(tx, api.plan(), matches!(release.step, Step::Baseline)).await?;
-    let (previous, after) = match &release.step {
+    let (previous, after, copy) = match &release.step {
         Step::Baseline => {
             if present {
                 return Err(Error("已有数据，不能建立空库基线"));
             }
             ledger::initialize(tx).await?;
-            (None, before)
+            (None, before, None)
         }
         Step::Upgrade {
             evidence,
             next,
-            rename,
+            change,
         } => {
             if present != (evidence.data_state() == DataState::Present) {
                 return Err(Error("存量状态已改变"));
             }
             let last = evidence.ledger().ok_or(Error("缺少上版账本"))?;
             ledger::check_head(tx, last).await?;
-            if let Some(column) = rename {
+            if let Change::Rename(column) = change {
                 let sql = format!(
                     "ALTER TABLE ONLY {} RENAME COLUMN {} TO {}",
                     quote(&column.table),
@@ -141,17 +146,32 @@ async fn apply(
                 );
                 tx.batch_execute(&sql).await?;
             }
-            let after = api
-                .refresh_deployment(tx, &before, next)
-                .await
-                .map_err(|_| Error("目标结构或部署复核未通过"))?;
+            let (after, copy) = match change {
+                Change::Extend(copy) => {
+                    let report = api
+                        .extend_text(tx, &before, next, &copy.model_id, &copy.target_field_id)
+                        .await
+                        .map_err(|_| Error("扩列或目录复核未通过"))?;
+                    (report, Some(copy))
+                }
+                _ => (
+                    api.refresh_deployment(tx, &before, next)
+                        .await
+                        .map_err(|_| Error("目标结构或部署复核未通过"))?,
+                    None,
+                ),
+            };
             check_report(&after, &release.ledger.target_digest)?;
-            (Some(last.release_id.as_str()), after)
+            (Some(last.release_id.as_str()), after, copy)
         }
     };
     let transaction_id = ledger::append(tx, release, previous).await?;
+    if let Some(binding) = copy {
+        batch::initialize(tx, &release.ledger, binding).await?;
+    }
     serde_json::to_vec(&Record {
         ledger: &release.ledger,
+        copy,
         previous_release_id: previous,
         transaction_id,
         verification_id: after.verification_id(),
@@ -162,8 +182,11 @@ async fn apply(
     .map_err(|_| Error("无法记录迁移结果"))
 }
 
-async fn execute(args: &[OsString]) -> Result<()> {
+async fn execute(args: &[OsString]) -> Result<ExitCode> {
     let (database, owner, old, release) = input(args)?;
+    if args[0] == "backfill" {
+        return batch::run(database, owner, &release).await;
+    }
     let api = Api::new(old, database, vec![], None).map_err(|_| Error("无法核准原部署"))?;
     let mut connection = api
         .migration_owner(&owner, &release.ledger.target_digest)
@@ -185,16 +208,21 @@ async fn execute(args: &[OsString]) -> Result<()> {
     tx.commit()
         .await
         .map_err(|_| Error("提交结果未知，请按发布身份复核账本，禁止重试"))?;
+    output(&record, ExitCode::SUCCESS)
+}
+
+fn output(record: &[u8], status: ExitCode) -> Result<ExitCode> {
     std::io::stdout()
         .lock()
-        .write_all(&record)
-        .map_err(|_| Error("已提交，结果输出失败，请核对账本"))
+        .write_all(record)
+        .map_err(|_| Error("事务已结束，输出失败，请核实账本和批次记录"))?;
+    Ok(status)
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     match execute(&std::env::args_os().skip(1).collect::<Vec<_>>()).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(status) => status,
         Err(Error(message)) => {
             eprintln!("{message}");
             ExitCode::from(2)
