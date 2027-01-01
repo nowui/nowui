@@ -20,7 +20,8 @@ import { checkTrees } from "./trees.js"
 import { listUpdates } from "./list-updates.js"
 import { checkForms } from "./forms.js"
 import { componentSites, onlyChild } from "./components.js"
-import { apiPackage, type ClientInstallation } from "./consumer.js"
+import { apiPackage, corePackage, type ClientInstallation } from "./consumer.js"
+import type { CoreSelection } from "./core.js"
 import { projectFiles, readFacts } from "./symbols.js"
 
 const sdkVersion = "0.0.1"
@@ -140,7 +141,8 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const jsxFiles = []
   let declaration: string | undefined
   let jsxDeclaration: string | undefined
-  let apiImport: ts.StringLiteral | undefined
+  const apiImports: ts.StringLiteral[] = []
+  let core: CoreSelection | undefined
   let sdkFile: string | undefined
   const sdkLinks = new Map<string, string>()
   for (const { source } of files.values()) {
@@ -162,7 +164,17 @@ async function validate(api: API, revision: string, project: Project, root: stri
       if (at.text === apiPackage) {
         check(owner.directory === root && !shared && directSdk(owner.metadata.dependencies?.[apiPackage]) &&
           ts.isImportDeclaration(statement), at, "请在本端应用中直接依赖并具名导入 API 根入口")
-        apiImport ??= at
+        apiImports.push(at)
+        continue
+      }
+      if (at.text === corePackage) {
+        const dependency = owner.metadata.dependencies?.[corePackage]
+        check(owner.directory === root && typeof dependency === "string" && directSdk(dependency) &&
+          resolved.isExternalLibraryImport && resolved.packageId?.name === corePackage &&
+          resolved.packageId.version === sdkVersion && resolved.packageId.subModuleName === "dist/index.d.ts" &&
+          (!core || core.file === file), at, "请从应用直接依赖的同一份 Core 根入口导入")
+        core ??= { at, file, dependency, sources: new Set() }
+        core.sources.add(source.fileName)
         continue
       }
       if (at.text === sdk) {
@@ -233,11 +245,14 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const checkedSdk = await checkClientSdk(target, loaded.get(declaration)!, loaded, sdkLinks, entryFacts.entry, color)
   // 联编与普通引用共用一次符号分析，客户端不得借其他工程的安装补齐来源。
   const requestCalls = new Map<ts.CallExpression, SourceSpan>()
+  const apiImport = apiImports[0]
   const installation: ClientInstallation | undefined = apiImport
-    ? { api, target, projectId: application.id, requests: requestCalls } : undefined
+    ? { api, target, projectId: application.id, requests: requestCalls, ...(core && { core }) } : undefined
   const sources = installation && await readFacts(root, project, revision, [], files, installation)
-  if (bindings.timeArguments.length && installation?.declaration)
-    await checkTimeArguments(project, installation.declaration, bindings.timeArguments)
+  const verifyCore = core && await (await import("./core.js")).checkCore(project, root, core, installation?.declaration, apiImports)
+  const timeSource = core?.file ?? installation?.declaration
+  if (bindings.timeArguments.length && timeSource)
+    await checkTimeArguments(project, timeSource, bindings.timeArguments)
   let requests: readonly RequestSite[] = []
   if (calls.size || requestCalls.size || setters.size) {
     const rows: ts.Node[] = []
@@ -279,7 +294,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     if (apiImport && (!sources?.consumer?.installation?.files || sources.consumer.status !== "checked")) {
       return new ApiError(location(apiImport), "无法核实本端 API 的实际安装、消费工程或调用来源").diagnostic
     }
-    const changed = await messages.verify() ?? await display?.verify() ?? await checkedSdk.verify()
+    const changed = await messages.verify() ?? await display?.verify() ?? await checkedSdk.verify() ?? await verifyCore?.()
     if (!changed && apiImport && !await installation?.verify?.()) {
       return new ApiError(location(apiImport), "本端 API 安装在分析期间发生变化，请重新分析").diagnostic
     }

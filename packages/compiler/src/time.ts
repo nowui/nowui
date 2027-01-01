@@ -1,6 +1,7 @@
 import * as ts from "typescript/ast"
 import { SymbolFlags, type Project, type Symbol as Binding, type Type } from "typescript/async"
 import { ApiError, location } from "./api/source.js"
+import { corePeer } from "./consumer.js"
 import { wrapped } from "./symbols.js"
 
 export interface TimeArgument {
@@ -52,15 +53,12 @@ export function collectTimeArguments(calls: ReadonlyMap<ts.Expression, Binding>,
   }
 }
 
-// 从实际消费声明解析 Core 的公开类型。另一包的同名类、同名方法不能代替原声明。
-export async function checkTimeArguments(project: Project, declaration: ts.SourceFile, args: readonly TimeArgument[]) {
-  const specifier = declaration.imports.find(s => ts.isStringLiteral(s) && s.text === "@nowui/core")
-  if (!specifier || !ts.isStringLiteral(specifier)) return
-  const { checker, program } = project
-  const resolved = await program.getResolvedModuleFromModuleSpecifier(specifier)
-  if (!resolved?.isExternalLibraryImport || resolved.packageId?.name !== "@nowui/core" ||
-    resolved.packageId.subModuleName !== "dist/index.d.ts") return
-  const root = await checker.getSymbolOfSourceFile(resolved.resolvedFileName)
+// 直引时复用本次已核的 Core 根入口，否则沿原消费声明解析。另一包的同名类不能代替原声明。
+export async function checkTimeArguments(project: Project, declaration: string | ts.SourceFile, args: readonly TimeArgument[]) {
+  const file = typeof declaration === "string" ? declaration : await corePeer(project, declaration)
+  if (!file) return
+  const { checker } = project
+  const root = await checker.getSymbolOfSourceFile(file)
   if (!root) return
   const exports = await checker.getExportsOfModule(root)
   const domains = new Map<Binding, Type>()
