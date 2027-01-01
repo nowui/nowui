@@ -14,7 +14,7 @@ type Expected = {
   files: Map<string, Site[]> | undefined
   layout: boolean
   complete?: boolean
-  verify?: (kind: string, index: number, fragment: string) => void
+  verify?: (kind: string, index: number, fragment: string, bytes: Uint8Array, start: number, end: number) => void
 }
 type Position = { path: string; start: number; end: number }
 const templates = new Set(["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"])
@@ -34,14 +34,21 @@ function inputFiles(artifact: Artifact, page: Record<string, unknown>, body: Rec
   const editor = component(input, "Input")
   check(state.button === undefined && state.initial === "" && initial.span.end === initial.span.start + 2 &&
     elements.length === 2 && same(elements[0]!.span, editor.span) && !editor.key &&
-    !editor.children.length && editor.attributes.length === 2)
+    !editor.children.length && editor.attributes.length === 3)
   const tag = site("input", input.tagSpan), field = site("read", input.readSpan), event = site("event", input.handlerSpan)
-  for (const [name, attribute, value] of [
-    ["value", input.valueSpan, field], ["onChange", input.changeSpan, event],
-  ] as const) {
-    check(editor.attributes.some(a => a.kind === "property" && a.name === name && a.value === "dynamic" &&
-      !a.uncertain && !a.overriddenBy && same(a.span, attribute) && same(a.valueSpan, value.span)))
+  const label = site("accessibilityLabel", input.labelSpan), labelText = text(input.label)
+  check(labelText.isWellFormed() && !/[\0\r]/u.test(labelText) && labelText.length + 2 <= label.span.end - label.span.start)
+  function attribute(name: string, value: SourceSpan) {
+    const attr = editor.attributes.find(a => a.kind === "property" && a.name === name)
+    check(attr?.kind === "property" && attr.value === "dynamic" && !attr.uncertain && !attr.overriddenBy &&
+      same(attr.valueSpan, value))
+    return attr
   }
+  check(same(attribute("value", field.span).span, input.valueSpan) &&
+    same(attribute("onChange", event.span).span, input.changeSpan))
+  const labelAttr = attribute("accessibilityLabel", label.span)
+  check(labelAttr.nameSpan.start === labelAttr.span.start && labelAttr.nameSpan.end < label.span.start &&
+    labelAttr.nameSpan.end - labelAttr.nameSpan.start === labelAttr.name.length)
   const parameter = site("parameter", input.parameterSpan), argument = site("argument", update.argumentSpan)
   const write = setter(event.span, update, argument.span)
   check(event.span.file === parameter.span.file && event.span.start <= parameter.span.start &&
@@ -49,17 +56,26 @@ function inputFiles(artifact: Artifact, page: Record<string, unknown>, body: Rec
   const declaration = artifact.target(argument.span)
   check(declaration && same(declaration.span, parameter.span) && readBound &&
     bound(field.span, state.bindingSpan) && bound(write.span, state.setterSpan))
+  const quoted = JSON.stringify(labelText).replace(/[<>&\u2028\u2029]/gu,
+    c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"))
   // 同一箭头对应处理函数声明和控件绑定。接管时读宿主输入不属于这次事件。
   const marks = [
     [init, "useState"], [initial, '""'], [event, "change"], [parameter, "next"], [write, "setValue"],
-    [argument, "next"], [tag, "input"], [field, "value"], [event, "change"], [read, "value"],
+    [argument, "next"], [tag, "input"], [label, quoted], [field, "value"], [event, "change"], [read, "value"],
   ] as const
   const sequence = marks.map(([source]) => source)
   const files = new Map<string, Site[]>([
     ["app/Editor.jsx", sequence], ["app/page.jsx", []], ["app/layout.jsx", []], ["app/base.css", []],
   ])
   return { sites: [...new Set(sequence)], files, layout: false, complete: true,
-    verify(_kind, index, fragment) { check(fragment === marks[index]?.[1]) } }
+    verify(kind, index, fragment, bytes, start, end) {
+      check(fragment === marks[index]?.[1])
+      if (kind === "accessibilityLabel") {
+        // 同文的其他属性不能代替输入名称。
+        const prefix = Buffer.from(" aria-label={")
+        check(prefix.equals(bytes.subarray(start - prefix.length, start)) && bytes[end] === "}".charCodeAt(0))
+      }
+    } }
 }
 
 function stateFiles(artifact: Artifact, web: boolean, page: Record<string, unknown>, body: Record<string, unknown>) {
@@ -217,7 +233,7 @@ export function matchGeneratedBatch(basis: Pick<Basis, "buildId" | "target">, ma
       // 文件已核 UTF-8，两个边界都不能落在续字节上。
       check(start < end && end <= bytes.length &&
         (bytes[start]! & 0xc0) !== 0x80 && (end === bytes.length || (bytes[end]! & 0xc0) !== 0x80))
-      expected.verify?.(site.kind, position, Buffer.from(bytes.subarray(start, end)).toString("utf8"))
+      expected.verify?.(site.kind, position, Buffer.from(bytes.subarray(start, end)).toString("utf8"), bytes, start, end)
       seen.add(site)
       for (const { query, source, hits } of roots) {
         if ("path" in query ? path === query.path && start <= query.offset && query.offset < end

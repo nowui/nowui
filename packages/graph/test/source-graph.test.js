@@ -2370,14 +2370,14 @@ test("嵌套布局逐个核对标签和叶节点，微信正文数据不能替�
   assert.throws(() => query(layout.tagSpan, [view, { ...data, sites: [] }]))
 })
 
-test("浏览器输入和回显共用状态，事件的两处生成位置须保留同一回调和原实参", () => {
+test("浏览器输入名称须回到原属性，输入与回显共用状态，事件两处保留同一回调和原实参", () => {
   const facts = clientFacts()
   const { client, revision } = facts, { application, entry, sdk, theme } = client
   const page = client.pages[0], importSpan = sdk.references[1].span
   const at = (start, end = start + 1) => ({ file: page.span.file, start, end })
   const bindingSpan = at(110), setterSpan = at(113), parameterSpan = at(195)
   const update = { span: at(201, 209), setterSpan: at(201, 204), argumentSpan: at(205) }
-  const field = at(173), display = at(239), handler = at(195, 209)
+  const field = at(173), display = at(259), handler = at(195, 209)
   for (const [id, span] of [["state", bindingSpan], ["setter", setterSpan], ["parameter", parameterSpan]]) {
     facts.declarations.push({ id, name: id === "setter" ? "set" : "x", span })
   }
@@ -2394,15 +2394,17 @@ test("浏览器输入和回显共用状态，事件的两处生成位置须保�
     return { span, tagSpan, importSpan }
   }
   const valueSpan = at(166, 176), changeSpan = at(179, 210)
-  const parent = element("Page", 143, 260)
-  const input = element("Input", 153, 215, [
+  const label = "A&B", labelSpan = at(231, 236), attribute = at(211, 237)
+  const parent = element("Page", 143, 286)
+  const input = element("Input", 153, 241, [
     { kind: "property", name: "value", span: valueSpan, nameSpan: at(166, 171), value: "dynamic", valueSpan: field },
     { kind: "property", name: "onChange", span: changeSpan, nameSpan: at(179, 187), value: "dynamic", valueSpan: handler },
+    { kind: "property", name: "accessibilityLabel", span: attribute, nameSpan: at(211, 229), value: "dynamic", valueSpan: labelSpan },
   ])
-  const text = element("Text", 225, 253, [], [{ kind: "expression", span: at(238, 241) }])
+  const text = element("Text", 245, 273, [], [{ kind: "expression", span: at(258, 261) }])
   client.components[0].children = [input, text].map(({ span }) => ({ kind: "element", span }))
   const state = { span, initial: "", initialSpan, bindingSpan, setterSpan, importSpan, text: { ...text, expressionSpan: display },
-    input: { ...input, valueSpan, readSpan: field, changeSpan, handlerSpan: handler, parameterSpan, update } }
+    input: { ...input, label, labelSpan, valueSpan, readSpan: field, changeSpan, handlerSpan: handler, parameterSpan, update } }
   const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: "c".repeat(64) }))
   const ir = { kind: "webDocument", buildId: "", origin: { application, entry, sdk, theme, sources },
     document: { page, body: { ...parent, texts: [], state } } }
@@ -2411,7 +2413,7 @@ test("浏览器输入和回显共用状态，事件的两处生成位置须保�
   const graph = new SourceGraph(facts), path = "app/Editor.jsx"
   const earlyRead = "field.current.value"
   const source = `useState(""); const early = ${earlyRead}; function change(event) { const next = event.currentTarget.value; setValue(next) } ` +
-    '<input value={value} onChange={change} /><span>{value}</span>'
+    '<input aria-label={"A\\u0026B"} value={value} onChange={change} /><span>{value}</span>'
   let offset = 0
   function mark(kind, span, fragment) {
     const start = source.indexOf(kind === "read" ? fragment + "}" : fragment, offset)
@@ -2422,7 +2424,8 @@ test("浏览器输入和回显共用状态，事件的两处生成位置须保�
   const sites = [mark("state", span, "useState"), mark("initial", initialSpan, '""'), mark("event", handler, "change"),
     mark("parameter", parameterSpan, "next"), mark("update", update.setterSpan, "setValue"),
     mark("argument", update.argumentSpan, "next"), mark("input", input.tagSpan, "input"),
-    mark("read", field, "value"), mark("event", handler, "change"), mark("read", display, "value")]
+    mark("accessibilityLabel", labelSpan, '"A\\u0026B"'), mark("read", field, "value"),
+    mark("event", handler, "change"), mark("read", display, "value")]
   const generated = new Map([path, "app/base.css", "app/layout.jsx", "app/page.jsx", "package.json", "next.config.mjs",
     "pnpm-lock.yaml", "pnpm-workspace.yaml"].map(name => [name, Buffer.from(name === path ? source : "")]))
   function locate(root, marks = sites) {
@@ -2434,10 +2437,25 @@ test("浏览器输入和回显共用状态，事件的两处生成位置须保�
   }
   assert.deepEqual(locate({ span: handler }).map(h => h.start), [source.indexOf("change"), source.lastIndexOf("change")])
   for (const site of sites) assert.deepEqual(locate({ path, offset: site.start }), [{ ...site, path }])
+  assert.deepEqual(locate({ span: labelSpan }), [{ ...sites[7], path }])
+  const [sourceLabel] = graph.query({ revision, roots: [{ span: labelSpan }] }).results
+  assert.deepEqual(sourceLabel.bindings[0].component.attributes.find(a => a.name === "accessibilityLabel").span, attribute)
+  assert.throws(() => locate({ span }, sites.toSpliced(7, 1)))
+  generated.set(path, Buffer.from(source.replace("aria-label", "data-blank")))
+  assert.throws(() => locate({ span: labelSpan }))
+  generated.set(path, Buffer.from(source))
+  for (const wrong of [undefined, "   ", "A<B"]) {
+    state.input.label = wrong
+    assert.throws(() => locate({ span: labelSpan }))
+  }
+  state.input.label = label
+  state.input.labelSpan = attribute
+  assert.throws(() => locate({ span }, sites.with(7, { ...sites[7], span: attribute })))
+  state.input.labelSpan = labelSpan
   const early = source.indexOf(earlyRead)
   assert.deepEqual(locate({ path, offset: early }), [])
   assert.throws(() => locate({ span }, sites.with(2, { ...sites[2], start: early, end: early + earlyRead.length })))
-  assert.throws(() => locate({ span }, sites.with(7, { ...sites[7], span: display })))
+  assert.throws(() => locate({ span }, sites.with(8, { ...sites[8], span: display })))
   let version = coverage.version
   function replace(references) {
     assert.ok(graph.update(revision, { revision, declarations: [], references,
