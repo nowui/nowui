@@ -112,6 +112,20 @@ test("参数锁要求一个主键和一个映射，拒绝查询或带回执的�
   }
 })
 
+test("带锁命令沿用本操作的错误声明，拒绝重复和框架保留码", () => {
+  const definition = {
+    request: Batch, locks: { parents: mustNotRun },
+    execute(input, locked) { mustNotRun() }
+  }
+  const operation = api.command({ ...definition, errors: ["STALE_SCOPE"] })
+  assert.deepEqual(operation.errors, ["STALE_SCOPE"])
+  assert.deepEqual(api.command(definition).errors, [])
+  assert.equal(operation.decodeOutput(""), undefined)
+  for (const errors of [["A", "A"], ["bad"], ["CONFLICT"], ["INVALID_INPUT"], ["COMMIT_UNKNOWN"]]) {
+    assert.throws(() => api.command({ ...definition, errors }), TypeError)
+  }
+})
+
 test("判别值选择整批必填字段，分支内重复目标按原位置拒绝", () => {
   const target = { recordId: fields.recordId, version: fields.version }
   const amounts = Request({ ...target, count: fields.count })

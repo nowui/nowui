@@ -90,23 +90,22 @@ function command<Res extends Output, Req extends Input | undefined = undefined,
 ): Operation<"command", Public<Submitted<Req>>, Public<InstanceType<Res>>, E, R>
 // Run 只检查形参数量。输入由 request 推导，锁键在映射返回后才确定。
 function command<Req extends Contract<"request">, Name extends string, Key extends string,
-    Run extends (input: never, locked: never) => undefined>(
+    Run extends (input: never, locked: never) => undefined, const E extends Errors = readonly []>(
   definition: {
     request: Req
     locks: LockSelectors<InstanceType<NoInfer<Req>>, Name, Key>
     response?: never
     recovery?: never
-    errors?: never
+    errors?: E
     execute: LockedExecute<InstanceType<NoInfer<Req>>, NoInfer<Name>, NoInfer<Key>> & Run
   } & (Parameters<Run>["length"] extends 2 ? unknown : never)
-): Operation<"command", Public<Submitted<Req>>, void, readonly [], undefined>
+): Operation<"command", Public<Submitted<Req>>, void, E, undefined>
 function command(definition: {
   request?: Input, response?: Output, errors?: Errors, recovery?: Recovery, locks?: unknown, execute: unknown
 }): Operation {
   if ("locks" in definition) {
-    if (definition.request?.role !== "request" || "response" in definition ||
-        "recovery" in definition || "errors" in definition) {
-      throw new TypeError("参数锁仅支持有输入、无结果、无回执且无额外错误的命令")
+    if (definition.request?.role !== "request" || "response" in definition || "recovery" in definition) {
+      throw new TypeError("参数锁仅支持有输入、无结果、无回执的命令")
     }
     checkLocks(definition)
   }

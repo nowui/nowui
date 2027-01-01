@@ -10,7 +10,7 @@
 - 分组后按合计排序，写 `.orderBy(row => db.value(row, Totals.fields.totalQuantity), "desc")`。聚合字段属于投影，极值保留来源类型。唯一性、结果上界、排序末尾是否含完整唯一键都需要编译器证明。
 - `api.command` 中用 `db.update` 声明一次集合写入，先写 `set`，再用 `where` 匹配主键和旧版本，最后调用 `execute()`。逐项仅更新实际提供的列。
 - `db.delete` 直接用 `where` 匹配键与旧版本再调用 `execute()`。修改和删除均只确认成功，不提供影响行数。
-- 需要跨行保护的删除命令可用 `lock` 声明一个主键参数，在 `locks` 中用 `.exclusive(...)` 指明候选键，固定写 `execute(input, locked)`。SDK 不执行映射或发放锁证明。实际归属和保护范围必须由执行器核实。
+- 需要跨行保护的命令可用 `lock` 声明一个主键参数，在 `locks` 中用 `.exclusive(...)` 指明候选键，固定写 `execute(input, locked)`。带锁命令可用 `errors` 声明本操作的额外错误，不能重复或使用框架保留码。SDK 不执行映射或发放锁证明。实际归属和保护范围必须由执行器核实。
 - `db.insert` 通过 `values((item, key) => …)` 取到生成的只读键。`execute()` 返回原项和键的只读配对。用 `flatMap` 收齐同层子项再一次写入。响应只交付明确声明的字段。
 
 ## 输入边界
