@@ -15,7 +15,9 @@ pub struct Trace {
     pub(super) verification: Verification,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) protection_failure: Option<Failure>,
-    pub input_count: usize,
+    /// 进入直接批量操作后若无法确定数组长度，省略计数。入口拒绝仍记已处理的零项。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_count: Option<usize>,
     /// 同版互斥命令的分支下标。未知或缺失的判别值不能推断为 else。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_index: Option<usize>,
@@ -173,7 +175,7 @@ impl Trace {
             declared_error: None,
             verification: Verification::NotReached,
             protection_failure: None,
-            input_count: 0,
+            input_count: Some(0),
             branch_index: None,
             invalid_input_index: None,
             input_paths: None,

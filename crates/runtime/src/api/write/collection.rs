@@ -59,7 +59,7 @@ impl Api {
         let get = |name: &str| fields.get(name).copied().ok_or(Error::Input);
         let parent = input::key(&input::string(get(&spec.parent.input)?)?)?;
         let items = input::Items::parse(get(&spec.items.name)?)?;
-        trace.input_count = items.count;
+        trace.input_count = Some(items.count);
         grant.allow_collection(scope, member, parent)?;
         for column in [key, version] {
             allow(&grant.read, scope.child, column)?;

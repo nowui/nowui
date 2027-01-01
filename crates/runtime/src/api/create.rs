@@ -234,7 +234,8 @@ pub(super) fn prepare<'a>(
             children.push((i, entry));
         }
     }
-    trace.input_count = paths.len();
+    let count = paths.len();
+    trace.input_count = Some(count);
     trace.input_paths = Some(paths);
 
     for target in [&parent, &child] {
@@ -248,7 +249,7 @@ pub(super) fn prepare<'a>(
     allow(&grant.join, child.table, child.generated)?;
 
     // 每个原项仅分配一次。生成键冲突时在任何写入之前终止。
-    let ids: Vec<_> = (0..trace.input_count).map(|_| Uuid::new_v4()).collect();
+    let ids: Vec<_> = (0..count).map(|_| Uuid::new_v4()).collect();
     if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
         return Err(Error::Database);
     }

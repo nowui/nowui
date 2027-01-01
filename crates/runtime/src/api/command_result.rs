@@ -197,7 +197,7 @@ mod tests {
             .flat_map(|s| s.matched_indexes.iter().copied())
             .collect();
         matched.sort_unstable();
-        assert!(matched.into_iter().eq(0..trace.input_count));
+        assert!(matched.into_iter().eq(0..trace.input_count.unwrap()));
         assert_eq!(trace.result_check, Some(ResultCheck::Failed));
         assert!(trace.outcome == Outcome::RolledBack);
         assert_eq!(trace.protection_check_count, 0);
