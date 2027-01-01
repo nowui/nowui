@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-import { lstat, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdtemp, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { isDeepStrictEqual } from "node:util"
 import { dirname, join, resolve } from "node:path"
 import type { CalendarKind } from "./calendar.js"
-import { calendarNames, candidate, isCalendarKind } from "./candidate.js"
+import { calendarNames, candidate, isCalendarKind, receiptCandidate } from "./candidate.js"
 import type { Field, Input, Output } from "./client.js"
 import { description } from "./description.js"
 import { maxBytes } from "./json.js"
+import type { ServiceHistory } from "./receipt.js"
 import type { Batch, CommandInput, Result } from "./submit.js"
 
-type Candidate = ReturnType<typeof candidate>
+type Candidate = Pick<ReturnType<typeof receiptCandidate>, "context" | "operations">
 const types = {
   uuid: "string", text: "string", integer: "number", boolean: "boolean", version: "bigint", int64: "bigint",
   currency: "string", decimal: 'import("@nowui/core").Decimal'
@@ -147,7 +149,8 @@ function entry({ context, operations }: Candidate) {
     const runtime = reading ? "client.js" : "submit.js"
     files.add(runtime)
     if (!reading) files.add("error-codes.js")
-    imports.push(`import { ${bind} } from "@nowui/api-host"`, `import { ${factory} } from "./${runtime}"`)
+    const ordinary = selected.some(op => op.recovery !== "receipt")
+    if (ordinary) imports.push(`import { ${bind} } from "@nowui/api-host"`, `import { ${factory} } from "./${runtime}"`)
     const times = fields.map(f => f.kind).filter(isCalendarKind)
     if (times.length) {
       for (const value of times) calendar.add(value)
@@ -163,7 +166,14 @@ function entry({ context, operations }: Candidate) {
       files.add("decimal.js")
     }
     const args = options.length ? `, { ${options.join(", ")} }` : ""
-    bindings.push(`const ${kind} = ${factory}(context, ${bind}(context)${args})`)
+    if (ordinary) {
+      bindings.push(`const ${kind} = ${factory}(context, ${bind}(context)${args})`)
+    }
+    if (selected.some(op => op.recovery === "receipt")) {
+      files.add("receipt.js")
+      imports.push('import { bindReceipt } from "@nowui/api-host"', 'import { receipts } from "./receipt.js"')
+      bindings.push(`const receipt = receipts(context, bindReceipt${args})`)
+    }
   }
   if (calendar.size) {
     const names = [...calendar].map(kind => calendarNames[kind])
@@ -171,8 +181,13 @@ function entry({ context, operations }: Candidate) {
     const types = [...calendar].map(kind => kind + ": " + calendarNames[kind])
     bindings.unshift(`const times = { ${types.join(", ")} }`)
   }
-  const members = operations.map(({ name, kind, errors, ...contract }, index) =>
-    `const op${index} = client.operation(${kind}(${JSON.stringify(contract)}))\nexport { op${index} as ${name} }`)
+  const members = operations.map(({ name, kind, errors, ...contract }, index) => {
+    const call = contract.recovery === "receipt"
+      ? `receipt.operation(${JSON.stringify({ kind, errors, ...contract })})`
+      : `${kind}(${JSON.stringify(contract)})`
+    return `const op${index} = client.operation(${call})\nexport { op${index} as ${name} }`
+  })
+  if (files.has("receipt.js")) members.push("receipt.activate()")
   const source = `import { createClient } from "./client.js"
 ${imports.join("\n")}
 
@@ -203,7 +218,7 @@ async function readCandidate(source: string) {
   try {
     const info = await file.stat()
     if (!info.isFile() || info.size > maxBytes) throw new Error("候选文件必须在 256 KiB 以内")
-    return candidate(new TextDecoder("utf-8", { fatal: true }).decode(await file.readFile()))
+    return new TextDecoder("utf-8", { fatal: true }).decode(await file.readFile())
   } finally {
     await file.close()
   }
@@ -214,7 +229,7 @@ async function verifyFile(path: string, expected: Buffer) {
   if (!bytes.length || !bytes.equals(expected)) throw new Error(`生成文件内容不完整 ${path}`)
 }
 
-async function generate(source: string, destination: string, projection: Candidate) {
+async function generate(destination: string, projection: Candidate, recheck: () => Promise<void>) {
   const output = resolve(destination)
   if (await lstat(output).catch(error => {
     if (error.code !== "ENOENT") throw error
@@ -260,30 +275,82 @@ async function generate(source: string, destination: string, projection: Candida
   try {
     for (const [name, bytes] of content) await writeFile(join(temp, name), bytes)
     for (const [name, bytes] of content) await verifyFile(join(temp, name), bytes)
-    const current = await readCandidate(source)
-    if (current.context.candidateId !== projection.context.candidateId) {
-      throw new Error(`生成期间输入已改为候选 ${current.context.candidateId}`)
-    }
     // 所有入口和依赖核对后才写包清单，中断的临时目录不能被当成完整包。
     const file = join(temp, "package.json")
     const bytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n")
     await writeFile(file, bytes)
     await verifyFile(file, bytes)
+    await recheck()
     await rename(temp, output)
+    return content.set("package.json", Buffer.from(JSON.stringify(manifest)))
   } catch (error) {
     await rm(temp, { recursive: true, force: true })
     throw error
   }
 }
 
-const [source, destination, ...extra] = process.argv.slice(2)
-let projection: Candidate | undefined
-try {
-  if (!source || !destination || extra.length) throw new Error("用法：nowui-generate-api candidate.json 新目录")
-  projection = await readCandidate(source)
-  await generate(source, destination, projection)
-} catch (error) {
-  if (projection) console.error(`候选 ${projection.context.candidateId} 未交付，构建 ${projection.context.buildId}`)
-  console.error(error instanceof Error && !(error instanceof SyntaxError) ? error.message : "候选 JSON 无效")
-  process.exitCode = 2
+type Authority = Parameters<typeof receiptCandidate>[1] & {
+  generation: (context: Candidate["context"], operationId: string) => string
+}
+
+// 同一安装代次下逐根取得核对批准与连续历史。下面的记录只交给受信装配方。
+function authorized(source: string, authority: Authority) {
+  const projection = receiptCandidate(source, authority)
+  const { context, operations } = projection
+  const roots: { operationId: string, generation: string, service: ServiceHistory }[] = []
+  for (const op of operations) {
+    const installed = projection.installation(op.operationId)
+    if (!installed) continue
+    const generation = authority.generation(context, op.operationId)
+    if (typeof generation !== "string" || !generation || (roots[0] && roots[0].generation !== generation)) {
+      throw new Error("缺少同版安装代次")
+    }
+    roots.push(Object.freeze({ operationId: op.operationId, generation, service: installed.service }))
+  }
+  return { projection, approval: Object.freeze({ context, roots: Object.freeze(roots) }) }
+}
+
+export async function generateReceipts(source: string, destination: string, authority: Authority) {
+  const { projection, approval } = authorized(await readCandidate(source), authority)
+  async function recheck() {
+    const current = authorized(await readCandidate(source), authority)
+    if (!isDeepStrictEqual(approval, current.approval)) throw new Error("交付前回执批准或历史已改变")
+  }
+  const expected = await generate(destination, projection, recheck)
+  // 装配前比对实装文件。包管理器只允许修改清单中字符串以外的空白。
+  return async function verifyInstallation(directory: string) {
+    const files = await readdir(directory, { withFileTypes: true })
+    if (files.length !== expected.size || files.some(file => !file.isFile() || !expected.has(file.name))) {
+      throw new Error("回执包安装清单不符")
+    }
+    for (const [name, bytes] of expected) {
+      const path = join(directory, name)
+      if (name === "package.json") {
+        const raw = await readFile(path, "utf8")
+        if (raw.replace(/"(?:[^"\\]|\\.)*"|\s+/g, part => part.startsWith('"') ? part : "") !== bytes.toString()) {
+          throw new Error("回执包安装元数据不符")
+        }
+      } else await verifyFile(path, bytes)
+    }
+    await recheck()
+    return approval
+  }
+}
+
+if (import.meta.main) {
+  const [source, destination, ...extra] = process.argv.slice(2)
+  let projection: Candidate | undefined
+  try {
+    if (!source || !destination || extra.length) throw new Error("用法：nowui-generate-api candidate.json 新目录")
+    projection = candidate(await readCandidate(source))
+    const id = projection.context.candidateId
+    await generate(destination, projection, async () => {
+      const current = candidate(await readCandidate(source))
+      if (current.context.candidateId !== id) throw new Error(`生成期间输入已改为候选 ${current.context.candidateId}`)
+    })
+  } catch (error) {
+    if (projection) console.error(`候选 ${projection.context.candidateId} 未交付，构建 ${projection.context.buildId}`)
+    console.error(error instanceof Error && !(error instanceof SyntaxError) ? error.message : "候选 JSON 无效")
+    process.exitCode = 2
+  }
 }

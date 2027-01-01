@@ -1,7 +1,13 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { createHash, randomUUID } from "node:crypto"
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { candidate, receiptCandidate } from "../dist/candidate.js"
+import { generateReceipts } from "../dist/generate.js"
 import { createClient } from "../dist/client.js"
-import { receiptCheck, receiptUpdate } from "../dist/receipt.js"
+import { receiptCheck, receiptUpdate, receipts } from "../dist/receipt.js"
 import { commandErrors } from "../dist/error-codes.js"
 import { commands } from "../dist/submit.js"
 
@@ -181,9 +187,7 @@ test("缺登记或核对能力不能装配，缺原键或混入额外内容不�
   assert.equal(events.includes("lookup"), false)
 })
 
-test("无服务证明的候选不可进入普通生成器", async () => {
-  const { candidate, receiptCandidate } = await import("../dist/candidate.js")
-  const { createHash, randomUUID } = await import("node:crypto")
+function fixtureSource() {
   const fields = [
     { name: "id", kind: "uuid", nullable: false, optional: false },
     { name: "version", kind: "version", nullable: false, optional: false },
@@ -195,7 +199,12 @@ test("无服务证明的候选不可进入普通生成器", async () => {
     operations: [{ ...command, input: { ...command.input, fields }, operationId: randomUUID(), name: "update" }]
   }
   source.candidateId = createHash("sha256").update(JSON.stringify(source)).digest("hex")
-  const bytes = JSON.stringify(source)
+  return JSON.stringify(source)
+}
+
+test("无服务证明的候选不可进入普通生成器", () => {
+  const bytes = fixtureSource()
+  const source = JSON.parse(bytes)
   assert.throws(() => candidate(bytes), /不支持承诺恢复的命令/)
   const approval = { approve: c => c, approveCheck: (_, type) => type, history: () => service }
   for (const name of Object.keys(approval)) {
@@ -245,4 +254,75 @@ test("安装批准不能替代每次历史核准，目标库或历史切换后�
     assert.equal(await receiptCheck(installed, reader)(), "denied")
   }
   assert.deepEqual(events, ["digest", "register", "submit"])
+})
+
+test("交付前与实装后逐根重新核准，代次变化不交付，实装必须逐文件相符", async t => {
+  const root = await mkdtemp(join(tmpdir(), "receipt-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const source = join(root, "candidate.json"), destination = join(root, "out")
+  const bytes = fixtureSource()
+  await writeFile(source, bytes)
+  const authority = {
+    approve: c => c, approveCheck: (_, type) => type, history: () => service, generation: () => "private-revision"
+  }
+  for (const name of Object.keys(authority)) {
+    let calls = 0
+    const changed = { ...authority, [name]: (...args) => {
+      if (++calls === 1) return authority[name](...args)
+      if (name === "generation") return "other"
+      if (name === "history") return { ...service, epoch: randomUUID() }
+    } }
+    await assert.rejects(generateReceipts(source, destination, changed))
+    assert.equal(calls, 2)
+    assert.deepEqual(await readdir(root), ["candidate.json"])
+  }
+  const verify = await generateReceipts(source, destination, authority)
+  const verified = await verify(destination)
+  assert.equal(verified.roots[0].generation, "private-revision")
+  const entry = await readFile(join(destination, "index.js"), "utf8")
+  assert.match(entry, /bindReceipt/)
+  assert.doesNotMatch(entry, /bindCommand|private-revision/)
+  authority.approveCheck = () => undefined
+  await assert.rejects(verify(destination))
+  authority.approveCheck = (_, type) => type
+  await writeFile(join(destination, "receipt.js"), " ")
+  await assert.rejects(verify(destination))
+})
+
+test("只读入口由宿主接管，原安装撤权后不得复活", async () => {
+  const { writer, reader, events } = fixture()
+  let check, host
+  const assembly = receipts(context, (context, type) => {
+    host = {
+      ...writer, ...reader, context, type, generation: "first", service, signal: new AbortController().signal,
+      current: generation => generation === host.generation, install: callback => check = callback
+    }
+    return host
+  })
+  const client = createClient()
+  const update = client.operation(assembly.operation(command))
+  await assert.rejects(client.request(update, input), { code: "FORBIDDEN" })
+  assembly.activate()
+  await client.request(update, input)
+  assert.equal(await check(), "committed")
+  host.generation = "next"
+  assert.equal(await check(), "denied")
+  host.generation = "first"
+  await assert.rejects(client.request(update, input), { code: "FORBIDDEN" })
+  assert.deepEqual(events, ["digest", "register", "submit", "lookup"])
+})
+
+test("同包后一个根未完成核对接管时，已挂接的根也不能使用", async () => {
+  const { writer, reader, events } = fixture()
+  let first
+  const assembly = receipts(context, (context, type) => ({
+    ...writer, ...reader, context, type, generation: "current", service, signal: new AbortController().signal,
+    current: () => true, install(check) { if (!first) return first = check }
+  }))
+  assembly.operation(command)
+  assembly.operation({ ...command, operationId: "second" })
+  assert.throws(assembly.activate)
+  assert.equal(await first(), "denied")
+  assert.throws(assembly.activate)
+  assert.deepEqual(events, [])
 })
