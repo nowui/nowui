@@ -1,5 +1,6 @@
 //! 首批静态页块。引用编号由同一份已验证清单分配，0 保留。
 //! 调用前必须核对端别、原构建、实际字节摘要及映射。本层不执行动作或创建实例。
+pub mod channel;
 mod codec;
 mod manifest;
 pub mod update;
