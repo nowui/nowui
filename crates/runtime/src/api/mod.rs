@@ -165,6 +165,12 @@ impl Api {
             .iter()
             .find(|op| op.id == grant.operation_id)
             .ok_or(Error::Forbidden)?;
+        // 普通入口没有原键、持久受理或核对授权，不得执行承诺回执的命令。
+        if matches!(&operation.action, Action::Command(c) if c.recovery.is_some())
+            || matches!(&operation.action, Action::Create(_))
+        {
+            return Err(Error::Plan);
+        }
         if body.len() > self.plan.max_request_bytes as usize || body.len() > MAX_REQUEST_BYTES {
             return Err(Error::Limit);
         }
