@@ -14,7 +14,7 @@ function inside(outer: SourceSpan, inner: SourceSpan) {
 }
 
 export function pageSites(client: ClientFacts, selected: ReadonlySet<string>,
-  resolve: (span: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
+  resolve: (span: SourceSpan) => Declaration | undefined, refersToPage: (page: Declaration, span: SourceSpan) => boolean,
   link: (key: string, binding: PageBinding) => void) {
   function copy({ file, start, end }: SourceSpan) {
     check(selected.has(file))
@@ -59,19 +59,12 @@ export function pageSites(client: ClientFacts, selected: ReadonlySet<string>,
   }
   for (const route of client.routes) check(pages.get(spanKey(route.declaration))?.route)
   const calls = new Set<string>()
-  const references = new Map<string, Map<string, number>>()
   for (const raw of client.navigations ?? []) {
     const { span, routeSpan, target, source } = raw
     const route = pages.get(spanKey(target))?.route
     const symbol = resolve(target)
     check(route && symbol && inside(span, routeSpan) && !calls.has(spanKey(span)))
-    let refs = references.get(symbol.id)
-    if (!refs) {
-      refs = new Map(uses(symbol.id).map(ref => [ref.file + ":" + ref.start, ref.end]))
-      references.set(symbol.id, refs)
-    }
-    const end = refs.get(routeSpan.file + ":" + routeSpan.start)
-    check(end !== undefined && end < routeSpan.end)
+    check(refersToPage(symbol, routeSpan))
     calls.add(spanKey(span))
     const positions = [span, routeSpan, target, route.span, route.pathSpan]
     if (source) {

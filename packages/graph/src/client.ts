@@ -138,14 +138,24 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
   const rootSite = { ...context, kind: "clientEntry" as const, theme }
   add(entry, rootSite)
   if (literal) add(literal, rootSite)
+  // 路由位置包含属性访问，页标识符可以是别名。按原起点找出实际引用，再核它只指向这一页。
+  const routeRefs = new Map<string, Map<string, SourceSpan>>()
+  function refersToPage(page: Declaration, span: SourceSpan) {
+    let refs = routeRefs.get(page.id)
+    if (!refs) {
+      refs = new Map(uses(page.id).map(ref => [ref.file + ":" + ref.start, ref]))
+      routeRefs.set(page.id, refs)
+    }
+    const ref = refs.get(span.file + ":" + span.start)
+    return !!ref && ref.end < span.end && uniqueReference(ref, page.id)
+  }
   const names = new Set<string>()
   for (const { name, span, declaration } of client.routes) {
     check((name === "initialRoute" || name === "loginRoute") && !names.has(name))
     names.add(name)
     const page = resolve(declaration)
     check(page && owners.has(declaration.file) && span.file === entry.file &&
-      entry.start < span.start && span.end < entry.end &&
-      uses(page.id).some(ref => ref.file === span.file && ref.start === span.start && ref.end < span.end))
+      entry.start < span.start && span.end < entry.end && refersToPage(page, span))
     const route = Object.freeze({ name, span: copy(span), declaration: copy(declaration) })
     const site = { ...context, kind: "clientRoute" as const, route }
     add(span, site)
@@ -158,7 +168,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     rows.push(binding)
     sites.set(key, rows)
   }
-  pageSites(client, selected, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
+  pageSites(client, selected, resolve, refersToPage, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   const previous = new Map<string, number>()
   for (const raw of client.components) {
     const { file, start } = raw.span

@@ -1391,6 +1391,30 @@ test("导航按目标原引用、来源和参数声明核实，不能借用其�
   }
 })
 
+test("入口和导航的页引用有同名歧义时撤下关联，更正后恢复", () => {
+  for (const i of [0, 1]) {
+    const facts = navigationFacts("app")
+    const { revision, client, coverage, references, declarations } = facts
+    const { file } = coverage[i]
+    const refs = references.filter(r => r.span.file === file)
+    const page = declarations.find(d => d.id === refs[0].target)
+    declarations.push({ id: "other", name: page.name, span: { file, start: 1, end: 5 } })
+    const graph = new SourceGraph(facts)
+    const update = (version, rows) => graph.update(revision, {
+      revision, declarations: [], references: rows,
+      coverage: [{ ...coverage[i], referenceCount: rows.length, version, replaces: version - 1 }],
+    })
+    const span = i ? client.navigations[0].span : client.routes[0].span
+    const query = () => graph.query({ revision, roots: [{ span }, { span: page.span }] }).results
+    assert.ok(update(2, [...refs, { ...refs[0], target: "other" }]))
+    const [route, declaration] = query()
+    assert.equal(route.kind, "gap")
+    assert.equal(declaration.bindings[0].declaration.id, page.id)
+    assert.ok(update(3, refs))
+    assert.equal(query()[0].bindings[0].kind, i ? "clientNavigation" : "clientRoute")
+  }
+})
+
 function stateFacts() {
   const facts = clientFacts()
   const { client } = facts
