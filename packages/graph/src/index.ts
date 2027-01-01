@@ -1,4 +1,5 @@
 import { clientSites, type ClientBinding } from "./client.js"
+import { treeReferences } from "./lists.js"
 import { requestTargets } from "./requests.js"
 import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
 import { count, text } from "./evidence.js"
@@ -125,7 +126,7 @@ function arrange(entry: SymbolEntry, files: Map<string, Partition>) {
   entry.stamp = digest([entry.declaration, [...entry.ranges.values()].map(range => range.stamp)])
 }
 
-function buildIndex(facts: SourceFacts) {
+function buildIndex(graph: SourceGraph, facts: SourceFacts) {
   const revision = text(facts.revision)
   const byId = new Map<string, SymbolEntry>()
   const declarations = new Map<string, Binding[]>()
@@ -147,8 +148,16 @@ function buildIndex(facts: SourceFacts) {
     reports.set(report.file, report)
     inputs.set(report.file, [])
   }
+  // 只有单棵固定树可以交付。更正引用时仍要核原读点，只保留回调内唯一的目标标识。
+  const trees = facts.client?.trees
+  const callback = trees?.length === 1 ? trees[0]!.callbackSpan : undefined
+  const reads = callback && new Map<string, string | null>()
   for (const ref of facts.references) {
     const file = text(ref.span.file)
+    if (reads && callback.file === file && callback.start <= ref.span.start && ref.span.end <= callback.end) {
+      const key = spanKey(ref.span)
+      reads.set(key, reads.has(key) ? null : ref.target)
+    }
     const refs = inputs.get(file) ?? []
     refs.push(ref)
     inputs.set(file, refs)
@@ -193,7 +202,10 @@ function buildIndex(facts: SourceFacts) {
     const coverage = consumer && digest(Array.from(files.values(), part => part.report))
     return { sites, coverage }
   }
-  return { revision, byId, declarations, files, pending, triggers, linkClient, client: linkClient() }
+  const client = linkClient()
+  if (reads) treeReferences.set(graph, reads)
+  else treeReferences.delete(graph)
+  return { revision, byId, declarations, files, pending, triggers, linkClient, client }
 }
 
 type Index = ReturnType<typeof buildIndex>
@@ -231,14 +243,14 @@ export class SourceGraph {
   #index: Index
 
   constructor(facts: SourceFacts) {
-    this.#index = buildIndex(facts)
+    this.#index = buildIndex(this, facts)
   }
 
   /** 换版整体发布。同版更正仅替换指定文件的引用，旧任务不能覆盖新修订。 */
   update(expectedRevision: string, facts: SourceFacts): boolean {
     if (this.#index.revision !== expectedRevision) return false
     if (facts.revision === expectedRevision) return correct(this.#index, facts)
-    this.#index = buildIndex(facts)
+    this.#index = buildIndex(this, facts)
     return true
   }
 

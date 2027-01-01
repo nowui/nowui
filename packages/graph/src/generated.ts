@@ -7,7 +7,7 @@ import { count, list, location, only, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 
 type Basis = SourceBasis & { target: "browser" | "wechat" }
-type Site = { kind: string; span: SourceSpan; field?: SourceSpan }
+type Site = { kind: string; span: SourceSpan; field?: SourceSpan; readSpan?: SourceSpan }
 // 有序的生成链逐项核对。独立的使用点只核每个来源应出现几次。
 type FileSites = Site[] | Map<Site, number>
 export type GeneratedQuery = { path: string; offset: number } | { span: SourceSpan }
@@ -257,7 +257,9 @@ export function matchGeneratedBatch(basis: Pick<Basis, "buildId" | "target">, ma
       seen.add(site)
       for (const { query, source, hits } of roots) {
         if ("path" in query ? path === query.path && start <= query.offset && query.offset < end
-          : spanKey(site.span) === source) hits.push({ ...site, path, start, end })
+          : spanKey(site.span) === source || site.readSpan && spanKey(site.readSpan) === source) {
+          hits.push({ ...site, path, start, end })
+        }
       }
     }
     if (required instanceof Map) check(!required.size)
