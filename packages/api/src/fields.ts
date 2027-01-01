@@ -8,10 +8,18 @@ type Options<T> = { nullable?: false, default?: T } | { nullable: true, default?
 type Nullable<T, O> = O extends { nullable: true } ? T | null : T
 type Defaults<O> = O extends { default: unknown } ? true : false
 
+type TextOptions = { maxLength: number } & (
+  | (Options<string> & { sensitive?: never })
+  | { sensitive: true, nullable?: boolean, default?: never }
+)
+type SensitiveText<T> = Column<T, "text", false, false> & {
+  readonly rule: { readonly kind: "text", readonly sensitive: true }
+}
+
 type Plain =
   | { kind: "primaryKey" | "version" | "createdAt" | "updatedAt" }
   | { kind: "reference", target: () => void }
-  | { kind: "text", maxLength: number }
+  | { kind: "text", maxLength: number, sensitive?: true, source?: Column<unknown, "text", boolean> }
   | ({ kind: "integer" } & Bounds)
   | { kind: "boolean" | "int64" | "currency" | "dateOnly" | "timeOnly" | "localDateTime" | "instant" }
   | { kind: "decimal", precision: number, scale: number, currency?: string }
@@ -32,6 +40,7 @@ export type Rule = Scalar
   | { kind: "object", item: Nested, nullable?: boolean }
   | { kind: "variant", tag: string, branches: Branches }
   | { kind: "via", reference: Column<string | null, "reference">, target: Column<unknown> }
+  | { kind: "masked", source: SensitiveText<string | null>, mask: "phone" }
   | { kind: "collectionVersion", source: Column<string, "reference"> }
   | { kind: "count" }
   | { kind: "sum", source: Numeric, nullable: boolean }
@@ -42,13 +51,13 @@ export type SortKey = string | number | bigint | Decimal | DateOnly | Instant | 
 type Comparable = Column<SortKey, Scalar["kind"]>
 type Total<T> = T extends number ? bigint : T extends bigint | Decimal ? Decimal : null
 type Kind = Rule["kind"]
-export type ValueKind = Exclude<Kind, "collectionVersion">
+export type ValueKind = Exclude<Kind, "collectionVersion" | "masked">
 type Tighten<K> = { nullable?: false } & (K extends "text" ? { maxLength?: number } :
   K extends "integer" ? Bounds : {})
 declare const value: unique symbol
 
 export function isScalar(rule: Rule): rule is Scalar {
-  return !["array", "object", "variant", "via", "collectionVersion", "sum", "count", "min", "max"].includes(rule.kind)
+  return !["array", "object", "variant", "via", "masked", "collectionVersion", "sum", "count", "min", "max"].includes(rule.kind)
 }
 
 export class Column<T, K extends Kind = Kind, Optional extends boolean = false, Default extends boolean = boolean> {
@@ -66,13 +75,20 @@ export class Column<T, K extends Kind = Kind, Optional extends boolean = false, 
     Object.freeze(this)
   }
 
-  optional(this: Column<T, Exclude<K, "collectionVersion">, false, Default>) {
+  optional(this: Column<T, Exclude<K, "collectionVersion" | "masked">, false, Default>) {
     if (this.rule.kind === "collectionVersion") throw new TypeError("集合版本不可省略")
-    return new Column<T, K, true, Default>(this.rule as Rule & { kind: K }, true)
+    if (this.rule.kind === "masked") throw new TypeError("脱敏投影不可省略")
+    return new Column<T, K, true, Default>(this.#derivedRule() as Rule & { kind: K }, true)
   }
 
-  with<const Settings extends Tighten<K>>(settings: Settings) {
-    const original = this.rule
+  #derivedRule(): Rule {
+    const rule = this.rule
+    if (rule.kind !== "text" || !rule.sensitive || rule.source) return rule
+    return { ...rule, source: this as Column<T, "text", Optional, Default> }
+  }
+
+  with<const Settings extends Tighten<K>>(this: Column<T, Exclude<K, "masked">, Optional, Default>, settings: Settings & { sensitive?: never }) {
+    const original = this.#derivedRule()
     if (!isScalar(original)) throw new TypeError("只能收紧标量字段")
     for (const key of Object.keys(settings)) {
       if (key === "nullable" || (key === "maxLength" && original.kind === "text")) continue
@@ -134,6 +150,20 @@ function extremum<K extends "min" | "max">(kind: K) {
   }
 }
 
+function text<const O extends TextOptions>(options: O & Record<Exclude<keyof O, keyof TextOptions>, never>) {
+  if (Object.keys(options).some(key => !["maxLength", "nullable", "default", "sensitive"].includes(key))) {
+    throw new TypeError("不支持的文本字段选项")
+  }
+  if (!Number.isSafeInteger(options.maxLength) || options.maxLength < 1) {
+    throw new RangeError("文本长度上限必须是正的安全整数")
+  }
+  if ("sensitive" in options && (options.sensitive !== true || "default" in options)) {
+    throw new TypeError("敏感文本仅支持显式标记且不可设置默认值")
+  }
+  const field = scalar<string, "text", O>({ ...options, kind: "text" })
+  return field as O extends { sensitive: true } ? SensitiveText<Nullable<string, O>> : typeof field
+}
+
 export const Field = Object.freeze({
   primaryKey() {
     return new Column<string, "primaryKey", false, false>({ kind: "primaryKey" }, false)
@@ -153,11 +183,15 @@ export const Field = Object.freeze({
     return new Column<bigint, "collectionVersion", false, false>({ kind: "collectionVersion", source }, false)
   },
 
-  text<const O extends Options<string> & { maxLength: number }>(options: O) {
-    if (!Number.isSafeInteger(options.maxLength) || options.maxLength < 1) {
-      throw new RangeError("文本长度上限必须是正的安全整数")
+  text,
+
+  // 只声明投影。来源的模型身份由编译器核对，授权和脱敏由服务端负责。
+  masked<T extends string | null>(source: SensitiveText<T>, mask: "phone") {
+    if (!(source instanceof Column) || source.isOptional || source.rule.kind !== "text" ||
+        source.rule.sensitive !== true || source.rule.source || mask !== "phone") {
+      throw new TypeError("脱敏投影需要原敏感文本列和已声明规则")
     }
-    return scalar<string, "text", O>({ ...options, kind: "text" })
+    return new Column<T, "masked", false, false>({ kind: "masked", source, mask }, false)
   },
 
   integer<const O extends Options<number> & Bounds = {}>(options?: O) {
@@ -221,6 +255,7 @@ export const Field = Object.freeze({
   array<Item extends Element>(
     item: Item, { minItems = 0, maxItems = maxBatchItems }: { minItems?: number, maxItems?: number } = {}
   ) {
+    if ("rule" in item && item.rule.kind === "masked") throw new TypeError("脱敏投影不能用作数组项")
     if ("rule" in item && item.rule.kind === "collectionVersion") throw new TypeError("集合版本不能用作数组项")
     if (!Number.isSafeInteger(minItems) || !Number.isSafeInteger(maxItems) ||
         minItems < 0 || minItems > maxItems || maxItems > maxBatchItems) {
@@ -257,6 +292,7 @@ export const Field = Object.freeze({
   },
 
   via<Key extends string | null, T>(reference: Column<Key, "reference">, target: Column<T, ValueKind>) {
+    if (target.rule.kind === "masked") throw new TypeError("脱敏投影不能经关联投影")
     if (target.rule.kind === "collectionVersion") throw new TypeError("集合版本不能经关联投影")
     return new Column<T | Extract<Key, null>, "via">({ kind: "via", reference, target }, false)
   }

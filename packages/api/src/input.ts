@@ -75,6 +75,11 @@ class Codec {
         if (typeof branch !== "string" || !Object.hasOwn(rule.branches, branch)) invalid(path, "未知分支")
         return this.read(rule.branches[branch], value, path, depth, rule.tag)
       }
+      case "masked": {
+        if (this.#direction !== "response") invalid(path, "脱敏投影不能作为输入")
+        const { maxLength, nullable } = rule.source.rule
+        return this.#scalar({ kind: "text", maxLength, nullable: nullable === true }, value, path)
+      }
       case "collectionVersion":
         if (this.#direction !== "response") invalid(path, "集合版本只能用于响应投影")
         return this.#scalar(positiveVersion, value, path)
@@ -105,6 +110,9 @@ class Codec {
   }
 
   #scalar(rule: Scalar, value: unknown, path: string) {
+    if (rule.kind === "text" && rule.sensitive && this.#direction === "response") {
+      invalid(path, "未核准敏感原文输出")
+    }
     if (typeof value === "string") {
       this.#remainingText -= value.length
       if (this.#remainingText < 0) invalid(path, "文本总量超限")

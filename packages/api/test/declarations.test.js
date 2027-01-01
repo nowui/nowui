@@ -115,3 +115,52 @@ test("正文恰好达到字节上限可用，转义或多字节文本多出一�
     assert.throws(() => command.encodeInput({ value: value + "x" }), /256 KiB/)
   }
 })
+
+test("敏感文本派生保留原列，脱敏投影只声明来源和规则", () => {
+  const source = Field.text({ maxLength: 32, sensitive: true, nullable: true })
+  const model = Model({ id: Field.primaryKey(), value: source })
+  const masked = Field.masked(model.fields.value, "phone")
+  assert.deepEqual(masked.rule, { kind: "masked", source, mask: "phone" })
+  assert.equal(masked.rule.source, source)
+  assert.ok(Object.isFrozen(masked.rule))
+  const narrowed = source.with({ nullable: false, maxLength: 16 })
+  for (const field of [source.optional(), narrowed, narrowed.optional()]) {
+    assert.equal(field.rule.sensitive, true)
+    assert.equal(field.rule.source, source)
+    assert.throws(() => Field.masked(field, "phone"), TypeError)
+  }
+  assert.throws(() => source.with({ sensitive: false }), TypeError)
+  const write = api.command({ request: Request({ value: narrowed.optional() }), execute: unexpected })
+  assert.equal(write.encodeInput({}), "{}")
+  assert.throws(() => write.encodeInput({ value: null }), /input\.value/)
+  for (const field of [null, Field.text({ maxLength: 32 }), Field.integer(), masked, { ...source }]) {
+    assert.throws(() => Field.masked(field, "phone"), TypeError)
+  }
+  assert.throws(() => Field.masked(source, "other"), TypeError)
+  for (const options of [{ sensitive: false }, { sensitive: true, default: null }, { searchable: true }]) {
+    assert.throws(() => Field.text({ maxLength: 32, ...options }), TypeError)
+  }
+  for (const declare of [Request, Request.page, Request.cursorPage]) {
+    assert.throws(() => declare({ masked }), /只能用于响应/)
+  }
+  assert.throws(() => Model({ id: Field.primaryKey(), masked }), /持久化/)
+  assert.throws(() => masked.optional(), /不可省略/)
+  assert.throws(() => masked.with({ nullable: false }), /只能收紧标量/)
+  assert.throws(() => Field.array(masked), /数组项/)
+  assert.throws(() => Field.via(Field.reference(unexpected), masked), /关联投影/)
+})
+
+test("脱敏投影必须出现，仅原列可空时接受显式空值", () => {
+  const read = value => api.query({ response: Response({ value }), execute: unexpected })
+  for (const nullable of [false, true]) {
+    const source = Field.text({ maxLength: 32, sensitive: true, nullable })
+    const output = read(Field.masked(source, "phone"))
+    assert.equal(output.decodeOutput('{"value":"***"}').value, "***")
+    if (nullable) assert.equal(output.decodeOutput('{"value":null}').value, null)
+    else assert.throws(() => output.decodeOutput('{"value":null}'), /output\.value/)
+    for (const body of ["{}", '{"value":false}', '{"value":[]}']) {
+      assert.throws(() => output.decodeOutput(body), /output\.value/)
+    }
+    assert.throws(() => read(source).decodeOutput('{"value":"***"}'), /未核准敏感原文/)
+  }
+})
