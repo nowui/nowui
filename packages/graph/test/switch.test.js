@@ -23,6 +23,8 @@ test("切换须匹配上版扩列的账本、复制方向和批量上限，不�
   const trace = patch => switchEvidence(report, "app", { id: "first", moduleId: "module", modelId: "model" },
     { id: "last" }, { diffBytes, execution, previousExecution, ...patch })
   assert.equal(trace().execution.outcome, "committed")
+  assert.throws(() => trace({ indexAttempt: { outcome: "created" } }), /建索引尝试/)
+  assert.throws(() => trace({ previousExecution: { ...previousExecution, indexOid: "1" } }), /其他步骤/)
   assert.equal(trace({ previousExecution: undefined }).execution, "unknown")
   for (const change of [{ batchSize: 2 }, { sourceFieldId: "last", targetFieldId: "first" }]) {
     assert.throws(() => trace({ execution: { ...execution, switch: { ...copy, ...change } } }), /复制关系/)

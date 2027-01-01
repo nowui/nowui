@@ -120,6 +120,10 @@ test("迁移提交绑定原字节、两份账本和事务内复验，不能代�
     { outcome: "failed" }, { snapshot: null }]) {
     assert.throws(() => trace({ diffBytes, execution: { ...execution, ...patch } }))
   }
+  assert.throws(() => trace({ diffBytes, execution: { ...execution, copy: {} } }), /复制关系/)
+  for (const patch of [{ indexOid: "1" }, { attemptTransactionId: "1" }]) {
+    assert.throws(() => trace({ diffBytes, execution: { ...execution, ...patch } }), /其他步骤/)
+  }
   const duplicate = Buffer.from('{"outcome"\n:"failed",' + JSON.stringify(execution).slice(1))
   assert.throws(() => trace({ diffBytes, execution: duplicate }), /重复键/)
   const reordered = bytes({ buildId, ...report })
@@ -195,6 +199,8 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
     assert.throws(() => trace({ batchSize }, { ...execution, copy: { ...copy, batchSize } }))
   }
   assert.throws(() => trace({ batchSize: 2 }), /批量上限/)
+  assert.throws(() => trace({ indexOid: "1" }), /其他步骤/)
+  assert.throws(() => trace({ structureDigest: previousStructureDigest }), /结构摘要/)
   assert.throws(() => trace({ outcome: "verified" }), /终态/)
   assert.equal(trace({ batchSize: 1, keys: keys.slice(0, 1), versions: ["1"], matchedIndexes: [0] },
     { ...execution, copy: { ...copy, batchSize: 1 } }).batch.items.length, 1)
