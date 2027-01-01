@@ -621,6 +621,7 @@ pub fn validate(plan: &ApiPlan, collection: Option<&super::CollectionVersion>) -
             return Err(Error::Plan);
         }
         match &op.action {
+            Action::Authentication(_) => return Err(Error::Plan),
             Action::CollectionQuery(_) | Action::CollectionSave(_) => {
                 let query = if matches!(op.action, Action::CollectionSave(_)) {
                     plan.collection_save_relation(op)

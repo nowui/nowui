@@ -1,5 +1,6 @@
 import * as ts from "typescript/ast"
 import { check, location } from "./source.js"
+import { authentication } from "./authentication.js"
 import { create } from "./create.js"
 import { readBack } from "./read-back.js"
 import { Statements } from "./group-syntax.js"
@@ -181,7 +182,7 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   const factory = reader.bindings.sdk(invocation.expression)
   check(factory === "api.query" || factory === "api.command", invocation, "仅支持 api.query 或 api.command")
   const isQuery = factory === "api.query"
-  const config = object(call(invocation, 1).arguments[0]!, ["request", "response", "recovery", "execute", "errors", "locks"])
+  const config = object(call(invocation, 1).arguments[0]!, ["request", "response", "recovery", "execute", "errors", "locks", "access"])
   const request = config.get("request")?.value
   const execute = config.get("execute")?.value
   const response = config.get("response")?.value
@@ -192,6 +193,12 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   const errors = config.get("errors")?.value
   const declaration = { id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name) }
   const locks = config.get("locks")?.value
+  const access = config.get("access")?.value
+  if (access) {
+    check(!isQuery && !locks && !recovery && !errors, locks ?? recovery ?? errors ?? access,
+      "公开认证命令不支持业务锁、回执或自定义错误")
+    return { ...declaration, ...authentication(reader, access, request, response, execute, execute.body) }
+  }
   if (locks) {
     check(!isQuery && request && ts.isIdentifier(request) && !response && !recovery,
       locks, "参数锁仅支持无回执、无结果的根删除或整组保存命令")

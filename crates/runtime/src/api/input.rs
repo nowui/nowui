@@ -116,6 +116,7 @@ pub(super) fn split<'a, 'p>(
 ) -> Result<Request<'a, 'p>> {
     let mut update = None;
     let rows = match action {
+        Action::Authentication(_) => return Err(Error::Plan),
         Action::VariantCommand(spec) => return variant(spec, body, trace),
         Action::Command(c) => {
             update = Some(c);

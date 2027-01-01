@@ -1,4 +1,6 @@
-use nowui_ir::SourceSpan;
+mod plan;
+
+use nowui_ir::{ApiPlan, SourceSpan};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
@@ -143,7 +145,11 @@ impl Failure {
         )
     }
 
-    pub(crate) fn invalid_plan(mut diagnostic: Diagnostic) -> Self {
+    pub(crate) fn invalid_plan(plan: &ApiPlan, mut diagnostic: Diagnostic) -> Self {
+        diagnostic.restrict_paths(&plan.assembly);
+        if plan.requires_protection() {
+            diagnostic.omit_details();
+        }
         diagnostic.code = "NUI9002".into();
         Self::single(Kind::Configuration, diagnostic)
     }

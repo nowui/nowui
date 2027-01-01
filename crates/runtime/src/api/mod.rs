@@ -174,6 +174,7 @@ impl Api {
         let work = self.budget.run(&request.rows, |rows| async {
             let admission = self.authorize(operation, trace).await?;
             let (result, result_field) = match &operation.action {
+                Action::Authentication(_) => return Err(Error::Plan),
                 Action::CollectionQuery(query) => (
                     self.collection(query, grant, rows[0], &admission, trace)
                         .await,

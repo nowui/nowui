@@ -79,6 +79,27 @@ pub fn update_inputs<'a>(command: &'a Command, source: Option<&str>) -> Vec<Inpu
 pub fn filter_and_create_inputs(action: &Action) -> Vec<Input<'_>> {
     let mut inputs = Vec::new();
     match action {
+        Action::Authentication(auth) => {
+            use nowui_ir::AuthenticationIntent;
+            let (path, source, rule) = match &auth.intent {
+                AuthenticationIntent::LoginWithPassword { user_account, .. } => {
+                    ("userAccount", user_account, None)
+                }
+                AuthenticationIntent::SendLoginCode {
+                    phone,
+                    input_constraint,
+                    ..
+                } => ("phone", phone, Some(input_constraint.as_ref())),
+                AuthenticationIntent::LoginWithSms { .. } => return inputs,
+            };
+            inputs.push(Input {
+                path: path.into(),
+                model: &source.field.model,
+                field: &source.field.field,
+                optional: false,
+                rule,
+            });
+        }
         Action::Query(q) => {
             for f in &q.filters {
                 inputs.push(Input {

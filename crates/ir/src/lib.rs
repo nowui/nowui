@@ -30,7 +30,10 @@ pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
     invalid_predicate_span,
 };
-pub use protection::{Mask, Masked, ProtectedInput, Sensitive};
+pub use protection::{
+    Access, Authentication, AuthenticationField, AuthenticationIntent, AuthenticationSite, Mask,
+    Masked, ProtectedInput, Sensitive,
+};
 pub use relation::Relation;
 use serde::{Deserialize, Serialize};
 pub use writes::{
@@ -293,6 +296,7 @@ impl Operation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
+    Authentication(Box<Authentication>),
     Query(Query),
     BoundedQuery(Box<BoundedQuery>),
     CollectionQuery(Box<CollectionQuery>),

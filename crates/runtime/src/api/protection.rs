@@ -445,6 +445,7 @@ impl Api {
             .operations
             .iter()
             .filter(|op| match &op.action {
+                Action::Authentication(_) => true,
                 Action::CollectionQuery(q) => {
                     blocked.contains(&q.key.field.model) || blocked.contains(&q.version.field.model)
                 }

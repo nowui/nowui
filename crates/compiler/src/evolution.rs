@@ -564,6 +564,17 @@ fn index(plan: &ApiPlan) -> Index {
             entry.properties.insert("inputConstraints", json!(limits));
         }
         match &operation.action {
+            Action::Authentication(auth) => {
+                entry.properties.extend([
+                    ("kind", json!("authentication")),
+                    ("access", json!(auth.access)),
+                    ("intent", json!(auth.intent.method())),
+                ]);
+                if let Some(input) = auth.intent.source() {
+                    let source = usage.reference(op, &input.field.model, &input.field);
+                    entry.properties.insert("source", source);
+                }
+            }
             Action::Query(query) => {
                 let base = &query.model;
                 if !query.protected_inputs.is_empty() {

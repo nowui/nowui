@@ -49,6 +49,7 @@ fn compile_module(
     plan: &mut ApiPlan,
     ids: &mut HashSet<String>,
 ) -> Result<()> {
+    crate::authentication::check_contracts(module)?;
     let mut available = HashMap::new();
     for op in &module.operations {
         let id = model::register(ids, &op.id, &op.span)?;
@@ -60,6 +61,9 @@ fn compile_module(
             .get(provider.as_str())
             .ok_or_else(|| error(&op.span, "找不到提供声明的模块"))?;
         let action = match &op.action {
+            input::Action::Authentication(a) => {
+                Action::Authentication(Box::new(crate::authentication::compile(catalog, op, a)?))
+            }
             input::Action::Query(q) => Action::Query(query::compile(catalog, op, q)?),
             input::Action::BoundedQuery(q) => {
                 Action::BoundedQuery(Box::new(bounded::compile(catalog, op, q)?))
@@ -153,6 +157,11 @@ fn selected_models<'a>(
     let mut required: Vec<&str> = Vec::new();
     for op in operations {
         match &op.action {
+            Action::Authentication(auth) => {
+                if let Some(input) = auth.intent.source() {
+                    required.push(&input.field.model);
+                }
+            }
             Action::Query(q) => {
                 required.push(&q.model);
                 required.extend(q.exists.iter().map(|e| e.foreign_key.model.as_str()));
