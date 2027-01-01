@@ -197,6 +197,7 @@ impl KeyCache {
         .map_err(|_| Error::Database)?;
         let result = result.and_then(|(bytes, expires, count)| {
             self.check(snapshot, &*current)?;
+            self.api.check_cache_delivery(&mut trace)?;
             if Instant::now() >= expires || tokio::time::Instant::now() >= deadline {
                 return Err(Error::Busy);
             }
@@ -248,27 +249,32 @@ impl KeyCache {
                 &ids,
                 &mut counts,
                 async |owned| {
-                    let rows = self
-                        .api
+                    self.api
                         .load_keys(q, &self.grant, &owned, &admission, trace)
-                        .await?;
-                    admission.check(trace)?;
-                    Ok(rows)
+                        .await
                 },
-                || self.check(snapshot, current),
+                || {
+                    self.check(snapshot, current)?;
+                    // 回源和填充共用原准入，宿主核权期间也可能失效。
+                    if admission.failure().is_some() {
+                        return Err(Error::Protection);
+                    }
+                    Ok(())
+                },
             )
             .await;
         if counts.loaded == 0 {
             counts.loaded_rows = Some(0);
         }
         trace.cache = Some(counts);
+        admission.check(trace)?;
         let (values, expires) = values?;
         let count = values.len();
         let mut response = serde_json::json!({});
         response[&q.result] = serde_json::Value::Array(values);
         let bytes = output::encode(&response)?;
-        admission.check(trace)?;
         self.check(snapshot, current)?;
+        admission.check(trace)?;
         Ok((bytes, expires, count))
     }
 }

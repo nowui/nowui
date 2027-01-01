@@ -94,7 +94,7 @@ impl Admission {
         *self.failure.get().expect("已经撤销准入")
     }
 
-    fn failure(&self) -> Option<Failure> {
+    pub(super) fn failure(&self) -> Option<Failure> {
         if let Some(reason) = self.failure.get() {
             return Some(*reason);
         }
@@ -175,6 +175,19 @@ impl Api {
             return Err(Error::Protection);
         }
         Ok(active)
+    }
+
+    // 缓存任务已释放原读锁。交付不能借用刷新后的新报告，也不等待刷新结束。
+    pub(super) fn check_cache_delivery(&self, trace: &mut Trace) -> Result<()> {
+        let state = self.admission.try_read().map_err(|_| Error::Busy)?;
+        let active = state.active.as_ref().ok_or(Error::Protection)?;
+        if !matches!(&trace.verification, Verification::Checked {
+            verification_id, verification_allowed: true
+        } if verification_id == &active.report.verification_id)
+        {
+            return Err(Error::Protection);
+        }
+        active.check(trace)
     }
 
     async fn renew(&self, old: Option<Admission>) -> Result<Admission> {
