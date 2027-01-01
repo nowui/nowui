@@ -74,7 +74,7 @@ export default function Read() {
   const attach = useContext(ShowHost)
   useLayoutEffect(() => {
     const owner = element.current
-    if (!owner || typeof attach !== "function") return
+    if (!owner) return
     const doc = owner.ownerDocument
     const win = doc.defaultView
     let alive = true, display, frame, slot
@@ -134,7 +134,7 @@ export default function Read() {
         slot?.hide()
         return
       }
-      if (display) return
+      if (typeof attach !== "function" || display) return
       display = {}
       if (!slot) slot = "#,
     );
@@ -305,4 +305,72 @@ Page({
 })"#,
     );
     files.extend([js, view]);
+}
+
+#[test]
+fn browser_tracks_history_while_host_is_absent() {
+    use serde_json::{from_value, json};
+
+    // 仅供生成模板。原始位置和批准由编译入口独立核对。
+    let s = json!({"file":"main.tsx","start":0,"end":1});
+    let import = json!({"importSpan":s,"bindingSpan":s});
+    let show = from_value(json!({
+        "span":s,"importSpan":s,"initial":"","initialSpan":s,"bindingSpan":s,"setterSpan":s,"hookSpan":s,
+        "query":{"providerApplicationId":"","buildId":"","candidateId":"","operationId":"","name":"",
+            "span":s,"requestSpan":s,"operationSpan":s,"requestImport":import,"operationImport":import,
+            "awaitSpan":s,"resultSpan":s,"input":{"name":"","span":s,"nameSpan":s,"value":"","valueSpan":s}},
+        "update":{"span":s,"setterSpan":s,"expressionSpan":s,"receiverSpan":s,"object":"","objectSpan":s,
+            "field":"","fieldSpan":s,"kind":"text","fallback":"","fallbackSpan":s},
+        "text":{"span":s,"tagSpan":s,"importSpan":s,"expressionSpan":s}
+    })).unwrap();
+    let mut files = vec![];
+    browser(View::Text(&show), "build", &mut files);
+    let (_, rest) = files[1].contents.split_once("  useLayoutEffect(").unwrap();
+    let (effect, _) = rest.split_once(", [attach])").unwrap();
+    let test = r#"
+import assert from "node:assert/strict"
+const win = new EventTarget()
+const doc = Object.assign(new EventTarget(), {defaultView: win, visibilityState: "visible", prerendering: true})
+const element = {current: {ownerDocument: doc, isConnected: true}}
+const away = {current: false}
+let reads = 0, cleanup
+const host = () => ({show() { reads++ }, hide() {}, dispose() {}})
+function bind(attach) {
+  cleanup?.()
+  cleanup = (EFFECT)()
+}
+const event = name => win.dispatchEvent(new Event(name))
+bind(host)
+await Promise.resolve()
+assert.equal(reads, 0)
+doc.prerendering = false
+doc.dispatchEvent(new Event("prerenderingchange"))
+assert.equal(reads, 1)
+
+event("pagehide")
+bind(null)
+event("pageshow")
+bind(host)
+await Promise.resolve()
+assert.equal(reads, 2)
+
+bind(null)
+event("pagehide")
+bind(host)
+await Promise.resolve()
+assert.equal(reads, 2)
+event("pageshow")
+event("pageshow")
+assert.equal(reads, 3)
+cleanup()
+"#;
+    let status = std::process::Command::new("node")
+        .args([
+            "--input-type=module",
+            "--eval",
+            &test.replace("EFFECT", effect),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
