@@ -30,6 +30,45 @@ pub(crate) struct Contract<'a> {
     errors: Vec<&'a str>,
 }
 
+impl super::Candidate<'_> {
+    pub(crate) fn allows_show(&self, show: &nowui_ir::client::Show) -> bool {
+        use nowui_ir::client::ShowField;
+        let q = &show.query;
+        let u = &show.update;
+        let Some(op) = self
+            .operations
+            .iter()
+            .find(|op| op.operation_id == q.operation_id)
+        else {
+            return false;
+        };
+        let Output::NullableObject { name, fields } = &op.output else {
+            return false;
+        };
+        self.provider_application_id == q.provider_application_id
+            && self.build_id == q.build_id
+            && self.candidate_id == q.candidate_id
+            && op.name == q.name
+            && matches!(op.kind, Kind::Query)
+            && matches!(op.input, Input::Uuid { name } if name == q.input.name)
+            && *name == u.object
+            && fields.iter().any(|field| {
+                field.name == u.field
+                    && matches!(
+                        (&u.kind, &field.value),
+                        (ShowField::Uuid, Value::Uuid { nullable: false })
+                            | (
+                                ShowField::Text,
+                                Value::Text {
+                                    nullable: false,
+                                    ..
+                                }
+                            )
+                    )
+            })
+    }
+}
+
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Kind {

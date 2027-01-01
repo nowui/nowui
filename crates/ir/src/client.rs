@@ -1,6 +1,8 @@
 //! Web 文档和 App 导航有各自的入口。共用来源、主题和静态正文，不含平台句柄。
+mod show;
 use crate::{Package, SourceSpan};
 use serde::{Deserialize, Serialize};
+pub use show::*;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(
@@ -169,6 +171,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub state: Option<Box<StringState>>,
+    /// 初始页 onShow 的读取与回填。保留静态来源，不表示已授权或已经执行。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub show: Option<Box<Show>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub button: Option<Box<Button>>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -81,6 +81,12 @@ pub fn generate<'a>(
             });
         }
     };
+    if let Some(show) = &content.show {
+        return Err(Error {
+            span: &show.query.span,
+            reason: "当前目标尚不支持首显查询",
+        });
+    }
     if let Some(state) = &content.state {
         state::check(state, target)?;
     }

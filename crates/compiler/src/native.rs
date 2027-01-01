@@ -196,6 +196,13 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         };
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
+        if content.show.is_some() {
+            return Err(Failure {
+                page,
+                reference: None,
+                reason: Reason::Capability,
+            });
+        }
         let body = if let Some(state) = &content.state {
             codec::Body::State(lower_state(state, &mut assign))
         } else if let Some(layout) = &content.layout {

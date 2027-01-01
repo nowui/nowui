@@ -2,9 +2,16 @@
 mod button;
 mod layout;
 mod navigation;
+mod show;
 mod state;
 
-use crate::{Failure, candidate::Target, valid_digest};
+pub(crate) use show::ShowProjection;
+
+use crate::{
+    Failure,
+    candidate::{self, Candidate, Target},
+    valid_digest,
+};
 use nowui_ir::{Package, SourceSpan, client::*, uuid_v4};
 use serde::Deserialize;
 
@@ -130,15 +137,30 @@ impl Input {
             && self.imported(&root.span, &root.import_span)
     }
 
-    fn valid_contents(&self) -> bool {
+    fn valid_contents(&self, approved: Option<&Candidate<'_>>) -> bool {
         let p = &self.page;
         let root = &p.root;
         if !self.valid_page(p) || p.parameter.is_some() || root.reference.is_some() {
             return false;
         }
+        if let Some(projection) = approved {
+            return p.destination.is_none()
+                && root.texts.is_empty()
+                && root.state.is_none()
+                && root.layout.is_none()
+                && root.button.is_none()
+                && root
+                    .show
+                    .as_ref()
+                    .is_some_and(|s| self.valid_show(s, projection));
+        }
+        if root.show.is_some() {
+            return false;
+        }
         if let Some(target) = p.destination.as_deref() {
             return root.state.is_none()
                 && target.root.state.is_none()
+                && target.root.show.is_none()
                 && root.layout.is_none()
                 && target.root.layout.is_none()
                 && self.valid_navigation(target);
@@ -235,6 +257,29 @@ impl CheckedPlan {
 
 /// source 必须来自本次调用的受信 TypeScript 前端，不能把外部产物作为前端输入。
 pub fn compile(source: &[u8]) -> Result<CheckedPlan, Failure> {
+    compile_frontend(None, |_| Ok(source))
+}
+
+/// 由同一次受信提取取得源码事实。首显路径仅向前端借出本次完整投影，
+/// 不接受离线候选或先前生成的端计划，安装代次和批准都要在返回前复核。
+pub(crate) fn compile_frontend<B: AsRef<[u8]>>(
+    show: Option<ShowProjection<'_>>,
+    extract: impl FnOnce(Option<&Candidate<'_>>) -> Result<B, Failure>,
+) -> Result<CheckedPlan, Failure> {
+    let Some(task) = show else {
+        return checked(extract(None)?.as_ref(), None);
+    };
+    task.approval
+        .with_installation(task.generation, task.current, || {
+            let scope = task.approval.scope(task.scope)?;
+            let plan = crate::read_plan(task.plan)?;
+            let projection = candidate::project(&plan, &scope)?;
+            let source = extract(Some(&projection))?;
+            checked(source.as_ref(), Some(&projection))
+        })
+}
+
+fn checked(source: &[u8], approved: Option<&Candidate<'_>>) -> Result<CheckedPlan, Failure> {
     let mut input: Input =
         serde_json::from_slice(source).map_err(|_| Failure::tool("客户端前端数据无效"))?;
     let files = &input.sources;
@@ -260,7 +305,7 @@ pub fn compile(source: &[u8]) -> Result<CheckedPlan, Failure> {
         })
         || !input.valid_sdk()
         || !input.valid_entry()
-        || !input.valid_contents()
+        || !input.valid_contents(approved)
     {
         return Err(Failure::tool("客户端入口、目标或源码位置不匹配"));
     }
