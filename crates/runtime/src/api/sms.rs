@@ -1,6 +1,8 @@
 //! 仅供受信宿主在独立空模式下核对短信登录事务。这里不接收号码、验证码或设备凭据。
 mod attempt;
 mod install;
+use super::login_session::{Issuer, Purpose as SessionPurpose, Request, SessionAuthority};
+use crate::security::authentication::session::Session;
 
 use super::{
     Database, Error, Result,
@@ -98,6 +100,22 @@ pub struct Sms<A> {
     pool: Pool,
     target: Arc<Target>,
     catalog: String,
+}
+
+impl<A: SmsAuthority + SessionAuthority> Sms<A> {
+    pub async fn session(
+        &self,
+        request: A::Request,
+        purpose: SessionPurpose,
+    ) -> Result<Option<Session>> {
+        let action = Request::verify(&self.auth, Issuer::Sms, request, purpose)?;
+        let mut lease = self.acquire().await?;
+        let tx = lease.client().transaction().await?;
+        self.check(&tx).await?;
+        let result = action.execute(tx).await?;
+        lease.release();
+        Ok(result)
+    }
 }
 
 impl<A: SmsAuthority> Sms<A> {

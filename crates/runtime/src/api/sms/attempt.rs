@@ -203,11 +203,21 @@ impl<A: SmsAuthority> Sms<A> {
             if count != 1 {
                 return Err(Error::Forbidden);
             }
+            let family = Uuid::new_v4();
+            let generation = Uuid::new_v4();
+            let sql = "INSERT INTO login_session
+                    (verification,attempt,family,generation,expires_at)
+                    SELECT $1,$2,$3,$4,$5::timestamptz WHERE $5>clock_timestamp()";
             let issued = tx
                 .execute(
-                    "INSERT INTO login_session (verification,attempt,generation,expires_at)
-                SELECT $1,$2,$3,$4::timestamptz WHERE $4>clock_timestamp()",
-                    &[&login.verification, &login.attempt, &Uuid::new_v4(), &end],
+                    sql,
+                    &[
+                        &login.verification,
+                        &login.attempt,
+                        &family,
+                        &generation,
+                        &end,
+                    ],
                 )
                 .await?;
             if issued != 1 {

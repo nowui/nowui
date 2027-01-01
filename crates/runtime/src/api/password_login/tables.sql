@@ -44,7 +44,9 @@ CREATE TABLE password_session (
     revision uuid NOT NULL,
     family uuid NOT NULL UNIQUE,
     generation uuid NOT NULL UNIQUE,
-    expires_at timestamptz NOT NULL
+    expires_at timestamptz NOT NULL,
+    active_until timestamptz CHECK(active_until <= expires_at),
+    revoked boolean NOT NULL DEFAULT false
 );
 
 GRANT SELECT ON password_account, password_device, password_attempt, password_session TO {role};
@@ -52,4 +54,5 @@ GRANT UPDATE (generation, memory_kib, passes, salt, verifier, admitted, failures
 GRANT INSERT (device, latest, admitted), UPDATE (latest, admitted, failures) ON password_device TO {role};
 GRANT INSERT (attempt, action, device, proof, account, revision, generation, owner, expires_at),
       UPDATE (decided_at, matched) ON password_attempt TO {role};
-GRANT INSERT ON password_session TO {role};
+GRANT INSERT (attempt, subject, revision, family, generation, expires_at),
+      UPDATE (generation, active_until, revoked) ON password_session TO {role};

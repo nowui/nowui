@@ -1,10 +1,12 @@
 //! 受信宿主在独立空模式内验证口令登录事务。只记录内部会话，不交付设备凭据。
 //! 宿主须为同一认证域共用计算预算，并将停用、换绑、额度和设备撤销与相应行锁协调。
 mod install;
+use super::login_session::{Issuer, Purpose as SessionPurpose, Request, SessionAuthority};
 use super::{
     Database, Error, Result,
     db::{Lease, Target},
 };
+use crate::security::authentication::session::Session;
 use crate::security::{
     self,
     authentication::{
@@ -90,6 +92,22 @@ fn one(count: u64) -> Result<()> {
         Ok(())
     } else {
         Err(Error::Forbidden)
+    }
+}
+
+impl<A: LoginAuthority + SessionAuthority> PasswordLogin<A> {
+    pub async fn session(
+        &self,
+        request: A::Request,
+        purpose: SessionPurpose,
+    ) -> Result<Option<Session>> {
+        let action = Request::verify(&self.auth, Issuer::Password, request, purpose)?;
+        let mut lease = self.acquire().await?;
+        let tx = lease.client().transaction().await?;
+        self.check(&tx).await?;
+        let result = action.execute(tx).await?;
+        lease.release();
+        Ok(result)
     }
 }
 

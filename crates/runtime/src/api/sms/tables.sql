@@ -40,10 +40,15 @@ CREATE TABLE login_attempt (
 CREATE TABLE login_session (
     verification uuid PRIMARY KEY,
     attempt uuid NOT NULL UNIQUE,
+    family uuid NOT NULL UNIQUE,
     generation uuid NOT NULL UNIQUE,
-    expires_at timestamptz NOT NULL
+    expires_at timestamptz NOT NULL,
+    active_until timestamptz CHECK(active_until <= expires_at),
+    revoked boolean NOT NULL DEFAULT false
 );
 GRANT SELECT ON login_binding, login_delivery, login_attempt, login_session TO {role};
 GRANT UPDATE (active, issued_at, requests, admitted, failures) ON login_binding TO {role};
-GRANT INSERT ON login_delivery, login_attempt, login_session TO {role};
+GRANT INSERT ON login_delivery, login_attempt TO {role};
+GRANT INSERT (verification, attempt, family, generation, expires_at),
+      UPDATE (generation, active_until, revoked) ON login_session TO {role};
 GRANT UPDATE (decided_at, matched) ON login_attempt TO {role};

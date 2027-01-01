@@ -120,12 +120,19 @@ impl<A: Authority> BoundAuthentication<A> {
     }
 
     pub(crate) fn validate(&self, operation: Uuid, proof: &VerifiedRequest) -> Result<()> {
+        if !self.approval.anonymous.contains(&operation) {
+            return Err(Error::Rejected);
+        }
+        self.validate_source(operation, proof)
+    }
+
+    /// 核对已绑定的入口与本次请求防护。登录准入和存量会话用途须分别核准。
+    pub(crate) fn validate_source(&self, operation: Uuid, proof: &VerifiedRequest) -> Result<()> {
         let bound = &self.approval;
         let current = self.authority.current(bound.scope.application)?;
         let now = SystemTime::now();
         if &current != bound
             || current.expires_at <= now
-            || !current.anonymous.contains(&operation)
             || proof.operation != operation
             || proof.scope != bound.scope
             || proof.build_id != bound.build_id
