@@ -205,7 +205,15 @@ export interface NavigationSite {
   readonly params: readonly { readonly name: string, readonly span: SourceSpan, readonly valueSpan: SourceSpan }[]
 }
 
+export interface StateSite {
+  readonly owner: SourceSpan
+  readonly span: SourceSpan
+  readonly initialSpan: SourceSpan
+  readonly bindings: readonly SourceSpan[]
+}
+
 export interface ClientFacts {
+  readonly states?: readonly StateSite[]
   readonly pages: readonly PageSite[]
   readonly navigations?: readonly NavigationSite[]
   readonly lists?: readonly ListSite[]

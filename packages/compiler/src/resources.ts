@@ -2,7 +2,8 @@ import { createHash } from "node:crypto"
 import { constants, lstat, open, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import * as ts from "typescript/ast"
-import { IndexKind, isUnionType, TypeFlags, type Project } from "typescript/async"
+import type { Project } from "typescript/async"
+import { checkSpread } from "./components.js"
 import { ApiError, check, location } from "./api/source.js"
 import { document } from "./catalog.js"
 import type { ComponentSite, ResourceFacts, SourceSpan } from "./facts.js"
@@ -129,14 +130,7 @@ async function displayUses(project: Project, components: readonly ComponentSite[
     const slots = name === "Button" ? ["icon"] : name === "Icon" ? ["source"] : ["source", "fallback"]
     for (const attr of component.attributes) {
       if (attr.kind === "spread" && attr.dynamic) {
-        const node = values.get(attr)!
-        const type = await project.checker.getTypeAtLocation(node)
-        for (const part of isUnionType(type) ? await type.getTypes() : [type]) {
-          check(!(part.flags & (TypeFlags.Any | TypeFlags.Unknown | TypeFlags.TypeParameter)) &&
-            !await project.checker.getIndexInfoOfType(part, IndexKind.String) &&
-            !(await project.checker.getPropertiesOfType(part)).some(p => slots.includes(p.name)),
-            node, "无法核实动态展开中的资源来源")
-        }
+        await checkSpread(project, values.get(attr)!, slots, "无法核实动态展开中的资源来源")
       }
       for (const field of attr.kind === "spread" ? attr.properties ?? [] : [attr]) {
         let value = values.get(field)!

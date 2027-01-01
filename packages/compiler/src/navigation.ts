@@ -60,7 +60,8 @@ async function argumentsOf(project: Project, expression: ts.Expression, keys: re
 
 export async function checkNavigations(project: Project, navigation: Set<ts.Node>, references: References,
   owners: Map<ts.Node, PageSite | undefined>, pages: Map<ts.Node, { site: NonNullable<PageSite["route"]> }>) {
-  const results: NavigationSite[] = []
+  const navigations: NavigationSite[] = []
+  const calls = new Set<ts.Node>()
   const uses = new Set<ts.Node>()
   const objects = new Set<Binding>()
   for (const node of navigation) {
@@ -92,7 +93,8 @@ export async function checkNavigations(project: Project, navigation: Set<ts.Node
       }
       if (ts.isFunctionLike(cursor)) deferred = true
     }
-    results.push({ span: location(parent), routeSpan: location(route), target: location(declaration.name),
+    calls.add(parent)
+    navigations.push({ span: location(parent), routeSpan: location(route), target: location(declaration.name),
       ...(owner && { source: owner.declaration }), params })
   }
   for (const object of objects) {
@@ -100,5 +102,5 @@ export async function checkNavigations(project: Project, navigation: Set<ts.Node
       check(uses.has(ref), ref, "导航参数对象有其他未核实的使用，无法确定实际字段")
     }
   }
-  return results
+  return { navigations, calls }
 }
