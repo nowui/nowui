@@ -57,6 +57,10 @@ fn setup() -> Host {
 }
 
 fn manifest(h: &Host, bytes: &[u8]) -> Vec<u8> {
+    manifest_for(h, block(bytes))
+}
+
+fn manifest_for(h: &Host, page: Block<'_>) -> Vec<u8> {
     Manifest {
         version: VERSION,
         target: h.target,
@@ -65,7 +69,7 @@ fn manifest(h: &Host, bytes: &[u8]) -> Vec<u8> {
         theme: "c".repeat(64),
         entry: 1,
         required: h.capabilities,
-        pages: vec![PageEntry::new("/", block(bytes))],
+        pages: vec![PageEntry::new("/", page)],
     }
     .encode()
     .unwrap()
@@ -200,4 +204,5 @@ fn altered_member_instructions_point_to_the_original_reference() {
     }
 }
 
+mod icon;
 mod install;

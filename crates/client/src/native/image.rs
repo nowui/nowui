@@ -15,6 +15,14 @@ pub struct Image<S = String> {
     pub access: ImageAccess<S>,
 }
 
+/// 独立图标仅声明具名原件与辅助含义。固有尺寸不决定布局，方向性不授予着色许可。
+#[derive(Debug, PartialEq, Eq)]
+pub struct Icon<S = String> {
+    pub reference: u32,
+    pub source: ImageMember<S>,
+    pub access: ImageAccess<S>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ImageMember<S = String> {
     pub reference: u32,

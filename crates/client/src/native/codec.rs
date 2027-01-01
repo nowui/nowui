@@ -109,6 +109,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
     w.op(PAGE, page.page)?;
     w.op(CONTENT, page.content)?;
     match &page.body {
+        Body::Icon(icon) => {
+            w.count(1)?;
+            w.icon(icon)?;
+        }
         Body::Image(image) => {
             w.count(1)?;
             w.image(image)?;
@@ -306,6 +310,14 @@ impl<'a> Reader<'a> {
             return Err(self.fail(E::Instruction));
         }
         let (name, depth) = match self.op()? {
+            image::ICON if n == 1 && self.page == 0 && next.is_none() => {
+                self.require(&mut required.icon, cap.icon)?;
+                let icon = self.icon(host.limits)?;
+                if let Some(out) = view {
+                    *out = Some(View::Icon(Box::new(icon)));
+                }
+                (None, 3)
+            }
             image::IMAGE if n == 1 && self.page == 0 && next.is_none() => {
                 self.require(&mut required.image, cap.image)?;
                 let image = self.image(host.limits)?;
@@ -442,7 +454,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// 入口为单页正文、列表、图片、布局、状态，或按钮和唯一目标两页。首屏通过仍不得提前激活。
+/// 入口为单页正文、列表、图片、图标、布局、状态，或按钮和唯一目标两页。首屏通过仍不得提前激活。
 pub fn verify(host: &Host, target: Target, blocks: &[Block<'_>]) -> Result<Verified> {
     inspect(host, target, blocks, None).map(|(stats, _)| stats)
 }
