@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createHash } from "node:crypto"
 import { clientArtifact, clientInput, clientPlan } from "../dist/artifact.js"
-import { locateNativeFailure, nativeListFailure } from "../dist/native.js"
+import { locateNativeFailure, nativeImageFailure, nativeListFailure } from "../dist/native.js"
 import { imageGenerated } from "../dist/image-generated.js"
 import { listGenerated } from "../dist/list-generated.js"
 import { locateGenerated } from "../dist/generated.js"
@@ -522,6 +522,60 @@ function imageFixture(filename = "a.png", bytes = Buffer.of(1), target = "web", 
   const files = { input, plan: encode(plan), originals: new Map([[file, bytes]]) }
   return { files, basis, graph, facts, plan, file, encode, hash, entries, spec }
 }
+
+test("原生单图逐槽核同文件的两份成员批准，撤权后停止取件和交付", () => {
+  const bytes = Buffer.from("<svg/>")
+  const { files, basis, graph, spec, file, hash, encode, entries, plan } = imageFixture("a.svg", bytes)
+  const [source, fallback] = entries.map(({ name, sha256, width, height, directional }) =>
+    ({ name, file, sha256, width, height, directional }))
+  const { page, body } = plan.document, { sdk, theme } = plan.origin
+  const target = "linux", signal = new AbortController().signal
+  const approval = { target, generation: 1, buildId: basis.buildId, archiveSha256: "a".repeat(64), source, fallback }
+  const host = { target, signal, generation: 1, archiveSha256: approval.archiveSha256, source: bytes, fallback: bytes }
+  const required = { content: true, text: false, button: false, disabled: false, loading: false,
+    navigate: false, parameter: false, image: true }
+  const sites = [["page", page.declaration], ["content", body.tagSpan], ["image", spec.tagSpan],
+    ["source", spec.source.span], ["fallback", spec.fallback.span], ["width", spec.width.valueSpan],
+    ["height", spec.height.valueSpan], ["decorative", spec.decorative]].map(([kind, span]) => ({ kind, span }))
+  const failure = { page: 0, reference: 4, reason: "Encoding" }
+  function open(material = host, grant = approval) {
+    const manifest = encode({ version: 1, target, buildId: basis.buildId, sdkAbi: sdk.abi, theme: theme.digest,
+      entry: 1, required, pages: [{ route: "/", bytes: 210, sha256: "b".repeat(64), references: sites.map((_, i) => i + 1) }] })
+    const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages: [sites] })
+    const ticket = { ...basis, target, signal, approval: grant, manifestSha256, sourceMapSha256: hash(sourceMap) }
+    const data = { plan: files.plan, input: files.input, manifest, sourceMap, host: material }
+    return nativeImageFailure(graph, data, () => active ? ticket : undefined)
+  }
+  let active = true
+  const locate = open()
+  for (const [i, kind] of ["source", "fallback"].entries()) {
+    const { declaration, span, widthSpan, heightSpan, directionalSpan } = entries[i]
+    assert.deepEqual(locate({ ...failure, reference: 4 + i }), { scope: "site", reason: "Encoding", direct: true,
+      kind, span: spec[kind].span, memberSpan: spec[kind].memberSpan, declaration, catalogSpan: span,
+      widthSpan, heightSpan, directionalSpan })
+  }
+  assert.deepEqual(locate({ page: 0, reason: "Installation" }), { scope: "unknown", reason: "Installation" })
+  assert.equal(open(host, { ...approval, target: "windows" })(failure), undefined)
+  assert.equal(open({ ...host, generation: 2 })(failure), undefined)
+  assert.equal(open({ ...host, fallback: Buffer.from("x") })(failure), undefined)
+  sites.splice(3, 2, sites[4], sites[3])
+  assert.equal(open()(failure), undefined)
+  sites.splice(3, 2, sites[4], sites[3])
+  let reads = 0
+  const interrupted = { ...host, get source() { reads++; active = false; return bytes }, get fallback() { reads++; return bytes } }
+  assert.equal(open(interrupted, { ...approval, fallback: source })(failure), undefined)
+  assert.equal(reads, 0)
+  required.image = false
+  assert.equal(open(interrupted)(failure), undefined)
+  assert.equal(reads, 0)
+  required.image = true
+  const old = open(interrupted)
+  assert.equal(old(failure), undefined)
+  assert.equal(reads, 1)
+  active = true
+  assert.equal(old(failure), undefined)
+  assert.equal(open()(failure).kind, "source")
+})
 
 test("单图按资源目录与原属性核对同文件的两次使用，普通页块不能只交容器", () => {
   const { graph, basis, files, entries, encode, hash, file, plan, facts } = imageFixture()

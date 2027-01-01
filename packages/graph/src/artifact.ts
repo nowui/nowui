@@ -28,9 +28,11 @@ export function read(bytes: Uint8Array) {
   return data
 }
 
+export type ArtifactCheck = { signal: AbortSignal; active: () => boolean }
+
 // 受信宿主仅在原批准与实际安装代次仍有效时返回同一份基准。重授须重新绑定。
 export function bindArtifact<B extends { signal: AbortSignal }, A extends unknown[], R>(current: () => B | undefined,
-  inspect: (basis: Omit<B, "signal">, signal: AbortSignal, ...args: A) => R) {
+  inspect: (basis: Omit<B, "signal">, check: ArtifactCheck, ...args: A) => R) {
   try {
     const original = current()
     if (!original || !(original.signal instanceof AbortSignal) || original.signal.aborted) return
@@ -45,7 +47,7 @@ export function bindArtifact<B extends { signal: AbortSignal }, A extends unknow
     return (...args: A) => {
       try {
         if (active()) {
-          const result = inspect(basis, signal, ...args)
+          const result = inspect(basis, { signal, active }, ...args)
           if (active()) return result
         }
       } catch {
@@ -118,7 +120,8 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
 
 // 带宿主的生成物还要逐字核前端原件，再核计划中对应的单页内容。
 export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "sourceMapSha256"> & { target: "web" | "app" },
-  files: { plan: Uint8Array; input: Uint8Array; originals?: ReadonlyMap<string, Uint8Array> }) {
+  files: { plan: Uint8Array; input: Uint8Array; originals?: ReadonlyMap<string, Uint8Array> |
+    ((image: Record<string, unknown>) => ReadonlyMap<string, Uint8Array>) }) {
   const web = basis.target === "web"
   const artifact = clientPlan(graph, basis, web, files.plan)
   const { plan, origin } = artifact
@@ -139,9 +142,10 @@ export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "source
       hash(JSON.stringify([catalog, declaration])) === resources.digest)
     const binding = hash(JSON.stringify([record(origin.application).id, record(origin.sdk).abi, origin.sources, image]))
     imageSource = { catalog, declaration, binding }
+    const originals = typeof files.originals === "function" ? files.originals(image) : files.originals
     const entries = record(JSON.parse(catalog))
     for (const entry of list(resources.entries).map(record)) {
-      const file = text(entry.file), bytes = files.originals?.get(file)
+      const file = text(entry.file), bytes = originals?.get(file)
       check(file === "src/resources/" + text(record(entries[text(entry.name)]).file) &&
         bytes && bytes.byteLength === entry.byteLength && hash(bytes) === entry.sha256)
     }

@@ -112,7 +112,7 @@ function listSites(artifact: ReturnType<typeof clientInput>, web: boolean) {
 // 两端都要求当前批准。浏览器静态展开没有行窗口，微信另核同一次宿主接线。
 export function listGenerated(graph: SourceGraph, files: Files,
   current: () => (SourceBasis & { target: "browser" | "wechat"; signal: AbortSignal }) | undefined) {
-  return bindArtifact(current, (basis, signal, query: GeneratedQuery) => {
+  return bindArtifact(current, (basis, { signal }, query: GeneratedQuery) => {
     const { host, sourceMap, generated } = files
     const web = basis.target === "browser"
     check(hash(sourceMap) === basis.sourceMapSha256)

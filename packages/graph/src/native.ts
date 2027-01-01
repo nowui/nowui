@@ -4,6 +4,7 @@ import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
 import { count, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
+import { imageInput, type ImageApproval, type ImageFiles } from "./image-generated.js"
 import { listSources } from "./list-generated.js"
 
 type Target = "macOS" | "windows" | "linux" | "iOS" | "android" | "harmonyOS"
@@ -53,31 +54,72 @@ function sites(page: Record<string, unknown>, body: Record<string, unknown>) {
   return rows
 }
 
+function checkedManifest(basis: Snapshot, bytes: Uint8Array) {
+  check(hash(bytes) === basis.manifestSha256)
+  const manifest = read(bytes)
+  check((desktop(basis.target) || ["iOS", "android", "harmonyOS"].includes(basis.target)) &&
+    manifest.target === basis.target && manifest.version === 1 && manifest.entry === 1 &&
+    manifest.buildId === basis.buildId)
+  return manifest
+}
+
 /** 受信宿主将同一次拒绝与已独立核验的安装、产物及源码快照一起传入。
  * 不读取页块、执行编译或判断批准。编写修订与前端原件摘要是两种身份。 */
 export function locateNativeFailure(graph: SourceGraph, basis: Snapshot, files: Files, failure: Failure) {
-  return locate(clientArtifact(graph, basis, desktop(basis.target), files), basis, files.manifest, failure)
+  const manifest = checkedManifest(basis, files.manifest)
+  return locate(clientArtifact(graph, basis, desktop(basis.target), files), basis, manifest, failure)
 }
 
 // 列表另核本次输入和有效安装。引用只定位已核页块的源码，不是行键或显示记录。
 export function nativeListFailure(graph: SourceGraph, files: Files & { input: Uint8Array },
   current: () => (Snapshot & { signal: AbortSignal }) | undefined) {
-  return bindArtifact(current, (basis, _signal, failure: Failure) => {
+  return bindArtifact(current, (basis, _guard, failure: Failure) => {
+    const manifest = checkedManifest(basis, files.manifest)
     check(hash(files.sourceMap) === basis.sourceMapSha256)
     const target = desktop(basis.target) ? "web" : "app"
     const input = clientInput(graph, { ...basis, target }, files)
-    return locate({ ...input, map: read(files.sourceMap) }, basis, files.manifest, failure, listSources(input))
+    return locate({ ...input, map: read(files.sourceMap) }, basis, manifest, failure, { list: listSources(input) })
   })
 }
 
-function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, bytes: Uint8Array,
-  failure: Failure, collection?: ReturnType<typeof listSources>) {
-  check(hash(bytes) === basis.manifestSha256)
-  const manifest = read(bytes), web = desktop(basis.target)
+// 只有受信宿主确认目标能力、归档、当前作用域与原件许可时才提供票据。
+// 页块所需能力和拒绝原因都不能证明安装、解码或回退已发生。
+export function nativeImageFailure(graph: SourceGraph, files: Files & ImageFiles & { host: { target: Target } },
+  current: () => (Snapshot & { signal: AbortSignal; approval: ImageApproval<Target> }) | undefined) {
+  return bindArtifact(current, (basis, guard, failure: Failure) => {
+    const manifest = checkedManifest(basis, files.manifest)
+    check(files.host.target === basis.target && isDeepStrictEqual(manifest.required,
+      { content: true, text: false, button: false, disabled: false, loading: false,
+        navigate: false, parameter: false, image: true }))
+    const { input, image } = imageInput(graph, files, basis, guard, desktop(basis.target))
+    return locate({ ...input, map: read(files.sourceMap) }, basis, manifest, failure, { image })
+  })
+}
+
+function imageRows(image: Record<string, unknown>): Site[] {
+  const rows = [{ kind: "image", span: location(image.tagSpan) }]
+  for (const kind of ["source", "fallback", "width", "height"]) {
+    if (kind === "fallback" && image.fallback === undefined) continue
+    const item = record(image[kind]), size = kind === "width" || kind === "height"
+    if (size) check(count(item.value) > 0)
+    rows.push({ kind, span: location(size ? item.valueSpan : item.span) })
+  }
+  if (image.decorative !== undefined) rows.push({ kind: "decorative", span: location(image.decorative) })
+  else {
+    const label = record(image.accessibilityLabel)
+    text(label.value)
+    rows.push({ kind: "accessibilityLabel", span: location(label.valueSpan) })
+  }
+  return rows
+}
+
+function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, manifest: Record<string, unknown>,
+  failure: Failure, special?: { list: ReturnType<typeof listSources> } | { image: Record<string, unknown> }) {
+  const collection = special && "list" in special ? special.list : undefined
+  const image = special && "image" in special ? special.image : undefined
+  const web = desktop(basis.target)
   const { plan, origin, map, bindings, checkSpan } = artifact
-  check((web || ["iOS", "android", "harmonyOS"].includes(basis.target)) && manifest.target === basis.target &&
-    manifest.version === 1 && manifest.entry === 1 && map.manifestSha256 === basis.manifestSha256 &&
-    manifest.buildId === basis.buildId && manifest.sdkAbi === record(origin.sdk).abi &&
+  check(map.manifestSha256 === basis.manifestSha256 && manifest.sdkAbi === record(origin.sdk).abi &&
     manifest.theme === record(origin.theme).digest)
   const pages = web ? [plan.document, plan.destination] : [plan.root, plan.pushTarget]
   if (pages[1] === undefined) pages.pop()
@@ -91,9 +133,13 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, by
     const state = body.state === undefined ? undefined : stateSources(artifact, source, body)
     const rows = sites(source, body)
     let firstRow
-    if (collection) {
+    if (special) {
       const size = count(entry.bytes)
       check(size > 0 && size <= 65536 && /^[0-9a-f]{64}$/u.test(text(entry.sha256)))
+    }
+    if (image) {
+      rows.push(...imageRows(image))
+    } else if (collection) {
       check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: false, disabled: false,
         loading: false, navigate: false, parameter: false, list: true }))
       firstRow = rows.push(collection.tag)
@@ -104,7 +150,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, by
       rows.push(state.init, state.initial, state.read, state.tag, state.caption, state.event, state.write, state.value)
     } else if (manifest.required !== undefined) {
       const required = record(manifest.required)
-      check(required.state === undefined && required.list === undefined)
+      check(required.state === undefined && required.list === undefined && required.image === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
     const refs = list(entry.references)
@@ -121,6 +167,15 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, by
   const indexInPage = page.refs.indexOf(count(failure.reference))
   const site = page.rows[indexInPage]
   check(site)
+  if (image && (site.kind === "source" || site.kind === "fallback")) {
+    const use = record(image[site.kind])
+    const hits = bindings(site.span).filter(b => b.kind === "clientResourceUse" && b.attribute === site.kind)
+    const hit = hits[0]
+    check(hits.length === 1 && hit?.kind === "clientResourceUse")
+    const { declaration, span, widthSpan, heightSpan, directionalSpan } = hit.resource
+    return { scope: "site" as const, reason, ...site, direct: true, memberSpan: location(use.memberSpan),
+      declaration, catalogSpan: span, widthSpan, heightSpan, directionalSpan }
+  }
   if (collection && site.kind === "listRow") {
     // 整行只在 IR 保留。各行共用读取表达式，属性声明和两个值的位置均取本行。
     check(page.firstRow !== undefined)
@@ -147,6 +202,8 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, by
       case "navigation": case "argument": return b.kind === "clientNavigation"
       default: {
         if (b.kind !== "clientComponent" || b.component.origin.kind !== "sdk") return false
+        if (image && site.kind !== "content") return b.component.name === "Image" &&
+          isDeepStrictEqual(b.component.span, image.span)
         if (site.kind === "disabled" || site.kind === "loading") {
           return b.component.name === "Button" && b.component.attributes.some(a =>
             (a.kind === "property" ? [a] : a.properties ?? []).some(p =>
