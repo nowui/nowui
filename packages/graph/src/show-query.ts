@@ -15,10 +15,14 @@ type Session = Readonly<{
 export type CurrentShowQuery = () => Session | undefined
 
 // 最后逐项核对期间不再执行宿主代码，避免后一项的读取撤销已核过的前项。
-function data(value: object) {
-  return !types.isProxy(value) && Object.getPrototypeOf(value) === Object.prototype &&
-    Reflect.ownKeys(value).every(key => typeof key === "string" &&
-      "value" in Object.getOwnPropertyDescriptor(value, key)!)
+function data(value: object, deep = false): boolean {
+  if (types.isProxy(value) || Object.getPrototypeOf(value) !==
+    (deep && Array.isArray(value) ? Array.prototype : Object.prototype)) return false
+  return Reflect.ownKeys(value).every(key => {
+    const field = Object.getOwnPropertyDescriptor(value, key)!
+    if (typeof key !== "string" || !("value" in field)) return false
+    return !deep || field.value === null || typeof field.value !== "object" || data(field.value, true)
+  })
 }
 
 function selection(grant: Grant) {
@@ -41,18 +45,28 @@ function selection(grant: Grant) {
 export function bindShowQuery(current: CurrentShowQuery, bind: (current: CurrentShow) => ReturnType<typeof showBatch>) {
   try {
     const session = current()
-    if (!session || session.purpose !== "showGenerated") return
+    if (!session || !data(session) || session.purpose !== "showGenerated") return
     const { reader, scope, snapshot } = session
     if (!reader || typeof reader !== "object" || !(scope instanceof Map) || scope.size > maxRoots) return
+    if (!data(snapshot)) return
     const { signal, ...original } = snapshot
-    if (!(signal instanceof AbortSignal) || signal.aborted) return
+    if (!data(original, true) || types.isProxy(signal) || !(signal instanceof AbortSignal)) return
+    AbortSignal.prototype.throwIfAborted.call(signal)
     const basis = structuredClone(original)
     let valid = true
-    const active = () => {
+    const active = (deliver = false) => {
       try {
-        valid = valid && !signal.aborted && current() === session && session.reader === reader &&
-          session.purpose === "showGenerated" && session.scope === scope && session.snapshot === snapshot &&
-          snapshot.signal === signal && !signal.aborted
+        if (!valid) return false
+        AbortSignal.prototype.throwIfAborted.call(signal)
+        valid = current() === session && data(session) && session.reader === reader &&
+          session.purpose === "showGenerated" && session.scope === scope &&
+          session.snapshot === snapshot && data(snapshot) && snapshot.signal === signal
+        // 末次宿主回调可能原地换版。深比较会读取嵌套属性，先核清单和安装也全是数据。
+        if (valid && deliver) {
+          const { signal: _, ...now } = snapshot
+          valid = data(now, true) && isDeepStrictEqual(now, basis)
+        }
+        AbortSignal.prototype.throwIfAborted.call(signal)
       } catch {
         valid = false
       }
@@ -98,15 +112,7 @@ export function bindShowQuery(current: CurrentShowQuery, bind: (current: Current
         if (query) return queries.push(query) - 1
       })
       const found = queries.length ? read?.(queries) : undefined
-      if (!active()) return
-      // 最后一次 current 也可能原地切换构建或安装，不能只比对快照对象身份。
-      try {
-        const { signal: live, ...now } = snapshot
-        valid = live === signal && isDeepStrictEqual(now, basis) && !signal.aborted
-      } catch {
-        valid = false
-      }
-      if (!valid) return
+      if (!active(true)) return
       return { results: refs.map((ref, i) => {
         const index = indexes[i]
         if (index === undefined || !approved(ref)) return { kind: "denied" as const }
