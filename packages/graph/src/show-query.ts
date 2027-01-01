@@ -1,4 +1,5 @@
 import { isDeepStrictEqual, types } from "node:util"
+import { artifactBasis, artifactData } from "./artifact.js"
 import { count, location, only, record, text } from "./evidence.js"
 import type { GeneratedQuery } from "./generated.js"
 import { maxRoots, spanKey } from "./locations.js"
@@ -14,24 +15,13 @@ type Session = Readonly<{
 }>
 export type CurrentShowQuery = () => Session | undefined
 
-// 最后逐项核对期间不再执行宿主代码，避免后一项的读取撤销已核过的前项。
-function data(value: object, deep = false): boolean {
-  if (types.isProxy(value) || Object.getPrototypeOf(value) !==
-    (deep && Array.isArray(value) ? Array.prototype : Object.prototype)) return false
-  return Reflect.ownKeys(value).every(key => {
-    const field = Object.getOwnPropertyDescriptor(value, key)!
-    if (typeof key !== "string" || !("value" in field)) return false
-    return !deep || field.value === null || typeof field.value !== "object" || data(field.value, true)
-  })
-}
-
 function selection(grant: Grant) {
-  if (!data(grant)) return
+  if (!artifactData(grant)) return
   const { query, signal } = grant
-  if (!data(query) || types.isProxy(signal) || !(signal instanceof AbortSignal)) return
+  if (!artifactData(query) || types.isProxy(signal) || !(signal instanceof AbortSignal)) return
   AbortSignal.prototype.throwIfAborted.call(signal)
   if ("span" in query) {
-    if (!data(query.span)) return
+    if (!artifactData(query.span)) return
     only(record(query), ["span"])
     only(record(query.span), ["file", "start", "end"])
     spanKey(query.span)
@@ -45,27 +35,21 @@ function selection(grant: Grant) {
 export function bindShowQuery(current: CurrentShowQuery, bind: (current: CurrentShow) => ReturnType<typeof showBatch>) {
   try {
     const session = current()
-    if (!session || !data(session) || session.purpose !== "showGenerated") return
+    if (!session || !artifactData(session) || session.purpose !== "showGenerated") return
     const { reader, scope, snapshot } = session
     if (!reader || typeof reader !== "object" || !(scope instanceof Map) || scope.size > maxRoots) return
-    if (!data(snapshot)) return
-    const { signal, ...original } = snapshot
-    if (!data(original, true) || types.isProxy(signal) || !(signal instanceof AbortSignal)) return
-    AbortSignal.prototype.throwIfAborted.call(signal)
+    const { signal, basis: original } = artifactBasis(snapshot)
     const basis = structuredClone(original)
     let valid = true
     const active = (deliver = false) => {
       try {
         if (!valid) return false
         AbortSignal.prototype.throwIfAborted.call(signal)
-        valid = current() === session && data(session) && session.reader === reader &&
+        valid = current() === session && artifactData(session) && session.reader === reader &&
           session.purpose === "showGenerated" && session.scope === scope &&
-          session.snapshot === snapshot && data(snapshot) && snapshot.signal === signal
-        // 末次宿主回调可能原地换版。深比较会读取嵌套属性，先核清单和安装也全是数据。
-        if (valid && deliver) {
-          const { signal: _, ...now } = snapshot
-          valid = data(now, true) && isDeepStrictEqual(now, basis)
-        }
+          session.snapshot === snapshot && artifactData(snapshot) && snapshot.signal === signal
+        // 最后一次宿主回调也可能原地切换构建或安装。
+        if (valid && deliver) valid = isDeepStrictEqual(artifactBasis(snapshot).basis, basis)
         AbortSignal.prototype.throwIfAborted.call(signal)
       } catch {
         valid = false

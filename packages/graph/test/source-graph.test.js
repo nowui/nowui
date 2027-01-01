@@ -2108,6 +2108,30 @@ test("首显批查交付时只读静态授权字段，最后一次宿主复核�
   }
 })
 
+test("首显单项在宿主返回后不调用快照或嵌套清单上的访问器", () => {
+  for (const property of ["signal", "length", "declarationSha256"]) {
+    const { graph, api, call, current, data } = generatedShowFixture()
+    let live = current, changed = false, accessed = false
+    const files = { ...data, get generated() {
+      changed = true
+      return data.generated
+    } }
+    const read = showGenerated(graph, api, files, () => {
+      if (changed) {
+        const target = property === "signal" ? current :
+          property === "length" ? current.sources[0] : current.installation
+        const value = target[property]
+        Object.defineProperty(target, property, { get() { accessed = true; live = undefined; return value } })
+      }
+      return live
+    })
+    assert.equal(read({ span: call.span }), undefined)
+    assert.equal(changed, true)
+    assert.equal(accessed, false)
+    assert.equal(read({ span: call.span }), undefined)
+  }
+})
+
 test("首显生成位置只认同一宿主、安装和模板，普通入口不得复用", () => {
   const { graph, api, files, call, projection, show, hash, encode, host, sites, path, current, data } = generatedShowFixture()
   const { sourceMap, generated } = data
