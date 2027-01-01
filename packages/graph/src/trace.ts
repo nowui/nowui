@@ -239,9 +239,13 @@ function checkCollection(max: number, outcome: string, observed: ReturnType<type
   if (resultCount !== null && rowCount !== Math.max(1, resultCount)) return gap("result-count-mismatch")
 }
 
+// 与运行时 Grant::keys 限制一致，缓存回源也绑定同一份完整授权键集。
+export const maxAllowedKeys = 4096
+type BoundedRead = NonNullable<ReturnType<typeof operation>["bounded"]>
+
 // 键集按原始键数计输入，缺失和重复都可能减少交付行数。不能据此反推哪些键命中。
 function checkBoundedRead(
-  { bound, resultMaxItems }: NonNullable<ReturnType<typeof operation>["bounded"]>,
+  { bound, resultMaxItems }: BoundedRead,
   outcome: string, inputCount: number, sqlCount: number, resultCount: number | null, loaded?: number,
 ) {
   if (outcome !== "read" && resultCount !== null) return gap("result-count-mismatch")
@@ -256,6 +260,25 @@ function checkBoundedRead(
   if (resultCount !== null && (resultCount > max || resultMaxItems !== null && resultCount > resultMaxItems)) {
     return gap("result-count-mismatch")
   }
+}
+
+// Read::prepare 为每个输出名绑定一个标量，另绑定范围数组和键（或 limit）。
+// 唯一键的判空不占槽。实返行数同时约束去重后的请求数和授权键数，不能还原两者各自的确数。
+function checkBoundedStatement({ bound }: BoundedRead, uses: ApiUse[], observed: ReturnType<typeof statement>,
+  inputCount: number, resultCount: number | null) {
+  const { rowCount, parameterCount, bindingElementCount, columns } = observed
+  const max = bound.kind === "limit" ? bound.limit : inputCount
+  if (rowCount !== null && rowCount > max) return gap("row-count-mismatch")
+  if (parameterCount === null && bindingElementCount === null) return
+  const width = bound.kind === "uniqueOne" || bound.kind === "uniqueSet"
+    ? uses.filter(u => u.role === "filter" && u.operator !== "isNull").length : 1
+  if (parameterCount !== null && parameterCount !== columns.length + width + 1) return gap("bounded-binding-mismatch")
+  if (bindingElementCount === null) return
+  // 都未观测时只取下界，不填充任何记录。
+  const minRows = rowCount ?? resultCount ?? 0
+  const minKeys = bound.kind === "keySet" || bound.kind === "uniqueSet" ? Math.max(1, minRows) : 1
+  if (bindingElementCount < columns.length + width * minKeys + minRows ||
+    bindingElementCount > columns.length + width * inputCount + maxAllowedKeys) return gap("bounded-binding-mismatch")
 }
 
 // 核验发生在所有写入命中之后、确认提交之前。响应字节可能来自错误页，不能单独证明交付。
@@ -510,10 +533,10 @@ function inspectExecution(target: ReturnType<typeof operation>, buildId: string,
   if (bounded) {
     const error = checkBoundedRead(bounded, outcome, inputCount, sqlCount, resultCount, cache?.loaded)
     if (error) return error
-    if ((bounded.bound.kind === "uniqueSet" || bounded.onMissing) &&
-      driverCallCount !== null && driverCallCount !== sqlCount) {
-      return gap("driver-count-mismatch")
-    }
+    // 只在 fetch_bounded 路径，每次登记语句紧接一次驱动调用，未进入提交确认。
+    if (driverCallCount !== null && driverCallCount !== sqlCount) return gap("driver-count-mismatch")
+    if (protectionCheckCount) return gap("protection-count-mismatch")
+    if (groupCount !== null) return gap("group-count-mismatch")
   } else if (query && outcome === "read" && (inputCount !== 1 || sqlCount !== 1 && !(grouped && sqlCount === 3))) {
     return { ...gap("incomplete-read"), sqlCount }
   }
@@ -560,11 +583,10 @@ function inspectExecution(target: ReturnType<typeof operation>, buildId: string,
       }
       // 有界列表和分组合计没有额外预读行。只在两项都有实测值时比对。
       if (aggregate && observed.rowCount !== null && observed.rowCount > aggregate.limit) return gap("row-count-mismatch")
-      // 每个原始键至多匹配一行。即使交付条数缺失，驱动返回的行数也不能超过输入上限。
-      const kind = bounded?.bound.kind
-      if ((kind === "one" || kind === "uniqueOne" || kind === "uniqueSet") &&
-        outcome === "read" && observed.rowCount !== null && observed.rowCount > inputCount) {
-        return gap("row-count-mismatch")
+      // 缓存读取按实际回源键另核，不能把命中和共享所得行计入该语句。
+      if (bounded && !cache) {
+        const error = checkBoundedStatement(bounded, target.uses, observed, inputCount, resultCount)
+        if (error) return error
       }
       if ((bounded || aggregate) && outcome === "read" && resultCount !== null && observed.rowCount !== null &&
         (cache?.loadedRows ?? resultCount) !== observed.rowCount) return gap("result-count-mismatch")
