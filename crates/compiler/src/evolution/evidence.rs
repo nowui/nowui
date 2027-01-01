@@ -55,6 +55,7 @@ struct Verification {
 struct Protection {
     model_id: String,
     table: String,
+    #[serde(deserialize_with = "field_columns")]
     fields: BTreeMap<String, String>,
     unique: Option<Vec<Vec<String>>>,
     partial_unique: Option<Vec<PartialUnique>>,
@@ -64,6 +65,38 @@ struct Protection {
     new_writes_protected: bool,
     existing_rows_validated: bool,
     differences: Vec<String>,
+}
+
+// 默认的映射解析会用最后一项覆盖前面的同名项，导致核验结论依赖报告顺序。
+fn field_columns<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    struct Columns;
+
+    impl<'de> serde::de::Visitor<'de> for Columns {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("从字段永久身份到物理列名的唯一映射")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut columns = BTreeMap::new();
+            while let Some((id, column)) = map.next_entry()? {
+                if columns.insert(id, column).is_some() {
+                    return Err(serde::de::Error::custom(
+                        "核验报告的 fields 中有重复字段身份",
+                    ));
+                }
+            }
+            Ok(columns)
+        }
+    }
+
+    deserializer.deserialize_map(Columns)
 }
 
 fn matches_groups(groups: &[KeyGroup], confirmed: &[Vec<String>]) -> bool {
@@ -251,5 +284,24 @@ impl Evidence {
             snapshot: report.map(|r| r.snapshot.as_str()),
             index_differences,
         }
+    }
+}
+
+#[test]
+fn verification_requires_one_column_per_field_identity() {
+    fn parse(fields: &str) -> Result<Protection, serde_json::Error> {
+        serde_json::from_str(&format!(
+            r#"{{"modelId":"m","table":"t","fields":{{{fields}}},
+              "newWritesProtected":true,"existingRowsValidated":true,"differences":[]}}"#
+        ))
+    }
+
+    assert_eq!(parse(r#""a":"x","b":"y""#).unwrap().fields.len(), 2);
+    for fields in [
+        r#""a":"x","a":"y""#,
+        r#""a":"y","a":"x""#,
+        r#""a":"x","\u0061":"x""#,
+    ] {
+        assert!(parse(fields).is_err());
     }
 }
