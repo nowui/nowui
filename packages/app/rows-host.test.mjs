@@ -141,6 +141,34 @@ test("跨挂载等原票排空，迟到回调不能确认新块，整版重同�
   assert(!next.action(first.row)())
 })
 
+test("同文换位不重写正文，行点击与整组提交仍须等新绑定确认", async () => {
+  const rows = rowWindow(2), writes = []
+  const order = (...keys) => assert(rows.begin()(keys.map(key => ({ key, revision: 1n }))))
+  order("a", "b")
+  for (const row of rows.bindings()) assert(rows.update(row, Object.freeze({ text: "同文" })))
+  const target = { setData(patch, ack) { writes.push(patch); ack() } }
+  const slot = mountRows(target, rows, 64, new AbortController().signal, {
+    ready: page => page, cover: page => page, ack: ticket => ticket,
+    bind: frame => frame, drained: assert.fail, report: assert.fail
+  }, "text")
+  await slot.sync().done
+  const [a, b] = rows.bindings()
+  const click = slot.action(a), submit = slot.action(a, b)
+  assert(click() && submit())
+  order("b", "a")
+  const [nextB, nextA] = rows.bindings()
+  const early = slot.action(nextB, nextA)
+  assert(!click() && !submit() && !early())
+  await slot.sync().done
+  assert.equal(slot.revision(), 2)
+  assert.deepEqual(writes, [{ "rows[0].text": "同文", "rows[1].text": "同文" }])
+  assert.equal(nextB.identity, b.identity)
+  assert.equal(nextA.identity, a.identity)
+  assert(!click() && !submit() && !early() && !slot.action(a, nextB)())
+  assert(slot.action(nextB)() && slot.action(nextB, nextA)())
+  slot.close()
+})
+
 test("回调缺原票时停写，遮蔽未确认不能转交相同物理目标", async () => {
   const { attach, writes, errors } = sample()
   const first = attach("a")
