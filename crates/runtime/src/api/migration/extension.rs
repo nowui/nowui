@@ -14,7 +14,7 @@ impl Api {
         model_id: &str,
         field_id: &str,
     ) -> Result<Report> {
-        let (locked, next) = self.deployment_target(tx, before, next_plan).await?;
+        let (locked, next) = self.deployment_target(tx, before, next_plan, false).await?;
         if self.plan.operations != next.plan.operations {
             return Err(Error::Plan);
         }

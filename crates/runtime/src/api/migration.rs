@@ -7,11 +7,13 @@ use serde_json::Value;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 mod extension;
+mod index;
 
 pub struct MigrationOwner<'a> {
     api: &'a Api,
     client: Client,
     owner: String,
+    index_step: index::Step,
 }
 
 // 仅在本次持锁核验成功后生成。绝不把事务凭据或基线目录写入对外报告。
@@ -58,7 +60,11 @@ impl Api {
         if self.plan.models.iter().any(|m| {
             matches!(
                 m.table.as_str(),
-                "__nowui_build" | "__nowui_migrations" | "__nowui_backfill" | collection::TABLE
+                "__nowui_build"
+                    | "__nowui_migrations"
+                    | "__nowui_backfill"
+                    | "__nowui_index_step"
+                    | collection::TABLE
             )
         }) {
             return Err(Error::Plan);
@@ -81,6 +87,7 @@ impl Api {
             api: self,
             client,
             owner: owner.user().to_owned(),
+            index_step: index::Step::Idle,
         })
     }
 }
@@ -241,7 +248,7 @@ impl Api {
         before: &Report,
         next_plan: &ApiPlan,
     ) -> Result<Report> {
-        let (locked, next) = self.deployment_target(tx, before, next_plan).await?;
+        let (locked, next) = self.deployment_target(tx, before, next_plan, false).await?;
         let expected =
             expected_objects(locked.objects.clone(), &self.plan.models, &next.plan.models)?;
         if next.deployment_catalog(tx).await? != expected {
@@ -255,13 +262,14 @@ impl Api {
         tx: &Transaction<'_>,
         before: &'a Report,
         next_plan: &ApiPlan,
+        adding_index: bool,
     ) -> Result<(&'a Locked, Api)> {
         let locked = before.locked.as_ref().ok_or(Error::Protection)?;
         if self.collection_version.is_some()
             || !self.delete_locks.is_empty()
             || before.build_id != self.plan.build_id
             || before.target_digest() != self.target.observed()?
-            || before.index_cost_changed()
+            || before.index_cost_changed() != adding_index
             || self.plan.build_id == next_plan.build_id
             || self.plan.assembly.project.id != next_plan.assembly.project.id
             || self.plan.assembly.application.id != next_plan.assembly.application.id
