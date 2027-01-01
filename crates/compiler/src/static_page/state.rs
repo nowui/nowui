@@ -198,3 +198,133 @@ pub(super) fn wechat(s: &StringState, b: &StateButton, files: &mut Vec<File>) {
 })"#);
     files.extend([wxml, js]);
 }
+
+// 原生输入只在挂载时取空初值。用户草稿的唯一消费者是正文，不能把迟到的
+// 回显写回编辑器，也不从 input 事件推断选词已确认或触发表单提交。
+pub(super) fn wechat_editor(s: &StringState, input: &StateInput, files: &mut Vec<File>) {
+    files.push(File::new("app.json", r#"{"pages":["pages/home/index"]}"#));
+    files.push(File::new("pages/home/index.json", "{}"));
+    let mut view = File::new("pages/home/index.wxml", r#"<view class="root"><"#);
+    view.mark("input", &input.tag_span, "input");
+    view.contents
+        .push_str(r#" type="text" maxlength="{{-1}}" value="{{"#);
+    view.mark("read", &input.read_span, "initial");
+    view.contents
+        .push_str(r#"}}" aria-label="{{label}}" bindinput=""#);
+    view.mark("event", &input.handler_span, "change");
+    view.contents.push_str(r#""/><text class="leaf">{{"#);
+    view.mark("read", &s.text.expression_span, "value");
+    view.contents.push_str("}}</text></view>");
+
+    let mut js = File::new("pages/home/index.js", "const pages = new WeakMap()\nconst ");
+    js.mark("state", &s.span, "initial");
+    js.contents.push_str(" = ");
+    js.mark("initial", &s.initial_span, &quoted(&s.initial));
+    js.contents.push_str(
+        r#"
+// 按完整 JSON 的 UTF-8 字节检查单次回显，超限不截断原稿。
+const limit = 1024 * 1024
+
+function fits(patch) {
+  if (patch.value.length > limit) return false
+  let bytes = 0
+  for (const c of JSON.stringify(patch)) {
+    const code = c.codePointAt(0)
+    bytes += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4
+    if (bytes > limit) return false
+  }
+  return true
+}
+
+function warn(state, title) {
+  if (!state.display || state.display.warning === title) return
+  state.display.warning = title
+  wx.showToast({ title, icon: "none" })
+}
+
+function flush(page, state) {
+  if (!state.display) return
+  if (state.uncertain) return warn(state, "回显结果待确认")
+  if (state.writing) return
+  if (state.draft === state.applied) {
+    state.display.warning = undefined
+    return
+  }
+  const value = state.draft
+  const patch = { value }
+  if (!fits(patch)) return warn(state, "文字过长，暂时无法回显")
+  state.display.warning = undefined
+  state.writing = patch
+  try {
+    page.setData(patch, () => {
+      if (pages.get(page) !== state || state.writing !== patch) return
+      state.writing = undefined
+      state.uncertain = false
+      state.applied = value
+      flush(page, state)
+    })
+  } catch {
+    // 抛错仍可能已受理。保留最新草稿，未收到原票回调前不跨过这笔写入。
+    if (pages.get(page) === state && state.writing === patch) {
+      state.uncertain = true
+      warn(state, "回显结果待确认")
+    }
+  }
+}
+
+function update(page, state, text) {
+  if (state.draft === text) return
+  state.draft = text
+  flush(page, state)
+}
+
+Page({
+  data: { initial, value: initial, label: "#,
+    );
+    js.mark(
+        "accessibilityLabel",
+        &input.label_span,
+        &quoted(&input.label),
+    );
+    js.contents.push_str(" },\n  ");
+    js.mark("event", &input.handler_span, "change");
+    js.contents.push_str(
+        r#"(event) {
+    const state = pages.get(this)
+    const display = state && state.display
+    if (!display) return
+    const revision = ++display.revision
+    const "#,
+    );
+    js.mark("parameter", &input.parameter_span, "next");
+    js.contents.push_str(
+        r#" = event?.detail?.value
+    if (state.display !== display || revision !== display.revision || typeof next !== "string") return
+    "#,
+    );
+    js.mark("update", &input.update.setter_span, "update");
+    js.contents.push_str("(this, state, ");
+    js.mark("argument", &input.update.argument_span, "next");
+    js.contents.push_str(
+        r#")
+  },
+  onShow() {
+    if (!pages.has(this)) pages.set(this, { draft: initial, applied: initial })
+    const state = pages.get(this)
+    if (!state || state.display) return
+    state.display = { revision: 0 }
+    flush(this, state)
+  },
+  onHide() {
+    const state = pages.get(this)
+    if (state) state.display = undefined
+  },
+  onUnload() {
+    const state = pages.get(this)
+    if (state) state.display = undefined
+    pages.set(this, null)
+  }
+})"#,
+    );
+    files.extend([view, js]);
+}
