@@ -1,13 +1,5 @@
 use super::*;
-use crate::api::login_catalog::fingerprint;
 use nowui_ir::ApiPlan;
-
-const TABLES: [&str; 4] = [
-    "password_device",
-    "password_account",
-    "password_attempt",
-    "password_session",
-];
 
 impl<A: LoginAuthority> PasswordLogin<A> {
     /// 仅由独立所有者在新空模式内初始化。凭据来自同一批准域的受信快照。
@@ -45,7 +37,9 @@ impl<A: LoginAuthority> PasswordLogin<A> {
         tx.batch_execute(&include_str!("tables.sql").replace("{role}", &role))
             .await?;
         storage::insert(&tx, seeds).await?;
-        let catalog = fingerprint(&TABLES, &tx, &target.user).await?;
+        let catalog = Issuer::Password
+            .fingerprint(&tx, &target, &auth.approval)
+            .await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(Self {
             auth,
@@ -56,12 +50,14 @@ impl<A: LoginAuthority> PasswordLogin<A> {
         })
     }
 
+    /// 仅在初始化提交已确认后，由可信宿主与独立历史代次一起保存。
+    pub fn installation_id(&self) -> &str {
+        &self.catalog
+    }
+
     pub(super) async fn check(&self, tx: &Transaction<'_>) -> Result<()> {
-        tx.batch_execute("LOCK TABLE password_device,password_account,password_attempt,password_session IN ACCESS SHARE MODE").await?;
-        self.target.verify(tx.client()).await?;
-        if fingerprint(&TABLES, tx, &self.target.user).await? != self.catalog {
-            return Err(Error::Protection);
-        }
-        Ok(())
+        Issuer::Password
+            .check(tx, &self.target, &self.auth.approval, &self.catalog)
+            .await
     }
 }

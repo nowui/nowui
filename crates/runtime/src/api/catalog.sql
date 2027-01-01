@@ -125,7 +125,8 @@ SELECT s.relname::text, jsonb_build_object(
     'partialUniqueKeys', coalesce(i.partial_unique_keys, '[]'::jsonb),
     'indexes', i.facts, 'triggers', (SELECT jsonb_agg(rule ORDER BY rule)
         FROM triggers t WHERE t.tgrelid = s.oid))
-    || CASE WHEN i.extra_index THEN '{"extraIndex":true}'::jsonb ELSE '{}'::jsonb END
+    || CASE WHEN i.extra_index THEN '{"extraIndex":true}'::jsonb ELSE '{}'::jsonb END,
+    s.relfilenode
 FROM scope s
 LEFT JOIN columns a ON a.attrelid = s.oid
 LEFT JOIN rules r ON r.conrelid = s.oid

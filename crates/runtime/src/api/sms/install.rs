@@ -1,15 +1,7 @@
 use super::*;
 use crate::api::db::Lease;
-use crate::api::login_catalog::fingerprint;
 use nowui_ir::ApiPlan;
 use tokio_postgres::Transaction;
-
-const TABLES: [&str; 4] = [
-    "login_binding",
-    "login_delivery",
-    "login_attempt",
-    "login_session",
-];
 
 impl<A: SmsAuthority> Sms<A> {
     /// 只初始化独立空模式。绑定来自已核准的 IAM 快照，不接受号码和验证材料。
@@ -54,7 +46,9 @@ impl<A: SmsAuthority> Sms<A> {
         if count != bindings.len() as u64 {
             return Err(Error::Database);
         }
-        let catalog = fingerprint(&TABLES, &tx, &target.user).await?;
+        let catalog = Issuer::Sms
+            .fingerprint(&tx, &target, &auth.approval)
+            .await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(Self {
             auth,
@@ -65,12 +59,14 @@ impl<A: SmsAuthority> Sms<A> {
         })
     }
 
+    /// 仅在初始化提交已确认后，由可信宿主与独立历史代次一起保存。
+    pub fn installation_id(&self) -> &str {
+        &self.catalog
+    }
+
     pub(super) async fn check(&self, tx: &Transaction<'_>) -> Result<()> {
-        tx.batch_execute("LOCK TABLE login_binding, login_delivery, login_attempt, login_session IN ACCESS SHARE MODE").await?;
-        self.target.verify(tx.client()).await?;
-        if fingerprint(&TABLES, tx, &self.target.user).await? != self.catalog {
-            return Err(Error::Protection);
-        }
-        Ok(())
+        Issuer::Sms
+            .check(tx, &self.target, &self.auth.approval, &self.catalog)
+            .await
     }
 }
