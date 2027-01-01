@@ -68,7 +68,7 @@ impl Approval {
         Ok(())
     }
 
-    fn scope(&self, bytes: &[u8]) -> Result<Scope, Failure> {
+    pub(crate) fn scope(&self, bytes: &[u8]) -> Result<Scope, Failure> {
         self.check_digest(bytes)?;
         let scope: Scope = serde_json::from_slice(bytes)
             .map_err(|_| Failure::configuration("批准范围格式无效"))?;
