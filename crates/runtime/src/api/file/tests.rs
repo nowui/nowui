@@ -182,3 +182,28 @@ impl Transfer<Permit> {
             .await
     }
 }
+
+#[test]
+fn visible_link_is_not_confirmation_during_publication() {
+    let (_root, x) = fixture(b"");
+    let obj = x.local.object(&x.upload).unwrap();
+    let g = x.guard(true, Action::Upload(Step::Complete), stop());
+    obj.send(&g, Step::Complete, None).unwrap();
+    let path = obj.path(Step::Complete, false);
+    let staged = path.with_extension("staged");
+    fs::rename(&path, &staged).unwrap();
+    let writer = fs::File::open(&staged).unwrap();
+    writer.try_lock().unwrap();
+    fs::hard_link(&staged, &path).unwrap();
+    let check = x.guard(true, Action::Inspect(Step::Complete), stop());
+    assert!(matches!(
+        obj.inspect(&check, Step::Complete),
+        Ok(Status::Unknown)
+    ));
+    assert_eq!(obj.send(&g, Step::Complete, None), Err(Error::Conflict));
+    drop(writer);
+    assert!(matches!(
+        obj.inspect(&check, Step::Complete),
+        Ok(Status::Verified)
+    ));
+}

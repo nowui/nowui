@@ -84,6 +84,12 @@ impl Drop for Staged {
     }
 }
 
+fn sync_parent(path: &Path) -> Result<()> {
+    File::open(path.parent().ok_or(Error::Plan)?)
+        .and_then(|d| d.sync_all())
+        .map_err(|_| Error::CommitUnknown)
+}
+
 /// 同目录创建临时文件，完整落盘后只可发布到不存在的路径。
 fn publish(
     path: &Path,
@@ -102,7 +108,8 @@ fn publish(
     file.set_permissions(fs::Permissions::from_mode(0o400))
         .map_err(disk)?;
     file.sync_all().map_err(disk)?;
-    drop(file);
+    // 目录项可见到目录同步之间仍在发布。锁随同一 inode 的硬链接生效。
+    file.try_lock().map_err(|_| Error::Protection)?;
     check()?;
     fs::hard_link(&staged.0, path).map_err(|e| {
         if e.kind() == io::ErrorKind::AlreadyExists {
@@ -112,9 +119,9 @@ fn publish(
         }
     })?;
     drop(staged);
-    File::open(path.parent().ok_or(Error::Plan)?)
-        .and_then(|d| d.sync_all())
-        .map_err(|_| Error::CommitUnknown)
+    let result = sync_parent(path);
+    drop(file);
+    result
 }
 
 impl Object {
@@ -223,6 +230,11 @@ impl Object {
         let Some(mut f) = open(&self.path(step, false))? else {
             return Ok(Status::Unknown);
         };
+        match f.try_lock_shared() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(Status::Unknown),
+            Err(fs::TryLockError::Error(_)) => return Err(Error::Protection),
+        }
         let (length, digest) = match step {
             Step::Part(n) => g.upload.part(n)?,
             Step::Complete => (g.upload.source.length as usize, g.upload.source.digest),
@@ -240,6 +252,11 @@ impl Object {
         eof(&mut f)?;
         if Hash::from(actual.finalize()) != digest {
             return Err(Error::Protection);
+        }
+        // 写进程可能在硬链接已可见时中断。核对方自己建立目录持久边界。
+        g.check()?;
+        if sync_parent(&self.base).is_err() {
+            return Ok(Status::Unknown);
         }
         Ok(Status::Verified)
     }
@@ -336,9 +353,7 @@ impl Object {
                 fs::remove_file(path).map_err(|_| Error::CommitUnknown)?;
             }
         }
-        File::open(self.base.parent().ok_or(Error::Plan)?)
-            .and_then(|f| f.sync_all())
-            .map_err(|_| Error::CommitUnknown)?;
+        sync_parent(&self.base)?;
         Ok(Status::Verified)
     }
 }
