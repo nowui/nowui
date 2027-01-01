@@ -16,13 +16,19 @@ impl Entry {
         if self.generation != generation {
             return Err(Error::Rejected);
         }
-        let sealed = &self.content.sealed;
+        Ok((self.content.stored(), self.tag.to_vec()))
+    }
+}
+
+impl Protected {
+    fn stored(&self) -> Vec<u8> {
+        let sealed = &self.sealed;
         let mut bytes = Vec::with_capacity(HEADER + sealed.ciphertext.len());
-        bytes.extend_from_slice(self.content.generation.as_bytes());
+        bytes.extend_from_slice(self.generation.as_bytes());
         bytes.extend_from_slice(&sealed.nonce);
         bytes.extend_from_slice(&sealed.tag);
         bytes.extend_from_slice(&sealed.ciphertext);
-        Ok((bytes, self.tag.to_vec()))
+        bytes
     }
 }
 
@@ -81,6 +87,45 @@ impl BoundLookup {
             version,
             value: Protected { generation, sealed },
         })
+    }
+
+    /// 逐字段验证原封装与查找依据。只将新封装交回存储，空值也有自己的封装。
+    pub(crate) fn reprotect<A: Authority>(
+        &self,
+        keys: &EphemeralKeys<A>,
+        subject: Uuid,
+        row: &Item<Protected>,
+        (previous, current): (Uuid, Uuid),
+        (generation, tag): (Uuid, &[u8]),
+    ) -> Result<Option<Vec<u8>>> {
+        let binding = self.binding;
+        let resource = Resource {
+            scope: binding.scope,
+            owner: binding.model,
+            field: binding.field,
+            object: row.object,
+            version: row.version,
+        };
+        let content = content_resource(resource);
+        if row.value.generation != previous && row.value.generation != current {
+            return Err(Error::Rejected);
+        }
+        let value = keys.open(subject, Usage::Reprotect, &content, &row.value)?;
+        let (active, expected) = keys.index_tag(subject, binding, &resource, value.as_ref())?;
+        if active != generation
+            || tag.len() != expected.len()
+            || !openssl::memcmp::eq(tag, &expected[..])
+        {
+            return Err(Error::Rejected);
+        }
+        if row.value.generation == current {
+            return Ok(None);
+        }
+        let new = keys.seal(subject, Usage::Reprotect, &content, value.as_ref())?;
+        if new.generation != current {
+            return Err(Error::Rejected);
+        }
+        Ok(Some(new.stored()))
     }
 
     pub(crate) fn display<A: Authority>(

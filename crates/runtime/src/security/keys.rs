@@ -136,10 +136,18 @@ impl<A: Authority> EphemeralKeys<A> {
         let versions = self.scopes.get(&resource.scope).ok_or(Error::Rejected)?;
         let generation = match (resource.scope.purpose, usage, prior) {
             (Purpose::Lookup, Usage::Index(_), None)
-            | (Purpose::Field, Usage::Encrypt | Usage::ProtectInput { .. }, None)
+            | (
+                Purpose::Field,
+                Usage::Encrypt | Usage::Reprotect | Usage::ProtectInput { .. },
+                None,
+            )
             | (Purpose::Signing, Usage::Sign, None) => versions.current,
             (Purpose::Lookup, Usage::Lookup(_), Some(id))
-            | (Purpose::Field, Usage::Decrypt | Usage::Mask { .. } | Usage::Recheck(_), Some(id))
+            | (
+                Purpose::Field,
+                Usage::Decrypt | Usage::Reprotect | Usage::Mask { .. } | Usage::Recheck(_),
+                Some(id),
+            )
             | (Purpose::Signing, Usage::Verify, Some(id)) => id,
             _ => return Err(Error::Rejected),
         };

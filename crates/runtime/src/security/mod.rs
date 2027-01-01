@@ -65,6 +65,8 @@ pub enum Usage {
     Recheck(lookup::Request),
     Encrypt,
     Decrypt,
+    /// 仅在受控存储内按原字段修订换代，不授予原文读取或业务写入。
+    Reprotect,
     ProtectInput {
         build_id: [u8; 64],
         operation: Uuid,

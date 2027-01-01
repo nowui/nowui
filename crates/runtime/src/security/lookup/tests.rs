@@ -24,7 +24,7 @@ impl Authority for &Grants {
             return Err(Error::Rejected);
         }
         match (usage, resource.scope.purpose) {
-            (Usage::Encrypt | Usage::ProtectInput { .. }, Purpose::Field)
+            (Usage::Encrypt | Usage::Reprotect | Usage::ProtectInput { .. }, Purpose::Field)
             | (Usage::Index(_) | Usage::Lookup(_), Purpose::Lookup) => Ok(()),
             (Usage::Mask { .. }, Purpose::Field) => {
                 self.masked.set(self.masked.get() + 1);
@@ -106,6 +106,38 @@ fn stored_content_is_bound_to_its_object_and_field_revision() -> Result<()> {
     for mismatch in [other, newer] {
         assert!(condition.matches(&keys, subject, &mismatch).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn content_rotation_preserves_exact_matching_and_needs_its_own_permission() -> Result<()> {
+    let grants = Grants::default();
+    let subject = Uuid::new_v4();
+    let mut keys = EphemeralKeys::new(&grants)?;
+    let field = column();
+    let scope = Scope {
+        purpose: Purpose::Field,
+        ..field.binding.scope
+    };
+    let lookup = keys.activate(field.binding.scope, None)?;
+    let previous = keys.activate(scope, None)?;
+    let original = field.index(&keys, subject, item(1, None))?;
+    let (bytes, tag) = original.value.stored(lookup)?;
+    let old = field.restore(original.object, original.version, &bytes)?;
+    let test = field.condition(&keys, subject, Input::Null)?.unwrap();
+    let pair = (previous, keys.activate(scope, Some(previous))?);
+    let replace = |row, generation| field.reprotect(&keys, subject, row, pair, (generation, &tag));
+    grants.block.set(Some(Usage::Reprotect));
+    assert!(replace(&old, lookup).is_err());
+    grants.block.set(None);
+    assert!(replace(&old, pair.1).is_err());
+    let new = replace(&old, lookup)?.unwrap();
+    let current = field.restore(original.object, original.version, &new)?;
+    assert!(replace(&current, lookup)?.is_none());
+    assert!(test.matches(&keys, subject, &old)?);
+    keys.revoke(scope, previous)?;
+    assert!(test.matches(&keys, subject, &old).is_err());
+    assert!(test.matches(&keys, subject, &current)?);
     Ok(())
 }
 

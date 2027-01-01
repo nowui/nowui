@@ -3,7 +3,7 @@ use super::*;
 use crate::api::{input, output, read::pagination, write::authorization::page};
 use crate::security::lookup::{Input, storage::Condition};
 use serde_json::Value;
-use std::{num::NonZeroU64, time::Instant};
+use std::time::Instant;
 
 impl<A: FieldAuthority, K: security::Authority> Store<'_, A, K> {
     pub(super) async fn read_page(
@@ -150,9 +150,7 @@ impl<A: FieldAuthority, K: security::Authority> Store<'_, A, K> {
         let mut values = Vec::new();
         let mut matches = true;
         for (i, column) in self.columns.iter().enumerate() {
-            let rev: i64 = row.try_get(1 + i * 2)?;
-            let revision = NonZeroU64::try_from(u64::try_from(rev).map_err(|_| Error::Protection)?)
-                .map_err(|_| Error::Protection)?;
+            let revision = field_revision(row.try_get(1 + i * 2)?)?;
             let value = protection(column.lookup.restore(id, revision, row.try_get(2 + i * 2)?))?;
             if let Some(test) = &conditions[i] {
                 matches &= protection(test.matches(self.keys, who, &value))?;

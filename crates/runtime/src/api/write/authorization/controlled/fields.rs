@@ -1,5 +1,6 @@
 //! 隔离的双列存储。装配独占空模式，密钥仅用于本次合成数据，不允许重开已有表。
 mod read;
+mod rotation;
 mod storage;
 mod update;
 
@@ -32,6 +33,24 @@ pub enum Use {
 
 pub trait FieldAuthority: Authority {
     fn allows(&self, path: &super::super::Path, field: Uuid, usage: Use) -> bool;
+
+    /// 维护权限独立于业务操作。撤旧前宿主还须核清恢复点和回退依赖。
+    fn allows_rotation(
+        &self,
+        _write: Root,
+        _service: Uuid,
+        _previous: Uuid,
+        _step: RotationStep,
+    ) -> bool {
+        false
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RotationStep {
+    Activate,
+    Replace(Uuid),
+    Revoke(Uuid),
 }
 
 #[derive(Clone, Copy)]
@@ -61,7 +80,8 @@ struct Column<'a> {
 
 pub struct Store<'a, A, K> {
     source: &'a LocalSource<A>,
-    keys: &'a EphemeralKeys<K>,
+    keys: &'a mut EphemeralKeys<K>,
+    rotation: Option<(Uuid, Uuid)>,
     page: DirectPage<'a>,
     read: Root,
     writer: BoundUpdate<'a, ()>,
@@ -81,6 +101,13 @@ fn protection<T>(result: security::Result<T>) -> Result<T> {
         security::Error::InvalidInput => Error::Input,
         security::Error::Rejected => Error::Forbidden,
     })
+}
+
+fn field_revision(version: i64) -> Result<std::num::NonZeroU64> {
+    u64::try_from(version)
+        .ok()
+        .and_then(std::num::NonZeroU64::new)
+        .ok_or(Error::Protection)
 }
 
 fn subject(proof: &Verified) -> Result<Uuid> {
@@ -173,7 +200,7 @@ impl<'a, A: Authority, K: security::Authority> Store<'a, A, K> {
         plan: &'a mut ApiPlan,
         approval: Approval,
         source: &'a LocalSource<A>,
-        keys: &'a EphemeralKeys<K>,
+        keys: &'a mut EphemeralKeys<K>,
         database: Database,
         owner: Database,
         seed: (Uuid, &[Seed<'_>]),
@@ -249,6 +276,7 @@ impl<'a, A: Authority, K: security::Authority> Store<'a, A, K> {
             budget,
             source,
             keys,
+            rotation: None,
             page,
             read,
             writer,
