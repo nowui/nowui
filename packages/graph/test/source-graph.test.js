@@ -2370,6 +2370,89 @@ test("嵌套布局逐个核对标签和叶节点，微信正文数据不能替�
   assert.throws(() => query(layout.tagSpan, [view, { ...data, sites: [] }]))
 })
 
+test("浏览器输入和回显共用状态，事件的两处生成位置须保留同一回调和原实参", () => {
+  const facts = clientFacts()
+  const { client, revision } = facts, { application, entry, sdk, theme } = client
+  const page = client.pages[0], importSpan = sdk.references[1].span
+  const at = (start, end = start + 1) => ({ file: page.span.file, start, end })
+  const bindingSpan = at(110), setterSpan = at(113), parameterSpan = at(195)
+  const update = { span: at(201, 209), setterSpan: at(201, 204), argumentSpan: at(205) }
+  const field = at(173), display = at(239), handler = at(195, 209)
+  for (const [id, span] of [["state", bindingSpan], ["setter", setterSpan], ["parameter", parameterSpan]]) {
+    facts.declarations.push({ id, name: id === "setter" ? "set" : "x", span })
+  }
+  const uses = [{ target: "state", span: field }, { target: "state", span: display },
+    { target: "setter", span: update.setterSpan }, { target: "parameter", span: update.argumentSpan }]
+  facts.references.push(...uses)
+  const coverage = facts.coverage[1]
+  coverage.referenceCount = uses.length
+  const span = at(120, 132), initialSpan = at(128, 130)
+  client.states = [{ owner: page.declaration, span, initialSpan, bindings: [bindingSpan, setterSpan] }]
+  function element(name, start, end, attributes = [], children = []) {
+    const span = at(start, end), tagSpan = at(start + 1, start + 1 + name.length)
+    client.components.push({ name, span, tagSpan, origin: { kind: "sdk", importSpan }, attributes, children })
+    return { span, tagSpan, importSpan }
+  }
+  const valueSpan = at(166, 176), changeSpan = at(179, 210)
+  const parent = element("Page", 143, 260)
+  const input = element("Input", 153, 215, [
+    { kind: "property", name: "value", span: valueSpan, nameSpan: at(166, 171), value: "dynamic", valueSpan: field },
+    { kind: "property", name: "onChange", span: changeSpan, nameSpan: at(179, 187), value: "dynamic", valueSpan: handler },
+  ])
+  const text = element("Text", 225, 253, [], [{ kind: "expression", span: at(238, 241) }])
+  client.components[0].children = [input, text].map(({ span }) => ({ kind: "element", span }))
+  const state = { span, initial: "", initialSpan, bindingSpan, setterSpan, importSpan, text: { ...text, expressionSpan: display },
+    input: { ...input, valueSpan, readSpan: field, changeSpan, handlerSpan: handler, parameterSpan, update } }
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: "c".repeat(64) }))
+  const ir = { kind: "webDocument", buildId: "", origin: { application, entry, sdk, theme, sources },
+    document: { page, body: { ...parent, texts: [], state } } }
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex")
+  const encode = value => Buffer.from(JSON.stringify(value))
+  const graph = new SourceGraph(facts), path = "app/Editor.jsx"
+  const earlyRead = "field.current.value"
+  const source = `useState(""); const early = ${earlyRead}; function change(event) { const next = event.currentTarget.value; setValue(next) } ` +
+    '<input value={value} onChange={change} /><span>{value}</span>'
+  let offset = 0
+  function mark(kind, span, fragment) {
+    const start = source.indexOf(kind === "read" ? fragment + "}" : fragment, offset)
+    assert.ok(start >= 0)
+    offset = start + fragment.length
+    return { kind, span, start, end: offset }
+  }
+  const sites = [mark("state", span, "useState"), mark("initial", initialSpan, '""'), mark("event", handler, "change"),
+    mark("parameter", parameterSpan, "next"), mark("update", update.setterSpan, "setValue"),
+    mark("argument", update.argumentSpan, "next"), mark("input", input.tagSpan, "input"),
+    mark("read", field, "value"), mark("event", handler, "change"), mark("read", display, "value")]
+  const generated = new Map([path, "app/base.css", "app/layout.jsx", "app/page.jsx", "package.json", "next.config.mjs",
+    "pnpm-lock.yaml", "pnpm-workspace.yaml"].map(name => [name, Buffer.from(name === path ? source : "")]))
+  function locate(root, marks = sites) {
+    const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId })
+    const files = Array.from(generated, ([name, bytes]) => ({ path: name, sha256: hash(bytes), sites: name === path ? marks : [] }))
+    const sourceMap = encode({ target: "browser", buildId, files })
+    return locateGenerated(graph, { target: "browser", revision, buildId, sources, sourceMapSha256: hash(sourceMap) },
+      { plan, sourceMap, generated }, root)
+  }
+  assert.deepEqual(locate({ span: handler }).map(h => h.start), [source.indexOf("change"), source.lastIndexOf("change")])
+  for (const site of sites) assert.deepEqual(locate({ path, offset: site.start }), [{ ...site, path }])
+  const early = source.indexOf(earlyRead)
+  assert.deepEqual(locate({ path, offset: early }), [])
+  assert.throws(() => locate({ span }, sites.with(2, { ...sites[2], start: early, end: early + earlyRead.length })))
+  assert.throws(() => locate({ span }, sites.with(7, { ...sites[7], span: display })))
+  let version = coverage.version
+  function replace(references) {
+    assert.ok(graph.update(revision, { revision, declarations: [], references,
+      coverage: [{ ...coverage, replaces: version, version: ++version }] }))
+  }
+  for (const [i, use] of uses.entries()) {
+    replace(uses.with(i, { ...use, target: use.target === "state" ? "parameter" : "state" }))
+    assert.throws(() => locate({ span: handler }))
+    replace(uses)
+    assert.equal(locate({ span: use.span }).length, 1)
+  }
+  state.button = {}
+  assert.throws(() => locate({ span }))
+})
+
 test("状态读写按同一声明核对，原生错误位置与生成代码区分读取、点击及设置值", () => {
   const encode = data => Buffer.from(JSON.stringify(data))
   const hash = data => createHash("sha256").update(data).digest("hex")

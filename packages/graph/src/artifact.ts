@@ -231,7 +231,7 @@ export function parameterRead({ bindings, target }: ReturnType<typeof clientArti
 
 // 状态的读取和更新必须分别指向同一次解构的两个绑定。
 export function stateRead({ plan, bindings, checkSpan, target, component }: ReturnType<typeof clientPlan>,
-  page: Record<string, unknown>, body: Record<string, unknown>, state: Record<string, unknown>) {
+  page: Record<string, unknown>, body: Record<string, unknown>, state: Record<string, unknown>, textIndex: 0 | 1 = 0) {
   check(!list(body.texts).length && body.list === undefined && body.showList === undefined && body.layout === undefined &&
     body.button === undefined && body.reference === undefined && page.parameter === undefined &&
     plan.destination === undefined && plan.pushTarget === undefined)
@@ -259,32 +259,36 @@ export function stateRead({ plan, bindings, checkSpan, target, component }: Retu
     return !!declaration && same(declaration.span, binding) && bindings(use).some(b =>
       b.kind === "clientState" && b.binding && same(b.state.span, init.span) && same(b.binding, binding))
   }
+  function setter(event: SourceSpan, update: Record<string, unknown>, argument: SourceSpan) {
+    const call = location(update.span), write = site("update", update.setterSpan)
+    check(call.file === event.file && call.file === write.span.file && call.file === argument.file &&
+      event.start < call.start && call.end === event.end && call.start === write.span.start &&
+      write.span.end < argument.start && argument.end < call.end)
+    return write
+  }
 
   const parent = component(body, "Page"), display = component(label, "Text")
   const elements = parent.children.filter(c => c.kind === "element")
   check(parent.span.file === init.span.file && init.span.end <= parent.span.start &&
-    elements[0] && same(elements[0].span, display.span))
+    elements[textIndex] && same(elements[textIndex].span, display.span))
   check(display.children.some(c => c.kind === "expression" && c.span.file === read.span.file &&
     c.span.start < read.span.start && read.span.end < c.span.end))
-  return { init, initial, read, readBound: bound(read.span, state.bindingSpan), elements, component, bound, same, site }
+  return { init, initial, read, readBound: bound(read.span, state.bindingSpan), elements, component, bound, same, site, setter }
 }
 
 // 设置值只沿已核更新调用定位。
 export function stateSources(artifact: ReturnType<typeof clientArtifact>,
   page: Record<string, unknown>, body: Record<string, unknown>) {
   const state = record(body.state), button = record(state.button), update = record(button.update)
-  const { init, initial, read, readBound, elements, component, bound, same, site } = stateRead(artifact, page, body, state)
+  check(state.input === undefined)
+  const { init, initial, read, readBound, elements, component, bound, same, site, setter } = stateRead(artifact, page, body, state)
   const control = component(button, "Button")
   check(button.navigation === undefined && elements.length === 2 && same(elements[1]!.span, control.span))
   const event = site("event", button.handlerSpan), caption = site("text", button.valueSpan)
-  const write = site("update", update.setterSpan), value = site("value", update.valueSpan)
+  const value = site("value", update.valueSpan), write = setter(event.span, update, value.span)
   check(control.children.some(c => c.kind === "text" && same(c.span, caption.span)) &&
     control.attributes.some(a => a.kind === "property" && a.name === "onClick" && !a.uncertain && !a.overriddenBy &&
       same(a.span, button.clickSpan) && same(a.valueSpan, event.span)))
-  const call = location(update.span)
-  check(call.file === event.span.file && call.file === write.span.file && call.file === value.span.file &&
-    event.span.start < call.start && call.end === event.span.end && call.start === write.span.start &&
-    write.span.end < value.span.start && value.span.end < call.end)
   return { init, initial, read, tag: site("button", button.tagSpan), caption, event, write, value,
     readBound, writeBound: bound(write.span, state.setterSpan) }
 }

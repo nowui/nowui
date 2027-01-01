@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
-import { clientArtifact, hash, parameterRead, stateSources, visitLayout, type SourceBasis } from "./artifact.js"
+import { clientArtifact, hash, parameterRead, stateRead, stateSources, visitLayout, type SourceBasis } from "./artifact.js"
 import { moduleFile } from "./assembly.js"
 import { count, list, location, only, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
@@ -25,7 +25,49 @@ function check(ok: unknown): asserts ok {
 
 type Artifact = ReturnType<typeof clientArtifact>
 
+// 输入与回显读取同一状态。写入的实参另指本次回调形参，即使它与外层状态同名。
+function inputFiles(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
+  state: Record<string, unknown>): Expected {
+  const input = record(state.input), update = record(input.update)
+  const { init, initial, read, readBound, elements, component, bound, same, site, setter } =
+    stateRead(artifact, page, body, state, 1)
+  const editor = component(input, "Input")
+  check(state.button === undefined && state.initial === "" && initial.span.end === initial.span.start + 2 &&
+    elements.length === 2 && same(elements[0]!.span, editor.span) && !editor.key &&
+    !editor.children.length && editor.attributes.length === 2)
+  const tag = site("input", input.tagSpan), field = site("read", input.readSpan), event = site("event", input.handlerSpan)
+  for (const [name, attribute, value] of [
+    ["value", input.valueSpan, field], ["onChange", input.changeSpan, event],
+  ] as const) {
+    check(editor.attributes.some(a => a.kind === "property" && a.name === name && a.value === "dynamic" &&
+      !a.uncertain && !a.overriddenBy && same(a.span, attribute) && same(a.valueSpan, value.span)))
+  }
+  const parameter = site("parameter", input.parameterSpan), argument = site("argument", update.argumentSpan)
+  const write = setter(event.span, update, argument.span)
+  check(event.span.file === parameter.span.file && event.span.start <= parameter.span.start &&
+    parameter.span.end < write.span.start)
+  const declaration = artifact.target(argument.span)
+  check(declaration && same(declaration.span, parameter.span) && readBound &&
+    bound(field.span, state.bindingSpan) && bound(write.span, state.setterSpan))
+  // 同一箭头对应处理函数声明和控件绑定。接管时读宿主输入不属于这次事件。
+  const marks = [
+    [init, "useState"], [initial, '""'], [event, "change"], [parameter, "next"], [write, "setValue"],
+    [argument, "next"], [tag, "input"], [field, "value"], [event, "change"], [read, "value"],
+  ] as const
+  const sequence = marks.map(([source]) => source)
+  const files = new Map<string, Site[]>([
+    ["app/Editor.jsx", sequence], ["app/page.jsx", []], ["app/layout.jsx", []], ["app/base.css", []],
+  ])
+  return { sites: [...new Set(sequence)], files, layout: false, complete: true,
+    verify(_kind, index, fragment) { check(fragment === marks[index]?.[1]) } }
+}
+
 function stateFiles(artifact: Artifact, web: boolean, page: Record<string, unknown>, body: Record<string, unknown>) {
+  const state = record(body.state)
+  if (state.input !== undefined) {
+    check(web)
+    return inputFiles(artifact, page, body, state)
+  }
   const { init, initial, read, event, write, value, caption, readBound, writeBound } = stateSources(artifact, page, body)
   check(readBound && writeBound)
   const files = new Map<string, Site[]>()
