@@ -1,12 +1,15 @@
 //! 同一对已核页面。导航仅挂在语义点击上，实际历史与退栈由各端维护。
-use super::{Error, quoted};
+use super::{Error, File, quoted};
 use nowui_ir::{
     SourceSpan,
-    client::{Attribute, AttributeValue, Button},
+    client::{Attribute, AttributeValue, Button, Content, PageSite},
 };
 
 pub(super) struct Action<'a> {
     segment: &'a str,
+    button: &'a Button,
+    param: &'a SourceSpan,
+    read: &'a SourceSpan,
     key: String,
     value: String,
     label: String,
@@ -73,10 +76,11 @@ impl<'a> Action<'a> {
     pub(super) fn from_button(
         button: &'a Button,
         path: &'a str,
-        span: &'a SourceSpan,
+        to: &'a PageSite,
+        body: &'a Content,
     ) -> Result<Self, Error<'a>> {
         let segment = segment(path).ok_or(Error {
-            span,
+            span: &to.path_span,
             reason: "目标路径须为 / 后一个非保留段，以小写字母开头，限 1 至 63 个小写字母或数字",
         })?;
         let arg = &button.navigation.parameter;
@@ -98,6 +102,9 @@ impl<'a> Action<'a> {
         }
         let mut action = Self {
             segment,
+            button,
+            param: &to.parameter.as_ref().expect("已核参数").span,
+            read: &body.reference.as_ref().expect("已核读取").expression_span,
             key: quoted(&arg.name),
             value: quoted(&arg.value),
             label: quoted(&button.value),
@@ -125,45 +132,69 @@ impl<'a> Action<'a> {
         }
         Ok(action)
     }
+
+    fn call(&self, file: &mut File, method: &str, url: &str) {
+        let n = &self.button.navigation;
+        file.mark("navigation", &n.span, method);
+        file.contents.push_str(url);
+        file.mark("argument", &n.parameter.span, &self.key);
+        file.contents.push_str(r#" + "=" + encodeURIComponent("#);
+        file.mark("value", &n.parameter.value_span, &self.value);
+        file.contents.push(')');
+    }
+
+    fn check_key(&self, file: &mut File) {
+        file.mark("parameter", self.param, &self.key);
+        file.contents.push_str(") || typeof args[");
+        file.mark("parameter", self.param, &self.key);
+    }
+
+    fn read(&self, file: &mut File) {
+        file.mark("read", self.read, &format!("args[{}]", self.key));
+    }
 }
 
-pub(super) fn browser(action: Action<'_>, put: &mut impl FnMut(&str, String)) {
+pub(super) fn browser(action: Action<'_>, files: &mut Vec<File>) {
     let Action {
         segment,
-        key,
-        value,
-        label,
         disabled,
         loading,
+        button,
+        ..
     } = action;
-    put(
+    files.push(File::new(
         "app/page.jsx",
         r#"import Action from "./Action"
 export default function Home() {
   return <main className="root"><Action /></main>
-}"#
-        .into(),
-    );
-    put(
+}"#,
+    ));
+    let mut js = File::new(
         "app/Action.jsx",
-        format!(
-            r#""use client"
-import {{ useRouter }} from "next/navigation"
-import {{ useEffect, useRef, useState, useTransition }} from "react"
+        r#""use client"
+import { useRouter } from "next/navigation"
+import { useEffect, useRef, useState, useTransition } from "react"
 
-export default function Action() {{
+export default function Action() {
   const router = useRouter()
   const active = useRef(false)
   const [pending, start] = useTransition()
   const [failed, setFailed] = useState(false)
-  useEffect(() => {{ if (!pending) active.current = false }}, [pending])
-  function navigate() {{
+  useEffect(() => { if (!pending) active.current = false }, [pending])
+  function "#,
+    );
+    js.mark("event", &button.handler_span, "navigate");
+    js.contents.push_str(&format!(
+        r#"() {{
     if ({disabled} || active.current) return
     active.current = true
     setFailed(false)
     start(() => {{
       try {{
-        router.push("/{segment}?" + {key} + "=" + encodeURIComponent({value}))
+        "#
+    ));
+    action.call(&mut js, "router.push", &format!(r#"("/{segment}?" + "#));
+    js.contents.push_str(&format!(r#")
       }} catch {{
         active.current = false
         setFailed(true)
@@ -171,90 +202,130 @@ export default function Action() {{
     }})
   }}
   return <>
-    <button className="leaf" disabled={{{disabled} || pending}} aria-busy={{{loading} || pending}} onClick={{navigate}}>{{{label}}}</button>
-    {{failed && <span role="alert">无法打开页面</span>}}
+    <button className="leaf" disabled={{{disabled} || pending}} aria-busy={{{loading} || pending}} onClick={{"#));
+    js.mark("event", &button.handler_span, "navigate");
+    js.contents.push_str("}>{");
+    js.mark("text", &button.value_span, &action.label);
+    js.contents.push_str(
+        r#"}</button>
+    {failed && <span role="alert">无法打开页面</span>}
   </>
-}}"#
-        ),
+}"#,
     );
-    // Next 会将同名的多个查询值交付为数组，不能从中任选一项。
-    put(
-        &format!("app/{segment}/page.jsx"),
-        format!(
-            r#"import {{ notFound }} from "next/navigation"
+    let mut detail = File::new(
+        format!("app/{segment}/page.jsx"),
+        r#"import { notFound } from "next/navigation"
 
-export default async function Detail({{ searchParams }}) {{
+export default async function Detail({ searchParams }) {
   const args = await searchParams
-  if (Object.keys(args).length !== 1 || !Object.hasOwn(args, {key}) || typeof args[{key}] !== "string") notFound()
-  return <main className="root"><span className="leaf">{{args[{key}]}}</span></main>
-}}"#
-        ),
+  if (Object.keys(args).length !== 1 || !Object.hasOwn(args, "#,
     );
+    action.check_key(&mut detail);
+    detail.contents.push_str(
+        r#"] !== "string") notFound()
+  return <main className="root"><span className="leaf">{"#,
+    );
+    action.read(&mut detail);
+    detail.contents.push_str("}</span></main>\n}");
+    files.extend([js, detail]);
 }
 
-pub(super) fn wechat(action: Action<'_>, put: &mut impl FnMut(&str, String)) {
+pub(super) fn wechat(action: Action<'_>, files: &mut Vec<File>) {
     let Action {
         segment,
-        key,
-        value,
-        label,
         disabled,
         loading,
+        button,
+        ..
     } = action;
-    put(
+    files.push(File::new(
         "app.json",
-        format!(
-            r#"{{"pages":["pages/home/index"],"subpackages":[{{"root":"{segment}","pages":["index"]}}]}}"#
-        ),
+        format!(r#"{{"pages":["pages/home/index"],"subpackages":[{{"root":"{segment}","pages":["index"]}}]}}"#),
+    ));
+    files.push(File::new("pages/home/index.json", "{}"));
+    let mut wxml = File::new(
+        "pages/home/index.wxml",
+        r#"<view class="root"><button class="leaf" hover-class="pressed" disabled="{{disabled}}" loading="{{loading}}" bindtap=""#,
     );
-    put("pages/home/index.json", "{}".into());
-    put("pages/home/index.wxml", r#"<view class="root"><button class="leaf" hover-class="pressed" disabled="{{disabled}}" loading="{{loading}}" bindtap="navigate">{{label}}</button></view>"#.into());
-    put(
+    wxml.mark("event", &button.handler_span, "navigate");
+    wxml.contents.push_str(r#"">{{"#);
+    wxml.mark("text", &button.value_span, "label");
+    wxml.contents.push_str("}}</button></view>");
+    let mut js = File::new(
         "pages/home/index.js",
-        format!(
-            r#"Page({{
-  data: {{ disabled: {disabled}, loading: {loading}, label: {label} }},
-  navigate() {{
+        format!("Page({{\n  data: {{ disabled: {disabled}, loading: {loading}, label: "),
+    );
+    js.mark("text", &button.value_span, &action.label);
+    js.contents.push_str(" },\n  ");
+    js.mark("event", &button.handler_span, "navigate");
+    js.contents.push_str(
+        r#"() {
     if (this.opening || this.data.disabled) return
-    const attempt = {{}}
+    const attempt = {}
     this.opening = attempt
-    const fail = () => {{
+    const fail = () => {
       if (this.opening !== attempt) return
       this.opening = null
-      wx.showToast({{ title: "无法打开页面", icon: "none" }})
-    }}
-    try {{
-      wx.navigateTo({{ url: "/{segment}/index?" + {key} + "=" + encodeURIComponent({value}), fail }})
-    }} catch {{
+      wx.showToast({ title: "无法打开页面", icon: "none" })
+    }
+    try {
+      "#,
+    );
+    action.call(
+        &mut js,
+        "wx.navigateTo",
+        &format!(r#"({{ url: "/{segment}/index?" + "#),
+    );
+    js.contents.push_str(
+        r#", fail })
+    } catch {
       fail()
-    }}
-  }},
-  onShow() {{ this.opening = null }},
-  onUnload() {{ this.opening = null }}
-}})"#
-        ),
+    }
+  },
+  onShow() { this.opening = null },
+  onUnload() { this.opening = null }
+})"#,
     );
-    put(&format!("{segment}/index.json"), "{}".into());
-    put(
-        &format!("{segment}/index.wxml"),
-        r#"<view class="root"><text class="leaf">{{value}}</text></view>"#.into(),
+    let mut display = File::new(
+        format!("{segment}/index.wxml"),
+        r#"<view class="root"><text class="leaf">{{"#,
     );
-    put(
-        &format!("{segment}/index.js"),
-        format!(
-            r#"Page({{
-  onLoad(args) {{
-    if (args && Object.keys(args).length === 1 && Object.prototype.hasOwnProperty.call(args, {key}) && typeof args[{key}] === "string") {{
-      try {{
-        this.setData({{ value: decodeURIComponent(args[{key}]) }})
-        return
-      }} catch {{}}
-    }}
-    wx.showToast({{ title: "无法打开页面", icon: "none" }})
-  }}
-}})"#
-        ),
+    display.mark("read", action.read, "value");
+    display.contents.push_str("}}</text></view>");
+    let mut detail = File::new(
+        format!("{segment}/index.js"),
+        r#"Page({
+  onLoad(args) {
+    if (!args || Object.keys(args).length !== 1 || !Object.prototype.hasOwnProperty.call(args, "#,
     );
+    action.check_key(&mut detail);
+    detail.contents.push_str(
+        r#"] !== "string") {
+      wx.showToast({ title: "页面参数无效", icon: "none" })
+      return
+    }
+    let value
+    try {
+      value = decodeURIComponent("#,
+    );
+    action.read(&mut detail);
+    detail.contents.push_str(
+        r#")
+    } catch {
+      wx.showToast({ title: "页面参数解码失败", icon: "none" })
+      return
+    }
+    this.setData({ value })
+  }
+})"#,
+    );
+    files.extend([
+        wxml,
+        js,
+        File::new(format!("{segment}/index.json"), "{}"),
+        display,
+        detail,
+    ]);
 }
 
 #[cfg(test)]

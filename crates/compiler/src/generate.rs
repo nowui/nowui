@@ -47,39 +47,6 @@ fn block_error(error: BlockError) -> Failure {
     ))
 }
 
-fn project(
-    root: &Path,
-    target: static_page::Target,
-    files: Vec<static_page::File>,
-) -> io::Result<()> {
-    if matches!(target, static_page::Target::Browser) {
-        for (name, bytes) in [
-            (
-                "next.config.mjs",
-                include_bytes!("../templates/browser/next.config.mjs").as_slice(),
-            ),
-            (
-                "package.json",
-                include_bytes!("../templates/browser/package.json").as_slice(),
-            ),
-            (
-                "pnpm-lock.yaml",
-                include_bytes!("../templates/browser/pnpm-lock.yaml").as_slice(),
-            ),
-            (
-                "pnpm-workspace.yaml",
-                include_bytes!("../templates/browser/pnpm-workspace.yaml").as_slice(),
-            ),
-        ] {
-            save(root, name, bytes)?;
-        }
-    }
-    for file in files {
-        save(root, &file.path, file.contents.as_bytes())?;
-    }
-    Ok(())
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PageInput {
@@ -107,9 +74,14 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
             let input: PageInput = serde_json::from_slice(&raw)
                 .map_err(|_| Failure::tool("前端没有交付同版调色板和客户端输入"))?;
             let plan = client::compile(input.source.as_bytes())?;
-            let files = static_page::generate(&plan, t, input.palette.as_bytes())?;
+            let project = static_page::generate(&plan, t, input.palette.as_bytes())?;
+            let sources = project.source_map().map_err(Failure::tool)?;
             create()?;
-            project(&root.join("project"), t, files).map_err(write_error)?;
+            save(root, "source-map.json", &sources).map_err(write_error)?;
+            let directory = root.join("project");
+            for file in project.files() {
+                save(&directory, &file.path, file.contents.as_bytes()).map_err(write_error)?;
+            }
             plan
         }
         Output::Bundle(t) => {
