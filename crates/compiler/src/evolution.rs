@@ -1019,6 +1019,54 @@ pub fn compare<'a>(
     })
 }
 
+/// 两版均须先经 `read_plan` 核验，包含父子绑定、输入约束和按原父项返回的主键。
+/// 只比较跨构建的创建合同。目标库、历史连续性、规范化版本与核对权限仍由宿主另证。
+pub fn check_create_receipt_contract(
+    previous: &ApiPlan,
+    next: &ApiPlan,
+    provider_application_id: &str,
+    operation_id: &str,
+) -> Result<(), String> {
+    if previous.build_id == next.build_id {
+        return Err("跨版创建合同核对需要两个不同的构建".into());
+    }
+    check_migration_assembly(previous, next)?;
+    for plan in [previous, next] {
+        if plan.assembly.application.id != provider_application_id || plan.has_access_exceptions() {
+            return Err("创建回执须属于指定提供方应用，且不能有访问例外".into());
+        }
+        let op = plan
+            .operations
+            .iter()
+            .find(|op| op.id == operation_id)
+            .ok_or("未选用指定的创建根操作")?;
+        if !matches!(op.action, Action::Create(_)) || !op.service_calls.is_empty() {
+            return Err("创建回执只支持根操作直接执行的父子创建".into());
+        }
+        if !plan
+            .models
+            .iter()
+            .all(crate::model::has_current_system_fields)
+        {
+            return Err("创建回执须具备完整的系统字段及原声明位置".into());
+        }
+    }
+
+    // 只取结构摘要与实际变化归属，不把迁移提议当成回执历史证明。
+    let evidence = Evidence::default();
+    let report = compare(previous, next, &evidence)?;
+    if report.migration.previous_structure_digest() != report.migration.target_structure_digest() {
+        return Err("创建回执跨版核对要求已选模型结构一致".into());
+    }
+    if report.changes.iter().any(|change| {
+        (change.entity == "operation" && change.id == operation_id)
+            || change.operation_ids.iter().any(|id| id == operation_id)
+    }) {
+        return Err("创建根操作或其依赖的合同已改变".into());
+    }
+    Ok(())
+}
+
 fn changes(before: &Index, after: &Index) -> Vec<Change> {
     let mut changes = Vec::new();
     for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
