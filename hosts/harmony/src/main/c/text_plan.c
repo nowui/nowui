@@ -80,11 +80,34 @@ fail:
     return NULL;
 }
 
+static napi_value read_instant(napi_env env, napi_callback_info info) {
+    napi_value args[2], buffer, result;
+    napi_typedarray_type type;
+    size_t argc = 2, length;
+    void *data;
+    bool ordinary;
+    uint8_t utc[27];
+    if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) == napi_ok && argc == 1 &&
+        napi_get_typedarray_info(env, args[0], &type, &length, &data, &buffer, NULL) == napi_ok &&
+        type == napi_uint8_array && data && length == sizeof utc &&
+        napi_is_arraybuffer(env, buffer, &ordinary) == napi_ok && ordinary) {
+        // 只把本次核过的原字节交为不可变字符串，不保留调用方的视图。
+        memcpy(utc, data, sizeof utc);
+        if (nowui_check_instant(utc, sizeof utc) == NOWUI_OK) {
+            return napi_create_string_utf8(env, (const char *)utc, sizeof utc, &result) == napi_ok
+                ? result : NULL;
+        }
+    }
+    return napi_get_undefined(env, &result) == napi_ok ? result : NULL;
+}
+
 static napi_value init(napi_env env, napi_value exports) {
-    napi_property_descriptor method = {
-        .utf8name = "readTexts", .method = read_texts, .attributes = napi_default
+    const napi_property_descriptor methods[] = {
+        {.utf8name = "readTexts", .method = read_texts, .attributes = napi_default},
+        {.utf8name = "readInstant", .method = read_instant, .attributes = napi_default}
     };
-    return napi_define_properties(env, exports, 1, &method) == napi_ok ? exports : NULL;
+    return napi_define_properties(env, exports, sizeof methods / sizeof methods[0], methods) == napi_ok
+        ? exports : NULL;
 }
 
 NAPI_MODULE(nowui_harmony, init)
