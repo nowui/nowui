@@ -1,6 +1,6 @@
 //! 单份已重读计划中的静态用途。不代表授权、实际执行或其他部署已退出。
 use super::index;
-use nowui_ir::{Action, ApiPlan, Field, FieldKind, KeyGroup, KeyPredicate, Model, Operation};
+use nowui_ir::{ApiPlan, Field, FieldKind, KeyGroup, KeyPredicate, Model, Operation};
 
 #[derive(Debug)]
 pub struct FieldUsage<'a> {
@@ -51,25 +51,13 @@ pub fn field_usage<'a>(
     // 与 diff 共用字段依赖，包括创建默认值、隐含写入及跨包转调。
     let uses = index(plan);
     let Some((model, field)) = selected else {
-        // 锁是操作上的绑定，未作为独立变更项存入演进索引。
-        let lock_conflict = plan.operations.iter().any(|op| {
-            let id = match &op.action {
-                Action::Delete(delete) => delete.lock.as_ref().map(|lock| lock.id.as_str()),
-                Action::CollectionSave(save) => Some(save.lock.id.as_str()),
-                _ => None,
-            };
-            id.is_some_and(|id| [module_id, model_id, field_id].contains(&id))
-        });
-        if lock_conflict
-            || model_id == field_id
+        if model_id == field_id
             || module_id == model_id
             || module_id == field_id
-            || plan.assembly.project.id == model_id
-            || plan.assembly.project.id == field_id
-            || uses.keys().any(|(kind, id)| {
+            || super::migration::identities(plan, &uses).any(|(id, kind)| {
                 id == field_id
-                    || (id == model_id && *kind != "model")
-                    || (id == module_id && *kind != "module")
+                    || (id == model_id && kind != "model")
+                    || (id == module_id && kind != "module")
             })
         {
             return Err("永久身份已被其他种类的声明使用".into());
