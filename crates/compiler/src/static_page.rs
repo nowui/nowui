@@ -108,15 +108,9 @@ pub(super) fn prepare_show<T>(
 }
 
 enum Binding<'a> {
-    Image {
-        source: &'a str,
-        fallback: Option<&'a str>,
-    },
+    Image(image::Originals<'a>),
     Show(&'a str),
-    Rows {
-        build: &'a str,
-        budget: u32,
-    },
+    Rows { build: &'a str, budget: u32 },
 }
 
 fn render<'a>(
@@ -168,7 +162,7 @@ fn render<'a>(
         }
     };
     if let Some(image) = &content.image
-        && !matches!(binding, Some(Binding::Image { .. }))
+        && !matches!(binding, Some(Binding::Image(_)))
     {
         return Err(Error {
             span: &image.tag_span,
@@ -245,10 +239,8 @@ export default function Root({children}){return <html><body>{children}</body></h
                 css.push_str(".rows{margin:0;padding:0;list-style:none}.rows>.leaf:empty{min-block-size:1lh}");
             }
             files.push(File::new("app/base.css", css));
-            if let (Some(image), Some(Binding::Image { source, fallback })) =
-                (&content.image, &binding)
-            {
-                picture::browser(image, source, *fallback, &mut files)?;
+            if let (Some(image), Some(Binding::Image(originals))) = (&content.image, &binding) {
+                picture::browser(image, originals, &mut files)?;
                 return Ok(Project::new(plan, files));
             }
             if let (Some(s), Some(Binding::Show(build))) = (&content.show, binding) {
@@ -281,10 +273,8 @@ export default function Root({children}){return <html><body>{children}</body></h
                 css.push_str(".root>.leaf{display:block}");
             }
             files.push(File::new("app.wxss", css));
-            if let (Some(image), Some(Binding::Image { source, fallback })) =
-                (&content.image, &binding)
-            {
-                picture::wechat(image, source, *fallback, &mut files)?;
+            if let (Some(image), Some(Binding::Image(originals))) = (&content.image, &binding) {
+                picture::wechat(image, originals, &mut files)?;
                 return Ok(Project::new(plan, files));
             }
             if let (Some(list), Some(Binding::Rows { build, budget })) = (&content.list, &binding) {
