@@ -13,6 +13,7 @@ import { checkResources, type ImageInput } from "./resources.js"
 import { checkEvaluation } from "./evaluation.js"
 import { checkEvents, checkStates } from "./state.js"
 import { checkLists } from "./lists.js"
+import { listUpdates } from "./list-updates.js"
 import { checkForms } from "./forms.js"
 import { componentSites, onlyChild } from "./components.js"
 import { apiPackage, type ClientInstallation } from "./consumer.js"
@@ -211,7 +212,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const { components, values, controls, functions, lists: listElements } = await componentSites(project, sdkFile, selectedSources, escaped)
   const states = checkStates(stateCalls, owners, functions)
   const events = await checkEvents(project, components, values)
-  const lists = await checkLists(project, listElements, new Set(stateCalls))
+  const { lists, bindings: listBindings } = await checkLists(project, listElements, new Set(stateCalls))
   const forms = await checkForms(project, controls, indirect)
   const display = await checkResources(project, root, target, components, values, edits)
   const messages = await checkLocalization(project, root, target, translations, edits)
@@ -241,12 +242,15 @@ async function validate(api: API, revision: string, project: Project, root: stri
       setup: owners.keys(), render: [...renders, ...functions.keys()], row: rows, event: events, lifecycle,
     })
   }
+  const updates = listBindings.size && installation && sources?.consumer?.status === "checked"
+    ? await listUpdates(project, listBindings, lifecycle, installation, sources.consumer.calls) : []
   const client = {
     ...entryFacts, theme: checkedSdk.theme, pages: pageSites,
     ...(requests.length && { requests }),
     ...(navigations.length && { navigations }),
     ...(states.length && { states }),
     ...(lists.length && { lists }),
+    ...(updates.length && { listUpdates: updates }),
     ...(forms.length && { forms }),
     ...(messages.localization && { localization: messages.localization }),
     ...(display && { resources: display.resources }),

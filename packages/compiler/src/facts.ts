@@ -191,6 +191,18 @@ export interface ListSite {
   readonly rowSpan: SourceSpan
 }
 
+// 只连接本次直接等待的查询和列表状态写入，不表示已经执行或行键已经核准。
+export interface ListUpdateSite {
+  readonly querySpan: SourceSpan
+  readonly resultSpan: SourceSpan
+  readonly receiverSpan: SourceSpan
+  readonly memberSpan: SourceSpan
+  readonly callSpan: SourceSpan
+  readonly setterSpan: SourceSpan
+  readonly argumentSpan: SourceSpan
+  readonly stateSpan: SourceSpan
+}
+
 export interface PageSite {
   readonly declaration: SourceSpan
   readonly span: SourceSpan
@@ -237,6 +249,7 @@ export interface ClientFacts {
   readonly pages: readonly PageSite[]
   readonly navigations?: readonly NavigationSite[]
   readonly lists?: readonly ListSite[]
+  readonly listUpdates?: readonly ListUpdateSite[]
   readonly forms?: readonly FormSite[]
   readonly theme: {
     readonly algorithm: string
