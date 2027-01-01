@@ -32,7 +32,7 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis, web: bool
   files: { plan: Uint8Array; sourceMap: Uint8Array }) {
   check(hash(files.sourceMap) === basis.sourceMapSha256)
   const artifact = clientPlan(graph, basis, web, files.plan)
-  // 首显查询尚无静态产物或原生页块映射。
+  // 首显查询须另核宿主与安装资格，不能走普通生成物或原生页块入口。
   const { plan } = artifact
   for (const page of web ? [plan.document, plan.destination] : [plan.root, plan.pushTarget]) {
     if (page !== undefined) check(record(web ? record(page).body : record(page).content).show === undefined)
