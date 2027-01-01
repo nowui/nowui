@@ -59,6 +59,8 @@ pub struct Trace {
     pub result_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache: Option<super::cache::Counts>,
     pub statements: Vec<Statement>,
 }
 
@@ -299,6 +301,7 @@ impl Trace {
             declared_error: None,
             verification: Verification::NotReached,
             protection_failure: None,
+            cache: None,
             input_count: Some(0),
             branch_index: None,
             invalid_input_index: None,

@@ -57,7 +57,7 @@ fn parse_tuples(rows: Vec<&str>, keys: &[UniqueMatch]) -> Result<BTreeSet<Vec<Uu
     Ok(tuples)
 }
 
-fn cache_table<'a>(plan: &'a ApiPlan, q: &BoundedQuery) -> Result<&'a Model> {
+pub(super) fn cache_table<'a>(plan: &'a ApiPlan, q: &BoundedQuery) -> Result<&'a Model> {
     let table = model(plan, &q.model)?;
     let pk = primary_key(table)?;
     let ReadBound::KeySet {

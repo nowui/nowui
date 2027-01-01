@@ -3,6 +3,7 @@ mod access;
 mod admission;
 mod aggregate;
 mod bounded;
+pub mod cache;
 mod calendar;
 mod capacity;
 mod collection;
