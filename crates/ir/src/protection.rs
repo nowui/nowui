@@ -152,6 +152,31 @@ fn valid_projection(p: &Projection) -> bool {
         && rule.end - rule.start >= r#""phone""#.len() as u32
 }
 
+// 一次只核同一条响应行的声明。不同操作可分文件定义，也可复用同一行。
+fn response_site<'a>(
+    module: &Package,
+    projection: &'a [Projection],
+    operation: &'a SourceSpan,
+) -> Result<Site<'a>, Error<'a>> {
+    let first = &projection.first().ok_or((operation, "缺少投影"))?.span;
+    module_source(module, first)?;
+    let mut end = first.start;
+    for p in projection {
+        if p.span.file != first.file || p.span.start < end || p.span.start >= p.span.end {
+            return Err((&p.span, "同一响应行的属性须按声明顺序定位在同一文件"));
+        }
+        if p.field.via.is_none() && !valid_projection(p) {
+            return Err((&p.span, "直接投影须在原列处结束，脱敏投影须包含原列和规则"));
+        }
+        end = p.span.end;
+    }
+    Ok(Site {
+        first,
+        end,
+        row: Some(Shared::Response(projection)),
+    })
+}
+
 fn check_update<'a>(
     op: &'a Operation,
     command: &'a Command,
@@ -400,16 +425,26 @@ impl ApiPlan {
         if !self.requires_protection() {
             // 即使两个标记都被删去，调用内部的列也不能充当直接投影末端。
             for op in &self.operations {
-                let projection = match &op.action {
-                    Action::BoundedQuery(q) => &q.projection,
-                    Action::Query(q) => &q.projection,
-                    _ => continue,
-                };
-                if let Some(p) = projection
-                    .iter()
-                    .find(|p| p.field.via.is_none() && !valid_projection(p))
-                {
-                    return Err((&p.span, "直接投影须在原列处结束"));
+                match &op.action {
+                    Action::Query(q) => {
+                        let module = self
+                            .assembly
+                            .modules
+                            .iter()
+                            .find(|m| m.id == op.module_id)
+                            .ok_or((&op.span, "分页投影缺少原模块"))?;
+                        response_site(module, &q.projection, &op.span)?;
+                    }
+                    Action::BoundedQuery(q) => {
+                        if let Some(p) = q
+                            .projection
+                            .iter()
+                            .find(|p| p.field.via.is_none() && !valid_projection(p))
+                        {
+                            return Err((&p.span, "直接投影须在原列处结束"));
+                        }
+                    }
+                    _ => {}
                 }
             }
             return Ok(());
@@ -476,9 +511,6 @@ impl ApiPlan {
             if !op.service_calls.is_empty() || !primary_order {
                 return Err((&op.execute, "受保护计划须从本表按主键排序并限量读取"));
             }
-            let first = &projection.first().ok_or((&op.span, "缺少投影"))?.span;
-            module_source(module, first)?;
-            let mut end = first.start;
             for p in projection {
                 let source = &p.field;
                 let Some(field) = model.fields.iter().find(|f| {
@@ -489,16 +521,8 @@ impl ApiPlan {
                 if field.sensitive.is_some() != p.masked.is_some() {
                     return Err((&p.span, "脱敏投影必须对应受保护原列，当前不支持交付原文"));
                 }
-                if p.span.file != first.file || p.span.start < end || !valid_projection(p) {
-                    return Err((&p.span, "脱敏调用、原列和规则须按同一响应行的声明顺序定位"));
-                }
-                end = p.span.end;
             }
-            sites.push(Site {
-                first,
-                end,
-                row: Some(Shared::Response(projection)),
-            });
+            sites.push(response_site(module, projection, &op.span)?);
         }
         check_sites(sites)
     }
