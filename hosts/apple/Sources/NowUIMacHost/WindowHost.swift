@@ -35,6 +35,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var lifetime: ControlLifetime?
     private let installation: @MainActor () -> TextInstallation?
     private var mounting = false
+    private var drawingImage = false
     private var state: StatePage?
     private var launchInstallation: TextInstallation?
     private weak var launchWindow: NSWindow?
@@ -256,6 +257,117 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         window.delegate = nil
         controller.window = nil
         lifetime = nil
+    }
+}
+
+extension WindowHost {
+    /// 由已核原件指定语义。普通图像不能请求镜像或着色。
+    enum ImageUse {
+        case image
+        case icon(directional: Bool)
+        case monochromeIcon(directional: Bool, foreground: CGColor)
+    }
+
+    /// 在请求借用时绑定原窗、原挂载及量化后的目标。此记录本身不授予资源使用权。
+    @MainActor
+    struct ImageTarget {
+        fileprivate weak var host: WindowHost?
+        fileprivate weak var window: NSWindow?
+        fileprivate weak var root, view: NSView?
+        fileprivate let use: ImageUse
+        fileprivate let rect, pixels: NSRect
+        fileprivate let direction: NSUserInterfaceLayoutDirection
+        fileprivate let appearance: NSAppearance.Name
+        fileprivate let environment: UInt64
+
+        init?(_ host: WindowHost, view: NSView, rect: NSRect, use: ImageUse, environment: UInt64) {
+            guard environment != 0, !host.closed, let window = host.controller.window,
+                  let root = window.contentView, view.window === window,
+                  view === root || view.isDescendant(of: root),
+                  rect.size.width > 0, rect.size.height > 0, view.bounds.contains(rect) else { return nil }
+            let pixels = view.convertToBacking(rect)
+            guard !pixels.isEmpty, pixels == pixels.integral else { return nil }
+            self.host = host
+            self.window = window
+            self.root = root
+            self.view = view
+            self.use = use
+            self.rect = rect
+            self.pixels = pixels
+            direction = view.userInterfaceLayoutDirection
+            appearance = view.effectiveAppearance.name
+            self.environment = environment
+        }
+    }
+
+    /// 只在原视图的 draw 内同步借用。current 由受信宿主复核原借用和环境，失效返回 nil。
+    /// 临时 RGBA8 区的预算由调用方预留。完成后复核通过才合入本帧。
+    func drawBorrowed(_ image: CGImage, at target: ImageTarget,
+                      scratchBytes: Int, current: @MainActor () -> UInt64?) throws {
+        guard !drawingImage, target.host === self, let window = target.window,
+              let view = target.view, let root = target.root, NSView.focusView === view,
+              let destination = NSGraphicsContext.current?.cgContext,
+              !image.isMask, image.width > 0, image.height > 0,
+              target.pixels.size == NSSize(width: image.width, height: image.height),
+              image.width <= scratchBytes / 4 / image.height,
+              let space = image.colorSpace, space.model == .rgb, image.bitsPerComponent == 8 else {
+            throw TextFailure.invalid
+        }
+        drawingImage = true
+        defer { drawingImage = false }
+        let transform = destination.ctm
+        let rect = target.rect
+        let device = destination.convertToDeviceSpace(rect)
+        guard device == device.integral, device.size == target.pixels.size, transform.a > 0,
+              transform.b == 0, transform.c == 0 else { throw TextFailure.invalid }
+        func verify() throws {
+            guard current() == target.environment, !closed, controller.window === window,
+                  window.contentView === root, view.window === window, NSView.focusView === view,
+                  view === root || view.isDescendant(of: root),
+                  !view.isHiddenOrHasHiddenAncestor, view.bounds.contains(rect),
+                  view.userInterfaceLayoutDirection == target.direction,
+                  view.effectiveAppearance.name == target.appearance,
+                  view.convertToBacking(rect) == target.pixels,
+                  NSGraphicsContext.current?.cgContext === destination, destination.ctm == transform,
+                  destination.boundingBoxOfClipPath.intersects(rect),
+                  (transform.d < 0) == view.isFlipped else {
+                throw TextFailure.unavailable
+            }
+        }
+        try verify()
+        guard let buffer = CGContext(data: nil, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: 4 * image.width, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw TextFailure.unavailable }
+        let area = NSRect(origin: .zero, size: target.pixels.size)
+        buffer.clear(area)
+        switch target.use {
+        case .image: break
+        case .icon(let directional), .monochromeIcon(let directional, _):
+            if directional && target.direction == .rightToLeft {
+                buffer.translateBy(x: area.width, y: 0)
+                buffer.scaleBy(x: -1, y: 1)
+            }
+        }
+        if case let .monochromeIcon(_, foreground) = target.use {
+            guard [.first, .last, .premultipliedFirst, .premultipliedLast].contains(image.alphaInfo),
+                  foreground.colorSpace?.model == .rgb else { throw TextFailure.invalid }
+            buffer.clip(to: area, mask: image)
+            buffer.setFillColor(foreground)
+            buffer.fill(area)
+        } else {
+            buffer.draw(image, in: area)
+        }
+        guard let result = buffer.makeImage() else { throw TextFailure.unavailable }
+        try verify()
+        destination.saveGState()
+        defer { destination.restoreGState() }
+        if view.isFlipped {
+            destination.translateBy(x: 0, y: rect.minY + rect.maxY)
+            destination.scaleBy(x: 1, y: -1)
+        }
+        destination.setBlendMode(.normal)
+        destination.setAlpha(1)
+        destination.draw(result, in: rect)
     }
 }
 #endif
