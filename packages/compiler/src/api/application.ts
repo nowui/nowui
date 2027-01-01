@@ -5,7 +5,7 @@ import { Bindings, type Declaration } from "./bindings.js"
 import { readClass, readLink } from "./declarations.js"
 import { readLock } from "./locks.js"
 import { readOperation } from "./operations.js"
-import { check, location } from "./source.js"
+import { ApiError, check, location } from "./source.js"
 import { call, identity, literal, object, Reader } from "./syntax.js"
 
 function members(node: ts.Node) {
@@ -23,7 +23,17 @@ function selection(reader: Reader, entry: ts.ExportAssignment) {
   const selected = new Map<string, ts.Identifier>()
   for (const item of members(operations.value)) {
     const key = reader.bindings.symbol(item)
-    check(!selected.has(key), item, "同一集合只能选用一次")
+    const first = selected.get(key)
+    if (first) {
+      const declaration = reader.bindings.declaration(item)
+      check(declaration, item, "无法确认操作集合的原声明")
+      throw new ApiError(location(item), "同一集合只能选用一次", "移除重复选用，别名仍指向原集合。", [
+        { code: "NUI1001", severity: "message", span: location(declaration),
+          message: "操作集合在此声明", suggestion: "核对集合的实际来源。" },
+        { code: "NUI1001", severity: "message", span: location(first),
+          message: "应用在此首次选用该集合", suggestion: "保留一次选用。" },
+      ])
+    }
     selected.set(key, item)
   }
   return selected
