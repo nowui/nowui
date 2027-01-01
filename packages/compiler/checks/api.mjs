@@ -302,6 +302,48 @@ test("分组查询按永久身份比较筛选值，单独移动源码不会产�
   assert.deepEqual(changes(copy, updated, moved), [])
 })
 
+test("具名筛选按单次调用核对原列与各项位置，独立条件组可以复用同一函数", t => {
+  const copy = copyProject(t, ["apps/exists", "apps/totals"])
+  const baseline = plan(copy)
+  const exists = plan(join(copy, "apps/exists"))
+  const totals = plan(join(copy, "apps/totals"))
+  for (const [input, terms] of [
+    [baseline, p => p.operations.find(op => op.action.kind === "groupedQuery").action.conditions],
+    [totals, p => p.operations[0].action.conditions],
+    [exists, p => p.operations[0].action.exists[0].conditions],
+  ]) {
+    for (const edit of [
+      c => { c[1].span = c[0].span },
+      c => { c[1].field.span = c[0].field.span },
+      c => { c[1].span = c[1].field.span },
+      c => { c[1].field.span.file = c[1].span.file = "other.ts" },
+      c => c.reverse(),
+    ]) {
+      const next = structuredClone(input)
+      edit(terms(next))
+      next.buildId = createHash("sha256").update(JSON.stringify({ ...next, buildId: "" })).digest("hex")
+      const result = diff(copy, input, next)
+      assert.equal(result.status, 2)
+      assert.match(result.stderr, /位置不一致/)
+    }
+  }
+  const root = join(copy, "modules/inventory/api/web/group")
+  const file = join(root, "list.ts")
+  const source = readFileSync(file, "utf8")
+  const predicate = source.match(/function qualifies[^}]+}/)[0]
+  writeFileSync(join(root, "predicate.ts"), 'import { Item } from "../../../model/item.js"\n' +
+    predicate + "\nexport { qualifies }")
+  writeFileSync(file, source.replace(predicate, 'import { qualifies } from "./predicate.js"'))
+  assert.deepEqual(changes(copy, baseline, plan(copy)), [])
+  const split = join(root, "separate-items.ts")
+  writeFileSync(split, readFileSync(split, "utf8").replace(", hasQuantity)", ", isEnabled)")
+    .replace(/function hasQuantity[^}]+}/, ""))
+  const repeated = plan(join(copy, "apps/exists"))
+  const [first, second] = repeated.operations[1].action.exists
+  assert.deepEqual(first.conditions, second.conditions)
+  assert.deepEqual(changes(copy, repeated, repeated), [])
+})
+
 test("分组查询的额外错误码不能冒用框架状态，源码诊断指向原字面量，重读计划同样拒绝", async t => {
   const copy = copyProject(t)
   const file = "modules/inventory/api/web/group/list.ts"
