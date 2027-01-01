@@ -1,8 +1,10 @@
 import * as ts from "typescript/ast"
 import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
-import { ApiError, check, location } from "./api/source.js"
+import { ApiError, check, location, paths as sourcePaths } from "./api/source.js"
 import { object } from "./api/syntax.js"
 import { checkControlUse, isControl } from "./components.js"
+import type { PageSite } from "./facts.js"
+import { checkNavigations } from "./navigation.js"
 import { batches } from "./symbols.js"
 
 // 类型导入参与类型检查，但不会把另一份页面声明注册到当前应用。
@@ -37,24 +39,49 @@ async function checkSetup(project: Project, property: ts.ObjectLiteralElementLik
       fn = fn.initializer
     }
   }
-  check(fn && (ts.isMethodDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) ||
+  check(fn && sourcePaths.has(fn.getSourceFile()) && (ts.isMethodDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) ||
     ts.isFunctionDeclaration(fn)) && fn.body && !fn.asteriskToken &&
     !fn.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword), property, "setup 必须是可定位的同步函数")
+  const hooks: PageSite["hooks"][number][] = []
+  function collect(node: ts.Node) {
+    if (ts.isFunctionLike(node)) return
+    if (ts.isReturnStatement(node)) {
+      if (node.expression) result(node.expression)
+      return
+    }
+    for (const child of node.childrenIter()) collect(child)
+  }
+  function result(value: ts.Expression) {
+    while (ts.isParenthesizedExpression(value)) value = value.expression
+    if (!ts.isObjectLiteralExpression(value)) return
+    for (const item of value.properties) {
+      if (!("name" in item) || !item.name || !(ts.isIdentifier(item.name) || ts.isStringLiteral(item.name))) continue
+      const name = item.name.text
+      if (name === "onLoad" || name === "onShow" || name === "onHide" || name === "onDispose") {
+        hooks.push({ name, span: location(item) })
+      }
+    }
+  }
+  if (ts.isBlock(fn.body)) collect(fn.body)
+  else result(fn.body)
+  return { fn, hooks }
 }
 
 function checkRoute(route: ts.Expression) {
   const fields = object(route, ["path", "params"])
   const path = fields.get("path")?.value
   check(path && ts.isStringLiteral(path) && path.text.startsWith("/"), path ?? route, "请直接声明以 / 开头的路由字符串")
+  const keys: { name: string, span: ReturnType<typeof location> }[] = []
   const params = fields.get("params")?.value
   if (params) {
     const entries = object(params)
     check(entries.size, params, "无参路由请省略 params")
-    for (const { value } of entries.values()) {
+    for (const [name, { node, value }] of entries) {
+      keys.push({ name, span: location(node) })
       check(ts.isStringLiteral(value) && value.text === "string", value, "路由参数须直接声明为 string")
     }
   }
-  return { path, params }
+  return { path, params, site: { span: location(route), pathSpan: location(path), params: keys } }
 }
 
 async function checkPage(project: Project, call: ts.CallExpression) {
@@ -79,8 +106,10 @@ async function checkPage(project: Project, call: ts.CallExpression) {
     }
   }
   check(setup, options, "请声明 setup")
-  await checkSetup(project, setup)
-  return { declaration, route }
+  const { fn, hooks } = await checkSetup(project, setup)
+  const site: PageSite = { declaration: location(declaration.name), span: location(call),
+    setupSpan: location(fn), hooks, ...(route && { route: route.site }) }
+  return { declaration, route, fn, site }
 }
 
 export async function checkClientCalls(project: Project, sdk: string, files: Iterable<ts.SourceFile>) {
@@ -90,6 +119,9 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const references = new Map<Binding, ts.Node[]>()
   const translations: ts.CallExpression[] = []
   const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
+  const pageSites: PageSite[] = []
+  const owners = new Map<ts.Node, PageSite | undefined>()
+  const navigation = new Set<ts.Node>()
   const paths = new Map<string, ts.StringLiteral>()
   for (const source of files) {
     for (const nodes of batches(source)) {
@@ -122,9 +154,13 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
           refs.push(node)
           references.set(target, refs)
         }
-        if (target.name !== "page" && target.name !== "t" && !isControl(target.name)) continue
+        if (target.name !== "page" && target.name !== "t" && target.name !== "navigate" && !isControl(target.name)) continue
         const factory = await target.valueDeclaration?.resolve()
         if (!factory || !ts.isFunctionDeclaration(factory) || factory.getSourceFile().fileName !== sdk) continue
+        if (target.name === "navigate") {
+          navigation.add(node)
+          continue
+        }
         if (isControl(target.name)) {
           const alias = checkControlUse(node)
           if (alias) aliases.add(alias)
@@ -136,7 +172,9 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
           translations.push(call)
           continue
         }
-        const { declaration, route } = await checkPage(project, call)
+        const { declaration, route, fn, site } = await checkPage(project, call)
+        pageSites.push(site)
+        owners.set(fn, owners.has(fn) ? undefined : site)
         if (!route) continue
         const previous = paths.get(route.path.text)
         if (previous) throw new ApiError(location(route.path), "当前端的页面路径重复", "请为可寻址页面声明不同的路径。",
@@ -155,5 +193,6 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
       if (next) aliases.add(next)
     }
   }
-  return { pages, translations, escaped, indirect }
+  const navigations = await checkNavigations(project, navigation, references, owners, pages)
+  return { pages, pageSites, navigations, translations, escaped, indirect }
 }

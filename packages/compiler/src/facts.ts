@@ -182,7 +182,32 @@ export interface ListSite {
   readonly rowSpan: SourceSpan
 }
 
+export interface PageSite {
+  readonly declaration: SourceSpan
+  readonly span: SourceSpan
+  readonly setupSpan: SourceSpan
+  readonly route?: {
+    readonly span: SourceSpan
+    readonly pathSpan: SourceSpan
+    readonly params: readonly { readonly name: string, readonly span: SourceSpan }[]
+  }
+  readonly hooks: readonly {
+    readonly name: "onLoad" | "onShow" | "onHide" | "onDispose"
+    readonly span: SourceSpan
+  }[]
+}
+
+export interface NavigationSite {
+  readonly span: SourceSpan
+  readonly routeSpan: SourceSpan
+  readonly target: SourceSpan
+  readonly source?: SourceSpan
+  readonly params: readonly { readonly name: string, readonly span: SourceSpan, readonly valueSpan: SourceSpan }[]
+}
+
 export interface ClientFacts {
+  readonly pages: readonly PageSite[]
+  readonly navigations?: readonly NavigationSite[]
   readonly lists?: readonly ListSite[]
   readonly forms?: readonly FormSite[]
   readonly theme: {
