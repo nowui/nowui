@@ -50,7 +50,7 @@ fn failure(error: Error) -> Reply {
     json_reply(status, json!({"code":code}))
 }
 
-fn header<'a>(request: &'a Request<Incoming>, name: &str) -> Option<&'a str> {
+pub(super) fn header<'a, B>(request: &'a Request<B>, name: &str) -> Option<&'a str> {
     let mut all = request.headers().get_all(name).iter();
     let first = all.next()?.to_str().ok()?;
     all.next().is_none().then_some(first)

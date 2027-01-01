@@ -7,6 +7,10 @@ pub use http::serve;
 mod tls;
 #[cfg(feature = "security-openssl")]
 pub use tls::TlsServer;
+#[cfg(feature = "security-openssl")]
+mod web;
+#[cfg(feature = "security-openssl")]
+pub use web::WebOrigin;
 
 use nowui_ir::ApiPlan;
 use nowui_runtime::api::{Api, Grant, Trace};

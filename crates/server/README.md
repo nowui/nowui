@@ -352,3 +352,11 @@ target/debug/nowui-server explain plan.json private.json grants.json "$identity"
 - 删除数组逐项提供主键和旧版本。授权需要目标模型的 `delete`、`rows` 中的获准主键以及主键和版本的 `filter`。成功返回 204。重复目标拒绝，漏匹配时整批回滚。
 - 创建的 `inputCount` 为父子合计。`inputPaths` 先列出每个父项 `[i]`，再按父项和子项输入顺序列出 `[i,j]`。语句的 `inputIndexes` 和 `matchedIndexes` 都指向这张表，不记录实际键。删除直接按原项下标记录。
 - `insertParent` 和 `insertChild` 的 `columns` 依次为生成的主键、路径或外键、按声明顺序实际赋值的字段。缺项留给创建默认值，显式空值、零和假值参与对应列写入。分组数为父子合计的实际列组合数。创建结果数为交付的父键数。普通 `delete` 的列依次为主键和版本，带父资源锁的删除还会核对原外键。
+
+## 受信 Web 来源
+
+启用 `security-openssl` 后，受信宿主从当前来源登记和认证批准建立 `WebOrigin`，只接收已核实 HTTPS 入口的同源请求。登记使用浏览器序列化的 HTTPS 来源，不带路径或默认端口。宿主须独立核对来源登记、应用、认证域、消费端、安装代次与受信链路的对应关系，撤销或换代后重新装配。
+
+调用 `check` 时传入实际请求和当前批准。入口只接收不带查询参数的 POST，要求唯一的 `Host`、`Origin`、`Sec-Fetch-Site: same-origin`、`Content-Type: application/json` 和同版 `X-NowUI-Build`。来源与目标按登记逐字核对。缺失、重复或不匹配时停止，不从代理转发头推断来源。
+
+`authentication` 在同一检查后只接受 `/api/` 下本次获准匿名进入的认证操作，返回的请求证明受请求截止和批准期限共同限制。IAM 仍须核准本次尝试、用途及当前绑定。会话管理和其他操作须分别核对持有证明、会话代次与实际权限。命令行联调入口不签发会话。
