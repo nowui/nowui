@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { readFile, realpath } from "node:fs/promises"
+import { open, readdir, readFile, realpath } from "node:fs/promises"
 import { join } from "node:path"
 import * as ts from "typescript/ast"
 import type { Project, Symbol as Binding } from "typescript/async"
@@ -12,10 +12,37 @@ function digest(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex")
 }
 
-// 同一快照只读一次本工程安装的声明与同目录映射。跨版本比对由构建侧凭两个摘要完成。
+// 只采集实际安装的本包文件，不执行入口，也不沿依赖或符号链接读取外部内容。
+async function installedFiles(directory: string) {
+  const files = []
+  const entries = await readdir(directory, { withFileTypes: true })
+  if (entries.some(file => !file.isFile())) return
+  for (const name of entries.map(file => file.name).sort()) {
+    if (name === "index.d.ts" || name === "api-map.json") continue
+    if (!["README.md", "package.json", "index.js", "authorization.js", "body.js", "client.js", "wire.js", "json.js",
+      "submit.js", "error-codes.js", "calendar.js", "decimal.js"].includes(name)) return
+    const path = join(directory, name)
+    await using file = await open(path)
+    const stat = await file.stat()
+    if (!stat.isFile() || !stat.size || stat.size > 16 * 1024 * 1024) return
+    const bytes = await file.readFile()
+    if (bytes.length !== stat.size) return
+    if (name === "package.json") {
+      // 打包可改变空白。仅忽略字符串外的空白，避免重复属性在解析时悄悄覆盖。
+      const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+      const compact = JSON.stringify(JSON.parse(raw))
+      if (raw.replace(/"(?:[^"\\]|\\.)*"|\s+/g, s => s.startsWith('"') ? s : "") !== compact) return
+      files.push({ name, sha256: digest(Buffer.from(compact)) })
+    } else files.push({ name, sha256: digest(bytes) })
+  }
+  return files
+}
+
+// 同一快照只读一次本工程安装的声明与同目录映射。附加材料缺失不抹去已定位的源码调用。
 async function installed(root: string, source: ts.SourceFile) {
   const directory = await realpath(join(root, "node_modules", packageName))
-  if (await realpath(source.fileName) !== join(directory, "index.d.ts")) return
+  if (await realpath(source.fileName) !== join(directory, "index.d.ts") ||
+    await realpath(join(directory, "api-map.json")) !== join(directory, "api-map.json")) return
   const [manifest, declaration, mapping] = await Promise.all([
     readFile(join(root, "package.json"), "utf8"),
     readFile(join(directory, "index.d.ts")),
@@ -36,9 +63,11 @@ async function installed(root: string, source: ts.SourceFile) {
     operations.set(item.name, item.operationId)
     ids.add(item.operationId)
   }
+  const files = await installedFiles(directory).catch(() => undefined)
   return {
     path: source.path, operations,
-    installation: { consumerProjectId, declarationSha256: digest(declaration), mapSha256: digest(mapping) },
+    installation: { consumerProjectId, declarationSha256: digest(declaration), mapSha256: digest(mapping),
+      ...(files && { files }) },
   }
 }
 

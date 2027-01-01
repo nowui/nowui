@@ -48,6 +48,8 @@ export interface ConsumerFacts {
     // 对实际解析的 index.d.ts 和同目录 api-map.json 原始字节计算 SHA-256，小写十六进制。
     readonly declarationSha256: string
     readonly mapSha256: string
+    // 仅本包其余交付件，按文件名升序。package.json 按 JSON 紧凑序列化保留键序，其余按原字节。
+    readonly files?: readonly { readonly name: string; readonly sha256: string }[]
   } | null
   readonly calls: readonly ConsumerCall[]
 }

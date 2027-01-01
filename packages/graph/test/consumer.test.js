@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { test } from "node:test"
+import { candidateIndex } from "../dist/candidate.js"
+import { queryErrors } from "../dist/error-codes.js"
 import { consumerIndex } from "../dist/consumer.js"
 
 // 仅验证离线证据能否关联。特意让两支共享一个路径，交换其余路径后并集仍不变。
@@ -8,8 +10,8 @@ const identity = { providerApplicationId: "provider", target: "web", candidateId
 const operations = new Map([["r", { origin: { name: "read" } }], ["w", { origin: { name: "write" } }]])
 const candidate = {
   identity, evidenceId: "check", links: new Map([
-    ["r", { contract: { kind: "query" }, input: [], output: [{ path: "list.key" }] }],
-    ["w", { contract: { kind: "command" }, input: [{ path: "source.tag" }], output: [],
+    ["r", { contract: { kind: "query", output: { kind: "list", fields: [{ kind: "instant" }] } }, input: [], output: [{ path: "list.key" }] }],
+    ["w", { contract: { kind: "command", input: { kind: "batchUpdate", fields: [{ kind: "decimal" }] } }, input: [{ path: "source.tag" }], output: [],
       branches: ["a", "b"].map(name => ({ name, input: [{ path: "source.id" }, { path: "source." + name }] })) }],
   ]),
 }
@@ -91,4 +93,89 @@ test("逐次返回同一行的调用，拒绝错配身份、跨文件参数和�
   calls[0] = call(0)
   calls[0].inputSpan.file = "other.ts"
   assert.throws(() => index(evidence), /位置/)
+})
+
+function withFiles() {
+  const evidence = sample()
+  evidence.facts.consumer.calls.push(call(0))
+  const manifest = {
+    name: "@project/api", version: "0.0.1", private: true, type: "module",
+    exports: { ".": { types: "./index.d.ts", import: "./index.js" } },
+    peerDependencies: { "@nowui/api-host": "0.0.1", "@nowui/core": "0.0.1" },
+    peerDependenciesMeta: { "@nowui/api-host": { optional: true } },
+  }
+  const files = ["README.md", "index.js", "authorization.js", "body.js", "client.js", "json.js", "wire.js",
+    "submit.js", "error-codes.js", "calendar.js", "decimal.js", "package.json"].sort()
+  evidence.files = files.map(name => ({
+    name, bytes: Buffer.from(name === "package.json" ? JSON.stringify(manifest, null, 2) + "\n" : name),
+  }))
+  evidence.facts.consumer.installation.files = files.map(name =>
+    ({ name, sha256: digest(name === "package.json" ? JSON.stringify(manifest) : name) }))
+  return evidence
+}
+
+test("逐文件核对示例、入口和实际编解码，缺证不抹去独立调用位置", () => {
+  const evidence = withFiles()
+  const files = evidence.facts.consumer.installation.files
+  assert.deepEqual(index(evidence)("r").artifacts, { kind: "matched", files })
+  assert.equal(index(sample())("r").artifacts.reason, "installation-files-unrecorded")
+  for (const file of files) {
+    const copy = withFiles()
+    const installed = copy.facts.consumer.installation.files
+    const i = installed.findIndex(entry => entry.name === file.name)
+    installed[i].sha256 = digest("other")
+    const result = index(copy)("r")
+    assert.equal(result.artifacts.reason, "installation-files-mismatch")
+    assert.deepEqual(result.calls, [call(0)])
+    installed.splice(i, 1)
+    assert.equal(index(copy)("r").artifacts.reason, "installation-files-missing")
+    copy.files.splice(i, 1)
+    assert.equal(index(copy)("r").artifacts.reason, "generated-files-missing")
+  }
+  files.push(files[0])
+  assert.equal(index(evidence)("w").artifacts.reason, "installation-files-mismatch")
+})
+
+test("即使两侧摘要一致也拒绝替换入口、重复键和额外清单字段", () => {
+  for (const edit of [
+    text => text.replace("./index.js", "./other.js"),
+    text => text.replace("{", '{"private":true,'),
+    text => text.replace("{", '{"extra":true,'),
+    text => text.replace('"@nowui/core"', '"other"'),
+  ]) {
+    const evidence = withFiles()
+    const pkg = evidence.files.find(file => file.name === "package.json")
+    pkg.bytes = Buffer.from(edit(pkg.bytes.toString()))
+    evidence.facts.consumer.installation.files.find(file => file.name === pkg.name).sha256 =
+      digest(JSON.stringify(JSON.parse(pkg.bytes)))
+    assert.equal(index(evidence)("w").artifacts.reason, "manifest-mismatch")
+  }
+})
+
+test("键集和限量候选不能把未批准的示例或字段带入公开合同", () => {
+  const plan = { buildId: "build" }
+  const field = { kind: "primaryKey", nullable: false, modelId: "m" }
+  const models = new Map([["m", { keyGroups: [] }]])
+  for (const keyed of [true, false]) {
+    const bound = keyed ? { kind: "keySet", minItems: 0, maxItems: 8 } : { kind: "limit", limit: 8 }
+    const entry = { origin: { kind: "boundedQuery", name: "read", model: { id: "m" } },
+      bounded: { bound, result: "list", resultMaxItems: 100 },
+      uses: [{ role: "read", field, output: "key" }] }
+    if (keyed) entry.uses.push({ role: "filter", field, input: { name: "keys" } })
+    const approval = { ...identity, ...plan, operations: [{ operationId: "r", input: keyed ? ["keys"] : [], output: ["list.key"] }] }
+    const op = { operationId: "r", name: "read", kind: "query", errors: queryErrors,
+      input: keyed ? { kind: "uuidArray", name: "keys", minItems: 0, maxItems: 8 } : { kind: "none" },
+      output: { kind: "list", name: "list", maxItems: 8, fields: [{ name: "key", kind: "uuid", nullable: false }] } }
+    function inspect(input = op.input, output = op.output) {
+      const candidate = { ...identity, ...plan, formatVersion: 1, operations: [{ ...op, input, output }] }
+      const evidenceId = createHash("sha256").update(JSON.stringify([plan, approval, candidate])).digest("base64url")
+      return candidateIndex(plan, { complete: true, scope: "candidate", candidate, approval, evidenceId },
+        "provider", new Map([["r", entry]]), models)
+    }
+    assert.equal(inspect().links.size, 1)
+    assert.throws(() => inspect({ ...op.input, example: {} }), /合同以外/)
+    assert.throws(() => inspect(op.input, { ...op.output, extra: [] }), /合同以外/)
+    assert.throws(() => inspect(op.input, { ...op.output, maxItems: 100 }), /上限/)
+    if (keyed) assert.throws(() => inspect({ ...op.input, name: "other" }), /键集/)
+  }
 })
