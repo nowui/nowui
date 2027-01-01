@@ -126,7 +126,7 @@ export function nativeIconFailure(graph: SourceGraph, files: Files & ImageFiles 
       check(guard.active() && files.host === host && host.signal === guard.signal &&
         host.target === basis.target && host.installation === approval.installation &&
         host.generation === approval.generation && host.archiveSha256 === approval.archiveSha256 &&
-        host.usage === "monochromeBoundary" && !("fallback" in host))
+        host.usage === "monochromeBoundary" && !("fallback" in host) && guard.active())
     }
     const target = desktop(basis.target) ? "web" : "app"
     const input = clientInput(graph, { ...basis, target }, {

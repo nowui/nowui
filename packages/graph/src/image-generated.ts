@@ -28,8 +28,9 @@ export function imageInput(graph: SourceGraph, files: ImageFiles, basis: SourceB
     count(approval.generation) > 0 && /^[a-f0-9]{64}$/.test(text(approval.archiveSha256)) &&
     hash(sourceMap) === basis.sourceMapSha256)
   function current() {
+    // 读取宿主元数据时也可能同步撤权，取原件前须再核当次票据。
     check(guard.active() && host.signal === guard.signal && host.generation === approval.generation &&
-      host.archiveSha256 === approval.archiveSha256)
+      host.archiveSha256 === approval.archiveSha256 && guard.active())
   }
   const originals = new Map<string, Uint8Array>()
   function select(image: Record<string, unknown>) {

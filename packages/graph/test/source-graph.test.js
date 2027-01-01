@@ -641,6 +641,10 @@ test("原生图标按单色用途逐个核引用，普通批准、相同摘要�
   active = ticket
   assert.equal(locate(probe), undefined)
   assert.equal(open()(probe).kind, "icon")
+  const before = reads
+  Object.defineProperty(host, "usage", { get() { active = undefined; return usage.kind } })
+  assert.equal(open()(probe), undefined)
+  assert.equal(reads, before)
 })
 
 test("原生单图逐槽核同文件的两份成员批准，撤权后停止取件和交付", () => {
