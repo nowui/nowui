@@ -26,6 +26,7 @@ type ShowHost = {
   frontend: Uint8Array
   candidate: Uint8Array
   show: Uint8Array
+  columns?: Uint8Array
 }
 
 // 两类首显共用直接请求、页面、操作与安装依据。仅受信原件保留导入及 await 的位置。
@@ -80,21 +81,10 @@ function querySource(artifact: ReturnType<typeof clientInput>, api: ApiGraph, ba
     ], awaited: site("await", query.awaitSpan) }
 }
 
-function locate(graph: SourceGraph, api: ApiGraph, basis: Basis, files: Files, host?: ShowHost) {
-  const web = basis.target === "web"
-  const artifact = clientInput(graph, basis, files)
+function locate(artifact: ReturnType<typeof clientInput>, api: ApiGraph, basis: Basis) {
   const { page, body, bindings } = artifact
-  const show = record(body.show), query = record(show.query), label = record(show.text)
+  const show = record(body.show), label = record(show.text)
   const { init, initial, read: display, readBound, elements, bound } = stateRead(artifact, page, body, show)
-  if (host) {
-    // 从宿主持有的紧凑原件重算整份候选身份，后续还须命中已核安装。
-    const candidate = read(host.candidate)
-    check(host.target === (web ? "browser" : "wechat") && host.clientBuild === basis.buildId &&
-      host.operationId === query.operationId && Buffer.compare(host.frontend, files.input) === 0 &&
-      Buffer.compare(host.show, Buffer.from(JSON.stringify(show))) === 0 &&
-      candidate.candidateId === query.candidateId &&
-      hash(JSON.stringify({ ...candidate, candidateId: "" })) === candidate.candidateId)
-  }
   const { projection, input, update, hook, result, call, request, operation, argument, receiver, write,
     imports, awaited, site } = querySource(artifact, api, basis, show)
   check(body.state === undefined && elements.length === 1 && readBound && bound(write.span, show.setterSpan))
@@ -125,33 +115,49 @@ function locate(graph: SourceGraph, api: ApiGraph, basis: Basis, files: Files, h
 
 export function showSources(graph: SourceGraph, api: ApiGraph, files: Files,
   current: () => (Basis & { signal: AbortSignal }) | undefined) {
-  return bindArtifact(current, basis => locate(graph, api, basis, files))
+  return bindArtifact(current, basis => locate(clientInput(graph, basis, files), api, basis))
 }
 
-// 同一端构建可以有不同模板。独立核本次映射及宿主实持的三份原件，只返回生成位置。
+// 同一端构建可以有不同模板。独立核本次映射和宿主原件，列表另核列约束。
 export function showGenerated(graph: SourceGraph, api: ApiGraph,
   files: Files & { host: ShowHost; sourceMap: Uint8Array; generated: ReadonlyMap<string, Uint8Array> },
-  current: () => (Basis & { signal: AbortSignal; sourceMapSha256: string }) | undefined) {
+  current: () => (Basis & { signal: AbortSignal; sourceMapSha256: string; operationId?: string }) | undefined) {
   return bindArtifact(current, (basis, { signal }, query: GeneratedQuery) => {
     const { host, sourceMap, generated } = files
     check(host.signal === signal && hash(sourceMap) === basis.sourceMapSha256)
-    const { client } = locate(graph, api, basis, files, host)
+    const artifact = clientInput(graph, basis, files)
+    const rows = artifact.body.showList !== undefined
+    const show = record(rows ? artifact.body.showList : artifact.body.show), request = record(show.query)
+    // 从宿主持有的紧凑原件重算整份候选身份，后续还须命中已核安装。
+    const candidate = read(host.candidate)
+    check(host.target === (basis.target === "web" ? "browser" : "wechat") && host.clientBuild === basis.buildId &&
+      host.operationId === request.operationId && Buffer.compare(host.frontend, files.input) === 0 &&
+      Buffer.compare(host.show, Buffer.from(JSON.stringify(show))) === 0 &&
+      candidate.candidateId === request.candidateId &&
+      hash(JSON.stringify({ ...candidate, candidateId: "" })) === candidate.candidateId)
+    const columns = host.columns
+    check(rows ? columns instanceof Uint8Array : !("columns" in host))
+    const collection = rows ? locateList(artifact, api, basis, columns) : undefined
+    const client = collection ? [...collection.client, ...collection.frontend] : locate(artifact, api, basis).client
     function site(kind: string, from = kind) {
       const original = client.find(item => item.kind === from)
       check(original)
       return { kind, span: original.span }
     }
+    // 列表只生成正文循环，行键仍由宿主核对，没有对应的模板读取位置。
     const state = site("state"), initial = site("initial"), update = site("update", "setter")
-    const show = site("show", "onShow"), operation = site("operation")
-    const call = site("query", "call"), display = site("read")
+    const onShow = site("show", "onShow"), operation = site("operation")
+    const call = site("query", "call"), display = site("read", rows ? "expression" : "read")
     const paths = new Map<string, typeof client>()
     if (basis.target === "web") {
-      paths.set("app/Read.jsx", [state, initial, update, show, operation, call, display])
+      paths.set("app/Read.jsx", rows
+        ? [state, initial, site("items"), display, update, onShow, operation, call, site("list")]
+        : [state, initial, update, onShow, operation, call, display])
       paths.set("app/base.css", [])
       paths.set("app/layout.jsx", [])
       paths.set("app/page.jsx", [])
     } else {
-      paths.set("pages/home/index.js", [update, operation, state, initial, show, call])
+      paths.set("pages/home/index.js", [update, operation, state, initial, onShow, call])
       paths.set("pages/home/index.wxml", [display])
       for (const path of ["app.js", "app.json", "app.wxss", "pages/home/index.json"]) paths.set(path, [])
     }
@@ -163,71 +169,81 @@ export function showGenerated(graph: SourceGraph, api: ApiGraph,
 // 按计划和已验客户端原件核位置。当前绑定由宿主独立核同端完整组与所选操作。
 export function showListSources(graph: SourceGraph, api: ApiGraph, files: Files,
   current: () => (Basis & { operationId: string; signal: AbortSignal }) | undefined) {
-  return bindArtifact(current, basis => {
-    check(basis.target === "web")
-    const artifact = clientInput(graph, basis, files)
-    const { page, plan, body, bindings } = artifact
-    check(record(artifact.origin.application).id === basis.installation.consumerProjectId)
-    only(body, ["span", "tagSpan", "importSpan", "texts", "showList"])
-    check(record(plan.document).address === "/" && plan.destination === undefined && plan.pushTarget === undefined &&
-      page.parameter === undefined && !list(body.texts).length)
-    const show = record(body.showList), spec = record(show.list)
-    check(spec.rows === undefined && record(show.query).operationId === basis.operationId)
-    const { answer, projection, input, update, hook, result, call, request, operation, argument, receiver, write,
-      site, imports, awaited } = querySource(artifact, api, basis, show)
-    const { input: params, output } = projection.contract
-    check(answer.origin.id === basis.operationId && answer.origin.kind === "query" && !answer.nextOffset &&
-      projection.contract.kind === "query" && params.kind === "page" && !list(params.fields).length &&
-      output.kind === "page" && output.name === "list" && output.maxItems === params.maxPageSize &&
-      list(output.fields).length === 2 && equal(input, { span: argument.span }))
+  return bindArtifact(current, basis => locateList(clientInput(graph, basis, files), api, basis))
+}
 
-    const { parent, loop, display, item, array, expression, receiver: row, field, source } = listRead(artifact, spec)
-    check(parent.children.filter(c => c.kind === "element").length === 1)
-    check(!item.aliases && item.declarations.length === 1 && !equal(item.itemsSpan, item.sourceSpan) &&
-      source && source.name === spec.textField && source.name !== item.rowKey)
-    const keySite = site("keyType", item.declarations[0])
-    const keys = bindings(keySite.span).filter(b => b.kind === "declaration")
-    check(keys.length === 1 && keys[0]?.kind === "declaration" && keys[0].declaration.name === item.rowKey)
+function locateList(artifact: ReturnType<typeof clientInput>, api: ApiGraph,
+  basis: Basis & { operationId?: string }, columns?: Uint8Array) {
+  check(basis.target === "web")
+  const { page, plan, body, bindings } = artifact
+  check(record(artifact.origin.application).id === basis.installation.consumerProjectId)
+  only(body, ["span", "tagSpan", "importSpan", "texts", "showList"])
+  check(record(plan.document).address === "/" && plan.destination === undefined && plan.pushTarget === undefined &&
+    page.parameter === undefined && !list(body.texts).length)
+  const show = record(body.showList), spec = record(show.list)
+  check(spec.rows === undefined && record(show.query).operationId === basis.operationId)
+  const { answer, projection, input, update, hook, result, call, request, operation, argument, receiver, write,
+    site, imports, awaited } = querySource(artifact, api, basis, show)
+  const { input: params, output } = projection.contract
+  check(answer.origin.id === basis.operationId && answer.origin.kind === "query" && !answer.nextOffset &&
+    projection.contract.kind === "query" && params.kind === "page" && !list(params.fields).length &&
+    output.kind === "page" && output.name === "list" && output.maxItems === params.maxPageSize &&
+    list(output.fields).length === 2 && equal(input, { span: argument.span }))
 
-    const init = site("state", show.span), first = site("binding", item.sourceSpan)
-    const setter = site("setterBinding", show.setterSpan), initial = site("initial", array)
-    const assignment = site("update", update.span), value = site("argument", update.argumentSpan)
-    const member = site("member", update.memberSpan), sdk = site("stateImport", show.importSpan)
-    check(sdk.span.file === init.span.file && bindings(sdk.span).some(b => b.kind === "clientSdk"))
-    check(bindings(init.span).some(b => b.kind === "clientState" && equal(b.state, {
-      owner: page.declaration, span: init.span, bindings: [first.span, setter.span], initialSpan: initial.span,
-    })))
-    const expected = { querySpan: call.span, resultSpan: result.span, stateSpan: init.span, callSpan: assignment.span,
-      setterSpan: write.span, receiverSpan: receiver.span, argumentSpan: value.span, memberSpan: member.span }
-    const updates = bindings(hook.span).filter(b => b.kind === "clientListUpdate")
-    check(updates.length === 1 && equal(updates[0]?.update, expected))
+  const { parent, loop, display, item, array, expression, receiver: row, field, source } = listRead(artifact, spec)
+  check(parent.children.filter(c => c.kind === "element").length === 1)
+  check(!item.aliases && item.declarations.length === 1 && !equal(item.itemsSpan, item.sourceSpan) &&
+    source && source.name === spec.textField && source.name !== item.rowKey)
+  const keySite = site("keyType", item.declarations[0])
+  const keys = bindings(keySite.span).filter(b => b.kind === "declaration")
+  check(keys.length === 1 && keys[0]?.kind === "declaration" && keys[0].declaration.name === item.rowKey)
 
-    // 公开别名以本次根操作的投影路径反查，本地行类型不能证明服务端列身份。
-    const fields = list(output.fields).map(record)
-    function column(name: string, kind: "primaryKey" | "text") {
-      const field = fields.find(f => f.name === name)
-      const path = projection.output.find(p => p.path === output.name + "." + name)
-      const use = answer.uses.find(u => u.path === path?.source && u.role === "read")
-      check(field?.nullable === false && field.kind === (kind === "primaryKey" ? "uuid" : kind) &&
-        path && use?.reference && use.output === name && equal(path.span, use.span) && !use.join &&
-        use.permission === "read" && !use.field.nullable && use.field.kind === kind &&
-        use.field.modelId === answer.origin.model.id && use.field.moduleId === answer.origin.model.moduleId)
-      return { field: use.field, span: location(use.reference) }
-    }
-    const key = column(item.rowKey, "primaryKey"), valueColumn = column(source.name, "text")
-    const orders = answer.uses.filter(u => u.role === "order"), order = orders[0]
-    check(key.field.id !== valueColumn.field.id && orders.length === 1 && order?.reference &&
-      order.permission === "order" && !order.join && order.direction === "asc" && equal(order.field, key.field))
+  const init = site("state", show.span), first = site("binding", item.sourceSpan)
+  const setter = site("setterBinding", show.setterSpan), initial = site("initial", array)
+  const assignment = site("update", update.span), value = site("argument", update.argumentSpan)
+  const member = site("member", update.memberSpan), sdk = site("stateImport", show.importSpan)
+  check(sdk.span.file === init.span.file && bindings(sdk.span).some(b => b.kind === "clientSdk"))
+  check(bindings(init.span).some(b => b.kind === "clientState" && equal(b.state, {
+    owner: page.declaration, span: init.span, bindings: [first.span, setter.span], initialSpan: initial.span,
+  })))
+  const expected = { querySpan: call.span, resultSpan: result.span, stateSpan: init.span, callSpan: assignment.span,
+    setterSpan: write.span, receiverSpan: receiver.span, argumentSpan: value.span, memberSpan: member.span }
+  const updates = bindings(hook.span).filter(b => b.kind === "clientListUpdate")
+  check(updates.length === 1 && equal(updates[0]?.update, expected))
 
-    // 区分图中可逐处反查的绑定、仅由受信编译原件给出的位置及提供方使用点。
-    return {
-      client: [hook, call, request, operation, argument, result, receiver, member, assignment, write, value,
-        init, sdk, first, setter, initial, site("list", loop.tagSpan), site("items", item.itemsSpan),
-        site("rowKey", item.keySpan), keySite, site("row", item.rowSpan), site("text", display.tagSpan),
-        site("rowUse", row), site("field", field), site("textType", source.span)],
-      frontend: [site("render", page.renderSpan), ...imports, awaited, site("expression", expression)],
-      provider: [{ kind: "operation", span: location(answer.origin.span) }, { kind: "key", span: key.span },
-        { kind: "read", span: valueColumn.span }, { kind: "order", span: location(order.reference) }],
-    }
-  })
+  // 公开别名以本次根操作的投影路径反查，本地行类型不能证明服务端列身份。
+  const fields = list(output.fields).map(record)
+  function column(name: string, kind: "primaryKey" | "text") {
+    const field = fields.find(f => f.name === name)
+    const path = projection.output.find(p => p.path === output.name + "." + name)
+    const use = answer.uses.find(u => u.path === path?.source && u.role === "read")
+    check(field?.nullable === false && field.kind === (kind === "primaryKey" ? "uuid" : kind) &&
+      path && use?.reference && use.output === name && equal(path.span, use.span) && !use.join &&
+      use.permission === "read" && !use.field.nullable && use.field.kind === kind &&
+      use.field.modelId === answer.origin.model.id && use.field.moduleId === answer.origin.model.moduleId)
+    return { field: use.field, span: location(use.reference) }
+  }
+  const key = column(item.rowKey, "primaryKey"), valueColumn = column(source.name, "text")
+  const orders = answer.uses.filter(u => u.role === "order"), order = orders[0]
+  check(key.field.id !== valueColumn.field.id && orders.length === 1 && order?.reference &&
+    order.permission === "order" && !order.join && order.direction === "asc" && equal(order.field, key.field))
+
+  if (columns) {
+    // 按实际投影别名和原列上限重建固定字节。重排、缺项或附加字段均不相符。
+    const maxLength = valueColumn.field.maxLength
+    check(maxLength && params.defaultPageSize && output.maxItems &&
+      Buffer.compare(columns, Buffer.from(JSON.stringify({ key: item.rowKey, text: source.name,
+        defaultPageSize: params.defaultPageSize, maxItems: output.maxItems, maxLength }))) === 0)
+  }
+
+  // 区分图中可逐处反查的绑定、仅由受信编译原件给出的位置及提供方使用点。
+  return {
+    client: [hook, call, request, operation, argument, result, receiver, member, assignment, write, value,
+      init, sdk, first, setter, initial, site("list", loop.tagSpan), site("items", item.itemsSpan),
+      site("rowKey", item.keySpan), keySite, site("row", item.rowSpan), site("text", display.tagSpan),
+      site("rowUse", row), site("field", field), site("textType", source.span)],
+    frontend: [site("render", page.renderSpan), ...imports, awaited, site("expression", expression)],
+    provider: [{ kind: "operation", span: location(answer.origin.span) }, { kind: "key", span: key.span },
+      { kind: "read", span: valueColumn.span }, { kind: "order", span: location(order.reference) }],
+  }
 }
