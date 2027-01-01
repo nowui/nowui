@@ -120,6 +120,14 @@ function controlledUpdate(target: ReturnType<typeof operation>) {
     !!target.batch.recoverySpan && !target.uses.some(isPrecondition)
 }
 
+// 只接受直接创建根。结果合同已验证为原父项顺序、单列非空主键，读取用途独立于生成键。
+function receiptCreate(target: ReturnType<typeof operation>) {
+  if (target.origin.kind !== "create" || "serviceCalls" in target || !("creation" in target) ||
+    target.creation.recovery !== "receipt" || !target.creation.recoverySpan || target.result?.order !== "parentInput") return false
+  const key = target.uses.find(use => use.role === "generatedKey" && use.insert === "insertParent")
+  return !!key && target.uses.some(use => use.role === "read" && use.permission === "read" && use.field === key.field)
+}
+
 function receiptStatus(value: unknown) {
   return value === "unknown" || value === "accepted" || value === "started" ||
     value === "committed" || value === "terminated" ? value : undefined
@@ -298,8 +306,9 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   }
   // 只读核对有独立的入口记录。状态来自核对返回值，零业务语句不能证明已核对或没有数据库读取。
   if ("receiptLookup" in trace || "receiptStatus" in trace) {
-    if (trace.receiptLookup !== true || hasAccessExceptions || target.batch?.recovery !== "receipt" ||
-      !controlledUpdate(target)) return gap("unexpected-receipt-lookup")
+    const creation = receiptCreate(target)
+    const update = target.batch?.recovery === "receipt" && controlledUpdate(target)
+    if (trace.receiptLookup !== true || hasAccessExceptions || !(creation || update)) return gap("unexpected-receipt-lookup")
     if (inputPath) return gap("not-a-write")
     if (sqlCount || driverCallCount !== 0 || protectionCheckCount !== 0 || trace.inputCount !== 0 ||
       trace.groupCount !== undefined || trace.resultCount !== undefined || trace.resultCheck !== undefined ||
@@ -313,9 +322,15 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     }
     const status = receiptStatus(trace.receiptStatus)
     if (!status) return gap("receipt-status-unverified")
+    if (creation) {
+      // 独立核对只有已提交时才生成父键响应。字节仅证明宿主记录了响应，不能证明接收方已收到。
+      if (status === "committed" ? responseBytes === 0 : responseBytes !== null) return gap("response-size-mismatch")
+      const resultDelivery = status !== "committed" ? "notReturned" : responseBytes === null ? "unrecorded" : "responseRecorded"
+      return { ...lookup, receiptStatus: status, resultDelivery }
+    }
     return { ...lookup, receiptStatus: status }
   }
-  if (outcome === "read" && target.batch?.recovery === "receipt") return gap("receipt-lookup-unrecorded")
+  if (outcome === "read" && (target.batch?.recovery === "receipt" || create)) return gap("receipt-lookup-unrecorded")
   const outcomes = query ? ["read", "rejected", "failed"] : ["committed", "rolledBack", "unknown", "rejected", "failed"]
   if (!outcomes.includes(outcome)) return gap("outcome-mismatch")
   if (outcome === "rejected" && sqlCount !== 0) return gap("unexpected-sql")

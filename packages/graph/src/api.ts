@@ -21,6 +21,7 @@ import { switchSites } from "./switch.js"
 import { migrationEvidence, switchEvidence, type MigrationEvidence, type SwitchEvidence } from "./migration.js"
 import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type FieldSite,
   type OperationOrigin } from "./operation.js"
+import { pageReader, type BindPageObservation, type PageScope } from "./page-observation.js"
 import { passwordReader, type BindPasswordAttempt, type PasswordScope } from "./password-attempt.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
 import { checkProjectionEnd, checkSensitiveSites } from "./sensitive.js"
@@ -593,6 +594,15 @@ export class ApiGraph {
       if (!this.#candidate) throw new Error("关联消费源码需要同版候选核对记录")
       this.#consumer = consumerIndex(consumer, this.#buildId, this.#candidate, this.#operations, this.#views)
     }
+  }
+
+  /** 独立核对同一受信分页调用。多根静态反查与普通轨迹入口不扩大。 */
+  bindPageObservation(scope: PageScope, bind: BindPageObservation) {
+    if (!this.#hasAuthenticationPages || this.#operations.size !== 1) return
+    const page = this.#operations.get(scope.operationId)
+    if (!page) return
+    return pageReader(scope, this.#assembly.context.application.id, this.#buildId, page,
+      required(this.#dependencies.get(scope.operationId)), [...this.#authentication.keys()], bind)
   }
 
   /** 仅供独立获准的认证宿主使用。普通查询、回执和工具没有尝试核对资格。 */

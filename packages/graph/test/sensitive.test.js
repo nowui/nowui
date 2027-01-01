@@ -375,7 +375,7 @@ test("认证与分页按真实选用集合分开，登录和发码核同一模�
   assert.throws(() => check(), /同一认证模型/)
 })
 
-test("独立分页反查分列直接投影、同列排序和可选筛选，不从普通轨迹推断条件采用", () => {
+function mixedPlan() {
   const data = filteredPlan((action, model) => {
     delete action.protectedInputs
     delete model.unique
@@ -411,6 +411,13 @@ test("独立分页反查分列直接投影、同列排序和可选筛选，不�
     login.members.push({ id: op.id, name: method, span: span(310 + i), declaration: op.span })
   }
   data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  return data
+}
+
+test("独立分页反查分列直接投影、同列排序和可选筛选，不从普通轨迹推断条件采用", () => {
+  const data = mixedPlan()
+  const [page] = data.operations
+  const [group] = data.assembly.groups
   const graph = new ApiGraph(data)
   const { revision, buildId } = data
   const [model] = data.models
@@ -437,6 +444,7 @@ test("独立分页反查分列直接投影、同列排序和可选筛选，不�
   group.members.push({ id: extra.id, name: extra.name, span: span(8), declaration: extra.span })
   data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
   const multi = new ApiGraph(data)
+  assert.equal(multi.bindPageObservation({ operationId: page.id }, () => assert.fail()), undefined)
   const [column, second] = multi.query({ revision, buildId: data.buildId, roots: [
     { modelId: model.id, fieldId: model.fields[0].id }, { span: extra.action.filters[0].span },
   ] }).results
@@ -644,4 +652,81 @@ test("口令观察拒绝其他意图、过期票据、混入的回执和原文�
     confirmDecision: proof => { controller.abort(); return proof },
   }))
   assert.equal(revoked(), undefined)
+})
+
+test("受信分页分开核对语句、完整范围、空值与交付，不从驱动行数推断总数", () => {
+  const data = mixedPlan()
+  const graph = new ApiGraph(data)
+  const [page] = data.operations
+  const [model] = data.models
+  const scope = { domain: randomUUID(), environment: randomUUID(), applicationId: data.assembly.application.id,
+    operationId: page.id, buildId: data.buildId, targetDigest: randomUUID() }
+  const step = { kind: "page", columns: [model.fields[0].name], inputIndexes: [], matchedIndexes: [],
+    conditionIndexes: [0, 1], rowCount: 1 }
+  const trace = { buildId: data.buildId, operationId: page.id, traceId: randomUUID(), outcome: "read",
+    inputCount: 1, verificationStatus: "checked", verificationId: randomUUID(), verificationAllowed: true,
+    driverCallCount: 1, sqlCount: 1, statements: [step], resultCount: 0 }
+  const signal = new AbortController()
+  let facts
+  const bind = ticket => {
+    assert.equal(ticket.modelId, model.id)
+    assert.deepEqual(ticket.filter, model.fields.slice(1, 3).map(f => f.id))
+    assert.deepEqual(ticket.read, ticket.order)
+    return { ticket, signal: signal.signal, current: () => true,
+      observe: request => ({ ticket: request, trace: JSON.stringify(trace) }),
+      confirm: observation => facts && { observation, ...facts } }
+  }
+  for (const key of ["applicationId", "operationId", "buildId"]) {
+    assert.equal(graph.bindPageObservation({ ...scope, [key]: randomUUID() }, () => assert.fail()), undefined)
+  }
+  let earlier
+  const replay = graph.bindPageObservation(scope, t => ({ ...bind(t),
+    observe: request => earlier ??= { ticket: request, trace: JSON.stringify(trace) } }))
+  assert.equal(replay().outcome, "read")
+  assert.equal(replay(), undefined)
+  const revoked = new AbortController()
+  const stopped = graph.bindPageObservation(scope, t => ({ ...bind(t), signal: revoked.signal,
+    confirm(observation) { revoked.abort(); return { observation } } }))
+  assert.equal(stopped(), undefined)
+  assert.equal(stopped(), undefined)
+  const read = graph.bindPageObservation(scope, bind)
+  assert.equal(read().authorization, "unknown")
+  assert.equal(read().total, "unknown")
+  assert.equal(read().admission, "unknown")
+  assert.deepEqual(read().filters[1], { index: 1, input: "unknown", use: "applied" })
+  facts = { inputs: ["present", "null"], authorization: { pathCount: 1, allowedKeyCount: 0 },
+    delivery: "delivered", total: "0" }
+  const result = read()
+  assert.equal(result.total, "0")
+  assert.equal(result.rows, 1)
+  assert.equal(result.resultCount, 0)
+  assert.equal(result.filters[1].input, "null")
+  for (const value of [trace.traceId, trace.verificationId, scope.operationId, scope.domain, model.id]) {
+    assert.equal(JSON.stringify(result).includes(value), false)
+  }
+  for (const change of [{ observation: {} }, { report: "{}" }, { inputs: ["null", "null"] },
+    { inputs: ["present", "omitted"] }, { total: "1" }, { authorization: "denied" },
+    { authorization: { pathCount: 0, allowedKeyCount: 1 } }, { revokedWhileWaiting: true }]) {
+    const previous = facts
+    facts = { ...facts, ...change }
+    assert.equal(graph.bindPageObservation(scope, bind)(), undefined)
+    facts = previous
+  }
+  facts = undefined
+  for (const indexes of [[1, 0], [1], [0, 0], [0, 2]]) {
+    step.conditionIndexes = indexes
+    assert.equal(graph.bindPageObservation(scope, bind)(), undefined)
+  }
+  delete step.conditionIndexes
+  assert.equal(read().filters[1].use, "unknown")
+  step.conditionIndexes = [0]
+  assert.equal(read().filters[1].use, "skipped")
+  trace.outcome = "failed"
+  delete trace.resultCount
+  assert.equal(read().revokedWhileWaiting, "unknown")
+  facts = { revokedWhileWaiting: true, delivery: "withheld" }
+  assert.equal(read().delivery, "withheld")
+  assert.equal(read().total, "unknown")
+  signal.abort()
+  assert.equal(read(), undefined)
 })
