@@ -172,7 +172,27 @@ function verifiedOperations(bytes: Uint8Array, candidate: Candidate, operations:
 }
 
 type PublicOperation = NonNullable<ReturnType<typeof verifiedOperations>>[number]
-interface VerifiedView { operationId: string; operation: PublicOperation }
+// 只取生成器的完整示例块。说明文字、顺序或调用不符时，其他用途仍可独立使用已核合同。
+function verifiedExamples(readme: string, views: PublicOperation[]) {
+  const header = "# 调用示例\n\n未装配受信宿主时只能检查类型。运行需要与候选绑定的宿主。\n\n"
+  if (!readme.startsWith(header) || !readme.endsWith("\n")) return
+  const blocks = readme.slice(header.length, -1).split("\n\n")
+  if (blocks.length !== views.length) return
+  const snippets = []
+  for (const [index, { name, input }] of views.entries()) {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) return
+    const none = record(input).kind === "none"
+    const lines = blocks[index]!.split("\n")
+    if (lines.shift() !== "```ts" || lines.pop() !== "```" || lines.length !== (none ? 2 : 3) ||
+      lines[0] !== `import { request, ${name}${none ? "" : ", type InputOf"} } from "@project/api"` ||
+      !none && lines[1] !== `declare const values: InputOf<typeof ${name}>` ||
+      lines.at(-1) !== `await request(${name}, ${none ? "{}" : "values"})`) return
+    snippets.push(lines.join("\n"))
+  }
+  return snippets
+}
+
+interface VerifiedView { operationId: string; operation: PublicOperation; example: string | undefined }
 export type VerifiedViews = Map<string, VerifiedView>
 
 // 只证明受信生成目录与实装包一致。缺件或不符仍保留声明、映射与调用位置。
@@ -184,9 +204,11 @@ function artifacts(candidate: Candidate, operations: Operations, installed: unkn
   const core = names.has("calendar.js") || names.has("decimal.js")
   const hashes = new Map<string, string>()
   let views: PublicOperation[] | undefined
+  let readme = ""
   for (const { name, bytes } of generated) {
     if (!names.has(name) || hashes.has(name)) return gap("generated-files-mismatch")
     if (!bytes.byteLength) return gap("generated-files-missing")
+    if (name === "README.md") readme = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes)
     if (name === "api-contract.json") {
       try {
         views = verifiedOperations(bytes, candidate, operations)
@@ -216,7 +238,7 @@ function artifacts(candidate: Candidate, operations: Operations, installed: unkn
     files.push({ name, sha256: hash })
   }
   if (hashes.size) return gap("installation-files-missing")
-  return { kind: "matched" as const, files, views }
+  return { kind: "matched" as const, files, views, examples: views && verifiedExamples(readme, views) }
 }
 
 // 只接收编译器已绑定的直接调用，保留原导出名和各个本地位置，不读取参数值。
@@ -278,8 +300,9 @@ export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candi
   if (views && checked.kind === "matched" && checked.views) {
     let index = 0
     for (const operationId of candidate.links.keys()) {
-      const operation = checked.views[index++]!
-      views.set(operation.name, { operationId, operation })
+      const operation = checked.views[index]!
+      views.set(operation.name, { operationId, operation, example: checked.examples?.[index] })
+      index++
     }
   }
   // checked 的范围仅为本次入口加载的源码中的直接调用。
@@ -296,7 +319,7 @@ export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candi
 
 export type ConsumerPage = NonNullable<ReturnType<ReturnType<typeof consumerIndex>>>
 
-export type ViewPurpose = "suggestion" | "form" | "ai"
+export type ViewPurpose = "suggestion" | "form" | "ai" | "example"
 type ViewTicket = Readonly<{
   context: Readonly<Candidate["identity"] & { buildId: string }>
   operationId: string
@@ -309,9 +332,12 @@ export type AuthorizeView = (ticket: ViewTicket) => {
 }
 
 /** 宿主以本次票据核实用途和当前批准代次，旧实例失效后不再取新授权。 */
+export function bindView<P extends ViewPurpose>(view: VerifiedView | undefined, candidate: Candidate | undefined,
+  buildId: string, purpose: P, authorize: AuthorizeView): (() => (P extends "example" ? string : PublicOperation) | undefined) | undefined
 export function bindView(view: VerifiedView | undefined, candidate: Candidate | undefined,
   buildId: string, purpose: ViewPurpose, authorize: AuthorizeView) {
-  if (!view || !candidate || !["suggestion", "form", "ai"].includes(purpose)) return
+  if (!view || !candidate) return
+  if (purpose === "example" ? !view.example : !["suggestion", "form", "ai"].includes(purpose)) return
   const context = Object.freeze({ ...candidate.identity, buildId })
   const ticket = Object.freeze({ context, operationId: view.operationId, purpose })
   try {
@@ -331,7 +357,7 @@ export function bindView(view: VerifiedView | undefined, candidate: Candidate | 
     if (!active()) return
     return () => {
       if (!active()) return
-      const result = structuredClone(view.operation)
+      const result = purpose === "example" ? view.example : structuredClone(view.operation)
       if (active()) return result
     }
   } catch {

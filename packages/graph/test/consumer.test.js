@@ -241,6 +241,47 @@ test("同版实装的单项公开合同按用途和批准代次读取，撤销�
   }
 })
 
+test("按本次示例票据只交付一个实际调用片段，示例有误仍保留调用位置", () => {
+  const header = "# 调用示例\n\n未装配受信宿主时只能检查类型。运行需要与候选绑定的宿主。\n\n"
+  const read = 'import { request, read } from "@project/api"\nawait request(read, {})'
+  const write = 'import { request, write, type InputOf } from "@project/api"\n' +
+    'declare const values: InputOf<typeof write>\nawait request(write, values)'
+  const doc = (...samples) => header + samples.map(s => "```ts\n" + s + "\n```").join("\n\n") + "\n"
+  function load(raw) {
+    const evidence = withFiles()
+    const file = evidence.files.find(f => f.name === "README.md")
+    file.bytes = Buffer.from(raw)
+    evidence.facts.consumer.installation.files.find(f => f.name === file.name).sha256 = digest(file.bytes)
+    const views = new Map()
+    const lookup = consumerIndex(evidence, "build", candidate, operations, views)
+    assert.deepEqual(lookup("r").calls, [call(0)])
+    return views
+  }
+  const views = load(doc(read, write))
+  const controller = new AbortController()
+  const grant = (id, purpose = "example") => ticket => ({ ticket, signal: controller.signal,
+    current: () => ticket.purpose === purpose && ticket.operationId === id && ticket.context.target === "web" })
+  const bind = (view, authorize) => bindView(view, candidate, "build", "example", authorize)
+  assert.equal(bind(views.get("read"), grant("r"))(), read)
+  assert.equal(bind(views.get("write"), grant("w"))(), write)
+  assert.equal(bind(views.get("write"), grant("r")), undefined)
+  assert.equal(bind(views.get("read"), grant("r", "ai")), undefined)
+  for (const raw of [doc(write, read), doc(read), doc(read, read), doc(read, write) + "extra",
+    doc(read, write.replace("request(write,", "request(read,")), doc(read, write.replace(", values)", ", {})")),
+    doc(read, write).replace("# ", "## ")]) {
+    const view = load(raw).get("read")
+    assert.equal(bind(view, grant("r")), undefined)
+    assert.equal(bindView(view, candidate, "build", "ai", grant("r", "ai"))().name, "read")
+  }
+  let checks = 0
+  const interrupted = bind(views.get("read"), ticket => ({ ...grant("r")(ticket), current() {
+    if (++checks === 3) controller.abort()
+    return true
+  } }))
+  assert.equal(interrupted(), undefined)
+  assert.equal(interrupted(), undefined)
+})
+
 test("键集和限量候选不能把未批准的示例或字段带入公开合同", () => {
   const plan = { buildId: "build" }
   const field = { kind: "primaryKey", nullable: false, modelId: "m" }
