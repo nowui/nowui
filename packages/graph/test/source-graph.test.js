@@ -119,6 +119,7 @@ function clientFacts() {
   const lib = { id: "00000000-0000-4000-8000-000000000002", name: "lib", version: "1", manifest: "../lib/package.json" }
   const declaration = { file: "../lib/web/start.tsx", start: 60, end: 65 }
   const span = { ...entry, start: 120, end: 131 }
+  const at = (start, end) => ({ file: declaration.file, start, end })
   const files = [entry.file, declaration.file]
   return {
     revision, declarations: [{ id: "page", name: "Start", span: declaration }],
@@ -127,6 +128,8 @@ function clientFacts() {
       status: "checked", referenceCount: 1 - i })),
     client: { theme: { algorithm: "test", source: "c".repeat(64), brand: "#123456", digest: "f".repeat(64) },
       components: [], revision, target: "web", entry, application: app, packages: [app, lib],
+      pages: [{ declaration, span: at(66, 300), setupSpan: at(100, 298), hooks: [],
+        route: { span: at(72, 95), pathSpan: at(76, 85), params: [] } }],
       routes: [{ name: "initialRoute", span, declaration }],
       imports: [{ consumerId: app.id, providerId: lib.id, specifier: "lib/web/start", target: declaration.file,
         span: { ...entry, start: 50, end: 65 }, reexport: false }],
@@ -147,7 +150,7 @@ test("入口、路由声明和导入按实际端与声明摘要绑定，换稿�
   const [route] = client.routes
   const entry = query(client.entry)
   assert.equal(entry.bindings[0].kind, "clientEntry")
-  assert.deepEqual(query(route.declaration).bindings.map(b => b.kind), ["declaration", "clientRoute"])
+  assert.deepEqual(query(route.declaration).bindings.map(b => b.kind), ["declaration", "clientRoute", "clientPage"])
   assert.deepEqual(query(route.span).bindings[0].route, route)
   assert.deepEqual(query(client.imports[0].span).bindings[0].site, client.imports[0])
   for (const ref of client.sdk.references) {
@@ -577,4 +580,57 @@ test("列表逐项回查原行键和本层回调，引用未查全时保留已�
   assert.equal(row.scope.status, "incomplete")
   assert.equal(row.verifiedZero, false)
   assert.ok(key.bindings.some(b => b.kind === "clientList"))
+})
+
+function navigationFacts() {
+  const facts = clientFacts()
+  const { client } = facts
+  const [source] = client.pages
+  const at = (start, end) => ({ file: source.span.file, start, end })
+  source.hooks = [{ name: "onLoad", span: at(230, 245) }]
+  const target = at(310, 316)
+  facts.declarations.push({ id: "dest", name: "Dest", span: target })
+  client.pages.push({ declaration: target, span: at(317, 410), setupSpan: at(370, 409), hooks: [],
+    route: { span: at(325, 366), pathSpan: at(331, 336), params: [{ name: "key", span: at(345, 357) }] } })
+  client.navigations = [150, 180].map(start => {
+    facts.references.push({ target: "dest", span: at(start + 3, start + 7) })
+    return { span: at(start, start + 25), routeSpan: at(start + 3, start + 13), target,
+      source: source.declaration, params: [{ name: "key", span: at(120, 123), valueSpan: at(120, 123) }] }
+  })
+  facts.coverage[1].referenceCount = 2
+  return facts
+}
+
+test("共享参数分别反查每次导航，生命周期位置只关联声明页", () => {
+  const facts = navigationFacts()
+  const { revision, client } = facts
+  const [source, dest] = client.pages
+  const [first] = client.navigations
+  const graph = new SourceGraph(facts)
+  const query = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings
+  for (const site of [first.params[0].span, dest.declaration, dest.route.pathSpan, dest.route.params[0].span, source.declaration]) {
+    assert.deepEqual(query(site).filter(b => b.kind === "clientNavigation").map(b => b.navigation), client.navigations)
+  }
+  for (const site of [first.span, first.routeSpan]) assert.deepEqual(query(site).map(b => b.navigation), [first])
+  assert.deepEqual(query(source.hooks[0].span).map(b => b.page), [source])
+  delete source.route
+  assert.ok(query(source.declaration).some(b => b.page?.route))
+})
+
+test("导航按目标原引用、来源和参数声明核实，不能借用其他页的位置", () => {
+  for (const change of [
+    (a, b) => a.hooks[0].span = b.setupSpan,
+    (a, b) => delete b.route,
+    (a, b, n) => n.target = a.declaration,
+    (a, b, n) => n.source = b.declaration,
+    (a, b, n) => n.routeSpan.start++,
+    (a, b, n) => n.params[0].name = "other",
+    (a, b, n) => n.params.pop(),
+    (a, b, n) => n.params[0].valueSpan = b.span,
+  ]) {
+    const facts = navigationFacts()
+    const { pages, navigations } = facts.client
+    change(...pages, navigations[0])
+    assert.throws(() => new SourceGraph(facts), /页面/)
+  }
 })
