@@ -174,10 +174,17 @@ export function protection(
   if (lockGap) return { ...snapshot, ...gap(lockGap) }
   if (collection) {
     if ("kind" in collection) return { ...snapshot, ...collection }
-    if (collection.newWritesProtected && collection.existingScopesValidated) {
-      if (collection.differences.length) return { ...snapshot, ...gap("inconsistent-collection-protection") }
-    } else {
-      const blocked = new Set(list(report.blockedOperations))
+    // 运行时先核实关系两端和新写保护，再核对存量父项与版本范围。
+    const unsafeEnd = models.some(model =>
+      (model.modelId === collection.modelId || model.modelId === collection.parentModelId) &&
+      (!model.newWritesProtected || !model.existingRowsValidated))
+    if (collection.newWritesProtected && unsafeEnd ||
+      collection.existingScopesValidated && (!collection.newWritesProtected || collection.differences.length)) {
+      return { ...snapshot, ...gap("inconsistent-collection-protection") }
+    }
+    if (!collection.existingScopesValidated) {
+      if (!Array.isArray(report.blockedOperations)) return { ...snapshot, ...gap("invalid-collection-evidence") }
+      const blocked = new Set(report.blockedOperations)
       if (collection.operationIds.some(id => !blocked.has(id))) return { ...snapshot, ...gap("collection-admission-conflict") }
     }
   }
