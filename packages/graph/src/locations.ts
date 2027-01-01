@@ -1,5 +1,5 @@
 import type { SourceSpan } from "@nowui/compiler"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 export const maxRoots = 32
 const pageSize = 32
@@ -36,10 +36,26 @@ export interface Page {
   nextOffset?: string
 }
 
-// 只用于复核本地证据的一致性。读者和授权范围仍须由宿主核实。
-export function page<T>(items: readonly T[], offset: string | undefined, basis: unknown,
+// 宿主为每个读者单独建立索引。游标区分实例，不能代替身份和授权核验。
+const readers = new WeakMap<object, string>()
+
+export function readerKey(index: object) {
+  let key = readers.get(index)
+  if (!key) {
+    key = randomUUID()
+    readers.set(index, key)
+  }
+  return key
+}
+
+// 离线 CLI 每页重新装入索引，只在同一组本地输入之间续查。
+export function bindFileReader(index: object, paths: readonly (string | undefined)[]) {
+  readers.set(index, digest(paths))
+}
+
+export function page<T>(reader: object, items: readonly T[], offset: string | undefined, basis: unknown,
   start = 0, limit = items.length) {
-  const key = digest(basis)
+  const key = digest([readerKey(reader), basis])
   const token = (position: number) => position + "." + digest([key, position])
   let position = 0
   if (offset !== undefined) {

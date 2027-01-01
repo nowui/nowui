@@ -18,7 +18,7 @@ import { count, list, location, only, permanentId, record, text } from "./eviden
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import { groupSet, type KeyGroup } from "./keys.js"
-import { digest, maxRoots, ordered, page, spanKey, type Page } from "./locations.js"
+import { digest, maxRoots, ordered, page, readerKey, spanKey, type Page } from "./locations.js"
 import { loginSessionReader, type BindLoginSession, type LoginSessionScope } from "./login-session.js"
 import { deliveryReader, smsReader, type BindSmsAttempt, type BindSmsDelivery, type SmsDeliveryScope, type SmsScope } from "./sms-attempt.js"
 import { storeReader, type BindStoreObservation, type LookupReader, type RotationReader, type StoreReader, type StoreScope } from "./store-observation.js"
@@ -95,15 +95,15 @@ type Site =
 type Verification = (ReturnType<typeof protection> & { invalidation?: Invalidation }) | { kind: "notReached" | "unavailable" }
 
 /** 新查询可见追加的失效观察。续读沿用此前已交付的原页，失效事件不能改写当时的准入。 */
-function verifiedPage<T>(items: T[], offset: string | undefined, basis: unknown[], verified: Verification,
+function verifiedPage<T>(reader: object, items: T[], offset: string | undefined, basis: unknown[], verified: Verification,
   events: Map<string, Invalidation>) {
   const invalidation = verified.kind === "verification" ? events.get(verified.verificationId) : undefined
   if (invalidation) {
     const current = { ...verified, invalidation }
-    const part = page(items, offset, [...basis, current])
+    const part = page(reader, items, offset, [...basis, current])
     if (part) return { ...part, protection: current }
   }
-  const part = page(items, offset, [...basis, verified])
+  const part = page(reader, items, offset, [...basis, verified])
   if (part) return { ...part, protection: verified }
 }
 type ApiResult =
@@ -627,7 +627,7 @@ export class ApiGraph {
     }
     if (consumer !== undefined) {
       if (!this.#candidate) throw new Error("关联消费源码需要同版候选核对记录")
-      this.#consumer = consumerIndex(consumer, this.#buildId, this.#candidate, this.#operations, this.#views)
+      this.#consumer = consumerIndex(consumer, this.#buildId, this.#candidate, this.#operations, this.#views, this)
     }
   }
 
@@ -846,9 +846,9 @@ export class ApiGraph {
       applicationId: after.applicationId, previousFields: previous.#fields, fields: this.#fields,
       ...(expansion && { target: this.#fields.get(id)! }),
     }, evidence)
-    const basisKey: unknown[] = ["migration", report, changeIndex, observed]
+    const basisKey: unknown[] = [readerKey(previous), "migration", report, changeIndex, observed]
     if ("batch" in observed && observed.batch && observed.batch !== "unknown") basisKey.push(digest(evidence?.batch))
-    const part = page(ids, offset, basisKey)
+    const part = page(this, ids, offset, basisKey)
     if (!part) return { kind: "gap", reason: "stale-offset" } as const
     const operations = part.items.map(operationId => ({
       operationId, before: previous.#selectedOperation(operationId), after: this.#selectedOperation(operationId),
@@ -993,7 +993,7 @@ export class ApiGraph {
           : { kind: "gap" as const, reason: "static-only" }
         const basis = [revision, buildId, "model", root.modelId, root.fieldId, id, targetDigest]
         if (member) basis.push(member.key)
-        const part = verifiedPage<ModelItem>(items, root.offset, basis, verified, events)
+        const part = verifiedPage<ModelItem>(this, items, root.offset, basis, verified, events)
         if (!part) return stale
         const bindings = part.items.filter(item => "amount" in item)
         const sites = part.items.filter(item => "role" in item && item.role !== "writeTarget")
@@ -1037,7 +1037,7 @@ export class ApiGraph {
       if ("moduleId" in root) {
         const entry = this.#assembly.modules.get(text(root.moduleId))
         if (!entry) return { kind: "gap" as const, reason: "module-not-found" }
-        const part = page(entry.sites, root.offset, [revision, buildId, "module", root.moduleId])
+        const part = page(this, entry.sites, root.offset, [revision, buildId, "module", root.moduleId])
         if (!part) return stale
         return { kind: "module" as const, module: entry.owner, sites: part.items, ...part.next }
       }
@@ -1047,7 +1047,7 @@ export class ApiGraph {
           : ["service", text(root.serviceId), this.#assembly.callers] as const
         const sites = index.get(id)
         if (!sites) return { kind: "gap" as const, reason: kind + "-not-found" }
-        const part = page(sites, root.offset, [revision, buildId, kind, id])
+        const part = page(this, sites, root.offset, [revision, buildId, kind, id])
         if (!part) return stale
         return { kind: "sites" as const, sites: part.items, ...part.next }
       }
@@ -1074,7 +1074,7 @@ export class ApiGraph {
       }
       const auth = this.#authentication.get(root.operationId)
       if (auth) {
-        const part = page(auth.uses, root.offset, [revision, buildId, "authentication", root.operationId])
+        const part = page(this, auth.uses, root.offset, [revision, buildId, "authentication", root.operationId])
         if (!part) return stale
         return { kind: "operation", membership, origin: auth.origin, uses: part.items,
           execution: staticOnly, protection: staticOnly, ...part.next }
@@ -1086,7 +1086,7 @@ export class ApiGraph {
         if (sample.kind === "gap") return sample
         const verified = protection(buildId, targetDigest, verificationId, checks.get(verificationId),
           required(this.#dependencies.get(operationId)), { operationId, sample: true }, this.#deleteLocks)
-        const part = verifiedPage(sample.nodes, root.offset, [revision, buildId, operationId, targetDigest, sample],
+        const part = verifiedPage(this, sample.nodes, root.offset, [revision, buildId, operationId, targetDigest, sample],
           verified, events)
         if (!part) return stale
         return { ...sample, origin: entry.origin, nodes: part.items, protection: part.protection, ...part.next }
@@ -1114,7 +1114,7 @@ export class ApiGraph {
       const verified = verify()
       const basis = [revision, buildId, "operation", root.operationId, root.traceId, root.inputPath, targetDigest, observed]
       if (this.#candidate) basis.push(this.#candidate.evidenceId)
-      const part = verifiedPage(entry.uses, root.offset, basis, verified, events)
+      const part = verifiedPage(this, entry.uses, root.offset, basis, verified, events)
       if (!part) return stale
       return { kind: "operation" as const, membership, ...entry, uses: part.items,
         ...(projection && { candidate: projection }), execution: observed, protection: part.protection, ...part.next }

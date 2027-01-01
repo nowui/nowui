@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process"
 import { open, readdir } from "node:fs/promises"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { ApiGraph, SourceGraph } from "./index.js"
 import { checkReportKeys, count, exactNumber, flag, list, location, record, text } from "./evidence.js"
-import { digest } from "./locations.js"
+import { bindFileReader, digest } from "./locations.js"
 import { generatedFiles } from "./consumer.js"
 
 const usage = [
@@ -221,6 +221,8 @@ async function graph(args: string[]) {
     const index = new ApiGraph(parseJson(await readArtifact(values.plan), true),
       checked === undefined ? undefined : parseJson(await readArtifact(required(checked, "candidate-check")), true),
       consumer)
+    bindFileReader(index, [values.plan, checked, values.facts, values.generated, values.traces, values.reports, values.samples]
+      .map(path => path && resolve(path)))
     const logs = values.traces ? await readArtifact(values.traces) : ""
     const reports = values.reports ? await readArtifact(values.reports) : ""
     const samples = values.samples ? await readArtifact(values.samples) : ""
@@ -229,8 +231,10 @@ async function graph(args: string[]) {
   if (values.traces || values.reports || values.samples || values["candidate-check"] !== undefined) {
     throw new CliError("查询候选、执行记录、独立采样或核对报告需要 --plan")
   }
-  const facts = parseJson(await readArtifact(required(values.facts, "facts")))
-  return new SourceGraph(facts).query(query)
+  const file = required(values.facts, "facts")
+  const index = new SourceGraph(parseJson(await readArtifact(file)))
+  bindFileReader(index, [resolve(file)])
+  return index.query(query)
 }
 
 function* records(logs: string, kind: "trace" | "report" | "sample") {

@@ -160,26 +160,35 @@ function buildIndex(facts: SourceFacts) {
     }
   }
   for (const entry of byId.values()) arrange(entry, files)
-  const client = facts.client && clientSites(facts.client, revision,
-    file => {
-      // 引用未查全仍可使用当次已解析的位置。缺记录、待核、数量不符或悬空目标仍拒绝。
-      const part = files.get(file)
-      return !!part?.consistent && (part.scope.status === "checked" || part.scope.status === "incomplete")
-    },
-    span => {
-      const site = declarations.get(spanKey(span))?.[0]
-      return site?.kind === "declaration" ? site.declaration : undefined
-    },
-    id => byId.get(id)?.references ?? [],
-    facts.consumer && [...files.values()].every(part => part.scope.status === "checked") ? facts.consumer : undefined)
-  return { revision, byId, declarations, files, pending, client }
+  // 同版只更正引用。保留本次编译的客户端依据，避免重新关联时读取调用方后来改过的对象。
+  const source = facts.client && structuredClone({ client: facts.client, consumer: facts.consumer })
+  function linkClient() {
+    if (!source) return
+    const consumer = source.consumer && [...files.values()].every(part => part.scope.status === "checked")
+      ? source.consumer : undefined
+    const sites = clientSites(source.client, revision,
+      file => {
+        // 引用未查全仍可使用当次已解析的位置。缺记录、待核、数量不符或悬空目标仍拒绝。
+        const part = files.get(file)
+        return !!part?.consistent && (part.scope.status === "checked" || part.scope.status === "incomplete")
+      },
+      span => {
+        const site = declarations.get(spanKey(span))?.[0]
+        return site?.kind === "declaration" ? site.declaration : undefined
+      },
+      id => byId.get(id)?.references ?? [], consumer)
+    // 调用与触发点可能分属不同文件，联合查询依赖本次消费入口的完整覆盖。
+    const coverage = consumer && digest(Array.from(files.values(), part => part.report))
+    return { sites, coverage }
+  }
+  return { revision, byId, declarations, files, pending, linkClient, client: linkClient() }
 }
 
 type Index = ReturnType<typeof buildIndex>
 
 /** 同一源码只接收原生产方明确替代一个文件的引用，不允许趁机改写声明。 */
 function correct(index: Index, facts: SourceFacts) {
-  if (facts.client || facts.declarations.length || facts.coverage?.length !== 1) return false
+  if (facts.client || facts.consumer || facts.declarations.length || facts.coverage?.length !== 1) return false
   const change = copyCoverage(facts.coverage[0]!, index.revision)
   const file = change.file
   const old = index.files.get(file)
@@ -188,7 +197,6 @@ function correct(index: Index, facts: SourceFacts) {
   }
   const { targets, published } = partition(file, facts.references, index.byId, change)
   // 先校验完整个输入。同步切换正反向关系，保留同一声明在其他文件的引用。
-  index.client = undefined
   index.files.set(file, published)
   if (change.status === "pending") index.pending.add(file)
   else index.pending.delete(file)
@@ -196,6 +204,12 @@ function correct(index: Index, facts: SourceFacts) {
     const entry = index.byId.get(id)!
     entry.references = entry.references.filter(span => span.file !== file).concat(targets.get(id) ?? [])
     arrange(entry, index.files)
+  }
+  try {
+    index.client = index.linkClient()
+  } catch {
+    // 更正后可能不再有原路由等必需引用。独立声明和引用仍可查，旧关联不能继续使用。
+    index.client = undefined
   }
   return true
 }
@@ -237,7 +251,7 @@ export class SourceGraph {
         const end = file === undefined ? entry.references.length : range?.end ?? 0
         const pending = !scope && index.pending.size > 0
         const basis = scope ? [entry.declaration, scope, part?.report, range?.stamp] : [entry.stamp, pending]
-        const result = page(entry.references, root.offset, [revision, "references", basis], start, end)
+        const result = page(this, entry.references, root.offset, [revision, "references", basis], start, end)
         if (!result) return stale
         if (scope?.status === "pending") return { kind: "gap", reason: "coverage-pending" }
         return { kind: "references", declaration: entry.declaration, references: result.items, ...result.next,
@@ -247,9 +261,11 @@ export class SourceGraph {
 
       const key = spanKey(root.span)
       const file = index.files.get(root.span.file)
-      const bindings = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? []),
-        ...(index.client?.get(key) ?? [])]
-      const result = page(bindings, root.offset, [revision, "bindings", key, file?.report, bindings])
+      const client = index.client?.sites.get(key) ?? []
+      const coverage = client.some(b => b.kind === "clientCall" || b.kind === "clientRequest")
+        ? index.client?.coverage : undefined
+      const bindings = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? []), ...client]
+      const result = page(this, bindings, root.offset, [revision, "bindings", key, file?.report, coverage, bindings])
       if (!result) return stale
       if (file?.scope.status === "pending") return { kind: "gap", reason: "coverage-pending" }
       if (!bindings.length) return { kind: "gap", reason: "span-not-found" }
