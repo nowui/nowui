@@ -4,12 +4,14 @@ use nowui_ir::{Action, ApiPlan, Operation, OperationGroup, SourceSpan, uuid_v4};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+mod approval;
 mod contract;
+pub use approval::{Approval, project_approved};
 use contract::Contract;
 
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Target {
+pub enum Target {
     Web,
     App,
 }
