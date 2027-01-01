@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 mod approval;
 mod contract;
+pub use approval::receipt::{ReceiptApproval, ReceiptCheck, ReceiptHistory, project_with_receipts};
 pub use approval::{Approval, project_approved};
 use contract::Contract;
 
@@ -137,6 +138,10 @@ fn check_scope(plan: &ApiPlan, scope: &Scope) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn reject_receipt(_: &Operation) -> Result<(), &'static str> {
+    Err("回执命令缺少独立核对能力和授权，禁止交付")
+}
+
 fn requires_receipt(action: &Action) -> bool {
     matches!(
         action,
@@ -219,7 +224,7 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
     let selections = selections(plan, scope)?;
     check_scope_groups(plan, scope, &selections, true)
         .map_err(|d| Failure::invalid_plan(plan, *d))?;
-    project_members(plan, scope, selections)
+    project_members(plan, scope, selections, reject_receipt)
 }
 
 /// 仅用于离线试编与差异核对，允许单独检查集合中的部分操作。
@@ -227,7 +232,7 @@ pub fn project_offline<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candid
     let selections = selections(plan, scope)?;
     check_scope_groups(plan, scope, &selections, false)
         .map_err(|d| Failure::invalid_plan(plan, *d))?;
-    project_members(plan, scope, selections)
+    project_members(plan, scope, selections, reject_receipt)
 }
 
 fn selections<'a>(
@@ -270,6 +275,7 @@ fn project_members<'a>(
     plan: &'a ApiPlan,
     scope: &'a Scope,
     mut selections: HashMap<&str, &'a Selection>,
+    mut verify_receipt: impl FnMut(&Operation) -> Result<(), &'static str>,
 ) -> Result<Candidate<'a>, Failure> {
     // 依正式计划顺序交付。批准清单调序不改变候选版本。
     let mut operations = Vec::new();
@@ -285,6 +291,10 @@ fn project_members<'a>(
         let Some(selection) = selections.remove(op.id.as_str()) else {
             continue;
         };
+        if requires_receipt(&op.action) {
+            verify_receipt(op)
+                .map_err(|reason| Failure::invalid_plan(plan, *error(&op.span, reason)))?;
+        }
         let operation = project_member(plan, op, &scope.target, selection, &mut names)
             .map_err(|message| Failure::invalid_plan(plan, *error(&op.span, message)))?;
         operations.push(operation);
@@ -330,9 +340,6 @@ fn project_member<'a>(
     }
     if selection.branches.is_some() && !matches!(op.action, Action::VariantCommand(_)) {
         return Err("只有互斥命令可以逐支批准输入".into());
-    }
-    if requires_receipt(&op.action) {
-        return Err("回执命令缺少独立核对能力和授权，禁止交付".into());
     }
     let command = matches!(
         op.action,

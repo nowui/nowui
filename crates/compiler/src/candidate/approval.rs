@@ -1,4 +1,5 @@
 //! 宿主独立绑定本次构建任务与当前批准。批准依据不进入客户端合同。
+pub(super) mod receipt;
 use super::{Scope, Target, project};
 use crate::{Failure, read_plan};
 use sha2::{Digest, Sha256};
@@ -22,14 +23,16 @@ pub struct Approval {
 }
 
 impl Approval {
+    fn valid_at(&self, now: SystemTime) -> bool {
+        !self.authentication_domain.trim().is_empty()
+            && !self.environment.trim().is_empty()
+            && !self.revision.trim().is_empty()
+            && self.valid_from <= now
+            && now < self.expires_at
+    }
+
     fn check(&self, current: Option<Self>, now: SystemTime) -> Result<(), Failure> {
-        if current.as_ref() != Some(self)
-            || self.authentication_domain.trim().is_empty()
-            || self.environment.trim().is_empty()
-            || self.revision.trim().is_empty()
-            || now < self.valid_from
-            || now >= self.expires_at
-        {
+        if current.as_ref() != Some(self) || !self.valid_at(now) {
             return Err(Failure::configuration(
                 "无法确认当前投影批准仍有效且与本次任务一致",
             ));
@@ -97,7 +100,7 @@ mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
 
-    fn approval() -> Approval {
+    pub(super) fn approval() -> Approval {
         Approval {
             provider_application_id: "provider".into(),
             authentication_domain: "domain".into(),
