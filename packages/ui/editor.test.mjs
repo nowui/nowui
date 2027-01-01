@@ -164,3 +164,21 @@ test("核权时同字段回填或重绑，旧事件不能覆盖新值或代它�
   assert(!second.update(composing, { ...caret, text: "旧值" }))
   assert.equal(replacement.current().text, "新值")
 })
+
+test("变更通知中改回同一文字，保留已发变更并丢弃旧选区", () => {
+  const display = new AbortController().signal
+  const edits = []
+  const draft = formDraft({ text: "" }, {
+    signal: display, current: () => true,
+    changed(name, value) {
+      edits.push(value)
+      for (const text of ["", value]) assert(draft.watch([name]).fill(name, text))
+    }
+  })
+  const bind = () => draft.editor("text", display, caret)
+  const first = bind()
+  assert(!first.update(first.current(), { ...caret, text: "文", anchor: 1, focus: 1 }))
+  assert.deepEqual(edits, ["文"])
+  assert.equal(first.current(), undefined)
+  assert.deepEqual(bind().current(), { ...caret, text: "文" })
+})

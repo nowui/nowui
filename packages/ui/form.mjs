@@ -37,11 +37,13 @@ export function formDraft(initial, host) {
     const field = fields.get(name)
     if (!field || typeof field.value !== typeof value) return false
     if (field.value === value) return true
+    const applied = Symbol()
     field.value = value
-    revision = Symbol()
-    field.revision = revision
+    field.revision = applied
+    revision = applied
     if (notify) host.changed(name, value)
-    return true
+    // 通知已发生。若同一字段又被回填，原输入事件不能再发布选区。
+    return field.revision === applied
   }
 
   // 临时文字留在原生编辑器。选词回车、取消和旧编辑器的迟到确认都不提交。
