@@ -1,4 +1,4 @@
-# Web 与 App 的声明和主题
+# Web 与 App 的声明和交互
 
 两个端各自直接依赖 `@nowui/web` 或 `@nowui/app`。构建时从 [types](types) 复制根声明和局部 JSX 声明。两份包分别声明私有成员，页面、路由和元素只能在本端使用。包内目前仅提供类型，页面渲染和平台交互还需要目标实现。
 
@@ -10,11 +10,21 @@
 
 `Page`、`PageSection`、`Row` 和 `Column` 接受本端元素或元素序列。`ScrollView` 和 `Expanded` 各接一个元素。`Divider` 不接子项。`key` 只标识 JSX 实例。滚动方向和剩余空间须在实际布局时核对。
 
+## 布局与状态
+
+两端与编译器从同一份[表单插槽](field-slots.txt)取得阅读顺序。[Rust 布局计算](../../crates/client/src/layout.rs)按父容器给出的逻辑宽度、最小可读宽度、列间距和上限选择等宽列。单列仍放不下时，宿主需要按允许的模式重新测量。方向在放置时处理，缩放后统一量化绝对边界。
+
+在同步 `setup` 或具名组件中按固定顺序调用 `useState`。普通更新使用当前捕获的值，函数更新读取最新前值。事件直接传入具名函数，绑定参数时使用箭头函数。首次展示依次触发 `onLoad` 和 `onShow`，结束展示时触发 `onHide`，正常销毁时触发 `onDispose`。异步任务在结果交付前还须核对原实例、展示期或记录绑定。
+
+`List` 从 `items` 推导行类型。`rowKey` 指定非空的字符串键字段名，子函数接收一项只读行。宿主负责核实实际键的稳定性与唯一性。换页后缺少某行，不能据此判定该行已删除。
+
 ## 控件与名称
 
 - `Text` 使用字符串正文。`Button` 有正文时用正文命名，可另给 `icon`。纯图标按钮同时给出图标引用和 `accessibilityLabel`。按钮默认可用且不显示进度，`disabled` 阻断激活，`loading` 只表达进度。平台应在取消、失焦或实例重绑时清除按下态，每次激活只交付一次无参 `onClick`。提交资格由动作单独核对。
 - `Icon` 和 `Image` 通过 `source` 引用本端资源。装饰项标记 `decorative`，有独立含义的项提供 `accessibilityLabel`。图像用 `width` 和 `height` 或单独的 `aspectRatio` 确定占位。回退图 `fallback` 沿用同一占位。
 - 独立 `Input` 用 `value` 和 `onChange` 传递字符串，`Switch` 用 `checked` 和 `onChange` 传递布尔值。只读文本允许阅读和选择。禁用时阻断操作。父级回填不应触发用户变更。
+
+- 独立的 `RadioGroup` 和 `CheckboxGroup` 从 `options` 的 `key` 和 `label` 取得选项。`value` 分别为一个键和只读键数组。`onChange` 收到完整的新值。重复键、无效键和失效的控件绑定均不能交付变更。
 
 ## 窗口语言
 
@@ -27,6 +37,8 @@
 独立的 `Input` 同时接收 `value` 和 `onChange`，独立的 `Switch` 同时接收 `checked` 和 `onChange`。`Form` 从 `initialValues` 的具名文本和布尔字段推导草稿，唯一子函数接收 `draft`。`FormItem` 通过 `field={draft.fields.text}` 绑定当前表单的字段，并给出 `label`。直接子项只放一个匹配的 `<Input />` 或 `<Switch />`。`onSubmit` 只接收合法值的只读快照。
 
 JSX 类型无法判断无参控件的父项。交付前必须由配套编译器检查独立控件、草稿归属、字段类型和重复绑定。仅通过 TypeScript 检查不足以证明这些条件。
+
+编写时检查和端包中的类型都不会自动保存草稿。宿主恢复普通文本和布尔字段时，先确认当前分区、许可和最后持久修订，再整体核实初值。恢复后不自动提交。已发命令的核对与窗口关闭分开处理。
 
 ## 核对配色
 
