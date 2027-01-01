@@ -15,7 +15,7 @@ export interface ConsumerEvidence {
   files?: readonly { name: string; bytes: Uint8Array }[]
 }
 
-type Candidate = ReturnType<typeof candidateIndex>
+type Candidate = Omit<ReturnType<typeof candidateIndex>, "evidenceId">
 type Operations = ReadonlyMap<string, { origin: { name: string } }>
 
 function checkPaths(raw: unknown, approved: readonly { path: string }[]) {
@@ -68,7 +68,7 @@ function sha256(bytes: Uint8Array) {
 
 // 以已核准的公开合同确定本包文件，不按安装记录提供的路径读盘。
 const baseFiles = ["README.md", "api-contract.json", "package.json", "index.js", "authorization.js", "body.js", "client.js", "json.js", "wire.js"]
-export const generatedFiles = [...baseFiles, "submit.js", "error-codes.js", "calendar.js", "decimal.js"]
+export const generatedFiles = [...baseFiles, "submit.js", "receipt.js", "error-codes.js", "calendar.js", "decimal.js"]
 
 function expectedFiles(candidate: Candidate) {
   const names = new Set(baseFiles)
@@ -84,6 +84,7 @@ function expectedFiles(candidate: Candidate) {
   for (const { contract } of candidate.links.values()) {
     if (contract.kind === "command") {
       names.add("submit.js")
+      if (contract.recovery === "receipt") names.add("receipt.js")
       names.add("error-codes.js")
       const input = contract.input
       if (input.kind === "variantUpdate") {
@@ -240,13 +241,11 @@ function indexCalls(raw: unknown, candidate: Candidate, operations: Operations) 
   return byOperation
 }
 
-export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candidate: Candidate, operations: Operations,
-  views?: VerifiedViews) {
+export function checkInstallation(evidence: ConsumerEvidence, buildId: string, candidate: Candidate, operations: Operations) {
   const { facts, declaration, map } = evidence
   const revision = text(facts.revision)
   const source = facts.consumer
-  const gap = (reason: string) => (_id: string, offset?: string) =>
-    offset === undefined ? { kind: "gap" as const, revision, reason } : undefined
+  const gap = (reason: string) => ({ kind: "gap" as const, revision, reason })
   if (!source) return gap("consumer-unrecorded")
   if (source.revision !== revision || source.status !== "checked" && source.status !== "incomplete") {
     throw new Error("消费事实与消费源码修订或覆盖状态不符")
@@ -260,6 +259,14 @@ export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candi
 
   const installation = { consumerProjectId, declarationSha256, mapSha256 }
   const checked = artifacts(candidate, operations, source.installation.files, evidence.files)
+  return { kind: "installation" as const, revision, source, installation, checked }
+}
+
+export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candidate: ReturnType<typeof candidateIndex>,
+  operations: Operations, views?: VerifiedViews) {
+  const result = checkInstallation(evidence, buildId, candidate, operations)
+  if (result.kind === "gap") return (_id: string, offset?: string) => offset === undefined ? result : undefined
+  const { revision, source, installation, checked } = result
   // 只在整包一致后保留已经核准的单项合同，不向源码反查结果附加其他操作。
   if (views && checked.kind === "matched" && checked.views) {
     let index = 0

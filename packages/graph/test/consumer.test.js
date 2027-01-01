@@ -265,3 +265,12 @@ test("键集和限量候选不能把未批准的示例或字段带入公开合�
     if (keyed) assert.throws(() => inspect({ ...op.input, name: "other" }), /键集/)
   }
 })
+
+test("普通命令包不能夹带回执文件，即使安装与生成目录相符", () => {
+  const evidence = withFiles()
+  const name = "receipt.js"
+  const bytes = Buffer.from(name)
+  evidence.files.push({ name, bytes })
+  evidence.facts.consumer.installation.files.push({ name, sha256: digest(bytes) })
+  assert.equal(index(evidence)("w").artifacts.reason, "generated-files-mismatch")
+})
