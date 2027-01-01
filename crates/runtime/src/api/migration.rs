@@ -1,12 +1,23 @@
 //! 仅供独立执行器核验既有部署。锁和快照限于返回的事务，不证明所有外部写者已隔离。
-use super::{Api, Database, Error, Report, Result, collection, db::Lease};
-use nowui_ir::quote_identifier as quote;
+use super::{
+    Api, Database, Error, Report, Result, collection, db::Lease, delete_lock, keys::Keys, setup,
+};
+use nowui_ir::{ApiPlan, Field, FieldKind, Model, quote_identifier as quote};
+use serde_json::Value;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 pub struct MigrationOwner<'a> {
     api: &'a Api,
     client: Client,
     owner: String,
+}
+
+// 仅在本次持锁核验成功后生成。绝不把事务凭据或基线目录写入对外报告。
+pub(super) struct Locked {
+    xid: String,
+    pid: i32,
+    owner: String,
+    objects: Value,
 }
 
 fn lock_sql(schema: &str, tables: &[&str]) -> String {
@@ -26,6 +37,14 @@ impl Api {
         owner: &Database,
         expected_target: &str,
     ) -> Result<MigrationOwner<'_>> {
+        if self.plan.models.iter().any(|m| {
+            matches!(
+                m.table.as_str(),
+                "__nowui_build" | "__nowui_migrations" | collection::TABLE
+            )
+        }) {
+            return Err(Error::Plan);
+        }
         self.plan
             .clone()
             .verify_build_id()
@@ -90,17 +109,208 @@ impl MigrationOwner<'_> {
             return Err(Error::Protection);
         }
         let digest = api.target.observed()?.to_owned();
-        let report = api.inspect_target(tx.client(), None, digest).await?;
+        let mut report = api.inspect_target(tx.client(), None, digest).await?;
         if api.target.changed() || !report.protection_complete() {
             return Err(Error::Protection);
         }
+        let row = tx
+            .query_one(
+                "SELECT pg_current_xact_id()::text, pg_backend_pid(), objects FROM __nowui_build",
+                &[],
+            )
+            .await?;
+        report.locked = Some(std::sync::Arc::new(Locked {
+            xid: row.try_get(0)?,
+            pid: row.try_get(1)?,
+            owner: self.owner.clone(),
+            objects: row.try_get(2)?,
+        }));
         Ok((tx, report))
+    }
+}
+
+// 只忽略源码位置。类型、缺省、值域、字段身份和引用仍逐项相等。
+fn same_column(before: &Field, after: &Field) -> bool {
+    let mut expected = before.clone();
+    expected.span = after.span.clone();
+    for (a, b) in expected.enum_values.iter_mut().zip(&after.enum_values) {
+        a.span = b.span.clone();
+    }
+    if let (Some(a), Some(b)) = (
+        expected.decimal.as_mut().and_then(|d| d.currency.as_mut()),
+        after.decimal.as_ref().and_then(|d| d.currency.as_ref()),
+    ) {
+        a.span = b.span.clone();
+    }
+    if before.column != after.column && before.kind == FieldKind::Text {
+        expected.column = after.column.clone();
+        expected.name = after.name.clone();
+    }
+    expected == *after
+}
+
+fn expected_objects(mut objects: Value, before: &[Model], after: &[Model]) -> Result<Value> {
+    if before.len() != after.len() || !objects["__nowui_build"].is_object() {
+        return Err(Error::Protection);
+    }
+    let mut renamed = false;
+    for old in before {
+        let new = after
+            .iter()
+            .find(|m| m.id == old.id && m.module_id == old.module_id)
+            .ok_or(Error::Plan)?;
+        if old.table != new.table
+            || old.name != new.name
+            || old.fields.len() != new.fields.len()
+            || Keys::declared(old) != Keys::declared(new)
+        {
+            return Err(Error::Plan);
+        }
+        for field in &old.fields {
+            let next = new
+                .fields
+                .iter()
+                .find(|f| f.id == field.id)
+                .ok_or(Error::Plan)?;
+            if !same_column(field, next) {
+                return Err(Error::Plan);
+            }
+            if next.column != field.column {
+                if renamed {
+                    return Err(Error::Plan);
+                }
+                renamed = true;
+                let columns = objects[&old.table]["columns"]
+                    .as_object_mut()
+                    .ok_or(Error::Protection)?;
+                let original = columns.remove(&field.column).ok_or(Error::Protection)?;
+                if !original["position"].as_u64().is_some_and(|n| n > 0)
+                    || columns.insert(next.column.clone(), original).is_some()
+                {
+                    return Err(Error::Protection);
+                }
+            }
+        }
+    }
+    Ok(objects)
+}
+
+impl Api {
+    /// 执行器已在原持锁事务内完成批准的改名或纯操作切换。只推进部署记录；
+    /// 不执行 DDL，不代写迁移账本，任何错误均须由调用方回滚。
+    pub async fn refresh_deployment(
+        &self,
+        tx: &Transaction<'_>,
+        before: &Report,
+        next_plan: &ApiPlan,
+    ) -> Result<Report> {
+        let locked = before.locked.as_ref().ok_or(Error::Protection)?;
+        if self.collection_version.is_some()
+            || !self.delete_locks.is_empty()
+            || before.build_id != self.plan.build_id
+            || before.target_digest() != self.target.observed()?
+            || before.index_cost_changed()
+            || self.plan.build_id == next_plan.build_id
+            || self.plan.assembly.project.id != next_plan.assembly.project.id
+            || self.plan.assembly.application.id != next_plan.assembly.application.id
+        {
+            return Err(Error::Protection);
+        }
+        let mut plan = next_plan.clone();
+        plan.verify_build_id().map_err(|_| Error::Plan)?;
+        setup::validate(&plan, None)?;
+        delete_lock::validate(&plan, &[])?;
+        if setup::writer_grants(&self.plan, &self.target.user)?
+            != setup::writer_grants(&plan, &self.target.user)?
+        {
+            return Err(Error::Plan);
+        }
+        let expected = expected_objects(locked.objects.clone(), &self.plan.models, &plan.models)?;
+        self.target
+            .verify_owner_target(tx.client(), &locked.owner, false)
+            .await?;
+        let same: bool = tx
+            .query_one(
+                "SELECT pg_backend_pid() = $1 AND pg_current_xact_id_if_assigned()::text = $2",
+                &[&locked.pid, &locked.xid],
+            )
+            .await?
+            .try_get(0)?;
+        if !same {
+            return Err(Error::Protection);
+        }
+        let next = Api::configured(plan, vec![], None, self.pool.clone(), self.target.clone())?;
+        let observed = next.catalog(tx.client(), true).await?;
+        if serde_json::to_value(observed).map_err(|_| Error::Protection)? != expected {
+            return Err(Error::Protection);
+        }
+        let updated = tx
+            .execute(
+                "UPDATE __nowui_build SET build_id=$1, objects=$2
+             WHERE build_id=$3 AND target=$4 AND objects=$5",
+                &[
+                    &next.plan.build_id,
+                    &expected,
+                    &before.build_id,
+                    &before.target_digest(),
+                    &locked.objects,
+                ],
+            )
+            .await?;
+        if updated != 1 {
+            return Err(Error::Protection);
+        }
+        let report = next
+            .inspect_target(tx.client(), None, before.target_digest().to_owned())
+            .await?;
+        if self.target.changed() || !report.protection_complete() || report.index_cost_changed() {
+            return Err(Error::Protection);
+        }
+        Ok(report)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rename_keeps_the_original_column_number_and_constraints() {
+        let span = json!({"file":"type.ts","start":1,"end":2});
+        let old: Model = serde_json::from_value(json!({
+            "moduleId":"m","id":"t","name":"T","table":"t","span":span,
+            "fields":[{"name":"a","id":"f","column":"a","kind":"text",
+                      "maxLength":8,"nullable":false,"span":span}]
+        }))
+        .unwrap();
+        let objects = json!({"__nowui_build":{}, "t":{
+            "oid":12, "columns":{"a":{"position":2,"required":true}},
+            "constraints":{"c":[[2,"expression"]]}}});
+        let mut next = old.clone();
+        let derive = |new: &Model| {
+            expected_objects(
+                objects.clone(),
+                std::slice::from_ref(&old),
+                std::slice::from_ref(new),
+            )
+        };
+        next.fields[0].span.start = 0;
+        assert_eq!(derive(&next).unwrap(), objects);
+        next.fields[0].column = "b".into();
+        let target = derive(&next).unwrap();
+        assert_eq!(target["t"]["columns"]["b"], objects["t"]["columns"]["a"]);
+        assert!(target["t"]["columns"].get("a").is_none());
+        assert_eq!(target["t"]["constraints"], objects["t"]["constraints"]);
+        next.fields[0].max_length = Some(9);
+        assert_eq!(derive(&next), Err(Error::Plan));
+        next.fields[0].max_length = Some(8);
+        next.fields[0].id = "other".into();
+        assert_eq!(derive(&next), Err(Error::Plan));
+        next.fields[0].id = "f".into();
+        next.module_id = "other".into();
+        assert_eq!(derive(&next), Err(Error::Plan));
+    }
 
     #[test]
     fn locks_are_qualified_and_ordered_without_implicit_descendants() {

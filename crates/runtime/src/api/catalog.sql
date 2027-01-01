@@ -17,7 +17,10 @@ WITH scope AS (
     SELECT c.conrelid, c.contype, c.convalidated,
         jsonb_build_array(c.conkey, c.confrelid, c.confkey, c.conenforced,
             c.condeferrable, c.condeferred, c.conparentid, c.conpfeqop,
-            regexp_replace(pg_get_constraintdef(c.oid), ' NOT VALID$', '')) AS rule
+            -- 普通独立所有者按列号和数据库保存的表达式比较，改名不会改变检查条件。
+            CASE WHEN $3::boolean AND c.contype IN ('c','n')
+                 THEN jsonb_build_array(c.conbin::text, c.connoinherit)::text
+                 ELSE regexp_replace(pg_get_constraintdef(c.oid), ' NOT VALID$', '') END) AS rule
     FROM pg_catalog.pg_constraint c JOIN scope s ON s.oid = c.conrelid
 ), rules AS (
     SELECT conrelid, jsonb_object_agg(contype, definitions) AS facts,

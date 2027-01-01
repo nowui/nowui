@@ -53,6 +53,9 @@ impl Report {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
+    #[cfg(feature = "migration")]
+    #[serde(skip)]
+    pub(super) locked: Option<std::sync::Arc<super::migration::Locked>>,
     pub(super) verification_id: String,
     pub(super) build_id: String,
     target_digest: String,
@@ -211,7 +214,7 @@ impl Api {
             })
     }
 
-    async fn catalog(&self, client: &Client, owner_deployment: bool) -> Result<Catalog> {
+    pub(super) async fn catalog(&self, client: &Client, owner_deployment: bool) -> Result<Catalog> {
         let mut names: Vec<_> = self.plan.models.iter().map(|m| m.table.as_str()).collect();
         if self.collection_version.is_some() {
             names.extend([collection::TABLE, "__nowui_build"]);
@@ -219,7 +222,14 @@ impl Api {
             names.push("__nowui_build");
         }
         let rows = client
-            .query(include_str!("catalog.sql"), &[&names, &self.target.user])
+            .query(
+                include_str!("catalog.sql"),
+                &[
+                    &names,
+                    &self.target.user,
+                    &(owner_deployment && self.collection_version.is_none()),
+                ],
+            )
             .await?;
         let mut catalog = Catalog::new();
         for row in rows {
@@ -501,6 +511,8 @@ impl Api {
             collection_version = Some(evidence);
         }
         Ok(Report {
+            #[cfg(feature = "migration")]
+            locked: None,
             verification_id: uuid::Uuid::new_v4().to_string(),
             build_id: self.plan.build_id.clone(),
             target_digest,
@@ -540,6 +552,7 @@ mod tests {
     #[test]
     fn migration_requires_all_models_even_without_a_blocked_operation() {
         let mut report = Report {
+            locked: None,
             verification_id: "verification".into(),
             build_id: "build".into(),
             target_digest: "target".into(),
