@@ -182,7 +182,8 @@ export async function readFacts(root: string, project: Project, revision: string
     }
 
     const result: Declaration[] = []
-    let complete = symbol.declarations.length > 0
+    // 内建 undefined 没有声明节点。按本次检查器的符号身份确认，局部同名仍回到原声明。
+    let complete = symbol.declarations.length > 0 || await checker.isUndefinedSymbol(symbol)
     for (const handle of symbol.declarations) {
       const owner = files.get(handle.path)
       // 能确定来自标准库或外部包的声明不属于本次源码索引。
