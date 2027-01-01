@@ -1562,6 +1562,108 @@ export const removeLinks = api.command({
   return { copy, file, path, source, baseline: plan(copy) }
 }
 
+test("整组读取按父键和范围外键核集合版本，成员唯一排序不允许截断", async t => {
+  const { copy, baseline: prior } = lockedDelete(t)
+  const file = "modules/inventory/api/web/group-link/snapshot.ts"
+  const path = join(copy, file)
+  const source = `import { api, db, Field, Request, Response } from "@nowui/api"
+import { Group } from "../../../model/group.js"
+import { GroupLink } from "../../../model/group-link.js"
+
+class ScopeInput extends Request({ groupId: Group.fields.groupId }) {}
+class Scope extends Response({
+  groupId: Group.fields.groupId,
+  collectionVersion: Field.collectionVersion(GroupLink.fields.sourceId)
+}) {}
+class Member extends Response({ targetId: GroupLink.fields.targetId }) {}
+class Result extends Response({
+  scope: Field.object(Scope),
+  items: Field.array(Member, { maxItems: 100 })
+}) {}
+
+/** @nowuiId 2251d031-3dde-4c71-8373-7feabd382a26 */
+export const readGroupLinks = api.query({
+  request: ScopeInput,
+  response: Result,
+  errors: ["SCOPE_NOT_FOUND"],
+  execute(input) {
+    const scope = db.select(Scope).from(Group)
+      .where(group => group.groupId === input.groupId)
+      .one()
+    if (scope === null) return api.fail("SCOPE_NOT_FOUND")
+    const items = db.select(Member).from(GroupLink)
+      .where(link => link.sourceId === input.groupId)
+      .orderBy(link => link.targetId, "asc")
+      .list()
+    return { scope, items }
+  }
+})`
+  const entry = join(copy, "modules/inventory/links.ts")
+  writeFileSync(entry, 'import { readGroupLinks } from "./api/web/group-link/snapshot.js"\n' +
+    readFileSync(entry, "utf8").replace("[removeLinks]", "[removeLinks, readGroupLinks]"))
+  writeFileSync(path, source)
+  const baseline = plan(copy)
+  const [remove, { id, action: q, execute }] = baseline.operations
+  assert.deepEqual(remove, prior.operations[0])
+  assert.deepEqual(baseline.models, prior.models)
+  assert.equal(q.kind, "collectionQuery")
+  assert.deepEqual(q.parent.sourceSpan, q.filter.sourceSpan)
+  const fragment = s => readFileSync(resolve(copy, s.file), "utf8").slice(s.start, s.end)
+  assert.deepEqual([q.parent.span, q.one, q.version.span, q.filter.span, q.member.span,
+    q.orderBy.field.span, execute, q.groupSpan].map(fragment), [
+    "group.groupId === input.groupId", "one", "collectionVersion: Field.collectionVersion(GroupLink.fields.sourceId)",
+    "link.sourceId === input.groupId", "targetId: GroupLink.fields.targetId", "link.targetId", "list",
+    "[fields.sourceId, fields.targetId]",
+  ])
+  const scope = approval(baseline, [{ operationId: id, input: ["groupId"],
+    output: ["scope.groupId", "scope.collectionVersion", "items.targetId"] }])
+  candidate(t, baseline, scope, /整组读取/)
+  compareScopes(copy, baseline, baseline, scope, scope, /整组读取/)
+  const memberLine = "class Member extends Response({ targetId: GroupLink.fields.targetId }) {}"
+  writeFileSync(path, source.replace(memberLine, "").replace("class Scope extends", memberLine + "\nclass Scope extends"))
+  assert.deepEqual(changes(copy, baseline, plan(copy)), [])
+  writeFileSync(path, source.replace("maxItems: 100", "maxItems: 99"))
+  assert.deepEqual(changes(copy, baseline, plan(copy)).map(c => [c.id, c.aspect]), [[id, "resultMaxItems"]])
+  writeFileSync(path, source.replace("collectionVersion:", "revision:"))
+  const [alias] = changes(copy, baseline, plan(copy))
+  assert.deepEqual([alias.id, alias.aspect, alias.after.version], [id, "output", "revision"])
+
+  for (const [edit, reason] of [
+    [({ member, version }) => {
+      const original = structuredClone(member)
+      member.span = version.span
+      member.field.span = version.field.span
+      version.span = original.span
+      version.field.span = original.field.span
+    }, /原列位置/],
+    [a => { a.filter.sourceSpan = a.key.field.span }, /同一必填输入/],
+    [a => { a.orderBy.field.field = "sourceId" }, /成员列升序/],
+  ]) {
+    const next = structuredClone(baseline)
+    edit(next.operations[1].action)
+    next.buildId = createHash("sha256").update(JSON.stringify({ ...next, buildId: "" })).digest("hex")
+    const rejected = diff(copy, baseline, next)
+    assert.equal(rejected.status, 2)
+    assert.match(rejected.stderr, reason)
+  }
+  await using editor = new Compiler({ tsconfig: join(copy, "tsconfig.json"), entry: "src/main.ts" })
+  for (const [revision, text, expected] of [
+    ["role", source.replace("fields.sourceId", "fields.targetId"), "targetId"],
+    ["version", source.replace("Field.collectionVersion(GroupLink.fields.sourceId)", "Group.fields.version"),
+      "collectionVersion: Group.fields.version"],
+    ["limit", source.replace(".list()", ".limit(100).list()"), "limit"],
+    ["order", source.replace('"asc"', '"desc"'), "link.targetId"],
+  ]) {
+    const { diagnostics } = await editor.analyze({ revision, edits: [{ file, text }] })
+    assert.equal(diagnostics.length, 1, revision)
+    const [{ span, message }] = diagnostics
+    assert.equal(span.file, file)
+    assert.equal(text.slice(span.start, span.end), expected, message)
+    writeFileSync(path, text)
+    assert.deepEqual(failure(copy, "source").diagnostics, diagnostics)
+  }
+})
+
 function withoutDeleteLock(source) {
   return source.replace(/^import .*locks\.js"\n|^  sourceId: .*\n|^  locks: .*\n/gm, "").replace(", locked", "")
 }
