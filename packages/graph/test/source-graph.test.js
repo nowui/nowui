@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { createHash } from "node:crypto"
 import { clientArtifact, clientInput, clientPlan } from "../dist/artifact.js"
 import { locateNativeFailure } from "../dist/native.js"
+import { imageGenerated } from "../dist/image-generated.js"
 import { listGenerated } from "../dist/list-generated.js"
 import { locateGenerated } from "../dist/generated.js"
 import { showGenerated, showSources } from "../dist/show.js"
@@ -451,7 +452,7 @@ test("清单、派生声明和本端属性沿原成员双向关联，主图与�
   }
 })
 
-test("单图按资源目录与原属性核对同文件的两次使用，普通页块不能只交容器", () => {
+function imageFixture(filename = "a.png", bytes = Buffer.of(1)) {
   const facts = resourceFacts(), { client, revision } = facts
   const { application, entry, sdk, theme, resources, routes: [initialRoute], components: [image] } = client
   const encode = x => Buffer.from(JSON.stringify(x))
@@ -476,7 +477,7 @@ test("单图按资源目录与原属性核对同文件的两次使用，普通�
       valueSpan: flag ? span : valueSpan, value: flag || "dynamic" })
     spec[name] = flag ? span : { value: 1, span, valueSpan }
   }
-  const bytes = Buffer.of(1), file = "src/resources/a.png"
+  const file = "src/resources/" + filename
   let catalog = "{", index = "export declare const resources: {"
   for (const resource of resources.entries) {
     const { name, declaration } = resource
@@ -490,7 +491,7 @@ test("单图按资源目录与原属性核对同文件的两次使用，普通�
     if (catalog.length > 1) catalog += ","
     add(resource.span, name)
     resource.sha256 = hash(bytes)
-    catalog += ':{"kind":"image","file":"a.png","sha256":"' + resource.sha256 + '"'
+    catalog += ':{"kind":"image","file":' + JSON.stringify(filename) + ',"sha256":"' + resource.sha256 + '"'
     for (const key of ["width", "height", "directional"]) {
       catalog += ',"' + key + '":'
       add(resource[key + "Span"], resource[key])
@@ -502,7 +503,7 @@ test("单图按资源目录与原属性核对同文件的两次使用，普通�
   resources.declaration.end = index.length
   resources.digest = hash(encode([catalog, index]))
   const { digest, entries } = resources
-  spec.resources = { digest, declaration: resources.declaration, entries: entries.map(e => ({ ...e, file, byteLength: 1 })),
+  spec.resources = { digest, declaration: resources.declaration, entries: entries.map(e => ({ ...e, file, byteLength: bytes.length })),
     catalog: { file: entries[0].span.file, length: catalog.length, sha256: hash(catalog) } }
   const graph = new SourceGraph(facts)
   const sources = facts.coverage.map(({ file }) => file === resources.declaration.file
@@ -517,6 +518,11 @@ test("单图按资源目录与原属性核对同文件的两次使用，普通�
   const buildId = plan.buildId = hash(encode(plan))
   const basis = { buildId, revision, sources, target: "web" }
   const files = { input, plan: encode(plan), originals: new Map([[file, bytes]]) }
+  return { files, basis, graph, facts, plan, file, encode, hash, entries, spec }
+}
+
+test("单图按资源目录与原属性核对同文件的两次使用，普通页块不能只交容器", () => {
+  const { graph, basis, files, entries, encode, hash, file, plan, facts } = imageFixture()
   const checked = clientInput(graph, basis, files)
   assert.equal(checked.bindings(entries[1].directionalSpan).find(b => b.kind === "clientResourceUse").attribute, "fallback")
   const sourceMap = encode({})
@@ -536,6 +542,78 @@ test("单图按资源目录与原属性核对同文件的两次使用，普通�
     edit(changed.client.resources)
     assert.throws(() => clientInput(new SourceGraph(changed), basis, files))
   }
+})
+
+test("静态图片逐用途核独立批准和生成区间，同字节不能串用位置或复用旧批准", () => {
+  const bytes = Buffer.from("<svg/>")
+  const { files, basis, graph, spec, file, hash, encode, entries } = imageFixture("a.svg", bytes)
+  const [source, fallback] = entries.map(({ name, sha256, width, height, directional }) =>
+    ({ name, file, sha256, width, height, directional }))
+  const controller = new AbortController(), signal = controller.signal
+  const approval = { generation: 1, buildId: basis.buildId, archiveSha256: "e".repeat(64), source, fallback }
+  const host = { generation: 1, archiveSha256: approval.archiveSha256, signal, source: bytes, fallback: bytes }
+  const url = "/images/" + source.sha256 + ".svg", path = "app/Picture.jsx"
+  let code = ""
+  const sites = [
+    ["image", spec.tagSpan, "img"], ["width", spec.width.valueSpan, "1"], ["height", spec.height.valueSpan, "1"],
+    ["decorative", spec.decorative, '""'], ["fallback", spec.fallback.span, JSON.stringify(url)],
+    ["source", spec.source.span, JSON.stringify(url)],
+  ].map(([kind, span, fragment]) => {
+    const start = code.length
+    code += fragment + " "
+    return { kind, span, start, end: code.length - 1 }
+  })
+  const generated = new Map(["app/base.css", "app/layout.jsx", "app/page.jsx", "package.json",
+    "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"].map(p => [p, Buffer.alloc(0)]))
+  generated.set(path, Buffer.from(code))
+  generated.set("public" + url, bytes)
+  const map = rows => encode({ target: "browser", buildId: basis.buildId,
+    files: [...generated].map(([p, b]) => ({ path: p, sha256: hash(b), sites: p === path ? rows : [] })) })
+  const sourceMap = map(sites)
+  const data = { plan: files.plan, input: files.input, generated, sourceMap, host }
+  const ticket = { ...basis, target: "browser", approval, signal, sourceMapSha256: hash(sourceMap) }
+  let current = ticket
+  const open = (b = data) => imageGenerated(graph, b, () => current)
+  const locate = open(), query = { span: spec.source.span }, reverse = { path, offset: sites.at(-1).start }
+  function reject(data) {
+    assert.equal(open(data)(query), undefined)
+    assert.equal(open(data)(reverse), undefined)
+  }
+  for (const site of sites) {
+    const result = [{ ...site, path }]
+    assert.deepEqual(locate({ span: site.span }), result)
+    assert.deepEqual(locate({ path, offset: site.end - 1 }), result)
+  }
+  assert.equal(imageGenerated(graph, data, () => undefined), undefined)
+  for (const rows of [sites, [], sites.map(s => s.kind === "source" ? { ...s, span: spec.fallback.span } : s)]) {
+    const sourceMap = map(rows)
+    current = { ...ticket, sourceMapSha256: hash(sourceMap) }
+    assert.throws(() => locateGenerated(graph, current, { ...data, sourceMap }, query))
+    assert.throws(() => locateGenerated(graph, current, { ...data, sourceMap }, reverse))
+    if (rows !== sites) reject({ ...data, sourceMap })
+  }
+  for (const change of [{ generation: 0 }, { archiveSha256: "d".repeat(64) }, { buildId: "a".repeat(64) },
+    { source: fallback, fallback: source }, { fallback: undefined }, { fallback: { ...fallback, directional: true } }]) {
+    current = { ...ticket, approval: { ...approval, ...change } }
+    reject()
+  }
+  current = ticket
+  for (const change of [{ source: Buffer.from("<svg />") }, { fallback: undefined }]) {
+    reject({ ...data, host: { ...host, ...change } })
+  }
+  const changed = new Map(generated)
+  changed.set("public" + url, Buffer.from("<svg />"))
+  reject({ ...data, generated: changed })
+  let checks = 0
+  const interrupted = imageGenerated(graph, data, () => ++checks === 3 ? undefined : ticket)
+  assert.equal(interrupted(reverse), undefined)
+  assert.equal(interrupted(query), undefined)
+  controller.abort()
+  const next = new AbortController().signal
+  current = { ...ticket, signal: next, approval: { ...approval, generation: 2 } }
+  assert.equal(locate(query), undefined)
+  assert.equal(open()(query), undefined)
+  assert.deepEqual(open({ ...data, host: { ...host, signal: next, generation: 2 } })(query), [{ ...sites.at(-1), path }])
 })
 
 test("拒绝遗漏、串用或脱离真实资源属性的证据", () => {
