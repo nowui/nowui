@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
-import type { ClientFacts, ConsumerCall, ConsumerFacts, Declaration, SourceSpan } from "@nowui/compiler"
+import type { ClientFacts, ConsumerCall, ConsumerFacts, Declaration, ListUpdateSite, SourceSpan } from "@nowui/compiler"
 import { requestSites, type MatchOrigin, type RequestBinding } from "./requests.js"
 import { consumerCalls } from "./consumer.js"
 import { componentSite, type ComponentBinding } from "./components.js"
@@ -11,7 +11,7 @@ import { pageSites, type PageBinding } from "./pages.js"
 import { listSites, type ListBinding } from "./lists.js"
 import { moduleFile } from "./assembly.js"
 import { flag, permanentId, text } from "./evidence.js"
-import { spanKey } from "./locations.js"
+import { ordered, spanKey } from "./locations.js"
 
 type Context = {
   applicationId: string
@@ -21,6 +21,7 @@ type Context = {
 }
 export type ClientBinding = Context & (
   | { kind: "clientCall"; call: ConsumerCall }
+  | { kind: "clientListUpdate"; update: ListUpdateSite }
   | RequestBinding
   | StateBinding
   | PageBinding
@@ -34,6 +35,10 @@ export type ClientBinding = Context & (
   | { kind: "clientImport"; site: ClientFacts["imports"][number] }
   | { kind: "clientSdk"; consumerId: string; span: SourceSpan; reexport: boolean }
 )
+
+function copy({ file, start, end }: SourceSpan) {
+  return Object.freeze({ file, start, end })
+}
 
 function check(value: unknown): asserts value {
   if (!value) throw new Error("客户端来源与本次入口、依赖或声明不符")
@@ -59,7 +64,6 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
   for (const path of [sdk.declaration, sdk.jsxDeclaration]) {
     check(moduleFile("package.json", path).endsWith(".d.ts"))
   }
-  const copy = ({ file, start, end }: SourceSpan) => Object.freeze({ file, start, end })
   const context = { applicationId: application.id, entry: copy(entry), target, sdk: Object.freeze({
     name: sdk.name, version: text(sdk.version), abi: sdk.abi, declaration: sdk.declaration,
     jsxImportSource: sdk.jsxImportSource, jsxRuntime: sdk.jsxRuntime, jsxDeclaration: sdk.jsxDeclaration,
@@ -207,6 +211,55 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
       for (const span of [call.span, call.requestSpan, call.operationSpan, call.inputSpan]) link(spanKey(span), binding)
     }
     requestSites(client, selected, calls, matches, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
+    if (client.listUpdates) {
+      for (const { update, positions } of listUpdateSites(client.listUpdates, sites, resolve, uniqueReference)) {
+        const binding = Object.freeze({ ...context, kind: "clientListUpdate" as const, update })
+        for (const position of positions) link(spanKey(position), binding)
+      }
+    }
   }
   return sites
+}
+
+// 回填沿本次编译记录的请求和状态关联。局部更正只撤下失配的回填，独立调用与列表仍可查。
+function listUpdateSites(updates: readonly ListUpdateSite[], sites: ReadonlyMap<string, readonly ClientBinding[]>,
+  resolve: (span: SourceSpan) => Declaration | undefined, uniqueReference: (span: SourceSpan, id: string) => boolean) {
+  const seen = new Set<string>()
+  const links = []
+  for (const raw of updates) {
+    const { querySpan, resultSpan, receiverSpan, memberSpan, callSpan, setterSpan, argumentSpan, stateSpan } = raw
+    const key = spanKey(callSpan)
+    check(!seen.has(key) && ordered(stateSpan, resultSpan, querySpan, callSpan) &&
+      ordered(setterSpan, argumentSpan) && setterSpan.file === callSpan.file &&
+      setterSpan.start === callSpan.start && argumentSpan.end < callSpan.end &&
+      ordered(receiverSpan, memberSpan) && receiverSpan.file === argumentSpan.file &&
+      receiverSpan.start === argumentSpan.start && receiverSpan.end < memberSpan.start &&
+      memberSpan.end === argumentSpan.end)
+    seen.add(key)
+
+    const query = spanKey(querySpan)
+    const paths = sites.get(query)?.filter(b => b.kind === "clientRequest")
+    const path = paths?.[0]
+    if (paths?.length !== 1 || !path || spanKey(path.span) !== query ||
+        path.origin.kind !== "lifecycle" || path.origin.via.length) continue
+    const hook = path.origin.span
+    const state = sites.get(spanKey(stateSpan))?.find(b => b.kind === "clientState")?.state
+    if (!state || spanKey(state.span) !== spanKey(stateSpan) || !ordered(stateSpan, hook) ||
+        hook.start >= resultSpan.start || callSpan.end >= hook.end ||
+        !sites.get(spanKey(state.owner))?.some(b => b.kind === "clientPage" &&
+          b.page.hooks.some(h => h.name === "onShow" && spanKey(h.span) === spanKey(hook)))) continue
+
+    // 由状态首绑定接到仍有效的列表。多处列表共享同一状态，不复制行键或推断主键资格。
+    const [source, setter] = state.bindings
+    if (!source || !setter || !sites.get(spanKey(source))?.some(b =>
+      b.kind === "clientList" && spanKey(b.list.sourceSpan) === spanKey(source))) continue
+    const result = resolve(resultSpan), write = resolve(setter)
+    if (!result || !write || !uniqueReference(receiverSpan, result.id) || !uniqueReference(setterSpan, write.id)) continue
+
+    const update = Object.freeze({ querySpan: copy(querySpan), resultSpan: copy(resultSpan),
+      receiverSpan: copy(receiverSpan), memberSpan: copy(memberSpan), callSpan: copy(callSpan),
+      setterSpan: copy(setterSpan), argumentSpan: copy(argumentSpan), stateSpan: copy(stateSpan) })
+    links.push({ update, positions: [...Object.values(update), hook, source, setter] })
+  }
+  return links
 }
