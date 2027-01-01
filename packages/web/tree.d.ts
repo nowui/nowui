@@ -10,5 +10,6 @@ export declare function Tree<R extends object, Render extends (row: Readonly<NoI
   items: readonly R[]
   rowKey: NoInfer<RowKey<R>>
   childrenKey: NoInfer<ChildrenKey<R>>
+  accessibilityLabel: string
   children: Render & (Parameters<Render>["length"] extends 1 ? unknown : never)
 }): Element
