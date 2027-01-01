@@ -135,3 +135,27 @@ fn history_cannot_reassign_an_intermediate_serial() {
         Err(Error::InvalidRecord)
     );
 }
+
+#[test]
+fn restart_requires_health_and_fresh_evidence() {
+    let mut state = probe();
+    assert_eq!(state.restart(NonZeroU64::MIN, &Missing), Err(Error::Phase));
+    state.record.phase = Phase::Restarting(Signal::RootMounted);
+    assert_eq!(
+        State::restore(SCOPE, 1, &state.encode().unwrap()),
+        Err(Error::InvalidRecord)
+    );
+    state.record.phase = Phase::Healthy;
+    for _ in 0..3 {
+        state = state.advance().unwrap();
+    }
+    assert_eq!(
+        state.restart(NonZeroU64::MIN, &Missing),
+        Err(Error::Denied(Refusal::Unknown))
+    );
+    assert_eq!(
+        state.recover(BOOT, Fault::Interrupted, NonZeroU64::MIN, &Missing),
+        Err(Error::Phase)
+    );
+    assert!(state.quarantine().is_empty());
+}
