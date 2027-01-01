@@ -1,8 +1,10 @@
 //! 生成静态页、单状态页或带一个参数的两页导航。路径只取自生成器固定部分与已核单段，不读取工程文件或运行工程脚本。
+pub mod image;
 mod layout;
 pub(crate) mod list;
 mod map;
 mod navigation;
+mod picture;
 mod show;
 mod state;
 pub use map::Project;
@@ -106,8 +108,15 @@ pub(super) fn prepare_show<T>(
 }
 
 enum Binding<'a> {
+    Image {
+        source: &'a str,
+        fallback: Option<&'a str>,
+    },
     Show(&'a str),
-    Rows { build: &'a str, budget: u32 },
+    Rows {
+        build: &'a str,
+        budget: u32,
+    },
 }
 
 fn render<'a>(
@@ -158,7 +167,9 @@ fn render<'a>(
             });
         }
     };
-    if let Some(image) = &content.image {
+    if let Some(image) = &content.image
+        && !matches!(binding, Some(Binding::Image { .. }))
+    {
         return Err(Error {
             span: &image.tag_span,
             reason: "当前目标尚不支持静态图片",
@@ -234,6 +245,12 @@ export default function Root({children}){return <html><body>{children}</body></h
                 css.push_str(".rows{margin:0;padding:0;list-style:none}.rows>.leaf:empty{min-block-size:1lh}");
             }
             files.push(File::new("app/base.css", css));
+            if let (Some(image), Some(Binding::Image { source, fallback })) =
+                (&content.image, &binding)
+            {
+                picture::browser(image, source, *fallback, &mut files)?;
+                return Ok(Project::new(plan, files));
+            }
             if let (Some(s), Some(Binding::Show(build))) = (&content.show, binding) {
                 show::browser(s, build, &mut files);
                 return Ok(Project::new(plan, files));
