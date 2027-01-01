@@ -969,3 +969,83 @@ test("嵌套布局逐个核对标签和叶节点，微信正文数据不能替�
   }
   assert.throws(() => query(layout.tagSpan, [view, { ...data, sites: [] }]))
 })
+
+test("状态页按同一声明区分读取、点击与设置值，重复事件和微信模板必须完整", () => {
+  const encode = data => Buffer.from(JSON.stringify(data))
+  const hash = data => createHash("sha256").update(data).digest("hex")
+  for (const web of [true, false]) {
+    const facts = clientFacts(web ? "web" : "app")
+    const { client, revision } = facts
+    const { application, entry, sdk, theme } = client, page = client.pages[0]
+    const at = (start, end) => ({ file: page.span.file, start, end })
+    const importSpan = sdk.references[1].span
+    const positions = { state: at(120, 132), initial: at(128, 131), read: at(175, 176),
+      event: at(210, 226), update: at(218, 220), value: at(221, 225), text: at(228, 229) }
+    const bindingSpan = at(110, 111), setterSpan = at(113, 115)
+    client.states = [{ owner: page.declaration, span: positions.state, initialSpan: positions.initial,
+      bindings: [bindingSpan, setterSpan] }]
+    for (const [id, span] of [["read", bindingSpan], ["update", setterSpan]]) {
+      facts.declarations.push({ id, name: id, span })
+      facts.references.push({ target: id, span: positions[id] })
+    }
+    facts.coverage[1].referenceCount = 2
+    const node = (name, start, end) => {
+      const site = { span: at(start, end), tagSpan: at(start + 1, start + 1 + name.length) }
+      const component = { name, ...site, origin: { kind: "sdk", importSpan }, attributes: [], children: [] }
+      client.components.push(component)
+      return component
+    }
+    const root = node("Page", 143, 260), label = node("Text", 165, 185), button = node("Button", 190, 240)
+    root.children = [label, button].map(({ span }) => ({ kind: "element", span }))
+    label.children.push({ kind: "expression", span: at(174, 177) })
+    button.children.push({ kind: "text", span: positions.text })
+    button.attributes.push({ kind: "property", name: "onClick", span: at(199, 227), nameSpan: at(199, 206),
+      value: "dynamic", valueSpan: positions.event })
+    const element = ({ span, tagSpan }) => ({ span, tagSpan, importSpan })
+    const state = { span: positions.state, initialSpan: positions.initial, importSpan, bindingSpan, setterSpan,
+      text: { ...element(label), expressionSpan: positions.read },
+      button: { ...element(button), clickSpan: button.attributes[0].span, handlerSpan: positions.event,
+        valueSpan: positions.text, update: { span: at(218, 226), setterSpan: positions.update, valueSpan: positions.value } } }
+    const body = { ...element(root), texts: [], state }
+    const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: hash(file) }))
+    const ir = { kind: web ? "webDocument" : "appNavigation", buildId: "", origin: { application, entry, sdk, theme, sources },
+      ...(web ? { document: { page, body } } : { root: { page, content: body } }) }
+    const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId })
+    const target = web ? "browser" : "wechat"
+    const generated = new Map()
+    function file(path, names = []) {
+      const bytes = Buffer.from(names.join(" "))
+      generated.set(path, bytes)
+      let start = 0
+      const sites = names.map(kind => {
+        const end = start + kind.length, site = { kind, span: positions[kind], start, end }
+        start = end + 1
+        return site
+      })
+      return { path, sha256: hash(bytes), sites }
+    }
+    const files = web ? [file("app/Action.jsx", ["state", "initial", "event", "update", "value", "read", "event", "text"]),
+      ...["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"].map(path => file(path))]
+      : [file("pages/home/index.js", ["state", "initial", "text", "event", "value", "update"]),
+        file("pages/home/index.wxml", ["read", "event", "text"])]
+    const graph = new SourceGraph(facts)
+    function locate(span, entries = files, index = graph) {
+      const sourceMap = encode({ target, buildId, files: entries })
+      return locateGenerated(index, { target, buildId, revision, sources, sourceMapSha256: hash(sourceMap) },
+        { plan, sourceMap, generated }, { span })
+    }
+    for (const [name, span] of Object.entries(positions)) {
+      assert.deepEqual(locate(span).map(x => x.kind), files.flatMap(f => f.sites.filter(s => s.kind === name).map(s => s.kind)))
+    }
+    for (const change of [f => f[0].sites.splice(f[0].sites.findIndex(s => s.kind === "event"), 1),
+      f => f[0].sites.find(s => s.kind === "value").kind = "argument",
+      f => f[0].sites.find(s => s.kind === "value").span = positions.initial,
+      f => f[0].sites.find(s => s.kind === "update").span = positions.read]) {
+      const copy = structuredClone(files)
+      change(copy)
+      assert.throws(() => locate(positions.state, copy))
+    }
+    facts.references[2].target = "read"
+    assert.throws(() => locate(positions.text, files, new SourceGraph(facts)))
+  }
+})
