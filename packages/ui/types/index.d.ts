@@ -17,6 +17,8 @@ type Params<F extends Fields> = { readonly [K in keyof F]: string }
 export declare function application(options: {
   initialRoute: Route<void>
   loginRoute?: Route<void>
+  /** 单个 #RRGGBB 品牌色，完整格式由编译器核对。 */
+  theme?: `#${string}`
 }): Application
 
 export declare function page<const F extends Fields>(options: {
