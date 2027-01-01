@@ -118,6 +118,24 @@ test("独立核对权先于输入，非法批次、登记未确认和登记后�
   assert.equal(events.includes("submit"), false)
 })
 
+test("写入复核中同步撤销核对资格，发送前阻断，提交后保留事实", async () => {
+  for (const stage of ["register", "submit"]) {
+    const { writer, send, epoch, events } = fixture()
+    writer.authorize = ticket => ({
+      ticket, signal: new AbortController().signal,
+      current() {
+        if (events.at(-1) === stage) epoch.abort()
+        return true
+      }
+    })
+    const sent = stage === "submit"
+    await assert.rejects(send(input), sent
+      ? { code: "EXECUTION_FAILED", outcome: "committed" }
+      : { code: "FORBIDDEN" })
+    assert.equal(events.filter(name => name === "submit").length, Number(sent))
+  }
+})
+
 test("同动作并发登记只提交一次，保留原序，重启仅凭最小登记查原键", async () => {
   const { send, reader, events } = fixture()
   const results = await Promise.allSettled([send(input), send(input)])

@@ -191,10 +191,11 @@ export function receiptWrite(installed: Installation, host: Writer, encoders: En
     if (!check) throw failure("FORBIDDEN")
     const write = authorizeCall(context, type.operationId, host.authorize)
     if (!write) throw failure("FORBIDDEN")
-    const active = () => check.active() && write.active()
+    // 后核的写入资格可能同步撤销先核的查证资格。
+    const signal = AbortSignal.any([write.signal, check.signal])
+    const active = () => check.active() && write.active() && !signal.aborted
     const tickets = Object.freeze({ write: write.ticket, check: check.ticket })
     if (!active()) throw failure("FORBIDDEN")
-    const signal = AbortSignal.any([write.signal, check.signal])
     const batch = command.input.kind === "batchCreate"
       ? prepareCreation(creation, command.input, input, active, failure)
       : prepareSubmission(context, { operationId: type.operationId, input: command.input, output: command.output }, input, encoders, active, failure)
