@@ -9,6 +9,7 @@ import { initialReads, checkCycles, type Edge } from "./initialization.js"
 import type { ClientFacts } from "./facts.js"
 import { checkLocalization, type CatalogEdits } from "./localization.js"
 import { checkClientCalls, importsValues, original } from "./pages.js"
+import { componentSites } from "./components.js"
 import { projectFiles } from "./symbols.js"
 
 const sdkVersion = "0.0.1"
@@ -182,13 +183,14 @@ async function validate(project: Project, root: string, entry: string, files: Fi
     for (const dependency of dependencies.get(file) ?? []) selected.add(dependency)
   }
   const sources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
-  const { pages, translations } = await checkClientCalls(project, sdkFile, sources)
+  const { pages, translations, escaped } = await checkClientCalls(project, sdkFile, sources)
+  const components = await componentSites(project, sdkFile, sources, escaped)
   const verify = await checkLocalization(project, root, target, translations, edits)
   const entryFacts = await checkRoot(project, main, sdkFile, pages)
   checkCycles(graph)
   const abi = await sdkAbi(project, main, sdk, sdkFile, declaration, jsxDeclaration)
   const client = {
-    ...entryFacts, target, application, packages, imports: workspace.imports,
+    ...entryFacts, target, application, packages, components, imports: workspace.imports,
     sdk: {
       name: sdk, version: sdkVersion, abi, declaration, references,
       jsxImportSource: sdk, jsxRuntime: sdk + "/jsx-runtime", jsxDeclaration, jsxFiles,
