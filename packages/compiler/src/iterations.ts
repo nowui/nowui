@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import type { Project, Symbol as Binding } from "typescript/async"
-import { isArrayMember, memberName, ungroup } from "./symbols.js"
+import { isArrayMember, memberName, readOnly, ungroup } from "./symbols.js"
 
 const K = ts.SyntaxKind
 type Bindings = ReadonlyMap<ts.Node, Binding>
@@ -121,14 +121,6 @@ async function traverses(project: Project, names: Bindings, loop: Loop, node: ts
   if (!bounded || !down) return bounded
   const initial = await initialValue(loop, counter)
   return !!initial && await boundOf(project, names, initial) === "array"
-}
-
-// 只有能确认除步进外均为读取时，才用固定上限排除重复执行。
-function readOnly(node: ts.Node) {
-  while (ts.isParenthesizedExpression(node.parent)) node = node.parent
-  const parent = node.parent
-  if (ts.isBinaryExpression(parent)) return parent.left !== node || !ts.isAssignmentOperator(parent.operatorToken.kind)
-  return ts.isVariableDeclaration(parent) || ts.isCallExpression(parent) || ts.isElementAccessExpression(parent)
 }
 
 export async function collectCountedLoops(project: Project, names: Bindings, iterations: Set<ts.Node>) {

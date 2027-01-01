@@ -6,7 +6,7 @@ import { checkControlUse, isControl } from "./components.js"
 import type { PageSite } from "./facts.js"
 import { checkNavigations } from "./navigation.js"
 import { collectCountedLoops } from "./iterations.js"
-import { batches, isArrayCallback, memberName, ungroup } from "./symbols.js"
+import { batches, isArrayCallback, memberName, readOnly, ungroup } from "./symbols.js"
 
 // 类型导入参与类型检查，但不会把另一份页面声明注册到当前应用。
 export function importsValues(statement: ts.ImportDeclaration | ts.ExportDeclaration) {
@@ -116,28 +116,29 @@ async function checkPage(project: Project, call: ts.CallExpression, lifecycle: t
   return { declaration, route, fn, site, render }
 }
 
-// 形参可能被改写。只为同一绑定、用作直接调用或实参的参数保留调用点。
-// 传给普通函数只是传值，标准数组逐项回调才在此处触发。
-function collectCallbacks(names: ReadonlyMap<ts.Node, Binding>, iterations: Set<ts.Node>,
-  callbacks: Map<ts.CallExpression, ts.ParameterDeclaration>) {
-  const parameters = new Map<Binding, { declaration: ts.ParameterDeclaration, calls: ts.CallExpression[] }>()
+// 回调身份只沿原形参及具名常量传播。判空和读取不改绑；有写入的形参不能靠初值推断。
+function collectCallbacks(names: ReadonlyMap<ts.Node, Binding>, callbacks: Map<ts.Node, ts.ParameterDeclaration>) {
+  const params = new Map<Binding, ts.ParameterDeclaration>()
   for (const [name, symbol] of names) {
-    if (ts.isParameterDeclaration(name.parent) && name.parent.name === name && !name.parent.dotDotDotToken) {
-      parameters.set(symbol, { declaration: name.parent, calls: [] })
-      continue
-    }
-    const param = parameters.get(symbol)
-    if (!param) continue
-    let use = name
-    while (ts.isParenthesizedExpression(use.parent)) use = use.parent
-    const call = use.parent
-    if (!ts.isCallExpression(call)) parameters.delete(symbol)
-    else if (call.expression === use || (call.arguments[0] === use && iterations.has(ungroup(call.expression)))) {
-      param.calls.push(call)
-    }
+    const owner = name.parent
+    if (ts.isParameterDeclaration(owner) && owner.name === name && !owner.dotDotDotToken) {
+      params.set(symbol, owner)
+    } else if (params.has(symbol) && !readOnly(name)) params.delete(symbol)
   }
-  for (const { declaration, calls } of parameters.values()) {
-    for (const call of calls) callbacks.set(call, declaration)
+  for (const [name, symbol] of names) {
+    const param = params.get(symbol)
+    if (!param) continue
+    let value = name
+    while (ts.isParenthesizedExpression(value.parent)) value = value.parent
+    const alias = value.parent
+    if (ts.isCallExpression(alias)) {
+      callbacks.set(param.name, param)
+      callbacks.set(name, param)
+    } else if (ts.isVariableDeclaration(alias) && alias.initializer === value && ts.isIdentifier(alias.name) &&
+      ts.isVariableDeclarationList(alias.parent) && alias.parent.flags & ts.NodeFlags.Const) {
+      const binding = names.get(alias.name)
+      if (binding) params.set(binding, param)
+    }
   }
 }
 
@@ -149,7 +150,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const translations: ts.CallExpression[] = []
   const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
   const iterations = new Set<ts.Node>()
-  const callbacks = new Map<ts.CallExpression, ts.ParameterDeclaration>()
+  const callbacks = new Map<ts.Node, ts.ParameterDeclaration>()
   const lifecycle: ts.Node[] = []
   const renders: ts.Node[] = []
   const pageSites: PageSite[] = []
@@ -233,7 +234,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
       }
     }
     await collectCountedLoops(project, bindings, iterations)
-    collectCallbacks(bindings, iterations, callbacks)
+    collectCallbacks(bindings, callbacks)
   }
   // 别名可能在另一文件中先被引用。按绑定查所有用处，不能经别名绕过 JSX 的父子核对。
   for (const alias of aliases) {

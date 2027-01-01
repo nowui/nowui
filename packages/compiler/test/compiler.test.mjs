@@ -201,6 +201,9 @@ test("同一函数逐项调用不同的实参，区分注册、改绑和实际�
     function change(f: () => void) { f = () => {}; [1, 2].map(f) }
     function normal() { register(read); change(read); once(read) }
     function repeat() { each(() => {}); each(read) }
+    function relay(f?: () => void) { if (!f) return; const run = f; [1, 2].map(() => run()) }
+    function wrapper(g: () => void) { relay(g) }
+    function indirect() { wrapper(read) }
   `
   await using api = new API({ cwd: root, runExternalCode: false })
   const { snapshot, id } = await createProject(api, config, entry, createFileSystemLayer([[entry, source]]))
@@ -208,7 +211,7 @@ test("同一函数逐项调用不同的实参，区分注册、改绑和实际�
   const file = await project.program.getSourceFile(entry)
   paths.set(file, "main.ts")
   const { iterations, callbacks } = await checkClientCalls(project, "", [file])
-  const [, read, , , , , normal, repeat] = file.statements
+  const [, read, , , , , normal, repeat, , , indirect] = file.statements
   const call = read.body.statements[0].expression
   const requests = new Map([[call, { file: "main.ts", start: call.getStart(), end: call.end }]])
   const inspect = root => checkEvaluation(project, new Set(), iterations, callbacks, requests,
@@ -219,6 +222,12 @@ test("同一函数逐项调用不同的实参，区分注册、改绑和实际�
   await assert.rejects(inspect(repeat), error => {
     assert.equal(cut(error.diagnostic.span), "terminal()")
     assert.deepEqual(error.diagnostic.related.map(r => cut(r.span)), ["[1, 2].map", "each(read)", "[1, 2].map(f)"])
+    return true
+  })
+  await assert.rejects(inspect(indirect), error => {
+    assert.equal(cut(error.diagnostic.span), "terminal()")
+    assert.deepEqual(error.diagnostic.related.map(r => cut(r.span)),
+      ["[1, 2].map", "wrapper(read)", "relay(g)", "[1, 2].map(() => run())", "run()"])
     return true
   })
 })
