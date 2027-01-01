@@ -47,13 +47,13 @@ test("同一次谓词内逐项核对原列，两个存在判断可以各自调�
     foreignKey: ref("owner", span(10 + index)), conditions,
   }, parent, child, `action.exists[${index}]`)
   const at = (a, b) => span(a, b, "predicate.ts")
-  const enabled = { field: ref("boolean", at(1, 5)), comparison: "equal", value: true, span: at(1, 5) }
+  const bareBoolean = { field: ref("boolean", at(1, 5)), comparison: "equal", value: true, span: at(1, 5) }
   const positive = { field: ref("integer", at(7, 10)), comparison: "greaterThan", value: 0, span: at(7, 14) }
-  for (const index of [0, 1]) assert.equal(check([enabled, positive], index).conditions.length, 2)
+  for (const index of [0, 1]) assert.equal(check([bareBoolean, positive], index).conditions.length, 2)
   for (const invalid of [
-    [enabled, enabled], [positive, enabled], [{ ...enabled, value: false }],
+    [bareBoolean, bareBoolean], [positive, bareBoolean], [{ ...bareBoolean, value: false }],
     [{ ...positive, span: at(7, 10) }], [{ ...positive, span: at(6, 14) }],
     [{ ...positive, field: ref("integer", at(7, 7)) }],
-    [enabled, { ...positive, span: span(7, 14), field: ref("integer", span(7, 10)) }],
+    [bareBoolean, { ...positive, span: span(7, 14), field: ref("integer", span(7, 10)) }],
   ]) assert.throws(() => check(invalid), /同一筛选函数/)
 })

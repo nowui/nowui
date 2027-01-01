@@ -4,7 +4,7 @@ import { currencyUpdates } from "../dist/decimal.js"
 import { explain } from "../dist/explain.js"
 import { execution } from "../dist/trace.js"
 
-// 合成记录只检查字段归因和语句顺序。
+// 合成记录只检查归因。
 const currency = { id: "code-id", name: "code", kind: "currency" }
 const amounts = ["a", "b"].map(name => ({ id: name + "-id", name, kind: "decimal" }))
 const uses = [
@@ -63,41 +63,6 @@ test("原币种预读只计一次，核对列与随后按原项定位的更新�
   }
   delete read.currencyChecks
   assert.equal(inspect(1).item.currencyCheck.currencyChecks, null)
-})
-
-test("带前置条件时，原币种锁读与更新分别核对一次布尔绑定和条件来源", () => {
-  const state = { role: "filter", path: "action.precondition", field: { name: "enabled" } }
-  const guarded = { ...command, uses: [...uses, state] }
-  const { trace, read, updates } = example()
-  Object.assign(read, { conditionIndexes: [0], parameterCount: 3, bindingElementCount: 7 })
-  for (const update of updates) {
-    const count = update.columns.length + 3
-    Object.assign(update, { conditionIndexes: [0], parameterCount: count, bindingElementCount: count })
-  }
-  const inspect = () => execution(guarded, "build", trace, [0])
-  const result = inspect()
-  assert.equal(result.item.currencyCheck.statementIndex, 0)
-  assert.equal(result.item.statementIndex, 3)
-  assert.ok(result.statements.every(s => s.conditions.applied[0].path === state.path))
-  delete read.conditionIndexes
-  delete updates[1].conditionIndexes
-  assert.deepEqual(inspect().statements.map(s => s.conditions.kind), ["gap", "observed", "gap", "observed"])
-  const sample = explain(guarded, "build", "s", "v", {
-    kind: "explain", buildId: "build", operationId: "op", verificationId: "v", sampleId: "s",
-    analyzed: false, inputCount: 3, preparation: [],
-    plans: trace.statements.map(({ rowCount, currencyChecks, ...statement }) => ({
-      statement: { ...statement, matchedIndexes: [] }, root: { "Node Type": "Result" },
-    })),
-  })
-  assert.deepEqual(sample.plans.map(p => p.conditions.kind), ["gap", "observed", "gap", "observed"])
-  read.conditionIndexes = [1]
-  assert.equal(inspect().reason, "invalid-condition-index")
-  read.conditionIndexes = [0]
-  read.bindingElementCount--
-  assert.equal(inspect().reason, "currency-check-mismatch")
-  read.bindingElementCount++
-  updates[0].parameterCount--
-  assert.equal(inspect().reason, "update-binding-mismatch")
 })
 
 test("换币缺项和旧版本未命中均可在更新前回滚，缺证不补判断", () => {

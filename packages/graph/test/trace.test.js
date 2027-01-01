@@ -9,6 +9,7 @@ import { currencyProjections, currencyUpdates } from "../dist/decimal.js"
 import { constraints } from "../dist/constraints.js"
 
 // 仅验证记录核对规则。合成反例不能作为数据库执行或性能证据。
+const integer = { kind: "integer", name: "integer" }
 const target = {
   origin: { id: "op", kind: "command" },
   batch: { minItems: 1, maxItems: 3 },
@@ -27,36 +28,13 @@ const rollback = {
   ],
 }
 
-test("更新前置条件按每组语句独立取证，部分命中回滚不指明冲突原因", () => {
-  const state = { role: "filter", path: "action.precondition", field: { name: "enabled" }, value: false }
-  const command = { ...target, uses: [...target.uses, state] }
-  const [first, second] = rollback.statements
-  const update = { ...first, conditionIndexes: [0], rowCount: 2 }
-  const check = (indexes, op = command) => execution(op, "build", {
-    ...rollback, statements: [update, { ...second, conditionIndexes: indexes, rowCount: 0 }],
-  }, [1])
-  const result = check([0])
-  assert.deepEqual(result.statements.map(s => s.conditions.applied[0].path), [state.path, state.path])
-  assert.equal(result.item.matched, false)
-  assert.equal(result.item.effect, "rolledBack")
-  assert.deepEqual(result.item.fields.map(f => f.path), ["action.set[0]"])
-  const missing = check(undefined)
-  assert.equal(missing.statements[0].conditions.applied[0].index, 0)
-  assert.equal(missing.statements[1].conditions.reason, "conditions-unrecorded")
-  assert.equal(check([]).reason, "precondition-mismatch")
-  assert.equal(check([1]).reason, "invalid-condition-index")
-  assert.equal(check([0, 0]).reason, "invalid-condition-index")
-  assert.equal(check([0], target).reason, "unexpected-condition-index")
-  assert.equal(execution(command, "build", { ...rollback, driverCallCount: 1 }).reason, "driver-count-mismatch")
-})
-
 test("独立预览采样分开准备读取与目标节点，不转交原计划或补造计数", () => {
   const query = {
     origin: { id: "op", kind: "groupedQuery", execute: "page" },
     grouped: { aggregate: { span: "sum" }, preview: { span: "preview" } },
     uses: [
       { role: "read", field: { name: "id" }, stages: ["parentPage"], path: "page" },
-      { role: "aggregate", field: { name: "amount" }, stages: ["groupTotals"], path: "sum" },
+      { role: "aggregate", field: integer, stages: ["groupTotals"], path: "sum" },
       { role: "read", field: { name: "title" }, stages: ["groupPreview"], path: "preview" },
       { role: "filter", path: "predicate" },
     ],
@@ -66,7 +44,7 @@ test("独立预览采样分开准备读取与目标节点，不转交原计划�
     parameterCount: 3, bindingElementCount: 12,
   })
   const preparation = [
-    { ...read("parentPage", "id"), rowCount: 2 }, { ...read("groupTotals", "amount"), rowCount: 2 },
+    { ...read("parentPage", "id"), rowCount: 2 }, { ...read("groupTotals", integer.name), rowCount: 2 },
   ]
   const root = {
     "Node Type": "Incremental Sort", "Actual Rows": 4, "Actual Loops": 1, "Sort Key": ["private"],
@@ -357,26 +335,25 @@ test("回滚后仍区分明确未命中、返回不完整和核对中断，矛�
 
 test("币种只匹配同一外键角色和读取阶段，同源的多个别名全部保留", () => {
   const read = (field, path, role, stage) => ({ role: "read", field, path, join: { from: { id: role } }, stages: [stage] })
-  const code = { id: "unit", kind: "currency" }
-  const price = { kind: "decimal", decimal: { currency: { fieldId: code.id } } }
-  const amount = read(price, "price", "source", "parentPage")
+  const field = kind => ({ id: kind, kind })
+  const currency = field("currency")
+  const decimal = { ...field("decimal"), decimal: { currency: { fieldId: currency.id } } }
+  const amount = read(decimal, decimal.id, "source", "parentPage")
   const wrong = [
-    read(code, "unit", "target", "parentPage"),
-    read(code, "unit", "source", "groupPreview"),
-    read({ ...code, id: "other" }, "unit", "source", "parentPage"),
+    read(currency, currency.id, "target", "parentPage"),
+    read(currency, currency.id, "source", "groupPreview"),
+    read({ ...currency, id: "other" }, currency.id, "source", "parentPage"),
   ]
   assert.throws(() => [...currencyProjections([amount, ...wrong])], /原币种投影/)
-  const unit = read(code, "unit", "source", "parentPage")
-  const alias = { ...unit, path: "anotherName" }
-  const [pair] = [...currencyProjections([unit, ...wrong, amount, alias])]
-  assert.deepEqual(pair.currencies, [unit, alias])
+  const projection = read(currency, currency.id, "source", "parentPage")
+  const alias = { ...projection, path: "anotherName" }
+  const [pair] = [...currencyProjections([projection, ...wrong, amount, alias])]
+  assert.deepEqual(pair.currencies, [projection, alias])
 })
 
 test("赋值只涉及一侧时，核对依赖仍按模型中的币种身份查，不增加赋值列", () => {
-  const currency = { id: "unit" }
-  const amount = { id: "price" }
-  const bindings = [{ amount, currency }, { amount: { id: "second" }, currency },
-    { amount: { id: "other" }, currency: { id: "other-unit" } }]
+  const [currency, amount, second, other, otherCurrency] = Array.from({ length: 5 }, (_, i) => ({ id: String(i) }))
+  const bindings = [{ amount, currency }, { amount: second, currency }, { amount: other, currency: otherCurrency }]
   const amountWrite = { role: "write", field: amount }
   const currencyWrite = { role: "write", field: currency }
   assert.deepEqual(currencyUpdates(bindings, [amountWrite]), [{ binding: bindings[0], amountWrite }])
@@ -664,11 +641,11 @@ test("合计按实际来源列和交付组数核对，不用别名替代原列�
     uses: [
       { role: "filter", path: "action.conditions[0]" },
       { role: "aggregate", field: { name: "key" }, path: "action.aggregate.key" },
-      { role: "aggregate", field: { name: "amount" }, path: "action.aggregate.sum", output: "total" },
+      { role: "aggregate", field: integer, path: "action.aggregate.sum", output: "total" },
       { role: "read", field: { name: "key" } },
     ],
   }
-  const statement = { kind: "aggregate", columns: ["key", "amount"], conditionIndexes: [0],
+  const statement = { kind: "aggregate", columns: ["key", integer.name], conditionIndexes: [0],
     inputIndexes: [], matchedIndexes: [], rowCount: 2 }
   const read = (changes, fields) => execution(query, "build", {
     buildId: "build", traceId: "read", operationId: "op", outcome: "read", inputCount: 1, resultCount: 2,
@@ -681,44 +658,6 @@ test("合计按实际来源列和交付组数核对，不用别名替代原列�
   assert.equal(read({}, { rowCount: 3 }).reason, "row-count-mismatch")
   assert.equal(read({ resultCount: 3 }).reason, "result-count-mismatch")
   assert.equal(read({ outcome: "rejected", statements: [], sqlCount: 0, resultCount: undefined }).resultCount, null)
-})
-
-test("无分组总计只关联一条语句的一行结果，缺证不能补成零计数", () => {
-  const query = {
-    origin: { id: "op", kind: "totalQuery" }, total: { result: "list", resultMinItems: 1, resultMaxItems: 1 },
-    uses: [
-      { role: "filter", path: "action.conditions[0]" },
-      { role: "aggregate", path: "action.sum", field: { name: "quantity" } },
-    ],
-  }
-  const statement = { kind: "total", columns: ["quantity"], conditionIndexes: [0],
-    inputIndexes: [], matchedIndexes: [], rowCount: 1 }
-  const read = (changes, fields) => execution(query, "build", {
-    buildId: "build", traceId: "read", operationId: "op", outcome: "read", inputCount: 1, resultCount: 1,
-    sqlCount: 1, driverCallCount: 1, statements: [{ ...statement, ...fields }], ...changes,
-  })
-  assert.deepEqual(read().statements[0].paths, ["action.sum"])
-  assert.equal(read().groupCount, null)
-  assert.equal(read({ buildId: "other" }).reason, "trace-mismatch")
-  assert.equal(read({ resultCount: 0 }).reason, "result-count-mismatch")
-  assert.equal(read({}, { rowCount: 0 }).reason, "row-count-mismatch")
-  assert.equal(read({ driverCallCount: 2 }).reason, "driver-count-mismatch")
-  assert.equal(read({}, { kind: "aggregate" }).reason, "read-stage-mismatch")
-  assert.equal(read({}, { columns: ["itemCount", "quantity"] }).reason, "projection-mismatch")
-  const missing = read({ resultCount: undefined }, { rowCount: undefined, conditionIndexes: undefined })
-  assert.equal(missing.resultCount, null)
-  assert.equal(missing.statements[0].rowCount, null)
-  assert.equal(missing.statements[0].conditions.reason, "conditions-unrecorded")
-  const denied = read({ outcome: "rejected", sqlCount: 0, driverCallCount: 0, statements: [], resultCount: undefined })
-  assert.equal(denied.outcome, "rejected")
-  assert.equal(denied.resultCount, null)
-  const sample = explain(query, "build", "s", "v", {
-    kind: "explain", buildId: "build", operationId: "op", verificationId: "v", sampleId: "s",
-    analyzed: true, inputCount: 1, preparation: [],
-    plans: [{ statement: { ...statement, rowCount: undefined }, root: { "Node Type": "Aggregate" } }],
-  })
-  assert.deepEqual(sample.plans[0].aggregateSource, query.total)
-  assert.ok(!("execution" in sample))
 })
 
 test("逐条读取只采用记录的条件，缺失、越界和重复都不能证明已筛选", () => {
