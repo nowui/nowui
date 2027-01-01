@@ -376,3 +376,74 @@ test("拒绝脱离入口的主题、冒用路由的位置与不完整摘要", ()
     assert.throws(() => new SourceGraph(facts), /客户端来源/)
   }
 })
+
+function resourceFacts() {
+  const facts = clientFacts()
+  const { client, revision } = facts
+  const at = file => (start, end) => ({ file, start, end })
+  const index = at("src/resources/index.d.ts")
+  const manifest = at("src/resources/catalog.json")
+  const use = at(client.entry.file)
+  const entries = ["first", "second"].map((name, i) => ({
+    name, kind: "image", sha256: String(i).repeat(64),
+    span: manifest(2 + i * 100, 10 + i * 100), declaration: index(80 + i * 40, 80 + i * 40 + name.length),
+  }))
+  const declaration = index(0, 180)
+  const consumerId = client.application.id
+  client.imports.push({ consumerId, providerId: consumerId, target: declaration.file, reexport: false,
+    specifier: "./resources", span: use(70, 83) })
+  facts.coverage.push({ file: declaration.file, revision, producer: "compiler", version: 1,
+    referenceCount: 0, status: "checked" })
+  const attributes = ["source", "fallback"].map((name, i) => {
+    const start = 190 + i * 30
+    return { kind: "property", name, value: "dynamic", span: use(start, start + 28),
+      nameSpan: use(start, start + name.length), valueSpan: use(start + 11, start + 27) }
+  })
+  client.components.push({ name: "Image", tagSpan: use(184, 189), span: use(183, 251), attributes,
+    origin: { kind: "sdk", importSpan: client.sdk.references[0].span }, children: [] })
+  const uses = entries.map(({ name, declaration }, i) => {
+    const { span, valueSpan } = attributes[i]
+    facts.declarations.push({ id: name, name, span: declaration })
+    facts.references.push({ target: name, span: use(valueSpan.end - name.length, valueSpan.end) })
+    facts.coverage[0].referenceCount++
+    return { name, span: valueSpan, attributeSpan: span }
+  })
+  client.resources = { digest: "a".repeat(64), declaration, entries, uses }
+  return facts
+}
+
+test("清单、派生声明和本端属性沿原成员双向关联，主图与回退分别列出", () => {
+  const facts = resourceFacts()
+  const { revision, client: { resources, components } } = facts
+  const graph = new SourceGraph(facts)
+  const query = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings
+  const [image] = components
+  const sites = query(image.tagSpan).filter(b => b.kind === "clientResourceUse")
+  assert.deepEqual(sites.map(s => s.attribute), ["source", "fallback"])
+  assert.deepEqual(query(resources.declaration).map(b => b.resource), resources.entries)
+  for (const [i, site] of sites.entries()) {
+    const entry = resources.entries[i]
+    assert.deepEqual(site.resource, entry)
+    assert.deepEqual(site.use, resources.uses[i])
+    for (const span of [entry.span, entry.declaration, site.use.span, site.use.attributeSpan, facts.references[i + 1].span]) {
+      assert.deepEqual(query(span).filter(b => b.kind === "clientResourceUse"), [site])
+    }
+  }
+})
+
+test("拒绝遗漏、串用或脱离真实资源属性的证据", () => {
+  for (const edit of [
+    c => delete c.resources,
+    c => c.resources.uses.reverse(),
+    c => c.resources.uses.pop(),
+    c => c.resources.uses[0].name = c.resources.entries[1].name,
+    c => c.resources.entries[1].kind = "icon",
+    c => c.resources.entries[0].span.file = "../outside",
+    c => c.resources.entries[1].sha256 = "unknown",
+    c => c.components[0].name = "Text",
+  ]) {
+    const facts = resourceFacts()
+    edit(facts.client)
+    assert.throws(() => new SourceGraph(facts), /资源来源/)
+  }
+})
