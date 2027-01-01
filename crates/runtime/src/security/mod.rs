@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), allow(dead_code, reason = "待运行时用途授权层接入"))]
 
 pub(crate) mod provider;
+pub mod redaction;
 pub mod transport;
 
 #[cfg(test)]
