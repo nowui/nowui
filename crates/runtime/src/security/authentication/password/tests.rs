@@ -185,7 +185,21 @@ async fn reloaded_row_accepts_one_upgrade_and_rejects_late_writers() {
     let late = verify().await.unwrap();
     let before_reset = verify().await.unwrap();
 
-    let mut row = reload(&entry);
+    let stamp = entry.record_version().unwrap();
+    let load = |pool: &Passwords, accepted: RecordVersion| {
+        let m = entry.material.as_ref().unwrap();
+        pool.load(
+            accepted,
+            entry.record_version().unwrap(),
+            m.salt,
+            m.tag.clone(),
+        )
+    };
+    assert!(matches!(
+        load(&passwords(CURRENT, None), stamp),
+        Err(Error::Rejected)
+    ));
+    let mut row = load(&pool, stamp).unwrap();
     assert!(!Arc::ptr_eq(
         row.material.as_ref().unwrap(),
         &first.original
@@ -193,7 +207,13 @@ async fn reloaded_row_accepts_one_upgrade_and_rejects_late_writers() {
     row.confirm(first).unwrap();
     let upgraded = row.material_generation().unwrap();
     assert!(upgraded != generation && row.revision() == revision);
-    let mut latest = reload(&row);
+    let m = row.material.as_ref().unwrap();
+    let next = row.record_version().unwrap();
+    assert!(matches!(
+        pool.load(stamp, next, m.salt, m.tag.clone()),
+        Err(Error::Rejected)
+    ));
+    let mut latest = pool.load(next, next, m.salt, m.tag.clone()).unwrap();
     assert!(matches!(latest.confirm(late), Err(Error::Rejected)));
     assert!(latest.material_generation() == Some(upgraded));
 
@@ -240,4 +260,69 @@ async fn reload_requires_current_purpose_cost_generation_and_material() {
     ));
     assert_eq!(pool.usage().verify.calls, 1);
     assert!(row.active_identity().is_none());
+}
+
+#[test]
+fn storage_versions_must_match_the_attempt_and_approved_costs_before_work() {
+    let pool = passwords(CURRENT, Some(PRIOR));
+    let accepted = RecordVersion {
+        identity: identity(),
+        revision: Uuid::new_v4(),
+        generation: Uuid::new_v4(),
+        purpose_version: PASSWORD_ARGON2ID_V1,
+        cost: PRIOR,
+    };
+    let load = |expected, row| pool.load(expected, row, [0; 16], Zeroizing::new([0; 32]));
+    let mut other = accepted;
+    other.identity.scope.domain = Uuid::new_v4();
+    for changed in [
+        other,
+        RecordVersion {
+            identity: identity(),
+            ..accepted
+        },
+        RecordVersion {
+            revision: Uuid::new_v4(),
+            ..accepted
+        },
+        RecordVersion {
+            generation: Uuid::new_v4(),
+            ..accepted
+        },
+        RecordVersion {
+            cost: CURRENT,
+            ..accepted
+        },
+    ] {
+        assert!(matches!(load(accepted, changed), Err(Error::Rejected)));
+    }
+    for invalid in [
+        RecordVersion {
+            revision: Uuid::nil(),
+            ..accepted
+        },
+        RecordVersion {
+            generation: Uuid::nil(),
+            ..accepted
+        },
+        RecordVersion {
+            purpose_version: 0,
+            ..accepted
+        },
+        RecordVersion {
+            cost: Cost {
+                memory_kib: u32::MAX,
+                ..PRIOR
+            },
+            ..accepted
+        },
+        RecordVersion {
+            cost: Cost { passes: 4, ..PRIOR },
+            ..accepted
+        },
+    ] {
+        assert!(matches!(load(invalid, invalid), Err(Error::Rejected)));
+    }
+    assert!(load(accepted, accepted).unwrap().record_version() == Some(accepted));
+    assert_eq!(pool.usage().peak_kib, 0);
 }

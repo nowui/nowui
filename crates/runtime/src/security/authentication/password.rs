@@ -53,6 +53,16 @@ impl Identity {
     }
 }
 
+/// 受信宿主在受理时独立固定的版本依据。不能凭此证明已验证口令。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RecordVersion {
+    pub identity: Identity,
+    pub revision: Uuid,
+    pub generation: Uuid,
+    pub purpose_version: u16,
+    pub cost: Cost,
+}
+
 /// 仅在受信进程内持有。每次改密、重置、停用都须使原 revision 失效。
 pub struct Credential {
     identity: Identity,
@@ -128,6 +138,17 @@ impl Credential {
             .map(|m| m.generation)
     }
 
+    pub fn record_version(&self) -> Option<RecordVersion> {
+        let material = self.material.as_ref()?;
+        Some(RecordVersion {
+            identity: self.identity,
+            revision: self.revision,
+            generation: self.material_generation()?,
+            purpose_version: material.purpose_version,
+            cost: material.cost,
+        })
+    }
+
     pub fn revision(&self) -> Uuid {
         self.revision
     }
@@ -187,6 +208,42 @@ impl Passwords {
         })
     }
 
+    fn accepts(&self, cost: Cost) -> bool {
+        cost == self.current || Some(cost) == self.previous
+    }
+
+    /// 仅从受信存储装入启用行。expected 源自原受理，stored 与盐及验证值须来自
+    /// 同一条权威记录，均不得来自请求。固定长度由存储适配器校验，禁止截断。
+    /// 无效材料不能跳过登录路径的占位运算，也不能在最终裁决时作空行处理。
+    pub fn load(
+        &self,
+        expected: RecordVersion,
+        stored: RecordVersion,
+        salt: [u8; 16],
+        verifier: Zeroizing<[u8; 32]>,
+    ) -> Result<Credential> {
+        if stored != expected
+            || !stored.identity.valid()
+            || stored.revision.is_nil()
+            || stored.generation.is_nil()
+            || stored.purpose_version != PASSWORD_ARGON2ID_V1
+            || !self.accepts(stored.cost)
+        {
+            return Err(Error::Rejected);
+        }
+        Ok(Credential {
+            identity: stored.identity,
+            revision: stored.revision,
+            material: Some(Arc::new(Material {
+                purpose_version: stored.purpose_version,
+                generation: stored.generation,
+                cost: stored.cost,
+                salt,
+                tag: verifier,
+            })),
+        })
+    }
+
     pub fn usage(&self) -> Usage {
         self.meter.snapshot()
     }
@@ -227,8 +284,8 @@ impl Passwords {
                 && credential.identity.valid()
                 && credential.revision == expected
                 && credential.identity.scope == scope
-                && (m.cost == current || Some(m.cost) == previous))
-                .then(|| (credential.identity, expected, m.clone()))
+                && self.accepts(m.cost))
+            .then(|| (credential.identity, expected, m.clone()))
         });
         self.work(move |meter| {
             // 每次按受信配置运行。记录中的参数只能匹配配置，不能指挥分配。
