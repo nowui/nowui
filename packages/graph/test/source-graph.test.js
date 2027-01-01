@@ -2057,6 +2057,40 @@ test("首显批查固定读者与原引用，只核一次原件，交付前逐�
   assert.deepEqual(open()({ roots: [reverse, source] }).results, [{ kind: "gap" }, denied])
 })
 
+test("首显批查交付时只读静态授权字段，最后一次宿主复核仍须核同构建", () => {
+  const { graph, api, call, path, sites, current: snapshot, data } = generatedShowFixture()
+  const first = {}, second = {}, ticket = new AbortController()
+  const grant = { query: { path, offset: sites[5].start }, signal: snapshot.signal }
+  const scope = new Map([[first, { query: { span: call.span }, signal: ticket.signal }], [second, grant]])
+  const session = { reader: {}, purpose: "showGenerated", snapshot, scope }
+  let checks = 0, change = () => {}
+  const open = () => bindShowQuery(() => {
+    change(++checks)
+    return session
+  }, current => showBatch(graph, api, data, current))
+  const request = { roots: [first, second] }
+  const both = open()(request)
+  assert.deepEqual(both.results.map(r => r.kind), ["matched", "matched"])
+  const last = checks
+  checks = 0
+  const build = snapshot.buildId
+  change = n => { if (n === last) snapshot.buildId = "other" }
+  const stale = open()
+  assert.equal(stale(request), undefined)
+  snapshot.buildId = build
+  assert.equal(stale(request), undefined)
+
+  checks = 0
+  change = n => {
+    if (n === last) Object.defineProperty(grant.query, "offset", {
+      get() { ticket.abort(); return sites[5].start },
+    })
+  }
+  const read = open()
+  assert.deepEqual(read(request).results, [both.results[0], { kind: "denied" }])
+  assert.equal(ticket.signal.aborted, false)
+})
+
 test("首显生成位置只认同一宿主、安装和模板，普通入口不得复用", () => {
   const { graph, api, files, call, projection, show, hash, encode, host, sites, path, current, data } = generatedShowFixture()
   const { sourceMap, generated } = data
