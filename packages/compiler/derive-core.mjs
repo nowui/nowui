@@ -18,5 +18,7 @@ const files = await session.run(async api => {
     relative(root, file).split(sep).join("/"), createHash("sha256").update(text).digest("hex"),
   ]).sort()
 })
-const data = { name, version, type, exports, files: Object.fromEntries(files) }
+const picker = await readFile(new URL("../ui/types/time.d.ts", import.meta.url))
+const data = { name, version, type, exports, files: Object.fromEntries(files),
+  picker: createHash("sha256").update(picker).digest("hex") }
 await writeFile(new URL("./dist/core.json", import.meta.url), JSON.stringify(data) + "\n")

@@ -2,7 +2,7 @@ import * as ts from "typescript/ast"
 import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { ApiError, check, location, paths as sourcePaths } from "./api/source.js"
 import { object } from "./api/syntax.js"
-import { checkControlUse, isControl } from "./components.js"
+import { checkControlUse, isControl, isTimePicker } from "./components.js"
 import type { PageSite } from "./facts.js"
 import { checkNavigations } from "./navigation.js"
 import { collectCountedLoops } from "./iterations.js"
@@ -210,7 +210,7 @@ function collectSetters(calls: readonly ts.CallExpression[], names: ReadonlyMap<
   }
 }
 
-export async function checkClientCalls(project: Project, sdk: string, files: Iterable<ts.SourceFile>) {
+export async function checkClientCalls(project: Project, sdk: string, files: Iterable<ts.SourceFile>, time?: string) {
   const escaped = new Set<Binding>()
   const indirect = new Map<Binding, ts.Node>()
   const aliases = new Set<ts.Identifier>()
@@ -279,7 +279,8 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
         if (target.name !== "page" && target.name !== "t" && target.name !== "navigate" &&
           target.name !== "useState" && !isControl(target.name)) continue
         const factory = await target.valueDeclaration?.resolve()
-        if (!factory || !ts.isFunctionDeclaration(factory) || factory.getSourceFile().fileName !== sdk) continue
+        if (!factory || !ts.isFunctionDeclaration(factory) ||
+          factory.getSourceFile().fileName !== (isTimePicker(target.name) ? time : sdk)) continue
         if (target.name === "useState") {
           const use = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : node
           check(ts.isCallExpression(use.parent) && use.parent.expression === use &&
