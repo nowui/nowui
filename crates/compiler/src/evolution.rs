@@ -8,7 +8,7 @@ mod projection;
 
 pub use assembly::check_migration_assembly;
 pub use evidence::{DataState, Evidence, Ledger};
-pub use extension::{TextExtension, check_text_extension};
+pub use extension::{TextExtension, check_text_extension, check_text_switch};
 pub use migration::{Location, Migration, Proposal};
 pub use projection::{Delivery, compare_candidates};
 

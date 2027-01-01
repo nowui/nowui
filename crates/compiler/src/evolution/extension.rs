@@ -1,7 +1,7 @@
 //! 只核对同一模型内的文本扩列声明。复制来源由调用方指定，不能从同型字段推断。
-use super::check_migration_assembly;
+use super::{check_migration_assembly, index};
 use crate::model::has_current_system_fields;
-use nowui_ir::{ApiPlan, Field, FieldDefault, FieldKind, KeyPredicate, Model};
+use nowui_ir::{Action, ApiPlan, Field, FieldDefault, FieldKind, KeyPredicate, Model};
 
 #[derive(Debug)]
 pub struct TextExtension<'a> {
@@ -86,7 +86,16 @@ pub fn check_text_extension<'a>(
     if &retained != old {
         return Err("扩列时原模型、字段顺序和约束须保持不变".into());
     }
-    if !ordinary_text(old, source)
+    text_pair(model, source, target)
+}
+
+fn text_pair<'a>(
+    model: &'a Model,
+    source: &'a Field,
+    target: &'a Field,
+) -> Result<TextExtension<'a>, String> {
+    if source.id == target.id
+        || !ordinary_text(model, source)
         || !ordinary_text(model, target)
         || source.max_length != target.max_length
     {
@@ -97,4 +106,96 @@ pub fn check_text_extension<'a>(
         source,
         target,
     })
+}
+
+/// 两版均须由 read_plan 核验。只允许一处直接分页投影和一处集合赋值同时切换。
+/// 执行端另核扩列账本、已回填数据、所有写入者和本次批准范围。
+pub fn check_text_switch<'a>(
+    previous: &'a ApiPlan,
+    next: &'a ApiPlan,
+    application_id: &str,
+    module_id: &str,
+    model_id: &str,
+    source_field_id: &str,
+    target_field_id: &str,
+) -> Result<TextExtension<'a>, String> {
+    check_migration_assembly(previous, next)?;
+    if previous.assembly.application.id != application_id || previous.models != next.models {
+        return Err("读写切换须属于同一应用，并保持已扩列的模型和字段声明不变".into());
+    }
+    let at = previous
+        .models
+        .iter()
+        .position(|m| m.module_id == module_id && m.id == model_id)
+        .ok_or("找不到指定提供方的已扩列模型")?;
+    let model = &next.models[at];
+    let source = previous.models[at]
+        .fields
+        .iter()
+        .find(|f| f.id == source_field_id)
+        .ok_or("找不到指定的原字段")?;
+    let target = model
+        .fields
+        .iter()
+        .rfind(|f| !f.kind.is_system())
+        .filter(|f| f.id == target_field_id && has_current_system_fields(model))
+        .ok_or("指定的新字段须为系统列之前最后追加的普通字段")?;
+    let pair = text_pair(model, source, target)?;
+
+    // 复用演进中的字段用途，覆盖筛选、排序、关联取值和隐含创建默认值。
+    for (plan, unused) in [(previous, target), (next, source)] {
+        let uses = index(plan);
+        if !uses
+            .get(&("field", unused.id.clone()))
+            .is_some_and(|item| item.operations.is_empty())
+        {
+            return Err("切换前新列须未使用，切换后旧列不得保留其他用途".into());
+        }
+    }
+
+    // 从旧操作只替换两处已核实的来源，再逐项对照整个操作，拒绝夹带其他变更。
+    let mut reads = 0;
+    let mut writes = 0;
+    for (old, new) in previous.operations.iter().zip(&next.operations) {
+        if old == new {
+            continue;
+        }
+        if old.module_id != module_id || !old.service_calls.is_empty() {
+            return Err("读写切换只支持本模块直接声明的操作".into());
+        }
+        let mut expected = old.clone();
+        match &mut expected.action {
+            Action::Query(query) if query.model == model.name => {
+                for projection in &mut query.projection {
+                    let field = &mut projection.field;
+                    if field.model == model.name
+                        && field.via.is_none()
+                        && field.field == source.name
+                    {
+                        field.field.clone_from(&target.name);
+                        reads += 1;
+                    }
+                }
+            }
+            Action::Command(command) if command.model == model.name => {
+                for assignment in &mut command.set {
+                    if assignment.field == source.name {
+                        assignment.field.clone_from(&target.name);
+                        if let Some(rule) = &mut assignment.input_constraint {
+                            rule.field_id.clone_from(&target.id);
+                        }
+                        writes += 1;
+                    }
+                }
+            }
+            _ => return Err("仅支持普通分页直接投影和集合更新赋值切换".into()),
+        }
+        if &expected != new {
+            return Err("切换不能改变公开别名、请求路径、限制或其他操作内容".into());
+        }
+    }
+    if (reads, writes) != (1, 1) {
+        return Err("须同时切换一处直接投影和一处集合赋值".into());
+    }
+    Ok(pair)
 }
