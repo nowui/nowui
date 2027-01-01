@@ -179,14 +179,16 @@ export default function Action() {
   const router = useRouter()
   const active = useRef(false)
   const [pending, start] = useTransition()
+  const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
+  useEffect(() => { setReady(true) }, [])
   useEffect(() => { if (!pending) active.current = false }, [pending])
   function "#,
     );
     js.mark("event", &button.handler_span, "navigate");
     js.contents.push_str(&format!(
         r#"() {{
-    if ({disabled} || active.current) return
+    if ({disabled} || !ready || active.current) return
     active.current = true
     setFailed(false)
     start(() => {{
@@ -202,7 +204,7 @@ export default function Action() {
     }})
   }}
   return <>
-    <button className="leaf" disabled={{{disabled} || pending}} aria-busy={{{loading} || pending}} onClick={{"#));
+    <button className="leaf" disabled={{{disabled} || !ready || pending}} aria-busy={{{loading} || pending}} onClick={{"#));
     js.mark("event", &button.handler_span, "navigate");
     js.contents.push_str("}>{");
     js.mark("text", &button.value_span, &action.label);
