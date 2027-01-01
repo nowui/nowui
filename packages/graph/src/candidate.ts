@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { list, only, record, text } from "./evidence.js"
 import { commandInputs } from "./candidate-command.js"
 import { aggregateSources, groupedSources, type CandidateSource } from "./candidate-grouped.js"
@@ -319,5 +320,10 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
     approved.delete(id)
   }
   if (approved.size || !links.size) throw new Error("候选操作与批准清单不一致")
-  return { identity, links, evidenceId: text(check.evidenceId) }
+  // 安装件只能与生成器实际接收的整份候选绑定。历史材料不足时仍可查独立的来源位置。
+  const { maxRequestBytes, maxResponseBytes } = candidate
+  const limits = maxRequestBytes === 256 * 1024 && maxResponseBytes === 256 * 1024 &&
+    createHash("sha256").update(JSON.stringify({ ...candidate, candidateId: "" })).digest("hex") === identity.candidateId
+    ? { maxRequestBytes, maxResponseBytes } : undefined
+  return { identity, links, evidenceId: text(check.evidenceId), limits }
 }

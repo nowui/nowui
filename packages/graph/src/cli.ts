@@ -4,7 +4,7 @@ import { open, readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { ApiGraph, SourceGraph } from "./index.js"
-import { checkReportKeys, count, flag, list, location, record, text } from "./evidence.js"
+import { checkReportKeys, count, exactNumber, flag, list, location, record, text } from "./evidence.js"
 import { digest } from "./locations.js"
 import { generatedFiles } from "./consumer.js"
 
@@ -62,14 +62,6 @@ async function generatedEvidence(directory: string) {
     files.push({ name, bytes: await readBytes(join(directory, name)) })
   }
   return files
-}
-
-// 核对整数原文，避免小数或指数被舍入后冒充边界、分支或原项下标。独立采样另有小数指标。
-function exactNumber(_key: string, value: unknown, context?: { source?: string }) {
-  if (typeof value === "number" && (!Number.isSafeInteger(value) || context?.source !== String(value))) {
-    throw new RangeError("计划、候选和执行记录中的数字须为规范的安全整数")
-  }
-  return value
 }
 
 function parseJson(text: string, exact = false) {

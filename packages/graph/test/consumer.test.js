@@ -2,17 +2,24 @@ import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { test } from "node:test"
 import { candidateIndex } from "../dist/candidate.js"
-import { queryErrors } from "../dist/error-codes.js"
+import { commandErrors, queryErrors } from "../dist/error-codes.js"
 import { consumerIndex } from "../dist/consumer.js"
 
 // 仅验证离线证据能否关联。特意让两支共享一个路径，交换其余路径后并集仍不变。
 const identity = { providerApplicationId: "provider", target: "web", candidateId: "candidate", consumerProjectId: "app" }
 const operations = new Map([["r", { origin: { name: "read" } }], ["w", { origin: { name: "write" } }]])
+const limits = { maxRequestBytes: 262144, maxResponseBytes: 262144 }
+const output = { kind: "list", name: "list", maxItems: 4, fields: [{ name: "key", kind: "instant", nullable: false }] }
+const branches = ["a", "b"].map(name => ({ name, input: { kind: "batchUpdate", name: "items",
+  fields: [{ name: "id", kind: "uuid", optional: false }, { name, kind: "decimal", optional: false }] } }))
 const candidate = {
-  identity, evidenceId: "check", links: new Map([
-    ["r", { contract: { kind: "query", output: { kind: "list", fields: [{ kind: "instant" }] } }, input: [], output: [{ path: "list.key" }] }],
-    ["w", { contract: { kind: "command", input: { kind: "batchUpdate", fields: [{ kind: "decimal" }] } }, input: [{ path: "source.tag" }], output: [],
-      branches: ["a", "b"].map(name => ({ name, input: [{ path: "source.id" }, { path: "source." + name }] })) }],
+  identity, limits, evidenceId: "check", links: new Map([
+    ["r", { contract: { kind: "query", input: { kind: "none" }, output, errors: queryErrors },
+      input: [], output: [{ path: "list.key" }] }],
+    ["w", { contract: { kind: "command", errors: commandErrors, output: { kind: "void" },
+      input: { kind: "variantUpdate", name: "source", tag: "tag", branches } },
+      input: [{ path: "source.tag" }], output: [],
+      branches: branches.map(({ name }) => ({ name, input: [{ path: "source.id" }, { path: "source." + name }] })) }],
   ]),
 }
 const revision = "consumer"
@@ -104,13 +111,22 @@ function withFiles() {
     peerDependencies: { "@nowui/api-host": "0.0.1", "@nowui/core": "0.0.1" },
     peerDependenciesMeta: { "@nowui/api-host": { optional: true } },
   }
-  const files = ["README.md", "index.js", "authorization.js", "body.js", "client.js", "json.js", "wire.js",
+  const required = { optional: false, nullable: false }
+  const view = { formatVersion: 1, candidateId: identity.candidateId, ...limits, operations: [
+    { name: "read", kind: "query", input: { kind: "none" }, output, errors: queryErrors },
+    { name: "write", kind: "command", input: { kind: "variantUpdate", name: "source", tag: "tag", ...required,
+      branches: branches.map(({ name, input }) => ({ name, input: { ...input, ...required, uniqueBy: "id" } })) },
+      output: { kind: "void" }, errors: commandErrors },
+  ] }
+  const files = ["README.md", "api-contract.json", "index.js", "authorization.js", "body.js", "client.js", "json.js", "wire.js",
     "submit.js", "error-codes.js", "calendar.js", "decimal.js", "package.json"].sort()
-  evidence.files = files.map(name => ({
-    name, bytes: Buffer.from(name === "package.json" ? JSON.stringify(manifest, null, 2) + "\n" : name),
-  }))
-  evidence.facts.consumer.installation.files = files.map(name =>
-    ({ name, sha256: digest(name === "package.json" ? JSON.stringify(manifest) : name) }))
+  evidence.files = files.map(name => {
+    const raw = name === "package.json" ? JSON.stringify(manifest, null, 2) + "\n"
+      : name === "api-contract.json" ? JSON.stringify(view) : name
+    return { name, bytes: Buffer.from(raw) }
+  })
+  evidence.facts.consumer.installation.files = evidence.files.map(({ name, bytes }) =>
+    ({ name, sha256: digest(name === "package.json" ? JSON.stringify(manifest) : bytes) }))
   return evidence
 }
 
@@ -134,6 +150,27 @@ test("逐文件核对示例、入口和实际编解码，缺证不抹去独立�
   }
   files.push(files[0])
   assert.equal(index(evidence)("w").artifacts.reason, "installation-files-mismatch")
+})
+
+test("同时替换生成和实装合同不能扩大字段、错误或分支范围", () => {
+  for (const edit of [
+    text => text.replace('"candidate"', '"other"'),
+    text => text.replace('"formatVersion":1', '"formatVersion":1.0000000000000001'),
+    text => text.replace("{", '{"formatVersion":1,'),
+    text => text.replace('"maxItems":4', '"maxItems":5'),
+    text => text.replace('"uniqueBy":"id"', '"uniqueBy":"a"'),
+    text => text.replace('"name":"a"', '"name":"b"'),
+    text => text.replace('"errors":', '"example":{},"errors":'),
+    text => text.replace('"CONFLICT",', ""),
+  ]) {
+    const evidence = withFiles()
+    const file = evidence.files.find(f => f.name === "api-contract.json")
+    file.bytes = Buffer.from(edit(file.bytes.toString()))
+    evidence.facts.consumer.installation.files.find(f => f.name === file.name).sha256 = digest(file.bytes)
+    const result = index(evidence)("r")
+    assert.equal(result.artifacts.reason, "contract-mismatch")
+    assert.deepEqual(result.calls, [call(0)])
+  }
 })
 
 test("即使两侧摘要一致也拒绝替换入口、重复键和额外清单字段", () => {
