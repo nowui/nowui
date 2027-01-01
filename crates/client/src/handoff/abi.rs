@@ -1,6 +1,7 @@
 //! 对应 include/nowui_client.h。所有外来指针的存活、独占与线程约定见该头文件。
 //! 两端各有唯一所有者。生产端在堆上固定到消费端结束，队列借用不跨过销毁。
 use super::*;
+mod texts;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
@@ -35,6 +36,7 @@ enum Status {
     Encoding,
     Offset,
     Internal,
+    Unverified,
 }
 
 impl From<Error> for Status {

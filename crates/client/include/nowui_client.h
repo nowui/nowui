@@ -13,7 +13,7 @@ extern "C" {
 enum {
     NOWUI_OK, NOWUI_VERSION_ERROR, NOWUI_SIZE_ERROR, NOWUI_LIMIT,
     NOWUI_STALE, NOWUI_BUSY, NOWUI_CLOSED, NOWUI_EMPTY, NOWUI_ARGUMENT,
-    NOWUI_THREAD, NOWUI_ENCODING, NOWUI_OFFSET, NOWUI_INTERNAL
+    NOWUI_THREAD, NOWUI_ENCODING, NOWUI_OFFSET, NOWUI_INTERNAL, NOWUI_UNVERIFIED
 };
 enum {
     NOWUI_USED, NOWUI_DISCARDED, NOWUI_CANCELLED, NOWUI_REPLACED, NOWUI_ON_CLOSE
@@ -76,6 +76,36 @@ uint32_t nowui_destroy(NowuiProducer *);
 uint32_t nowui_selection(uint32_t version, const uint8_t *data, uint32_t length,
                          uint32_t anchor, uint32_t focus,
                          uint32_t *anchor_byte, uint32_t *focus_byte);
+
+/* 静态正文。所有调用在同一宿主线程串行完成，运行期间不回调宿主。
+ * 每次取独立的当前安装记录，禁止从候选自报的字段构造批准。
+ * manifest_sha256 为完整清单的二进制摘要。其余三个标识为 64 字节
+ * 小写十六进制 ASCII。generation 非零且不可复用，target 为实际目标。 */
+enum {
+    NOWUI_MACOS = 1, NOWUI_WINDOWS, NOWUI_LINUX,
+    NOWUI_IOS, NOWUI_ANDROID, NOWUI_HARMONYOS
+};
+typedef struct {
+    uint32_t version, size, target;
+    uint64_t generation;
+    uint8_t manifest_sha256[32], build_id[64], sdk_abi[64], theme[64];
+} NowuiInstallation;
+typedef struct NowuiTexts NowuiTexts;
+typedef struct { uint32_t reference, offset, length; } NowuiLabel;
+#define NOWUI_MAX_LABELS 512u
+#define NOWUI_MAX_TEXT_BYTES 49152u
+
+/* size 均传 sizeof(NowuiInstallation)。仅支持整份计划恰有一个直接文本页。
+ * 通过时持有已核页块的独立副本。失败时保留原安装，不产生新句柄。 */
+uint32_t nowui_admit_texts(const NowuiInstallation *, uint32_t size,
+                           const uint8_t *manifest, uint32_t manifest_length,
+                           const uint8_t *page, uint32_t page_length, NowuiTexts **out);
+/* page 取入口引用 1。输出按原序，offset 和 length 均为 utf8 内的字节单位。
+ * 输出内存归调用方，容量不足时不输出部分内容。挂载前仍须核实当前安装和窗口。 */
+uint32_t nowui_read_texts(const NowuiTexts *, const NowuiInstallation *, uint32_t size,
+                          uint32_t page, NowuiLabel *labels, uint32_t capacity,
+                          uint32_t *count, uint8_t *utf8, uint32_t bytes);
+uint32_t nowui_release_texts(NowuiTexts *);
 
 #ifdef __cplusplus
 }

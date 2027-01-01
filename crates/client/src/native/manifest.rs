@@ -1,7 +1,7 @@
 //! 随包清单。摘要只核对原件，批准、真实安装及切换时机由受信宿主独立确认。
 use super::*;
 use sha2::{Digest, Sha256};
-use std::{fmt::Write, num::NonZeroU64};
+use std::{borrow::Cow, fmt::Write, num::NonZeroU64};
 
 const MAX_MANIFEST_BYTES: usize = 16 * 1024;
 
@@ -128,7 +128,7 @@ pub struct Admitted<'a> {
     manifest: Manifest,
     digest: [u8; 32],
     generation: NonZeroU64,
-    pages: Vec<&'a [u8]>,
+    pages: Vec<Cow<'a, [u8]>>,
     stats: Verified,
 }
 
@@ -192,12 +192,27 @@ pub fn admit<'a>(
         manifest,
         digest,
         generation: current.generation,
-        pages: pages.to_vec(),
+        pages: pages.iter().map(|&p| Cow::Borrowed(p)).collect(),
         stats,
     })
 }
 
 impl Admitted<'_> {
+    /// 跨语言调用结束后借用失效。只复制已通过全部检查的页块。
+    pub(crate) fn into_owned(self) -> Admitted<'static> {
+        Admitted {
+            manifest: self.manifest,
+            digest: self.digest,
+            generation: self.generation,
+            pages: self
+                .pages
+                .into_iter()
+                .map(|b| Cow::Owned(b.into_owned()))
+                .collect(),
+            stats: self.stats,
+        }
+    }
+
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
