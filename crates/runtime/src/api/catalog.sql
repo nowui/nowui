@@ -110,7 +110,8 @@ WITH scope AS (
 )
 SELECT s.relname::text, jsonb_build_object(
     'oid', s.oid, 'kind', s.relkind, 'persistence', s.relpersistence,
-    'partition', s.relispartition OR s.relhassubclass OR EXISTS (
+    -- 最后一个子表移除后 relhassubclass 可能仍为真，覆盖范围按实际继承边判断。
+    'partition', s.relispartition OR EXISTS (
         SELECT FROM pg_catalog.pg_inherits WHERE inhrelid=s.oid OR inhparent=s.oid),
     'policies', s.relrowsecurity OR s.relforcerowsecurity OR s.relhasrules,
     'permissions', jsonb_build_array(
