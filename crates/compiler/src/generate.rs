@@ -1,0 +1,132 @@
+use nowui_client::native::{Failure as BlockError, Target};
+use nowui_compiler::{Failure, client, native, static_page};
+use serde::Deserialize;
+use std::{
+    ffi::{OsStr, OsString},
+    fs::{self, File},
+    io::{self, Write},
+    path::Path,
+};
+
+enum Output {
+    Project(static_page::Target),
+    Bundle(Target),
+}
+
+fn output(name: &OsStr) -> Result<Output, Failure> {
+    Ok(match name.to_str() {
+        Some("browser") => Output::Project(static_page::Target::Browser),
+        Some("wechat") => Output::Project(static_page::Target::WeChat),
+        Some("macOS") => Output::Bundle(Target::MacOs),
+        Some("windows") => Output::Bundle(Target::Windows),
+        Some("linux") => Output::Bundle(Target::Linux),
+        Some("iOS") => Output::Bundle(Target::Ios),
+        Some("android") => Output::Bundle(Target::Android),
+        Some("harmonyOS") => Output::Bundle(Target::HarmonyOs),
+        _ => return Err(Failure::configuration("请选择已支持的客户端目标")),
+    })
+}
+
+// 路径仅来自工具内固定文件名和受限页号。只写新目录，不覆盖应用或先前的构建。
+fn save(root: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let file = root.join(name);
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    File::create_new(file)?.write_all(bytes)
+}
+
+fn write_error(error: io::Error) -> Failure {
+    Failure::tool(format!("写入客户端产物失败，请丢弃本次不完整输出。{error}"))
+}
+
+fn block_error(error: BlockError) -> Failure {
+    Failure::configuration(format!(
+        "原生目标生成失败，页号 {}，原因 {:?}",
+        error.page, error.reason
+    ))
+}
+
+fn project(
+    root: &Path,
+    target: static_page::Target,
+    files: Vec<static_page::File>,
+) -> io::Result<()> {
+    if matches!(target, static_page::Target::Browser) {
+        for (name, bytes) in [
+            (
+                "next.config.mjs",
+                include_bytes!("../templates/browser/next.config.mjs").as_slice(),
+            ),
+            (
+                "package.json",
+                include_bytes!("../templates/browser/package.json").as_slice(),
+            ),
+            (
+                "pnpm-lock.yaml",
+                include_bytes!("../templates/browser/pnpm-lock.yaml").as_slice(),
+            ),
+            (
+                "pnpm-workspace.yaml",
+                include_bytes!("../templates/browser/pnpm-workspace.yaml").as_slice(),
+            ),
+        ] {
+            save(root, name, bytes)?;
+        }
+    }
+    for file in files {
+        save(root, file.path, file.contents.as_bytes())?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageInput {
+    source: String,
+    palette: String,
+}
+
+pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
+    let [name, _, entry, dest] = args else {
+        return Err(Failure::configuration(
+            "用法：nowui-compiler generate <目标> <tsconfig.json> <相对入口.tsx> <新目录>",
+        ));
+    };
+    let target = output(name)?;
+    if Path::new(entry).extension() != Some(OsStr::new("tsx")) {
+        return Err(Failure::configuration("生成目标工程需要客户端入口"));
+    }
+    let root = Path::new(dest);
+    let create = || {
+        fs::create_dir(root).map_err(|e| Failure::configuration(format!("需要新的输出目录。{e}")))
+    };
+    let raw = super::analyze(&args[1..3], matches!(target, Output::Project(_)))?;
+    let plan = match target {
+        Output::Project(t) => {
+            let input: PageInput = serde_json::from_slice(&raw)
+                .map_err(|_| Failure::tool("前端没有交付同版调色板和客户端输入"))?;
+            let plan = client::compile(input.source.as_bytes())?;
+            let files = static_page::generate(&plan, t, input.palette.as_bytes())?;
+            create()?;
+            project(&root.join("project"), t, files).map_err(write_error)?;
+            plan
+        }
+        Output::Bundle(t) => {
+            let plan = client::compile(&raw)?;
+            let bundle = native::compile(&plan, t).map_err(block_error)?;
+            let manifest = bundle.manifest().map_err(block_error)?;
+            let sources = bundle.source_map().map_err(block_error)?;
+            create()?;
+            save(root, "source-map.json", &sources).map_err(write_error)?;
+            for (i, page) in bundle.pages().iter().enumerate() {
+                save(root, &format!("bundle/{i}.bin"), page.bytes()).map_err(write_error)?;
+            }
+            save(root, "bundle/manifest.json", &manifest).map_err(write_error)?;
+            plan
+        }
+    };
+    // 工具侧原件和来源位置不进入目标工程或原生清单目录。
+    let bytes = serde_json::to_vec(&plan).map_err(|e| Failure::tool(e.to_string()))?;
+    save(root, "plan.json", &bytes).map_err(write_error)
+}

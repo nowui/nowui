@@ -1,0 +1,11 @@
+{
+  "name": "nowui-browser",
+  "scripts": { "build": "next build --webpack" },
+  "private": true,
+  "packageManager": "pnpm@12.14.0",
+  "dependencies": {
+    "next": "16.2.10",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  }
+}

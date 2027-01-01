@@ -1,3 +1,4 @@
+mod generate;
 use nowui_compiler::{
     Failure,
     diagnostic::{Kind, json_error},
@@ -114,11 +115,23 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         let diagnostics = nowui_compiler::check(&input).map_err(Failure::tool)?;
         return write(&diagnostics);
     }
+    if args.first().is_some_and(|command| command == "generate") {
+        return generate::run(&args[1..]);
+    }
     if args.len() != 2 {
         return Err(Failure::configuration(
             "用法：nowui-compiler [--diagnostics=json] <tsconfig.json> <相对入口.ts 或 .tsx>",
         ));
     }
+    let source = analyze(args, false)?;
+    if std::path::Path::new(&args[1]).extension() == Some(OsStr::new("tsx")) {
+        write(&nowui_compiler::client::compile(&source)?)
+    } else {
+        write(&nowui_compiler::compile(&source)?)
+    }
+}
+
+fn analyze(args: &[OsString], include_palette: bool) -> Result<Vec<u8>, Failure> {
     // 仅父进程持有写端。即使外层直接终止本进程，前端也能从标准输入收到 EOF。
     let (lifetime, _guard) = std::io::pipe().map_err(|e| Failure::tool(e.to_string()))?;
     let output = Command::new("node")
@@ -126,6 +139,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         .arg(frontend()?)
         .arg(VERSION)
         .args(args)
+        .args(include_palette.then_some("--with-palette"))
         .output()
         .map_err(|err| Failure::tool(format!("无法启动 TypeScript 前端：{err}")))?;
     if !output.status.success() {
@@ -144,11 +158,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
             output.status
         )));
     }
-    if std::path::Path::new(&args[1]).extension() == Some(OsStr::new("tsx")) {
-        write(&nowui_compiler::client::compile(&output.stdout)?)
-    } else {
-        write(&nowui_compiler::compile(&output.stdout)?)
-    }
+    Ok(output.stdout)
 }
 
 fn main() -> ExitCode {

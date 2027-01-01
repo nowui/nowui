@@ -201,6 +201,14 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target) -> Option<String> {
     ))
 }
 
+impl From<Error<'_>> for crate::Failure {
+    fn from(e: Error<'_>) -> Self {
+        let diagnostic = crate::diagnostic::error(e.span, e.reason)
+            .suggest("请检查当前生成目标与该位置的页面声明。");
+        Self::source(*diagnostic, &[])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

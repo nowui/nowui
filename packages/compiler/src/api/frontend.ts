@@ -26,7 +26,7 @@ async function report(kind: Kind, errors: Diagnostic[], root: string, program?: 
   return { kind, diagnostics, truncated: omitted > 0, omitted }
 }
 
-async function readInput(tsconfig: string, file: string) {
+async function readInput(tsconfig: string, file: string, includePalette: boolean) {
   let paths
   try {
     paths = projectPaths(tsconfig, file)
@@ -57,7 +57,8 @@ async function readInput(tsconfig: string, file: string) {
         const input = await lowerClient(project, checked.client, files)
         const changed = await checked.verify()
         if (changed) return await report("source", [changed], root, project.program)
-        return input
+        // 保留同次前端的原字节。调色板只供目标生成，不参与原计划序列化。
+        return includePalette ? { source: JSON.stringify(input), palette: checked.palette } : input
       } catch (error) {
         if (!(error instanceof ApiError)) throw error
         return await report("source", [error.diagnostic], root, project.program)
@@ -78,10 +79,10 @@ async function readInput(tsconfig: string, file: string) {
 process.stdin.once("end", () => process.exit(2))
 process.stdin.resume()
 try {
-  const [, , expectedVersion, config, entry] = process.argv
+  const [, , expectedVersion, config, entry, mode] = process.argv
   if (expectedVersion !== compilerVersion) throw new Error("TypeScript 前端与 Rust 编译器版本不一致")
   if (!config || !entry) throw new ConfigurationError("需要 tsconfig 路径和相对入口")
-  const input = await readInput(config, entry)
+  const input = await readInput(config, entry, mode === "--with-palette")
   process.stdout.write(JSON.stringify(input))
 } catch (error) {
   const config = error instanceof ConfigurationError

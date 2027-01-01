@@ -52,9 +52,10 @@ export async function checkClientSdk(target: "web" | "app", sdk: ts.SourceFile,
   }
   try {
     const palette = color ? deriveTheme(color.text) : deriveTheme()
+    const encoded = JSON.stringify(palette)
     const theme = { algorithm, source, brand: palette.brand,
-      digest: digest(JSON.stringify(palette)), ...(span && { span }) }
-    return { theme, verify }
+      digest: digest(encoded), ...(span && { span }) }
+    return { theme, palette: encoded, verify }
   } catch (error) {
     if (error instanceof RangeError) throw new ApiError(origin, error.message, "请调整品牌色并重新核对所有交互状态。")
     if (error instanceof TypeError) throw new ApiError(origin, "品牌色须为 #RRGGBB 格式的实色")
