@@ -125,13 +125,11 @@ pub(super) async fn read<T>(work: impl Future<Output = Result<T>>) -> Result<T> 
 }
 
 // 一个截止覆盖首次准入后的全部等待。提交已发出后，超时不能推断事务已回滚。
-#[cfg(feature = "security-openssl")]
 pub(super) struct Deadline {
     end: tokio::time::Instant,
     dispatched: bool,
 }
 
-#[cfg(feature = "security-openssl")]
 impl Deadline {
     pub fn dispatch(&mut self) -> Result<()> {
         if tokio::time::Instant::now() >= self.end {
