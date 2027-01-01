@@ -178,7 +178,12 @@ export function commands(context: Context, { authorize, submit }: { authorize: A
   encoders: Encoders = {}) {
   if (typeof authorize !== "function" || typeof submit !== "function") throw new TypeError("缺少可信命令宿主")
   return (command: Command): Call => async (input, failure) => {
-    if ("recovery" in command && command.recovery !== null) throw failure("FORBIDDEN")
+    // 普通入口只接受生成器交付的三项。专用命令不能在这里静默丢弃额外约定。
+    const fields = Reflect.ownKeys(command)
+    if (Object.getPrototypeOf(command) !== Object.prototype || fields.length !== 3 ||
+        !fields.includes("operationId") || !fields.includes("input") || !fields.includes("output")) {
+      throw failure("FORBIDDEN")
+    }
     const access = authorizeCall(context, command.operationId, authorize)
     if (!access) throw failure("FORBIDDEN")
     const { intent, targets } = prepareSubmission(context, command, input, encoders, access.active, failure)

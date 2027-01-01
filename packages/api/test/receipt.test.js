@@ -80,8 +80,12 @@ test("只允许无输出回执更新进入内部通道，普通提交不能代�
     assert.throws(() => receiptUpdate({ ...installed, command: { ...command, ...patch } }, writer), TypeError)
   }
   const client = createClient()
-  const update = client.operation(commands(context, writer)(command))
-  await assert.rejects(client.request(update, input), { code: "FORBIDDEN" })
+  const { operationId, input: batch, output } = command
+  for (const invalid of [command, { operationId, input: batch, output, recovery: "receipt" },
+    { operationId, input: batch, output, extra: true }]) {
+    const update = client.operation(commands(context, writer)(invalid))
+    await assert.rejects(client.request(update, input), { code: "FORBIDDEN" })
+  }
 })
 
 test("独立核对权先于输入，非法批次、登记未确认和登记后撤权都不发送", async () => {
