@@ -3,8 +3,8 @@ import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
 import { bindArtifact, clientInput, hash, read, type SourceBasis } from "./artifact.js"
 import { list, location, record, text } from "./evidence.js"
-import { matchGenerated, type GeneratedQuery } from "./generated.js"
-import { ordered } from "./locations.js"
+import { matchGenerated, matchesLabel, type GeneratedQuery } from "./generated.js"
+import { maxRoots, ordered } from "./locations.js"
 
 type Files = {
   plan: Uint8Array
@@ -46,16 +46,19 @@ export function listRead({ body, component, bindings, target, checkSpan }: Retur
   return { parent, loop, display, item: site.list, array, expression, receiver, field, source: target(field) }
 }
 
-// 生成文件与原生页块共用同一组已选位置。逐行只返回来源，不带键值和正文。
-export function listSources(artifact: ReturnType<typeof clientInput>) {
-  const { origin, plan, page, body, bindings, checkSpan } = artifact
-  const spec = record(body.list)
+function fixedPage({ origin, plan, page, body, bindings }: ReturnType<typeof clientInput>) {
   const owner = bindings(location(page.declaration))
   check(plan.destination === undefined && plan.pushTarget === undefined && page.parameter === undefined &&
     !list(body.texts).length && body.state === undefined && body.show === undefined && body.showList === undefined &&
     body.layout === undefined && body.button === undefined && body.reference === undefined && body.image === undefined &&
     owner.some(b => b.kind === "clientRoute" && equal(b.route, origin.initialRoute)) &&
     owner.some(b => b.kind === "clientPage" && equal(b.page.span, page.span) && equal(b.page.setupSpan, page.setupSpan)))
+}
+
+// 生成文件与原生页块共用同一组已选位置。逐行只返回来源，不带键值和正文。
+export function listSources(artifact: ReturnType<typeof clientInput>) {
+  fixedPage(artifact)
+  const spec = record(artifact.body.list)
   const { loop, item, array, expression, source } = listRead(artifact, spec)
   const { declarations, rowKey, keySpan, itemsSpan } = item
   const rows = list(spec.rows).map(record)
@@ -82,6 +85,96 @@ export function listSources(artifact: ReturnType<typeof clientInput>) {
   return { tag: { kind: "list", span: loop.tagSpan }, read: { kind: "read", span: expression }, keySpan, itemsSpan, items }
 }
 
+type Site = { kind: string; span: SourceSpan }
+
+function browserSites(sites: Site[], verify: (kind: string, index: number, fragment: string) => void, sequence = sites) {
+  const files = new Map([["app/page.jsx", sequence], ["app/layout.jsx", []], ["app/base.css", []]])
+  return { files, sites, complete: true, layout: false, verify }
+}
+
+function tableSites(artifact: ReturnType<typeof clientInput>, graph: SourceGraph, revision: string) {
+  fixedPage(artifact)
+  const { body, component, bindings, target, checkSpan } = artifact
+  const spec = record(body.table), parent = component(body, "Page"), grid = component(spec, "Table")
+  const array = location(spec.arraySpan)
+  checkSpan(array)
+  // 同一处 columns 可跨查询页，须取齐本表各列，不能按标题或字段书写顺序配对。
+  const bound = bindings(location(spec.columnsSpan), true)
+  const table = bound.find(b => b.kind === "clientTable")?.table
+  const columns = bound.filter(b => b.kind === "clientTableColumn")
+  const headers = list(spec.columns).map(record), rows = list(spec.rows).map(record)
+  check(table && !table.aliases && equal(table.span, grid.span) && equal(table.columnsSpan, spec.columnsSpan) &&
+    equal(table.itemsSpan, spec.itemsSpan) && equal(table.sourceSpan, spec.sourceSpan) &&
+    table.rowKey === spec.rowKey && equal(table.keySpan, spec.keySpan) &&
+    parent.children.some(c => c.kind === "element" && equal(c.span, grid.span)) &&
+    (equal(table.itemsSpan, table.sourceSpan) ? equal(table.sourceSpan, array) :
+      equal(target(table.itemsSpan)?.span, table.sourceSpan) && ordered(table.sourceSpan, array, grid.span)) &&
+    headers.length === columns.length && rows.length > 0)
+
+  // 显式行类型只有一处字段声明。实际单元格仍取同版原行赋值，不把类型声明当成首行。
+  const typed = !inside(array, table.declarations[0]!)
+  check(typed ? table.declarations.length === 1 && !equal(table.itemsSpan, array) : rows.length === table.declarations.length)
+  const pending: { span: SourceSpan; name: string }[] = []
+  function verifyFields() {
+    if (!pending.length) return
+    const { results } = graph.query({ revision, roots: pending.map(({ span }) => ({ span })) })
+    check(results.length === pending.length)
+    for (const [i, result] of results.entries()) {
+      // 字符串键没有独立标识符。已有普通声明时还须与这次原件相符。
+      if (result.kind === "gap" && result.reason === "span-not-found") continue
+      check(result.kind === "bindings")
+      const [def, extra] = result.bindings.filter(b => b.kind === "declaration")
+      check(!def || !extra && def.kind === "declaration" && def.declaration.name === pending[i]!.name)
+    }
+    pending.length = 0
+  }
+  function assignment(sites: readonly SourceSpan[], index: number, span: SourceSpan, name: string) {
+    if (!typed) return check(equal(sites[index], span))
+    check(!inside(array, sites[0]!))
+    pending.push({ span, name })
+    if (pending.length === maxRoots) verifyFields()
+  }
+
+  const sites: Site[] = [], values: string[] = []
+  function mark(kind: string, span: SourceSpan, value: unknown) {
+    check(typeof value === "string")
+    sites.push({ kind, span })
+    values.push(value)
+  }
+  mark("table", grid.tagSpan, "table")
+  for (const [i, header] of headers.entries()) {
+    const { column, table: owner } = columns[i]!
+    check(owner === table && column.colKey === header.colKey && equal(column.span, header.span) &&
+      equal(column.colKeySpan, header.colKeySpan) && equal(column.titleSpan, header.titleSpan))
+    mark("column", column.colKeySpan, "th")
+    mark("title", column.titleSpan, header.title)
+  }
+  let previous = array.start
+  for (const [i, row] of rows.entries()) {
+    const span = location(row.span), key = location(row.keyFieldSpan), value = location(row.keySpan)
+    const cells = list(row.cells).map(record)
+    check(inside(array, span) && previous < span.start && inside(span, key) && inside(span, value) &&
+      ordered(key, value) && cells.length === columns.length)
+    assignment(table.declarations, i, key, table.rowKey)
+    previous = span.end
+    mark("row", span, "tr")
+    for (const [j, cell] of cells.entries()) {
+      const { column } = columns[j]!
+      const field = location(cell.fieldSpan), literal = location(cell.textSpan)
+      check(column.colKey === cell.field && inside(span, field) && inside(span, literal) && ordered(field, literal))
+      if (cell.field === table.rowKey) check(equal(field, key) && equal(literal, value) && cell.text === row.key)
+      else assignment(column.declarations, i, field, column.colKey)
+      mark("cell", field, "td")
+      mark("text", literal, cell.text)
+    }
+  }
+  verifyFields()
+  return browserSites(sites, (kind, index, fragment) => {
+    const value = values[index]!
+    check(kind === "text" || kind === "title" ? matchesLabel(fragment, value) : fragment === value)
+  })
+}
+
 function listSites(artifact: ReturnType<typeof clientInput>, web: boolean) {
   const { tag, read, keySpan, itemsSpan, items } = listSources(artifact)
   const rows = list(record(artifact.body.list).rows).map(record)
@@ -93,16 +186,12 @@ function listSites(artifact: ReturnType<typeof clientInput>, web: boolean) {
       fragment.startsWith('"') && fragment.endsWith('"') && JSON.parse(fragment) === value)
   }
   if (web) {
-    const paths = new Map([
-      ["app/page.jsx", [tag, ...texts.flatMap(site => [read, site])]],
-      ["app/layout.jsx", []], ["app/base.css", []],
-    ])
     // 容器之后每行固定为标签、字面量两个区间。
     function verify(kind: string, index: number, fragment: string) {
       if (kind === "text") literal((index - 2) / 2, fragment)
       else check(fragment === (kind === "list" ? "ol" : "li"))
     }
-    return { files: paths, sites: [tag, read, ...texts], complete: true, layout: false, verify }
+    return browserSites([tag, read, ...texts], verify, [tag, ...texts.flatMap(site => [read, site])])
   }
   const script = [...texts, { kind: "rowKey", span: keySpan }, { kind: "items", span: itemsSpan }]
   const paths = new Map([
@@ -129,6 +218,7 @@ export function listGenerated(graph: SourceGraph, files: Files,
     if (web) check(host === undefined)
     else check(basis.target === "wechat" && host?.target === basis.target && host.signal === signal &&
       host.clientBuild === basis.buildId && Buffer.compare(host.list, Buffer.from(JSON.stringify(artifact.body.list))) === 0)
-    return matchGenerated(basis, read(sourceMap), generated, listSites(artifact, web), query)
+    const sites = artifact.body.table === undefined ? listSites(artifact, web) : tableSites(artifact, graph, basis.revision)
+    return matchGenerated(basis, read(sourceMap), generated, sites, query)
   })
 }

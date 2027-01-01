@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { isDeepStrictEqual, types } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
-import { count, exactNumber, list, location, record, text } from "./evidence.js"
+import { count, exactNumber, list, location, only, record, text } from "./evidence.js"
 import { imageSites } from "./image.js"
 import { spanKey } from "./locations.js"
 
@@ -93,7 +93,7 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis, web: bool
     if (page === undefined) continue
     const body = record(web ? record(page).body : record(page).content)
     check(body.show === undefined && body.showList === undefined && body.list === undefined &&
-      body.image === undefined && body.icon === undefined)
+      body.table === undefined && body.image === undefined && body.icon === undefined)
   }
   return { ...artifact, map: read(files.sourceMap) }
 }
@@ -109,12 +109,23 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
     spanKey(span)
     check(span.end <= (lengths.get(span.file) ?? 0))
   }
-  function bindings(span: SourceSpan) {
+  function bindings(span: SourceSpan, all = false) {
     checkSpan(span)
-    const [result] = graph.query({ revision: basis.revision, roots: [{ span }] }).results
+    const query = (offset?: string) =>
+      graph.query({ revision: basis.revision, roots: [{ span, ...(offset && { offset }) }] }).results[0]
+    const result = query()
     if (result?.kind === "gap" && result.reason === "span-not-found") return []
     check(result?.kind === "bindings")
-    return result.bindings
+    if (!all || !result.nextOffset) return result.bindings
+    const rows = [...result.bindings]
+    let offset: string | undefined = result.nextOffset
+    while (offset) {
+      const next = query(offset)
+      check(next?.kind === "bindings")
+      rows.push(...next.bindings)
+      offset = next.nextOffset
+    }
+    return rows
   }
   check(bindings(location(origin.entry)).some(b => b.kind === "clientEntry" &&
     b.target === (web ? "web" : "app") && b.applicationId === record(origin.application).id &&
@@ -137,6 +148,10 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
   const artifact = { plan, origin, bindings, checkSpan, target, component }
   const root = record(web ? plan.document : plan.root)
   const body = record(web ? root.body : root.content)
+  if (body.table !== undefined) {
+    check(web && plan.destination === undefined && plan.pushTarget === undefined)
+    only(body, ["span", "tagSpan", "importSpan", "texts", "table"])
+  }
   if (body.image !== undefined || body.icon !== undefined) imageSites(artifact, record(root.page), body, lengths)
   return artifact
 }
