@@ -1,5 +1,6 @@
 //! 仅限单一进程内的权威来源。所有撤权、任职及资源变化都必须经同一来源排序。
 //! 不能用远端缓存、可独立变更的来源或同一授权的多个副本作为提交保护。
+pub mod fields;
 use super::receipt::{Attempt, Submission};
 use super::{Authority, BoundUpdate, Error, Groups, Result, Root, Trace, Update, Verified, allow};
 use crate::Rejection;
@@ -376,7 +377,16 @@ impl BoundUpdate<'_, ()> {
         let snapshot = authority
             .current(self.root, proof.context.principal)
             .ok_or(Error::Forbidden)?;
-        let eligible = self.eligible(proof, &snapshot)?;
+        self.recheck_paths(proof, targets, &snapshot)
+    }
+
+    fn recheck_paths(
+        &self,
+        proof: &Verified,
+        targets: &[Target],
+        snapshot: &super::Snapshot,
+    ) -> Result<()> {
+        let eligible = self.eligible(proof, snapshot)?;
         let mut expiry = proof.expires_at.min(snapshot.current.expires_at);
         for target in targets {
             let (path, keys) = eligible.get(&target.path).ok_or(Error::Forbidden)?;

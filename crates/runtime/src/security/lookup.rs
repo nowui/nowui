@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, hash_map::Entry as Slot};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub(crate) mod storage;
 #[cfg(test)]
 mod tests;
 
@@ -304,22 +305,15 @@ impl BoundLookup {
         input: Input<'_>,
         candidates: &[Item<&'a Entry>],
     ) -> Result<Option<Vec<Item<&'a Protected>>>> {
-        let (test, value) = match input {
-            Input::Missing if !self.required => return Ok(None),
-            Input::Missing => return Err(Error::InvalidInput),
-            Input::Null => (Test::IsNull, None),
-            Input::Text(text) => (Test::Equal, Some(text)),
-        };
-        if candidates.len() > MAX_CANDIDATES {
+        if candidates.len() > MAX_CANDIDATES && !matches!(input, Input::Missing) {
             return Err(Error::InvalidInput);
         }
-        let encoded = encode_text(value, self.input_nullable, self.input_length)?;
-        let request = Request {
-            binding: self.binding,
-            test,
+        let Some(condition) = self.condition(keys, subject, input)? else {
+            return Ok(None);
         };
-        let current = keys.query_tag(subject, request, None, &encoded)?;
-        let mut tags = HashMap::from([current]);
+        let request = condition.request;
+        let encoded = condition.encoded;
+        let mut tags = HashMap::from([(condition.generation, condition.tag)]);
         let mut verified = BTreeMap::new();
         for candidate in candidates {
             let entry = candidate.value;

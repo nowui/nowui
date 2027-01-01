@@ -22,7 +22,7 @@ use super::{
     trace::Statement,
 };
 
-fn pagination(page: &Page, input: &mut Object<'_>) -> Result<(i64, i64)> {
+pub(super) fn pagination(page: &Page, input: &mut Object<'_>) -> Result<(i64, i64)> {
     let index = input
         .0
         .remove("pageIndex")

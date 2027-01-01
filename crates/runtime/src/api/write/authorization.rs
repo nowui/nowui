@@ -4,6 +4,7 @@ mod intent;
 mod page;
 pub use page::{ControlledPage, PageApproval, PageDecision};
 pub mod receipt;
+pub use controlled::fields;
 pub use controlled::{ControlledUpdate, LocalSource};
 
 use super::{Command, Error, Grant, Groups, Result, Trace, Update, allow, decimal, input, model};

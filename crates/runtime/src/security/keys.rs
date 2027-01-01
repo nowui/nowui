@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 /// 只能交给原进程中的提供方核验，不导出中间材料。
 pub struct Protected {
-    generation: Uuid,
-    sealed: Sealed,
+    pub(super) generation: Uuid,
+    pub(super) sealed: Sealed,
 }
 
 pub struct Signature {

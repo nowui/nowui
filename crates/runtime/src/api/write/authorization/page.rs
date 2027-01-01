@@ -38,8 +38,8 @@ pub struct ControlledPage<'a, A> {
 }
 
 #[derive(PartialEq, Eq)]
-struct Scope {
-    rows: BTreeSet<Uuid>,
+pub(super) struct Scope {
+    pub(super) rows: BTreeSet<Uuid>,
     paths: BTreeSet<Uuid>,
 }
 
@@ -65,7 +65,7 @@ fn storage(plan: &ApiPlan, base: &Model) -> Result<BTreeSet<String>> {
     Ok(ids)
 }
 
-fn decide(
+pub(super) fn decide(
     page: &DirectPage<'_>,
     root: Root,
     proof: &Verified,
