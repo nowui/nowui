@@ -33,7 +33,7 @@ impl Input {
             && button.click_span.end <= button.value_span.start
             && literal(&button.span, &button.value_span, &button.value)
             && inside(&button.click_span, &button.handler_span)
-            && inside(&button.handler_span, &nav.span);
+            && super::button::valid_action(&self.page, button);
 
         let call = self.imported(&nav.span, &nav.import_span)
             && self.valid_source(&nav.target_import_span)
@@ -46,7 +46,19 @@ impl Input {
             && !arg.name.is_empty()
             && arg.name == parameter.name;
 
-        let read = inside(&target.span, &parameter.span)
+        let binding = match (&parameter.destructure_span, &text.receiver_span) {
+            (Some(pattern), None) => {
+                inside(&target.setup_span, pattern)
+                    && inside(pattern, &parameter.binding_span)
+                    && text.field_span == text.expression_span
+            }
+            (None, Some(receiver)) => {
+                inside(&text.expression_span, receiver) && receiver.end <= text.field_span.start
+            }
+            _ => false,
+        };
+        let read = binding
+            && inside(&target.span, &parameter.span)
             && inside(&target.setup_span, &parameter.binding_span)
             && inside(&target.root.span, &text.span)
             && target.root.tag_span.end <= text.span.start
@@ -54,8 +66,6 @@ impl Input {
             && inside(&text.span, &text.tag_span)
             && text.tag_span.end <= text.expression_span.start
             && inside(&text.span, &text.expression_span)
-            && inside(&text.expression_span, &text.receiver_span)
-            && text.receiver_span.end <= text.field_span.start
             && inside(&text.expression_span, &text.field_span);
         click && call && read
     }

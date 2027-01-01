@@ -1,4 +1,5 @@
 //! 只接收同版前端已经绑定的客户端源码。协议损坏属于工具故障，不能归咎于业务源码。
+mod button;
 mod navigation;
 
 use crate::{Failure, candidate::Target, valid_digest};
@@ -206,7 +207,19 @@ impl Page {
     }
 }
 
-pub fn compile(source: &[u8]) -> Result<Plan, Failure> {
+/// 目标生成只能借用同次编译核过的结果。直接反序列化的 Plan 不能替代本次绑定。
+#[derive(Debug, serde::Serialize)]
+#[serde(transparent)]
+pub struct CheckedPlan(Plan);
+
+impl CheckedPlan {
+    pub fn plan(&self) -> &Plan {
+        &self.0
+    }
+}
+
+/// source 必须来自本次调用的受信 TypeScript 前端，不能把外部产物作为前端输入。
+pub fn compile(source: &[u8]) -> Result<CheckedPlan, Failure> {
     let mut input: Input =
         serde_json::from_slice(source).map_err(|_| Failure::tool("客户端前端数据无效"))?;
     let files = &input.sources;
@@ -262,5 +275,5 @@ pub fn compile(source: &[u8]) -> Result<Plan, Failure> {
         },
     };
     plan.seal().map_err(Failure::tool)?;
-    Ok(plan)
+    Ok(CheckedPlan(plan))
 }

@@ -181,7 +181,62 @@ pub struct Button {
     pub value_span: SourceSpan,
     pub click_span: SourceSpan,
     pub handler_span: SourceSpan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub named: Option<Box<NamedAction>>,
     pub navigation: Navigation,
+}
+
+/// setup 创建选项与动作，render 再按源码顺序展开和覆盖属性。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NamedAction {
+    pub attributes: Vec<Attribute>,
+    pub options_span: SourceSpan,
+    pub initializer_span: SourceSpan,
+    pub action_span: SourceSpan,
+    pub action_name_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Attribute {
+    Spread {
+        span: SourceSpan,
+        value_span: SourceSpan,
+        dynamic: bool,
+        properties: Vec<Attribute>,
+    },
+    Property(Property),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Property {
+    pub name: String,
+    pub span: SourceSpan,
+    pub name_span: SourceSpan,
+    pub value_span: SourceSpan,
+    pub value: AttributeValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overridden_by: Option<SourceSpan>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AttributeValue {
+    Boolean(bool),
+    Binding(Binding),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Binding {
+    Dynamic,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -209,6 +264,8 @@ pub struct Parameter {
     pub name: String,
     pub span: SourceSpan,
     pub binding_span: SourceSpan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destructure_span: Option<SourceSpan>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -218,6 +275,7 @@ pub struct TextReference {
     pub tag_span: SourceSpan,
     pub import_span: SourceSpan,
     pub expression_span: SourceSpan,
-    pub receiver_span: SourceSpan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver_span: Option<SourceSpan>,
     pub field_span: SourceSpan,
 }
