@@ -270,7 +270,7 @@ export default function Root({children}){return <html><body>{children}</body></h
                 return Ok(Project::new(plan, files));
             }
             if let (Some(s), Some(Binding::Show(build))) = (&content.show, binding) {
-                show::browser(s, build, &mut files);
+                show::browser(show::View::Text(s), build, &mut files);
                 return Ok(Project::new(plan, files));
             }
             if let Some(s) = &content.state {
