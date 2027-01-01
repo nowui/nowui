@@ -5,6 +5,7 @@ use std::{cell::Cell, num::NonZeroU64};
 struct Grants {
     deny: Cell<Option<Test>>,
     block: Cell<Option<Usage>>,
+    denied_generation: Cell<Option<Uuid>>,
     opened: Cell<usize>,
     queried: Cell<usize>,
     masked: Cell<usize>,
@@ -19,12 +20,21 @@ impl Authority for &Grants {
         Ok(())
     }
 
-    fn authorize(&self, _: Uuid, usage: Usage, resource: &Resource, _: Uuid) -> Result<()> {
-        if self.block.get() == Some(usage) {
+    fn authorize(
+        &self,
+        _: Uuid,
+        usage: Usage,
+        resource: &Resource,
+        generation: Uuid,
+    ) -> Result<()> {
+        if self.block.get() == Some(usage) || self.denied_generation.get() == Some(generation) {
             return Err(Error::Rejected);
         }
         match (usage, resource.scope.purpose) {
-            (Usage::Encrypt | Usage::Reprotect | Usage::ProtectInput { .. }, Purpose::Field)
+            (
+                Usage::Encrypt | Usage::Reprotect | Usage::Reindex | Usage::ProtectInput { .. },
+                Purpose::Field,
+            )
             | (Usage::Index(_) | Usage::Lookup(_), Purpose::Lookup) => Ok(()),
             (Usage::Mask { .. }, Purpose::Field) => {
                 self.masked.set(self.masked.get() + 1);
@@ -106,6 +116,75 @@ fn stored_content_is_bound_to_its_object_and_field_revision() -> Result<()> {
     for mismatch in [other, newer] {
         assert!(condition.matches(&keys, subject, &mismatch).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn lookup_rotation_checks_both_generations_and_preserves_content() -> Result<()> {
+    let grants = Grants::default();
+    let subject = Uuid::new_v4();
+    let mut keys = EphemeralKeys::new(&grants)?;
+    let mut field = column();
+    let scope = field.binding.scope;
+    let old = keys.activate(scope, None)?;
+    keys.activate(
+        Scope {
+            purpose: Purpose::Field,
+            ..scope
+        },
+        None,
+    )?;
+    let input = item(1, None);
+    let seed = field.index(&keys, subject, item(1, None))?;
+    let (bytes, tag) = seed.value.stored(old)?;
+    let row = field.restore(input.object, input.version, &bytes)?;
+    let write = Binding {
+        operation: Uuid::new_v4(),
+        ..field.binding
+    };
+    field.writer = Some(write.operation);
+    let source = BoundField::for_lookup(write, None);
+    let rows = [input];
+
+    let next = keys.begin_lookup(scope, old)?;
+    assert!(keys.begin_lookup(scope, old).is_err());
+    assert!(keys.activate(scope, Some(old)).is_err());
+    assert!(keys.finish_lookup(scope, next, old).is_err());
+    assert!(field.protect_input(&keys, subject, &source, &rows).is_err());
+    let dual = || field.protect_input_pair(&keys, subject, &source, &rows, (old, next));
+    let rebuild = |tag: &[u8], existing: Option<&[u8]>| {
+        field.reindex(&keys, subject, &row, (old, next), tag, existing)
+    };
+    for denied in [old, next] {
+        grants.denied_generation.set(Some(denied));
+        assert!(dual().is_err() && rebuild(&tag, None).is_err());
+    }
+    grants.denied_generation.set(None);
+    grants.block.set(Some(Usage::Reindex));
+    assert!(rebuild(&tag, None).is_err());
+    let pair = dual()?.pop().unwrap().value;
+    grants.block.set(None);
+    assert!(pair.old_tag == tag && pair.new_tag != tag);
+    assert!(rebuild(&tag, None)?.as_ref() == Some(&pair.new_tag));
+    assert!(rebuild(&tag, Some(&pair.new_tag))?.is_none());
+    assert!(rebuild(&pair.new_tag, None).is_err() && rebuild(&tag, Some(&tag)).is_err());
+    let written = field.restore(row.object, row.version, &pair.data)?;
+    for (generation, expected) in [(old, &tag), (next, &pair.new_tag)] {
+        let condition = field
+            .condition_at(&keys, subject, Input::Null, generation)?
+            .unwrap();
+        assert!(condition.tag.as_slice() == expected);
+        assert!(condition.matches(&keys, subject, &row)?);
+        assert!(condition.matches(&keys, subject, &written)?);
+    }
+    keys.finish_lookup(scope, old, next)?;
+    assert!(
+        field
+            .condition_at(&keys, subject, Input::Null, old)
+            .is_err()
+    );
+    let active = field.condition(&keys, subject, Input::Null)?.unwrap();
+    assert!(active.generation == next && active.matches(&keys, subject, &row)?);
     Ok(())
 }
 

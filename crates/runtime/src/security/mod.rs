@@ -67,6 +67,8 @@ pub enum Usage {
     Decrypt,
     /// 仅在受控存储内按原字段修订换代，不授予原文读取或业务写入。
     Reprotect,
+    /// 只允许重建原列的查找依据。两代索引仍须分别核准。
+    Reindex,
     ProtectInput {
         build_id: [u8; 64],
         operation: Uuid,

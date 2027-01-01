@@ -33,6 +33,7 @@ struct Key {
 
 struct Versions {
     current: Uuid,
+    pending_lookup: Option<Uuid>,
     keys: HashMap<Uuid, Key>,
 }
 
@@ -57,12 +58,13 @@ impl<A: Authority> EphemeralKeys<A> {
         if scope.environment.is_nil() || scope.domain.is_nil() {
             return Err(Error::InvalidInput);
         }
-        if self.scopes.get(&scope).map(|s| s.current) != expected {
+        let existing = self.scopes.get(&scope);
+        if existing.map(|s| s.current) != expected
+            || existing.is_some_and(|s| s.pending_lookup.is_some())
+        {
             return Err(Error::Rejected);
         }
-        let mut random = [0; 16];
-        getrandom::fill(&mut random).map_err(|_| Error::Unavailable)?;
-        let generation = uuid::Builder::from_random_bytes(random).into_uuid();
+        let generation = new_generation()?;
         let material = match scope.purpose {
             Purpose::Lookup => Material::Lookup(self.provider.generate_lookup_key()?),
             Purpose::Field => Material::Field(self.provider.generate_protection_key()?),
@@ -76,6 +78,7 @@ impl<A: Authority> EphemeralKeys<A> {
         };
         let versions = self.scopes.entry(scope).or_insert_with(|| Versions {
             current: generation,
+            pending_lookup: None,
             keys: HashMap::new(),
         });
         if versions.keys.contains_key(&generation) {
@@ -98,6 +101,53 @@ impl<A: Authority> EphemeralKeys<A> {
         Ok(generation)
     }
 
+    /// 双写期间保持旧代完整。由存储适配器在独占装配中选择已核实的读取代次。
+    pub(crate) fn begin_lookup(&mut self, scope: Scope, previous: Uuid) -> Result<Uuid> {
+        let versions = self.scopes.get_mut(&scope).ok_or(Error::Rejected)?;
+        if scope.purpose != Purpose::Lookup
+            || versions.current != previous
+            || versions.pending_lookup.is_some()
+            || !versions.active(previous)
+        {
+            return Err(Error::Rejected);
+        }
+        let next = new_generation()?;
+        if versions.keys.contains_key(&next) {
+            return Err(Error::Unavailable);
+        }
+        let material = Material::Lookup(self.provider.generate_lookup_key()?);
+        versions.keys.insert(
+            next,
+            Key {
+                material,
+                revoked: false,
+            },
+        );
+        versions.pending_lookup = Some(next);
+        Ok(next)
+    }
+
+    /// 依赖与存量由调用方独立核准。撤销旧代的使用权，保留单独的退役流程。
+    pub(crate) fn finish_lookup(&mut self, scope: Scope, previous: Uuid, next: Uuid) -> Result<()> {
+        let versions = self.scopes.get_mut(&scope).ok_or(Error::Rejected)?;
+        if scope.purpose != Purpose::Lookup
+            || versions.current != previous
+            || versions.pending_lookup != Some(next)
+            || !versions.active(next)
+            || !versions.active(previous)
+        {
+            return Err(Error::Rejected);
+        }
+        versions
+            .keys
+            .get_mut(&previous)
+            .ok_or(Error::Rejected)?
+            .revoked = true;
+        versions.current = next;
+        versions.pending_lookup = None;
+        Ok(())
+    }
+
     /// 撤销后立即停用，保留历史材料供依赖核对。不可回退到上一代。
     pub fn revoke(&mut self, scope: Scope, generation: Uuid) -> Result<()> {
         let key = self
@@ -111,7 +161,10 @@ impl<A: Authority> EphemeralKeys<A> {
 
     pub fn retire(&mut self, scope: Scope, generation: Uuid) -> Result<()> {
         let versions = self.scopes.get_mut(&scope).ok_or(Error::Rejected)?;
-        if versions.current == generation || !versions.keys.contains_key(&generation) {
+        if versions.current == generation
+            || versions.pending_lookup == Some(generation)
+            || !versions.keys.contains_key(&generation)
+        {
             return Err(Error::Rejected);
         }
         self.authority.authorize_retirement(scope, generation)?;
@@ -135,8 +188,16 @@ impl<A: Authority> EphemeralKeys<A> {
         }
         let versions = self.scopes.get(&resource.scope).ok_or(Error::Rejected)?;
         let generation = match (resource.scope.purpose, usage, prior) {
-            (Purpose::Lookup, Usage::Index(_), None)
-            | (
+            (Purpose::Lookup, Usage::Index(_), None) if versions.pending_lookup.is_none() => {
+                versions.current
+            }
+            (Purpose::Lookup, Usage::Index(_), Some(id))
+                if versions.pending_lookup.is_some()
+                    && (id == versions.current || Some(id) == versions.pending_lookup) =>
+            {
+                id
+            }
+            (
                 Purpose::Field,
                 Usage::Encrypt | Usage::Reprotect | Usage::ProtectInput { .. },
                 None,
@@ -145,7 +206,11 @@ impl<A: Authority> EphemeralKeys<A> {
             (Purpose::Lookup, Usage::Lookup(_), Some(id))
             | (
                 Purpose::Field,
-                Usage::Decrypt | Usage::Reprotect | Usage::Mask { .. } | Usage::Recheck(_),
+                Usage::Decrypt
+                | Usage::Reprotect
+                | Usage::Reindex
+                | Usage::Mask { .. }
+                | Usage::Recheck(_),
                 Some(id),
             )
             | (Purpose::Signing, Usage::Verify, Some(id)) => id,
@@ -167,8 +232,38 @@ impl<A: Authority> EphemeralKeys<A> {
         resource: &Resource,
         encoded: &[u8],
     ) -> Result<(Uuid, Tag)> {
+        self.index_for(subject, binding, resource, encoded, None)
+    }
+
+    pub(super) fn index_pair(
+        &self,
+        subject: Uuid,
+        binding: Binding,
+        resource: &Resource,
+        encoded: &[u8],
+        (previous, next): (Uuid, Uuid),
+    ) -> Result<(Tag, Tag)> {
+        let versions = self.scopes.get(&resource.scope).ok_or(Error::Rejected)?;
+        if versions.current != previous || versions.pending_lookup != Some(next) {
+            return Err(Error::Rejected);
+        }
+        let tag = |id| {
+            self.index_for(subject, binding, resource, encoded, Some(id))
+                .map(|(_, tag)| tag)
+        };
+        Ok((tag(previous)?, tag(next)?))
+    }
+
+    fn index_for(
+        &self,
+        subject: Uuid,
+        binding: Binding,
+        resource: &Resource,
+        encoded: &[u8],
+        generation: Option<Uuid>,
+    ) -> Result<(Uuid, Tag)> {
         let (generation, Material::Lookup(key)) =
-            self.resolve(subject, Usage::Index(binding), resource, None)?
+            self.resolve(subject, Usage::Index(binding), resource, generation)?
         else {
             return Err(Error::Rejected);
         };
@@ -310,6 +405,18 @@ impl<A: Authority> EphemeralKeys<A> {
 }
 
 // 固定宽度，不含操作者，允许另一名独立获准的主体读取同一版本。
+impl Versions {
+    fn active(&self, generation: Uuid) -> bool {
+        self.keys.get(&generation).is_some_and(|key| !key.revoked)
+    }
+}
+
+fn new_generation() -> Result<Uuid> {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|_| Error::Unavailable)?;
+    Ok(uuid::Builder::from_random_bytes(random).into_uuid())
+}
+
 fn context(resource: &Resource, generation: Uuid) -> Vec<u8> {
     let scope = resource.scope;
     let mut bytes = Vec::with_capacity(1 + 6 * 16 + 8);
