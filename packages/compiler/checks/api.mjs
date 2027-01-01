@@ -395,7 +395,7 @@ test("分组读取必须保留页内条件、按原键对齐并限制预览，�
     ["discard", "const totals =", discarded + "\n    const totals =", discarded],
     ["scope", ".where(inPage)", ".where(qualifies)", "qualifies"],
     ["mutation", "return item.enabled", mutation + "\n  return item.enabled", mutation],
-    ["per-row", "const total =", perRow + "\n      const total =", perRow],
+    ["per-row", "const total =", perRow + "\n      const total =", "list"],
     ["lookup", "byGroup.get(group.groupId)", "byGroup.get(group.name)", "group.name"],
     ["limit", "item.groupId, previewSize)", "item.groupId, 3)", "takePer", "NUI2001"],
   ]) {
@@ -406,6 +406,10 @@ test("分组读取必须保留页内条件、按原键对齐并限制预览，�
     assert.equal(error.code, code, error.message)
     assert.equal(error.span.file, file)
     assert.equal(text.slice(error.span.start, error.span.end), fragment, revision)
+    if (revision === "per-row") {
+      assert.match(error.message, /N\+1/)
+      assert.equal(error.span.start, text.indexOf(perRow) + perRow.lastIndexOf("list"))
+    }
   }
 })
 
@@ -999,6 +1003,54 @@ function serviceProject(t) {
   const fragment = span => readFileSync(resolve(project, span.file), "utf8").slice(span.start, span.end)
   return { copy, project, caller, provider, fragment }
 }
+
+test("沿数组回调、循环和跨包查询定位逐项读取，查询夹写仍优先", async t => {
+  const { project, caller, provider, fragment } = serviceProject(t)
+  const original = readFileSync(provider, "utf8")
+  const root = readFileSync(caller, "utf8")
+  const helper = "function byId(id: string) { return db.select(ItemLookupRow).from(Item).where(row => row.itemId === id).one() }"
+  const withHelper = original.replace("/** @nowuiId", helper + "\n/** @nowuiId")
+  await using session = new Compiler({ tsconfig: join(project, "tsconfig.json"), entry: "src/main.ts" })
+  assert.deepEqual((await session.analyze({ revision: "baseline" })).diagnostics, [])
+  for (const [revision, statement, terminal] of [
+    ["callback", "input.ids.map(byId)", "one"],
+    ["loop", "for (const id of input.ids) byId(id)", "one"],
+    ["service", "input.ids.map(id => lookupItems({ ids: [id] }))", "list"],
+    ["write", "input.ids.map(byId)\n  db.update(Item, [])", "db.update"],
+  ]) {
+    const remote = revision === "service"
+    const text = remote ? original : withHelper.replace("const list =", statement + "\n  const list =")
+    const query = remote ? root.replace("return lookupItems", statement + "\n    return lookupItems") : root
+    const { diagnostics } = await session.analyze({ revision, edits: [
+      { file: "../../modules/inventory/service/reads.ts", text },
+      { file: "../../modules/reader/api/web/item/lookup.ts", text: query },
+    ] })
+    writeFileSync(provider, text)
+    writeFileSync(caller, query)
+    const [error] = failure(project, "source").diagnostics
+    assert.deepEqual(diagnostics, [error])
+    assert.equal(fragment(error.span), terminal)
+    if (revision === "write") assert.match(error.message, /间接使用/)
+    else {
+      assert.match(error.message, /N\+1/)
+      const sites = error.related.map(site => fragment(site.span))
+      assert.equal(sites[0], revision === "loop" ? statement : "input.ids.map")
+      assert.ok(sites.includes("lookupItems"))
+      if (!remote) assert.ok(sites.includes("byId"))
+    }
+  }
+  writeFileSync(caller, root)
+  for (const statement of [
+    "input.ids.map(id => id)",
+    "const local = { map(fn: typeof byId) { return fn } }; local.map(byId)",
+    "input.ids.map(id => ({ one() { return id } }).one())",
+  ]) {
+    writeFileSync(provider, withHelper.replace("const list =", statement + "\n  const list ="))
+    const [error] = failure(project, "source").diagnostics
+    assert.equal(error.code, "NUI1001")
+    assert.doesNotMatch(error.message, /N\+1/)
+  }
+})
 
 test("跨包查询只交付根操作，转调保留真实的声明、参数来源和公开身份", t => {
   const { copy, project, caller, provider, fragment } = serviceProject(t)
