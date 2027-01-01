@@ -7,7 +7,7 @@
 - `Request.page` 声明筛选条件。输入可省略页码和页长，Server 只为缺项补入 1 和 20。`Response.page` 返回只读的 `list` 和 `bigint` 类型的 `total`。
 - `api.query` 中用 `db.select` 选择响应行，`Field.via` 描述外键关联。`wherePresent` 仅在字段缺省时跳过，`false` 仍参与查询。
 - 有唯一条件时用 `.one()`，结果是一行或 `null`。按有限键集取行用 `.list()`，全局前几项用稳定排序和 `.limit(k).list()`。按组限量另用 `.takePer()`。
-- 分组后按合计排序，写 `.orderBy(row => db.value(row, Totals.fields.totalQuantity), "desc")`。聚合字段属于投影，极值保留来源类型。唯一性、结果上界、排序末尾是否含完整唯一键都需要编译器证明。
+- 分组后按合计排序时，在 `orderBy` 中用 `db.value` 引用响应行已声明的合计字段。聚合字段属于投影，极值保留来源类型。唯一性、结果上界、排序末尾是否含完整唯一键都需要编译器证明。
 - `api.command` 中用 `db.update` 声明一次集合写入，先写 `set`，再用 `where` 匹配主键和旧版本，最后调用 `execute()`。逐项仅更新实际提供的列。
 - `db.delete` 直接用 `where` 匹配键与旧版本再调用 `execute()`。修改和删除均只确认成功，不提供影响行数。
 - 需要跨行保护的命令可用 `lock` 声明一个主键参数，在 `locks` 中用 `.exclusive(...)` 指明候选键，固定写 `execute(input, locked)`。带锁命令可用 `errors` 声明本操作的额外错误，不能重复或使用框架保留码。SDK 不执行映射或发放锁证明。实际归属和保护范围必须由执行器核实。
@@ -37,7 +37,7 @@
 
 字段类型推导、创建映射、游标、互斥分支和错误类型可独立检查。能否交付以正式编译器接受的操作和目标运行时能力为准。操作元数据不授予调用权限，声明 `recovery: "receipt"` 也不提供回执存储或重放。
 
-额外错误码用 `errors: ["INCOMPLETE_GROUP"]` 声明。`api.fail` 使用完全相同的码。每个码以大写英文字母开头，只含大写英文字母、数字和下划线，长度为 1 至 63 字节。重复或使用框架保留码会报错。`ErrorOf` 包含该操作的框架错误与已声明错误。查询和命令都可能遇到 `DATABASE_UNVERIFIED`，只有命令有 `CONFLICT` 和 `COMMIT_UNKNOWN`。`CANCELLED` 由框架保留，现有合同不交付此码。
+操作在 `errors` 数组中声明额外错误码。`api.fail` 必须使用本操作声明的原文。每个码以大写英文字母开头，只含大写英文字母、数字和下划线，长度为 1 至 63 字节。重复或使用框架保留码会报错。`ErrorOf` 包含该操作的框架错误与已声明错误。查询和命令都可能遇到 `DATABASE_UNVERIFIED`，只有命令有 `CONFLICT` 和 `COMMIT_UNKNOWN`。`CANCELLED` 由框架保留，现有合同不交付此码。
 
 ## 生成候选客户端
 
