@@ -19,6 +19,7 @@ import { migrationEvidence, switchEvidence, type MigrationEvidence, type SwitchE
 import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type FieldSite,
   type OperationOrigin } from "./operation.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
+import { checkSensitiveSites } from "./sensitive.js"
 import { systemWrites, type SystemWrite } from "./system-fields.js"
 import { collectRecords, execution } from "./trace.js"
 import { selectedWrites, type WriteSite } from "./write-sites.js"
@@ -487,6 +488,7 @@ export class ApiGraph {
       this.#bind(site, site.model.span, site.operation.span, site.span, site.execute, site.branch?.span, ...calls)
     }
     if (this.#sensitive) {
+      checkSensitiveSites(this.#assembly, this.#models.values(), this.#operations.values())
       if (candidateCheck !== undefined) throw new Error("受保护计划不支持客户端候选")
       // 即使两个字段类型和规则相同，改换投影来源也不能沿用原编译构建。
       const id = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")

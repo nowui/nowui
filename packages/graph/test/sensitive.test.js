@@ -6,13 +6,14 @@ import { ApiGraph } from "../dist/index.js"
 const span = (start, end = start + 1) => ({ file: "schema.ts", start, end })
 function plan() {
   const project = { id: randomUUID(), name: "project", version: "1", manifest: "package.json" }
-  const model = { id: randomUUID(), moduleId: project.id, name: "Row", table: "row", span: span(1) }
+  const module = { ...project, id: randomUUID(), name: "module" }
+  const model = { id: randomUUID(), moduleId: module.id, name: "Row", table: "row", span: span(1) }
   const field = (name, kind, site) => ({ id: randomUUID(), name, kind, column: name, span: site,
     references: null, nullable: false, default: null })
   const fields = [field("key", "primaryKey", span(2)),
     ...["a", "b"].map((name, i) => ({
-      ...field(name, "text", span(10 + i * 10, 19 + i * 10)), nullable: !!i, maxLength: 32,
-      sensitive: { span: span(12 + i * 10) },
+      ...field(name, "text", span(10 + i * 20, 29 + i * 20)), nullable: !!i, maxLength: 32,
+      sensitive: { span: span(12 + i * 20, 26 + i * 20) },
     })),
     ...["version", "createdAt", "updatedAt"].map((kind, i) => ({
       ...field(kind, kind, model.span), id: model.id + "/" + kind, column: ["version", "created_at", "updated_at"][i],
@@ -20,16 +21,16 @@ function plan() {
   const ref = (field, start) => ({ model: model.name, field, via: null, span: span(start) })
   const action = { kind: "boundedQuery", model: model.name,
     projection: ["a", "b"].map((name, i) => {
-      const start = 30 + i * 10
-      return { name: "alias" + i, field: ref(name, start + 3), span: span(start, start + 9),
-        masked: { mask: "phone", span: span(start + 1, start + 9), ruleSpan: span(start + 6) } }
+      const start = 50 + i * 20
+      return { name: "alias" + i, field: ref(name, start + 3), span: span(start, start + 19),
+        masked: { mask: "phone", span: span(start + 1, start + 19), ruleSpan: span(start + 6, start + 13) } }
     }),
-    orderBy: [{ field: ref("key", 62), direction: "asc", span: span(60) }],
-    bound: { kind: "limit", limit: 1, span: span(64) }, result: "list", resultSpan: span(70), resultMaxItems: 1 }
-  const op = { id: randomUUID(), name: "read", moduleId: project.id, span: span(55), execute: span(66), action }
+    orderBy: [{ field: ref("key", 102), direction: "asc", span: span(100) }],
+    bound: { kind: "limit", limit: 1, span: span(104) }, result: "list", resultSpan: span(110), resultMaxItems: 1 }
+  const op = { id: randomUUID(), name: "read", moduleId: module.id, span: span(95), execute: span(106), action }
   const data = { buildId: "", revision: "source", maxRequestBytes: 1024, operations: [op], models: [{ ...model, fields }],
     assembly: { project, application: { id: randomUUID(), span: { ...span(1, 10), file: "src/main.ts" } }, sdkVersion: "1", sdkAbi: "1",
-      modules: [], imports: [], groups: [{ moduleId: project.id, name: "ops", span: span(4), selectedAt: { ...span(5), file: "src/main.ts" },
+      modules: [module], imports: [], groups: [{ moduleId: module.id, name: "ops", span: span(4), selectedAt: { ...span(5), file: "src/main.ts" },
         members: [{ id: op.id, name: op.name, span: span(6), declaration: op.span }] }] } }
   data.buildId = createHash("sha256").update(JSON.stringify(data)).digest("hex")
   return data
@@ -85,7 +86,7 @@ test("只投影主键也保留原模型的保护边界，拒绝借用结构核�
   const data = plan()
   const { action, id: operationId } = data.operations[0]
   const model = data.models[0]
-  action.projection = [{ name: "key", field: { ...action.orderBy[0].field, span: span(32) }, span: span(30, 33) }]
+  action.projection = [{ name: "key", field: { ...action.orderBy[0].field, span: span(52, 55) }, span: span(50, 55) }]
   data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
   const graph = new ApiGraph(data)
   const roots = [{ operationId }, { operationId, sampleId: "sample", verificationId: "prior" },
@@ -99,4 +100,26 @@ test("只投影主键也保留原模型的保护边界，拒绝借用结构核�
   assert.equal(column.protection.reason, "sensitive-static-only")
   assert.equal(column.projectionSites, undefined)
   assert.deepEqual(column.fields[0].sensitive, model.fields[1].sensitive)
+})
+
+test("保护声明不能错序或互借位置，去掉两个标记也不能冒充直接投影", () => {
+  function reject(edit, reason) {
+    const data = plan()
+    edit(data.models[0].fields, data.operations[0].action.projection)
+    data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+    assert.throws(() => new ApiGraph(data), reason)
+  }
+  reject(fields => { [fields[1], fields[2]] = [fields[2], fields[1]] }, /模型的声明顺序/)
+  reject((_, row) => row[0].span.start = 48, /保护声明位置重叠/)
+  reject((_, row) => row.reverse(), /响应行的声明顺序/)
+  reject((_, row) => row[0].span.end++, /规则位置/)
+  reject((_, row) => row[0].masked.ruleSpan = span(56), /规则位置/)
+  reject((fields, row) => {
+    fields[1].name = "longer"
+    row[0].field.field = fields[1].name
+  }, /完整原列/)
+  reject((fields, row) => {
+    for (const field of fields) delete field.sensitive
+    for (const property of row) delete property.masked
+  }, /直接投影须在原列处结束/)
 })
