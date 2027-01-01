@@ -274,7 +274,7 @@ export class SourceGraph {
       const key = spanKey(root.span)
       const file = index.files.get(root.span.file)
       const client = index.client?.sites.get(key) ?? []
-      const coverage = client.some(b => b.kind === "clientCall" || b.kind === "clientRequest")
+      const coverage = client.some(b => b.kind === "clientCall" || b.kind === "clientRequest" || b.kind === "clientListUpdate")
         ? index.client?.coverage : undefined
       const bindings = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? []), ...client]
       const result = page(this, bindings, root.offset, [revision, "bindings", key, file?.report, coverage, bindings])

@@ -1721,6 +1721,68 @@ function showFixture() {
   return { graph, api, files, basis, facts, controller, call, projection, show, hash, encode }
 }
 
+test("同次查询回填逐处核对结果、更新函数和列表来源，独立调用保留", () => {
+  const { facts, call, show } = showFixture()
+  const { client, revision } = facts
+  const at = (start, end) => ({ file: client.entry.file, start, end })
+  const list = { span: at(360, 401), itemsSpan: at(372, 373), keySpan: at(381, 385),
+    sourceSpan: show.bindingSpan, rowKey: "id", declarations: [at(40, 42)],
+    callbackSpan: at(388, 393), rowSpan: at(388, 389) }
+  client.lists = [list]
+  client.components = [{ name: "List", span: list.span, tagSpan: at(361, 365), origin: client.components[0].origin,
+    attributes: [
+      { kind: "property", name: "items", span: at(365, 374), nameSpan: at(365, 370), valueSpan: list.itemsSpan, value: "dynamic" },
+      { kind: "property", name: "rowKey", span: at(375, 385), nameSpan: at(375, 381), valueSpan: list.keySpan, value: "dynamic" },
+    ], children: [{ kind: "expression", span: at(387, 394) }] }]
+  facts.declarations.push({ id: "row", name: "x", span: list.rowSpan })
+  facts.references.find(r => r.target === "read").span = list.itemsSpan
+  const update = { querySpan: call.span, resultSpan: show.query.resultSpan, receiverSpan: show.update.receiverSpan,
+    memberSpan: at(314, 318), callSpan: at(310, 319), setterSpan: show.update.setterSpan,
+    argumentSpan: at(312, 318), stateSpan: show.span }
+  const other = { ...update, receiverSpan: at(324, 325), memberSpan: at(326, 330),
+    callSpan: at(322, 331), setterSpan: at(322, 323), argumentSpan: at(324, 330) }
+  client.listUpdates = [update, other]
+  facts.references.push({ target: "set", span: other.setterSpan }, { target: "result", span: other.receiverSpan })
+  const refs = facts.references
+  const report = facts.coverage[0]
+  report.referenceCount = refs.length
+  const graph = new SourceGraph(facts)
+  const atSite = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+  const updates = span => atSite(span).filter(b => b.kind === "clientListUpdate").map(b => b.update)
+  for (const site of [call.span, show.hookSpan, show.span, show.bindingSpan, show.setterSpan, update.resultSpan]) {
+    assert.deepEqual(updates(site), [update, other])
+  }
+  for (const site of [update.callSpan, update.setterSpan, update.argumentSpan, update.receiverSpan, update.memberSpan]) {
+    assert.deepEqual(updates(site), [update])
+  }
+  for (const change of [
+    f => f.client.pages[0].hooks[0].name = "onLoad",
+    f => f.consumer.status = "incomplete",
+    f => f.client.listUpdates[0].querySpan = call.requestSpan,
+  ]) {
+    const altered = structuredClone(facts)
+    change(altered)
+    const [site] = new SourceGraph(altered).query({ revision, roots: [{ span: update.memberSpan }] }).results
+    assert.equal(site.reason, "span-not-found")
+  }
+  let version = report.version
+  function correct(references) {
+    const coverage = [{ ...report, version: ++version, replaces: version - 1, referenceCount: references.length }]
+    assert.ok(graph.update(revision, { revision, declarations: [], references, coverage }))
+  }
+  for (const span of [update.receiverSpan, update.setterSpan, list.itemsSpan]) {
+    const kept = refs.filter(r => r.span !== span), wrong = { target: span === update.setterSpan ? "result" : "set", span }
+    for (const changed of [kept, [...kept, wrong], [...refs, wrong]]) {
+      correct(changed)
+      assert.deepEqual(updates(call.span), span === list.itemsSpan ? [] : [other])
+      assert.deepEqual(updates(update.memberSpan), [])
+      assert.ok(atSite(call.span).some(b => b.kind === "clientRequest"))
+      correct(refs)
+      assert.deepEqual(updates(call.span), [update, other])
+    }
+  }
+})
+
 test("首显只返回位置和用途，查询、安装及回填任一处失效须重新核对", () => {
   const fixture = showFixture()
   const { graph, api, files, facts, controller, call } = fixture
