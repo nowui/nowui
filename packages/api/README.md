@@ -39,6 +39,20 @@
 
 操作在 `errors` 数组中声明额外错误码。`api.fail` 必须使用本操作声明的原文。每个码以大写英文字母开头，只含大写英文字母、数字和下划线，长度为 1 至 63 字节。重复或使用框架保留码会报错。`ErrorOf` 包含该操作的框架错误与已声明错误。查询和命令都可能遇到 `DATABASE_UNVERIFIED`，只有命令有 `CONFLICT` 和 `COMMIT_UNKNOWN`。`CANCELLED` 由框架保留，现有合同不交付此码。
 
+## 访问要求与认证声明
+
+普通根操作省略 `access` 时要求登录并具有本操作的授权。`access: "authenticated"` 只免单独的操作授权，`access: "public"` 允许匿名进入。两者都保留资源、行和字段用途检查。调用 Service 时按根操作判断访问要求。带参数锁的命令暂不接受这两种例外。
+
+文本列可用 `sensitive: true` 标记。请求直接复用原列，按需用 `.with(...)` 收紧约束，最后用 `.optional()` 表示可省略。响应通过 `Field.masked(原列, "phone")` 声明脱敏用途。该属性必须出现，可空性沿用原列。服务端需要独立核实展示权和实际规则，SDK 不处理原文。
+
+认证命令显式声明 `access: "public"`，在 `execute(input)` 中直接调用一次具名能力，原样传入 `input`。
+
+- `authentication.loginWithPassword(input)` 的请求包含原账号列和 `Field.password()`。
+- `return authentication.sendLoginCode(input)` 复用受保护的可空号码列并在本次请求中排除空值。响应仅含 `authentication.verificationId`。
+- `authentication.loginWithSms(input)` 使用同一申请标识声明和 `Field.verificationCode()`。
+
+两种登录都没有业务返回值。认证专用字段不能嵌入普通业务合同。普通编码器拒绝读取认证输入。当前 SDK 只描述这些意图，不提供登录、发码或会话接管。
+
 ## 生成候选客户端
 
 构建侧先使用正式计划和本次明确批准的投影生成候选。以下命令要求已安装同版编译器和本包的命令行工具，第二步的目标目录不能已存在。
