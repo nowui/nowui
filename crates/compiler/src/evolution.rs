@@ -1027,22 +1027,8 @@ pub fn check_create_receipt_contract(
     provider_application_id: &str,
     operation_id: &str,
 ) -> Result<(), String> {
-    if previous.build_id == next.build_id {
-        return Err("跨版创建合同核对需要两个不同的构建".into());
-    }
-    check_migration_assembly(previous, next)?;
+    previous.check_create_archive(next, provider_application_id, operation_id)?;
     for plan in [previous, next] {
-        if plan.assembly.application.id != provider_application_id || plan.has_access_exceptions() {
-            return Err("创建回执须属于指定提供方应用，且不能有访问例外".into());
-        }
-        let op = plan
-            .operations
-            .iter()
-            .find(|op| op.id == operation_id)
-            .ok_or("未选用指定的创建根操作")?;
-        if !matches!(op.action, Action::Create(_)) || !op.service_calls.is_empty() {
-            return Err("创建回执只支持根操作直接执行的父子创建".into());
-        }
         if !plan
             .models
             .iter()
