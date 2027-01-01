@@ -1,9 +1,9 @@
-import AppKit
+import Foundation
 import CNowUI
 
 /// 由宿主独立批准的安装信息。每次安装使用不可复用的非零代次。
 public struct TextInstallation: Equatable, Sendable {
-    private let generation: UInt64
+    package let generation: UInt64
     private let digest: [UInt8]
     private let build: String
     private let abi: String
@@ -26,7 +26,13 @@ public struct TextInstallation: Equatable, Sendable {
         var r = NowuiInstallation()
         r.version = NOWUI_VERSION
         r.size = UInt32(MemoryLayout<NowuiInstallation>.stride)
+        #if os(iOS)
+        r.target = UInt32(NOWUI_IOS)
+        #elseif os(macOS)
         r.target = UInt32(NOWUI_MACOS)
+        #else
+        #error("Unapproved target")
+        #endif
         r.generation = generation
         withUnsafeMutableBytes(of: &r.manifest_sha256) { $0.copyBytes(from: digest) }
         withUnsafeMutableBytes(of: &r.build_id) { $0.copyBytes(from: build.utf8) }
@@ -36,21 +42,20 @@ public struct TextInstallation: Equatable, Sendable {
     }
 }
 
-enum TextFailure: Error {
+package enum TextFailure: Error {
     case unavailable, invalid
     case native(UInt32)
 }
 
-private final class StaticLabel: NSTextField {
-    var lifetime: ControlLifetime?
+package struct VerifiedLabel {
+    package let reference: UInt32
+    package let value: String
 }
 
-final class StaticRoot: NSStackView {
-    private var lifetime: ControlLifetime?
-
-    static func read(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation,
-                     _ current: @MainActor () -> TextInstallation?,
-                     _ lifetime: ControlLifetime) throws -> StaticRoot {
+@MainActor
+package enum TextReader {
+    package static func read(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation,
+                             _ current: @MainActor () -> TextInstallation?) throws -> [VerifiedLabel] {
         guard let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
         else { throw TextFailure.invalid }
         var record = approved.record
@@ -69,10 +74,7 @@ final class StaticRoot: NSStackView {
                                           &count, &bytes, NOWUI_MAX_TEXT_BYTES)
             guard status == NOWUI_OK else { throw TextFailure.native(status) }
             guard count > 0, count <= NOWUI_MAX_LABELS else { throw TextFailure.invalid }
-            let root = StaticRoot()
-            root.lifetime = lifetime
-            root.orientation = .vertical
-            root.alignment = .leading
+            var result: [VerifiedLabel] = []
             var seen = Set<UInt32>()
             var decoded: [Range<Int>: String] = [:]
             for label in labels.prefix(Int(count)) {
@@ -85,12 +87,9 @@ final class StaticRoot: NSStackView {
                 guard let value = decoded[range] ?? String(bytes: bytes[range], encoding: .utf8)
                 else { throw TextFailure.invalid }
                 decoded[range] = value
-                let field = StaticLabel(labelWithString: value)
-                field.identifier = .init(String(label.reference))
-                field.lifetime = lifetime
-                root.addArrangedSubview(field)
+                result.append(VerifiedLabel(reference: label.reference, value: value))
             }
-            return root
+            return result
         }
         let released = nowui_release_texts(handle)
         guard released == NOWUI_OK else { throw TextFailure.native(released) }
