@@ -245,14 +245,36 @@ fn check_precondition(
     Ok(())
 }
 
-pub fn check_guarded_plan(model: &Model, op: &Operation, command: &Command) -> Result<()> {
-    if command.items.is_empty()
-        || !valid_batch(command.min_items, command.max_items)
-        || !(1..=32).contains(&command.set.len())
-    {
+/// 重读时，原项和赋值列属于执行更新的模块。入口可能来自另一个模块。
+pub fn check_plan(plan: &ApiPlan, op: &Operation, command: &Command) -> Result<()> {
+    if crate::assembly::selected_group(&plan.assembly, op).is_none() {
+        return Err(error(&op.span, "集合更新须来自已选根操作"));
+    }
+    let provider = crate::service::provider(
+        &plan.assembly,
+        &op.module_id,
+        &op.span,
+        &op.execute,
+        &op.service_calls,
+    )?;
+    let model = plan
+        .models
+        .iter()
+        .find(|m| m.module_id == provider && m.name == command.model)
+        .ok_or_else(|| error(&op.execute, "命令模型与实际提供方不符"))?;
+    if !op.service_calls.is_empty() && (command.recovery.is_some() || command.result.is_some()) {
+        return Err(error(&op.execute, "转调更新只支持无回执、无结果的命令"));
+    }
+    if command.items.is_empty() || !valid_batch(command.min_items, command.max_items) {
         return Err(error(
             &command.span,
-            "集合更新需要有效的输入数组和 1 至 32 个赋值",
+            "集合更新须使用具名数组，项数须在 1 至 100 内",
+        ));
+    }
+    if !(1..=32).contains(&command.set.len()) {
+        return Err(error(
+            &op.execute,
+            "当前执行目标的 set 需要 1 至 32 个可写列",
         ));
     }
     guard_fields(model, &command.key, &command.version)?;

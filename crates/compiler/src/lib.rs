@@ -179,6 +179,7 @@ pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, Failure> {
 
 pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, Failure> {
     let plan = parse_plan(bytes).map_err(Failure::configuration)?;
+    constraint::check_plan(&plan).map_err(|d| Failure::invalid_plan(*d))?;
     delete_lock::check_coverage(&plan).map_err(|d| Failure::invalid_plan(*d))?;
     Ok(plan)
 }
@@ -188,7 +189,6 @@ fn parse_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
     plan.verify_build_id()?;
     let ids = model::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     delete_lock::check_plan(&plan, ids).map_err(|diagnostic| diagnostic.message)?;
-    constraint::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     command_result::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     for op in &plan.operations {
         let model = |name: &str| {
@@ -229,13 +229,6 @@ fn parse_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
                 let parent = model(&group.model).ok_or("找不到分组查询的父模型")?;
                 let child = model(&group.child_model).ok_or("找不到分组查询的子模型")?;
                 grouped::check_sources(parent, child, group).map_err(|d| d.message)?;
-            }
-            nowui_ir::Action::Command(update) if update.precondition.is_some() => {
-                if assembly::selected_group(&plan.assembly, op).is_none() {
-                    return Err("带前置状态的更新须来自已选根操作".into());
-                }
-                let source = model(&update.model).ok_or("找不到本模块的更新模型")?;
-                command::check_guarded_plan(source, op, update).map_err(|d| d.message)?;
             }
             _ => {}
         }
