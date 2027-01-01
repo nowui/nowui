@@ -200,6 +200,25 @@ const axis = <ScrollView axis="horizontal">{content}</ScrollView>
 const rawText = <Row>{content}text</Row>
 const setup = () => ({ render: () => content })
 const view = page({ setup })
+const lifecycle = page({
+  setup() {
+    return {
+      async onLoad() {},
+      onShow() {},
+      async onHide() {},
+      onDispose() {},
+      render: () => content
+    }
+  }
+})
+// @ts-expect-error 生命周期回调不接平台参数
+page({ setup: () => ({ ...setup(), onLoad: (event: string) => {} }) })
+// @ts-expect-error 显式 undefined 不等于省略
+page({ setup: () => ({ ...setup(), onShow: undefined }) })
+// @ts-expect-error 不能以布尔值代替回调
+page({ setup: () => ({ ...setup(), onHide: false }) })
+// @ts-expect-error 生命周期不交付异步结果
+page({ setup: () => ({ ...setup(), onDispose: async () => 1 }) })
 const home = page({ route: { path: "/" }, setup })
 const detail = page({
   route: { path: "/detail", params: { id: "string" } },
