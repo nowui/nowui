@@ -20,14 +20,30 @@ pub(super) struct Locked {
     objects: Value,
 }
 
-fn lock_sql(schema: &str, tables: &[&str]) -> String {
+#[derive(Clone, Copy)]
+enum Purpose {
+    Deployment,
+    Backfill,
+}
+
+fn lock_sql(schema: &str, tables: &[&str], purpose: Purpose) -> String {
     let schema = quote(schema);
     let mut names: Vec<_> = tables
         .iter()
         .map(|name| format!("ONLY {schema}.{}", quote(name)))
         .collect();
     names.sort();
-    format!("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE", names.join(", "))
+    match purpose {
+        Purpose::Deployment => format!("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE", names.join(", ")),
+        Purpose::Backfill => {
+            let deployment = format!("ONLY {schema}.\"__nowui_build\"");
+            names.retain(|name| name != &deployment);
+            format!(
+                "LOCK TABLE {deployment} IN ACCESS SHARE MODE; LOCK TABLE {} IN ROW EXCLUSIVE MODE",
+                names.join(", ")
+            )
+        }
+    }
 }
 
 impl Api {
@@ -70,7 +86,35 @@ impl Api {
 impl MigrationOwner<'_> {
     /// 先锁后取快照。上层需要在同一事务继续核对批准、迁移账本并决定提交或回滚。
     pub async fn verify_locked(&mut self) -> Result<(Transaction<'_>, Report)> {
+        let owner = self.owner.clone();
+        let (tx, mut report) = self.verify(Purpose::Deployment).await?;
+        let row = tx
+            .query_one(
+                "SELECT pg_current_xact_id()::text, pg_backend_pid(), objects FROM __nowui_build",
+                &[],
+            )
+            .await?;
+        report.locked = Some(std::sync::Arc::new(Locked {
+            xid: row.try_get(0)?,
+            pid: row.try_get(1)?,
+            owner,
+            objects: row.try_get(2)?,
+        }));
+        Ok((tx, report))
+    }
+
+    /// 每个回填批次独立复核，允许常规行写入。锁后读新快照，不签发刷新部署的依据。
+    pub async fn verify_batch(&mut self) -> Result<(Transaction<'_>, Report)> {
+        self.verify(Purpose::Backfill).await
+    }
+
+    async fn verify(&mut self, purpose: Purpose) -> Result<(Transaction<'_>, Report)> {
         let api = self.api;
+        if matches!(purpose, Purpose::Backfill)
+            && (api.collection_version.is_some() || !api.delete_locks.is_empty())
+        {
+            return Err(Error::Plan);
+        }
         let mut tables = vec!["__nowui_build"];
         tables.extend(api.plan.models.iter().map(|m| m.table.as_str()));
         if api.collection_version.is_some() {
@@ -79,10 +123,13 @@ impl MigrationOwner<'_> {
         let tx = self
             .client
             .build_transaction()
-            .isolation_level(IsolationLevel::RepeatableRead)
+            .isolation_level(match purpose {
+                Purpose::Deployment => IsolationLevel::RepeatableRead,
+                Purpose::Backfill => IsolationLevel::ReadCommitted,
+            })
             .start()
             .await?;
-        tx.batch_execute(&lock_sql(&api.target.schema, &tables))
+        tx.batch_execute(&lock_sql(&api.target.schema, &tables, purpose))
             .await?;
         api.target
             .verify_owner_target(tx.client(), &self.owner, false)
@@ -109,22 +156,10 @@ impl MigrationOwner<'_> {
             return Err(Error::Protection);
         }
         let digest = api.target.observed()?.to_owned();
-        let mut report = api.inspect_target(tx.client(), None, digest).await?;
+        let report = api.inspect_target(tx.client(), None, digest).await?;
         if api.target.changed() || !report.protection_complete() {
             return Err(Error::Protection);
         }
-        let row = tx
-            .query_one(
-                "SELECT pg_current_xact_id()::text, pg_backend_pid(), objects FROM __nowui_build",
-                &[],
-            )
-            .await?;
-        report.locked = Some(std::sync::Arc::new(Locked {
-            xid: row.try_get(0)?,
-            pid: row.try_get(1)?,
-            owner: self.owner.clone(),
-            objects: row.try_get(2)?,
-        }));
         Ok((tx, report))
     }
 }
@@ -314,10 +349,15 @@ mod tests {
 
     #[test]
     fn locks_are_qualified_and_ordered_without_implicit_descendants() {
-        let sql = lock_sql("nu_schema", &["z", "__nowui_build", "a"]);
+        let tables = ["z", "__nowui_build", "a"];
+        let sql = lock_sql("nu_schema", &tables, Purpose::Deployment);
         assert_eq!(
             sql,
             r#"LOCK TABLE ONLY "nu_schema"."__nowui_build", ONLY "nu_schema"."a", ONLY "nu_schema"."z" IN ACCESS EXCLUSIVE MODE"#
+        );
+        assert_eq!(
+            lock_sql("nu_schema", &tables, Purpose::Backfill),
+            r#"LOCK TABLE ONLY "nu_schema"."__nowui_build" IN ACCESS SHARE MODE; LOCK TABLE ONLY "nu_schema"."a", ONLY "nu_schema"."z" IN ROW EXCLUSIVE MODE"#
         );
     }
 }
