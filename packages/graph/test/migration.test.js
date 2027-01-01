@@ -9,15 +9,16 @@ function identity(name) {
   return ids.get(name)
 }
 
-const span = start => ({ file: "schema.ts", start, end: start + 1 })
+const span = start => ({ file: "module/schema.ts", start, end: start + 1 })
 function graph(buildId, modelId, position, selected = [], table = modelId, columns = [], constraints = {}, indexes = []) {
   const project = { id: identity("project"), name: "project", version: "1", manifest: "package.json" }
+  const module = { id: identity("module"), name: "module", version: "1", manifest: "module/package.json" }
   const field = (id, name, kind, column, site) => ({
     id, name, kind, column, span: site, references: null, nullable: false, default: null,
   })
   const match = (field, start) => ({ field, input: field, span: span(start), inputSpan: span(start + 1) })
   const operations = selected.map(([id, start]) => ({
-    id: identity(id), name: id, moduleId: project.id, span: span(start), execute: span(start + 8),
+    id: identity(id), name: id, moduleId: module.id, span: span(start), execute: span(start + 8),
     action: { kind: "delete", model: modelId, items: "rows", minItems: 1, maxItems: 100, span: span(start + 1),
       key: match("key", start + 2), version: match("version", start + 4) },
   }))
@@ -25,10 +26,11 @@ function graph(buildId, modelId, position, selected = [], table = modelId, colum
   return new ApiGraph({
     buildId, revision: buildId, maxRequestBytes: 1024, operations,
     assembly: { project, application: { id: identity("application"), span: { file: "src/main.ts", start: 1, end: 10 } },
-      sdkVersion: "1", sdkAbi: "1", modules: [], imports: [],
-      groups: members.length ? [{ moduleId: project.id, name: "ops", span: span(7),
+      sdkVersion: "1", sdkAbi: "1", modules: [module], imports: [{ consumerId: project.id, providerId: module.id, specifier: "module/api",
+        target: "module/schema.ts", span: { file: "src/main.ts", start: 0, end: 1 }, reexport: false }],
+      groups: members.length ? [{ moduleId: module.id, name: "ops", span: span(7),
         selectedAt: { ...span(8), file: "src/main.ts" }, members }] : [] },
-    models: [{ id: identity(modelId), moduleId: project.id, name: modelId, table, span: span(2), indexes,
+    models: [{ id: identity(modelId), moduleId: module.id, name: modelId, table, span: span(2), indexes,
       fields: [
         field(identity("key"), "key", "primaryKey", "key", span(position)),
         ...columns.map((name, i) => ({
@@ -149,7 +151,7 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
       basis: { targetDigest, ledger, verificationId: "before" }, blockers: [],
       proposals: [{ changeIndex: 0, kind: "newInTarget", before: null, after: { table: "a", column: "target" }, conflictingId: null }] } }
   const diffBytes = Buffer.from(JSON.stringify(report))
-  const copy = { applicationId: identity("application"), moduleId: identity("project"), modelId: identity("a"),
+  const copy = { applicationId: identity("application"), moduleId: identity("module"), modelId: identity("a"),
     sourceFieldId: identity("source"), targetFieldId: identity("target"), batchSize: 3 }
   const release = { releaseId: "new", buildId, targetDigest, migrationDigest: createHash("sha256").update(diffBytes).digest("hex") }
   const execution = { outcome: "committed", previousReleaseId: "old", transactionId: "10",
@@ -221,7 +223,7 @@ test("字段和操作不能冒用其他声明的永久身份", () => {
 test("普通索引按原列和两次事务核实，单次建成不能证明发布", () => {
   const previousBuildId = "a".repeat(64)
   const buildId = "b".repeat(64)
-  const binding = { applicationId: identity("application"), moduleId: identity("project"),
+  const binding = { applicationId: identity("application"), moduleId: identity("module"),
     modelId: identity("a"), fieldId: identity("ref") }
   const group = { fields: [{ fieldId: binding.fieldId, span: span(61) }], span: { ...span(60), end: 63 } }
   const model = (id, indexes) => graph(id, "a", 3, [], "a", ["ref"],
