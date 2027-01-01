@@ -2409,7 +2409,7 @@ function inputFixture(target) {
   const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: "c".repeat(64) }))
   const body = { ...parent, texts: [], state }
   const ir = { kind: web ? "webDocument" : "appNavigation", buildId: "", origin: { application, entry, sdk, theme, sources },
-    ...(web ? { document: { page, body } } : { root: { page, content: body } }) }
+    ...(web ? { document: { address: "/", page, body } } : { root: { route: "/", page, content: body } }) }
   const hash = bytes => createHash("sha256").update(bytes).digest("hex")
   const encode = value => Buffer.from(JSON.stringify(value))
   function project(entries) {
@@ -2541,6 +2541,39 @@ test("微信独立输入把回调同时定位到脚本和视图，输入与回�
   assert.ok(graph.update(revision, { revision, declarations: [], references: uses.with(3, { ...uses[3], target: "state" }),
     coverage: [{ ...coverage, replaces: coverage.version, version: coverage.version + 1 }] }))
   assert.throws(() => locate(root), /生成位置/)
+})
+
+test("原生输入缺能力可定位到控件，两处读和同名参数不能换位或改绑", () => {
+  const { graph, revision, coverage, uses, state, project } = inputFixture("wechat")
+  const { basis, files: { plan } } = project([])
+  const { root, origin } = JSON.parse(plan), { input } = state
+  const rows = [
+    ["page", root.page.declaration], ["content", root.content.tagSpan], ["state", state.span],
+    ["initial", state.initialSpan], ["input", input.tagSpan], ["read", input.readSpan],
+    ["accessibilityLabel", input.labelSpan], ["event", input.handlerSpan], ["parameter", input.parameterSpan],
+    ["update", input.update.setterSpan], ["argument", input.update.argumentSpan], ["read", state.text.expressionSpan],
+  ].map(([kind, span]) => ({ kind, span }))
+  const encode = data => Buffer.from(JSON.stringify(data))
+  const hash = data => createHash("sha256").update(data).digest("hex")
+  const required = { content: true, text: true, button: false, disabled: false, loading: false, navigate: false,
+    parameter: false, state: true, input: true }
+  function locate(reference, sites = rows, capabilities = required) {
+    const manifest = encode({ version: 1, entry: 1, target: "android", buildId: basis.buildId, sdkAbi: origin.sdk.abi,
+      theme: origin.theme.digest, required: capabilities,
+      pages: [{ route: "/", bytes: 100, sha256: "a".repeat(64), references: rows.map((_, i) => i + 1) }] })
+    const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages: [sites] })
+    return locateNativeFailure(graph, { ...basis, target: "android", manifestSha256, sourceMapSha256: hash(sourceMap) },
+      { plan, manifest, sourceMap }, { page: 0, reference, reason: "Capability" })
+  }
+  assert.deepEqual(locate(5), { scope: "site", reason: "Capability", ...rows[4], direct: true })
+  assert.deepEqual(locate(12).span, state.text.expressionSpan)
+  assert.deepEqual(locate(null), { scope: "unknown", reason: "Capability" })
+  assert.throws(() => locate(5, rows, { ...required, input: undefined }), /原生引用/)
+  assert.throws(() => locate(5, rows.with(5, rows[11]).with(11, rows[5])), /原生引用/)
+  assert.throws(() => locate(5, rows.with(10, { ...rows[10], span: input.parameterSpan })), /原生引用/)
+  assert.ok(graph.update(revision, { revision, declarations: [], references: uses.with(3, { ...uses[3], target: "state" }),
+    coverage: [{ ...coverage, replaces: coverage.version, version: coverage.version + 1 }] }))
+  assert.throws(() => locate(5), /生成位置/)
 })
 
 test("状态读写按同一声明核对，原生错误位置与生成代码区分读取、点击及设置值", () => {

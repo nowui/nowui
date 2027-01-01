@@ -34,8 +34,8 @@ export function matchesLabel(fragment: string, value: string | undefined) {
 }
 
 // 输入与回显读取同一状态。写入的实参另指本次回调形参，即使它与外层状态同名。
-function inputFiles(artifact: Artifact, web: boolean, page: Record<string, unknown>, body: Record<string, unknown>,
-  state: Record<string, unknown>): Expected {
+export function inputSources(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
+  state: Record<string, unknown>) {
   const input = record(state.input), update = record(input.update)
   const { init, initial, read, readBound, elements, component, bound, same, site, setter } =
     stateRead(artifact, page, body, state, 1)
@@ -64,9 +64,17 @@ function inputFiles(artifact: Artifact, web: boolean, page: Record<string, unkno
   const declaration = artifact.target(argument.span)
   check(declaration && same(declaration.span, parameter.span) && readBound &&
     bound(field.span, state.bindingSpan) && bound(write.span, state.setterSpan))
+  return { init, initial, input: tag, label, field, event, parameter, write, argument, read }
+}
+
+function inputFiles(artifact: Artifact, web: boolean, page: Record<string, unknown>, body: Record<string, unknown>,
+  state: Record<string, unknown>): Expected {
+  const { init, initial, input, label, field, event, parameter, write, argument, read } =
+    inputSources(artifact, page, body, state)
+  const labelText = text(record(state.input).label)
   // 同一箭头的处理函数和控件绑定各出现一次。微信分文件核，不能用一侧的两次记录补另一侧。
   const script = [init, initial, label, event, parameter, write, argument]
-  const view = [tag, field, event, read]
+  const view = [input, field, event, read]
   const sites = [...new Set([...script, ...view])]
   function uses(entries: Site[]) {
     const counts = new Map<Site, number>()
