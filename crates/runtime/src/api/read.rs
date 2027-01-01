@@ -6,7 +6,7 @@ use nowui_ir::{
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
-use tokio_postgres::types::Type;
+use tokio_postgres::{Row, types::Type};
 
 use super::{
     Api, Error, Grant, Outcome, Result, Trace,
@@ -208,6 +208,26 @@ impl<'a> Select<'a> {
 }
 
 impl Api {
+    // 只用于 SQL 已限定行数、每列为有界标量的单语句读取。
+    pub(super) async fn read_rows(
+        &self,
+        query: BoundSql,
+        admission: &Admission,
+        trace: &mut Trace,
+    ) -> Result<Vec<Row>> {
+        let mut conn = admission.acquire(&self.pool, trace).await?;
+        trace.outcome = Outcome::Failed;
+        trace.record(query.statement);
+        trace.driver_call_count += 1;
+        let rows = conn
+            .client()
+            .query_typed(&query.sql, &query.args.params())
+            .await?;
+        trace.rows(rows.len());
+        conn.release();
+        Ok(rows)
+    }
+
     pub(super) fn page_sql(&self, query: &Query, grant: &Grant, raw: &str) -> Result<BoundSql> {
         let mut input = input::object(raw)?;
         let (size, offset) = pagination(&query.page, &mut input)?;

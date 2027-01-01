@@ -129,6 +129,7 @@ pub(super) fn split<'a, 'p>(
         )?,
         Action::Delete(c) => direct(body, &c.items, c.min_items, c.max_items)?,
         Action::Query(_)
+        | Action::CollectionQuery(_)
         | Action::GroupedQuery(_)
         | Action::BoundedQuery(_)
         | Action::TotalQuery(_)

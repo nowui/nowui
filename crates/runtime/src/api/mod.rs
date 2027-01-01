@@ -5,6 +5,7 @@ mod aggregate;
 mod bounded;
 mod calendar;
 mod collection;
+mod collection_read;
 mod command_result;
 mod create;
 mod cursor;
@@ -106,7 +107,7 @@ impl Api {
         delete_locks: Vec<DeleteLockApproval>,
         collection_version: Option<CollectionVersion>,
     ) -> Result<Self> {
-        setup::validate(&plan)?;
+        setup::validate(&plan, collection_version.as_ref())?;
         delete_lock::validate(&plan, &delete_locks)?;
         let collection_version = collection_version.map(|s| s.validate(&plan)).transpose()?;
         let max_bytes = (plan.max_request_bytes as usize).min(MAX_REQUEST_BYTES);
@@ -159,6 +160,11 @@ impl Api {
         let work = self.budget.run(&request.rows, |rows| async {
             let admission = self.authorize(operation, trace).await?;
             let (result, result_field) = match &operation.action {
+                Action::CollectionQuery(query) => (
+                    self.collection(query, grant, rows[0], &admission, trace)
+                        .await,
+                    query.items.as_str(),
+                ),
                 Action::BoundedQuery(query) => (
                     self.bounded(query, grant, rows[0], &admission, trace).await,
                     query.result.as_str(),
@@ -198,6 +204,9 @@ impl Api {
             if let Err(Error::Declared(code)) = &result {
                 admission.check(trace)?;
                 match &operation.action {
+                    Action::CollectionQuery(q) if &q.on_missing.code == code => {
+                        trace.declared_error = Some(code.clone());
+                    }
                     Action::BoundedQuery(q)
                         if q.on_missing.as_ref().is_some_and(|m| &m.code == code) =>
                     {
