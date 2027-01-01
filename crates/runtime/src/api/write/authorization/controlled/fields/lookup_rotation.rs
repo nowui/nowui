@@ -1,6 +1,7 @@
 //! 只允许独占空模式装配。固定键集不支持并行增删或装配外写者。
 //! 双写期间只读一个完整槽，切换、退回和撤旧均独占 Store。
 use super::*;
+use crate::api::capacity;
 use std::collections::BTreeMap;
 use tokio_postgres::{Row, Transaction};
 
@@ -214,6 +215,15 @@ impl<'a, A: FieldAuthority, K: security::Authority> Store<'a, A, K> {
         service: Uuid,
         step: LookupStep,
     ) -> Result<tokio::sync::RwLockReadGuard<'a, (Uuid, A)>> {
+        let _permit = capacity::admit(&capacity::process().background, 0)?;
+        capacity::read(self.check_slots_once(service, step)).await
+    }
+
+    async fn check_slots_once(
+        &self,
+        service: Uuid,
+        step: LookupStep,
+    ) -> Result<tokio::sync::RwLockReadGuard<'a, (Uuid, A)>> {
         let guard = self.source.current(None).await?;
         self.authorize_lookup_step(&guard.1, service, step)?;
         let revision = guard.0;
@@ -298,6 +308,22 @@ impl<'a, A: FieldAuthority, K: security::Authority> Store<'a, A, K> {
         next: Uuid,
         rows: &[LookupRow],
     ) -> Result<usize> {
+        let _permit =
+            capacity::admit(&capacity::process().background, std::mem::size_of_val(rows))?;
+        capacity::Deadline::run(async |deadline| {
+            self.rebuild_lookup_batch_once(service, next, rows, deadline)
+                .await
+        })
+        .await
+    }
+
+    async fn rebuild_lookup_batch_once(
+        &self,
+        service: Uuid,
+        next: Uuid,
+        rows: &[LookupRow],
+        deadline: &mut capacity::Deadline,
+    ) -> Result<usize> {
         self.lookup_state.require(self.generation, next)?;
         let expected = self.lookup_state.batch(rows)?;
         let step = LookupStep::Rebuild(next);
@@ -348,6 +374,7 @@ impl<'a, A: FieldAuthority, K: security::Authority> Store<'a, A, K> {
         }
         let guard = self.source.current(Some(revision)).await?;
         self.authorize_lookup_step(&guard.1, service, step)?;
+        deadline.dispatch()?;
         self.source.commit(tx).await?;
         drop(guard);
         conn.release();

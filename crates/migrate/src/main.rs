@@ -31,6 +31,8 @@ impl From<tokio_postgres::Error> for Error {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Settings {
+    #[serde(default)]
+    capacity: nowui_runtime::api::CapacityLimits,
     database: Database,
     owner: Database,
     approval: Approval,
@@ -90,8 +92,13 @@ fn read_plan(raw: &[u8]) -> Result<ApiPlan> {
 
 fn input(args: &[OsString]) -> Result<(Database, Database, ApiPlan, Release)> {
     let load_settings = |file| {
-        serde_json::from_slice::<Settings>(&load(file, true)?)
-            .map_err(|_| Error("独立迁移配置无效"))
+        let settings = serde_json::from_slice::<Settings>(&load(file, true)?)
+            .map_err(|_| Error("独立迁移配置无效"))?;
+        settings
+            .capacity
+            .install()
+            .map_err(|_| Error("容量配置无效"))?;
+        Ok::<_, Error>(settings)
     };
     match args {
         [mode, settings, plan] if mode == "baseline" => {

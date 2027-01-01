@@ -15,6 +15,8 @@ use tokio::sync::mpsc;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Settings {
+    #[serde(default)]
+    capacity: nowui_runtime::api::CapacityLimits,
     port: u16,
     database: Database,
     build_id: String,
@@ -73,6 +75,7 @@ async fn main() -> Result<(), &'static str> {
     plan.verify_build_id()
         .map_err(|_| "计划内容与构建标识不一致")?;
     let settings: Settings = serde_json::from_str(&load(config, true)?).map_err(|_| "配置无效")?;
+    settings.capacity.install().map_err(|_| "容量配置无效")?;
     if settings.build_id != plan.build_id {
         return Err("计划与配置版本不一致");
     }

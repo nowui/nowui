@@ -305,13 +305,10 @@ impl<'a, A: Authority, K: security::Authority> Store<'a, A, K> {
             build_id: &plan.build_id,
         };
         let (pool, target) = database.pool()?;
-        let budget = crate::BatchExecutor::new(crate::BatchLimits {
-            max_items: crate::api::input::MAX_ITEMS,
-            max_bytes: writer.max_bytes,
-            max_concurrent_batches: crate::api::db::CONNECTIONS,
-            max_in_flight_bytes: writer.max_bytes * crate::api::db::CONNECTIONS,
-        })
-        .map_err(|_| Error::Plan)?;
+        let budget = crate::api::capacity::process()
+            .online
+            .within(writer.max_bytes)
+            .ok_or(Error::Plan)?;
         let mut store = Self {
             budget,
             source,

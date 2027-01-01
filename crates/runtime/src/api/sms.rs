@@ -2,6 +2,7 @@
 mod attempt;
 mod install;
 use super::login_session::{Issuer, Purpose as SessionPurpose, Request, SessionAuthority};
+use crate::api::capacity;
 use crate::security::authentication::session::Session;
 
 use super::{
@@ -109,11 +110,24 @@ impl<A: SmsAuthority + SessionAuthority> Sms<A> {
         request: A::Request,
         purpose: SessionPurpose,
     ) -> Result<Option<Session>> {
+        let _permit = capacity::admit(&capacity::process().online, 0)?;
+        capacity::Deadline::run(async |deadline| {
+            self.session_once(request, purpose, deadline).await
+        })
+        .await
+    }
+
+    async fn session_once(
+        &self,
+        request: A::Request,
+        purpose: SessionPurpose,
+        deadline: &mut capacity::Deadline,
+    ) -> Result<Option<Session>> {
         let action = Request::verify(&self.auth, Issuer::Sms, request, purpose)?;
         let mut lease = self.acquire().await?;
         let tx = lease.client().transaction().await?;
         self.check(&tx).await?;
-        let result = action.execute(tx).await?;
+        let result = action.execute(tx, deadline).await?;
         lease.release();
         Ok(result)
     }
@@ -137,6 +151,15 @@ impl<A: SmsAuthority> Sms<A> {
 
     /// 替换有效代次和创建待发记录一同提交。仅返回申请定位。此处没有发送动作。
     pub async fn issue(&self, request: A::Request) -> Result<Uuid> {
+        let _permit = capacity::admit(&capacity::process().online, 0)?;
+        capacity::Deadline::run(async |deadline| self.issue_once(request, deadline).await).await
+    }
+
+    async fn issue_once(
+        &self,
+        request: A::Request,
+        deadline: &mut capacity::Deadline,
+    ) -> Result<Uuid> {
         let (proof, issue) = self
             .auth
             .authority
@@ -181,6 +204,7 @@ impl<A: SmsAuthority> Sms<A> {
             return Err(Error::Forbidden);
         }
         self.validate(root, &proof)?;
+        deadline.dispatch()?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         lease.release();
         Ok(id)

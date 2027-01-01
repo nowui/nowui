@@ -4,6 +4,7 @@ mod admission;
 mod aggregate;
 mod bounded;
 mod calendar;
+mod capacity;
 mod collection;
 mod collection_read;
 mod command_result;
@@ -39,6 +40,7 @@ mod trace;
 mod write;
 
 pub use access::Grant;
+pub use capacity::CapacityLimits;
 pub use collection::CollectionVersion;
 pub use db::Database;
 pub use delete_lock::DeleteLockApproval;
@@ -51,7 +53,7 @@ pub use trace::{Outcome, ResultCheck, Trace};
 #[cfg(feature = "security-openssl")]
 pub use write::authorization;
 
-use crate::{BatchExecutor, BatchLimits, Rejection};
+use crate::{BatchExecutor, Rejection};
 use deadpool_postgres::Pool;
 use nowui_ir::{Action, ApiPlan, Field, FieldKind, Model};
 use std::time::Duration;
@@ -141,13 +143,10 @@ impl Api {
         target: Arc<db::Target>,
     ) -> Result<Self> {
         let max_bytes = (plan.max_request_bytes as usize).min(MAX_REQUEST_BYTES);
-        let budget = BatchExecutor::new(BatchLimits {
-            max_items: input::MAX_ITEMS,
-            max_bytes,
-            max_concurrent_batches: db::CONNECTIONS,
-            max_in_flight_bytes: max_bytes * db::CONNECTIONS,
-        })
-        .map_err(|_| Error::Plan)?;
+        let budget = capacity::process()
+            .online
+            .within(max_bytes)
+            .ok_or(Error::Plan)?;
         Ok(Self {
             page_tables: None,
             plan,
@@ -199,12 +198,13 @@ impl Api {
         if body.len() > self.plan.max_request_bytes as usize || body.len() > MAX_REQUEST_BYTES {
             return Err(Error::Limit);
         }
-        let request = input::split(
-            &operation.action,
-            std::str::from_utf8(body).map_err(|_| Error::Input)?,
-            trace,
-        )?;
-        let work = self.budget.run(&request.rows, |rows| async {
+        let work = self.budget.run(std::slice::from_ref(&body), |_| async {
+            let request = input::split(
+                &operation.action,
+                std::str::from_utf8(body).map_err(|_| Error::Input)?,
+                trace,
+            )?;
+            let rows = &request.rows;
             let admission = self.authorize(operation, trace).await?;
             let (result, result_field) = match &operation.action {
                 Action::Authentication(_) => return Err(Error::Plan),

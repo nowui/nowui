@@ -14,7 +14,6 @@ use super::{Error, Result, calendar, input};
 #[cfg(feature = "security-openssl")]
 use crate::security::transport::{Endpoint, policy::Scope, postgres::Connector};
 
-pub const CONNECTIONS: usize = 4;
 // 同一根事务内的创建和各列组更新共用数据库事务时间。
 pub(super) const TRANSACTION_TIME: &str = "CURRENT_TIMESTAMP(6)";
 
@@ -138,6 +137,14 @@ impl Target {
     }
 }
 
+// 所有者客户端被丢弃时，驱动可能还在关闭连接。必须等驱动结束才归还名额。
+fn drive(connection: impl Future + Send + 'static, slot: tokio::sync::OwnedSemaphorePermit) {
+    tokio::spawn(async move {
+        let _slot = slot;
+        let _ = connection.await;
+    });
+}
+
 impl Database {
     /// 仅由可信宿主在创建执行器前绑定，业务配置不能传入端点或改变目的地。
     #[cfg(feature = "security-openssl")]
@@ -185,14 +192,15 @@ impl Database {
         if !self.owner_for(target) {
             return Err(Error::Plan);
         }
+        let slot = super::capacity::process().connections(1)?;
         #[cfg(feature = "security-openssl")]
         if let Some(tls) = &self.transport {
             let (client, connection) = self.config()?.connect(tls.clone()).await?;
-            tokio::spawn(connection);
+            drive(connection, slot);
             return Ok(client);
         }
         let (client, connection) = self.config()?.connect(NoTls).await?;
-        tokio::spawn(connection);
+        drive(connection, slot);
         Ok(client)
     }
 
@@ -234,10 +242,13 @@ impl Database {
         };
         #[cfg(not(feature = "security-openssl"))]
         let manager = Manager::new(config, NoTls);
+        let capacity = super::capacity::process();
+        let allocation = capacity.connections(capacity.pool_size)?;
         let pool = Pool::builder(manager)
-            // 为准入检查单独预留一条连接，业务执行器仍只接纳原有并发量。
-            .max_size(CONNECTIONS + 1)
+            .max_size(capacity.pool_size as usize)
             .post_create(Hook::async_fn(move |connection, _| {
+                // 所有克隆共享同一池和这一份配额，空闲连接仍占名额。
+                let _keep = &allocation;
                 let target = check.clone();
                 Box::pin(async move {
                     target
@@ -320,6 +331,8 @@ impl Timing {
 // 只有明确结束的连接才归池。中途取消或事务清理失败时直接弃用。
 pub struct Lease {
     client: Option<Object>,
+    // 借用期间保留池的连接份额，直到归还或弃用。
+    _pool: Pool,
     timing: Option<Timing>,
 }
 
@@ -328,6 +341,7 @@ impl Lease {
         let client = pool.get().await.map_err(|_| Error::Busy)?;
         Ok(Self {
             client: Some(client),
+            _pool: pool.clone(),
             timing: None,
         })
     }
@@ -548,6 +562,9 @@ mod tests {
         let requested = acquired - Duration::from_micros(7);
         Lease {
             client: None,
+            _pool: Pool::builder(Manager::new(Config::new(), NoTls))
+                .build()
+                .unwrap(),
             timing: Some(Timing::start(&mut trace.connection, requested, acquired)),
         }
     }

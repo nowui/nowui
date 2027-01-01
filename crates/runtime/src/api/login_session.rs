@@ -155,7 +155,11 @@ impl<'a, A: SessionAuthority> Request<'a, A> {
         self.source()
     }
 
-    pub(super) async fn execute(self, tx: Transaction<'_>) -> Result<Option<Session>> {
+    pub(super) async fn execute(
+        self,
+        tx: Transaction<'_>,
+        deadline: &mut super::capacity::Deadline,
+    ) -> Result<Option<Session>> {
         let p = &self.proof;
         let (table, sql) = match self.issuer {
             Issuer::Password => {
@@ -254,6 +258,7 @@ impl<'a, A: SessionAuthority> Request<'a, A> {
         if self.purpose == Purpose::Validate {
             tx.commit().await?;
         } else {
+            deadline.dispatch()?;
             tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         }
         if let Some(session) = result {

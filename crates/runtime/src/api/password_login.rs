@@ -6,6 +6,7 @@ use super::{
     Database, Error, Result,
     db::{Lease, Target},
 };
+use crate::api::capacity;
 use crate::security::authentication::session::Session;
 use crate::security::{
     self,
@@ -101,11 +102,24 @@ impl<A: LoginAuthority + SessionAuthority> PasswordLogin<A> {
         request: A::Request,
         purpose: SessionPurpose,
     ) -> Result<Option<Session>> {
+        let _permit = capacity::admit(&capacity::process().online, 0)?;
+        capacity::Deadline::run(async |deadline| {
+            self.session_once(request, purpose, deadline).await
+        })
+        .await
+    }
+
+    async fn session_once(
+        &self,
+        request: A::Request,
+        purpose: SessionPurpose,
+        deadline: &mut capacity::Deadline,
+    ) -> Result<Option<Session>> {
         let action = Request::verify(&self.auth, Issuer::Password, request, purpose)?;
         let mut lease = self.acquire().await?;
         let tx = lease.client().transaction().await?;
         self.check(&tx).await?;
-        let result = action.execute(tx).await?;
+        let result = action.execute(tx, deadline).await?;
         lease.release();
         Ok(result)
     }
@@ -145,13 +159,22 @@ impl<A: LoginAuthority> PasswordLogin<A> {
     }
 
     pub async fn start(&self, request: A::Request) -> Result<Work> {
+        let _permit = capacity::admit(&capacity::process().online, 0)?;
+        capacity::Deadline::run(async |deadline| self.start_once(request, deadline).await).await
+    }
+
+    async fn start_once(
+        &self,
+        request: A::Request,
+        deadline: &mut capacity::Deadline,
+    ) -> Result<Work> {
         let (proof, b) = self
             .auth
             .check_login(request, Purpose::Start)
             .map_err(denied)?;
         let expires_at = proof.expires_at.min(self.auth.approval.expires_at);
         let now = Instant::now();
-        let deadline = now
+        let proof_deadline = now
             .checked_add(
                 expires_at
                     .duration_since(SystemTime::now())
@@ -193,7 +216,7 @@ impl<A: LoginAuthority> PasswordLogin<A> {
             owner,
             version,
             expires_at,
-            deadline,
+            deadline: proof_deadline,
         };
         one(tx
             .execute(
@@ -217,6 +240,7 @@ impl<A: LoginAuthority> PasswordLogin<A> {
         if !accepted.live() {
             return Err(Error::Forbidden);
         }
+        deadline.dispatch()?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         lease.release();
         Ok(Work {
@@ -232,6 +256,21 @@ impl<A: LoginAuthority> PasswordLogin<A> {
         request: A::Request,
         decision: Decision,
         session_end: SystemTime,
+    ) -> Result<Outcome> {
+        let _permit = capacity::admit(&capacity::process().online, 0)?;
+        capacity::Deadline::run(async |deadline| {
+            self.decide_once(request, decision, session_end, deadline)
+                .await
+        })
+        .await
+    }
+
+    async fn decide_once(
+        &self,
+        request: A::Request,
+        decision: Decision,
+        session_end: SystemTime,
+        deadline: &mut capacity::Deadline,
     ) -> Result<Outcome> {
         let (proof, b) = self
             .auth
@@ -326,6 +365,7 @@ impl<A: LoginAuthority> PasswordLogin<A> {
         if !a.live() || matched && end <= SystemTime::now() {
             return Err(Error::Forbidden);
         }
+        deadline.dispatch()?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         lease.release();
         Ok(outcome)
@@ -333,6 +373,11 @@ impl<A: LoginAuthority> PasswordLogin<A> {
 
     /// 核实原尝试的历史终态，不证明当前会话有效，不重新登录或签发。
     pub async fn inspect(&self, request: A::Request) -> Result<Option<Outcome>> {
+        let _permit = capacity::admit(&capacity::process().recovery, 0)?;
+        capacity::read(self.inspect_once(request)).await
+    }
+
+    async fn inspect_once(&self, request: A::Request) -> Result<Option<Outcome>> {
         let (proof, b) = self
             .auth
             .check_login(request, Purpose::Inspect)

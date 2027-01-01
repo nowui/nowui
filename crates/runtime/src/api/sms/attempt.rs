@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::capacity;
 use crate::security::authentication::session::Outcome;
 use tokio_postgres::Transaction;
 
@@ -92,6 +93,11 @@ impl<A: SmsAuthority> Sms<A> {
 
     /// 只核当前申请是否仍待发，不交付引用，不确认发送。实际投递前仍须核验。
     pub async fn pending(&self, request: A::Request) -> Result<()> {
+        let _permit = capacity::admit(&capacity::process().recovery, 0)?;
+        capacity::read(self.pending_once(request)).await
+    }
+
+    async fn pending_once(&self, request: A::Request) -> Result<()> {
         let (proof, id) = self
             .auth
             .authority
@@ -112,6 +118,15 @@ impl<A: SmsAuthority> Sms<A> {
     }
 
     pub async fn start(&self, request: A::Request) -> Result<Work> {
+        let _permit = capacity::admit(&capacity::process().online, 0)?;
+        capacity::Deadline::run(async |deadline| self.start_once(request, deadline).await).await
+    }
+
+    async fn start_once(
+        &self,
+        request: A::Request,
+        deadline: &mut capacity::Deadline,
+    ) -> Result<Work> {
         let (proof, login) = self.auth.check_sms(request, Purpose::Start)?;
         let mut lease = self.acquire().await?;
         let tx = lease.client().transaction().await?;
@@ -149,6 +164,7 @@ impl<A: SmsAuthority> Sms<A> {
             return Err(Error::Forbidden);
         }
         self.validate(self.auth.approval.roots.sms, &proof)?;
+        deadline.dispatch()?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         lease.release();
         Ok(Work {
@@ -168,6 +184,22 @@ impl<A: SmsAuthority> Sms<A> {
         work: Work,
         decision: A::Decision,
         session_end: SystemTime,
+    ) -> Result<Outcome> {
+        let _permit = capacity::admit(&capacity::process().online, 0)?;
+        capacity::Deadline::run(async |deadline| {
+            self.decide_once(request, work, decision, session_end, deadline)
+                .await
+        })
+        .await
+    }
+
+    async fn decide_once(
+        &self,
+        request: A::Request,
+        work: Work,
+        decision: A::Decision,
+        session_end: SystemTime,
+        deadline: &mut capacity::Deadline,
     ) -> Result<Outcome> {
         let (proof, login) = self.auth.check_sms(request, Purpose::Decide)?;
         if !Arc::ptr_eq(&self.target, &work.target)
@@ -245,6 +277,7 @@ impl<A: SmsAuthority> Sms<A> {
         {
             return Err(Error::Forbidden);
         }
+        deadline.dispatch()?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         lease.release();
         Ok(outcome)
@@ -252,6 +285,11 @@ impl<A: SmsAuthority> Sms<A> {
 
     /// 只核原尝试的提交事实。缺记录为未知，查到提交也不代表设备完成接管。
     pub async fn inspect(&self, request: A::Request) -> Result<Option<Outcome>> {
+        let _permit = capacity::admit(&capacity::process().recovery, 0)?;
+        capacity::read(self.inspect_once(request)).await
+    }
+
+    async fn inspect_once(&self, request: A::Request) -> Result<Option<Outcome>> {
         let (proof, l) = self.auth.check_sms(request, Purpose::Inspect)?;
         let mut lease = self.acquire().await?;
         let tx = lease

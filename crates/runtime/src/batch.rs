@@ -1,5 +1,5 @@
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// 单批上限与所有在途批次共享的上限。字节数仅统计输入项的编码内容。
 #[derive(Clone, Copy, Debug)]
@@ -35,7 +35,7 @@ impl std::error::Error for Rejection {}
 /// 同一类请求共享一个实例。在线请求和后台工作可分别保留容量。
 pub struct BatchExecutor {
     limits: BatchLimits,
-    usage: Mutex<Usage>,
+    usage: Arc<Mutex<Usage>>,
 }
 
 #[derive(Default)]
@@ -54,7 +54,18 @@ impl BatchExecutor {
         }
         Ok(Self {
             limits,
-            usage: Mutex::default(),
+            usage: Arc::default(),
+        })
+    }
+
+    // 单个计划只能收紧请求上限。换计划或换入口均沿用原来的总额度。
+    pub(crate) fn within(&self, max_bytes: usize) -> Option<Self> {
+        (max_bytes > 0 && max_bytes <= self.limits.max_bytes).then(|| Self {
+            limits: BatchLimits {
+                max_bytes,
+                ..self.limits
+            },
+            usage: self.usage.clone(),
         })
     }
 
@@ -89,7 +100,10 @@ impl BatchExecutor {
     }
 
     // 两项额度一起检查和扣减。临界区内不执行回调，也不等待 I/O。
-    fn reserve(&self, bytes: usize) -> Result<Reservation<'_>, Rejection> {
+    pub(crate) fn reserve(&self, bytes: usize) -> Result<Reservation<'_>, Rejection> {
+        if bytes > self.limits.max_bytes {
+            return Err(Rejection::TooManyBytes);
+        }
         let mut usage = self.usage.lock().expect("批次额度锁异常");
         if usage.batches == self.limits.max_concurrent_batches {
             return Err(Rejection::ConcurrentBatchesFull);
@@ -106,7 +120,7 @@ impl BatchExecutor {
     }
 }
 
-struct Reservation<'a> {
+pub(crate) struct Reservation<'a> {
     executor: &'a BatchExecutor,
     bytes: usize,
 }

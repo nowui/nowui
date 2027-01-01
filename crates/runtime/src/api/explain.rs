@@ -1,5 +1,6 @@
 //! 仅供隔离样本显式调用。只读事务中解释一段生成语句，不接收外部 SQL。
 use super::{Api, Error, Grant, MAX_REQUEST_BYTES, Result, Trace, input, trace::Verification};
+use crate::api::capacity;
 use nowui_ir::Action;
 use serde_json::{Value, json};
 use tokio_postgres::IsolationLevel;
@@ -113,6 +114,11 @@ fn node(raw: &Value, remaining: &mut usize) -> Result<Value> {
 
 impl Api {
     pub async fn explain(&self, grant: &Grant, stage: &str, body: &[u8]) -> Result<Value> {
+        let _permit = capacity::admit(&capacity::process().background, body.len())?;
+        capacity::read(self.explain_once(grant, stage, body)).await
+    }
+
+    async fn explain_once(&self, grant: &Grant, stage: &str, body: &[u8]) -> Result<Value> {
         let op = self
             .plan
             .operations

@@ -1,5 +1,6 @@
 //! 内容轮换只替换已核对的封装。整段期间查找代次和唯一约束都不变。
 use super::*;
+use crate::api::capacity;
 use std::collections::BTreeMap;
 
 type Replacements = [Vec<Option<Vec<u8>>>; 2];
@@ -31,6 +32,11 @@ impl<A: FieldAuthority, K: security::Authority> Store<'_, A, K> {
 
     /// 独占装配切换新写。旧代仅供原有数据在获准用途下读取。
     pub async fn begin_rotation(&mut self, service: Uuid, previous: Uuid) -> Result<Uuid> {
+        let _permit = capacity::admit(&capacity::process().background, 0)?;
+        capacity::read(self.begin_rotation_once(service, previous)).await
+    }
+
+    async fn begin_rotation_once(&mut self, service: Uuid, previous: Uuid) -> Result<Uuid> {
         if self.rotation.is_some() || self.lookup_state.dual().is_some() {
             return Err(Error::Conflict);
         }
@@ -47,6 +53,22 @@ impl<A: FieldAuthority, K: security::Authority> Store<'_, A, K> {
         service: Uuid,
         current: Uuid,
         rows: &[(Uuid, i64)],
+    ) -> Result<usize> {
+        let _permit =
+            capacity::admit(&capacity::process().background, std::mem::size_of_val(rows))?;
+        capacity::Deadline::run(async |deadline| {
+            self.rotate_batch_once(service, current, rows, deadline)
+                .await
+        })
+        .await
+    }
+
+    async fn rotate_batch_once(
+        &self,
+        service: Uuid,
+        current: Uuid,
+        rows: &[(Uuid, i64)],
+        deadline: &mut capacity::Deadline,
     ) -> Result<usize> {
         if rows.len() > crate::api::input::MAX_ITEMS {
             return Err(Error::Limit);
@@ -114,6 +136,7 @@ impl<A: FieldAuthority, K: security::Authority> Store<'_, A, K> {
         }
         let guard = self.source.current(Some(revision)).await?;
         self.authorize_rotation(&guard.1, service, rotation.0, step)?;
+        deadline.dispatch()?;
         self.source.commit(tx).await?;
         drop(guard);
         conn.release();
@@ -158,6 +181,11 @@ impl<A: FieldAuthority, K: security::Authority> Store<'_, A, K> {
 
     /// 独占装配，核清两列库存并单独核准撤旧。只撤销本进程的使用资格，保留材料。
     pub async fn finish_rotation(&mut self, service: Uuid, current: Uuid) -> Result<()> {
+        let _permit = capacity::admit(&capacity::process().background, 0)?;
+        capacity::read(self.finish_rotation_once(service, current)).await
+    }
+
+    async fn finish_rotation_once(&mut self, service: Uuid, current: Uuid) -> Result<()> {
         let (previous, _) = self
             .rotation
             .filter(|r| r.1 == current)

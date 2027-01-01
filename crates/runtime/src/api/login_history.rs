@@ -5,6 +5,7 @@ use super::{
     login_session::Issuer,
     password_login, sms,
 };
+use crate::api::capacity;
 use crate::security::authentication::{
     Approval, Authority, BoundAuthentication, Scope, VerifiedRequest,
     session::{self, LoginAuthority, Outcome},
@@ -119,6 +120,15 @@ impl<A: HistoryAuthority> Reader<A> {
     }
 
     async fn inspect(&self, proof: VerifiedRequest, attempt: Attempt) -> Result<Option<Outcome>> {
+        let _permit = capacity::admit(&capacity::process().recovery, 0)?;
+        capacity::read(self.inspect_once(proof, attempt)).await
+    }
+
+    async fn inspect_once(
+        &self,
+        proof: VerifiedRequest,
+        attempt: Attempt,
+    ) -> Result<Option<Outcome>> {
         let issuer = match attempt {
             Attempt::Password(_) => Issuer::Password,
             Attempt::Sms(_) => Issuer::Sms,

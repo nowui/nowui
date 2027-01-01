@@ -413,6 +413,10 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
     ) -> Result<(Status, Option<Vec<u8>>)> {
         self.check_trace(trace)?;
         trace.receipt_lookup = true;
+        let _permit = crate::api::capacity::admit(
+            &crate::api::capacity::process().recovery,
+            key.as_bytes().len(),
+        )?;
         tokio::time::timeout(Duration::from_secs(8), async {
             let source = self.source.current(None).await?;
             let generation = source.0;

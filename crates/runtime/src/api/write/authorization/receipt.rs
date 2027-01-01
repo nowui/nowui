@@ -193,6 +193,12 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
         trace: &mut Trace,
         archive: Option<Root>,
     ) -> Result<Status> {
+        self.host.check_trace(trace)?;
+        trace.receipt_lookup = true;
+        let _permit = crate::api::capacity::admit(
+            &crate::api::capacity::process().recovery,
+            key.as_bytes().len(),
+        )?;
         tokio::time::timeout(
             Duration::from_secs(8),
             self.lookup_once(request, key, trace, archive),
@@ -210,8 +216,7 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
     ) -> Result<Status> {
         let host = &self.host;
         let bound = &host.bound;
-        host.check_trace(trace)?;
-        trace.receipt_lookup = true;
+
         let source = host.source.current(None).await?;
         let generation = source.0;
         let proof = source.1.verify(request).ok_or(Error::Forbidden)?;
