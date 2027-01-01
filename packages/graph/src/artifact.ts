@@ -120,8 +120,12 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
 
 // 带宿主的生成物还要逐字核前端原件，再核计划中对应的单页内容。
 export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "sourceMapSha256"> & { target: "web" | "app" },
-  files: { plan: Uint8Array; input: Uint8Array; originals?: ReadonlyMap<string, Uint8Array> |
-    ((image: Record<string, unknown>) => ReadonlyMap<string, Uint8Array>) }) {
+  files: {
+    plan: Uint8Array
+    input: Uint8Array
+    originals?: ReadonlyMap<string, Uint8Array> | ((image: Record<string, unknown>) => ReadonlyMap<string, Uint8Array>)
+    iconOriginals?: (icon: Record<string, unknown>) => ReadonlyMap<string, Uint8Array>
+  }) {
   const web = basis.target === "web"
   const artifact = clientPlan(graph, basis, web, files.plan)
   const { plan, origin } = artifact
@@ -132,9 +136,10 @@ export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "source
   const input = read(files.input)
   let imageSource
   if (body.image !== undefined || body.icon !== undefined) {
-    // Icon 仅核静态原件，不能调用 Image 宿主的成员授权回调。
-    const supplied = files.originals
+    // 静态核对可直接提供原件。宿主的图标与普通图片取件回调不能互借。
+    const { originals: supplied, iconOriginals } = files
     check(body.icon === undefined || typeof supplied !== "function")
+    check(iconOriginals === undefined || body.icon !== undefined && supplied === undefined)
     const image = record(body.icon === undefined ? body.image : body.icon), resources = record(image.resources)
     const raw = record(input.imageSource), catalog = text(raw.catalog), declaration = text(raw.declaration)
     const manifest = record(resources.catalog)
@@ -145,7 +150,8 @@ export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "source
       hash(JSON.stringify([catalog, declaration])) === resources.digest)
     const binding = hash(JSON.stringify([record(origin.application).id, record(origin.sdk).abi, origin.sources, image]))
     imageSource = { catalog, declaration, binding }
-    const originals = typeof supplied === "function" ? supplied(image) : supplied
+    const select = iconOriginals ?? supplied
+    const originals = typeof select === "function" ? select(image) : select
     const entries = record(JSON.parse(catalog))
     for (const entry of list(resources.entries).map(record)) {
       const file = text(entry.file), bytes = originals?.get(file)

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createHash } from "node:crypto"
 import { clientArtifact, clientInput, clientPlan } from "../dist/artifact.js"
-import { locateNativeFailure, nativeImageFailure, nativeListFailure } from "../dist/native.js"
+import { locateNativeFailure, nativeIconFailure, nativeImageFailure, nativeListFailure } from "../dist/native.js"
 import { imageGenerated } from "../dist/image-generated.js"
 import { listGenerated } from "../dist/list-generated.js"
 import { locateGenerated } from "../dist/generated.js"
@@ -569,6 +569,78 @@ test("图标固有宽高相等时，来源和计划一起交换位置仍须与�
   const graph = new SourceGraph(facts)
   clientPlan(graph, basis, true, files.plan)
   assert.throws(() => clientInput(graph, basis, files))
+})
+
+test("普通页面的清单不能额外声明图标能力", () => {
+  const facts = clientFacts(), graph = new SourceGraph(facts)
+  const { application, entry, sdk, theme, pages: [page] } = facts.client
+  const encode = x => Buffer.from(JSON.stringify(x))
+  const hash = x => createHash("sha256").update(x).digest("hex")
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: hash(file) }))
+  const body = { texts: [], tagSpan: { file: page.span.file, start: 160, end: 164 } }
+  const plan = { kind: "webDocument", buildId: "", origin: { application, entry, sdk, theme, sources },
+    document: { address: "/", page, body } }
+  const buildId = plan.buildId = hash(encode(plan)), target = "linux"
+  function locate(required) {
+    const manifest = encode({ version: 1, entry: 1, target, buildId, sdkAbi: sdk.abi, theme: theme.digest,
+      required, pages: [{ route: "/", references: [1, 2] }] })
+    const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages: [
+      [{ kind: "page", span: page.declaration }, { kind: "content", span: body.tagSpan }]] })
+    const basis = { revision: facts.revision, sources, target, buildId, manifestSha256, sourceMapSha256: hash(sourceMap) }
+    return locateNativeFailure(graph, basis, { plan: encode(plan), manifest, sourceMap },
+      { page: 0, reference: 1, reason: "Capability" })
+  }
+  const required = { content: true, text: false, button: false, disabled: false, loading: false,
+    navigate: false, parameter: false }
+  assert.equal(locate(required).kind, "page")
+  assert.throws(() => locate({ ...required, icon: true }))
+})
+
+test("原生图标按单色用途逐个核引用，普通批准、相同摘要和重新授权均不能补证", () => {
+  const bytes = Buffer.from("<svg/>")
+  const { files, basis, graph, spec, hash, encode, plan } = imageFixture("a.svg", bytes, "app", { icon: true })
+  const { page, content } = plan.root, { sdk, theme } = plan.origin
+  const { name, file, width, height, directional, sha256, byteLength } = spec.resources.entries[0]
+  const source = { name, file, width, height, directional, sha256, byteLength, reference: 4 }
+  const usage = { kind: "monochromeBoundary", reference: 3, source, access: { kind: "decorative", reference: 5 } }
+  const target = "android", signal = new AbortController().signal
+  const required = { content: true, text: false, button: false, disabled: false, loading: false,
+    navigate: false, parameter: false, icon: true }
+  const manifest = encode({ version: 1, target, buildId: basis.buildId, sdkAbi: sdk.abi, theme: theme.digest, entry: 1,
+    required, pages: [{ route: "/", bytes: 118, sha256: "a".repeat(64), references: [1, 2, 3, 4, 5] }] })
+  const sites = [["page", page.declaration], ["content", content.tagSpan], ["icon", spec.tagSpan],
+    ["source", spec.source.span], ["decorative", spec.decorative]].map(([kind, span]) => ({ kind, span }))
+  const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages: [sites] })
+  const pin = { target, installation: 2, generation: 1, archiveSha256: "b".repeat(64) }
+  const approval = { ...pin, usage, manifestSha256, buildId: basis.buildId }
+  const ticket = { ...basis, target, signal, approval, manifestSha256, sourceMapSha256: hash(sourceMap) }
+  let active = ticket, reads = 0
+  const host = { ...pin, signal, usage: usage.kind, get source() { reads++; return bytes } }
+  const data = { plan: files.plan, input: files.input, manifest, sourceMap, host }
+  const probe = { page: 0, reason: "Instruction", reference: 3 }
+  const open = () => nativeIconFailure(graph, data, () => active)
+  assert.throws(() => locateNativeFailure(graph, ticket, data, probe))
+  assert.equal(nativeImageFailure(graph, data, () => ticket)(probe), undefined)
+  for (const change of [{ installation: 1 }, { generation: 2 }, { target: "iOS" }, { usage: { kind: "image" } },
+    { usage: { ...usage, source: { ...source, reference: 5 } } }, { usage: { ...usage, reference: 4 } },
+    { usage: { ...usage, access: { ...usage.access, reference: 3 } } }]) {
+    active = { ...ticket, approval: { ...approval, ...change } }
+    assert.equal(open()(probe), undefined)
+  }
+  assert.equal(reads, 0)
+  active = ticket
+  const locate = open()
+  for (const [i, site] of sites.entries()) {
+    const hit = locate({ ...probe, reference: i + 1 })
+    assert.equal(hit.kind, site.kind)
+    assert.deepEqual(hit.span, site.span)
+    assert.equal(hit.direct, true)
+  }
+  active = { ...ticket }
+  assert.equal(locate(probe), undefined)
+  active = ticket
+  assert.equal(locate(probe), undefined)
+  assert.equal(open()(probe).kind, "icon")
 })
 
 test("原生单图逐槽核同文件的两份成员批准，撤权后停止取件和交付", () => {

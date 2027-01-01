@@ -88,7 +88,7 @@ export function nativeImageFailure(graph: SourceGraph, files: Files & ImageFiles
   current: () => (Snapshot & { signal: AbortSignal; approval: ImageApproval<Target> }) | undefined) {
   return bindArtifact(current, (basis, guard, failure: Failure) => {
     const manifest = checkedManifest(basis, files.manifest)
-    check(files.host.target === basis.target && isDeepStrictEqual(manifest.required,
+    check(!("usage" in basis.approval) && files.host.target === basis.target && isDeepStrictEqual(manifest.required,
       { content: true, text: false, button: false, disabled: false, loading: false,
         navigate: false, parameter: false, image: true }))
     const { input, image } = imageInput(graph, files, basis, guard, desktop(basis.target))
@@ -96,9 +96,65 @@ export function nativeImageFailure(graph: SourceGraph, files: Files & ImageFiles
   })
 }
 
-function imageRows(image: Record<string, unknown>): Site[] {
-  const rows = [{ kind: "image", span: location(image.tagSpan) }]
-  for (const kind of ["source", "fallback", "width", "height"]) {
+type IconApproval = Omit<ImageApproval<Target>, "source" | "fallback"> & {
+  installation: number
+  manifestSha256: string
+  usage: {
+    kind: "monochromeBoundary"
+    reference: number
+    source: ImageApproval["source"] & { reference: number; byteLength: number }
+    access: { kind: "decorative"; reference: number } | { kind: "label"; reference: number; value: string }
+  }
+}
+
+// 宿主独立核准单色用途、当前安装及预算。定位不能证明实际绘制、取色或镜像。
+export function nativeIconFailure(graph: SourceGraph, files: Files & ImageFiles & {
+  host: { target: Target; installation: number; usage: "monochromeBoundary" }
+}, current: () => (Snapshot & { signal: AbortSignal; approval: IconApproval }) | undefined) {
+  return bindArtifact(current, (basis, guard, failure: Failure) => {
+    const { approval } = basis, { host } = files
+    const manifest = checkedManifest(basis, files.manifest)
+    check(approval.target === basis.target && approval.buildId === basis.buildId &&
+      approval.manifestSha256 === basis.manifestSha256 && hash(files.sourceMap) === basis.sourceMapSha256 &&
+      count(approval.installation) > 0 && count(approval.generation) > 0 &&
+      /^[a-f0-9]{64}$/.test(text(approval.archiveSha256)) && !("source" in approval) && !("fallback" in approval) &&
+      isDeepStrictEqual(manifest.required, { content: true, text: false, button: false, disabled: false,
+        loading: false, navigate: false, parameter: false, icon: true }))
+    const map = read(files.sourceMap)
+    check(map.manifestSha256 === basis.manifestSha256)
+    function live() {
+      check(guard.active() && files.host === host && host.signal === guard.signal &&
+        host.target === basis.target && host.installation === approval.installation &&
+        host.generation === approval.generation && host.archiveSha256 === approval.archiveSha256 &&
+        host.usage === "monochromeBoundary" && !("fallback" in host))
+    }
+    const target = desktop(basis.target) ? "web" : "app"
+    const input = clientInput(graph, { ...basis, target }, {
+      plan: files.plan, input: files.input,
+      iconOriginals(icon) {
+        const entries = list(record(icon.resources).entries)
+        check(entries.length === 1)
+        const { name, file, sha256, width, height, directional, byteLength } = record(entries[0])
+        // 页和内容占前两个引用。先核准原调用、原件及辅助语义的完整用途，再取唯一的 source。
+        const access = icon.decorative !== undefined ? { kind: "decorative", reference: 5 } :
+          { kind: "label", reference: 5, value: record(icon.accessibilityLabel).value }
+        check(isDeepStrictEqual(approval.usage, { kind: "monochromeBoundary", reference: 3,
+          source: { reference: 4, name, file, sha256, width, height, directional, byteLength }, access }))
+        live()
+        const bytes = host.source
+        live()
+        return new Map([[text(file), bytes]])
+      }
+    })
+    const result = locate({ ...input, map }, basis, manifest, failure, { icon: record(input.body.icon) })
+    live()
+    return result
+  })
+}
+
+function imageRows(image: Record<string, unknown>, icon: boolean): Site[] {
+  const rows = [{ kind: icon ? "icon" : "image", span: location(image.tagSpan) }]
+  for (const kind of icon ? ["source"] : ["source", "fallback", "width", "height"]) {
     if (kind === "fallback" && image.fallback === undefined) continue
     const item = record(image[kind]), size = kind === "width" || kind === "height"
     if (size) check(count(item.value) > 0)
@@ -114,9 +170,11 @@ function imageRows(image: Record<string, unknown>): Site[] {
 }
 
 function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, manifest: Record<string, unknown>,
-  failure: Failure, special?: { list: ReturnType<typeof listSources> } | { image: Record<string, unknown> }) {
+  failure: Failure, special?: { list: ReturnType<typeof listSources> } |
+    { image: Record<string, unknown> } | { icon: Record<string, unknown> }) {
   const collection = special && "list" in special ? special.list : undefined
-  const image = special && "image" in special ? special.image : undefined
+  const icon = special && "icon" in special ? special.icon : undefined
+  const image = special && "image" in special ? special.image : icon
   const web = desktop(basis.target)
   const { plan, origin, map, bindings, checkSpan } = artifact
   check(map.manifestSha256 === basis.manifestSha256 && manifest.sdkAbi === record(origin.sdk).abi &&
@@ -138,7 +196,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       check(size > 0 && size <= 65536 && /^[0-9a-f]{64}$/u.test(text(entry.sha256)))
     }
     if (image) {
-      rows.push(...imageRows(image))
+      rows.push(...imageRows(image, !!icon))
     } else if (collection) {
       check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: false, disabled: false,
         loading: false, navigate: false, parameter: false, list: true }))
@@ -150,7 +208,8 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       rows.push(state.init, state.initial, state.read, state.tag, state.caption, state.event, state.write, state.value)
     } else if (manifest.required !== undefined) {
       const required = record(manifest.required)
-      check(required.state === undefined && required.list === undefined && required.image === undefined)
+      check(required.state === undefined && required.list === undefined &&
+        required.image === undefined && required.icon === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
     const refs = list(entry.references)
@@ -202,7 +261,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       case "navigation": case "argument": return b.kind === "clientNavigation"
       default: {
         if (b.kind !== "clientComponent" || b.component.origin.kind !== "sdk") return false
-        if (image && site.kind !== "content") return b.component.name === "Image" &&
+        if (image && site.kind !== "content") return b.component.name === (icon ? "Icon" : "Image") &&
           isDeepStrictEqual(b.component.span, image.span)
         if (site.kind === "disabled" || site.kind === "loading") {
           return b.component.name === "Button" && b.component.attributes.some(a =>
