@@ -13,6 +13,9 @@ pub struct Trace {
     pub build_id: String,
     pub operation_id: String,
     pub trace_id: String,
+    #[cfg(feature = "security-openssl")]
+    #[serde(skip)]
+    issued_id: uuid::Uuid,
     pub outcome: Outcome,
     /// 核对是独立只读调用。只有已获准交付的状态才可记录。
     #[cfg(feature = "security-openssl")]
@@ -269,11 +272,24 @@ impl Trace {
         });
     }
 
+    #[cfg(feature = "security-openssl")]
+    pub(super) fn original_id(&self) -> super::Result<uuid::Uuid> {
+        let mut buffer = uuid::Uuid::encode_buffer();
+        let expected: &str = self.issued_id.hyphenated().encode_lower(&mut buffer);
+        if self.trace_id != expected {
+            return Err(super::Error::Forbidden);
+        }
+        Ok(self.issued_id)
+    }
+
     pub fn start(build_id: &str, operation_id: &str) -> Self {
+        let issued_id = uuid::Uuid::new_v4();
         Self {
             build_id: build_id.into(),
             operation_id: operation_id.into(),
-            trace_id: uuid::Uuid::new_v4().to_string(),
+            trace_id: issued_id.to_string(),
+            #[cfg(feature = "security-openssl")]
+            issued_id,
             outcome: Outcome::Rejected,
             capacity: None,
             #[cfg(feature = "security-openssl")]

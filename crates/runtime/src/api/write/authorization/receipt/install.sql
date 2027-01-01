@@ -10,6 +10,18 @@ CREATE TABLE @schema.__nowui_receipts (
   finished_at timestamptz,
   reason text,
   created_keys jsonb,
+  audit_trace uuid UNIQUE,
+  audit_revision uuid,
+  audit_paths uuid[],
+  -- 路径的第 i 项对应原受理 binding.rows 的第 i 项，不复制资源或请求值。
+  CHECK (CASE WHEN state='committed' AND NOT binding ? 'kind' THEN
+    attempt IS NOT NULL AND audit_trace IS NOT NULL AND audit_revision IS NOT NULL
+    AND audit_revision <> '00000000-0000-0000-0000-000000000000'::uuid
+    AND audit_paths IS NOT NULL AND cardinality(audit_paths) BETWEEN 1 AND 100
+    AND cardinality(audit_paths) IS NOT DISTINCT FROM jsonb_array_length(binding->'rows')
+    AND array_position(audit_paths,NULL) IS NULL
+    AND array_position(audit_paths,'00000000-0000-0000-0000-000000000000'::uuid) IS NULL
+  ELSE audit_trace IS NULL AND audit_revision IS NULL AND audit_paths IS NULL END),
   CHECK ((created_keys IS NOT NULL) = (state='committed' AND binding->>'kind' IS NOT DISTINCT FROM 'create')),
   CHECK ((attempt IS NULL) = (started_at IS NULL)),
   CHECK ((state IN ('committed','terminated')) = (finished_at IS NOT NULL)),
@@ -45,7 +57,7 @@ BEGIN
     RETURN jsonb_build_object('state',current_state,'scope',found_binding - 'digest');
   END IF;
   IF h IS NULL THEN RAISE EXCEPTION 'missing holder'; END IF;
-  IF (op='accept' AND NOT b ? 'kind') OR (op='acceptCreate' AND b->>'kind'='create') THEN
+  IF (op='acceptAudit' AND NOT b ? 'kind' AND b->>'build'=deployed) OR (op='acceptCreate' AND b->>'kind'='create') THEN
     INSERT INTO @schema.__nowui_receipts(original,binding,holder,state)
       VALUES(k,b,h,'accepted') ON CONFLICT (original) DO NOTHING;
     IF FOUND THEN RETURN '"accepted"'::jsonb; END IF;
@@ -60,9 +72,14 @@ BEGIN
       WHERE original=k AND holder=h AND state='started' AND attempt=a
         AND binding->>'kind'='create' AND jsonb_array_length(b) BETWEEN 1 AND 100
         AND jsonb_array_length(b)=jsonb_array_length(binding->'uses'->'rows');
-  ELSIF op='commit' THEN
-    UPDATE @schema.__nowui_receipts SET state='committed',finished_at=clock_timestamp()
-      WHERE original=k AND holder=h AND state='started' AND attempt=a;
+  ELSIF op='commitAudit' AND jsonb_typeof(b->'paths')='array'
+    AND b->>'trace' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' THEN
+    UPDATE @schema.__nowui_receipts SET state='committed',finished_at=clock_timestamp(),
+      audit_trace=(b->>'trace')::uuid, audit_revision=(b->>'revision')::uuid,
+      audit_paths=ARRAY(SELECT jsonb_array_elements_text(b->'paths')::uuid)
+      WHERE original=k AND holder=h AND state='started' AND attempt=a
+        AND NOT binding ? 'kind' AND binding->>'build'=deployed
+        AND jsonb_array_length(b->'paths')=jsonb_array_length(binding->'rows');
   ELSIF op='stop' AND b->>'reason' IN ('conflict','rejected','failed') THEN
     UPDATE @schema.__nowui_receipts SET state='terminated',finished_at=clock_timestamp(),reason=b->>'reason'
       WHERE original=k AND holder=h AND

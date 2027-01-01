@@ -110,41 +110,7 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
     /// 仅供独立安装宿主在发布前调用。核实原安装及当前创建结果的存储能力，
     /// 返回计划中父键的永久身份。受理历史的连续性和本次读回资格仍须单独核实。
     pub async fn check_installation(&self, owner: &Database, expected: &str) -> Result<&str> {
-        if expected.len() != 64
-            || !expected
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        {
-            return Err(Error::Protection);
-        }
-        let mut trace = Trace::start(&self.api.plan.build_id, &self.op.id);
-        let admission = self.api.authorize(self.op, &mut trace).await?;
-        self.target()?;
-        let mut client = owner.owner(&self.api.target).await?;
-        let tx = client.build_transaction().read_only(true).start().await?;
-        self.api
-            .target
-            .verify_owner_target(tx.client(), owner.user(), false)
-            .await?;
-        tx.batch_execute("LOCK TABLE __nowui_build, __nowui_receipt_origin, __nowui_receipts IN ACCESS SHARE MODE").await?;
-        if self.api.receipt_installation(&tx).await? != expected {
-            return Err(Error::Protection);
-        }
-
-        self.api
-            .check_creation_storage(&tx, self.history.epoch)
-            .await?;
-        let current: bool = tx.query_one(
-            "SELECT (SELECT count(*)=1 AND bool_and(build_id=$1 AND target=$2) FROM ONLY __nowui_build)
-             AND (SELECT count(*)=1 AND bool_and(epoch=$3 AND relation='__nowui_receipts'::regclass
-                    AND storage=pg_relation_filenode(relation)) FROM ONLY __nowui_receipt_origin)",
-            &[&self.api.plan.build_id, &self.history.target_digest, &self.history.epoch],
-        ).await?.try_get(0)?;
-        tx.commit().await?;
-        if !current {
-            return Err(Error::Protection);
-        }
-        admission.confirm(&mut trace).await?;
+        super::verify_installation(&self.api, self.op, &self.history, owner, expected).await?;
         let parent = model(&self.api.plan, &self.spec.parent.model)?;
         Ok(&crate::api::primary_key(parent)?.id)
     }

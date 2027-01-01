@@ -14,9 +14,9 @@ impl Api {
             .replace("@writer", &quote(&self.target.user))
     }
 
-    // 单有安装摘要还不能证明此版本支持按原序保存和读取生成键。
+    // 同版函数须具备创建键保存和更新强制审计能力，不能沿用只接受旧提交动作的函数。
     #[cfg(any(feature = "security-openssl", feature = "migration"))]
-    pub(super) async fn check_creation_storage(
+    pub(super) async fn check_receipt_storage(
         &self,
         tx: &Transaction<'_>,
         epoch: uuid::Uuid,
@@ -24,8 +24,11 @@ impl Api {
         let ddl = self.receipt_sql(epoch);
         let body = ddl.split("$receipt$").nth(1).ok_or(Error::Plan)?;
         let valid: bool = tx.query_one(
-            "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid='__nowui_receipts'::regclass
-                    AND attname='created_keys' AND atttypid='jsonb'::regtype AND NOT attisdropped)
+            "SELECT (SELECT count(*)=4 FROM pg_attribute WHERE attrelid='__nowui_receipts'::regclass
+                    AND NOT attisdropped AND attgenerated=''
+                    AND ((attname='created_keys' AND atttypid='jsonb'::regtype)
+                      OR (attname IN ('audit_trace','audit_revision') AND atttypid='uuid'::regtype)
+                      OR (attname='audit_paths' AND atttypid='uuid[]'::regtype)))
              AND EXISTS (SELECT FROM pg_proc WHERE pronamespace=current_schema()::regnamespace
                     AND proname='__nowui_receipt' AND prosrc=$1)",
             &[&body],

@@ -176,6 +176,46 @@ async fn lock(
     Ok(expected.is_empty())
 }
 
+// 每组 RETURNING 已按原键核过版本和值。这里只接受全部原项恰好命中一次。
+fn audit_update(trace: &Trace, revision: Uuid, targets: &[Target]) -> Result<serde_json::Value> {
+    let (lock, groups) = trace.statements.split_first().ok_or(Error::Protection)?;
+    if targets.is_empty()
+        || revision.is_nil()
+        || trace.input_count != Some(targets.len())
+        || trace.group_count != Some(groups.len())
+        || lock.kind != "updateLock"
+        || !lock.input_indexes.iter().copied().eq(0..targets.len())
+        || lock.input_indexes != lock.matched_indexes
+        || lock.row_count != Some(targets.len())
+    {
+        return Err(Error::Protection);
+    }
+    let mut paths = vec![Uuid::nil(); targets.len()];
+    for group in groups {
+        if group.kind != "update"
+            || group.input_indexes.is_empty()
+            || group.input_indexes != group.matched_indexes
+            || group.row_count != Some(group.input_indexes.len())
+        {
+            return Err(Error::Protection);
+        }
+        for &index in &group.matched_indexes {
+            let target = targets.get(index).ok_or(Error::Protection)?;
+            if target.index != index || target.path.is_nil() || !paths[index].is_nil() {
+                return Err(Error::Protection);
+            }
+            paths[index] = target.path;
+        }
+    }
+    if paths.iter().any(Uuid::is_nil) {
+        return Err(Error::Protection);
+    }
+    Ok(serde_json::json!({
+        "trace": trace.original_id()?.to_string(), "revision": revision.to_string(),
+        "paths": paths.iter().map(Uuid::to_string).collect::<Vec<_>>()
+    }))
+}
+
 // 受理开始后只有确认拒绝、终止或提交才能覆盖未知状态。
 // 包括业务事务启动、回滚应答和事务外终止记录丢失。
 fn delivery(outcome: Outcome, result: Result<()>) -> Result<()> {
@@ -241,6 +281,7 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
             let proof = source.1.verify(request).ok_or(Error::Forbidden)?;
             self.bound.check_proof(&proof)?;
             if let Some(s) = &submission {
+                trace.original_id()?;
                 s.check(&source.1, proof.context)?;
             }
             let snapshot = source
@@ -366,7 +407,8 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
                 write.apply(&tx, trace, None).await?;
             }
             if let Some((_, a)) = &receipt {
-                a.commit(&tx).await?;
+                let audit = audit_update(trace, proof.context.revision, targets)?;
+                a.commit_update(&tx, &audit).await?;
             }
             admission.confirm(trace).await?;
             let guard = self.source.current(Some(generation)).await?;
@@ -455,6 +497,81 @@ mod tests {
     };
     use super::*;
     use std::{cell::RefCell, time::UNIX_EPOCH};
+
+    fn audited_batch() -> (Trace, Uuid, Vec<Target>) {
+        let mut trace = Trace::start("build", "op");
+        let targets = (0..3)
+            .map(|index| Target {
+                index,
+                key: Uuid::new_v4(),
+                version: 1,
+                path: Uuid::new_v4(),
+                mask: vec![index % 2],
+            })
+            .collect();
+        trace.input_count = Some(3);
+        trace.group_count = Some(2);
+        for (kind, indexes) in [
+            ("updateLock", vec![0, 1, 2]),
+            ("update", vec![1]),
+            ("update", vec![0, 2]),
+        ] {
+            let mut statement =
+                Statement::write(kind, vec![], indexes.clone(), &Bindings::default());
+            statement.row_count = Some(indexes.len());
+            statement.matched_indexes = indexes;
+            trace.record(statement);
+        }
+        (trace, Uuid::new_v4(), targets)
+    }
+
+    #[test]
+    fn audit_follows_input_order_without_exposing_paths_in_trace() {
+        let (mut trace, revision, mut targets) = audited_batch();
+        targets[2].path = targets[0].path;
+        let audit = audit_update(&trace, revision, &targets).unwrap();
+        assert_eq!(
+            audit,
+            serde_json::json!({
+                "trace":trace.trace_id, "revision":revision.to_string(),
+                "paths":targets.iter().map(|t|t.path.to_string()).collect::<Vec<_>>()
+            })
+        );
+        let public = serde_json::to_string(&trace).unwrap();
+        assert!(!public.contains(&revision.to_string()));
+        assert!(
+            targets
+                .iter()
+                .all(|t| !public.contains(&t.path.to_string()))
+        );
+        trace.trace_id = Uuid::new_v4().to_string();
+        assert_eq!(
+            audit_update(&trace, revision, &targets),
+            Err(Error::Forbidden)
+        );
+    }
+
+    #[test]
+    fn incomplete_or_repeated_matches_never_form_success_evidence() {
+        let (trace, revision, mut targets) = audited_batch();
+        assert!(audit_update(&trace, Uuid::nil(), &targets).is_err());
+        targets.swap(0, 1);
+        assert!(audit_update(&trace, revision, &targets).is_err());
+        targets.swap(0, 1);
+        for indexes in [vec![0], vec![0, 1], vec![0, 0], vec![0, 3]] {
+            let (mut trace, _, _) = audited_batch();
+            let group = &mut trace.statements[2];
+            group.row_count = Some(indexes.len());
+            group.input_indexes = indexes.clone();
+            group.matched_indexes = indexes;
+            assert!(audit_update(&trace, revision, &targets).is_err());
+        }
+        for index in 0..3 {
+            let (mut trace, _, _) = audited_batch();
+            trace.statements[index].matched_indexes.pop();
+            assert!(audit_update(&trace, revision, &targets).is_err());
+        }
+    }
 
     #[test]
     fn unconfirmed_receipt_never_reports_a_definitive_failure() {
