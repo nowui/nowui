@@ -13,7 +13,7 @@ import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec }
 import { keyGroups, uniqueBound, type KeyGroup } from "./keys.js"
 import { ordered, spanKey } from "./locations.js"
 import { checkOrder } from "./order.js"
-import { checkProjectionEnd, maskedProjection, sensitiveSource } from "./sensitive.js"
+import { checkProjectionEnd, maskedProjection, protectedInputs, sensitiveSource } from "./sensitive.js"
 import { systemFields, type SystemWrite } from "./system-fields.js"
 
 export interface FieldOrigin extends Declaration {
@@ -311,9 +311,9 @@ export function model(value: Record<string, unknown>, index: number) {
   const groups = keyGroups(value, origin.id, byId, key.id)
   // 值域可能跨多页，建索引时排好字段、成员和约束，续读只取本页。
   for (const group of groups) {
-    if (group.fields.some(member => member.field.sensitive) ||
+    if (group.fields.some(member => member.field.sensitive) && (group.kind !== "unique" || group.fields.length !== 1) ||
       group.kind === "partialUnique" && group.predicate.field.sensitive) {
-      throw new Error("受保护文本暂不支持索引、唯一组或条件声明")
+      throw new Error("受保护文本仅支持非空单列无条件唯一声明")
     }
     for (const { field } of group.fields) required(details.get(field.id)).items.push(group)
     if (group.kind === "partialUnique") required(details.get(group.predicate.field.id)).items.push(group)
@@ -336,7 +336,9 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   const action = record(value.action)
   const kind = action.kind
   const service = calls.at(-1)?.declaration
-  if ("protectedInputs" in action && kind !== "command") throw new Error("受保护输入只支持根集合更新")
+  if ("protectedInputs" in action && kind !== "command" && kind !== "query") {
+    throw new Error("受保护输入只支持根集合更新和精确分页筛选")
+  }
   if (kind !== "query" && kind !== "boundedQuery" && kind !== "groupedQuery" && kind !== "aggregateQuery" &&
     kind !== "totalQuery" && kind !== "collectionQuery" && kind !== "collectionSave" && kind !== "command" &&
     kind !== "variantCommand" && kind !== "create" && kind !== "delete") {
@@ -440,7 +442,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     if (role !== "filter" && item.inputConstraint !== undefined) throw new Error("投影和排序不能携带请求限制")
     if (role !== "filter" && item.inputAlias !== undefined) throw new Error("投影和排序不能携带输入别名")
     if (role === "read") {
-      if (kind === "query" && Object.keys(item).some(key => !["name", "field", "span"].includes(key))) {
+      if (kind === "query" && Object.keys(item).some(key => !["name", "field", "span", "masked"].includes(key))) {
         throw new Error("分页投影只能指定公开名、来源和位置，可空字段也必须返回键")
       }
       if (Boolean(use.field.sensitive) !== ("masked" in item)) {
@@ -451,7 +453,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
         use.role = "masked"
         use.permission = "masked"
       }
-      if (kind === "boundedQuery") checkProjectionEnd(use)
+      if (!use.join) checkProjectionEnd(use)
       use.output = text(item.name)
     }
     if (role === "filter") pageFilter(use, item)
@@ -480,6 +482,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     if (groups.length > remaining) throw new Error("分页筛选和关联存在条件合计不能超过 64 项")
     if (filters.length > 62) throw new Error("分页请求除页码和页长外最多支持 62 个筛选输入")
     filters.forEach((item, i) => read(item, "filter", `action.filters[${i}]`))
+    protectedInputs(action, uses)
     for (const [index, raw] of groups.entries()) {
       const predicate = record(raw)
       remaining -= list(predicate.conditions).length

@@ -187,3 +187,73 @@ test("受保护请求来源和赋值须逐项匹配，不能省略、互借或�
   reject(a => a.protectedInputs[0].span.end = 151, /声明位置重叠/)
   reject(a => a.recovery = "receipt", /无回执/)
 })
+
+function filteredPlan(edit = () => {}) {
+  const data = plan()
+  const model = data.models[0]
+  const op = data.operations[0]
+  const [, a, b] = model.fields
+  const file = { file: "model.ts" }
+  model.unique = [{ fields: [{ fieldId: a.id, span: { ...span(51, 59), ...file } }], span: { ...span(50, 60), ...file } }]
+  Object.assign(model.span, file)
+  for (const f of model.fields) {
+    Object.assign(f.span, file)
+    if (f.sensitive) Object.assign(f.sensitive.span, file)
+  }
+  const ref = (field, start) => ({ model: model.name, field: field.name, via: null, span: span(start, start + 3) })
+  op.execute = span(260)
+  op.action = { kind: "query", model: model.name, projection: op.action.projection,
+    filters: [
+      { field: ref(a, 145), required: true, input: "x", inputSpan: span(152, 155), operator: "equal", span: span(135, 140) },
+      { field: ref(b, 196), input: "y", inputSpan: span(180), operator: "equal", span: span(165, 177),
+        inputAlias: { span: span(110), sourceSpan: span(115, 118) } },
+    ],
+    protectedInputs: [
+      { fieldId: a.id, input: "x", span: span(5, 15), sourceSpan: span(14) },
+      { fieldId: b.id, input: "y", span: span(20, 45), sourceSpan: span(33) },
+    ],
+    orderBy: [{ field: ref(model.fields[0], 225), span: span(215, 222), direction: "asc" }],
+    page: { defaultPageSize: 20, maxPageSize: 100, span: op.execute } }
+  edit(op.action, model)
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  return data
+}
+
+test("精确筛选按输入、别名和原列定位，脱敏规则不证明唯一或实际筛选", () => {
+  for (const unique of [true, false]) {
+    const data = filteredPlan((_, m) => { if (!unique) delete m.unique })
+    const { revision, buildId } = data
+    const graph = new ApiGraph(data)
+    const operationId = data.operations[0].id
+    const query = root => graph.query({ revision, buildId, roots: [root] }).results[0]
+    const op = query({ operationId, traceId: "unobserved" })
+    assert.equal(op.execution.reason, "sensitive-static-only")
+    const filters = op.uses.filter(use => use.role === "filter")
+    assert.deepEqual(filters.map(u => [u.conditionIndex, u.input.optional, u.input.whenNull]),
+      [[0, false, "reject"], [1, true, "isNull"]])
+    for (const use of filters) {
+      const field = query({ modelId: use.field.modelId, fieldId: use.field.id })
+      assert.equal(field.keyGroups.length, unique && use.conditionIndex === 0 ? 1 : 0)
+      assert.equal(field.projectionSites[0].use.permission, "masked")
+      assert.equal(field.inputSites[0].use.permission, "filter")
+      assert.equal(field.protection.reason, "sensitive-static-only")
+      for (const span of [use.protectedInput.span, use.protectedInput.sourceSpan, use.input.span,
+        use.inputAlias?.span, use.inputAlias?.sourceSpan, use.span, use.reference].filter(Boolean)) {
+        assert.deepEqual(query({ span }).sites.filter(s => s.role === "use").map(s => s.use), [use])
+      }
+    }
+  }
+})
+
+test("受保护分页拒绝错源、漏项、缩短的位置和无依据的查找方式", () => {
+  const reject = (edit, reason) => assert.throws(() => new ApiGraph(filteredPlan(edit)), reason)
+  reject(q => q.protectedInputs.reverse(), /字段身份/)
+  reject(q => delete q.protectedInputs, /缺少请求来源/)
+  reject(q => q.filters[1].inputAlias.sourceSpan.end--, /原输入/)
+  reject(q => q.filters[0].operator = "includes", /严格等值/)
+  reject(q => q.filters[0].span.end--, /完整方法/)
+  reject(q => q.filters[0].field.span.end--, /行字段/)
+  reject((_, m) => m.unique[0].fields[0].span.end = 52, /唯一组和成员/)
+  reject((_, m) => { m.indexes = m.unique; delete m.unique }, /无条件唯一/)
+  reject((_, m) => m.unique[0].fields[0].fieldId = m.fields[2].id, /非空持久字段/)
+})

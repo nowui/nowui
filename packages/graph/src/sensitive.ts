@@ -39,31 +39,49 @@ export function checkProjectionEnd(use: ApiUse) {
   const source = use.reference
   if (!source || !inside(use.span, source) || source.end - source.start < use.field.name.length ||
     !use.masked && source.end !== use.span.end) {
-    throw new Error("有界查询须定位完整原列，直接投影须在原列处结束")
+    throw new Error("查询须定位完整原列，直接投影须在原列处结束")
   }
 }
 
-/** 只按 set 顺序消费受保护输入。请求类中的声明次序不决定赋值次序。 */
+function checkFilter(use: ApiUse) {
+  const input = use.input
+  const column = use.reference
+  if (!input || !column || use.operator !== "equal") throw new Error("受保护分页只支持本表严格等值筛选")
+  const method = input.optional ? "wherePresent" : "where"
+  // 属性访问至少包含一个接收者和点号。短别名只核对其原始输入。
+  const original = use.inputAlias?.sourceSpan ?? input.span
+  if (column.end - column.start < use.field.name.length + 2 ||
+    original.end - original.start < input.name.length + 2 || use.span.end - use.span.start < method.length) {
+    throw new Error("受保护筛选须定位完整方法、原输入和行字段")
+  }
+}
+
+/** 按实际筛选或赋值顺序核对受保护输入，普通字段不占位置。 */
 export function protectedInputs(action: Record<string, unknown>, uses: ApiUse[]) {
-  const writes = uses.filter(use => use.role === "write" && use.field.sensitive)
+  const role = action.kind === "query" ? "filter" : "write"
+  const protectedUses = uses.filter(use => use.role === role && use.field.sensitive)
   if (!("protectedInputs" in action)) {
-    if (writes.length) throw new Error("受保护赋值缺少请求来源")
+    if (protectedUses.length) throw new Error("受保护用途缺少请求来源")
     return
   }
   const inputs = list(action.protectedInputs)
-  if (!inputs.length || inputs.length !== writes.length) throw new Error("受保护输入须逐项对应受保护赋值")
+  if (!inputs.length || inputs.length !== protectedUses.length) throw new Error("受保护输入须逐项对应受保护用途")
   let file: string | undefined
-  for (const [i, use] of writes.entries()) {
+  for (const [i, use] of protectedUses.entries()) {
     const item = record(inputs[i])
     const { field, input, inputConstraint } = use
-    if (Object.keys(item).length !== 4 || item.fieldId !== field.id || item.input !== input?.name || !input?.optional) {
-      throw new Error("受保护输入的字段身份、请求名或赋值顺序不符")
+    if (Object.keys(item).length !== 4 || item.fieldId !== field.id ||
+      !input || item.input !== input.name || input.optional === undefined) {
+      throw new Error("受保护输入的字段身份、请求名、筛选或赋值顺序不符")
     }
     const span = location(item.span)
     const sourceSpan = location(item.sourceSpan)
     file ??= span.file
     const last = inputConstraint?.span.end ?? sourceSpan.end
-    if (span.file !== file || !inside(span, sourceSpan) || span.end - last < ".optional()".length ||
+    const suffix = span.end - last
+    const close = inputConstraint ? 1 : 0
+    const validEnd = input.optional ? suffix >= close + ".optional()".length : inputConstraint ? suffix >= close : suffix === 0
+    if (span.file !== file || !inside(span, sourceSpan) || !validEnd ||
       sourceSpan.end - sourceSpan.start < field.name.length ||
       inputConstraint && (spanKey(inputConstraint.sourceSpan) !== spanKey(sourceSpan) ||
         !inside(span, inputConstraint.span) || sourceSpan.end >= inputConstraint.span.start)) {
@@ -75,30 +93,47 @@ export function protectedInputs(action: Record<string, unknown>, uses: ApiUse[])
 
 export function checkSensitiveSites(scope: ReturnType<typeof assembly>, models: Iterable<ReturnType<typeof model>>,
   operations: Iterable<ReturnType<typeof operation>>) {
-  const sites: { first: SourceSpan; end: number; row?: ApiUse[]; input?: ApiUse["protectedInput"] }[] = []
+  const sites: {
+    first: SourceSpan
+    end: number
+    row?: ApiUse[]
+    input?: ApiUse["protectedInput"]
+    constraint?: ApiUse["inputConstraint"]
+  }[] = []
   function source(moduleId: string, span: SourceSpan) {
     const module = scope.modules.get(moduleId)
     if (!module || moduleId === scope.context.project.id) throw new Error("保护声明缺少原模块")
     moduleFile(module.owner.manifest, span.file)
   }
-  for (const { origin, fields } of models) {
+  for (const { origin, fields, keyGroups } of models) {
     source(origin.moduleId, origin.span)
     const columns = [...fields.values()].filter(field => !field.system).map(field => field.span)
     if (!ordered(origin.span, ...columns)) throw new Error("保护计划中的原列须按同一模型的声明顺序定位")
-    sites.push({ first: origin.span, end: columns.at(-1)!.end })
+    let end = columns.at(-1)!.end
+    for (const group of keyGroups) {
+      const member = group.fields[0]!
+      if (!member.field.sensitive) continue
+      if (group.span.file !== origin.span.file || group.span.start < end ||
+        !inside(group.span, member.span) || member.span.end >= group.span.end ||
+        member.span.end - member.span.start < member.field.name.length + 2) {
+        throw new Error("受保护唯一组和成员须位于本模型字段声明之后")
+      }
+      end = group.span.end
+    }
+    sites.push({ first: origin.span, end })
   }
   for (const { origin, uses } of operations) {
     source(origin.moduleId, origin.span)
     sites.push({ first: origin.span, end: origin.execute.end })
-    if (origin.kind === "command") {
-      for (const { protectedInput } of uses) {
-        if (!protectedInput) continue
-        const first = protectedInput.span
-        source(origin.moduleId, first)
-        sites.push({ first, end: first.end, input: protectedInput })
-      }
-      continue
+    for (const use of uses) {
+      if (origin.kind === "query" && use.role === "filter") checkFilter(use)
+      const { protectedInput, inputConstraint } = use
+      if (!protectedInput) continue
+      const first = protectedInput.span
+      source(origin.moduleId, first)
+      sites.push({ first, end: first.end, input: protectedInput, constraint: inputConstraint })
     }
+    if (origin.kind === "command") continue
     const row = uses.filter(use => use.role === "masked" || use.role === "read")
     const first = row[0]?.span
     if (!first || !ordered(first, ...row.slice(1).map(use => use.span))) {
@@ -114,7 +149,7 @@ export function checkSensitiveSites(scope: ReturnType<typeof assembly>, models: 
     const b = sites[i]!
     if (a.first.file !== b.first.file || a.end <= b.first.start) continue
     if (a.row && isDeepStrictEqual(a.row, b.row)) continue
-    if (a.input && isDeepStrictEqual(a.input, b.input)) continue
+    if (a.input && isDeepStrictEqual(a.input, b.input) && isDeepStrictEqual(a.constraint, b.constraint)) continue
     throw new Error("保护声明位置重叠或同一请求与响应来源不一致")
   }
 }
