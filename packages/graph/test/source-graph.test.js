@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { createHash } from "node:crypto"
+import { locateGenerated } from "../dist/generated.js"
 import { SourceGraph } from "@nowui/graph"
 
 const field = { id: "field", name: "id", span: { file: "model.ts", start: 6, end: 8 } }
@@ -799,4 +801,57 @@ test("拒绝错配请求、被覆盖或不确定的事件、冒用求值路径�
     edit(facts.client)
     assert.throws(() => new SourceGraph(facts), /请求来源/)
   }
+})
+
+test("生成位置按同版文件字节反查，同文保留各自来源，模板无映射", () => {
+  const facts = clientFacts(), { client, revision } = facts
+  const at = (start, end) => ({ file: client.pages[0].span.file, start, end })
+  const texts = [110, 150].map(i => {
+    const tagSpan = at(i + 1, i + 5), valueSpan = at(i + 6, i + 8)
+    client.components.push({ name: "Text", origin: { kind: "sdk", importSpan: client.sdk.references[1].span },
+      span: at(i, i + 15), tagSpan, attributes: [], children: [{ kind: "text", span: valueSpan }] })
+    return { tagSpan, valueSpan }
+  })
+  const graph = new SourceGraph(facts)
+  const hash = data => createHash("sha256").update(data).digest("hex")
+  const encode = data => Buffer.from(JSON.stringify(data))
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: hash(file) }))
+  const { application, entry, sdk, theme } = client
+  const ir = { kind: "webDocument", buildId: "", origin: { application, entry, sdk, theme, sources },
+    document: { body: { texts } } }
+  const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId })
+  const path = "app/page.jsx", target = "browser"
+  const generated = new Map([path, "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"]
+    .map(name => [name, Buffer.from(name === path ? "😀 😀" : "{}")]))
+  const sites = texts.map(({ valueSpan: span }, i) => ({ kind: "text", span, start: i * 5, end: i * 5 + 4 }))
+  const files = [...generated].map(([name, data]) => ({ path: name, sha256: hash(data), sites: name === path ? sites : [] }))
+  function query(root, change = {}, entries = files) {
+    const sourceMap = encode({ target, buildId, files: entries })
+    return locateGenerated(graph, { target, revision, buildId, sources, sourceMapSha256: hash(sourceMap), ...change },
+      { plan, sourceMap, generated }, root)
+  }
+  const root = { path, offset: 5 }
+  assert.deepEqual(query(root), [{ path, ...sites[1] }])
+  assert.deepEqual(query({ span: sites[0].span }), [{ path, ...sites[0] }])
+  assert.deepEqual(query({ path, offset: 4 }), [])
+  assert.deepEqual(query({ path: "package.json", offset: 0 }), [])
+  for (const patch of [{ target: "wechat" }, { sourceMapSha256: hash(plan) }, { buildId: hash(plan) }, { sources: [] }]) {
+    assert.throws(() => query(root, patch))
+  }
+  for (const change of [
+    f => f.pop(), f => f.push(f[0]), f => f[0].path = "../page.jsx", f => f[0].sites.pop(),
+    f => f[0].sites[0].start++, f => f[0].sites[0].end = 9, f => f[0].sites[1].span = sites[0].span,
+    f => f[0].sites[0].kind = "event", f => f[1].sites = f[0].sites,
+  ]) {
+    const bad = structuredClone(files)
+    change(bad)
+    assert.throws(() => query(root, {}, bad))
+  }
+  generated.delete("next.config.mjs")
+  assert.throws(() => query(root, {}, files.slice(0, -1)))
+  generated.set("next.config.mjs", Buffer.from(" "))
+  assert.throws(() => query(root))
+  generated.set("next.config.mjs", Buffer.from("{}"))
+  graph.update(revision, { revision: "next", declarations: [], references: [] })
+  assert.throws(() => query(root))
 })

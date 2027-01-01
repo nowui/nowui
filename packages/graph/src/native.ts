@@ -1,34 +1,16 @@
-import { createHash } from "node:crypto"
+import { clientArtifact, hash, read, type SourceBasis } from "./artifact.js"
 import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
-import { count, exactNumber, list, location, record, text } from "./evidence.js"
+import { count, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 
 type Target = "macOS" | "windows" | "linux" | "iOS" | "android" | "harmonyOS"
 type Site = { kind: string; span: SourceSpan }
-type Snapshot = {
-  revision: string
-  sources: readonly { file: string; length: number; sha256: string }[]
-  target: Target
-  buildId: string
-  manifestSha256: string
-  sourceMapSha256: string
-}
+type Snapshot = SourceBasis & { target: Target; manifestSha256: string }
 
 function check(ok: unknown): asserts ok {
   if (!ok) throw new Error("原生引用与受信清单、构建或源码版本不符")
-}
-
-function hash(bytes: Uint8Array | string) {
-  return createHash("sha256").update(bytes).digest("hex")
-}
-
-function read(bytes: Uint8Array) {
-  const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
-  const data = record(JSON.parse(raw, exactNumber))
-  check(JSON.stringify(data) === raw)
-  return data
 }
 
 // 只对照已核 IR 的来源次序。保留同名设置的每次求值，跨页目标不另占编号。
@@ -76,28 +58,14 @@ function sites(page: Record<string, unknown>, body: Record<string, unknown>) {
 export function locateNativeFailure(graph: SourceGraph, basis: Snapshot,
   files: { plan: Uint8Array; manifest: Uint8Array; sourceMap: Uint8Array },
   failure: { page: number; reference?: number | null; reason: string }) {
-  check(hash(files.manifest) === basis.manifestSha256 && hash(files.sourceMap) === basis.sourceMapSha256)
-  const plan = read(files.plan), manifest = read(files.manifest), map = read(files.sourceMap)
-  const origin = record(plan.origin)
+  check(hash(files.manifest) === basis.manifestSha256)
+  const manifest = read(files.manifest)
   const web = ["macOS", "windows", "linux"].includes(basis.target)
-  check((web || ["iOS", "android", "harmonyOS"].includes(basis.target)) &&
-    plan.kind === (web ? "webDocument" : "appNavigation") && manifest.target === basis.target &&
+  const { plan, origin, map, bindings, checkSpan } = clientArtifact(graph, basis, web, files)
+  check((web || ["iOS", "android", "harmonyOS"].includes(basis.target)) && manifest.target === basis.target &&
     manifest.version === 1 && manifest.entry === 1 && map.manifestSha256 === basis.manifestSha256 &&
-    manifest.buildId === basis.buildId && plan.buildId === basis.buildId &&
-    hash(JSON.stringify({ ...plan, buildId: "" })) === basis.buildId &&
-    manifest.sdkAbi === record(origin.sdk).abi && manifest.theme === record(origin.theme).digest &&
-    isDeepStrictEqual(origin.sources, basis.sources))
-  const lengths = new Map(basis.sources.map(s => [s.file, s.length]))
-  check(lengths.size === basis.sources.length)
-  function bindings(span: SourceSpan) {
-    const [result] = graph.query({ revision: basis.revision, roots: [{ span }] }).results
-    if (result?.kind === "gap" && result.reason === "span-not-found") return []
-    check(result?.kind === "bindings")
-    return result.bindings
-  }
-  check(bindings(location(origin.entry)).some(b => b.kind === "clientEntry" &&
-    b.target === (web ? "web" : "app") && b.applicationId === record(origin.application).id &&
-    b.sdk.abi === manifest.sdkAbi && b.theme.digest === manifest.theme))
+    manifest.buildId === basis.buildId && manifest.sdkAbi === record(origin.sdk).abi &&
+    manifest.theme === record(origin.theme).digest)
   const pages = web ? [plan.document, plan.destination] : [plan.root, plan.pushTarget]
   if (pages[1] === undefined) pages.pop()
   const entries = list(manifest.pages), mappings = list(map.pages)
@@ -110,10 +78,7 @@ export function locateNativeFailure(graph: SourceGraph, basis: Snapshot,
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
     const refs = list(entry.references)
     check(refs.length === rows.length && refs.every(r => r === next++))
-    for (const { span } of rows) {
-      spanKey(span)
-      check(span.end <= (lengths.get(span.file) ?? 0))
-    }
+    for (const { span } of rows) checkSpan(span)
     return { refs, rows, body }
   })
   const reason = text(failure.reason)
