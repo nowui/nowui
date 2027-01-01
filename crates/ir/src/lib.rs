@@ -27,6 +27,7 @@ pub use collection_save::{
 pub use digest::digest;
 pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
+    invalid_predicate_span,
 };
 pub use relation::Relation;
 use serde::{Deserialize, Serialize};

@@ -31,6 +31,30 @@ pub struct Condition {
     pub span: SourceSpan,
 }
 
+/// 仅核同一次具名谓词的返回表达式。函数可跨文件声明，也可被多个条件组重复使用。
+pub fn invalid_predicate_span(conditions: &[Condition]) -> Option<&SourceSpan> {
+    let first = &conditions.first()?.span;
+    let mut end = 0;
+    for term in conditions {
+        let site = &term.span;
+        let column = &term.field.span;
+        // 直接返回非空布尔列时，整项就是原列。显式比较还应有运算符和右值。
+        let bare =
+            term.comparison == Comparison::Equal && term.value == PredicateValue::Boolean(true);
+        if site.file.is_empty()
+            || site.file != first.file
+            || site.start < end
+            || !crate::bounded::contains(site, column)
+            || column.start != site.start
+            || (!bare && column.end == site.end)
+        {
+            return Some(site);
+        }
+        end = site.end;
+    }
+    None
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Comparison {
