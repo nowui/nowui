@@ -65,7 +65,35 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         }
     }
 
-    private func mount<Body: UIStackView>(
+    /// 表格本身是唯一的滚动区域。原安装或展示失效时同步调用返回的停止动作。
+    public func mountIndexList(manifest: [UInt8], page: [UInt8]) throws -> @MainActor () -> Void {
+        let table = try mount { approved, _ in
+            try IndexListRoot.read(manifest, page, approved)
+        }
+        return { [weak self, weak table] in
+            guard let self, let table, content === table else { return }
+            unmount()
+        }
+    }
+
+    private static func scrollView(for body: UIView) -> UIScrollView {
+        if let scroll = body as? UIScrollView { return scroll }
+        (body as? UIStackView)?.axis = .vertical
+        body.translatesAutoresizingMaskIntoConstraints = false
+        let scroll = UIScrollView()
+        scroll.addSubview(body)
+        let area = scroll.contentLayoutGuide
+        NSLayoutConstraint.activate([
+            body.topAnchor.constraint(equalTo: area.topAnchor),
+            body.bottomAnchor.constraint(equalTo: area.bottomAnchor),
+            body.leadingAnchor.constraint(equalTo: area.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+            body.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+        ])
+        return scroll
+    }
+
+    private func mount<Body: UIView>(
         _ make: (TextInstallation, @MainActor () -> TextInstallation?) throws -> Body
     ) throws -> Body {
         guard !busy, picker == nil, input?.canReplace != false,
@@ -82,21 +110,10 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
             return record
         }
         guard let approved = current() else { throw TextFailure.unavailable }
-        let stack = try make(approved, current)
-        stack.axis = .vertical
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let scroll = UIScrollView()
+        let body = try make(approved, current)
+        let scroll = Self.scrollView(for: body)
         scroll.isHidden = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(stack)
-        let area = scroll.contentLayoutGuide
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: area.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: area.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: area.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: area.trailingAnchor),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-        ])
         guard current() == approved else { throw TextFailure.unavailable }
         let safe = view.safeAreaLayoutGuide
         view.addSubview(scroll)
@@ -110,31 +127,41 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
             scroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
         ])
-        guard current() == approved, scroll.superview === view, stack.superview === scroll else {
+        let table = body as? IndexListRoot
+        guard current() == approved, table?.stopped != true, scroll.superview === view,
+              body === scroll || body.superview === scroll else {
             scroll.removeFromSuperview()
             throw TextFailure.unavailable
         }
-        let attached: @MainActor () -> Bool = { [weak self, weak controller, weak view, weak scroll, weak stack] in
-            guard let self, let controller, let view, let scroll, let stack,
+        let attached: @MainActor () -> Bool = { [weak self, weak controller, weak view, weak scroll, weak body] in
+            guard let self, let controller, let view, let scroll, let body,
                   installation() == approved, active(stamp, controller), controller.viewIfLoaded === view,
-                  content === scroll, !view.isHidden, scroll.superview === view, stack.superview === scroll,
-                  stack.window === window else { return false }
+                  content === scroll, !view.isHidden, scroll.superview === view,
+                  body === scroll || body.superview === scroll, (body as? IndexListRoot)?.stopped != true,
+                  body.window === window else { return false }
             return true
         }
         content = scroll
-        input = stack as? InputRoot
+        input = body as? InputRoot
         previous?.removeFromSuperview()
         guard attached() else {
             if content === scroll { unmount() }
             throw TextFailure.unavailable
         }
         scroll.isHidden = false
-        guard attached(), !scroll.isHidden, !stack.isHidden else {
+        guard attached(), !scroll.isHidden, !body.isHidden else {
             if content === scroll { unmount() }
             throw TextFailure.unavailable
         }
         input?.start(attached)
-        return stack
+        if let table {
+            table.start(attached)
+            guard attached() else {
+                if content === scroll { unmount() }
+                throw TextFailure.unavailable
+            }
+        }
+        return body
     }
 
     private func unmount() {

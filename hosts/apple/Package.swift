@@ -12,7 +12,7 @@ let package = Package(
         .systemLibrary(name: "CNowUI"),
         .target(name: "NowUITexts", dependencies: ["CNowUI"]),
         .target(name: "NowUIMacHost", dependencies: ["NowUITexts", "CNowUI"]),
-        .target(name: "NowUIiOSHost", dependencies: ["NowUITexts"]),
+        .target(name: "NowUIiOSHost", dependencies: ["NowUITexts", "CNowUI"]),
         .testTarget(name: "NowUIiOSHostTests", dependencies: ["NowUIiOSHost"]),
         .testTarget(name: "NowUIMacHostTests", dependencies: ["NowUIMacHost", "CNowUI"]),
     ]
