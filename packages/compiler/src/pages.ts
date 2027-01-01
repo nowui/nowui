@@ -6,7 +6,7 @@ import { checkControlUse, isControl } from "./components.js"
 import type { PageSite } from "./facts.js"
 import { checkNavigations } from "./navigation.js"
 import { collectCountedLoops } from "./iterations.js"
-import { batches, isArrayCallback, memberName, readOnly, ungroup } from "./symbols.js"
+import { batches, isArrayCallback, memberName, readOnly, ungroup, wrapped } from "./symbols.js"
 
 // 类型导入参与类型检查，但不会把另一份页面声明注册到当前应用。
 export function importsValues(statement: ts.ImportDeclaration | ts.ExportDeclaration) {
@@ -142,30 +142,70 @@ function collectCallbacks(names: ReadonlyMap<ts.Node, Binding>, callbacks: Map<t
   }
 }
 
-// 只沿本端 useState 第二个常量绑定及其 const 别名取实际调用，引用自身不代表调用。
+function outer(value: ts.Node) {
+  while (wrapped(value.parent) && value.parent.expression === value) value = value.parent
+  return value
+}
+
+// 赋值和解构改绑后，不能再拿初始函数认定调用。
+function reassigned(value: ts.Node): boolean {
+  value = outer(value)
+  const parent = value.parent
+  if (ts.isBinaryExpression(parent)) return parent.left === value && ts.isAssignmentOperator(parent.operatorToken.kind)
+  if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) return parent.initializer === value
+  if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent) ||
+    ts.isObjectLiteralExpression(parent) || ts.isArrayLiteralExpression(parent) ||
+    ts.isSpreadAssignment(parent) || ts.isSpreadElement(parent)) return reassigned(parent)
+  return ts.isDeleteExpression(parent)
+}
+
+// 从本端 useState 的第二项沿实际引用找调用。只认未改绑的变量、元组下标和直写对象属性。
 function collectStateWrites(calls: readonly ts.CallExpression[], names: ReadonlyMap<ts.Node, Binding>,
   uses: ReadonlyMap<Binding, ts.Node[]>, writes: Set<ts.Node>) {
-  const setters = new Set<Binding>()
-  for (const call of calls) {
-    const decl = call.parent
-    if (!ts.isVariableDeclaration(decl) || decl.initializer !== call || !ts.isArrayBindingPattern(decl.name) ||
-      !ts.isVariableDeclarationList(decl.parent) || !(decl.parent.flags & ts.NodeFlags.Const)) continue
-    const item = decl.name.elements[1]
-    if (!item || !ts.isBindingElement(item) || !item.name) continue
-    const setter = names.get(item.name)
-    if (setter) setters.add(setter)
+  const pending = new Set<ts.Node>()
+  function references(name: ts.Node) {
+    const symbol = names.get(name)
+    const refs = symbol && uses.get(symbol)
+    return refs && !refs.some(reassigned) ? refs : []
   }
-  for (const setter of setters) {
-    for (let use of uses.get(setter) ?? []) {
-      while (ts.isParenthesizedExpression(use.parent)) use = use.parent
-      const parent = use.parent
-      if (ts.isCallExpression(parent) && parent.expression === use) writes.add(parent)
-      else if (ts.isVariableDeclaration(parent) && parent.initializer === use && ts.isIdentifier(parent.name) &&
-        ts.isVariableDeclarationList(parent.parent) && parent.parent.flags & ts.NodeFlags.Const) {
-        const alias = names.get(parent.name)
-        if (alias) setters.add(alias)
-      }
+  function member(value: ts.Node, key: string, tuple = false) {
+    const decl = value.parent
+    if (!ts.isVariableDeclaration(decl) || decl.initializer !== value) return
+    if (tuple && ts.isArrayBindingPattern(decl.name)) {
+      const part = decl.name.elements[1]
+      if (part && ts.isBindingElement(part) && part.name && !part.dotDotDotToken)
+        for (const ref of references(part.name)) pending.add(ref)
+      return
     }
+    const selected: ts.Node[] = []
+    for (const ref of references(decl.name)) {
+      const use = outer(ref)
+      const access = use.parent
+      if (tuple && ts.isVariableDeclaration(access) && ts.isArrayBindingPattern(access.name)) {
+        member(use, key, true)
+        continue
+      }
+      if (!(ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access)) || access.expression !== use) return
+      const name = memberName(access) ?? (ts.isElementAccessExpression(access) && ts.isNumericLiteral(access.argumentExpression)
+        ? access.argumentExpression : undefined)
+      if (!name) return
+      if (name.text !== key) continue
+      if (reassigned(access)) return
+      selected.push(access)
+    }
+    for (const use of selected) pending.add(use)
+  }
+  for (const call of calls) member(call, "1", true)
+  for (const ref of pending) {
+    const use = outer(ref)
+    const parent = use.parent
+    if (ts.isCallExpression(parent) && parent.expression === use) writes.add(parent)
+    if (ts.isVariableDeclaration(parent) && parent.initializer === use && ts.isIdentifier(parent.name))
+      for (const alias of references(parent.name)) pending.add(alias)
+    if ((ts.isPropertyAssignment(parent) && parent.initializer === use || ts.isShorthandPropertyAssignment(parent)) &&
+      (ts.isIdentifier(parent.name) || ts.isStringLiteral(parent.name)) && ts.isObjectLiteralExpression(parent.parent) &&
+      parent.parent.properties.every(p => !ts.isSpreadAssignment(p) && !ts.isComputedPropertyName(p.name)))
+      member(outer(parent.parent), parent.name.text)
   }
 }
 

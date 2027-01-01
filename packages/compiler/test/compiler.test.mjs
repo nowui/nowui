@@ -405,6 +405,16 @@ test("仅同步求值到本端状态更新时报告原调用，事件注册、�
       function setup() { act() }
       function render() { set(false) }
       function register() { const set = () => 0; set(); return { onClick: act } }
+      function wrapped() { (set as typeof set)(true) }
+      function alias() { const change = (set satisfies typeof set); change!(true) }
+      function tuple() { const pair = state(false); pair[1](true) }
+      function mutable() { let [, change] = state(false); change(true) }
+      function direct() { const slot = { change: set }; slot.change(true) }
+      function replaced() {
+        let [, change] = state(false)
+        change = () => {}; change(true)
+        const slot = { change: set }; slot.change = () => {}; slot.change(false)
+      }
     }
   `
   await using api = new API({ cwd: root, runExternalCode: false })
@@ -415,14 +425,18 @@ test("仅同步求值到本端状态更新时报告原调用，事件注册、�
   const file = await project.program.getSourceFile(entry)
   paths.set(file, "main.ts")
   const { iterations, callbacks, writes } = await checkClientCalls(project, sdk, [file])
-  const [, , act, setup, render, register] = file.statements[1].body.statements
+  const [, , act, setup, render, register, wrapped, alias, tuple, mutable, direct, replaced] = file.statements[1].body.statements
   const inspect = roots => checkEvaluation(project, new Set(), iterations, callbacks, new Map(),
     { setup: [], row: [], render: [], event: [act], lifecycle: [act], ...roots }, writes)
   const cut = span => source.slice(span.start, span.end)
   await assert.rejects(inspect({ setup: [setup] }), ({ diagnostic }) =>
     cut(diagnostic.span) === "(update)(true)" && cut(diagnostic.related[0].span) === "act()")
   await assert.rejects(inspect({ render: [render] }), ({ diagnostic }) => cut(diagnostic.span) === "set(false)")
-  assert.deepEqual(await inspect({ render: [register] }), [])
+  for (const [fn, call] of [[wrapped, "(set as typeof set)(true)"], [alias, "change!(true)"],
+    [tuple, "pair[1](true)"], [mutable, "change(true)"], [direct, "slot.change(true)"]]) {
+    await assert.rejects(inspect({ setup: [fn] }), ({ diagnostic }) => cut(diagnostic.span) === call)
+  }
+  assert.deepEqual(await inspect({ render: [register, replaced] }), [])
 })
 
 test("同一函数逐项调用不同的实参，区分注册、改绑和实际调用", async () => {
