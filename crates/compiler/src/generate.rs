@@ -27,7 +27,7 @@ fn output(name: &OsStr) -> Result<Output, Failure> {
     })
 }
 
-// 路径仅来自工具内固定文件名和受限页号。只写新目录，不覆盖应用或先前的构建。
+// 路径仅来自工具内固定文件名、已核路由段和受限页号。只写新目录，不覆盖应用或先前的构建。
 fn save(root: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let file = root.join(name);
     if let Some(parent) = file.parent() {
@@ -75,7 +75,7 @@ fn project(
         }
     }
     for file in files {
-        save(root, file.path, file.contents.as_bytes())?;
+        save(root, &file.path, file.contents.as_bytes())?;
     }
     Ok(())
 }
