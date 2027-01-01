@@ -405,6 +405,7 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
         model: model.name.clone(),
         projection,
         filters,
+        protected_inputs: Vec::new(),
         exists: query.exists.clone(),
         order_by: order_terms(model, &query.order_by)?,
         page,

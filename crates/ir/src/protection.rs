@@ -62,7 +62,7 @@ fn masked(p: &Projection) -> bool {
 // 即使模型标记被移除，也须发现残留在各操作中的脱敏或受保护输入用途。
 fn has_protected_use(action: &Action) -> bool {
     match action {
-        Action::Query(q) => q.projection.iter().any(masked),
+        Action::Query(q) => !q.protected_inputs.is_empty() || q.projection.iter().any(masked),
         Action::BoundedQuery(q) => q.projection.iter().any(masked),
         Action::GroupedQuery(q) => q.projection.iter().chain(&q.preview.projection).any(masked),
         Action::CollectionQuery(q) => [&q.key, &q.version, &q.member].into_iter().any(masked),
