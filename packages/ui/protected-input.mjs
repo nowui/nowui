@@ -42,8 +42,17 @@ export function protectedInput(window, page, host) {
   else release()
 
   function edit(next, state) {
-    if (spent || signal.aborted || !Number.isSafeInteger(next) || next <= revision) return
-    if (next !== revision + 1 || !["confirmed", "empty", "composing"].includes(state)) state = "unknown"
+    if (spent || signal.aborted) return
+    const ordered = Number.isSafeInteger(next) && next > 0
+    const known = ["confirmed", "empty", "composing"].includes(state)
+    if (ordered && known && (next < revision || next === revision && point?.state === state)) return
+    if (!ordered || next <= revision) {
+      // 无法排序或同号冲突时保留最后的修订下限，不能用同号回声恢复确认。
+      point = undefined
+      pending?.abort()
+      return
+    }
+    if (next !== revision + 1 || !known) state = "unknown"
     revision = next
     const snapshot = Object.freeze({ revision, state })
     point = snapshot

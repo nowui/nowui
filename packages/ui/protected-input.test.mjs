@@ -66,6 +66,31 @@ test("回车与点击在确认前互斥，确认中改回相同状态也要重�
   assert.deepEqual(events, ["transfer", "release"])
 })
 
+test("乱序的旧事件与同值回声不打断确认，同号冲突、未知或无效修订撤下旧快照", async () => {
+  for (const next of [1, 0, -1, NaN, 2 ** 54, 1.5, undefined, 2]) {
+    for (const waiting of [false, true]) {
+      const gate = Promise.withResolvers()
+      const { input, events } = setup({ confirm: () => gate.promise })
+      const old = input.edit(1, "confirmed")
+      const pending = waiting && input.take(old)
+      input.edit(next, next === 2 ? "unknown" : "composing")
+      assert.equal(input.edit(1, "confirmed"), undefined)
+      if (waiting) assert.equal(await pending, "changed")
+      gate.resolve(true)
+      assert.equal(await input.take(old), "stale")
+      input.close()
+      assert.deepEqual(events, ["release"])
+    }
+  }
+  const { input } = setup()
+  input.edit(1, "composing")
+  const point = input.edit(2, "confirmed")
+  const pending = input.take(point)
+  input.edit(1, "composing")
+  input.edit(2, "confirmed")
+  assert.equal(await pending, "transferred")
+})
+
 test("隐藏、换绑、关窗和撤销同步释放，迟到确认不生效", async () => {
   for (const cause of ["hide", "rebind", "stop", "revoke"]) {
     const gate = Promise.withResolvers()
