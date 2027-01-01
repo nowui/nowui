@@ -1,6 +1,6 @@
 import type { receiptCandidate } from "./candidate.js"
 import { maxBytes } from "./json.js"
-import type { Batch } from "./submit.js"
+import { maxColumnGroups, type Batch } from "./submit.js"
 
 type Candidate = Pick<ReturnType<typeof receiptCandidate>, "context" | "operations">
 
@@ -8,6 +8,7 @@ function batch(input: Batch) {
   const changes = input.fields.filter(field => field.optional).map(field => field.name)
   return {
     ...input, optional: false, nullable: false, uniqueBy: input.fields[0]!.name,
+    ...(input.kind === "batchUpdate" ? { maxColumnGroups } : {}),
     ...(changes.length ? { atLeastOneOf: changes } : {})
   }
 }
@@ -18,7 +19,8 @@ function controls({ input, output }: Candidate["operations"][number]) {
     case "uuid":
     case "uuidArray": return { ...input, optional: false, nullable: false }
     case "batchCreate": return {
-      ...input, optional: false, nullable: false, child: { ...input.child, optional: false, nullable: false }
+      ...input, optional: false, nullable: false, maxColumnGroups,
+      child: { ...input.child, optional: false, nullable: false }
     }
     case "batchUpdate":
     case "batchDelete": return batch(input)

@@ -52,10 +52,26 @@ test("普通更新逐项说明至少一列，互斥更新只保留各分支适�
   const variant = { kind: "variantUpdate", name: "choice", tag: "type", branches }
   const operations = [direct, variant].map(input => ({ name: input.name, kind: "command", input, output: { kind: "void" }, errors: [] }))
   const [update, choice] = description({ context: { candidateId: "current" }, operations }).operations
-  const array = { optional: false, nullable: false, uniqueBy: "id" }
+  const array = { optional: false, nullable: false, uniqueBy: "id", maxColumnGroups: 16 }
   assert.deepEqual(update.input, { ...direct, ...array, atLeastOneOf: ["flag", "text"] })
   assert.deepEqual(choice.input, {
     ...variant, optional: false, nullable: false,
     branches: branches.map(({ name, input }) => ({ name, input: { ...input, ...array } }))
   })
+})
+
+test("创建只在外层说明父子共享的列组合上限，删除没有该上限", () => {
+  const field = { name: "value", kind: "boolean", nullable: false, optional: false }
+  const rows = { name: "rows", minItems: 1, maxItems: 10, fields: [field] }
+  const child = { ...rows, name: "entries", minItems: 0 }
+  const create = { kind: "batchCreate", ...rows, maxTotalItems: 10, child }
+  const remove = { kind: "batchDelete", ...rows, fields: [
+    { name: "id", kind: "uuid", nullable: false, optional: false },
+    { name: "version", kind: "version", nullable: false, optional: false }
+  ] }
+  const operations = [create, remove].map(input => ({ name: input.kind, kind: "command", input, errors: [] }))
+  const [creation, deletion] = description({ context: { candidateId: "current" }, operations }).operations
+  const required = { optional: false, nullable: false }
+  assert.deepEqual(creation.input, { ...create, ...required, maxColumnGroups: 16, child: { ...child, ...required } })
+  assert.deepEqual(deletion.input, { ...remove, ...required, uniqueBy: "id" })
 })
