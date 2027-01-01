@@ -22,16 +22,16 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 // JSON.parse 核语法。按原文再查键，保留被覆盖前的位置及转义后的真实名称。
-function document(file: string, text: string | undefined) {
+export function document(file: string, text: string | undefined, label = "消息目录") {
   const root = { file, start: 0, end: text?.length ?? 0 }
   requireAt(text !== undefined, root, "缺少本应用的消息目录文件")
   let data: unknown
   try {
     data = JSON.parse(text)
   } catch {
-    throw new ApiError(root, "消息目录需要严格的 JSON 对象")
+    throw new ApiError(root, label + "需要严格的 JSON 对象")
   }
-  requireAt(record(data), root, "消息目录必须是对象")
+  if (!record(data)) throw new ApiError(root, label + "必须是对象")
   const positions = new Map<string, SourceSpan>()
   const languages = new Map<string, SourceSpan[]>()
   const scanner = ts.createScanner(true, ts.LanguageVariant.Standard, text)
@@ -40,7 +40,8 @@ function document(file: string, text: string | undefined) {
   const K = ts.SyntaxKind
   for (let token = scanner.scan(); token !== K.EndOfFile; token = scanner.scan()) {
     if (token === K.OpenBraceToken || token === K.OpenBracketToken) {
-      requireAt(path.length < 2, { file, start: scanner.getTokenStart(), end: scanner.getTokenEnd() }, "消息目录不支持更深的嵌套")
+      if (path.length >= 2) throw new ApiError({ file, start: scanner.getTokenStart(), end: scanner.getTokenEnd() },
+        label + "不支持更深的嵌套")
       path.push(key)
     } else if (token === K.CloseBraceToken || token === K.CloseBracketToken) {
       path.pop()
@@ -49,7 +50,7 @@ function document(file: string, text: string | undefined) {
       const id = JSON.stringify([...path, key])
       const span = { file, start: scanner.getTokenStart(), end: scanner.getTokenEnd() }
       const previous = positions.get(id)
-      if (previous) throw new ApiError(span, "消息目录存在重复键", "请删除重复声明。", [
+      if (previous) throw new ApiError(span, label + "存在重复键", "请删除重复声明。", [
         new ApiError(previous, "首次声明在此处").diagnostic,
       ])
       positions.set(id, span)

@@ -9,6 +9,7 @@ import { initialReads, checkCycles, type Edge } from "./initialization.js"
 import type { ClientFacts } from "./facts.js"
 import { checkLocalization, type CatalogEdits } from "./localization.js"
 import { checkClientCalls, importsValues, original } from "./pages.js"
+import { checkResources } from "./resources.js"
 import { componentSites } from "./components.js"
 import { projectFiles } from "./symbols.js"
 
@@ -184,18 +185,21 @@ async function validate(project: Project, root: string, entry: string, files: Fi
   }
   const sources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
   const { pages, translations, escaped } = await checkClientCalls(project, sdkFile, sources)
-  const components = await componentSites(project, sdkFile, sources, escaped)
-  const { verify, localization } = await checkLocalization(project, root, target, translations, edits)
+  const { components, values } = await componentSites(project, sdkFile, sources, escaped)
+  const display = await checkResources(project, root, target, components, values, edits)
+  const { verify: verifyMessages, localization } = await checkLocalization(project, root, target, translations, edits)
   const entryFacts = await checkRoot(project, main, sdkFile, pages)
   checkCycles(graph)
   const abi = await sdkAbi(project, main, sdk, sdkFile, declaration, jsxDeclaration)
   const client = {
     ...entryFacts, ...(localization && { localization }), target, application, packages, components, imports: workspace.imports,
+    ...(display && { resources: display.resources }),
     sdk: {
       name: sdk, version: sdkVersion, abi, declaration, references,
       jsxImportSource: sdk, jsxRuntime: sdk + "/jsx-runtime", jsxDeclaration, jsxFiles,
     },
   } as const
+  const verify = async () => await verifyMessages() ?? await display?.verify()
   return { client, verify }
 }
 
