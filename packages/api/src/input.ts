@@ -9,6 +9,7 @@ export type Output = Contract<"response">
 type Direction = "query" | "command" | "response"
 
 const int64 = { kind: "int64" } as const
+const positiveVersion = { kind: "version" } as const
 const aggregates = ["count", "sum", "min", "max"]
 
 function pagination(request: Input | Output, values: Record<string, unknown>, path: string) {
@@ -74,6 +75,9 @@ class Codec {
         if (typeof branch !== "string" || !Object.hasOwn(rule.branches, branch)) invalid(path, "未知分支")
         return this.read(rule.branches[branch], value, path, depth, rule.tag)
       }
+      case "collectionVersion":
+        if (this.#direction !== "response") invalid(path, "集合版本只能用于响应投影")
+        return this.#scalar(positiveVersion, value, path)
       case "count":
       case "sum":
       case "min":
