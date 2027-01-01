@@ -1,13 +1,13 @@
 import type { candidate } from "./candidate.js"
 
 export type Context = Readonly<ReturnType<typeof candidate>["context"]>
-export type Ticket = Readonly<{ context: Context, operationId: string }>
-export type Authorize = (ticket: Ticket) => {
-  ticket: Ticket, signal: AbortSignal, current: () => boolean
+export type Ticket<C = Context> = Readonly<{ context: C, operationId: string }>
+export type Authorize<C = Context> = (ticket: Ticket<C>) => {
+  ticket: Ticket<C>, signal: AbortSignal, current: () => boolean
 }
 
 // 每次调用创建独立票据。身份和代次由宿主核准，旧票据不能借用重授后的资格。
-export function authorizeCall(context: Context, operationId: string, authorize: Authorize) {
+export function authorizeCall<C>(context: C, operationId: string, authorize: Authorize<C>) {
   const ticket = Object.freeze({ context, operationId })
   try {
     const grant = authorize(ticket)
