@@ -2,7 +2,7 @@ import type { Contract } from "./contracts.js"
 import { isScalar, maxBatchItems, type Rule, type Scalar } from "./fields.js"
 import { checkSize, maxBytes, maxDepth, maxResponseItems, parseBody } from "./json.js"
 import { decodeScalar, encodeScalar } from "./scalar.js"
-import { data, invalid, plain } from "./wire.js"
+import { data, invalid, key, plain } from "./wire.js"
 
 export type Input = Contract<"request" | "pageRequest" | "cursorRequest">
 export type Output = Contract<"response">
@@ -34,7 +34,7 @@ class Codec {
     this.#branchArrays = arrays
   }
 
-  read(contract: Input | Output | undefined, raw: unknown, path: string, depth = 1, tag?: string) {
+  read(contract: Input | Output | Contract<"codeResponse"> | undefined, raw: unknown, path: string, depth = 1, tag?: string) {
     if (depth > maxDepth) invalid(path, "嵌套过深")
     plain(raw, path)
 
@@ -57,7 +57,7 @@ class Codec {
       }
       result[key] = this.#field(field.rule, data(raw, key, location), location, depth + 1)
     }
-    if (contract) pagination(contract, result, path)
+    if (contract && contract.role !== "codeResponse") pagination(contract, result, path)
     return Object.freeze(result)
   }
 
@@ -75,6 +75,12 @@ class Codec {
         if (typeof branch !== "string" || !Object.hasOwn(rule.branches, branch)) invalid(path, "未知分支")
         return this.read(rule.branches[branch], value, path, depth, rule.tag)
       }
+      case "password":
+      case "verificationCode":
+        invalid(path, "普通编解码不接受认证输入")
+      case "verificationId":
+        if (this.#direction !== "response") invalid(path, "申请标识仅通过专属认证提交")
+        return key(value, path)
       case "masked": {
         if (this.#direction !== "response") invalid(path, "脱敏投影不能作为输入")
         const { maxLength, nullable } = rule.source.rule
@@ -199,7 +205,7 @@ export function encodeInput(kind: "query" | "command", request: Input | undefine
   return body
 }
 
-export function decodeOutput(response: Output | undefined, text: string): unknown {
+export function decodeOutput(response: Output | Contract<"codeResponse"> | undefined, text: string): unknown {
   if (!response) {
     if (text !== "") invalid("output", "只确认的命令不能返回内容")
     return

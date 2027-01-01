@@ -1,9 +1,15 @@
-import { Field, isScalar, systemFields, type Column, type Fields, type Rule, type ValueKind, type Values } from "./fields.js"
+import {
+  checkAcceptance, checkLogin, type Acceptance, type AcceptanceFields, type PasswordFields, type SmsFields
+} from "./authentication.js"
+import {
+  Field, isAuthenticationField, isScalar, systemFields,
+  type AuthenticationKind, type Column, type Fields, type Rule, type ValueKind, type Values
+} from "./fields.js"
 
-type Role = "model" | "request" | "pageRequest" | "cursorRequest" | "response"
+type Role = "loginRequest" | "codeResponse" | "model" | "request" | "pageRequest" | "cursorRequest" | "response"
 type RequiredFields = Readonly<Record<string, Column<unknown>>>
 type OutputFields = Readonly<Record<string,
-  Column<unknown, Rule["kind"], false, boolean, "plain" | "sensitive" | "response">>>
+  Column<unknown, Exclude<Rule["kind"], AuthenticationKind>, false, boolean, "plain" | "sensitive" | "response">>>
 type InputFields<Optional extends boolean = boolean> = Readonly<Record<string,
   Column<unknown, ValueKind, Optional, boolean, "plain" | "sensitive" | "request">>>
 type SystemFields = typeof systemFields
@@ -24,6 +30,9 @@ export interface Contract<R extends Role, F extends Fields = Fields, Data extend
 function define<R extends Role, F extends Fields>(role: R, fields: F): Contract<R, F, Values<F>> {
   const direction = role === "response" ? "response" : "request"
   for (const { rule } of Object.values(fields)) {
+    if (isAuthenticationField(rule.kind) && role !== "loginRequest" && role !== "codeResponse") {
+      throw new TypeError("认证字段只能用于专属合同")
+    }
     if (rule.kind === "masked" && direction !== "response") throw new TypeError("脱敏投影只能用于响应")
     if (rule.kind === "variant" && direction !== "request") throw new TypeError("互斥分支只能用于请求")
     if (rule.kind !== "object" && rule.kind !== "array") continue
@@ -67,7 +76,14 @@ export function Model<F extends InputFields<false>>(
   return Object.assign(model, { constraints })
 }
 
-function request<F extends InputFields>(fields: F) {
+function request<F extends InputFields>(fields: F): Contract<"request", F, Values<F>>
+function request(fields: PasswordFields): Contract<"loginRequest", PasswordFields, Values<PasswordFields>>
+function request(fields: SmsFields): Contract<"loginRequest", SmsFields, Values<SmsFields>>
+function request(fields: Fields) {
+  if (Object.values(fields).some(field => isAuthenticationField(field.kind))) {
+    checkLogin(fields)
+    return define("loginRequest", fields)
+  }
   return define("request", fields)
 }
 
@@ -100,7 +116,13 @@ function cursorRequest<F extends InputFields>(fields: F, options?: PageOptions) 
 
 export const Request = Object.freeze(Object.assign(request, { page: pageRequest, cursorPage: cursorRequest }))
 
-function response<F extends OutputFields>(fields: keyof F extends never ? never : F) {
+function response<F extends OutputFields>(fields: keyof F extends never ? never : F): Contract<"response", F, Values<F>>
+function response(fields: AcceptanceFields): Acceptance
+function response(fields: Fields) {
+  if (Object.values(fields).some(field => isAuthenticationField(field.kind))) {
+    checkAcceptance(fields)
+    return define("codeResponse", fields)
+  }
   if (!Object.keys(fields).length) throw new TypeError("响应不能为空，只需确认时省略 response")
   return define("response", fields)
 }
