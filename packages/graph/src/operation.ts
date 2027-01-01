@@ -13,6 +13,7 @@ import { currencyBindings, decimalSpec, type CurrencyBinding, type DecimalSpec }
 import { keyGroups, uniqueBound, type KeyGroup } from "./keys.js"
 import { ordered, spanKey } from "./locations.js"
 import { checkOrder } from "./order.js"
+import { maskedProjection, sensitiveSource } from "./sensitive.js"
 import { systemFields, type SystemWrite } from "./system-fields.js"
 
 export interface FieldOrigin extends Declaration {
@@ -23,6 +24,7 @@ export interface FieldOrigin extends Declaration {
   kind: string
   nullable: boolean
   references: string | null
+  sensitive?: ReturnType<typeof sensitiveSource>
   system?: { readOnly: true; valueKind: "instant" | "int64" }
   targetKey?: { modelId: string; fieldId: string }
   decimal?: DecimalSpec
@@ -86,7 +88,7 @@ export interface OperationOrigin extends Declaration {
 
 /** 每条关系指向本次 IR 的使用位置，权限用途只描述执行所需的条件。 */
 export interface ApiUse {
-  role: "read" | "filter" | "order" | "write" | "key" | "version" | "join" | "aggregate" | "generatedKey" | "createDefault"
+  role: "read" | "masked" | "filter" | "order" | "write" | "key" | "version" | "join" | "aggregate" | "generatedKey" | "createDefault"
     | "collectionVersion"
   path: string
   span: SourceSpan
@@ -123,8 +125,9 @@ export interface ApiUse {
   inputAlias?: { span: SourceSpan; sourceSpan: SourceSpan }
   inputConstraint?: InputConstraint
   branchIndex?: number
+  masked?: ReturnType<typeof maskedProjection>
   /** 计划所需的字段用途，不能证明某次请求已获准。 */
-  permission?: "filter" | "write" | "read" | "order" | "aggregate"
+  permission?: "masked" | "filter" | "write" | "read" | "order" | "aggregate"
   insert?: "insertParent" | "insertChild"
   keySource?: FieldOrigin
   /** 返回对象或数组的公开名称。output 是其中的公开字段名。 */
@@ -290,6 +293,7 @@ export function model(value: Record<string, unknown>, index: number) {
       references: data.references === null ? null : text(data.references),
     }
     constraints(field, data)
+    if ("sensitive" in data) field.sensitive = sensitiveSource(field, data.sensitive)
     if (field.kind === "decimal") field.decimal = decimalSpec(data.decimal, field.span)
     else if (data.decimal !== undefined) throw new Error("只有小数字段能声明小数精度和币种来源")
     if (fields.has(field.name) || byId.has(field.id)) throw new Error("模型中的字段名或身份重复")
@@ -306,6 +310,10 @@ export function model(value: Record<string, unknown>, index: number) {
   const groups = keyGroups(value, origin.id, byId, key.id)
   // 值域可能跨多页，建索引时排好字段、成员和约束，续读只取本页。
   for (const group of groups) {
+    if (group.fields.some(member => member.field.sensitive) ||
+      group.kind === "partialUnique" && group.predicate.field.sensitive) {
+      throw new Error("受保护文本暂不支持索引、唯一组或条件声明")
+    }
     for (const { field } of group.fields) required(details.get(field.id)).items.push(group)
     if (group.kind === "partialUnique") required(details.get(group.predicate.field.id)).items.push(group)
   }
@@ -432,6 +440,14 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     if (role === "read") {
       if (kind === "query" && Object.keys(item).some(key => !["name", "field", "span"].includes(key))) {
         throw new Error("分页投影只能指定公开名、来源和位置，可空字段也必须返回键")
+      }
+      if (Boolean(use.field.sensitive) !== ("masked" in item)) {
+        throw new Error("脱敏投影必须对应受保护原列，当前不支持交付原文")
+      }
+      if ("masked" in item) {
+        use.masked = maskedProjection(item.masked, use.span, use.reference!)
+        use.role = "masked"
+        use.permission = "masked"
       }
       use.output = text(item.name)
     }

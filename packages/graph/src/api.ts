@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
@@ -116,6 +117,7 @@ type ApiResult =
 
 /** 一份已获准读取的 ApiPlan 对应一个索引。无需加载业务代码或访问数据库。 */
 export class ApiGraph {
+  #sensitive = false
   readonly #revision: string
   readonly #buildId: string
   readonly #maxRequestBytes: number
@@ -164,8 +166,9 @@ export class ApiGraph {
       this.#bind({ role: "model", declaration: entry.origin }, entry.origin.span)
       for (const field of entry.fields.values()) {
         if (!field.system) register(field.id)
+        if (field.sensitive) this.#sensitive = true
         this.#fields.set(field.id, field)
-        this.#bind({ role: "field", declaration: field }, field.span)
+        this.#bind({ role: "field", declaration: field }, field.span, field.sensitive?.span)
         for (const member of entry.details.get(field.id)?.enumValues?.values() ?? []) {
           this.#bind({ role: "enumValue", declaration: member }, member.span)
         }
@@ -225,6 +228,14 @@ export class ApiGraph {
       }
       this.#operations.set(op.id, entry)
       const base = required(models.get(op.model.name))
+      if (this.#sensitive) {
+        const bound = entry.bounded?.bound
+        const order = entry.uses.filter(use => use.role === "order")
+        if (calls.length || bound?.kind !== "limit" || bound.limit < 1 || bound.limit > 100 ||
+          order.length !== 1 || order[0]?.field !== base.key) {
+          throw new Error("受保护计划仅支持按本表主键排序的限量根查询")
+        }
+      }
       const dependencies = new Set([base])
       for (const use of entry.uses) dependencies.add(required(models.get(use.field.model)))
       if (entry.batch || entry.variant || op.kind === "create") {
@@ -389,7 +400,7 @@ export class ApiGraph {
         const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery" || totals)
         const via = use.join?.projection ? use.join : undefined
         const aggregated = totals && use.role === "aggregate"
-        if (collection || save || via || aggregated || use.field.system || pageInput || sorted || isPrecondition(use) || use.inputConstraint ||
+        if (use.masked || collection || save || via || aggregated || use.field.system || pageInput || sorted || isPrecondition(use) || use.inputConstraint ||
           use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
           if (aggregated) use.permission = "aggregate"
@@ -408,7 +419,7 @@ export class ApiGraph {
         const scope = collection && (use.role === "collectionVersion" || use.field.modelId === collection.relation.parentModelId)
         const pair = collection?.group ?? save?.group
         const groupColumn = pair?.fields.find(column => column.field === use.field)
-        this.#bind(site, use.span, use.field.span,
+        this.#bind(site, use.span, use.field.span, use.field.sensitive?.span, use.masked?.span, use.masked?.ruleSpan,
           use.reference, use.input?.span, use.input?.sourceSpan, use.inputAlias?.span, use.inputAlias?.sourceSpan,
           use.inputConstraint?.sourceSpan, use.inputConstraint?.span,
           proof?.whereSpan, proof?.group.span, member?.span, proof?.kind === "uniqueSet" ? proof.itemsSpan : undefined,
@@ -475,6 +486,12 @@ export class ApiGraph {
       const calls = site.serviceCalls?.flatMap(call => [call.declaration, call.call]) ?? []
       this.#bind(site, site.model.span, site.operation.span, site.span, site.execute, site.branch?.span, ...calls)
     }
+    if (this.#sensitive) {
+      if (candidateCheck !== undefined) throw new Error("受保护计划不支持客户端候选")
+      // 即使两个字段类型和规则相同，改换投影来源也不能沿用原编译构建。
+      const id = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+      if (id !== this.#buildId) throw new Error("受保护计划与原构建标识不符")
+    }
     if (candidateCheck !== undefined) {
       this.#candidate = candidateIndex(data, candidateCheck, application.id, this.#operations, this.#models)
     }
@@ -496,6 +513,7 @@ export class ApiGraph {
   }
 
   traceSwitch(previous: ApiGraph, diff: unknown, changeIndex: number, evidence?: SwitchEvidence) {
+    if (this.#sensitive || previous.#sensitive) return { kind: "gap", reason: "sensitive-static-only" } as const
     const report = record(diff)
     if (report.previousBuildId !== previous.#buildId || report.buildId !== this.#buildId) {
       return { kind: "gap", reason: "build-mismatch" } as const
@@ -527,6 +545,7 @@ export class ApiGraph {
 
   // changeIndex 只在这一份编译器差异内有效。提议未证明核验、执行或恢复。
   traceMigration(previous: ApiGraph, diff: unknown, changeIndex: number, offset?: string, evidence?: MigrationEvidence) {
+    if (this.#sensitive || previous.#sensitive) return { kind: "gap", reason: "sensitive-static-only" } as const
     const report = record(diff)
     if (report.previousBuildId !== previous.#buildId || report.buildId !== this.#buildId) {
       return { kind: "gap", reason: "build-mismatch" } as const
@@ -684,6 +703,12 @@ export class ApiGraph {
         if ("verificationId" in root && this.#models.has(root.modelId)) verifications.add(text(root.verificationId))
       }
     }
+    // 旧轨迹、结构核验及采样都没有受保护存储与脱敏处理证据。
+    if (this.#sensitive) {
+      wanted.clear()
+      sampleIds.clear()
+      verifications.clear()
+    }
     const records = collectRecords("traceId", wanted, traces)
     const observations = collectRecords("sampleId", sampleIds, samples)
     for (const trace of records.values()) {
@@ -694,6 +719,8 @@ export class ApiGraph {
     const results = roots.map((root: ApiQuery["roots"][number]): ApiResult => {
       if (revision !== this.#revision) return { kind: "gap" as const, reason: "revision-mismatch" }
       if (buildId !== this.#buildId) return { kind: "gap" as const, reason: "build-mismatch" }
+      const staticOnly = { kind: "gap" as const, reason: "sensitive-static-only" }
+      if (this.#sensitive && "sampleId" in root) return staticOnly
       const stale = { kind: "gap" as const, reason: "stale-offset" }
       if ("modelId" in root) {
         const entry = this.#models.get(text(root.modelId))
@@ -706,7 +733,7 @@ export class ApiGraph {
         const items = member ? [member.field, member]
           : details?.items ?? entry.items
         const id = root.verificationId
-        const verified = id ? protection(buildId, targetDigest, id, checks.get(id), [entry],
+        const verified = this.#sensitive ? staticOnly : id ? protection(buildId, targetDigest, id, checks.get(id), [entry],
           { root, models: this.#models }, this.#deleteLocks)
           : { kind: "gap" as const, reason: "static-only" }
         const basis = [revision, buildId, "model", root.modelId, root.fieldId, id, targetDigest]
@@ -722,11 +749,11 @@ export class ApiGraph {
         const localSites = uses.filter(site => site.use.localName || site.use.localSource)
         const ordinary = system ? [] : uses.filter(({ use }) => !use.resultName && !use.localName && !use.localSource)
         const orderSites = ordinary.filter(site => site.use.role === "order")
-        const projectionSites = uses.filter(site => site.use.join?.projection)
+        const projectionSites = uses.filter(site => site.use.masked || site.use.join?.projection)
         const aggregateSites = ordinary.filter(site => site.use.role === "aggregate")
         const preconditionSites = ordinary.filter(site => isPrecondition(site.use))
         const inputSites = ordinary.filter(site => site.use.role !== "order" && site.use.role !== "aggregate" &&
-          !isPrecondition(site.use) && !site.use.join?.projection)
+          !isPrecondition(site.use) && !site.use.masked && !site.use.join?.projection)
         return { kind: "model" as const, origin: entry.origin,
           ...(!details && {
             writeSites: part.items.filter(item => "role" in item && item.role === "writeTarget"),
@@ -798,10 +825,11 @@ export class ApiGraph {
         if (!part) return stale
         return { ...sample, origin: entry.origin, nodes: part.items, protection: part.protection, ...part.next }
       }
-      const observed = root.traceId
+      const observed = this.#sensitive && root.traceId ? staticOnly : root.traceId
         ? execution(entry, buildId, records.get(root.traceId), root.inputPath)
         : { kind: "gap" as const, reason: "no-trace-requested" }
       const verify = (): Verification => {
+        if (this.#sensitive) return staticOnly
         if (observed.kind === "gap") return root.traceId ? observed : { kind: "gap" as const, reason: "static-only" }
         const { verificationStatus, verificationAllowed, verificationId, sqlCount } = observed
         if (verificationStatus === "notReached" || verificationStatus === "unavailable") {

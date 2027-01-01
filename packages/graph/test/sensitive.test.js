@@ -1,0 +1,102 @@
+import assert from "node:assert/strict"
+import { createHash, randomUUID } from "node:crypto"
+import { test } from "node:test"
+import { ApiGraph } from "../dist/index.js"
+
+const span = (start, end = start + 1) => ({ file: "schema.ts", start, end })
+function plan() {
+  const project = { id: randomUUID(), name: "project", version: "1", manifest: "package.json" }
+  const model = { id: randomUUID(), moduleId: project.id, name: "Row", table: "row", span: span(1) }
+  const field = (name, kind, site) => ({ id: randomUUID(), name, kind, column: name, span: site,
+    references: null, nullable: false, default: null })
+  const fields = [field("key", "primaryKey", span(2)),
+    ...["a", "b"].map((name, i) => ({
+      ...field(name, "text", span(10 + i * 10, 19 + i * 10)), nullable: !!i, maxLength: 32,
+      sensitive: { span: span(12 + i * 10) },
+    })),
+    ...["version", "createdAt", "updatedAt"].map((kind, i) => ({
+      ...field(kind, kind, model.span), id: model.id + "/" + kind, column: ["version", "created_at", "updated_at"][i],
+    }))]
+  const ref = (field, start) => ({ model: model.name, field, via: null, span: span(start) })
+  const action = { kind: "boundedQuery", model: model.name,
+    projection: ["a", "b"].map((name, i) => {
+      const start = 30 + i * 10
+      return { name: "alias" + i, field: ref(name, start + 3), span: span(start, start + 9),
+        masked: { mask: "phone", span: span(start + 1, start + 9), ruleSpan: span(start + 6) } }
+    }),
+    orderBy: [{ field: ref("key", 62), direction: "asc", span: span(60) }],
+    bound: { kind: "limit", limit: 1, span: span(64) }, result: "list", resultSpan: span(70), resultMaxItems: 1 }
+  const op = { id: randomUUID(), name: "read", moduleId: project.id, span: span(55), execute: span(66), action }
+  const data = { buildId: "", revision: "source", maxRequestBytes: 1024, operations: [op], models: [{ ...model, fields }],
+    assembly: { project, application: { id: randomUUID(), span: { ...span(1, 10), file: "src/main.ts" } }, sdkVersion: "1", sdkAbi: "1",
+      modules: [], imports: [], groups: [{ moduleId: project.id, name: "ops", span: span(4), selectedAt: { ...span(5), file: "src/main.ts" },
+        members: [{ id: op.id, name: op.name, span: span(6), declaration: op.span }] }] } }
+  data.buildId = createHash("sha256").update(JSON.stringify(data)).digest("hex")
+  return data
+}
+
+test("脱敏声明按原列、调用和规则反查，普通读取记录不能证明已处理", () => {
+  const data = plan()
+  const op = data.operations[0]
+  const graph = new ApiGraph(data)
+  const { revision, buildId } = data
+  const operationId = op.id
+  const raw = { traceId: "old", buildId, operationId, outcome: "read", resultCount: 1 }
+  const query = (...roots) => graph.query({ revision, buildId, roots }, [raw]).results
+  const [result] = query({ operationId, traceId: raw.traceId })
+  assert.equal(result.execution.reason, "sensitive-static-only")
+  assert.equal(result.protection.reason, "sensitive-static-only")
+  assert.throws(() => new ApiGraph(data, {}), /受保护计划不支持客户端候选/)
+  for (const [i, projection] of op.action.projection.entries()) {
+    const field = data.models[0].fields[i + 1]
+    const use = result.uses[i]
+    assert.equal(use.permission, "masked")
+    assert.equal(use.field.id, field.id)
+    assert.equal(use.field.nullable, field.nullable)
+    assert.equal(use.output, projection.name)
+    const [model] = query({ modelId: data.models[0].id, fieldId: field.id })
+    assert.deepEqual(model.projectionSites.map(site => site.use), [use])
+    assert.equal(model.inputSites, undefined)
+    for (const span of [field.sensitive.span, field.span, projection.field.span, projection.span,
+      projection.masked.span, projection.masked.ruleSpan]) {
+      assert.deepEqual(query({ span })[0].sites.filter(s => s.role === "use").map(s => s.use), [use])
+    }
+  }
+})
+
+test("拒绝错源、标记降级和不属于本次调用的规则位置", () => {
+  const reject = (edit, reason) => {
+    const data = plan()
+    edit(data.models[0].fields[1], data.operations[0].action.projection[0])
+    assert.throws(() => new ApiGraph(data), reason)
+  }
+  reject(f => delete f.sensitive, /受保护原列/)
+  reject(f => f.sensitive = null, /对象/)
+  reject(f => f.sensitive.span = span(22), /保护标记/)
+  reject((_, p) => delete p.masked, /受保护原列/)
+  reject((_, p) => p.masked = null, /对象/)
+  reject((_, p) => p.masked.mask = "unknown", /脱敏规则/)
+  reject((_, p) => p.masked.ruleSpan = p.field.span, /规则位置/)
+  reject((_, p) => p.masked.ruleSpan = span(46), /规则位置/)
+  reject((_, p) => p.field.field = "b", /构建标识/)
+})
+
+test("只投影主键也保留原模型的保护边界，拒绝借用结构核验和独立采样", () => {
+  const data = plan()
+  const { action, id: operationId } = data.operations[0]
+  const model = data.models[0]
+  action.projection = [{ name: "key", field: { ...action.orderBy[0].field, span: span(32) }, span: span(30, 33) }]
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  const graph = new ApiGraph(data)
+  const roots = [{ operationId }, { operationId, sampleId: "sample", verificationId: "prior" },
+    { modelId: model.id, fieldId: model.fields[1].id, verificationId: "prior" }]
+  function* unrelated() { assert.fail("静态计划不应读取普通核验或采样") }
+  const [op, sample, column] = graph.query({ revision: data.revision, buildId: data.buildId, roots },
+    [], unrelated(), unrelated()).results
+  assert.equal(op.uses[0].permission, "read")
+  assert.equal(op.execution.reason, "no-trace-requested")
+  assert.equal(sample.reason, "sensitive-static-only")
+  assert.equal(column.protection.reason, "sensitive-static-only")
+  assert.equal(column.projectionSites, undefined)
+  assert.deepEqual(column.fields[0].sensitive, model.fields[1].sensitive)
+})
