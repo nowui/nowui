@@ -124,8 +124,8 @@ test("接管在途或已就绪的原结果，撤销原票立即撤下已采纳�
   }
 })
 
-test("同一装配本地退出或原会话换代，同步停止未领首显及各自的已绘视图", async () => {
-  for (const change of ["logout", "renew"]) {
+test("本地退出、共享撤销或换代，同步停止未领首显并清空已绘视图", async () => {
+  for (const change of ["logout", "shared", "renew"]) {
     const local = new AbortController(), generation = new AbortController()
     const original = Object.freeze({ signal: generation.signal })
     const other = Object.freeze({ signal: new AbortController().signal })
@@ -135,16 +135,16 @@ test("同一装配本地退出或原会话换代，同步停止未领首显及�
     assert(waiting.keep(s.task))
     const host = {
       query: s.query, approved: () => true, report: assert.fail,
-      capture: (_, window, page, query) => Object.freeze({
-        window, page, query, signal: page.record, current: () => true,
+      capture: (node, window, page, query) => Object.freeze({
+        window, page, query, signal: node.signal ?? page.record, current: () => true,
         request: async () => "A"
       }),
       confirm: (_, token) => token, cover: (_, token) => token,
       adopt(node, token) { node.adopted++; return token },
       mask(node, token) { node.masked++; return token }
     }
-    function mount(scope) {
-      const node = { adopted: 0, masked: 0 }
+    function mount(scope, signal) {
+      const node = { adopted: 0, masked: 0, signal }
       const slot = scope.showHost("build", s.query, host)("build", node, (text, confirm) => {
         node.text = text
         if (confirm) node.confirm = confirm
@@ -153,15 +153,17 @@ test("同一装配本地退出或原会话换代，同步停止未领首显及�
       assert(slot.show())
       return { node, slot }
     }
-    const a = mount(reads), b = mount(reads)
+    // 共享退出时装配和读取由同一原信号撤销。
+    const shared = change === "shared" ? local.signal : undefined
+    const a = mount(reads, shared), b = mount(reads, shared)
     const c = mount(sessionReads(new AbortController().signal, other, () => other))
     await turn()
     a.node.confirm()
     await turn()
     assert.equal(a.node.adopted, 1)
     assert.equal(b.node.text, "A")
-    if (change === "logout") local.abort()
-    else { current = other; generation.abort() }
+    if (change === "renew") { current = other; generation.abort() }
+    else local.abort()
     assert(s.task.stop.signal.aborted)
     assert.equal(waiting.claim(s.query, s.scope, s.query.body, s.view), undefined)
     for (const { node, slot } of [a, b]) {

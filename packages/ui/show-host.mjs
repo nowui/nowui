@@ -110,7 +110,13 @@ export function showHost(buildId, query, host) {
     owners.set(owner, instance)
     return Object.freeze({
       show: () => !blocked && window.show(window.current(), instance),
-      hide: () => window.show(window.current(), undefined),
+      hide() {
+        const hidden = window.show(window.current(), undefined)
+        // 装配和读取同时撤销时，读取信号可能已中止但还没派发清理事件。
+        // 在模板仍挂载时复核并清空旧帧，不能等随后的 dispose。
+        if (hidden) reader.visible()
+        return hidden
+      },
       dispose() {
         window.stop()
         release()
