@@ -1,4 +1,5 @@
 import type { ClientFacts, ConsumerCall, ConsumerFacts, Declaration, SourceSpan } from "@nowui/compiler"
+import { requestSites, type RequestBinding } from "./requests.js"
 import { consumerCalls } from "./consumer.js"
 import { componentSite, type ComponentBinding } from "./components.js"
 import { catalogSites, type CatalogBinding } from "./localization.js"
@@ -19,6 +20,7 @@ type Context = {
 }
 export type ClientBinding = Context & (
   | { kind: "clientCall"; call: ConsumerCall }
+  | RequestBinding
   | StateBinding
   | PageBinding
   | ListBinding
@@ -185,11 +187,14 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
   // 仅定位本修订的直接调用。实际获准范围和文件内容仍由 ApiGraph 独立核实。
   if (consumer?.status === "checked" && consumer.revision === revision && consumer.installation?.files?.length) {
     check(consumer.installation.consumerProjectId === application.id)
+    const calls = new Map<string, ConsumerCall>()
     for (const call of consumerCalls(consumer.calls)) {
       check(owners.get(call.span.file) === application.id && permanentId.test(call.operationId))
+      calls.set(spanKey(call.span), call)
       const binding = Object.freeze({ ...context, kind: "clientCall" as const, call })
       for (const span of [call.span, call.requestSpan, call.operationSpan, call.inputSpan]) link(spanKey(span), binding)
     }
+    requestSites(client, selected, calls, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   }
   return sites
 }
