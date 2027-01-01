@@ -113,7 +113,7 @@ export function showSources(graph: SourceGraph, api: ApiGraph, files: Files,
 export function showGenerated(graph: SourceGraph, api: ApiGraph,
   files: Files & { host: ShowHost; sourceMap: Uint8Array; generated: ReadonlyMap<string, Uint8Array> },
   current: () => (Basis & { signal: AbortSignal; sourceMapSha256: string }) | undefined) {
-  return bindArtifact(current, (basis, signal, query: GeneratedQuery) => {
+  return bindArtifact(current, (basis, { signal }, query: GeneratedQuery) => {
     const { host, sourceMap, generated } = files
     check(host.signal === signal && hash(sourceMap) === basis.sourceMapSha256)
     const { client } = locate(graph, api, basis, files, host)
