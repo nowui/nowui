@@ -11,12 +11,14 @@ use nowui_ir::{
 use serde_json::{Map, Value as Json, value::RawValue};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(PartialEq, Eq)]
 pub struct Row<'a> {
     pub number: u32,
     pub item: Item,
     pub cells: &'a [Cell<'a>],
 }
 
+#[derive(PartialEq, Eq)]
 pub struct Sheet<'a> {
     pub source: SheetSource<'a>,
     pub layer: Layer,

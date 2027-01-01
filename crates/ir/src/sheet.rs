@@ -11,7 +11,7 @@ pub struct SheetSource<'a> {
 }
 
 /// 每张表的绝对行列上限（从 1 计），以及含表头在内的实格数和解码原文字节预算。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub max_row: u32,
     pub max_column: u32,
@@ -32,6 +32,7 @@ pub enum Item {
     Child(u32, u32),
 }
 
+#[derive(PartialEq, Eq)]
 pub struct ColumnMap<'a> {
     pub header: &'a str,
     /// 完整请求路径，含父数组及适用的子数组。
@@ -40,7 +41,7 @@ pub struct ColumnMap<'a> {
     pub kind: FieldKind,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Value<'a> {
     Inline(&'a str),
     Shared(&'a str),
@@ -66,6 +67,7 @@ impl Value<'_> {
     }
 }
 
+#[derive(PartialEq, Eq)]
 pub struct Cell<'a> {
     pub column: u32,
     pub value: Value<'a>,

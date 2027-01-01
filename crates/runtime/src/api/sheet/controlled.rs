@@ -21,43 +21,6 @@ pub struct PreviewApproval<'a> {
     pub batch: &'a Batch<'a>,
 }
 
-fn same_cells(a: &[Cell<'_>], b: &[Cell<'_>]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            x.column == y.column
-                && match (x.value, y.value) {
-                    (Value::Inline(x), Value::Inline(y))
-                    | (Value::Shared(x), Value::Shared(y))
-                    | (Value::Number(x), Value::Number(y)) => x == y,
-                    (Value::Boolean(x), Value::Boolean(y)) => x == y,
-                    (Value::Formula, Value::Formula) | (Value::Unsupported, Value::Unsupported) => {
-                        true
-                    }
-                    _ => false,
-                }
-        })
-}
-
-fn same_sheet(a: &Sheet<'_>, b: &Sheet<'_>) -> bool {
-    a.source == b.source
-        && a.layer == b.layer
-        && a.header_row == b.header_row
-        && a.limits.max_row == b.limits.max_row
-        && a.limits.max_column == b.limits.max_column
-        && a.limits.cells == b.limits.cells
-        && a.limits.bytes == b.limits.bytes
-        && same_cells(a.headers, b.headers)
-        && a.mapping.len() == b.mapping.len()
-        && a.mapping.iter().zip(b.mapping).all(|(x, y)| {
-            x.header == y.header && x.path == y.path && x.field_id == y.field_id && x.kind == y.kind
-        })
-        && a.rows.len() == b.rows.len()
-        && a.rows
-            .iter()
-            .zip(b.rows)
-            .all(|(x, y)| x.number == y.number && x.item == y.item && same_cells(x.cells, y.cells))
-}
-
 impl PreviewApproval<'_> {
     fn permits(&self, build: &str, application: &str, operation: &str, actual: &Batch<'_>) -> bool {
         let b = self.batch;
@@ -78,7 +41,7 @@ impl PreviewApproval<'_> {
             && b.sheets.iter().zip(actual.sheets).all(|(x, y)| {
                 x.source.file_revision == b.file_revision
                     && x.source.mapping_revision == b.mapping_revision
-                    && same_sheet(x, y)
+                    && x == y
             })
     }
 }
@@ -123,15 +86,13 @@ mod tests {
             column: 2,
             value: Value::Inline("0"),
         }];
-        assert!(same_cells(&original, &original));
-        assert!(!same_cells(&original, &[]));
-        assert!(!same_cells(
-            &original,
-            &[Cell {
-                column: 3,
-                ..original[0]
-            }]
-        ));
+        assert!(
+            original
+                != [Cell {
+                    column: 3,
+                    ..original[0]
+                }]
+        );
         for value in [
             Value::Shared("0"),
             Value::Inline(""),
@@ -139,7 +100,7 @@ mod tests {
             Value::Boolean(false),
             Value::Formula,
         ] {
-            assert!(!same_cells(&original, &[Cell { column: 2, value }]));
+            assert!(original != [Cell { column: 2, value }]);
         }
     }
 
