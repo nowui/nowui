@@ -10,8 +10,8 @@ import { compilerVersion } from "./version.js"
 async function validate(input: string): Promise<Diagnostic[]> {
   const response = await new Promise<string>((resolve, reject) => {
     const child = execFile("nowui-compiler", ["check", compilerVersion], { timeout: 30_000, maxBuffer: 256 * 1024 },
-      (error, stdout, stderr) => {
-        if (error) reject(new Error(`Rust 语义检查未完成，请核对工具目录与版本。${stderr || error.message}`))
+      (error, stdout) => {
+        if (error) reject(new Error("Rust 语义检查未完成，请核对工具目录与版本。"))
         else resolve(stdout)
       })
     child.stdin!.on("error", reject).end(input)

@@ -170,22 +170,39 @@ impl input::Parameter {
     }
 }
 
+fn validate(input: &input::Input) -> Result<ApiPlan> {
+    assembly::validate(input).map_err(|mut error| {
+        let protected = input.modules.iter().any(|module| {
+            module
+                .models
+                .iter()
+                .flat_map(|m| &m.fields)
+                .any(|f| f.sensitive.is_some())
+                || module
+                    .contracts
+                    .iter()
+                    .flat_map(|c| &c.fields)
+                    .any(|f| matches!(f.computed, Some(input::Computed::Masked { .. })))
+        });
+        if protected {
+            error.omit_details();
+        }
+        error
+    })
+}
+
 /// 编辑器交付的草稿也沿用正式编译的语义检查，只返回诊断。
 pub fn check(source: &[u8]) -> std::result::Result<Vec<Diagnostic>, String> {
     let input: input::Input =
-        serde_json::from_slice(source).map_err(|e| format!("前端数据无效：{e}"))?;
-    Ok(assembly::validate(&input)
-        .err()
-        .map(|d| *d)
-        .into_iter()
-        .collect())
+        serde_json::from_slice(source).map_err(|_| "前端数据无效".to_owned())?;
+    Ok(validate(&input).err().map(|d| *d).into_iter().collect())
 }
 
 /// 接收同版 TypeScript 前端的声明事实。校验失败不产生可执行计划。
 pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, Failure> {
     let input: input::Input =
-        serde_json::from_slice(source).map_err(|e| Failure::tool(format!("前端数据无效：{e}")))?;
-    let mut plan = assembly::validate(&input).map_err(|diagnostic| {
+        serde_json::from_slice(source).map_err(|_| Failure::tool("前端数据无效"))?;
+    let mut plan = validate(&input).map_err(|diagnostic| {
         let lines = diagnostic
             .span
             .as_ref()

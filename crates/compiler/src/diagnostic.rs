@@ -1,5 +1,6 @@
 use nowui_ir::SourceSpan;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +22,8 @@ pub struct Diagnostic {
     pub severity: String,
     pub span: Option<SourceSpan>,
     pub message: String,
+    #[serde(skip)]
+    includes_detail: bool,
     pub suggestion: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related: Vec<Diagnostic>,
@@ -36,9 +39,19 @@ impl Diagnostic {
             severity: "error".into(),
             span: None,
             message: message.into(),
+            includes_detail: false,
             suggestion: suggestion.into(),
             related: vec![],
             point: None,
+        }
+    }
+
+    pub(crate) fn omit_details(&mut self) {
+        if self.includes_detail {
+            self.message = "此处的声明与实际用途不一致，已省略原始内容。".into();
+        }
+        for item in &mut self.related {
+            item.omit_details();
         }
     }
 
@@ -48,12 +61,15 @@ impl Diagnostic {
     }
 }
 
-pub(crate) fn error(span: &SourceSpan, message: impl Into<String>) -> Box<Diagnostic> {
+pub(crate) fn error(span: &SourceSpan, message: impl Into<Cow<'static, str>>) -> Box<Diagnostic> {
+    let message = message.into();
+    let includes_detail = matches!(message, Cow::Owned(_));
     let mut diagnostic = Diagnostic::new(
         "NUI2001",
         message,
         "对照标记位置的合同声明与实际用途修改，再重新编译。",
     );
+    diagnostic.includes_detail = includes_detail;
     diagnostic.span = Some(span.clone());
     Box::new(diagnostic)
 }
@@ -133,5 +149,31 @@ impl Failure {
         if self.truncated {
             eprintln!("另有 {} 条诊断未显示", self.omitted);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_diagnostics_retain_static_reasons_and_nested_locations() {
+        let span = SourceSpan {
+            file: "source.ts".into(),
+            start: 4,
+            end: 9,
+        };
+        let mut root = error(&span, "声明不匹配");
+        let mut detail = error(&span, format!("未知声明 {}", "SYNTHETIC"));
+        detail.related.push(*error(&span, "SYNTHETIC".to_owned()));
+        root.related.push(*detail);
+        root.omit_details();
+        assert_eq!(root.message, "声明不匹配");
+        let nested = &root.related[0].related[0];
+        assert_eq!(nested.span.as_ref(), Some(&span));
+        assert_eq!(nested.code, "NUI2001");
+        let json = serde_json::to_string(&root).unwrap();
+        assert!(!json.contains("SYNTHETIC"));
+        assert!(!json.contains("includes_detail"));
     }
 }

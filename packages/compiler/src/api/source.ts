@@ -17,7 +17,7 @@ export class ApiError extends Error {
   readonly diagnostic: Diagnostic
 
   constructor(span: SourceSpan, message: string, suggestion = "按照 SDK 的公开写法修改标记处的声明或表达式。",
-    related?: Diagnostic[]) {
+    related?: readonly Diagnostic[]) {
     super(message)
     this.diagnostic = { code: "NUI1001", severity: "error", span, message, suggestion, ...(related && { related }) }
   }

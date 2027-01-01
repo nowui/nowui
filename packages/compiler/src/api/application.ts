@@ -2,6 +2,7 @@ import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
 import type { SourceSpan } from "../facts.js"
 import { Bindings, type Declaration } from "./bindings.js"
+import { protectedUse, withoutDetails } from "./diagnostic-context.js"
 import { readClass, readLink } from "./declarations.js"
 import { readLock } from "./locks.js"
 import { readOperation } from "./operations.js"
@@ -108,7 +109,18 @@ async function moduleInput(bindings: Bindings, declarations: Declaration[], sele
 
 export async function readApplication(project: Project, root: string, entry: string) {
   const bindings = new Bindings(project, root)
-  const { scopes, application, assembly, lineStarts, revision } = await bindings.read(entry)
+  const input = await bindings.read(entry)
+  try {
+    return await assemble(bindings, input)
+  } catch (error) {
+    if (!(error instanceof ApiError) || !protectedUse(bindings)) throw error
+    const { span, message, suggestion, related } = withoutDetails(error.diagnostic)
+    throw new ApiError(span!, message, suggestion, related)
+  }
+}
+
+async function assemble(bindings: Bindings, input: Awaited<ReturnType<Bindings["read"]>>) {
+  const { scopes, application, assembly, lineStarts, revision } = input
   const selected = selection(new Reader(bindings), application)
   const modules = []
   const groups = []

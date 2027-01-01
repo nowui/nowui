@@ -3,6 +3,7 @@ import { resolve } from "node:path"
 import { API, type Program } from "typescript/async"
 import { readDiagnostics, type Diagnostic } from "../diagnostics.js"
 import { createProject, projectPaths } from "../project.js"
+import { safeTypeDiagnostics } from "./diagnostic-context.js"
 import { readApplication } from "./application.js"
 import { ApiError, ConfigurationError } from "./source.js"
 import { compilerVersion } from "./version.js"
@@ -27,10 +28,10 @@ async function readInput(tsconfig: string, file: string) {
   try {
     paths = projectPaths(tsconfig, file)
     for (const path of [paths.config, paths.entry]) {
-      if (!(await stat(path)).isFile()) throw new Error(`不是普通文件：${path}`)
+      if (!(await stat(path)).isFile()) throw new Error()
     }
-  } catch (error) {
-    throw new ConfigurationError(String(error))
+  } catch {
+    throw new ConfigurationError("无法读取工程配置或相对入口文件。")
   }
 
   const { root, config, entry } = paths
@@ -41,7 +42,8 @@ async function readInput(tsconfig: string, file: string) {
   const errors = (await readDiagnostics(root, project.program)).filter(item => item.severity === "error")
   if (errors.length) {
     const configuration = errors.some(item => !item.span || item.span.file.endsWith(".json"))
-    return await report(configuration ? "configuration" : "source", errors, root, project.program)
+    const safe = await safeTypeDiagnostics(project, root, entry, errors)
+    return await report(configuration ? "configuration" : "source", safe, root, project.program)
   }
 
   try {
@@ -62,7 +64,7 @@ try {
   const config = error instanceof ConfigurationError
   const failure = await report(config ? "configuration" : "tool", [{
     code: config ? "NUI9002" : "NUI9001", severity: "error", span: null,
-    message: error instanceof Error ? error.message : String(error),
+    message: config ? error.message : "无法完成 TypeScript 前端检查。",
     suggestion: config ? "检查工程清单、配置文件和相对入口。" : "检查同版 Node、TypeScript 和编译器的安装及执行权限。",
   }], "")
   process.stdout.write(JSON.stringify(failure))
