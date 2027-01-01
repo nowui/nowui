@@ -3,15 +3,16 @@ import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, moduleFile, rootAccess, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { authentication, type Authentication } from "./authentication.js"
-import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
+import { original, receiptReader, type ReceiptAuthority, type ReceiptInstallation } from "./receipt-candidate.js"
+import { candidateIndex, projectCandidate, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { checkCollectionCapacities } from "./collection.js"
 import { saveConsumers } from "./collection-save.js"
 import { checkBatchSites, isPrecondition, type VariantBranch } from "./command.js"
-import { bindView, consumerIndex, type AuthorizeView, type ConsumerEvidence, type ConsumerPage,
+import { bindView, checkInstallation, consumerIndex, type AuthorizeView, type ConsumerEvidence, type ConsumerPage,
   type VerifiedViews, type ViewPurpose } from "./consumer.js"
 import { currencyProjections, currencyUpdates, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
 import { deleteLockScope } from "./delete-lock.js"
-import { count, list, location, permanentId, record, text } from "./evidence.js"
+import { count, list, location, only, permanentId, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import { groupSet, type KeyGroup } from "./keys.js"
@@ -575,6 +576,31 @@ export class ApiGraph {
     if (consumer !== undefined) {
       if (!this.#candidate) throw new Error("关联消费源码需要同版候选核对记录")
       this.#consumer = consumerIndex(consumer, this.#buildId, this.#candidate, this.#operations, this.#views)
+    }
+  }
+
+  /** 受信宿主核对原件与可选的安装材料，仅用于逐项反查，不能用于调用或工具授权。 */
+  static bindReceiptCandidate(plan: string, scope: string, candidate: string, authority: ReceiptAuthority,
+    installation?: ReceiptInstallation) {
+    try {
+      const data = original(plan)
+      const approval = original(scope)
+      const contract = original(candidate)
+      const keys = ["providerApplicationId", "consumerProjectId", "target", "buildId", "operations"]
+      only(approval, keys)
+      only(contract, [...keys, "candidateId", "formatVersion", "maxRequestBytes", "maxResponseBytes"])
+      if (createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex") !== data.buildId) return
+      const graph = new ApiGraph(data)
+      if (graph.#sensitive || graph.#hasAccessExceptions) return
+      const projected = projectCandidate(data, approval, contract, graph.#assembly.context.application.id,
+        graph.#operations, graph.#models, true)
+      return receiptReader(projected, graph.#buildId, graph.#operations, authority, installation, consumer => {
+        const result = checkInstallation(consumer, graph.#buildId, projected, graph.#operations)
+        return result.kind === "installation" && result.checked.kind === "matched"
+      })
+    } catch {
+      // 不向调用方转交宿主异常或原件内容。
+      return
     }
   }
 

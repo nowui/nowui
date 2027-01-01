@@ -118,7 +118,7 @@ function checkPartialRead(entry: ReturnType<typeof operation>, models: Models) {
 }
 
 function link(entry: ReturnType<typeof operation>, approved: Record<string, unknown>, contract: Record<string, unknown>,
-  models: Models) {
+  models: Models, receipt: boolean) {
   const command = contract.kind === "command"
   if (entry.bounded && "group" in entry.bounded.bound) throw new Error("按唯一组合读取暂不支持候选")
   if ("aggregate" in entry && entry.aggregate?.sum.nullable) throw new Error("可空合计暂不支持客户端候选")
@@ -139,7 +139,7 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
   }
   const input = record(contract.input)
   const output = record(contract.output)
-  const write = command ? commandInputs(entry, contract, approved) : undefined
+  const write = command ? commandInputs(entry, contract, approved, receipt) : undefined
   const group = grouped ? groupedSources(entry, input, output) : undefined
   const totals = entry.origin.kind === "aggregateQuery" ? aggregateSources(entry, input, output) : undefined
   const filters = new Map(entry.uses.filter(u => u.role === "filter" && u.input).map(u => [u.input!.name, u]))
@@ -260,7 +260,7 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
       throw new Error("候选的公开路径无法关联同版计划")
     })
   }
-  const kind = command ? { kind: "command" as const, recovery: null } : { kind: "query" as const }
+  const kind = command ? { kind: "command" as const, recovery: receipt ? "receipt" as const : null } : { kind: "query" as const }
   return {
     contract: structuredClone({ ...kind, input, output, errors: errors.map(text) }),
     input: paths(approved.input, inputSites),
@@ -281,6 +281,15 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
     check.evidenceId !== digest([plan, scope, candidate])) {
     throw new Error("候选核对未完成或证据已变化")
   }
+  return { ...projectCandidate(plan, scope, candidate, applicationId, operations, models, false),
+    evidenceId: text(check.evidenceId) }
+}
+
+// 两种入口共用逐项来源和范围核对。只有受信宿主入口能继续核实回执依赖。
+export function projectCandidate(plan: Record<string, unknown>, scope: Record<string, unknown>,
+  candidate: Record<string, unknown>, applicationId: string,
+  operations: ReadonlyMap<string, ReturnType<typeof operation>>, models: Models, receipts: boolean) {
+  if (candidate.formatVersion !== 1) throw new Error("候选格式不符")
   const identity = {
     candidateId: text(candidate.candidateId), consumerProjectId: text(candidate.consumerProjectId),
     target: text(candidate.target), providerApplicationId: text(candidate.providerApplicationId),
@@ -301,6 +310,7 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
   const links = new Map<string, ReturnType<typeof link>>()
   for (const raw of list(candidate.operations)) {
     const contract = record(raw)
+    if (receipts && contract.kind === "query") only(contract, ["operationId", "name", "kind", "input", "output", "errors"])
     const id = text(contract.operationId)
     const entry = operations.get(id)
     const selection = approved.get(id)
@@ -316,7 +326,7 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
       !["boundedQuery", "query", "groupedQuery", "aggregateQuery"].includes(entry.origin.kind)) {
       throw new Error("候选无法关联获准的根查询")
     }
-    links.set(id, link(entry, selection, contract, models))
+    links.set(id, link(entry, selection, contract, models, receipts && contract.recovery === "receipt"))
     approved.delete(id)
   }
   if (approved.size || !links.size) throw new Error("候选操作与批准清单不一致")
@@ -325,5 +335,5 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
   const limits = maxRequestBytes === 256 * 1024 && maxResponseBytes === 256 * 1024 &&
     createHash("sha256").update(JSON.stringify({ ...candidate, candidateId: "" })).digest("hex") === identity.candidateId
     ? { maxRequestBytes, maxResponseBytes } : undefined
-  return { identity, links, evidenceId: text(check.evidenceId), limits }
+  return { identity, links, limits }
 }

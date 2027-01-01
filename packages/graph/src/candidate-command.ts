@@ -49,12 +49,19 @@ export function branchesByName(raw: unknown, size: number) {
 }
 
 /** 只核对根命令的公开合同。读回再用一次主键，不新增请求字段或写入权。 */
-export function commandInputs(entry: Operation, contract: Record<string, unknown>, approved: Record<string, unknown>) {
+export function commandInputs(entry: Operation, contract: Record<string, unknown>, approved: Record<string, unknown>,
+  receipt: boolean) {
   const { batch, result, variant } = entry
   if (entry.lock) throw new Error("带锁删除暂不支持客户端候选")
   if (entry.uses.some(isPrecondition)) throw new Error("带前置条件的更新暂不支持客户端候选")
   only(contract, ["operationId", "name", "kind", "recovery", "input", "output", "errors"])
-  if (contract.recovery !== null || entry.origin.kind === "command" && batch?.recovery !== null) {
+  if (receipt) {
+    if (entry.origin.kind !== "command" || batch?.recovery !== "receipt" || result || "serviceCalls" in entry ||
+      entry.origin.moduleId !== entry.origin.model.moduleId ||
+      entry.uses.some(use => use.role === "write" && (use.field.kind === "currency" || use.field.decimal?.currency))) {
+      throw new Error("回执候选仅支持根模块无输出且不含币种的直接更新")
+    }
+  } else if (contract.recovery !== null || entry.origin.kind === "command" && batch?.recovery !== null) {
     throw new Error("命令候选必须明确不声明回执")
   }
   if (entry.origin.kind !== "command" && "serviceCalls" in entry) {
