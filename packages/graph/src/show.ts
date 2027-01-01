@@ -10,7 +10,7 @@ import { list, location, only, record, text } from "./evidence.js"
 type Basis = Omit<SourceBasis, "sourceMapSha256"> & {
   target: "web" | "app"
   providerRevision: string
-  installation: NonNullable<ConsumerFacts["installation"]>
+  installation: Required<NonNullable<ConsumerFacts["installation"]>>
 }
 
 function check(ok: unknown): asserts ok {
@@ -28,6 +28,17 @@ type ShowHost = {
   show: Uint8Array
   columns?: Uint8Array
 }
+
+export type ShowFiles = Files & {
+  host: ShowHost
+  sourceMap: Uint8Array
+  generated: ReadonlyMap<string, Uint8Array>
+}
+export type CurrentShow = () => (Basis & {
+  signal: AbortSignal
+  sourceMapSha256: string
+  operationId: string
+}) | undefined
 
 // 两类首显共用直接请求、页面、操作与安装依据。仅受信原件保留导入及 await 的位置。
 function querySource(artifact: ReturnType<typeof clientInput>, api: ApiGraph, basis: Basis,
@@ -119,19 +130,20 @@ export function showSources(graph: SourceGraph, api: ApiGraph, files: Files,
 }
 
 // 同一端构建可以有不同模板。独立核本次映射和宿主原件，列表另核列约束。
-export function showGenerated(graph: SourceGraph, api: ApiGraph,
-  files: Files & { host: ShowHost; sourceMap: Uint8Array; generated: ReadonlyMap<string, Uint8Array> },
-  current: () => (Basis & { signal: AbortSignal; sourceMapSha256: string; operationId?: string }) | undefined) {
-  return bindArtifact(current, (basis, { signal }, query: GeneratedQuery) => {
-    const { host, sourceMap, generated } = files
-    check(host.signal === signal && hash(sourceMap) === basis.sourceMapSha256)
+export function showGenerated(graph: SourceGraph, api: ApiGraph, files: ShowFiles, current: CurrentShow) {
+  return bindArtifact(current, (basis, guard, query: GeneratedQuery) => {
+    const { host } = files
+    const target = basis.target === "web" ? "browser" : "wechat"
+    check(host.signal === guard.signal && host.operationId === text(basis.operationId) &&
+      host.clientBuild === basis.buildId && host.target === target && guard.active())
+    const { sourceMap, generated } = files
+    check(hash(sourceMap) === basis.sourceMapSha256)
     const artifact = clientInput(graph, basis, files)
     const rows = artifact.body.showList !== undefined
     const show = record(rows ? artifact.body.showList : artifact.body.show), request = record(show.query)
     // 从宿主持有的紧凑原件重算整份候选身份，后续还须命中已核安装。
     const candidate = read(host.candidate)
-    check(host.target === (basis.target === "web" ? "browser" : "wechat") && host.clientBuild === basis.buildId &&
-      host.operationId === request.operationId && Buffer.compare(host.frontend, files.input) === 0 &&
+    check(basis.operationId === request.operationId && Buffer.compare(host.frontend, files.input) === 0 &&
       Buffer.compare(host.show, Buffer.from(JSON.stringify(show))) === 0 &&
       candidate.candidateId === request.candidateId &&
       hash(JSON.stringify({ ...candidate, candidateId: "" })) === candidate.candidateId)
@@ -161,7 +173,7 @@ export function showGenerated(graph: SourceGraph, api: ApiGraph,
       paths.set("pages/home/index.wxml", [display])
       for (const path of ["app.js", "app.json", "app.wxss", "pages/home/index.json"]) paths.set(path, [])
     }
-    return matchGenerated({ target: host.target, buildId: basis.buildId }, read(sourceMap), generated,
+    return matchGenerated({ target, buildId: basis.buildId }, read(sourceMap), generated,
       { sites: [...paths.values()].flat(), files: paths, layout: false, complete: true }, query)
   })
 }
@@ -173,7 +185,7 @@ export function showListSources(graph: SourceGraph, api: ApiGraph, files: Files,
 }
 
 function locateList(artifact: ReturnType<typeof clientInput>, api: ApiGraph,
-  basis: Basis & { operationId?: string }, columns?: Uint8Array) {
+  basis: Basis & { operationId: string }, columns?: Uint8Array) {
   check(basis.target === "web")
   const { page, plan, body, bindings } = artifact
   check(record(artifact.origin.application).id === basis.installation.consumerProjectId)
