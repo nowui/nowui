@@ -4,19 +4,37 @@ import { check, location } from "./api/source.js"
 import type { Element } from "./components.js"
 import type { SourceSpan, TreeSite } from "./facts.js"
 import { checkRowParameter, collectionSource, listInput, literalKey } from "./lists.js"
-import { isArrayMember, memberName } from "./symbols.js"
+import { isArrayMember, memberName, ungroup } from "./symbols.js"
 
-type References = ReadonlyMap<Binding, readonly ts.Node[]>
+interface Uses {
+  references: ReadonlyMap<Binding, readonly ts.Node[]>
+  iterations: ReadonlySet<ts.Node>
+}
 const writes = new Set(["copyWithin", "fill", "pop", "push", "reverse", "shift", "sort", "splice", "unshift"])
+type Pending = Map<ts.Identifier, "array" | "item">
+
+// 只进入已在标准库核实的数组回调。reduce 的首参是累积值，行和原数组各后移一位。
+function followCallback(pending: Pending, method: string, argument: ts.Expression) {
+  const fn = ungroup(argument)
+  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) return
+  const index = method === "reduce" || method === "reduceRight" ? 1 : 0
+  const row = fn.parameters[index]?.name
+  const rows = fn.parameters[index + 2]?.name
+  if (row && ts.isIdentifier(row)) pending.set(row, "item")
+  if (rows && ts.isIdentifier(rows)) pending.set(rows, "array")
+}
 
 // const 只固定绑定。沿同一数组、直接下标和选中的子数组检查原位改写，忽略其他字段。
-async function checkFixed(project: Project, references: References, source: ts.Identifier, key: string, children: string) {
-  const pending = new Map<ts.Identifier, "array" | "item">([[source, "array"]])
+async function checkFixed(project: Project, { references, iterations }: Uses, source: ts.Expression,
+  parameter: ts.Identifier, key: string, children: string) {
+  const pending: Pending = new Map([[parameter, "item"]])
+  if (ts.isIdentifier(source)) pending.set(source, "array")
   for (const [binding, origin] of pending) {
     const symbol = await project.checker.getSymbolAtLocation(binding)
     check(symbol, binding, "无法核实树节点绑定")
-    for (const use of references.get(symbol) ?? []) {
+    uses: for (const use of references.get(symbol) ?? []) {
       let role: "array" | "item" | "value" = origin
+      let member = false
       for (let node = use; ; node = node.parent) {
         const parent = node.parent
         if (ts.isParenthesizedExpression(parent) || ts.isNonNullExpression(parent) ||
@@ -24,17 +42,28 @@ async function checkFixed(project: Project, references: References, source: ts.I
         const write = ts.isBinaryExpression(parent) && parent.left === node && ts.isAssignmentOperator(parent.operatorToken.kind) ||
           ts.isDeleteExpression(parent) || ts.isPostfixUnaryExpression(parent) || ts.isPrefixUnaryExpression(parent) &&
           (parent.operator === ts.SyntaxKind.PlusPlusToken || parent.operator === ts.SyntaxKind.MinusMinusToken)
+        // 重绑局部变量没有改动原数组，不能再沿新值认定它属于本树。
+        if (write && !member) break uses
         check(!write, parent, "固定树的行键和层级不能改写")
         if (role === "value") break
-        if (ts.isVariableDeclaration(parent) && parent.initializer === node && ts.isIdentifier(parent.name) &&
-          ts.isVariableDeclarationList(parent.parent) && parent.parent.flags & ts.NodeFlags.Const)
+        if (ts.isVariableDeclaration(parent) && parent.initializer === node && ts.isIdentifier(parent.name))
           pending.set(parent.name, role)
+        if (role === "array" && ts.isForOfStatement(parent) && parent.expression === node &&
+          ts.isVariableDeclarationList(parent.initializer)) {
+          const row = parent.initializer.declarations[0]?.name
+          if (row && ts.isIdentifier(row)) pending.set(row, "item")
+        }
         if (!(ts.isElementAccessExpression(parent) || ts.isPropertyAccessExpression(parent)) || parent.expression !== node) break
+        member = true
         const name = memberName(parent)
-        if (role === "array" && name && writes.has(name.text) &&
-          ts.isCallExpression(parent.parent) && parent.parent.expression === parent) {
-          const method = await project.checker.getSymbolAtLocation(name)
-          check(!method || !await isArrayMember(project, method), parent.parent, "固定树的原数组不能改写")
+        const call = parent.parent
+        if (role === "array" && name && ts.isCallExpression(call) && call.expression === parent) {
+          if (writes.has(name.text)) {
+            const method = await project.checker.getSymbolAtLocation(name)
+            check(!method || !await isArrayMember(project, method), call, "固定树的原数组不能改写")
+          } else if (iterations.has(parent) && call.arguments[0]) {
+            followCallback(pending, name.text, call.arguments[0])
+          }
           break
         }
         if (role === "array") role = name?.text === "length" ? "value" : "item"
@@ -85,7 +114,7 @@ function treeNodes(array: ts.ArrayLiteralExpression, key: string, children: stri
   return nodes
 }
 
-export async function checkTrees(project: Project, target: "web" | "app", elements: readonly Element[], references: References) {
+export async function checkTrees(project: Project, target: "web" | "app", elements: readonly Element[], uses: Uses) {
   const trees: TreeSite[] = []
   for (const element of elements) {
     check(target === "web", element, "Tree 仅支持 Web")
@@ -105,7 +134,7 @@ export async function checkTrees(project: Project, target: "web" | "app", elemen
       children, "子数组须包含本集合的同类行")
     await checkRowParameter(project, parameter, [[key, id], [children, branch.declaration]])
     const nodes = treeNodes(array, key.text, children.text)
-    if (ts.isIdentifier(source)) await checkFixed(project, references, source, key.text, children.text)
+    await checkFixed(project, uses, source, parameter, key.text, children.text)
     const declarations = ts.isPropertySignatureDeclaration(id) ? [location(id.name)] :
       nodes.filter(n => !n.parentKeySpan).map(n => n.keyFieldSpan)
     check(declarations.length, key, "无法核实树节点的行键声明")

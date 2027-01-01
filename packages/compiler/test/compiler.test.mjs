@@ -226,22 +226,37 @@ test("固定树按所选数组定位直接父项，跨层判重并拒绝改写�
     declare function Tree(p: {items: R[], rowKey: string, childrenKey: string, accessibilityLabel: string, children: (r: R) => unknown}): unknown
     const rows: R[] = [{ k: "X", a: [{ k: "Y", a: [], b: [] }], b: [{ k: "\\u0058", a: [], b: [] }] }]
     const visible = rows
+    for (const row of visible) row.b.reverse()
+    visible.forEach(row => row.a.length)
+    let copy = visible
+    copy = []
+    copy.reverse()
     const tree = <Tree items={visible} rowKey="k" childrenKey="a" accessibilityLabel="A">{r => r.k}</Tree>
     const duplicate = <Tree items={rows} rowKey="k" childrenKey="b" accessibilityLabel="B">{r => r.k}</Tree>
     const mutable: R[] = [{ k: "Z", a: [], b: [] }]
     const branch = mutable[0]!.a
     branch.push(mutable[0]!)
     const changed = <Tree items={mutable} rowKey="k" childrenKey="a" accessibilityLabel="C">{r => r.k}</Tree>
+    const first: R[] = [{ k: "1", a: [], b: [] }]
+    const second: R[] = [{ k: "2", a: [], b: [] }]
+    const third: R[] = [{ k: "3", a: [], b: [] }]
+    for (const item of first) item.k = "0"
+    second.forEach(r => r.a.pop())
+    let same = third
+    same[0]!.k = "0"
+    const loop = <Tree items={first} rowKey="k" childrenKey="a" accessibilityLabel="D">{r => r.k}</Tree>
+    const callback = <Tree items={second} rowKey="k" childrenKey="a" accessibilityLabel="E">{r => r.k}</Tree>
+    const alias = <Tree items={third} rowKey="k" childrenKey="a" accessibilityLabel="F">{r => r.k}</Tree>
   `
   await using api = new API({ cwd: root, runExternalCode: false })
   const { snapshot, id } = await createProject(api, config, entry, createFileSystemLayer([[entry, source]]))
   const project = snapshot.getProject(id)
   const file = await project.program.getSourceFile(entry)
   paths.set(file, "tree.tsx")
-  const { references } = await checkClientCalls(project, "", [file])
+  const uses = await checkClientCalls(project, "", [file])
   const check = name => {
     const variable = file.statements.find(s => s.declarationList?.declarations[0].name.text === name)
-    return checkTrees(project, "web", [variable.declarationList.declarations[0].initializer], references)
+    return checkTrees(project, "web", [variable.declarationList.declarations[0].initializer], uses)
   }
   const [tree] = await check("tree")
   assert.deepEqual(tree.nodes.map(n => n.keySpan.start), [source.indexOf('"X"'), source.indexOf('"Y"')])
@@ -251,7 +266,8 @@ test("固定树按所选数组定位直接父项，跨层判重并拒绝改写�
   assert.equal(tree.aliases[0].declaration.start, source.indexOf("visible"))
   await assert.rejects(check("duplicate"), ({ diagnostic }) =>
     diagnostic.span.start === source.indexOf('"\\u0058"') && diagnostic.related[0].span.start === source.indexOf('"X"'))
-  await assert.rejects(check("changed"), ({ diagnostic }) => diagnostic.span.start === source.indexOf("branch.push"))
+  for (const [name, write] of [["changed", "branch.push"], ["loop", "item.k ="], ["callback", "r.a.pop()"], ["alias", "same[0]"]])
+    await assert.rejects(check(name), ({ diagnostic }) => diagnostic.span.start === source.indexOf(write))
 })
 
 test("计数步进和数组长度按实际绑定判定，括号不改变遍历来源", async () => {

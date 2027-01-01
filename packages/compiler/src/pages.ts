@@ -189,8 +189,8 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
           check((await target.valueDeclaration?.resolve())?.getSourceFile().fileName !== sdk, node,
             "请通过本端 SDK 的具名导入或命名空间成员直接引用组件")
         }
-        if ((target.flags & SymbolFlags.BlockScopedVariable) &&
-          !(ts.isVariableDeclaration(node.parent) && node.parent.name === node)) {
+        if ((target.flags & (SymbolFlags.BlockScopedVariable | SymbolFlags.FunctionScopedVariable)) &&
+          !((ts.isVariableDeclaration(node.parent) || ts.isParameterDeclaration(node.parent)) && node.parent.name === node)) {
           const refs = references.get(target) ?? []
           refs.push(node)
           references.set(target, refs)

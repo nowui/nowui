@@ -209,9 +209,9 @@ async function validate(api: API, revision: string, project: Project, root: stri
     for (const dependency of dependencies.get(file) ?? []) selected.add(dependency)
   }
   const selectedSources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
+  const bindings = await checkClientCalls(project, sdkFile, selectedSources)
   const { pages, pageSites, navigations, calls, iterations, callbacks, renders, lifecycle, stateCalls, owners,
-    translations, escaped, indirect, references: valueUses } =
-    await checkClientCalls(project, sdkFile, selectedSources)
+    translations, escaped, indirect } = bindings
   const { components, values, controls, functions, lists: listElements, tables: tableElements, trees: treeElements } =
     await componentSites(project, sdkFile, selectedSources, escaped)
   const states = checkStates(stateCalls, owners, functions)
@@ -219,7 +219,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const stateSet = new Set(stateCalls)
   const { lists, bindings: listBindings } = await checkLists(project, listElements, stateSet)
   const tables = await checkTables(project, target, tableElements, stateSet)
-  const trees = await checkTrees(project, target, treeElements, valueUses)
+  const trees = await checkTrees(project, target, treeElements, bindings)
   const forms = await checkForms(project, controls, indirect)
   const display = await checkResources(project, root, target, components, values, edits)
   const messages = await checkLocalization(project, root, target, translations, edits)
