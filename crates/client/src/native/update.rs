@@ -1,0 +1,290 @@
+//! 原生计划的受控切换。每次只返回下一份记录，不写盘或激活。
+//! 宿主按命名空间独占写入，按原 revision 原子持久化后才能采用结果。
+//! 核准依据须保持有效直到原子提交，只有已提交的启动才能交付窗口。
+//! 提交未确认先重读。快照本身不提供鉴权、防回滚、进程存活或文件保护。
+use super::{Admitted, Installation, Target};
+use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
+
+mod record;
+pub use record::State;
+#[cfg(test)]
+mod tests;
+
+/// 安装方为应用、发行渠道和信任域固定的命名空间，不从候选取得。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Scope {
+    pub namespace: [u8; 32],
+    pub target: Target,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Release {
+    pub serial: NonZeroU64,
+    pub manifest_sha256: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Launch {
+    pub scope: Scope,
+    pub release: Release,
+    pub generation: NonZeroU64,
+    /// 当前命名空间内的窗口实例，重建不得复用。
+    pub window: NonZeroU64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Signal {
+    RootMounted,
+    FirstFrame,
+    AfterFrame,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Phase {
+    Waiting(Signal),
+    Healthy,
+    Recovery,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Fault {
+    Interrupted,
+    Corrupt,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Switch {
+    Bundled,
+    Upgrade,
+    Recover(Launch, Fault),
+}
+
+/// 所有检查按同一受信记录的 scope、revision、原启动和具体对象即时进行。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Check {
+    /// 比对渠道、地区、规则、核准基线及此时实际生效的开关和策略。
+    Channel(Release),
+    /// 核命名空间、签名、序号、摘要、有效期与撤销。内嵌版本按随包信任核查。
+    Authentic(Release),
+    /// 全部资源和精确依赖可靠落盘并受保护。
+    Stored(Release),
+    /// 安全冷启动，前一会话已停；恢复还须确认原启动中断或损坏。
+    Exclusive(Switch),
+    /// 原身份分区、未决原键、核对依据和获准草稿可持久隔离。
+    Preserve(Switch),
+    /// 核目标合同、当前资格和恢复边界。缺只读能力时保留隔离，绝不重发。
+    Destination(Switch, Launch),
+    /// 本次真实窗口依次确认挂载、候选首帧和帧后主循环。
+    Observed(Launch, Signal),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Refusal {
+    Ineligible,
+    Unknown,
+}
+
+/// 只由受信宿主实现。未核实返回 Unknown，只有明确不合格才跳过回退候选。
+pub trait Authority {
+    fn check(&self, state: &State, check: Check) -> Result<(), Refusal>;
+
+    /// 从实际文件及独立安装资料再走 native::admit。不得复用过期的能力快照。
+    fn load(
+        &self,
+        scope: Scope,
+        release: Release,
+        generation: NonZeroU64,
+    ) -> Result<(Installation<'_>, Admitted<'_>), Refusal>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    InvalidRecord,
+    Order,
+    Isolated,
+    Phase,
+    Stale,
+    Exhausted,
+    Denied(Refusal),
+}
+
+impl From<Refusal> for Error {
+    fn from(reason: Refusal) -> Self {
+        Self::Denied(reason)
+    }
+}
+
+impl State {
+    fn permit(&self, authority: &impl Authority, release: Release) -> Result<(), Refusal> {
+        authority.check(self, Check::Channel(release))?;
+        authority.check(self, Check::Authentic(release))
+    }
+
+    fn verify(
+        &self,
+        authority: &impl Authority,
+        release: Release,
+        generation: NonZeroU64,
+    ) -> Result<(), Refusal> {
+        authority.check(self, Check::Stored(release))?;
+        let (current, plan) = authority.load(self.scope(), release, generation)?;
+        if current.host.target != self.scope().target
+            || current.generation != generation
+            || current.manifest_sha256 != release.manifest_sha256
+            || plan.open(&current, 1).is_err()
+        {
+            return Err(Refusal::Ineligible);
+        }
+        Ok(())
+    }
+
+    /// 首次安装专用。已安装但记录缺失、损坏或来源不明时不得重新初始化。
+    pub fn bundled(
+        scope: Scope,
+        release: Release,
+        window: NonZeroU64,
+        authority: &impl Authority,
+    ) -> Result<Self, Error> {
+        let initial = Self::initial(scope, release);
+        initial.switch(Switch::Bundled, window, authority)
+    }
+
+    /// 先持久化最高受理序号，再下载。同号同摘要只续办，不能复活已隔离的内容。
+    pub fn accept(&self, release: Release, authority: &impl Authority) -> Result<Self, Error> {
+        self.permit(authority, release)?;
+        if self.isolated(release) {
+            return Err(Error::Isolated);
+        }
+        let highest = self.highest();
+        if release == highest {
+            return Ok(self.clone());
+        }
+        if release.serial <= highest.serial {
+            return Err(Error::Order);
+        }
+        let mut next = self.advance()?;
+        next.record.highest = release;
+        next.record.staged = None;
+        Ok(next)
+    }
+
+    pub fn stage(&self, release: Release, authority: &impl Authority) -> Result<Self, Error> {
+        if release != self.highest() || self.active().is_some_and(|a| a.release == release) {
+            return Err(Error::Stale);
+        }
+        if self.isolated(release) {
+            return Err(Error::Isolated);
+        }
+        self.permit(authority, release)?;
+        let mut next = self.advance()?;
+        self.verify(authority, release, next.generation())?;
+        next.record.staged = Some(release);
+        Ok(next)
+    }
+
+    /// 激活只允许在下一次安全冷启动。暂存不改变现有会话。
+    pub fn activate(&self, window: NonZeroU64, authority: &impl Authority) -> Result<Self, Error> {
+        if self.staged() != Some(self.highest()) || matches!(self.phase(), Phase::Waiting(_)) {
+            return Err(Error::Phase);
+        }
+        self.switch(Switch::Upgrade, window, authority)
+    }
+
+    /// 发现损坏时先停相关入口。故障经独占方确认后，顺序尝试保留版和内嵌版。
+    /// 全部明确不合格时进入 Recovery。未知时不得继续运行或推定已回退。
+    pub fn recover(
+        &self,
+        failed: Launch,
+        fault: Fault,
+        window: NonZeroU64,
+        authority: &impl Authority,
+    ) -> Result<Self, Error> {
+        if Some(failed) != self.active() {
+            return Err(Error::Stale);
+        }
+        if fault == Fault::Interrupted && !matches!(self.phase(), Phase::Waiting(_)) {
+            return Err(Error::Phase);
+        }
+        self.switch(Switch::Recover(failed, fault), window, authority)
+    }
+
+    fn switch(
+        &self,
+        action: Switch,
+        window: NonZeroU64,
+        authority: &impl Authority,
+    ) -> Result<Self, Error> {
+        authority.check(self, Check::Exclusive(action))?;
+        authority.check(self, Check::Preserve(action))?;
+        let mut next = self.advance()?;
+        let recovering = matches!(action, Switch::Recover(..));
+        let candidates = if let Switch::Recover(failed, fault) = action {
+            next.isolate(failed, fault)?;
+            [
+                self.rollback(),
+                Some(self.embedded()).filter(|r| Some(*r) != self.rollback()),
+            ]
+        } else {
+            [Some(self.highest()), None]
+        };
+        for release in candidates.into_iter().flatten() {
+            if next.isolated(release) {
+                continue;
+            }
+            let launch = Launch {
+                scope: self.scope(),
+                release,
+                generation: next.generation(),
+                window,
+            };
+            let result = self
+                .permit(authority, release)
+                .and_then(|()| self.verify(authority, release, launch.generation))
+                .and_then(|()| authority.check(self, Check::Destination(action, launch)));
+            match result {
+                Err(Refusal::Ineligible) if recovering => continue,
+                Err(e) => return Err(e.into()),
+                Ok(()) => {}
+            }
+            if !recovering {
+                next.record.staged = None;
+                next.record.rollback = [self.active().map(|l| l.release), self.rollback()]
+                    .into_iter()
+                    .flatten()
+                    .find(|r| r.manifest_sha256 != release.manifest_sha256);
+            }
+            next.record.active = Some(launch);
+            next.record.phase = Phase::Waiting(Signal::RootMounted);
+            return Ok(next);
+        }
+        if recovering {
+            Ok(next)
+        } else {
+            Err(Error::Isolated)
+        }
+    }
+
+    /// 只有最后一步已原子持久化才可解除探测期限制。业务权限仍须逐次核对。
+    pub fn health(
+        &self,
+        launch: Launch,
+        signal: Signal,
+        authority: &impl Authority,
+    ) -> Result<Self, Error> {
+        if self.active() != Some(launch) {
+            return Err(Error::Stale);
+        }
+        if self.phase() != Phase::Waiting(signal) {
+            return Err(Error::Phase);
+        }
+        authority.check(self, Check::Observed(launch, signal))?;
+        let mut next = self.advance()?;
+        next.record.phase = match signal {
+            Signal::RootMounted => Phase::Waiting(Signal::FirstFrame),
+            Signal::FirstFrame => Phase::Waiting(Signal::AfterFrame),
+            Signal::AfterFrame => Phase::Healthy,
+        };
+        Ok(next)
+    }
+}

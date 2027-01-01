@@ -2,6 +2,7 @@
 //! 调用前必须核对端别、原构建、实际字节摘要及映射。本层不执行动作或创建实例。
 mod codec;
 mod manifest;
+pub mod update;
 pub use codec::{encode, verify};
 pub use manifest::{Admitted, Installation, Manifest, PageEntry, admit};
 use serde::{Deserialize, Serialize};
