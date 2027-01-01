@@ -391,15 +391,15 @@ test("拒绝脱离入口的主题、冒用路由的位置与不完整摘要", ()
   }
 })
 
-function resourceFacts(target) {
+function resourceFacts(target, icon = false) {
   const facts = clientFacts(target)
   const { client, revision } = facts
   const at = file => (start, end) => ({ file, start, end })
   const index = at("src/resources/index.d.ts")
   const manifest = at("src/resources/catalog.json")
   const use = at(client.entry.file)
-  const entries = ["first", "second"].map((name, i) => ({
-    name, kind: "image", sha256: "1".repeat(64), width: 16, height: i ? 8 : 16, directional: !i,
+  const entries = (icon ? ["first"] : ["first", "second"]).map((name, i) => ({
+    name, kind: icon ? "icon" : "image", sha256: "1".repeat(64), width: 16, height: i ? 8 : 16, directional: !i,
     span: manifest(2 + i * 100, 10 + i * 100), declaration: index(80 + i * 40, 80 + i * 40 + name.length),
     widthSpan: manifest(40 + i * 100, 45 + i * 100), heightSpan: manifest(20 + i * 100, 22 + i * 100),
     directionalSpan: i ? manifest(160, 165) : manifest(60, 64),
@@ -410,12 +410,12 @@ function resourceFacts(target) {
     specifier: "./resources", span: use(70, 83) })
   facts.coverage.push({ file: declaration.file, revision, producer: "compiler", version: 1,
     referenceCount: 0, status: "checked" })
-  const attributes = ["source", "fallback"].map((name, i) => {
+  const attributes = (icon ? ["source"] : ["source", "fallback"]).map((name, i) => {
     const start = 190 + i * 30
     return { kind: "property", name, value: "dynamic", span: use(start, start + 28),
       nameSpan: use(start, start + name.length), valueSpan: use(start + 11, start + 27) }
   })
-  client.components.push({ name: "Image", tagSpan: use(184, 189), span: use(183, 251), attributes,
+  client.components.push({ name: icon ? "Icon" : "Image", tagSpan: use(184, icon ? 188 : 189), span: use(183, 251), attributes,
     origin: { kind: "sdk", importSpan: client.sdk.references[0].span }, children: [] })
   const uses = entries.map(({ name, declaration }, i) => {
     const { span, valueSpan } = attributes[i]
@@ -452,8 +452,8 @@ test("清单、派生声明和本端属性沿原成员双向关联，主图与�
   }
 })
 
-function imageFixture(filename = "a.png", bytes = Buffer.of(1), target = "web", named = false) {
-  const facts = resourceFacts(target), { client, revision } = facts
+function imageFixture(filename = "a.png", bytes = Buffer.of(1), target = "web", { named = false, icon = false } = {}) {
+  const facts = resourceFacts(target, icon), { client, revision } = facts
   const { application, entry, sdk, theme, resources, routes: [initialRoute], components: [image] } = client
   const encode = x => Buffer.from(JSON.stringify(x))
   const hash = x => createHash("sha256").update(x).digest("hex")
@@ -470,7 +470,8 @@ function imageFixture(filename = "a.png", bytes = Buffer.of(1), target = "web", 
   for (const [i, attr] of image.attributes.entries()) {
     spec[attr.name] = { ...resources.uses[i], nameSpan: attr.nameSpan, memberSpan: facts.references[i + 1].span }
   }
-  for (const [i, name] of ["width", "height", named ? "accessibilityLabel" : "decorative"].entries()) {
+  const sizes = icon ? [] : ["width", "height"]
+  for (const [i, name] of [...sizes, named ? "accessibilityLabel" : "decorative"].entries()) {
     const start = 250 + i * 20, label = name === "accessibilityLabel"
     const span = at(start, start + (label ? 24 : 10)), valueSpan = label ? at(start + 19, start + 24) : at(start + 8, start + 9)
     const flag = name === "decorative"
@@ -492,7 +493,8 @@ function imageFixture(filename = "a.png", bytes = Buffer.of(1), target = "web", 
     if (catalog.length > 1) catalog += ","
     add(resource.span, name)
     resource.sha256 = hash(bytes)
-    catalog += ':{"kind":"image","file":' + JSON.stringify(filename) + ',"sha256":"' + resource.sha256 + '"'
+    catalog += ':{"kind":' + JSON.stringify(resource.kind) + ',"file":' + JSON.stringify(filename)
+    catalog += ',"sha256":"' + resource.sha256 + '"'
     for (const key of ["width", "height", "directional"]) {
       catalog += ',"' + key + '":'
       add(resource[key + "Span"], resource[key])
@@ -510,7 +512,7 @@ function imageFixture(filename = "a.png", bytes = Buffer.of(1), target = "web", 
   const sources = facts.coverage.map(({ file }) => file === resources.declaration.file
     ? { file, length: index.length, sha256: hash(index) } : { file, length: 340, sha256: hash(file) })
   const source = { application, entry, sdk, theme, initialRoute, sources }
-  const body = { span: at(170, 325), tagSpan, importSpan, texts: [], image: spec }
+  const body = { span: at(170, 325), tagSpan, importSpan, texts: [], [icon ? "icon" : "image"]: spec }
   const binding = hash(encode([application.id, sdk.abi, sources, spec]))
   const input = encode({ kind: "client", target, ...source, imageSource: { catalog, declaration: index, binding },
     page: { ...page, path: "/", root: body } })
@@ -522,6 +524,52 @@ function imageFixture(filename = "a.png", bytes = Buffer.of(1), target = "web", 
   const files = { input, plan: encode(plan), originals: new Map([[file, bytes]]) }
   return { files, basis, graph, facts, plan, file, encode, hash, entries, spec }
 }
+
+test("Icon 核原始声明和清单，不借用 Image 取件或普通页块来源", () => {
+  for (const target of ["web", "app"]) {
+    const web = target === "web"
+    const { graph, basis, files, plan, spec, encode, hash } =
+      imageFixture("a.svg", Buffer.of(1), target, { named: web, icon: true })
+    const checked = clientInput(graph, basis, files)
+    const [entry] = spec.resources.entries
+    assert.deepEqual(checked.target(spec.source.memberSpan).span, entry.declaration)
+    assert.equal(checked.bindings(entry.directionalSpan).find(b => b.kind === "clientResourceUse").resource.kind, "icon")
+    assert.throws(() => clientInput(graph, basis, { ...files, originals: new Map() }))
+    let requested = false
+    assert.throws(() => clientInput(graph, basis, { ...files, originals() { requested = true } }))
+    assert.equal(requested, false)
+    const sourceMap = encode({})
+    assert.throws(() => clientArtifact(graph, { ...basis, sourceMapSha256: hash(sourceMap) }, web, { ...files, sourceMap }))
+    const body = web ? plan.document.body : plan.root.content
+    body.image = body.icon
+    delete body.icon
+    plan.buildId = ""
+    plan.buildId = hash(encode(plan))
+    assert.throws(() => clientPlan(graph, { ...basis, buildId: plan.buildId }, web, encode(plan)))
+  }
+})
+
+test("图标固有宽高相等时，来源和计划一起交换位置仍须与原清单核同", () => {
+  const { facts, basis, files, plan, spec, encode, hash } =
+    imageFixture("a.svg", Buffer.of(1), "web", { icon: true })
+  const [entry] = spec.resources.entries
+  assert.equal(entry.width, entry.height)
+  const { widthSpan, heightSpan } = entry
+  for (const item of [entry, facts.client.resources.entries[0]]) {
+    Object.assign(item, { widthSpan: heightSpan, heightSpan: widthSpan })
+  }
+  const input = JSON.parse(files.input)
+  input.page.root.icon = spec
+  input.imageSource.binding = hash(encode([input.application.id, input.sdk.abi, input.sources, spec]))
+  files.input = encode(input)
+  plan.origin.revision = hash(files.input)
+  plan.buildId = ""
+  basis.buildId = plan.buildId = hash(encode(plan))
+  files.plan = encode(plan)
+  const graph = new SourceGraph(facts)
+  clientPlan(graph, basis, true, files.plan)
+  assert.throws(() => clientInput(graph, basis, files))
+})
 
 test("原生单图逐槽核同文件的两份成员批准，撤权后停止取件和交付", () => {
   const bytes = Buffer.from("<svg/>")
@@ -675,7 +723,7 @@ test("静态图片逐用途核独立批准和生成区间，同字节不能串�
 
 for (const named of [false, true]) test("微信单图分文件核标签、尺寸与" + (named ? "辅助名" : "装饰用途"), () => {
   const bytes = Buffer.from("<svg/>")
-  const { files, basis, graph, spec, file, hash, encode, entries } = imageFixture("a.svg", bytes, "app", named)
+  const { files, basis, graph, spec, file, hash, encode, entries } = imageFixture("a.svg", bytes, "app", { named })
   const [source, fallback] = entries.map(({ name, sha256, width, height, directional }) =>
     ({ name, file, sha256, width, height, directional }))
   const target = "wechat", signal = new AbortController().signal
