@@ -2,7 +2,7 @@ import type { ConsumerFacts } from "@nowui/compiler"
 import { isDeepStrictEqual as equal } from "node:util"
 import type { ApiGraph, SourceGraph } from "./index.js"
 import { bindArtifact, clientInput, hash, read, stateRead, type SourceBasis } from "./artifact.js"
-import { matchGenerated, type GeneratedQuery } from "./generated.js"
+import { matchGeneratedBatch, type GeneratedQuery } from "./generated.js"
 import { singleCallInstalled } from "./client.js"
 import { listRead } from "./list-generated.js"
 import { list, location, only, record, text } from "./evidence.js"
@@ -131,7 +131,17 @@ export function showSources(graph: SourceGraph, api: ApiGraph, files: Files,
 
 // 同一端构建可以有不同模板。独立核本次映射和宿主原件，列表另核列约束。
 export function showGenerated(graph: SourceGraph, api: ApiGraph, files: ShowFiles, current: CurrentShow) {
-  return bindArtifact(current, (basis, guard, query: GeneratedQuery) => {
+  let read = showBatch(graph, api, files, current)
+  if (!read) return
+  return (query: GeneratedQuery) => {
+    const result = read?.([query])?.[0]
+    if (!result) read = undefined
+    return result
+  }
+}
+
+export function showBatch(graph: SourceGraph, api: ApiGraph, files: ShowFiles, current: CurrentShow) {
+  return bindArtifact(current, (basis, guard, queries: readonly GeneratedQuery[]) => {
     const { host } = files
     const target = basis.target === "web" ? "browser" : "wechat"
     check(host.signal === guard.signal && host.operationId === text(basis.operationId) &&
@@ -173,8 +183,12 @@ export function showGenerated(graph: SourceGraph, api: ApiGraph, files: ShowFile
       paths.set("pages/home/index.wxml", [display])
       for (const path of ["app.js", "app.json", "app.wxss", "pages/home/index.json"]) paths.set(path, [])
     }
-    return matchGenerated({ target, buildId: basis.buildId }, read(sourceMap), generated,
-      { sites: [...paths.values()].flat(), files: paths, layout: false, complete: true }, query)
+    const matches = matchGeneratedBatch({ target, buildId: basis.buildId }, read(sourceMap), generated,
+      { sites: [...paths.values()].flat(), files: paths, layout: false, complete: true }, queries)
+    return queries.map((query, i) => {
+      if ("span" in query && !basis.sources.some(s => s.file === query.span.file && query.span.end <= s.length)) return
+      return matches[i]
+    })
   })
 }
 

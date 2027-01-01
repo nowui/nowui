@@ -6,7 +6,8 @@ import { locateNativeFailure, nativeIconFailure, nativeImageFailure, nativeListF
 import { iconGenerated, imageGenerated } from "../dist/image-generated.js"
 import { listGenerated } from "../dist/list-generated.js"
 import { locateGenerated } from "../dist/generated.js"
-import { showGenerated, showListSources, showSources } from "../dist/show.js"
+import { showBatch, showGenerated, showListSources, showSources } from "../dist/show.js"
+import { bindShowQuery } from "../dist/show-query.js"
 import { ApiGraph, SourceGraph } from "@nowui/graph"
 
 const field = { id: "field", name: "id", span: { file: "model.ts", start: 6, end: 8 } }
@@ -1982,9 +1983,14 @@ test("包根首显反查缺候选与安装时不取宿主原件", () => {
   let calls = 0
   assert.equal(api.bindShowGenerated(undefined, undefined, () => { calls++ }), undefined)
   assert.equal(calls, 0)
+  const { current: snapshot, call } = generatedShowFixture()
+  const ref = {}, scope = new Map([[ref, { query: { span: call.span }, signal: snapshot.signal }]])
+  const session = { reader: {}, purpose: "showGenerated", snapshot, scope }
+  const query = api.bindShowQuery(undefined, undefined, () => session)
+  assert.deepEqual(query({ roots: [ref, {}] }).results, [{ kind: "gap" }, { kind: "denied" }])
 })
 
-test("首显生成位置只认同一宿主、安装和模板，普通入口不得复用", () => {
+function generatedShowFixture() {
   const { graph, api, files, basis, call, projection, show, hash, encode } = showFixture()
   const host = { target: "browser", signal: basis.signal, clientBuild: basis.buildId, operationId: call.operationId,
     frontend: files.input, candidate: encode(projection), show: encode(show) }
@@ -1992,6 +1998,67 @@ test("首显生成位置只认同一宿主、安装和模板，普通入口不�
     ["state", show.span], ["initial", show.initialSpan], ["update", show.update.setterSpan],
     ["show", show.hookSpan], ["operation", call.operationSpan], ["query", call.span], ["read", show.text.expressionSpan],
   ])
+  return { graph, api, files, call, projection, show, hash, encode, host, sites, path, current, data }
+}
+
+test("首显批查固定读者与原引用，只核一次原件，交付前逐项撤权", () => {
+  const { graph, api, call, path, sites, current: snapshot, data } = generatedShowFixture()
+  const source = {}, reverse = {}, empty = {}, missing = {}, hidden = {}
+  const stop = new AbortController(), { signal } = snapshot
+  const scope = new Map([
+    [source, { query: { span: call.span }, signal: stop.signal }],
+    [reverse, { query: { path, offset: sites[5].start }, signal }],
+    [empty, { query: { path: "app/base.css", offset: 0 }, signal }],
+    [missing, { query: { path: "absent", offset: 0 }, signal }],
+  ])
+  const session = { reader: {}, purpose: "showGenerated", snapshot, scope }
+  let live = session, reads = 0, revoke = false
+  const files = { ...data, get sourceMap() {
+    reads++
+    if (revoke) stop.abort()
+    return data.sourceMap
+  } }
+  const open = () => bindShowQuery(() => live, current => showBatch(graph, api, files, current))
+  const query = open()
+  live = { ...session, purpose: "ai" }
+  assert.equal(open(), undefined)
+  live = session
+  for (const request of [{ roots: [] }, { roots: Array(33).fill(source) }, { roots: [source], targets: [] }]) {
+    assert.throws(() => query(request), /roots/)
+  }
+  scope.set(hidden, scope.get(reverse))
+  const denied = { kind: "denied" }
+  assert.deepEqual(query({ roots: [hidden, { span: call.span }] }).results, [denied, denied])
+  assert.equal(reads, 0)
+  const roots = [source, empty, reverse, hidden, missing, source]
+  const hit = { kind: "matched", sites: [{ path, ...sites[5] }] }
+  const result = [hit, { kind: "empty" }, hit, denied, { kind: "gap" }, hit]
+  assert.deepEqual(query({ roots }).results, result)
+  assert.equal(reads, 1)
+  revoke = true
+  result[0] = result[5] = denied
+  assert.deepEqual(query({ roots }).results, result)
+  assert.equal(reads, 2)
+  const previous = scope.get(reverse)
+  scope.set(reverse, { ...previous })
+  assert.deepEqual(query({ roots: [reverse] }).results, [denied])
+  scope.set(reverse, previous)
+  assert.deepEqual(query({ roots: [reverse] }).results, [denied])
+  assert.equal(reads, 2)
+  for (const change of [{ reader: {} }, { purpose: "ai" }, { snapshot: { ...snapshot } }, { scope: new Map(scope) }]) {
+    const read = open()
+    live = { ...session, ...change }
+    assert.equal(read({ roots }), undefined)
+    live = session
+    assert.equal(read({ roots }), undefined)
+  }
+  assert.deepEqual(open()({ roots: [reverse] }).results, [hit])
+  data.generated.get("app/base.css")[0]++
+  assert.deepEqual(open()({ roots: [reverse, source] }).results, [{ kind: "gap" }, denied])
+})
+
+test("首显生成位置只认同一宿主、安装和模板，普通入口不得复用", () => {
+  const { graph, api, files, call, projection, show, hash, encode, host, sites, path, current, data } = generatedShowFixture()
   const { sourceMap, generated } = data
   const read = showGenerated(graph, api, data, () => current)
   for (const site of sites) {
