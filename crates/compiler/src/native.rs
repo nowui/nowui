@@ -58,6 +58,14 @@ impl<'a> Page<'a> {
 
 #[derive(Debug)]
 pub enum Source<'a> {
+    State(&'a StringState),
+    Initial(&'a StringState),
+    StateRead(&'a StateText),
+    StateButton(&'a StateButton),
+    Caption(&'a StateButton),
+    Event(&'a StateButton),
+    Update(&'a StateUpdate),
+    Value(&'a StateUpdate),
     Page(&'a PageSite),
     Content(&'a Content),
     Row(&'a Container),
@@ -78,13 +86,18 @@ pub enum Source<'a> {
 impl<'a> Source<'a> {
     fn kind(&self) -> &'static str {
         match self {
+            Self::State(_) => "state",
+            Self::Initial(_) => "initial",
+            Self::Event(_) => "event",
+            Self::Update(_) => "update",
+            Self::Value(_) => "value",
             Self::Page(_) => "page",
             Self::Content(_) => "content",
             Self::Row(_) => "row",
             Self::Column(_) => "column",
             Self::Expanded(_) => "expanded",
-            Self::Text(_) => "text",
-            Self::Button(_) => "button",
+            Self::Text(_) | Self::Caption(_) => "text",
+            Self::Button(_) | Self::StateButton(_) => "button",
             Self::Setting { property, .. } => match property.name.as_str() {
                 "disabled" => "disabled",
                 "loading" => "loading",
@@ -92,13 +105,21 @@ impl<'a> Source<'a> {
             },
             Self::Navigation(_) => "navigation",
             Self::Argument(_) => "argument",
-            Self::Read(_) => "read",
+            Self::Read(_) | Self::StateRead(_) => "read",
             Self::Parameter(_) => "parameter",
         }
     }
 
     pub fn span(&self) -> &'a SourceSpan {
         match self {
+            Self::State(s) => &s.span,
+            Self::Initial(s) => &s.initial_span,
+            Self::StateRead(s) => &s.expression_span,
+            Self::StateButton(s) => &s.tag_span,
+            Self::Caption(s) => &s.value_span,
+            Self::Event(s) => &s.handler_span,
+            Self::Update(s) => &s.setter_span,
+            Self::Value(s) => &s.value_span,
             Self::Page(p) => &p.declaration,
             Self::Content(c) => &c.tag_span,
             Self::Row(c) | Self::Column(c) | Self::Expanded(c) => &c.tag_span,
@@ -165,13 +186,6 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
     let mut pages = Vec::new();
     let mut next = 1;
     for (page, (route, site, content)) in std::iter::once(first).chain(second).enumerate() {
-        if content.state.is_some() {
-            return Err(Failure {
-                page,
-                reference: None,
-                reason: Reason::Capability,
-            });
-        }
         let mut sources = Vec::new();
         let start = next;
         let mut assign = |source| {
@@ -182,7 +196,9 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         };
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
-        let body = if let Some(layout) = &content.layout {
+        let body = if let Some(state) = &content.state {
+            codec::Body::State(lower_state(state, &mut assign))
+        } else if let Some(layout) = &content.layout {
             codec::Body::Layout(lower_layout(layout, &mut assign))
         } else if let Some(button) = &content.button {
             codec::Body::Button(lower_button(button, &mut assign))
@@ -254,6 +270,33 @@ fn lower_layout<'a>(
         Layout::Column(c) => codec::Layout::Column(container(c, Source::Column(c))),
         Layout::Expanded(c) => codec::Layout::Expanded(container(c, Source::Expanded(c))),
         Layout::Text(t) => codec::Layout::Text(lower_text(t, assign)),
+    }
+}
+
+fn lower_state<'a>(
+    state: &'a StringState,
+    assign: &mut impl FnMut(Source<'a>) -> u32,
+) -> codec::State {
+    let button = &state.button;
+    let update = &button.update;
+    codec::State {
+        state: assign(Source::State(state)),
+        initial: codec::Text {
+            reference: assign(Source::Initial(state)),
+            value: state.initial.clone(),
+        },
+        read: assign(Source::StateRead(&state.text)),
+        button: assign(Source::StateButton(button)),
+        label: codec::Text {
+            reference: assign(Source::Caption(button)),
+            value: button.value.clone(),
+        },
+        event: assign(Source::Event(button)),
+        update: assign(Source::Update(update)),
+        value: codec::Text {
+            reference: assign(Source::Value(update)),
+            value: update.value.clone(),
+        },
     }
 }
 
@@ -376,7 +419,7 @@ impl Bundle<'_> {
                 row: true,
                 column: true,
                 expanded: true,
-                state: false,
+                state: true,
             },
             limits: codec::MAX,
         };
