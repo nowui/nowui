@@ -3,6 +3,7 @@ import { check, location } from "./api/source.js"
 import type { ClientSource } from "./client.js"
 import type { SourceSpan } from "./facts.js"
 import { children } from "./lower-navigation.js"
+import { staticLabel } from "./components.js"
 import type { ImageInput } from "./resources.js"
 
 function same(a: SourceSpan, b: SourceSpan) {
@@ -61,12 +62,7 @@ export function lowerImage(client: ClientSource, root: ts.JsxElement, input: Ima
     check(!decorative.initializer && !fields.has("accessibilityLabel"), decorative, "装饰性属性须直接声明")
     meaning = { decorative: location(decorative) }
   } else {
-    const label = fields.get("accessibilityLabel")
-    const init = label?.initializer
-    const value = init && ts.isJsxExpression(init) ? init.expression : init
-    check(label && value && ts.isStringLiteral(value) && value.text.isWellFormed() && value.text.trim() &&
-      (init !== value || !/[&\r\n]/.test(value.text)), label ?? element, "须明确非空静态辅助名称")
-    meaning = { accessibilityLabel: { value: value.text, span: location(label), valueSpan: location(value) } }
+    meaning = { accessibilityLabel: staticLabel(fields.get("accessibilityLabel"), element) }
   }
   const entries = resources.entries.map(entry => {
     const original = originals.get(entry.name)

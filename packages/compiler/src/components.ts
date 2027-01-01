@@ -15,6 +15,20 @@ export function isControl(name: string) {
   return name === "Form" || name === "FormItem" || name === "Input" || name === "Switch" || name === "List" || isChoice(name)
 }
 
+// Unicode 空白及 ECMAScript 的空白字符 BOM 均不能单独作为名称。
+export function hasLabel(text: string) {
+  return /[^\s\u0085]/u.test(text)
+}
+
+// 编写时可保留动态名称。静态生成只接收能原样还原的字符串字面量。
+export function staticLabel(label: ts.JsxAttribute | undefined, element: Element) {
+  const init = label?.initializer
+  const value = init && ts.isJsxExpression(init) ? init.expression : init
+  check(label && value && ts.isStringLiteral(value) && value.text.isWellFormed() && hasLabel(value.text) &&
+    (init !== value || !/[&\r\n]/.test(value.text)), value ?? label ?? element, "须明确非空静态辅助名称")
+  return { value: value.text, span: location(label), valueSpan: location(value) }
+}
+
 export function checkControlUse(node: ts.Node) {
   let use = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : node
   while (ts.isParenthesizedExpression(use.parent)) use = use.parent

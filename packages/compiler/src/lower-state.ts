@@ -1,6 +1,7 @@
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
 import { check, location } from "./api/source.js"
+import { staticLabel } from "./components.js"
 import { children, imported, inlineAction } from "./lower-navigation.js"
 import type { StateSite } from "./facts.js"
 
@@ -35,18 +36,22 @@ export function stateBinding(root: ts.JsxElement, prefix: readonly ts.Statement[
 }
 
 function inputAction(input: ts.JsxSelfClosingElement) {
-  const props = new Map<string, { attr: ts.JsxAttribute, value: ts.Expression }>()
+  const props = new Map<string, ts.JsxAttribute>()
   for (const attr of input.attributes.properties) {
     check(ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name) &&
-      (attr.name.text === "value" || attr.name.text === "onChange") && !props.has(attr.name.text),
-      attr, "独立 Input 只支持直接声明 value 和 onChange")
+      ["value", "onChange", "accessibilityLabel"].includes(attr.name.text) && !props.has(attr.name.text),
+      attr, "独立 Input 只支持直接声明 value、onChange 和 accessibilityLabel")
+    props.set(attr.name.text, attr)
+  }
+  function expression(attr: ts.JsxAttribute) {
     const expr = attr.initializer
     check(expr && ts.isJsxExpression(expr) && !expr.dotDotDotToken && expr.expression, attr, "请直接提供属性表达式")
-    props.set(attr.name.text, { attr, value: expr.expression })
+    return expr.expression
   }
   const value = props.get("value"), change = props.get("onChange")
   check(value && change, input, "Input 需要同时声明受控值和变更处理器")
-  const read = value.value, handler = change.value
+  const label = staticLabel(props.get("accessibilityLabel"), input)
+  const read = expression(value), handler = expression(change)
   check(ts.isIdentifier(read), read, "输入值须直接读取本次状态")
   check(ts.isArrowFunction(handler) && !handler.modifiers?.length && handler.parameters.length === 1,
     handler, "变更处理器须用同步单参箭头函数")
@@ -59,7 +64,8 @@ function inputAction(input: ts.JsxSelfClosingElement) {
   const argument = update.arguments[0]!
   check(ts.isIdentifier(argument), argument, "请直接传递本次变更参数")
   return { read, parameter: param.name, argument, invoked: update.expression, fields: {
-    valueSpan: location(value.attr), readSpan: location(read), changeSpan: location(change.attr),
+    label: label.value, labelSpan: label.valueSpan,
+    valueSpan: location(value), readSpan: location(read), changeSpan: location(change),
     handlerSpan: location(handler), parameterSpan: location(param.name),
     update: { span: location(update), setterSpan: location(update.expression), argumentSpan: location(argument) },
   } }

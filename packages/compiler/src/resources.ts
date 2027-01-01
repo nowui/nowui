@@ -3,7 +3,7 @@ import { constants, lstat, open, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
-import { checkSpread } from "./components.js"
+import { checkSpread, hasLabel } from "./components.js"
 import { ApiError, check, location } from "./api/source.js"
 import { document } from "./catalog.js"
 import type { ComponentSite, ResourceFacts, SourceSpan } from "./facts.js"
@@ -129,14 +129,19 @@ async function checkSize(project: Project, value: ts.Node) {
 
 type Values = ReadonlyMap<ComponentSite["attributes"][number], ts.Node>
 
+// Input 只核辅助名称，没有资源槽。
+const resourceSlots = new Map<string, string[]>([
+  ["Icon", ["source"]], ["Image", ["source", "fallback"]], ["Button", ["icon"]], ["Input", []],
+])
+
 async function displayUses(project: Project, components: readonly ComponentSite[], values: Values) {
   const uses: Use[] = []
   for (const component of components) {
     const { name, origin } = component
-    if (origin.kind !== "sdk" || !["Icon", "Image", "Button"].includes(name)) continue
-    const slots = name === "Button" ? ["icon"] : name === "Icon" ? ["source"] : ["source", "fallback"]
+    const slots = origin.kind === "sdk" && resourceSlots.get(name)
+    if (!slots) continue
     for (const attr of component.attributes) {
-      if (attr.kind === "spread" && attr.dynamic) {
+      if (slots.length && attr.kind === "spread" && attr.dynamic) {
         await checkSpread(project, values.get(attr)!, slots, "无法核实动态展开中的资源来源")
       }
       for (const field of attr.kind === "spread" ? attr.properties ?? [] : [attr]) {
@@ -149,7 +154,7 @@ async function displayUses(project: Project, components: readonly ComponentSite[
         if (field.overriddenBy || field.uncertain) continue
         if ((field.name === "accessibilityLabel" || name === "Button" && field.name === "children") &&
           ts.isStringLiteralLikeNode(value)) {
-          check(value.text.trim(), value, "辅助名称不能为空白")
+          check(hasLabel(value.text), value, "辅助名称不能为空白")
         }
         if (name === "Image" && ["width", "height", "aspectRatio"].includes(field.name)) await checkSize(project, value)
       }

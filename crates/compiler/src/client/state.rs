@@ -60,10 +60,19 @@ impl Input {
     fn valid_state_input(&self, state: &StringState, input: &StateInput) -> bool {
         let root = &self.page.root;
         let update = &input.update;
-        let prop = |span: &SourceSpan, inner: &SourceSpan| {
+        let attribute = |span: &SourceSpan| {
             inside(&input.span, span)
                 && input.tag_span.end < span.start
                 && span.end < input.span.end
+        };
+        let label = &input.label_span;
+        // label_span 只含字符串原值，前面还须容纳属性名与等号。
+        let label_start = label
+            .start
+            .saturating_sub("accessibilityLabel=".len() as u32);
+        let prop = |span: &SourceSpan, inner: &SourceSpan| {
+            attribute(span)
+                && (span.end <= label_start || label.end <= span.start)
                 && inside(span, inner)
                 && span.start < inner.start
                 && inner.end < span.end
@@ -76,6 +85,13 @@ impl Input {
             && inside(&input.span, &input.tag_span)
             && input.span.start < input.tag_span.start
             && self.imported(&input.span, &input.import_span)
+            && attribute(label)
+            && input.tag_span.end < label_start
+            && input
+                .label
+                .chars()
+                .any(|c| !c.is_whitespace() && c != '\u{feff}')
+            && quoted(label, &input.label)
             && prop(&input.value_span, &input.read_span)
             && prop(&input.change_span, &input.handler_span)
             && (input.value_span.end <= input.change_span.start

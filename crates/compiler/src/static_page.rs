@@ -233,13 +233,19 @@ fn render<'a>(
     }
     let state = content.state.as_deref();
     let editor = state.and_then(|s| s.input.as_deref().map(|input| (s, input)));
-    if let Some((_, input)) = editor
-        && target != Target::Browser
-    {
-        return Err(Error {
-            span: &input.tag_span,
-            reason: "当前目标尚不支持独立文本输入",
-        });
+    if let Some((_, input)) = editor {
+        if target != Target::Browser {
+            return Err(Error {
+                span: &input.tag_span,
+                reason: "当前目标尚不支持独立文本输入",
+            });
+        }
+        if input.label.contains(['\0', '\r']) {
+            return Err(Error {
+                span: &input.label_span,
+                reason: "HTML 首屏不能原样保留辅助名称中的空字符或回车符",
+            });
+        }
     }
     let state_button = state.and_then(|s| s.button.as_deref().map(|button| (s, button)));
     if let Some((s, button)) = state_button {
