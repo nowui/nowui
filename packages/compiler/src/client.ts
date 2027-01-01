@@ -14,6 +14,7 @@ import { checkEvaluation } from "./evaluation.js"
 import { checkEvents, checkStates } from "./state.js"
 import { checkLists } from "./lists.js"
 import { checkTables } from "./tables.js"
+import { checkTrees } from "./trees.js"
 import { listUpdates } from "./list-updates.js"
 import { checkForms } from "./forms.js"
 import { componentSites, onlyChild } from "./components.js"
@@ -208,15 +209,17 @@ async function validate(api: API, revision: string, project: Project, root: stri
     for (const dependency of dependencies.get(file) ?? []) selected.add(dependency)
   }
   const selectedSources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
-  const { pages, pageSites, navigations, calls, iterations, callbacks, renders, lifecycle, stateCalls, owners, translations, escaped, indirect } =
+  const { pages, pageSites, navigations, calls, iterations, callbacks, renders, lifecycle, stateCalls, owners,
+    translations, escaped, indirect, references: valueUses } =
     await checkClientCalls(project, sdkFile, selectedSources)
-  const { components, values, controls, functions, lists: listElements, tables: tableElements } =
+  const { components, values, controls, functions, lists: listElements, tables: tableElements, trees: treeElements } =
     await componentSites(project, sdkFile, selectedSources, escaped)
   const states = checkStates(stateCalls, owners, functions)
   const events = await checkEvents(project, components, values)
   const stateSet = new Set(stateCalls)
   const { lists, bindings: listBindings } = await checkLists(project, listElements, stateSet)
   const tables = await checkTables(project, target, tableElements, stateSet)
+  const trees = await checkTrees(project, target, treeElements, valueUses)
   const forms = await checkForms(project, controls, indirect)
   const display = await checkResources(project, root, target, components, values, edits)
   const messages = await checkLocalization(project, root, target, translations, edits)
@@ -233,7 +236,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
   let requests: readonly RequestSite[] = []
   if (calls.size || requestCalls.size) {
     const rows: ts.Node[] = []
-    for (const element of listElements) {
+    for (const element of [...listElements, ...treeElements]) {
       const child = onlyChild(element)
       if (ts.isJsxExpression(child) && child.expression) rows.push(child.expression)
     }
@@ -255,6 +258,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     ...(states.length && { states }),
     ...(lists.length && { lists }),
     ...(tables.length && { tables }),
+    ...(trees.length && { trees }),
     ...(updates.length && { listUpdates: updates }),
     ...(forms.length && { forms }),
     ...(messages.localization && { localization: messages.localization }),
