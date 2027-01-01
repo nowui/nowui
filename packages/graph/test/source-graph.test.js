@@ -2015,6 +2015,29 @@ test("跨文件请求按同次调用区分生命周期和事件路径，保留�
   assert.deepEqual(result.bindings.map(b => b.kind), ["clientCall"])
 })
 
+test("日期与时间选择器按 SDK 子路径反查，只关联本次 onChange 请求", () => {
+  for (const name of ["DatePicker", "TimePicker"]) {
+    const facts = requestFacts()
+    const { client, revision } = facts
+    const [picker] = client.components
+    const subpath = { ...picker.span, start: 30, end: 47 }
+    client.sdk.references.push({ ...client.sdk.references[1], span: subpath })
+    picker.name = name
+    picker.origin.importSpan = subpath
+    const [change] = picker.attributes
+    change.name = "onChange"
+    change.nameSpan.end = change.nameSpan.start + change.name.length
+    const graph = new SourceGraph(facts)
+    const roots = [subpath, change.valueSpan].map(span => ({ span }))
+    const [source, event] = graph.query({ revision, roots }).results
+    assert.deepEqual(source.bindings.map(b => b.kind), ["clientSdk", "clientComponentUse"])
+    assert.equal(source.bindings[1].name, name)
+    assert.deepEqual(event.bindings.find(b => b.kind === "clientRequest").span, facts.consumer.calls[0].span)
+    change.name = "value"
+    assert.throws(() => new SourceGraph(facts), /请求来源/)
+  }
+})
+
 test("同一请求按 Dialog 的确认和取消分别反查，只保留本次已证的回调", () => {
   const facts = requestFacts()
   const { client, revision } = facts
