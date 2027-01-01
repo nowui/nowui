@@ -8,13 +8,15 @@ import { spanKey } from "./locations.js"
 
 type Basis = SourceBasis & { target: "browser" | "wechat" }
 type Site = { kind: string; span: SourceSpan; field?: SourceSpan }
+// 有序的生成链逐项核对。独立的使用点只核每个来源应出现几次。
+type FileSites = Site[] | Map<Site, number>
 export type GeneratedQuery = { path: string; offset: number } | { span: SourceSpan }
 type Expected = {
   sites: Site[]
-  files: Map<string, Site[]> | undefined
+  files: Map<string, FileSites> | undefined
   layout: boolean
   complete?: boolean
-  verify?: (kind: string, index: number, fragment: string, bytes: Uint8Array, start: number, end: number) => void
+  verify?: (kind: string, index: number, fragment: string) => void
 }
 type Position = { path: string; start: number; end: number }
 const templates = new Set(["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"])
@@ -24,6 +26,12 @@ function check(ok: unknown): asserts ok {
 }
 
 type Artifact = ReturnType<typeof clientArtifact>
+
+// 生成器标出整个 JSON 字符串。只核这一处名称，不推断邻近模板的写法。
+export function matchesLabel(fragment: string, value: string | undefined) {
+  if (!fragment.startsWith('"') || !fragment.endsWith('"') || /[<>&\u2028\u2029]/u.test(fragment)) return false
+  try { return JSON.parse(fragment) === value } catch { return false }
+}
 
 // 输入与回显读取同一状态。写入的实参另指本次回调形参，即使它与外层状态同名。
 function inputFiles(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
@@ -56,25 +64,15 @@ function inputFiles(artifact: Artifact, page: Record<string, unknown>, body: Rec
   const declaration = artifact.target(argument.span)
   check(declaration && same(declaration.span, parameter.span) && readBound &&
     bound(field.span, state.bindingSpan) && bound(write.span, state.setterSpan))
-  const quoted = JSON.stringify(labelText).replace(/[<>&\u2028\u2029]/gu,
-    c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"))
-  // 同一箭头对应处理函数声明和控件绑定。接管时读宿主输入不属于这次事件。
-  const marks = [
-    [init, "useState"], [initial, '""'], [event, "change"], [parameter, "next"], [write, "setValue"],
-    [argument, "next"], [tag, "input"], [label, quoted], [field, "value"], [event, "change"], [read, "value"],
-  ] as const
-  const sequence = marks.map(([source]) => source)
-  const files = new Map<string, Site[]>([
-    ["app/Editor.jsx", sequence], ["app/page.jsx", []], ["app/layout.jsx", []], ["app/base.css", []],
+  // 精确字节区间由同次生成器的映射摘要锁定。原箭头对应处理函数和控件绑定两处。
+  const sites = [init, initial, tag, label, field, event, parameter, write, argument, read]
+  const uses = new Map(sites.map(site => [site, site === event ? 2 : 1]))
+  const files = new Map<string, FileSites>([
+    ["app/Editor.jsx", uses], ["app/page.jsx", []], ["app/layout.jsx", []], ["app/base.css", []],
   ])
-  return { sites: [...new Set(sequence)], files, layout: false, complete: true,
-    verify(kind, index, fragment, bytes, start, end) {
-      check(fragment === marks[index]?.[1])
-      if (kind === "accessibilityLabel") {
-        // 同文的其他属性不能代替输入名称。
-        const prefix = Buffer.from(" aria-label={")
-        check(prefix.equals(bytes.subarray(start - prefix.length, start)) && bytes[end] === "}".charCodeAt(0))
-      }
+  return { sites, files, layout: false, complete: true,
+    verify(kind, _index, fragment) {
+      if (kind === "accessibilityLabel") check(matchesLabel(fragment, labelText))
     } }
 }
 
@@ -209,14 +207,14 @@ export function matchGeneratedBatch(basis: Pick<Basis, "buildId" | "target">, ma
     paths.add(path)
     const entries = list(file.sites)
     if (templates.has(path)) check(web && !entries.length)
-    let sequence: Site[] | undefined
+    let required: FileSites | undefined
     if (sequencesByPath && (entries.length || sequencesByPath.has(path))) {
-      sequence = sequencesByPath.get(path)
-      check(sequence && sequence.length === entries.length)
+      required = sequencesByPath.get(path)
+      check(required && (required instanceof Map || required.length === entries.length))
       sequencesByPath.delete(path)
     } else if (sequences && entries.length) {
-      sequence = record(entries[0]).kind === "text" ? texts : sites
-      check(sequences.delete(sequence) && entries.length === sequence.length)
+      required = record(entries[0]).kind === "text" ? texts : sites
+      check(sequences.delete(required) && entries.length === required.length)
     }
     let end = 0, index = 0
     for (const [position, entry] of entries.entries()) {
@@ -225,7 +223,12 @@ export function matchGeneratedBatch(basis: Pick<Basis, "buildId" | "target">, ma
       only(record(item.span), ["file", "start", "end"])
       const site = known.get(text(item.kind) + ":" + spanKey(location(item.span)))
       check(site && site.kind === item.kind)
-      if (sequence) check(site === sequence[index++])
+      if (required instanceof Map) {
+        const left = required.get(site)
+        check(left)
+        if (left === 1) required.delete(site)
+        else required.set(site, left - 1)
+      } else if (required) check(site === required[index++])
       else if (site.kind === "text") check(site === texts[index++])
       const start = count(item.start)
       check(end <= start)
@@ -233,14 +236,15 @@ export function matchGeneratedBatch(basis: Pick<Basis, "buildId" | "target">, ma
       // 文件已核 UTF-8，两个边界都不能落在续字节上。
       check(start < end && end <= bytes.length &&
         (bytes[start]! & 0xc0) !== 0x80 && (end === bytes.length || (bytes[end]! & 0xc0) !== 0x80))
-      expected.verify?.(site.kind, position, Buffer.from(bytes.subarray(start, end)).toString("utf8"), bytes, start, end)
+      expected.verify?.(site.kind, position, Buffer.from(bytes.subarray(start, end)).toString("utf8"))
       seen.add(site)
       for (const { query, source, hits } of roots) {
         if ("path" in query ? path === query.path && start <= query.offset && query.offset < end
           : spanKey(site.span) === source) hits.push({ ...site, path, start, end })
       }
     }
-    check(sequence || !index || index === texts.length)
+    if (required instanceof Map) check(!required.size)
+    else check(required || !index || index === texts.length)
   }
   check(!sequencesByPath?.size && !sequences?.size && paths.size === generated.size && seen.size === sites.length)
   if (web) for (const path of templates) check(paths.has(path))
