@@ -10,18 +10,30 @@ func independentRequests() throws {
     let b = Selection<Reference>()
     var cleanups = 0
     var accepted = 0
-    let first = try #require(a.begin(origin) { result in
+    let first = try #require(a.begin(origin) { _, result in
         #expect(result == nil)
         cleanups += 1
     })
-    let second = try #require(b.begin(origin) { result in
+    let second = try #require(b.begin(origin) { _, result in
         #expect(result != nil)
         accepted += 1
     })
     a.settle(second, Reference()) { origin }
     #expect(cleanups == 0)
-    a.cancel()
-    #expect(a.begin(origin) { _ in Issue.record("overlap") } == nil)
+    #expect(!b.cancel(first))
+    #expect(!a.cancel(first))
+    #expect(a.presented(first))
+    #expect(!a.presented(first))
+    #expect(!a.cancel(first))
+    weak var refused: Reference?
+    do {
+        let resource = Reference()
+        refused = resource
+        #expect(a.begin(origin) { _, _ in
+            _ = withExtendedLifetime(resource) { Issue.record("overlap") }
+        } == nil)
+    }
+    #expect(refused == nil)
     weak var late: Reference?
     do {
         let value = Reference()
@@ -29,16 +41,23 @@ func independentRequests() throws {
         a.settle(first, value) { origin }
     }
     #expect(late == nil && cleanups == 1)
-    let next = try #require(a.begin(origin) { result in
+    let next = try #require(a.begin(origin) { _, result in
         #expect(result == nil)
         cleanups += 1
     })
     a.settle(first, Reference()) { origin }
     #expect(cleanups == 1)
     a.close()
-    a.settle(next, Reference()) { origin }
+    #expect(!a.presented(next))
+    #expect(!a.cancel(next))
+    do {
+        let value = Reference()
+        late = value
+        a.settle(next, value) { origin }
+    }
+    #expect(late == nil)
     #expect(cleanups == 2)
-    #expect(a.begin(origin) { _ in Issue.record("closed") } == nil)
+    #expect(a.begin(origin) { _, _ in Issue.record("closed") } == nil)
     b.settle(second, Reference()) { origin }
     b.settle(second, Reference()) { origin }
     #expect(accepted == 1)
@@ -49,8 +68,8 @@ func recheckBeforeHandoff() throws {
     let origin = try #require(PhotoOrigin(installation: 1, display: 2, instance: 3, mount: 4, action: 5))
     let gate = Selection<Reference>()
     var cleanups = 0
-    func start() throws -> Selection<Reference>.Ticket {
-        try #require(gate.begin(origin) { result in
+    func start() throws -> PhotoTicket {
+        try #require(gate.begin(origin) { _, result in
             #expect(result == nil)
             cleanups += 1
         })
@@ -69,8 +88,8 @@ func recheckBeforeHandoff() throws {
     let ticket = try start()
     gate.settle(ticket, Reference()) {
         gate.settle(ticket, Reference()) { origin }
-        #expect(gate.begin(origin) { _ in Issue.record("reentry") } == nil)
-        gate.cancel()
+        #expect(gate.begin(origin) { _, _ in Issue.record("reentry") } == nil)
+        #expect(!gate.cancel(ticket))
         return origin
     }
     gate.settle(try start(), Reference()) {
@@ -78,4 +97,52 @@ func recheckBeforeHandoff() throws {
         return origin
     }
     #expect(cleanups == 9)
+}
+
+@Test @MainActor
+func originalTicketOnly() throws {
+    let origin = try #require(PhotoOrigin(installation: 1, display: 1, instance: 1, mount: 1, action: 1))
+    let gate = Selection<Reference>()
+    var replies: [PhotoTicket] = []
+    let first = try #require(gate.begin(origin) { ticket, value in
+        replies.append(ticket)
+        #expect(value == nil)
+        gate.settle(ticket, Reference()) { origin }
+        #expect(gate.begin(origin) { _, _ in Issue.record("reentry") } == nil)
+    })
+    #expect(!gate.presented(first))
+    #expect(gate.cancel(first))
+    #expect(!gate.beginDismissal(first))
+    gate.settle(first, nil) { origin }
+
+    let next = try #require(gate.begin(origin) { ticket, value in
+        replies.append(ticket)
+        #expect(value != nil)
+    })
+    #expect(next !== first)
+    #expect(!gate.presented(first))
+    #expect(!gate.presented(next))
+    #expect(!gate.cancel(first))
+    #expect(gate.beginDismissal(next))
+    gate.settle(first, nil) { origin }
+    gate.settle(next, Reference()) { origin }
+    try #require(replies.count == 2)
+    #expect(replies[0] === first && replies[1] === next)
+}
+
+@Test @MainActor
+func cancellationDuringDismissal() throws {
+    let origin = try #require(PhotoOrigin(installation: 1, display: 1, instance: 1, mount: 1, action: 1))
+    let gate = Selection<Reference>()
+    var cleanups = 0
+    let ticket = try #require(gate.begin(origin) { _, value in
+        cleanups += 1
+        #expect(value == nil)
+    })
+    #expect(!gate.presented(ticket))
+    #expect(gate.beginDismissal(ticket))
+    #expect(!gate.cancel(ticket))
+    #expect(cleanups == 0 && gate.pending === ticket)
+    gate.settle(ticket, Reference()) { origin }
+    #expect(cleanups == 1 && gate.pending == nil)
 }

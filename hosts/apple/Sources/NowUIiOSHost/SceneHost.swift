@@ -91,9 +91,7 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
 
     private let selection = Selection<NSItemProvider>()
     private weak var source: UIControl?
-    private var ticket: Selection<NSItemProvider>.Ticket?
     private var picker: PHPickerViewController?
-    private var finishing = false
 
     private func origin(_ sender: UIControl) -> PhotoOrigin? {
         let stamp = generation
@@ -115,48 +113,52 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         return origin
     }
 
-    /// 只供受信的相册适配器接管系统引用。返回 true 后结算一次，nil 只做清理。
+    /// 返回 nil 表示未登记，不持有回调。登记后只按原票结算一次，可能在返回前同步结算。
+    /// 只有受信的相册适配器能接管系统引用，回调中的 nil 只做清理。
     /// 读取、解码与上传须另核资格和预算。静态正文没有选择权限。
     public func selectPhoto(from sender: UIControl,
-                            finish: @escaping @MainActor (NSItemProvider?) -> Void) -> Bool {
-        guard !busy, picker == nil, let controller = root else { return false }
+                            finish: @escaping @MainActor (PhotoTicket, NSItemProvider?) -> Void) -> PhotoTicket? {
+        guard !busy, picker == nil, let controller = root else { return nil }
         busy = true
         defer { busy = false }
         guard let origin = origin(sender), let request = selection.begin(origin, finish: finish)
-        else { return false }
+        else { return nil }
         var config = PHPickerConfiguration()
         config.filter = .images
         config.selectionLimit = 1
         let modal = PHPickerViewController(configuration: config)
         source = sender
-        ticket = request
         picker = modal
         modal.delegate = self
         controller.present(modal, animated: true) { [weak self] in
             // 展示过渡中收到取消，待 UIKit 完成展示再收回本次面板。
-            guard let self, self.ticket === request, self.selection.cancelled else { return }
-            self.cancelPhoto()
+            guard let self, self.selection.presented(request) else { return }
+            self.dismiss(request, nil)
         }
-        guard ticket === request else { return true }
+        guard selection.pending === request, !selection.dismissing else { return request }
         modal.presentationController?.delegate = self
         if modal.presentingViewController !== controller { end(request, nil) }
-        return true
+        return request
     }
 
     public func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-        guard picker === self.picker, !finishing, let ticket else { return }
-        finishing = true
-        let result = results.count == 1 ? results.first?.itemProvider : nil
-        picker.dismiss(animated: true) { [weak self] in self?.end(ticket, result) }
+        guard picker === self.picker, let ticket = selection.pending,
+              selection.beginDismissal(ticket) else { return }
+        dismiss(ticket, results.count == 1 ? results.first?.itemProvider : nil)
     }
 
     public func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        guard presentationController.presentedViewController === picker, let ticket, !finishing else { return }
+        guard presentationController.presentedViewController === picker,
+              let ticket = selection.pending, !selection.dismissing else { return }
         end(ticket, nil)
     }
 
-    private func end(_ request: Selection<NSItemProvider>.Ticket, _ result: NSItemProvider?) {
-        guard ticket === request else { return }
+    private func dismiss(_ request: PhotoTicket, _ result: NSItemProvider?) {
+        picker?.dismiss(animated: true) { [weak self] in self?.end(request, result) }
+    }
+
+    private func end(_ request: PhotoTicket, _ result: NSItemProvider?) {
+        guard selection.pending === request else { return }
         selection.settle(request, result) { source.flatMap(origin) }
         clearPicker()
     }
@@ -165,30 +167,24 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         picker?.delegate = nil
         picker?.presentationController?.delegate = nil
         picker = nil
-        ticket = nil
         source = nil
-        finishing = false
     }
 
-    public func cancelPhoto() {
-        guard let ticket else { return }
-        selection.cancel()
-        guard !finishing, let picker, !picker.isBeingPresented else { return }
-        finishing = true
-        picker.dismiss(animated: true) { [weak self] in self?.end(ticket, nil) }
+    public func cancelPhoto(_ ticket: PhotoTicket) {
+        if selection.cancel(ticket) { dismiss(ticket, nil) }
     }
 
     /// 原安装或挂载失效时同步撤回，不能以重新回前台作为选择完成的依据。
     public func invalidate() {
         generation = NSObject()
+        if let ticket = selection.pending { cancelPhoto(ticket) }
         content?.removeFromSuperview()
         content = nil
-        cancelPhoto()
     }
 
     public func disconnect(_ closing: UIWindowScene) {
         guard closing === scene else { return }
-        let owned = finishing ? nil : picker
+        let owned = selection.dismissing ? nil : picker
         scene = nil
         window = nil
         root = nil

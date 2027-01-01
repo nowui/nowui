@@ -12,30 +12,51 @@ public struct PhotoOrigin: Equatable, Sendable {
     }
 }
 
+/// 一次登记的身份。即使来源相同也不能复用，票本身不持有窗口或照片。
+public final class PhotoTicket: Sendable {
+    fileprivate let origin: PhotoOrigin
+    fileprivate init(_ origin: PhotoOrigin) { self.origin = origin }
+}
+
 /// 每个窗口独占一次系统选择。取消使结果失效，原选择器实际结束前不接受下一次。
 @MainActor
 final class Selection<Value: AnyObject> {
-    final class Ticket {
-        fileprivate let origin: PhotoOrigin
-        fileprivate init(_ origin: PhotoOrigin) { self.origin = origin }
-    }
-
-    private var pending: Ticket?
-    private var finish: (@MainActor (Value?) -> Void)?
-    private(set) var cancelled = false
+    private enum Phase { case presenting, presented, dismissing }
+    private var phase = Phase.presenting
+    private(set) var pending: PhotoTicket?
+    private var finish: (@MainActor (PhotoTicket, Value?) -> Void)?
+    private var cancelled = false
     private var closed = false
 
-    func begin(_ origin: PhotoOrigin, finish: @escaping @MainActor (Value?) -> Void) -> Ticket? {
+    var dismissing: Bool { pending != nil && phase == .dismissing }
+
+    func begin(_ origin: PhotoOrigin, finish: @escaping @MainActor (PhotoTicket, Value?) -> Void) -> PhotoTicket? {
         guard !closed, pending == nil else { return nil }
-        let ticket = Ticket(origin)
+        let ticket = PhotoTicket(origin)
         pending = ticket
         self.finish = finish
+        phase = .presenting
         cancelled = false
         return ticket
     }
 
-    func cancel() {
+    // 以下三个入口只在本次需要发起 UIKit 收回时返回 true。
+    func presented(_ ticket: PhotoTicket) -> Bool {
+        guard ticket === pending, phase == .presenting else { return false }
+        phase = .presented
+        return cancelled && beginDismissal(ticket)
+    }
+
+    func cancel(_ ticket: PhotoTicket) -> Bool {
+        guard ticket === pending else { return false }
         cancelled = true
+        return phase == .presented && beginDismissal(ticket)
+    }
+
+    func beginDismissal(_ ticket: PhotoTicket) -> Bool {
+        guard ticket === pending, finish != nil, !dismissing else { return false }
+        phase = .dismissing
+        return true
     }
 
     func close() {
@@ -43,15 +64,15 @@ final class Selection<Value: AnyObject> {
         if let pending { settle(pending, nil) { nil } }
     }
 
-    func settle(_ ticket: Ticket, _ value: Value?, current: () -> PhotoOrigin?) {
+    func settle(_ ticket: PhotoTicket, _ value: Value?, current: () -> PhotoOrigin?) {
         guard ticket === pending, let finish else { return }
         // 先取走唯一回调。核权或回调重入仍不能开始另一笔。
         self.finish = nil
         defer { pending = nil }
         guard let value, !closed, !cancelled, current() == ticket.origin, !closed, !cancelled else {
-            finish(nil)
+            finish(ticket, nil)
             return
         }
-        finish(value)
+        finish(ticket, value)
     }
 }
