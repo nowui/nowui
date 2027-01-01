@@ -13,7 +13,8 @@ export function isChoice(name: string) {
 
 export function isControl(name: string) {
   return name === "Form" || name === "FormItem" || name === "Input" || name === "Switch" ||
-    name === "List" || name === "Table" || name === "Tree" || isChoice(name)
+    name === "List" || name === "Table" || name === "Tree" ||
+    name === "IndexList" || name === "IndexSection" || isChoice(name)
 }
 
 // Unicode 空白及 ECMAScript 的空白字符 BOM 均不能单独作为名称。
@@ -49,10 +50,14 @@ export async function checkSpread(project: Project, node: ts.Node, slots: string
   }
 }
 
+export function directChildren(element: ts.JsxElement) {
+  return element.children.filter(child => !(ts.isJsxText(child) && !child.text.trim()) &&
+    !(ts.isJsxExpression(child) && !child.expression))
+}
+
 export function onlyChild(element: Element) {
   check(ts.isJsxElement(element), element, "需要一个直接子项")
-  const children = element.children.filter(child => !(ts.isJsxText(child) && !child.text.trim()) &&
-    !(ts.isJsxExpression(child) && !child.expression))
+  const children = directChildren(element)
   check(children.length === 1, children[1] ?? element, "只能声明一个直接子项")
   return children[0]!
 }
@@ -212,6 +217,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
   const functions = new Map<ts.Node, SourceSpan>()
   const controls = new Map<Element, ComponentSite>()
   const lists: Element[] = []
+  const indexes = new Map<Element, "IndexList" | "IndexSection">()
   const tables: Element[] = []
   const trees: Element[] = []
   const values = new Map<ComponentProperty | ComponentSpread, ts.Node>()
@@ -243,10 +249,11 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
     components.push(site)
     if (binding.origin.kind === "sdk" && isControl(binding.name)) {
       if (binding.name === "List") lists.push(element)
+      else if (binding.name === "IndexList" || binding.name === "IndexSection") indexes.set(element, binding.name)
       else if (binding.name === "Table") tables.push(element)
       else if (binding.name === "Tree") trees.push(element)
       else if (!isChoice(binding.name)) controls.set(element, site)
     }
   }
-  return { components, values, controls, lists, tables, trees, functions }
+  return { components, values, controls, lists, indexes, tables, trees, functions }
 }

@@ -130,6 +130,8 @@ export async function extractShow(api: API, project: Project, root: string, entr
 async function lowerPage(project: Project, client: ClientSource, files: Awaited<ReturnType<typeof projectFiles>>,
   show?: ReturnType<typeof showSource>, image?: ImageInput) {
   const { target, application, entry, sdk, theme } = client
+  const indexList = client.indexLists?.[0]
+  if (indexList) throw new ApiError(indexList.span, "静态页暂不支持生成 IndexList")
   const [initialRoute, other] = client.routes
   if (other || initialRoute?.name !== "initialRoute") {
     throw new ApiError(client.routes.find(r => r.name === "loginRoute")?.span ?? entry, "静态页只支持初始路由")

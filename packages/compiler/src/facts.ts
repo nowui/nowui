@@ -194,6 +194,17 @@ export interface ListSite extends CollectionSite {
   readonly rowSpan: SourceSpan
 }
 
+export interface IndexListSite {
+  readonly span: SourceSpan
+  readonly sections: readonly {
+    readonly span: SourceSpan
+    readonly valueSpan: SourceSpan
+    readonly labelSpan: SourceSpan
+    // 对应同一修订的 lists 项，行键及参数由该列表核实。
+    readonly listSpan: SourceSpan
+  }[]
+}
+
 export interface TreeSite extends ListSite {
   readonly childrenKey: string
   readonly childrenKeySpan: SourceSpan
@@ -282,6 +293,7 @@ export interface ClientFacts {
   readonly pages: readonly PageSite[]
   readonly navigations?: readonly NavigationSite[]
   readonly lists?: readonly ListSite[]
+  readonly indexLists?: readonly IndexListSite[]
   readonly tables?: readonly TableSite[]
   readonly trees?: readonly TreeSite[]
   readonly listUpdates?: readonly ListUpdateSite[]
