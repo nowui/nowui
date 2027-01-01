@@ -239,7 +239,11 @@ export interface RequestSite {
   readonly origins: readonly {
     readonly kind: "setup" | "render" | "row" | "lifecycle" | "event"
     readonly span: SourceSpan
-    readonly via: readonly SourceSpan[]
+    // 每跳保留完整调用。起点不能标识被调符号时另给其引用，只有实际转交的具名回调才给实参来源。
+    readonly via: readonly (SourceSpan & {
+      readonly calleeSpan?: SourceSpan
+      readonly argumentSpan?: SourceSpan
+    })[]
   }[]
 }
 
