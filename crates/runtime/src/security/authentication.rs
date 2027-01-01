@@ -242,49 +242,15 @@ fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
     Ok(())
 }
 
-fn valid_path(path: &str) -> bool {
-    !path.contains(['\\', ':', '?', '#', '%'])
-        && !path.contains(char::is_whitespace)
-        && !path.contains(char::is_control)
-        && path.split('/').all(|s| !matches!(s, "" | "." | ".."))
-}
-
 fn selected_group<'a>(assembly: &'a Assembly, module_id: &str) -> Result<&'a OperationGroup> {
     // 首批只准应用直接选用同一提供模块的一组认证根。
     let mut selected = assembly.groups.iter().filter(|g| g.selected_at.is_some());
     let group = selected.next().ok_or(Error::Rejected)?;
-    let mut modules = assembly.modules.iter().filter(|m| m.id == module_id);
-    let module = modules.next().ok_or(Error::Rejected)?;
-    let root = module
-        .manifest
-        .strip_suffix("/package.json")
-        .ok_or(Error::Rejected)?;
-    let local = group
-        .span
-        .file
-        .strip_prefix(root)
-        .and_then(|s| s.strip_prefix('/'));
-    if !local.is_some_and(valid_path)
-        || selected.next().is_some()
-        || modules.next().is_some()
-        || group.module_id != module_id
-        || group.members.len() != 3
-        || !assembly.imports.iter().any(|site| {
-            site.consumer_id == assembly.project.id
-                && site.provider_id == module_id
-                && !site.reexport
-                && site.span.file == assembly.application.span.file
-                && site.target == group.span.file
-                && site.span.start < site.span.end
-                && site.span.end <= assembly.application.span.start
-                && site
-                    .specifier
-                    .strip_prefix(&module.name)
-                    .and_then(|s| s.strip_prefix('/'))
-                    .is_some_and(valid_path)
-        })
-    {
+    if selected.next().is_some() || group.module_id != module_id || group.members.len() != 3 {
         return Err(Error::Rejected);
     }
+    assembly
+        .check_group_source(group)
+        .map_err(|_| Error::Rejected)?;
     Ok(group)
 }
