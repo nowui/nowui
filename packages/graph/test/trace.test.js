@@ -770,3 +770,35 @@ test("更新锁按原项核对键、旧版本和状态，不能代替更新命�
   assert.equal(saved.item.statementIndex, 1)
   assert.ok(!("receipt" in saved))
 })
+
+test("只读核对仅交付本次明确记录的回执状态，不归为再次提交", () => {
+  const receipt = { ...target, batch: { ...target.batch, recovery: "receipt",
+    recoverySpan: { file: "root.ts", start: 10, end: 19 } } }
+  const trace = { buildId: "build", operationId: "op", traceId: "check", outcome: "read",
+    verificationStatus: "checked", verificationId: "epoch", verificationAllowed: true,
+    inputCount: 0, sqlCount: 0, driverCallCount: 0, protectionCheckCount: 0, statements: [] }
+  const lookup = { ...trace, receiptLookup: true }
+  const read = { ...lookup, receiptStatus: "committed" }
+  const inspect = (row, plan = receipt) => execution(plan, "build", row)
+  for (const receiptStatus of ["unknown", "accepted", "started", "committed", "terminated"]) {
+    const result = inspect({ ...lookup, receiptStatus })
+    assert.equal(result.outcome, "read")
+    assert.equal(result.receiptLookup, true)
+    assert.equal(result.receiptStatus, receiptStatus)
+    assert.ok(!("item" in result || "resultDelivery" in result))
+  }
+  const rejected = { ...lookup, outcome: "rejected", verificationStatus: "notReached",
+    verificationId: undefined, verificationAllowed: undefined }
+  assert.equal(inspect(rejected).receiptLookup, true)
+  assert.ok(!("receiptStatus" in inspect(rejected)))
+  assert.equal(inspect(trace).reason, "receipt-lookup-unrecorded")
+  assert.equal(inspect(lookup).reason, "receipt-status-unverified")
+  assert.equal(execution(receipt, "build", read, [0]).reason, "not-a-write")
+  assert.equal(inspect(read, { ...target, batch: { ...target.batch, recovery: null } }).reason, "unexpected-receipt-lookup")
+  for (const invalid of [
+    { ...trace, receiptStatus: "unknown" }, { ...read, receiptLookup: false }, { ...rejected, receiptStatus: "committed" },
+    { ...read, receiptStatus: "other" }, { ...read, outcome: "committed" }, { ...read, verificationAllowed: false },
+    { ...read, operationId: "other" }, { ...read, buildId: "other" }, { ...read, inputCount: 1 },
+    { ...read, sqlCount: 1, driverCallCount: 1, statements: [rollback.statements[0]] },
+  ]) assert.equal(inspect(invalid).kind, "gap")
+})
