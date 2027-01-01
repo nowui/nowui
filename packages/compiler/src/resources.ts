@@ -10,8 +10,8 @@ import type { CatalogEdits } from "./localization.js"
 import { original } from "./pages.js"
 
 const directory = "src/resources/"
-const catalog = directory + "catalog.json"
-const index = directory + "index.d.ts"
+export const catalog = directory + "catalog.json"
+export const index = `${directory}index.d.ts` as const
 const maxBytes = 16 * 1024 * 1024
 
 export function resourceFile(file: string) {
@@ -65,6 +65,9 @@ type Entry = ResourceFacts["entries"][number]
 type Use = { kind: Kind, node: ts.Node, attributeSpan: SourceSpan }
 
 export function resourceDirectory(raw: string, target: "web" | "app") {
+  if (typeof raw !== "string" || Buffer.byteLength(raw) > maxBytes) {
+    throw new ApiError(span(catalog), "资源清单须为不超过 16 MiB 的文本")
+  }
   const { data, at } = document(catalog, raw, "资源目录")
   const entries = new Map<string, { entry: Entry, file: string }>()
   let expected = `import type { Resource } from "@nowui/${target}"\nexport declare const resources: {\n`
@@ -73,6 +76,11 @@ export function resourceDirectory(raw: string, target: "web" | "app") {
     const item = data[name]
     if (!/^[A-Za-z][A-Za-z0-9]*$/.test(name) || !item || typeof item !== "object" || Array.isArray(item)) {
       throw new ApiError(at(name), "请声明具名资源")
+    }
+    for (const key of Object.keys(item)) {
+      if (!["kind", "file", "sha256", "width", "height", "directional"].includes(key)) {
+        throw new ApiError(at(name, key), "未知的资源属性")
+      }
     }
     const { kind, file, sha256, width, height, directional } = item as Record<string, unknown>
     if (kind !== "icon" && kind !== "image") throw new ApiError(at(name, "kind"), "资源种类无效")

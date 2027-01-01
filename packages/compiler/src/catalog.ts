@@ -11,7 +11,7 @@ export interface Catalog {
 
 export const directory = "src/localization/"
 export const manifest = directory + "catalog.json"
-export const declaration = directory + "messages.d.ts"
+export const declaration = `${directory}messages.d.ts` as const
 
 function requireAt(ok: unknown, span: SourceSpan, message: string): asserts ok {
   if (!ok) throw new ApiError(span, message, "请核对本应用选定的语言和完整消息目录。")
@@ -23,8 +23,9 @@ function record(value: unknown): value is Record<string, unknown> {
 
 // JSON.parse 核语法。按原文再查键，保留被覆盖前的位置及转义后的真实名称。
 export function document(file: string, text: string | undefined, label = "消息目录") {
-  const root = { file, start: 0, end: text?.length ?? 0 }
+  const root = { file, start: 0, end: typeof text === "string" ? text.length : 0 }
   requireAt(text !== undefined, root, "缺少本应用的消息目录文件")
+  if (typeof text !== "string" || !text.isWellFormed()) throw new ApiError(root, label + "需要有效的文本")
   let data: unknown
   try {
     data = JSON.parse(text)
