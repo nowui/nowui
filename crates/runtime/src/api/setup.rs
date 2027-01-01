@@ -761,7 +761,7 @@ fn enum_literals(mut keys: Vec<&str>) -> String {
         .join(", ")
 }
 
-fn definition(field: &Field) -> Result<String> {
+pub(super) fn definition(field: &Field) -> Result<String> {
     let name = quote(&field.column);
     let kind = match field.kind {
         FieldKind::Text => format!(
