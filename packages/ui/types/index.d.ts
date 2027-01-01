@@ -176,3 +176,21 @@ export declare function List<R extends object, Render extends (row: Readonly<NoI
   rowKey: NoInfer<RowKey<R>>
   children: Render & (Parameters<Render>["length"] extends 1 ? unknown : never)
 }): Element
+
+// 选项决定允许的键。值和回调不能扩大候选范围。
+type Option = { readonly key: string, readonly label: string }
+type Selection<O extends readonly Option[], V> = Editor & {
+  options: O
+  checked?: never
+  children?: never
+  value: NoInfer<V>
+  onChange: (value: NoInfer<V>) => void
+}
+/** 独立受控单选，按键识别选项。 */
+export declare function RadioGroup<const O extends readonly Option[]>(
+  props: Selection<O, O[number]["key"]>
+): Element
+/** 独立受控多选，每次交付完整的只读键集。 */
+export declare function CheckboxGroup<const O extends readonly Option[]>(
+  props: Selection<O, readonly O[number]["key"][]>
+): Element
