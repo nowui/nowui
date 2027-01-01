@@ -159,7 +159,7 @@ test("聚合只解码支持的响应，合计不受单个整数的范围限制",
   const reference = Field.reference(unexpected)
   const via = field => api.query({ response: Response({ field: Field.via(reference, field) }), execute: unexpected })
   assert.equal(via(source).decodeOutput('{"field":0}').field, 0)
-  assert.throws(() => via(Field.count()).decodeOutput('{"field":"3"}'), /output.field 关联投影/)
+  assert.throws(() => via(Field.count()), /关联投影/)
 })
 
 test("游标分页只接受游标合同，局部上限不能小于默认值", () => {

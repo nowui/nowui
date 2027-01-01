@@ -164,3 +164,40 @@ test("脱敏投影必须出现，仅原列可空时接受显式空值", () => {
     assert.throws(() => read(source).decodeOutput('{"value":"***"}'), /未核准敏感原文/)
   }
 })
+
+test("敏感来源在关联和极值声明时拒绝，不能靠可空关联跳过核对", () => {
+  const link = Field.reference(unexpected, { nullable: true })
+  const source = Field.text({ maxLength: 32, sensitive: true, nullable: true })
+  for (const field of [source, source.with({ maxLength: 8 }), source.optional()]) {
+    assert.throws(() => Field.via(link, field), /非敏感原列/)
+    assert.throws(() => Field.min(field), /敏感文本/)
+    assert.throws(() => Field.max(field), /敏感文本/)
+  }
+  const value = Field.via(link, Field.text({ maxLength: 8 }))
+  const query = api.query({ response: Response({ value }), execute: unexpected })
+  assert.equal(query.decodeOutput('{"value":null}').value, null)
+})
+
+test("嵌套用途按合同核对，缺项、空数组和空对象均不能改变方向", () => {
+  const source = Field.text({ maxLength: 32, sensitive: true, nullable: true })
+  const input = Request({ value: source.optional() })
+  for (const field of [source, source.with({ maxLength: 8 }), Field.masked(source, "phone")]) {
+    const output = Response({ field })
+    for (const value of [Field.object(output, { nullable: true }), Field.object(output).optional(), Field.array(output)]) {
+      for (const declare of [Request, Request.page, Request.cursorPage]) {
+        assert.throws(() => declare({ value }), /嵌套合同方向/)
+      }
+    }
+    assert.throws(() => Field.variant("tag", { invalid: output }), /请求合同/)
+    assert.throws(() => api.command({ request: output, execute: unexpected }), /请求合同/)
+  }
+  assert.throws(() => Response({ value: Field.object(input) }), /嵌套合同方向/)
+  assert.throws(() => Response({ value: Field.array(input) }), /嵌套合同方向/)
+  assert.throws(() => api.query({ response: input, execute: unexpected }), /响应合同/)
+  const request = Request({ object: Field.object(input, { nullable: true }), list: Field.array(input) })
+  const command = api.command({ request, execute: unexpected })
+  assert.equal(command.encodeInput({ object: null, list: [{}, { value: null }] }), '{"object":null,"list":[{},{"value":null}]}')
+  const row = Response({ value: Field.masked(source, "phone") })
+  const query = api.query({ response: Response({ list: Field.array(row) }), execute: unexpected })
+  assert.equal(query.decodeOutput('{"list":[{"value":null}]}').list[0].value, null)
+})

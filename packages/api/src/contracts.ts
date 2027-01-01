@@ -1,8 +1,11 @@
-import { Field, isScalar, systemFields, type Column, type Fields, type ValueKind, type Values } from "./fields.js"
+import { Field, isScalar, systemFields, type Column, type Fields, type Rule, type ValueKind, type Values } from "./fields.js"
 
 type Role = "model" | "request" | "pageRequest" | "cursorRequest" | "response"
 type RequiredFields = Readonly<Record<string, Column<unknown>>>
-type InputFields<Optional extends boolean = boolean> = Readonly<Record<string, Column<unknown, ValueKind, Optional>>>
+type OutputFields = Readonly<Record<string,
+  Column<unknown, Rule["kind"], false, boolean, "plain" | "sensitive" | "response">>>
+type InputFields<Optional extends boolean = boolean> = Readonly<Record<string,
+  Column<unknown, ValueKind, Optional, boolean, "plain" | "sensitive" | "request">>>
 type SystemFields = typeof systemFields
 type KeyGroup<F extends RequiredFields> = readonly [F[keyof F], ...F[keyof F][]]
 
@@ -19,8 +22,14 @@ export interface Contract<R extends Role, F extends Fields = Fields, Data extend
 }
 
 function define<R extends Role, F extends Fields>(role: R, fields: F): Contract<R, F, Values<F>> {
-  if (role !== "response" && Object.values(fields).some(field => field.kind === "masked")) {
-    throw new TypeError("脱敏投影只能用于响应")
+  const direction = role === "response" ? "response" : "request"
+  for (const { rule } of Object.values(fields)) {
+    if (rule.kind === "masked" && direction !== "response") throw new TypeError("脱敏投影只能用于响应")
+    if (rule.kind === "variant" && direction !== "request") throw new TypeError("互斥分支只能用于请求")
+    if (rule.kind !== "object" && rule.kind !== "array") continue
+    if (!("rule" in rule.item) && rule.item.role !== direction) {
+      throw new TypeError("嵌套合同方向必须与外层一致")
+    }
   }
   // 空类只为合同命名。实例侧描述校验后的普通值，声明本身不能创建记录。
   class Declaration {
@@ -91,7 +100,7 @@ function cursorRequest<F extends InputFields>(fields: F, options?: PageOptions) 
 
 export const Request = Object.freeze(Object.assign(request, { page: pageRequest, cursorPage: cursorRequest }))
 
-function response<F extends RequiredFields>(fields: keyof F extends never ? never : F) {
+function response<F extends OutputFields>(fields: keyof F extends never ? never : F) {
   if (!Object.keys(fields).length) throw new TypeError("响应不能为空，只需确认时省略 response")
   return define("response", fields)
 }

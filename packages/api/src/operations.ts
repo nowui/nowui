@@ -33,6 +33,8 @@ export class Operation<K extends Kind = Kind, I = unknown, O = unknown,
   readonly #output: Output | undefined
 
   constructor(kind: K, input: Input | undefined, output: Output | undefined, errors: E, recovery: R) {
+    if (input && !["request", "pageRequest", "cursorRequest"].includes(input.role)) throw new TypeError("需要请求合同")
+    if (output && output.role !== "response") throw new TypeError("需要响应合同")
     if (!Array.isArray(errors) || new Set(errors).size !== errors.length) {
       throw new TypeError("操作错误码必须是无重复项的数组")
     }
