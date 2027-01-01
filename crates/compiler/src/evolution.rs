@@ -4,8 +4,8 @@ mod evidence;
 mod migration;
 mod projection;
 
-pub use evidence::Evidence;
-pub use migration::Migration;
+pub use evidence::{DataState, Evidence, Ledger};
+pub use migration::{Location, Migration, Proposal};
 pub use projection::{Delivery, compare_candidates};
 
 use crate::constraint;

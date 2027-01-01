@@ -23,16 +23,36 @@ pub struct Migration<'a> {
     unsupported: [&'static str; 1],
 }
 
+impl Migration<'_> {
+    /// 空切片表示本次比较未发现阻断项，执行仍须独立授权和复核。
+    pub fn blockers(&self) -> &[&'static str] {
+        &self.blockers
+    }
+
+    pub fn previous_structure_digest(&self) -> &str {
+        &self.previous_structure_digest
+    }
+
+    pub fn target_structure_digest(&self) -> &str {
+        &self.target_structure_digest
+    }
+
+    /// 使用同份报告的 `changes.get(proposal.change_index)` 取得变更来源。
+    pub fn proposals(&self) -> &[Proposal] {
+        &self.proposals
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Proposal {
+pub struct Proposal {
     /// 下标指向同一报告的 changes，复用永久身份、前后值、位置和受影响的操作。
-    change_index: usize,
-    kind: &'static str,
-    before: Option<Location>,
-    after: Option<Location>,
+    pub change_index: usize,
+    pub kind: &'static str,
+    pub before: Option<Location>,
+    pub after: Option<Location>,
     conflicting_id: Option<String>,
-    requires_rule: bool,
+    pub requires_rule: bool,
     /// 固定小数位改变时，即使原数值全部可表示，也须更换传输编码。
     #[serde(skip_serializing_if = "Option::is_none")]
     encoding_changed: Option<bool>,
@@ -40,9 +60,9 @@ struct Proposal {
 }
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Serialize)]
-struct Location {
-    table: String,
-    column: Option<String>,
+pub struct Location {
+    pub table: String,
+    pub column: Option<String>,
 }
 
 struct Structure<'a> {
