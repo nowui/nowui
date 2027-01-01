@@ -2089,6 +2089,47 @@ test("首显批查交付时只读静态授权字段，最后一次宿主复核�
   const read = open()
   assert.deepEqual(read(request).results, [both.results[0], { kind: "denied" }])
   assert.equal(ticket.signal.aborted, false)
+
+  // 宿主在末次复核改用延迟取值的会话或清单，不能在比较过程中切换读者。
+  for (const [object, key] of [[session, "snapshot"], [snapshot.sources[0], "length"]]) {
+    checks = 0
+    const original = Object.getOwnPropertyDescriptor(object, key)
+    const reader = session.reader
+    change = n => {
+      if (n === last) Object.defineProperty(object, key, {
+        get() { session.reader = {}; return original.value },
+      })
+    }
+    const read = open()
+    assert.equal(read(request), undefined)
+    assert.equal(session.reader, reader)
+    Object.defineProperty(object, key, original)
+    assert.equal(read(request), undefined)
+  }
+})
+
+test("首显单项在宿主返回后不调用快照或嵌套清单上的访问器", () => {
+  for (const property of ["signal", "length", "declarationSha256"]) {
+    const { graph, api, call, current, data } = generatedShowFixture()
+    let live = current, changed = false, accessed = false
+    const files = { ...data, get generated() {
+      changed = true
+      return data.generated
+    } }
+    const read = showGenerated(graph, api, files, () => {
+      if (changed) {
+        const target = property === "signal" ? current :
+          property === "length" ? current.sources[0] : current.installation
+        const value = target[property]
+        Object.defineProperty(target, property, { get() { accessed = true; live = undefined; return value } })
+      }
+      return live
+    })
+    assert.equal(read({ span: call.span }), undefined)
+    assert.equal(changed, true)
+    assert.equal(accessed, false)
+    assert.equal(read({ span: call.span }), undefined)
+  }
 })
 
 test("首显生成位置只认同一宿主、安装和模板，普通入口不得复用", () => {

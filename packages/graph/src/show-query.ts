@@ -1,4 +1,5 @@
 import { isDeepStrictEqual, types } from "node:util"
+import { artifactBasis, artifactData } from "./artifact.js"
 import { count, location, only, record, text } from "./evidence.js"
 import type { GeneratedQuery } from "./generated.js"
 import { maxRoots, spanKey } from "./locations.js"
@@ -14,20 +15,13 @@ type Session = Readonly<{
 }>
 export type CurrentShowQuery = () => Session | undefined
 
-// 最后逐项核对期间不再执行宿主代码，避免后一项的读取撤销已核过的前项。
-function data(value: object) {
-  return !types.isProxy(value) && Object.getPrototypeOf(value) === Object.prototype &&
-    Reflect.ownKeys(value).every(key => typeof key === "string" &&
-      "value" in Object.getOwnPropertyDescriptor(value, key)!)
-}
-
 function selection(grant: Grant) {
-  if (!data(grant)) return
+  if (!artifactData(grant)) return
   const { query, signal } = grant
-  if (!data(query) || types.isProxy(signal) || !(signal instanceof AbortSignal)) return
+  if (!artifactData(query) || types.isProxy(signal) || !(signal instanceof AbortSignal)) return
   AbortSignal.prototype.throwIfAborted.call(signal)
   if ("span" in query) {
-    if (!data(query.span)) return
+    if (!artifactData(query.span)) return
     only(record(query), ["span"])
     only(record(query.span), ["file", "start", "end"])
     spanKey(query.span)
@@ -41,18 +35,22 @@ function selection(grant: Grant) {
 export function bindShowQuery(current: CurrentShowQuery, bind: (current: CurrentShow) => ReturnType<typeof showBatch>) {
   try {
     const session = current()
-    if (!session || session.purpose !== "showGenerated") return
+    if (!session || !artifactData(session) || session.purpose !== "showGenerated") return
     const { reader, scope, snapshot } = session
     if (!reader || typeof reader !== "object" || !(scope instanceof Map) || scope.size > maxRoots) return
-    const { signal, ...original } = snapshot
-    if (!(signal instanceof AbortSignal) || signal.aborted) return
+    const { signal, basis: original } = artifactBasis(snapshot)
     const basis = structuredClone(original)
     let valid = true
-    const active = () => {
+    const active = (deliver = false) => {
       try {
-        valid = valid && !signal.aborted && current() === session && session.reader === reader &&
-          session.purpose === "showGenerated" && session.scope === scope && session.snapshot === snapshot &&
-          snapshot.signal === signal && !signal.aborted
+        if (!valid) return false
+        AbortSignal.prototype.throwIfAborted.call(signal)
+        valid = current() === session && artifactData(session) && session.reader === reader &&
+          session.purpose === "showGenerated" && session.scope === scope &&
+          session.snapshot === snapshot && artifactData(snapshot) && snapshot.signal === signal
+        // 最后一次宿主回调也可能原地切换构建或安装。
+        if (valid && deliver) valid = isDeepStrictEqual(artifactBasis(snapshot).basis, basis)
+        AbortSignal.prototype.throwIfAborted.call(signal)
       } catch {
         valid = false
       }
@@ -98,15 +96,7 @@ export function bindShowQuery(current: CurrentShowQuery, bind: (current: Current
         if (query) return queries.push(query) - 1
       })
       const found = queries.length ? read?.(queries) : undefined
-      if (!active()) return
-      // 最后一次 current 也可能原地切换构建或安装，不能只比对快照对象身份。
-      try {
-        const { signal: live, ...now } = snapshot
-        valid = live === signal && isDeepStrictEqual(now, basis) && !signal.aborted
-      } catch {
-        valid = false
-      }
-      if (!valid) return
+      if (!active(true)) return
       return { results: refs.map((ref, i) => {
         const index = indexes[i]
         if (index === undefined || !approved(ref)) return { kind: "denied" as const }

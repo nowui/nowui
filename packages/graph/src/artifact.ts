@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { isDeepStrictEqual } from "node:util"
+import { isDeepStrictEqual, types } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
 import { count, exactNumber, list, location, record, text } from "./evidence.js"
@@ -30,19 +30,40 @@ export function read(bytes: Uint8Array) {
 
 export type ArtifactCheck = { signal: AbortSignal; active: () => boolean }
 
+// 对象展开、克隆和深比较都会读取属性。宿主回调结束后只核普通数据，避免取值时再换版。
+export function artifactData(value: object, deep = false): boolean {
+  if (types.isProxy(value) || Object.getPrototypeOf(value) !==
+    (deep && Array.isArray(value) ? Array.prototype : Object.prototype)) return false
+  return Reflect.ownKeys(value).every(key => {
+    const field = Object.getOwnPropertyDescriptor(value, key)!
+    if (typeof key !== "string" || !("value" in field)) return false
+    return !deep || field.value === null || typeof field.value !== "object" || artifactData(field.value, true)
+  })
+}
+
+export function artifactBasis<B extends { signal: AbortSignal }>(original: B) {
+  check(artifactData(original))
+  const { signal, ...basis } = original
+  check(!types.isProxy(signal) && signal instanceof AbortSignal && artifactData(basis, true))
+  AbortSignal.prototype.throwIfAborted.call(signal)
+  return { signal, basis }
+}
+
 // 受信宿主仅在原批准与实际安装代次仍有效时返回同一份基准。重授须重新绑定。
 export function bindArtifact<B extends { signal: AbortSignal }, A extends unknown[], R>(current: () => B | undefined,
   inspect: (basis: Omit<B, "signal">, check: ArtifactCheck, ...args: A) => R) {
   try {
     const original = current()
-    if (!original || !(original.signal instanceof AbortSignal) || original.signal.aborted) return
-    const { signal, ...snapshot } = original
+    if (!original) return
+    const { signal, basis: snapshot } = artifactBasis(original)
     const basis = structuredClone(snapshot)
     let valid = true
     const active = () => {
-      if (!valid || signal.aborted || current() !== original) return false
-      const { signal: live, ...now } = original
-      return live === signal && isDeepStrictEqual(now, basis) && !signal.aborted
+      if (!valid) return false
+      AbortSignal.prototype.throwIfAborted.call(signal)
+      if (current() !== original) return false
+      const live = artifactBasis(original)
+      return live.signal === signal && isDeepStrictEqual(live.basis, basis)
     }
     return (...args: A) => {
       try {
