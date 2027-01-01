@@ -2,3 +2,4 @@
 pub mod layout;
 pub mod native;
 pub mod resume;
+pub mod text;
