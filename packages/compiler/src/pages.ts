@@ -2,6 +2,7 @@ import * as ts from "typescript/ast"
 import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { ApiError, check, location } from "./api/source.js"
 import { object } from "./api/syntax.js"
+import { checkControlUse, isControl } from "./forms.js"
 import { batches } from "./symbols.js"
 
 // 类型导入参与类型检查，但不会把另一份页面声明注册到当前应用。
@@ -84,6 +85,9 @@ async function checkPage(project: Project, call: ts.CallExpression) {
 
 export async function checkClientCalls(project: Project, sdk: string, files: Iterable<ts.SourceFile>) {
   const escaped = new Set<Binding>()
+  const indirect = new Map<Binding, ts.Node>()
+  const aliases = new Set<ts.Identifier>()
+  const references = new Map<Binding, ts.Node[]>()
   const translations: ts.CallExpression[] = []
   const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
   const paths = new Map<string, ts.StringLiteral>()
@@ -100,10 +104,32 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
         // const 对象仍可被改写。只对除了初始化和 JSX 展开外没有其他使用的绑定展开属性。
         if ((symbol.flags & SymbolFlags.BlockScopedVariable) && !ts.isJsxSpreadAttribute(node.parent) &&
           !(ts.isVariableDeclaration(node.parent) && node.parent.name === node)) escaped.add(symbol)
+        // 参数可被重新赋值。留存脱离直接字段访问的使用处，仅对实际表单草稿核实。
+        if ((symbol.flags & SymbolFlags.FunctionScopedVariable) && !indirect.has(symbol) &&
+          !(ts.isParameterDeclaration(node.parent) && node.parent.name === node) &&
+          !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node &&
+            node.parent.name.text === "fields" && ts.isPropertyAccessExpression(node.parent.parent) &&
+            node.parent.parent.expression === node.parent)) indirect.set(symbol, node)
         const target = symbol.flags & SymbolFlags.Alias ? await project.checker.getAliasedSymbol(symbol) : symbol
-        if (target.name !== "page" && target.name !== "t") continue
+        if ((target.flags & SymbolFlags.ValueModule) && !ts.isNamespaceImport(node.parent) &&
+          !ts.isPropertyAccessExpression(node.parent)) {
+          check((await target.valueDeclaration?.resolve())?.getSourceFile().fileName !== sdk, node,
+            "请通过本端 SDK 的具名导入或命名空间成员直接引用组件")
+        }
+        if ((target.flags & SymbolFlags.BlockScopedVariable) &&
+          !(ts.isVariableDeclaration(node.parent) && node.parent.name === node)) {
+          const refs = references.get(target) ?? []
+          refs.push(node)
+          references.set(target, refs)
+        }
+        if (target.name !== "page" && target.name !== "t" && !isControl(target.name)) continue
         const factory = await target.valueDeclaration?.resolve()
         if (!factory || !ts.isFunctionDeclaration(factory) || factory.getSourceFile().fileName !== sdk) continue
+        if (isControl(target.name)) {
+          const alias = checkControlUse(node)
+          if (alias) aliases.add(alias)
+          continue
+        }
         const call = node.parent
         check(ts.isCallExpression(call) && call.expression === node, node, "请具名导入并直接调用 " + target.name)
         if (target.name === "t") {
@@ -120,5 +146,14 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
       }
     }
   }
-  return { pages, translations, escaped }
+  // 别名可能在另一文件中先被引用。按绑定查所有用处，不能经别名绕过 JSX 的父子核对。
+  for (const alias of aliases) {
+    const symbol = await project.checker.getSymbolAtLocation(alias)
+    check(symbol, alias, "无法确认表单组件别名")
+    for (const use of references.get(symbol) ?? []) {
+      const next = checkControlUse(use)
+      if (next) aliases.add(next)
+    }
+  }
+  return { pages, translations, escaped, indirect }
 }
