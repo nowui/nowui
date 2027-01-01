@@ -23,20 +23,33 @@ impl<A: Authority, K: security::Authority> Store<'_, A, K> {
         let key = &self.key;
         // 物理槽按声明的唯一角色分配，不能随筛选顺序改变。仅第一列参与唯一性。
         let mut columns = String::new();
+        let dual = self.lookup_state.rotatable();
+        let required = if dual { "" } else { "NOT NULL" };
         for (i, column) in self.columns.iter().enumerate() {
             let n = column.field.max_length.ok_or(Error::Plan)? * 4 + 45;
             columns.push_str(&format!(
                 ",data{i} bytea NOT NULL CHECK(octet_length(data{i}) BETWEEN 45 AND {n}),
-                tag{i} bytea NOT NULL CHECK(octet_length(tag{i})=32),
+                tag{i} bytea {required} CHECK(octet_length(tag{i})=32),
                 rev{i} bigint NOT NULL CHECK(rev{i} BETWEEN 1 AND version)"
             ));
+            if dual {
+                columns.push_str(&format!(
+                    ",next_tag{i} bytea CHECK(octet_length(next_tag{i})=32),
+                CHECK(tag{i} IS NOT NULL OR next_tag{i} IS NOT NULL)"
+                ));
+            }
         }
+        let (unique, grants) = if dual {
+            (",UNIQUE(next_tag0)", ",next_tag0,next_tag1")
+        } else {
+            ("", "")
+        };
         let role = quote(&self.target.user);
         tx.batch_execute(&format!("CREATE TABLE {t}(
             {key} uuid PRIMARY KEY,version bigint NOT NULL CHECK(version>0),
             created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL
-            {columns},UNIQUE(tag0));
-            GRANT SELECT, UPDATE(data0,tag0,rev0,data1,tag1,rev1,version,updated_at) ON {t} TO {role}")).await?;
+            {columns},UNIQUE(tag0){unique});
+            GRANT SELECT, UPDATE(data0,tag0,rev0,data1,tag1,rev1,version,updated_at{grants}) ON {t} TO {role}")).await?;
         let mut ids = Vec::new();
         let mut data = [vec![], vec![]];
         let mut tags = [vec![], vec![]];
@@ -53,6 +66,7 @@ impl<A: Authority, K: security::Authority> Store<'_, A, K> {
                         value,
                     },
                 ))?;
+                // index 只用现行代，stored 再与批准代核对，不接受历史代初始化。
                 let (bytes, tag) = protection(row.value.stored(self.generation))?;
                 data[i].push(bytes);
                 tags[i].push(tag);
@@ -78,9 +92,29 @@ impl<A: Authority, K: security::Authority> Store<'_, A, K> {
                 &[&vec![name.as_str()], &self.target.user, &true],
             )
             .await?;
-        let facts: Value = row.try_get(1)?;
-        if facts["uniqueKeys"] != serde_json::json!([["tag0"]])
-            || facts["partition"] != false
+        let mut facts: Value = row.try_get(1)?;
+        // 通用目录只将非空列认作完整唯一键。备用槽未覆盖时允许 SQL NULL，
+        // 因而单独核两个立即生效的物理唯一约束，并固定各自的对象身份。
+        if self.lookup_state.rotatable() {
+            let slots = tx
+                .query(include_str!("lookup_constraints.sql"), &[&name])
+                .await?;
+            if slots.len() != 2 || facts["indexes"].as_array().map(Vec::len) != Some(3) {
+                return Err(Error::Protection);
+            }
+            for row in slots {
+                let name: String = row.try_get(0)?;
+                if !matches!(name.as_str(), "tag0" | "next_tag0")
+                    || facts["slots"].get(&name).is_some()
+                {
+                    return Err(Error::Protection);
+                }
+                facts["slots"][&name] = row.try_get::<_, Value>(1)?;
+            }
+        } else if facts["uniqueKeys"] != serde_json::json!([["tag0"]]) {
+            return Err(Error::Protection);
+        }
+        if facts["partition"] != false
             || facts["policies"] != false
             || facts["validated"] != true
             || !facts["triggers"].is_null()

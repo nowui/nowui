@@ -31,7 +31,7 @@ impl<A: FieldAuthority, K: security::Authority> Store<'_, A, K> {
 
     /// 独占装配切换新写。旧代仅供原有数据在获准用途下读取。
     pub async fn begin_rotation(&mut self, service: Uuid, previous: Uuid) -> Result<Uuid> {
-        if self.rotation.is_some() {
+        if self.rotation.is_some() || self.lookup_state.dual().is_some() {
             return Err(Error::Conflict);
         }
         let guard = self.source.current(None).await?;
@@ -74,10 +74,11 @@ impl<A: FieldAuthority, K: security::Authority> Store<'_, A, K> {
         let t = &self.table;
         let k = &self.key;
         let keys: Vec<_> = versions.keys().copied().collect();
+        let prefix = self.lookup_state.active().prefix();
         let locked = tx
             .query(
                 &format!(
-                    "SELECT {k},version,rev0,data0,tag0,rev1,data1,tag1 FROM {t}
+                    "SELECT {k},version,rev0,data0,{prefix}tag0,rev1,data1,{prefix}tag1 FROM {t}
                      WHERE {k}=ANY($1) ORDER BY {k} FOR UPDATE"
                 ),
                 &[&keys],

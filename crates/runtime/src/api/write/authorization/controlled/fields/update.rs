@@ -41,27 +41,70 @@ impl<A: FieldAuthority, K: security::Authority> Store<'_, A, K> {
                     })
                 })
                 .collect::<Result<_>>()?;
-            let sealed = protection(column.lookup.protect_input(
-                self.keys,
-                who,
-                &column.input,
-                &items,
-            ))?;
-            let mut data = Vec::new();
-            let mut tags = Vec::new();
-            for item in sealed {
-                let (bytes, tag) = protection(item.value.stored(self.generation))?;
-                data.push(bytes);
-                tags.push(tag);
+            let mut data = Vec::with_capacity(items.len());
+            let mut tags = Vec::with_capacity(items.len());
+            let mut secondary = Vec::new();
+            if let Some(next) = self.lookup_state.dual() {
+                let sealed = protection(column.lookup.protect_input_pair(
+                    self.keys,
+                    who,
+                    &column.input,
+                    &items,
+                    (self.generation, next),
+                ))?;
+                if sealed.len() != items.len() {
+                    return Err(Error::Protection);
+                }
+                for (item, original) in sealed.into_iter().zip(&items) {
+                    if item.index != original.index
+                        || item.object != original.object
+                        || item.version != original.version
+                    {
+                        return Err(Error::Protection);
+                    }
+                    data.push(item.value.data);
+                    tags.push(item.value.old_tag);
+                    secondary.push(item.value.new_tag);
+                }
+            } else {
+                let sealed = protection(column.lookup.protect_input(
+                    self.keys,
+                    who,
+                    &column.input,
+                    &items,
+                ))?;
+                for item in sealed {
+                    let (bytes, tag) = protection(item.value.stored(self.generation))?;
+                    data.push(bytes);
+                    tags.push(tag);
+                }
+            }
+            if data.len() != rows.len() {
+                return Err(Error::Protection);
             }
             let data = args.push_array(data, Type::BYTEA_ARRAY);
             let tags = args.push_array(tags, Type::BYTEA_ARRAY);
             params.push_str(&format!(",{data},{tags}"));
             names.push_str(&format!(",d{i},t{i}"));
-            set.push_str(&format!(",data{i}=s.d{i},tag{i}=s.t{i},rev{i}=s.v+1"));
-            checked.push(format!(
-                "d.data{i}=s.d{i} AND d.tag{i}=s.t{i} AND d.rev{i}=d.version"
-            ));
+            let slot = self.lookup_state.active();
+            let tag = format!("{}tag{i}", slot.prefix());
+            set.push_str(&format!(",data{i}=s.d{i},{tag}=s.t{i},rev{i}=s.v+1"));
+            let mut check = format!("d.data{i}=s.d{i} AND d.{tag}=s.t{i} AND d.rev{i}=d.version");
+            if self.lookup_state.rotatable() {
+                let other = format!("{}tag{i}", slot.other().prefix());
+                if self.lookup_state.dual().is_some() {
+                    let extra = args.push_array(secondary, Type::BYTEA_ARRAY);
+                    params.push_str(&format!(",{extra}"));
+                    names.push_str(&format!(",n{i}"));
+                    set.push_str(&format!(",{other}=s.n{i}"));
+                    check.push_str(&format!(" AND d.{other}=s.n{i}"));
+                } else {
+                    // 撤旧后同一写入释放该值的旧唯一槽，后续可由另一行合法复用。
+                    set.push_str(&format!(",{other}=NULL"));
+                    check.push_str(&format!(" AND d.{other} IS NULL"));
+                }
+            }
+            checked.push(check);
             columns.push(field.name.clone());
         }
         // 逐项回读数据库内的相等判定。应用无需取回密文和查找依据。
