@@ -33,10 +33,17 @@ export declare function page(options: { route?: never, setup: Setup<object> }): 
 
 export declare function navigate<P>(route: Route<P>, ...args: [P] extends [void] ? [] : [NoInfer<P>]): void
 
+/** 布局子项仅接受本端元素。 */
 export declare function Page(props: { children: Element | readonly Element[] }): Element
+/** 纯文本正文。 */
 export declare function Text(props: { children: string }): Element
+/** 正文仅接受文字。取消、失焦或实例重绑时清除临时按下态，旧事件不得激活新实例。 */
 export declare function Button(props: {
   children: string
+  /** 默认 false。禁用时阻断激活。 */
   disabled?: boolean
+  /** 默认 false。只表示进度，提交准入须由动作独立控制。 */
+  loading?: boolean
+  /** 每次语义激活只调用一次，不传平台事件。 */
   onClick?: () => void
 }): Element
