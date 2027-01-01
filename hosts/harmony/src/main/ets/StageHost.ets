@@ -65,8 +65,9 @@ export class StageHost {
   get canInteract(): boolean { return this.foreground && this.current() }
 
   application(active: boolean): void {
+    if (this.foreground === active) { return }
     this.foreground = active
-    this.editor?.interaction(active)
+    this.editor?.interaction()
   }
 
   private sameUI(ui: UIContext): boolean {
@@ -96,7 +97,8 @@ export class StageHost {
       used = true
       if (!current() || !this.foreground) { return undefined }
       const editor = new InputMount(approved, manifest, page, epoch,
-        (ui?: UIContext): boolean => current() && (!ui || this.sameUI(ui)) && this.editor === editor)
+        (ui?: UIContext): boolean => current() && (!ui || this.sameUI(ui)) && this.editor === editor,
+        (): boolean => this.foreground)
       if (!current() || !this.foreground) { return undefined }
       this.editor = editor
       try {

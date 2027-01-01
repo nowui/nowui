@@ -22,14 +22,16 @@ export class InputMount {
   @Trace private interactive: boolean = true
   @Trace private confirmed: string = ''
   private current?: (context?: UIContext) => boolean
+  private foreground?: () => boolean
   private checking: boolean = false
 
   constructor(record: Installation, manifest: Uint8Array, page: Uint8Array, epoch: bigint,
-    current: (context?: UIContext) => boolean) {
+    current: (context?: UIContext) => boolean, foreground: () => boolean) {
     this.epoch = record.generation.toString() + '/' + epoch.toString() + '/'
     this.binding = readInput(record.generation, record.digest(), record.buildId,
       record.sdkAbi, record.theme, manifest, page)
     this.current = current
+    this.foreground = foreground
   }
 
   get live(): boolean { return this.current !== undefined }
@@ -37,12 +39,14 @@ export class InputMount {
   get enabled(): boolean { return this.interactive }
   get echo(): string { return this.confirmed }
 
-  interaction(active: boolean): void {
+  interaction(): void {
+    const active = this.foreground?.() === true
     if (!this.live || active === this.interactive) { return }
     if (this.checking) { this.stop(); return }
     this.checking = true
     try {
-      this.interactive = active && this.check()
+      // 安装核对可能同步触发退后台。恢复前以本窗最后收到的状态为准。
+      this.interactive = active && this.check() && this.foreground?.() === true
     } finally {
       this.checking = false
     }
@@ -88,6 +92,8 @@ export class InputMount {
 
   stop(): void {
     this.current = undefined
+    this.foreground = undefined
+    this.interactive = false
     this.shown = false
     this.confirmed = ''
   }
