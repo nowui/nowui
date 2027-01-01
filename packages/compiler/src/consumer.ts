@@ -4,9 +4,12 @@ import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import * as ts from "typescript/ast"
 import type { API, Project, Symbol as Binding } from "typescript/async"
+import type { CoreSelection } from "./core.js"
 import type { ConsumerCall, ConsumerFacts, SourceSpan } from "./facts.js"
 
 export const apiPackage = "@project/api"
+export const corePackage = "@nowui/core"
+const apiExports = JSON.stringify({ ".": { types: "./index.d.ts", import: "./index.js" } })
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 function digest(bytes: Buffer) {
@@ -21,6 +24,7 @@ export type ClientInstallation = {
   verify?: () => Promise<boolean>
   // 仅在本次前端核对。既不进入 SourceFacts，也不能用作独立批准。
   declaration?: ts.SourceFile
+  core?: CoreSelection
   projection?: { map: Mapping, operations: readonly InstalledOperation[] }
 }
 type Mapping = {
@@ -36,9 +40,20 @@ type InstalledOperation = {
   output: { name: string, kind: string, fields: readonly { name: string, kind: string, nullable: boolean }[] }
 }
 
+// 未使用 Core 与引用了无法核实的 Core 是两种结果。
+export async function corePeer({ program }: Project, declaration: ts.SourceFile) {
+  const specifier = declaration.imports.find(s => ts.isStringLiteral(s) && s.text === corePackage)
+  if (!specifier || !ts.isStringLiteral(specifier)) return
+  const resolved = await program.getResolvedModuleFromModuleSpecifier(specifier)
+  if (!resolved?.isExternalLibraryImport || resolved.packageId?.name !== corePackage ||
+    resolved.packageId.subModuleName !== "dist/index.d.ts") return null
+  return resolved.resolvedFileName
+}
+
 // 从实际安装入口核对本包静态依赖闭包。只解析代码，不执行导入或据此认定批准有效。
-async function completePackage(api: API, files: Map<string, Buffer>) {
+async function completePackage(api: API, files: Map<string, Buffer>, core?: CoreSelection) {
   const reached = new Set(["index.js"])
+  let usesCore = false
   for (const name of reached) {
     const bytes = files.get(name)
     if (!bytes) return false
@@ -48,11 +63,16 @@ async function completePackage(api: API, files: Map<string, Buffer>) {
       const path = statement.moduleSpecifier
       if (!path) continue
       if (!ts.isStringLiteral(path)) return false
-      if (path.text === "@nowui/api-host" || path.text === "@nowui/core") continue
+      if (path.text === "@nowui/api-host") continue
+      if (path.text === corePackage) {
+        usesCore = true
+        continue
+      }
       if (!path.text.startsWith("./")) return false
       reached.add(path.text.slice(2))
     }
   }
+  if (core && usesCore !== (core.peerVersion !== undefined)) return false
   return ["client.js", "body.js", "wire.js", "authorization.js", "json.js"].every(name => reached.has(name)) &&
     [...files.keys()].every(name => reached.has(name))
 }
@@ -89,6 +109,9 @@ async function installedFiles(directory: string, map: Mapping, client?: ClientIn
       const entry = manifest?.exports?.["."]
       if (client && (manifest.name !== apiPackage || manifest.type !== "module" ||
         entry?.types !== "./index.d.ts" || entry?.import !== "./index.js")) return
+      // 直引 Core 时还要核对消费包实际选择的 JS 入口。条件顺序决定先命中的出口。
+      if (client?.core && JSON.stringify(manifest.exports) === apiExports)
+        client.core.peerVersion = manifest.peerDependencies?.[corePackage]
       const compact = JSON.stringify(manifest)
       if (raw.replace(/"(?:[^"\\]|\\.)*"|\s+/g, s => s.startsWith('"') ? s : "") !== compact) return
       files.push({ name, sha256: digest(Buffer.from(compact)) })
@@ -96,7 +119,7 @@ async function installedFiles(directory: string, map: Mapping, client?: ClientIn
   }
   if (client) {
     if (!["README.md", "package.json", "api-contract.json"].every(name => files.some(f => f.name === name)) ||
-      !await completePackage(client.api, scripts)) return
+      !await completePackage(client.api, scripts, client.core)) return
   }
   return files
 }
@@ -113,6 +136,7 @@ async function installed(root: string, source: ts.SourceFile, client?: ClientIns
   ])
   if (source.text !== declaration.toString("utf8")) return
   const project = JSON.parse(manifest)
+  if (client?.core && project.dependencies?.[corePackage] !== client.core.dependency) return
   const consumerProjectId = project?.nowui?.id
   const map = JSON.parse(mapping.toString("utf8"))
   if (typeof consumerProjectId !== "string" || !uuid.test(consumerProjectId) ||

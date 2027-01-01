@@ -11,7 +11,7 @@
     }
   },
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && node ../ui/build.mjs",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && node ../ui/build.mjs && node derive-core.mjs",
     "prepack": "pnpm run build",
     "test": "node --test"
   },
