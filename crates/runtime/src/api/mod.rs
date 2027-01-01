@@ -114,6 +114,17 @@ impl Api {
         setup::validate(&plan, collection_version.as_ref())?;
         delete_lock::validate(&plan, &delete_locks)?;
         let collection_version = collection_version.map(|s| s.validate(&plan)).transpose()?;
+        let (pool, target) = database.pool()?;
+        Self::configured(plan, delete_locks, collection_version, pool, target)
+    }
+
+    fn configured(
+        plan: ApiPlan,
+        delete_locks: Vec<DeleteLockApproval>,
+        collection_version: Option<collection::Scope>,
+        pool: Pool,
+        target: Arc<db::Target>,
+    ) -> Result<Self> {
         let max_bytes = (plan.max_request_bytes as usize).min(MAX_REQUEST_BYTES);
         let budget = BatchExecutor::new(BatchLimits {
             max_items: input::MAX_ITEMS,
@@ -122,7 +133,6 @@ impl Api {
             max_in_flight_bytes: max_bytes * db::CONNECTIONS,
         })
         .map_err(|_| Error::Plan)?;
-        let (pool, target) = database.pool()?;
         Ok(Self {
             plan,
             delete_locks,

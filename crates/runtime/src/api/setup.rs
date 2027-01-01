@@ -897,7 +897,7 @@ fn seed_statement(table: &Model, rows: &RawValue) -> Result<(String, Bindings)> 
 
 // 仅独立所有者初始化时使用。普通表沿用读、更新和保护表锁资格；
 // 插入与删除只授予本次装配已有相应用途的表。
-fn writer_grants(plan: &ApiPlan, writer: &str) -> Result<String> {
+pub(super) fn writer_grants(plan: &ApiPlan, writer: &str) -> Result<String> {
     use nowui_ir::ModelWrite;
     let writer = quote(writer);
     let mut sql = format!("GRANT SELECT ON __nowui_build TO {writer};");
