@@ -33,6 +33,7 @@ export function listInput(element: Element) {
 
 async function collection(project: Project, items: ts.Expression, states: ReadonlySet<ts.CallExpression>) {
   const seen = new Set<ts.Node>()
+  const aliases = []
   let input = items
   while (ts.isIdentifier(input)) {
     const decl = await original(project, input)
@@ -48,7 +49,7 @@ async function collection(project: Project, items: ts.Expression, states: Readon
         input, "列表需要本端 useState 声明的显式行类型")
       const array = call.arguments[0]
       check(array && ts.isArrayLiteralExpression(array), array ?? call, "列表状态须用直接数组初始化")
-      return { source: decl.name, array }
+      return { source: decl.name, array, aliases }
     }
     check(decl && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) &&
       ts.isVariableDeclarationList(decl.parent) && decl.parent.flags & ts.NodeFlags.Const &&
@@ -57,6 +58,7 @@ async function collection(project: Project, items: ts.Expression, states: Readon
     if (!decl.initializer || ts.isArrayLiteralExpression(decl.initializer)) {
       return { source: decl.name, array: decl.initializer }
     }
+    aliases.push({ declaration: location(decl.name), initializer: location(decl.initializer) })
     input = decl.initializer
   }
   check(ts.isArrayLiteralExpression(input), input, "请使用原集合或直接数组，不能通过断言收窄行类型")
@@ -104,7 +106,7 @@ export async function checkLists(project: Project, elements: readonly Element[],
   const lists: ListSite[] = []
   for (const element of elements) {
     const { items, key, fn, parameter } = listInput(element)
-    const { source, array } = await collection(project, items, states)
+    const { source, array, aliases } = await collection(project, items, states)
     const type = await checker.getTypeAtLocation(source)
     check(await checker.isArrayType(type), items, "列表需要可核实的数组类型")
     const row = await checker.getIndexTypeOfType(type, IndexKind.Number)
@@ -133,7 +135,8 @@ export async function checkLists(project: Project, elements: readonly Element[],
     const declarations = ts.isPropertySignatureDeclaration(declaration) ? [location(declaration.name)] : sites
     check(declarations?.length, key, "无法核实行键声明位置")
     lists.push({ span: location(element), itemsSpan: location(items), sourceSpan: location(source),
-      rowKey: key.text, keySpan: location(key), declarations, callbackSpan: location(fn), rowSpan: location(parameter) })
+      ...(aliases?.length && { aliases }), rowKey: key.text, keySpan: location(key), declarations,
+      callbackSpan: location(fn), rowSpan: location(parameter) })
   }
   return lists
 }
