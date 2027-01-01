@@ -248,13 +248,23 @@ impl BoundField {
         subject: Uuid,
         items: &[Item<Option<&str>>],
     ) -> Result<Vec<Item<ProtectedText>>> {
+        self.input_batch(items, |resource, encoded| {
+            keys.seal(subject, self.usage, resource, encoded)
+                .map(ProtectedText)
+        })
+    }
+
+    pub(super) fn input_batch<R>(
+        &self,
+        items: &[Item<Option<&str>>],
+        mut apply: impl FnMut(&Resource, &[u8]) -> Result<R>,
+    ) -> Result<Vec<Item<R>>> {
         if !matches!(self.usage, Usage::ProtectInput { .. }) {
             return Err(Error::Rejected);
         }
         self.batch(items, |resource, value| {
             let encoded = encode_text(*value, self.nullable, self.max_length)?;
-            keys.seal(subject, self.usage, resource, &encoded)
-                .map(ProtectedText)
+            apply(resource, &encoded)
         })
     }
 
@@ -282,6 +292,27 @@ impl BoundField {
         else {
             return Err(Error::Rejected);
         };
+        self.check_column(binding, build_id, operation)
+    }
+
+    pub(super) fn check_input(&self, binding: super::lookup::Binding) -> Result<Usage> {
+        let Usage::ProtectInput {
+            build_id,
+            operation,
+        } = self.usage
+        else {
+            return Err(Error::Rejected);
+        };
+        self.check_column(binding, build_id, operation)?;
+        Ok(self.usage)
+    }
+
+    fn check_column(
+        &self,
+        binding: super::lookup::Binding,
+        build_id: [u8; 64],
+        operation: Uuid,
+    ) -> Result<()> {
         if build_id != binding.build_id
             || operation != binding.operation
             || self.module != binding.module
@@ -361,7 +392,7 @@ pub(super) fn encode_text(
 
 #[cfg(test)]
 impl BoundField {
-    pub(super) fn for_lookup(binding: super::lookup::Binding, rule: PhoneRule) -> Self {
+    pub(super) fn for_lookup(binding: super::lookup::Binding, rule: Option<PhoneRule>) -> Self {
         Self {
             module: binding.module,
             owner: binding.model,
@@ -370,10 +401,16 @@ impl BoundField {
                 purpose: Purpose::Field,
                 ..binding.scope
             },
-            usage: Usage::Mask {
-                build_id: binding.build_id,
-                operation: binding.operation,
-                rule,
+            usage: match rule {
+                Some(rule) => Usage::Mask {
+                    build_id: binding.build_id,
+                    operation: binding.operation,
+                    rule,
+                },
+                None => Usage::ProtectInput {
+                    build_id: binding.build_id,
+                    operation: binding.operation,
+                },
             },
             nullable: true,
             max_length: 16,

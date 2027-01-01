@@ -24,7 +24,7 @@ impl Authority for &Grants {
             return Err(Error::Rejected);
         }
         match (usage, resource.scope.purpose) {
-            (Usage::Encrypt, Purpose::Field)
+            (Usage::Encrypt | Usage::ProtectInput { .. }, Purpose::Field)
             | (Usage::Index(_) | Usage::Lookup(_), Purpose::Lookup) => Ok(()),
             (Usage::Mask { .. }, Purpose::Field) => {
                 self.masked.set(self.masked.get() + 1);
@@ -41,6 +41,7 @@ impl Authority for &Grants {
 
 fn column() -> BoundLookup {
     BoundLookup {
+        writer: None,
         binding: Binding {
             build_id: [b'a'; 64],
             operation: Uuid::new_v4(),
@@ -223,7 +224,7 @@ fn display_reuses_only_verified_content_and_requires_its_own_grant() -> Result<(
     let row = field.index(&keys, subject, item(1, Some("1234")))?;
     let null = field.index(&keys, subject, item(2, None))?;
     let rule = mask();
-    let output = BoundField::for_lookup(binding, rule);
+    let output = BoundField::for_lookup(binding, Some(rule));
     let rows = [candidate(&null), candidate(&row)];
     let run = |display: &BoundField| {
         field.matching_display(&keys, subject, Input::Text("1234"), &rows, display)
@@ -258,7 +259,7 @@ fn display_reuses_only_verified_content_and_requires_its_own_grant() -> Result<(
         },
     ] {
         assert!(matches!(
-            run(&BoundField::for_lookup(other, rule)),
+            run(&BoundField::for_lookup(other, Some(rule))),
             Err(Error::Rejected)
         ));
     }
@@ -304,7 +305,7 @@ fn two_lookup_generations_count_before_dedup_and_mask_each_object_once() -> Resu
         ..scope
     };
     keys.activate(content, None)?;
-    let output = BoundField::for_lookup(field.binding, mask());
+    let output = BoundField::for_lookup(field.binding, Some(mask()));
     let batch = |keys: &EphemeralKeys<_>| {
         (0..100)
             .map(|i| {
@@ -354,5 +355,55 @@ fn two_lookup_generations_count_before_dedup_and_mask_each_object_once() -> Resu
         Err(Error::Rejected)
     ));
     assert_eq!(grants.masked.get(), 100);
+    Ok(())
+}
+
+#[test]
+fn stored_input_needs_both_permissions_on_the_paired_writer() -> Result<()> {
+    let grants = Grants::default();
+    let mut keys = EphemeralKeys::new(&grants)?;
+    let subject = Uuid::new_v4();
+    let mut field = column();
+    let read = field.binding;
+    keys.activate(read.scope, None)?;
+    keys.activate(
+        Scope {
+            purpose: Purpose::Field,
+            ..read.scope
+        },
+        None,
+    )?;
+    let write = Binding {
+        operation: Uuid::new_v4(),
+        ..read
+    };
+    let input = BoundField::for_lookup(write, None);
+    let mut rows = [item(1, None), item(2, Some(""))];
+    rows[1].index = 3;
+    assert!(field.protect_input(&keys, subject, &input, &rows).is_err());
+    field.writer = Some(write.operation);
+    let run = |input: &BoundField| field.protect_input(&keys, subject, input, &rows);
+    assert!(run(&BoundField::for_lookup(read, None)).is_err());
+    assert!(run(&BoundField::for_lookup(write, Some(mask()))).is_err());
+    for usage in [
+        Usage::Index(write),
+        Usage::ProtectInput {
+            build_id: write.build_id,
+            operation: write.operation,
+        },
+    ] {
+        grants.block.set(Some(usage));
+        assert!(matches!(run(&input), Err(Error::Rejected)));
+    }
+    grants.block.set(Some(Usage::Index(read)));
+    let stored = run(&input)?;
+    assert_eq!(stored[1].index, 3);
+    let candidates = [candidate(&stored[0]), candidate(&stored[1])];
+    for (i, value) in [Input::Null, Input::Text("")].into_iter().enumerate() {
+        assert_eq!(
+            field.matching(&keys, subject, value, &candidates)?,
+            Some(vec![rows[i].object])
+        );
+    }
     Ok(())
 }

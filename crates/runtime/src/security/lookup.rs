@@ -87,6 +87,7 @@ pub const MAX_CANDIDATES: usize = 200;
 
 pub struct BoundLookup {
     binding: Binding,
+    writer: Option<Uuid>,
     max_length: u32,
     nullable: bool,
     required: bool,
@@ -178,8 +179,17 @@ impl BoundLookup {
             scope: approval.scope,
             rule: approval.rule,
         };
+        // 单独批准的查询仍可核对候选，只有同一装配中明确配对的更新才能维护该列。
+        let writer = plan
+            .protected_pair()
+            .ok()
+            .filter(|pair| {
+                pair.read.id == operation && pair.fields.iter().any(|c| c.field.id == field)
+            })
+            .and_then(|pair| Uuid::parse_str(&pair.write.id).ok());
         Ok(Self {
             binding,
+            writer,
             max_length,
             nullable: column.nullable,
             required: filter.required,
@@ -204,20 +214,55 @@ impl BoundLookup {
             object: item.object,
             version: item.version,
         };
-        let (generation, tag) = keys.index_tag(subject, binding, &resource, &encoded)?;
-        let content = keys.encrypt(subject, &content_resource(resource), &encoded)?;
+        let value = Self::entry(keys, subject, binding, resource, &encoded, Usage::Encrypt)?;
         Ok(Item {
             index: item.index,
             object: item.object,
             version: item.version,
-            value: Entry {
-                resource,
-                module: binding.module,
-                rule: binding.rule,
-                generation,
-                tag,
-                content,
-            },
+            value,
+        })
+    }
+
+    /// 只处理原请求中实际出现的更新项。两种用途都按写入根逐项核权，
+    /// 字段修订和原下标跟随同一个值。持久化时仍须原子维护整批及唯一约束。
+    pub fn protect_input<A: Authority>(
+        &self,
+        keys: &EphemeralKeys<A>,
+        subject: Uuid,
+        input: &BoundField,
+        items: &[Item<Option<&str>>],
+    ) -> Result<Vec<Item<Entry>>> {
+        let binding = Binding {
+            operation: self.writer.ok_or(Error::Rejected)?,
+            ..self.binding
+        };
+        let usage = input.check_input(binding)?;
+        input.input_batch(items, |resource, encoded| {
+            let lookup = Resource {
+                scope: binding.scope,
+                ..*resource
+            };
+            Self::entry(keys, subject, binding, lookup, encoded, usage)
+        })
+    }
+
+    fn entry<A: Authority>(
+        keys: &EphemeralKeys<A>,
+        subject: Uuid,
+        binding: Binding,
+        resource: Resource,
+        encoded: &[u8],
+        usage: Usage,
+    ) -> Result<Entry> {
+        let (generation, tag) = keys.index_tag(subject, binding, &resource, encoded)?;
+        let content = keys.seal(subject, usage, &content_resource(resource), encoded)?;
+        Ok(Entry {
+            resource,
+            module: binding.module,
+            rule: binding.rule,
+            generation,
+            tag,
+            content,
         })
     }
 
