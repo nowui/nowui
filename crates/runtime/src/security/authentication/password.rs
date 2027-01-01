@@ -75,6 +75,19 @@ pub struct Verified {
 }
 
 impl Credential {
+    // 只为已受理的验证任务保留原修订。计算期间宿主可以改密或停用。
+    pub(super) fn snapshot(&self) -> Self {
+        Self {
+            identity: self.identity,
+            revision: self.revision,
+            material: self.material.clone(),
+        }
+    }
+
+    pub(super) fn active_identity(&self) -> Option<Identity> {
+        self.material.as_ref().map(|_| self.identity)
+    }
+
     pub fn revision(&self) -> Uuid {
         self.revision
     }

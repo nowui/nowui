@@ -127,3 +127,5 @@ fn changed_approval_never_reuses_a_previous_decision() {
         assert!(matches!(attempt(), Err(Error::Rejected)));
     }
 }
+
+mod session;

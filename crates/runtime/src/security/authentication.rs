@@ -1,6 +1,7 @@
 //! 可信宿主为应用选择唯一 IAM 来源，逐次核准匿名进入认证意图。
 //! 准入不处理登录材料。口令计算独立进行，两者都不签发会话。
 pub mod password;
+pub mod session;
 use super::{Error, Result};
 use nowui_ir::{Access, Action, ApiPlan, AuthenticationIntent};
 use std::time::SystemTime;
@@ -113,9 +114,13 @@ impl<A: Authority> BoundAuthentication<A> {
 
     /// 只返回本次核实的意图，不产生可反复使用的授权句柄。
     pub fn admit(&self, operation: Uuid, request: A::Request) -> Result<Intent> {
+        let intent = self.approval.roots.intent(operation)?;
+        self.validate(operation, self.authority.verify(request)?)?;
+        Ok(intent)
+    }
+
+    fn validate(&self, operation: Uuid, proof: VerifiedRequest) -> Result<()> {
         let bound = &self.approval;
-        let intent = bound.roots.intent(operation)?;
-        let proof = self.authority.verify(request)?;
         let current = self.authority.current(bound.scope.application)?;
         let now = SystemTime::now();
         if &current != bound
@@ -136,7 +141,7 @@ impl<A: Authority> BoundAuthentication<A> {
         {
             return Err(Error::Rejected);
         }
-        Ok(intent)
+        Ok(())
     }
 }
 
