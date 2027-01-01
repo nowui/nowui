@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { setImmediate as turn } from "node:timers/promises"
 import { pageWindow } from "../ui/pages.mjs"
 import { photoPicker } from "./photo.mjs"
 
@@ -15,12 +16,91 @@ function setup() {
   const host = {
     installation: installed, signal: grant.signal,
     current: ticket => pages.current() === ticket.scope,
-    selectPhoto: (ticket, finish) => requests.push({ ticket, finish }),
+    selectPhoto(ticket, finish) {
+      requests.push({ ticket, finish })
+      return true
+    },
     release: value => releases.push(value)
   }
   const select = photoPicker(installed, pages.current(), host)
   return { pages, grant, requests, releases, host, select }
 }
+
+test("拒绝无需终态即可重开，旧票迟到的引用只归还一次", async () => {
+  const { host, select, releases } = setup()
+  let late
+  host.selectPhoto = (ticket, finish) => {
+    late = value => finish(ticket, "selected", value)
+    return false
+  }
+  const first = select(library, assert.fail)
+  await first.drained
+  const value = ref()
+  host.selectPhoto = () => {
+    late(value)
+    late(value)
+    return false
+  }
+  await select(library, assert.fail).drained
+  assert.equal(releases.length, 1)
+  assert.equal(releases[0], value)
+})
+
+test("同步终态不能越过拒绝、异常或非布尔受理", async () => {
+  for (const reply of [() => false, () => 1, () => { throw Error() }, async () => { throw Error() }]) {
+    const { host, select, releases } = setup()
+    const value = ref()
+    let reentered
+    host.selectPhoto = (ticket, finish) => {
+      finish(ticket, "selected", value)
+      reentered = select(library, assert.fail)
+      return reply()
+    }
+    const task = select(library, assert.fail)
+    await task.done
+    assert.equal(reentered, undefined)
+    assert.equal(releases.length, 1)
+    assert.equal(releases[0], value)
+  }
+})
+
+test("先到的照片等明确受理才交付，取消先归还暂存引用", async () => {
+  for (const decision of [true, false, "cancel"]) {
+    const { host, select, releases } = setup()
+    const ack = Promise.withResolvers()
+    host.selectPhoto = (ticket, finish) => {
+      finish(ticket, "selected", ref())
+      return ack.promise
+    }
+    let delivered = 0
+    const task = select(library, () => { delivered++ })
+    await turn()
+    assert.equal(delivered, 0)
+    if (decision === "cancel") {
+      task.cancel()
+      assert.equal(await task.done, "cancelled")
+      assert.equal(releases.length, 1)
+      assert(!select(library, assert.fail))
+    }
+    ack.resolve(decision !== false)
+    await task.drained
+    assert.equal(delivered, decision === true ? 1 : 0)
+    assert.equal(releases.length, 1)
+  }
+})
+
+test("终态到达时已失效的来源不能在交付前恢复", async () => {
+  const { select, host, requests, releases } = setup()
+  let count = 0
+  const task = select(library, () => { count++ })
+  const { ticket, finish } = requests[0]
+  host.installation = Object.freeze({ ...installed })
+  finish(ticket, "selected", ref())
+  host.installation = installed
+  await task.done
+  assert.equal(count, 0)
+  assert.equal(releases.length, 1)
+})
 
 test("先核安装与来源，展示和系统许可不等于选中", async () => {
   const { pages, requests, host, select } = setup()
