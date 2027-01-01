@@ -123,10 +123,48 @@ pub(super) fn order(
     Ok(parts.join(", "))
 }
 
+// 按完整路径保留两侧范围。路径身份只用于内存复核，SQL 只绑定本次局部编号。
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct PairedRows(pub BTreeMap<uuid::Uuid, (Vec<uuid::Uuid>, Vec<uuid::Uuid>)>);
+
+impl PairedRows {
+    fn predicate(&self, bindings: &mut Bindings, key: &str, fk: &Field) -> Result<String> {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let mut sources = Vec::new();
+        let mut targets = Vec::new();
+        for (i, (children, parents)) in self.0.values().enumerate() {
+            let path = i32::try_from(i).map_err(|_| Error::Limit)?;
+            left.extend_from_slice(children);
+            right.extend_from_slice(parents);
+            sources.extend(std::iter::repeat_n(path, children.len()));
+            targets.extend(std::iter::repeat_n(path, parents.len()));
+        }
+        let left = bindings.push_array(left, Type::UUID_ARRAY);
+        let sources = bindings.push_array(sources, Type::INT4_ARRAY);
+        let right = bindings.push_array(right, Type::UUID_ARRAY);
+        let targets = bindings.push_array(targets, Type::INT4_ARRAY);
+        let fk_col = format!("m.{}", quote(&fk.column));
+        let empty = if fk.nullable {
+            format!("{fk_col} IS NULL OR ")
+        } else {
+            String::new()
+        };
+        // 不把授权项 JOIN 到主表。重叠路径只决定是否可见，不会重复计数。
+        Ok(format!(
+            "m.{key} = ANY({left}) AND EXISTS (
+            SELECT FROM unnest({left}, {sources}) AS a(k, path)
+            WHERE a.k = m.{key} AND ({empty}({fk_col}, a.path) IN (
+                SELECT b.k, b.path FROM unnest({right}, {targets}) AS b(k, path))))"
+        ))
+    }
+}
+
 struct Select<'a> {
     plan: &'a ApiPlan,
     base: &'a Model,
     grant: &'a Grant,
+    paired_role: Option<&'a Field>,
     joins: BTreeMap<String, String>,
     conditions: Vec<String>,
     link_checks: Vec<String>,
@@ -174,17 +212,27 @@ impl<'a> Select<'a> {
         let source = format!("m.{}", quote(&fk.column));
         let key = format!("{alias}.{}", quote(&pk.column));
         let table = quote(&target.table);
-        let keys = self.allowed_keys(target)?;
+        let mut on = format!("{source} = {key}");
+        if let Some(role) = self.paired_role {
+            if role.id != fk.id {
+                return Err(Error::Plan);
+            }
+        } else {
+            let keys = self.allowed_keys(target)?;
+            if fk.nullable {
+                self.conditions
+                    .push(format!("({source} IS NULL OR {source} = ANY({keys}))"));
+                on.push_str(&format!(" AND {key} = ANY({keys})"));
+            } else {
+                self.conditions.push(format!("{key} = ANY({keys})"));
+            }
+        }
         let join = if fk.nullable {
-            // 按源键限定统计和分页范围，目标行是否存在不能改变授权结果。
-            self.conditions
-                .push(format!("({source} IS NULL OR {source} = ANY({keys}))"));
             self.link_checks
                 .push(format!("({source} IS NULL OR {key} IS NOT NULL)"));
-            format!("LEFT JOIN {table} AS {alias} ON {source} = {key} AND {key} = ANY({keys})")
+            format!("LEFT JOIN {table} AS {alias} ON {on}")
         } else {
-            self.conditions.push(format!("{key} = ANY({keys})"));
-            format!("JOIN {table} AS {alias} ON {source} = {key}")
+            format!("JOIN {table} AS {alias} ON {on}")
         };
         self.joins.insert(fk.name.clone(), join);
         Ok(alias)
@@ -229,7 +277,7 @@ impl Api {
     }
 
     pub(super) fn page_sql(&self, query: &Query, grant: &Grant, raw: &str) -> Result<BoundSql> {
-        self.page_input(query, grant, input::object(raw)?)
+        self.page_input(query, grant, input::object(raw)?, None)
     }
 
     pub(super) fn page_input(
@@ -237,6 +285,7 @@ impl Api {
         query: &Query,
         grant: &Grant,
         mut input: Object<'_>,
+        paired: Option<(&Field, &PairedRows)>,
     ) -> Result<BoundSql> {
         let (size, offset) = pagination(&query.page, &mut input)?;
         let base = model(&self.plan, &query.model)?;
@@ -244,14 +293,21 @@ impl Api {
             plan: &self.plan,
             base,
             grant,
+            paired_role: paired.map(|(f, _)| f),
             joins: BTreeMap::new(),
             conditions: Vec::new(),
             link_checks: Vec::new(),
             bindings: Bindings::default(),
         };
-        let keys = select.allowed_keys(base)?;
         let pk = quote(&primary_key(base)?.column);
-        select.conditions.push(format!("m.{pk} = ANY({keys})"));
+        let visible = match paired {
+            Some((fk, paths)) => paths.predicate(&mut select.bindings, &pk, fk)?,
+            None => {
+                let keys = select.allowed_keys(base)?;
+                format!("m.{pk} = ANY({keys})")
+            }
+        };
+        select.conditions.push(visible);
 
         let mut projection = ProjectionSql::default();
         for output in &query.projection {
