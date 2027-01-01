@@ -2370,8 +2370,9 @@ test("嵌套布局逐个核对标签和叶节点，微信正文数据不能替�
   assert.throws(() => query(layout.tagSpan, [view, { ...data, sites: [] }]))
 })
 
-test("浏览器输入名称须回到原属性，输入与回显共用状态，事件两处保留同一回调和原实参", () => {
-  const facts = clientFacts()
+function inputFixture(target) {
+  const web = target === "browser"
+  const facts = clientFacts(web ? "web" : "app")
   const { client, revision } = facts, { application, entry, sdk, theme } = client
   const page = client.pages[0], importSpan = sdk.references[1].span
   const at = (start, end = start + 1) => ({ file: page.span.file, start, end })
@@ -2406,11 +2407,31 @@ test("浏览器输入名称须回到原属性，输入与回显共用状态，�
   const state = { span, initial: "", initialSpan, bindingSpan, setterSpan, importSpan, text: { ...text, expressionSpan: display },
     input: { ...input, label, labelSpan, valueSpan, readSpan: field, changeSpan, handlerSpan: handler, parameterSpan, update } }
   const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: "c".repeat(64) }))
-  const ir = { kind: "webDocument", buildId: "", origin: { application, entry, sdk, theme, sources },
-    document: { page, body: { ...parent, texts: [], state } } }
+  const body = { ...parent, texts: [], state }
+  const ir = { kind: web ? "webDocument" : "appNavigation", buildId: "", origin: { application, entry, sdk, theme, sources },
+    ...(web ? { document: { page, body } } : { root: { page, content: body } }) }
   const hash = bytes => createHash("sha256").update(bytes).digest("hex")
   const encode = value => Buffer.from(JSON.stringify(value))
-  const graph = new SourceGraph(facts), path = "app/Editor.jsx"
+  function project(entries) {
+    const generated = new Map(), files = []
+    for (const [path, code = "", sites = []] of entries) {
+      const bytes = Buffer.from(code)
+      generated.set(path, bytes)
+      files.push({ path, sha256: hash(bytes), sites })
+    }
+    const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId })
+    const sourceMap = encode({ target, buildId, files })
+    return { basis: { target, revision, buildId, sources, sourceMapSha256: hash(sourceMap) },
+      files: { plan, sourceMap, generated } }
+  }
+  return { graph: new SourceGraph(facts), revision, coverage, uses, attribute, state, project }
+}
+
+test("浏览器输入名称须回到原属性，输入与回显共用状态，事件两处保留同一回调和原实参", () => {
+  const { graph, revision, coverage, uses, attribute, state, project: build } = inputFixture("browser")
+  const { span, initialSpan, input, text: { expressionSpan: display } } = state
+  const { label, labelSpan, readSpan: field, handlerSpan: handler, parameterSpan, update } = input
+  const path = "app/Editor.jsx"
   const earlyRead = "field.current.value"
   // 生成代码可改局部名称、空白和属性次序，原绑定和每次出现仍须核实。
   const source = `const [value, write] = useState(""); const early = ${earlyRead}; ` +
@@ -2429,13 +2450,8 @@ test("浏览器输入名称须回到原属性，输入与回显共用状态，�
     mark("event", handler, "edit"), mark("accessibilityLabel", labelSpan, '"A\\u0026B"'),
     mark("read", field, "value"), mark("read", display, "value")]
   function project(marks = sites, code = source) {
-    const generated = new Map([path, "app/base.css", "app/layout.jsx", "app/page.jsx", "package.json", "next.config.mjs",
-      "pnpm-lock.yaml", "pnpm-workspace.yaml"].map(name => [name, Buffer.from(name === path ? code : "")]))
-    const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId })
-    const files = Array.from(generated, ([name, bytes]) => ({ path: name, sha256: hash(bytes), sites: name === path ? marks : [] }))
-    const sourceMap = encode({ target: "browser", buildId, files })
-    return { basis: { target: "browser", revision, buildId, sources, sourceMapSha256: hash(sourceMap) },
-      files: { plan, sourceMap, generated } }
+    return build([[path, code, marks], ["app/base.css"], ["app/layout.jsx"], ["app/page.jsx"], ["package.json"],
+      ["next.config.mjs"], ["pnpm-lock.yaml"], ["pnpm-workspace.yaml"]])
   }
   const original = project()
   function locate(root, { basis, files } = original) {
@@ -2483,6 +2499,48 @@ test("浏览器输入名称须回到原属性，输入与回显共用状态，�
   }
   state.button = {}
   assert.throws(() => locate({ span }, project()), /生成位置/)
+})
+
+test("微信独立输入把回调同时定位到脚本和视图，输入与回显的读取各归原位", () => {
+  const { graph, revision, coverage, uses, state, project } = inputFixture("wechat")
+  const { input, text } = state
+  const script = "pages/home/index.js", view = "pages/home/index.wxml"
+  function marked(path, parts) {
+    let code = ""
+    const sites = parts.map(([kind, span, word]) => {
+      const start = Buffer.byteLength(code)
+      code += word + " "
+      return { kind, span, start, end: start + Buffer.byteLength(word) }
+    })
+    return [path, code, sites]
+  }
+  const handler = ["event", input.handlerSpan, "edit"]
+  const logic = [["state", state.span, "draft"], ["initial", state.initialSpan, '""'],
+    ["accessibilityLabel", input.labelSpan, '"A\\u0026B"'], handler, ["parameter", input.parameterSpan, "x"],
+    ["update", input.update.setterSpan, "write"], ["argument", input.update.argumentSpan, "x"]]
+  const controls = [["input", input.tagSpan, "input"], ["read", input.readSpan, "draft"], handler,
+    ["read", text.expressionSpan, "echo"]]
+  function pair(js, wxml) {
+    return project([marked(script, js), marked(view, wxml), ["app.js"], ["app.json"], ["app.wxss"], ["pages/home/index.json"]])
+  }
+  const current = pair(logic, controls)
+  function locate(query, { basis, files } = current) {
+    return locateGenerated(graph, basis, files, query)
+  }
+  assert.deepEqual(locate({ span: input.handlerSpan }).map(hit => hit.path), [script, view])
+  for (const { path, sites } of JSON.parse(current.files.sourceMap).files) {
+    for (const site of sites) assert.deepEqual(locate({ path, offset: site.start }), [{ ...site, path }])
+  }
+  const root = { span: text.expressionSpan }
+  assert.throws(() => locate(root, pair([...logic, handler], controls.toSpliced(2, 1))), /生成位置/)
+  assert.throws(() => locate(root, pair(logic, controls.with(1, controls[3]))), /生成位置/)
+  assert.throws(() => locate(root, { ...current, basis: { ...current.basis, target: "browser" } }), /受信构建/)
+  const moved = pair(logic.with(4, logic[6]).with(6, logic[4]), controls)
+  assert.deepEqual(moved.files.generated, current.files.generated)
+  assert.throws(() => locate(root, { basis: current.basis, files: moved.files }), /受信构建/)
+  assert.ok(graph.update(revision, { revision, declarations: [], references: uses.with(3, { ...uses[3], target: "state" }),
+    coverage: [{ ...coverage, replaces: coverage.version, version: coverage.version + 1 }] }))
+  assert.throws(() => locate(root), /生成位置/)
 })
 
 test("状态读写按同一声明核对，原生错误位置与生成代码区分读取、点击及设置值", () => {

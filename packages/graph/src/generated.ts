@@ -34,7 +34,7 @@ export function matchesLabel(fragment: string, value: string | undefined) {
 }
 
 // 输入与回显读取同一状态。写入的实参另指本次回调形参，即使它与外层状态同名。
-function inputFiles(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
+function inputFiles(artifact: Artifact, web: boolean, page: Record<string, unknown>, body: Record<string, unknown>,
   state: Record<string, unknown>): Expected {
   const input = record(state.input), update = record(input.update)
   const { init, initial, read, readBound, elements, component, bound, same, site, setter } =
@@ -64,12 +64,24 @@ function inputFiles(artifact: Artifact, page: Record<string, unknown>, body: Rec
   const declaration = artifact.target(argument.span)
   check(declaration && same(declaration.span, parameter.span) && readBound &&
     bound(field.span, state.bindingSpan) && bound(write.span, state.setterSpan))
-  // 精确字节区间由同次生成器的映射摘要锁定。原箭头对应处理函数和控件绑定两处。
-  const sites = [init, initial, tag, label, field, event, parameter, write, argument, read]
-  const uses = new Map(sites.map(site => [site, site === event ? 2 : 1]))
-  const files = new Map<string, FileSites>([
-    ["app/Editor.jsx", uses], ["app/page.jsx", []], ["app/layout.jsx", []], ["app/base.css", []],
-  ])
+  // 同一箭头的处理函数和控件绑定各出现一次。微信分文件核，不能用一侧的两次记录补另一侧。
+  const script = [init, initial, label, event, parameter, write, argument]
+  const view = [tag, field, event, read]
+  const sites = [...new Set([...script, ...view])]
+  function uses(entries: Site[]) {
+    const counts = new Map<Site, number>()
+    for (const site of entries) counts.set(site, (counts.get(site) ?? 0) + 1)
+    return counts
+  }
+  const files = new Map<string, FileSites>()
+  if (web) {
+    files.set("app/Editor.jsx", uses([...script, ...view]))
+    for (const path of ["app/page.jsx", "app/layout.jsx", "app/base.css"]) files.set(path, [])
+  } else {
+    files.set("pages/home/index.js", uses(script))
+    files.set("pages/home/index.wxml", uses(view))
+    for (const path of ["app.js", "app.json", "app.wxss", "pages/home/index.json"]) files.set(path, [])
+  }
   return { sites, files, layout: false, complete: true,
     verify(kind, _index, fragment) {
       if (kind === "accessibilityLabel") check(matchesLabel(fragment, labelText))
@@ -78,10 +90,7 @@ function inputFiles(artifact: Artifact, page: Record<string, unknown>, body: Rec
 
 function stateFiles(artifact: Artifact, web: boolean, page: Record<string, unknown>, body: Record<string, unknown>) {
   const state = record(body.state)
-  if (state.input !== undefined) {
-    check(web)
-    return inputFiles(artifact, page, body, state)
-  }
+  if (state.input !== undefined) return inputFiles(artifact, web, page, body, state)
   const { init, initial, read, event, write, value, caption, readBound, writeBound } = stateSources(artifact, page, body)
   check(readBound && writeBound)
   const files = new Map<string, Site[]>()
