@@ -187,6 +187,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub show: Option<Box<Show>>,
+    /// 首显整页回填，原行只在本次读取成功后出现。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub show_list: Option<Box<ShowList>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -220,8 +227,22 @@ pub struct StaticList {
     pub callback_span: SourceSpan,
     pub row_span: SourceSpan,
     pub text_field: String,
+    /// 固定集合必须列出原行。由首显查询填入的集合省略此项。
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "fixed_rows"
+    )]
     pub rows: Vec<ListRow>,
     pub text: TextReference,
+}
+
+fn fixed_rows<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ListRow>, D::Error> {
+    let rows = Vec::deserialize(d)?;
+    if rows.is_empty() {
+        return Err(serde::de::Error::custom("固定列表需要原行"));
+    }
+    Ok(rows)
 }
 
 #[derive(Debug, Serialize, Deserialize)]

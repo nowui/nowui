@@ -13,6 +13,10 @@ fn separate(a: &SourceSpan, b: &SourceSpan) -> bool {
 
 impl Input {
     pub(super) fn valid_list(&self, list: &StaticList) -> bool {
+        self.valid_list_read(list) && valid_rows(list)
+    }
+
+    pub(super) fn valid_list_read(&self, list: &StaticList) -> bool {
         let page = &self.page;
         let root = &page.root;
         let text = &list.text;
@@ -70,7 +74,7 @@ impl Input {
             && inside(&text.expression_span, &text.field_span)
             && text.expression_span.end == text.field_span.end
             && width(&text.field_span, &list.text_field);
-        selection && read && valid_rows(list)
+        selection && read
     }
 }
 

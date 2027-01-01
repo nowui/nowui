@@ -18,7 +18,7 @@ pub struct Show {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ShowQuery {
+pub struct ShowQuery<I = ShowInput> {
     pub provider_application_id: String,
     /// 提供方 API 的构建，同一消费工程的端计划另有自己的 buildId。
     pub build_id: String,
@@ -32,7 +32,7 @@ pub struct ShowQuery {
     pub operation_import: ShowImport,
     pub await_span: SourceSpan,
     pub result_span: SourceSpan,
-    pub input: ShowInput,
+    pub input: I,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -74,4 +74,33 @@ pub struct ShowUpdate {
 pub enum ShowField {
     Uuid,
     Text,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShowList {
+    pub span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub setter_span: SourceSpan,
+    pub hook_span: SourceSpan,
+    pub query: ShowQuery<DefaultPage>,
+    pub update: ListUpdate,
+    pub list: super::StaticList,
+}
+
+/// 请求使用原合同的分页默认值，源码只传空对象。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultPage {
+    pub span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListUpdate {
+    pub span: SourceSpan,
+    pub setter_span: SourceSpan,
+    pub argument_span: SourceSpan,
+    pub receiver_span: SourceSpan,
+    pub member_span: SourceSpan,
 }

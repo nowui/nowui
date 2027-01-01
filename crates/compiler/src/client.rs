@@ -148,40 +148,44 @@ impl Input {
         if !self.valid_page(p) || p.parameter.is_some() || root.reference.is_some() {
             return false;
         }
+        if let Some(projection) = approved {
+            if p.destination.is_some()
+                || !root.texts.is_empty()
+                || root.state.is_some()
+                || root.layout.is_some()
+                || root.button.is_some()
+                || root.list.is_some()
+                || self.image_source.is_some()
+                || root.image.is_some()
+                || root.icon.is_some()
+            {
+                return false;
+            }
+            return match (&root.show, &root.show_list) {
+                (Some(show), None) => self.valid_show(show, projection),
+                (None, Some(list)) => self.valid_show_list(list, projection),
+                _ => false,
+            };
+        }
+        if root.show.is_some() || root.show_list.is_some() {
+            return false;
+        }
         if self.image_source.is_some() || root.image.is_some() || root.icon.is_some() {
-            return approved.is_none()
-                && p.destination.is_none()
+            return p.destination.is_none()
                 && root.texts.is_empty()
                 && root.list.is_none()
                 && root.state.is_none()
                 && root.layout.is_none()
                 && root.button.is_none()
-                && root.show.is_none()
                 && self.valid_image();
         }
         if let Some(list) = &root.list {
-            return approved.is_none()
-                && p.destination.is_none()
-                && root.texts.is_empty()
-                && root.state.is_none()
-                && root.layout.is_none()
-                && root.button.is_none()
-                && root.show.is_none()
-                && self.valid_list(list);
-        }
-        if let Some(projection) = approved {
             return p.destination.is_none()
                 && root.texts.is_empty()
                 && root.state.is_none()
                 && root.layout.is_none()
                 && root.button.is_none()
-                && root
-                    .show
-                    .as_ref()
-                    .is_some_and(|s| self.valid_show(s, projection));
-        }
-        if root.show.is_some() {
-            return false;
+                && self.valid_list(list);
         }
         if let Some(target) = p.destination.as_deref() {
             return root.state.is_none()
@@ -190,6 +194,7 @@ impl Input {
                 && target.root.icon.is_none()
                 && target.root.state.is_none()
                 && target.root.show.is_none()
+                && target.root.show_list.is_none()
                 && root.layout.is_none()
                 && target.root.layout.is_none()
                 && self.valid_navigation(target);

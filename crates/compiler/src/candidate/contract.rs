@@ -30,27 +30,60 @@ pub(crate) struct Contract<'a> {
     errors: Vec<&'a str>,
 }
 
-impl super::Candidate<'_> {
+/// 只在本次已核准的展示接线中传递。不会写入候选或端计划。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ListColumns<'a> {
+    pub key: &'a str,
+    pub text: &'a str,
+    pub default_page_size: u32,
+    pub max_items: u32,
+    pub max_length: u32,
+}
+
+impl<'a> Contract<'a> {
+    pub(crate) fn list_columns(&self) -> Option<&ListColumns<'a>> {
+        let Input::Page(input) = &self.input else {
+            return None;
+        };
+        input.ordered_list.as_ref()
+    }
+}
+
+impl<'a> super::Candidate<'a> {
+    fn show_operation<I>(&self, q: &nowui_ir::client::ShowQuery<I>) -> Option<&Contract<'a>> {
+        self.operations.iter().find(|op| {
+            self.provider_application_id == q.provider_application_id
+                && self.build_id == q.build_id
+                && self.candidate_id == q.candidate_id
+                && op.operation_id == q.operation_id
+                && op.name == q.name
+                && matches!(op.kind, Kind::Query)
+        })
+    }
+
+    pub(crate) fn show_list_columns(
+        &self,
+        show: &nowui_ir::client::ShowList,
+    ) -> Option<&ListColumns<'a>> {
+        self.show_operation(&show.query)?
+            .list_columns()
+            .filter(|columns| {
+                columns.key == show.list.row_key && columns.text == show.list.text_field
+            })
+    }
+
     pub(crate) fn allows_show(&self, show: &nowui_ir::client::Show) -> bool {
         use nowui_ir::client::ShowField;
         let q = &show.query;
         let u = &show.update;
-        let Some(op) = self
-            .operations
-            .iter()
-            .find(|op| op.operation_id == q.operation_id)
-        else {
+        let Some(op) = self.show_operation(q) else {
             return false;
         };
         let Output::NullableObject { name, fields } = &op.output else {
             return false;
         };
-        self.provider_application_id == q.provider_application_id
-            && self.build_id == q.build_id
-            && self.candidate_id == q.candidate_id
-            && op.name == q.name
-            && matches!(op.kind, Kind::Query)
-            && matches!(op.input, Input::Uuid { name } if name == q.input.name)
+        matches!(op.input, Input::Uuid { name } if name == q.input.name)
             && *name == u.object
             && fields.iter().any(|field| {
                 field.name == u.field

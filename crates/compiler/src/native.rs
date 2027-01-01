@@ -250,7 +250,11 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         };
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
-        if content.show.is_some() || content.image.is_some() || content.icon.is_some() {
+        if content.show_list.is_some()
+            || content.show.is_some()
+            || content.image.is_some()
+            || content.icon.is_some()
+        {
             return Err(Failure {
                 page,
                 reference: None,

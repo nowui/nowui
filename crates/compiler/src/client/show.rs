@@ -3,7 +3,7 @@ use super::{Input, inside, state::quoted};
 use crate::candidate::{Approval, Candidate};
 use nowui_ir::{
     SourceSpan,
-    client::{Show, ShowImport, ShowQuery, ShowUpdate},
+    client::{ListUpdate, Show, ShowImport, ShowList, ShowQuery, ShowUpdate},
 };
 
 pub(crate) struct ShowProjection<'a> {
@@ -56,7 +56,7 @@ impl Input {
             && identifier(binding, name)
     }
 
-    fn valid_imports(&self, q: &ShowQuery) -> bool {
+    fn valid_imports<I>(&self, q: &ShowQuery<I>) -> bool {
         let r = &q.request_import;
         let op = &q.operation_import;
         self.sdk.references.iter().all(|r| self.top_level(&r.span))
@@ -68,15 +68,69 @@ impl Input {
                 || op.import_span.end < r.binding_span.start)
     }
 
+    fn valid_hook<I>(
+        &self,
+        state: &SourceSpan,
+        hook: &SourceSpan,
+        q: &ShowQuery<I>,
+        input: &SourceSpan,
+        write: &SourceSpan,
+    ) -> bool {
+        let p = &self.page;
+        self.valid_imports(q)
+            && inside(&p.setup_span, hook)
+            && state.end < hook.start
+            && separate(hook, &p.render_span)
+            && inside(hook, &q.result_span)
+            && hook.start < q.result_span.start
+            && q.result_span.end < q.await_span.start
+            && inside(hook, &q.await_span)
+            && q.await_span.end <= write.start
+            && inside(hook, write)
+            && write.end < hook.end
+            && request(q, input)
+    }
+
+    pub(super) fn valid_show_list(&self, show: &ShowList, approved: &Candidate<'_>) -> bool {
+        let p = &self.page;
+        let list = &show.list;
+        let initial = &list.array_span;
+        let input = &show.query.input.span;
+        let setter = &show.setter_span;
+        self.target == crate::candidate::Target::Web
+            && *approved.target == self.target
+            && approved.consumer_project_id == self.application.id
+            && approved.show_list_columns(show).is_some()
+            && p.path == "/"
+            && list.rows.is_empty()
+            && self.valid_list_read(list)
+            && inside(&p.setup_span, &show.span)
+            && self.imported(&show.span, &show.import_span)
+            && inside(&p.setup_span, setter)
+            && list.source_span.end < setter.start
+            && setter.end < show.span.start
+            && inside(&show.span, initial)
+            && show.span.start < initial.start
+            && initial.end < show.span.end
+            && initial.end - initial.start >= 2
+            && self.valid_hook(
+                &show.span,
+                &show.hook_span,
+                &show.query,
+                input,
+                &show.update.span,
+            )
+            && input.end - input.start >= 2
+            && list_update(&show.update)
+    }
+
     pub(super) fn valid_show(&self, show: &Show, approved: &Candidate<'_>) -> bool {
         let p = &self.page;
-        let hook = &show.hook_span;
         let q = &show.query;
         let u = &show.update;
         *approved.target == self.target
             && approved.consumer_project_id == self.application.id
             && approved.allows_show(show)
-            && self.valid_imports(q)
             && self.valid_state_read(
                 &show.span,
                 &show.import_span,
@@ -92,23 +146,13 @@ impl Input {
             && show.text.span.start < show.text.tag_span.start
             && show.text.expression_span.end < show.text.span.end
             && show.text.span.end < p.root.span.end
-            && inside(&p.setup_span, hook)
-            && show.span.end < hook.start
-            && separate(hook, &p.render_span)
-            && inside(hook, &q.result_span)
-            && hook.start < q.result_span.start
-            && q.result_span.end < q.await_span.start
-            && inside(hook, &q.await_span)
-            && q.await_span.end <= u.span.start
-            && inside(hook, &u.span)
-            && u.span.end < hook.end
-            && request(q)
+            && self.valid_hook(&show.span, &show.hook_span, q, &q.input.span, &u.span)
+            && valid_input(&q.input)
             && update(u)
     }
 }
 
-fn request(q: &ShowQuery) -> bool {
-    let input = &q.input;
+fn request<I>(q: &ShowQuery<I>, input: &SourceSpan) -> bool {
     inside(&q.await_span, &q.span)
         && q.span.start - q.await_span.start >= 6
         && q.span.end == q.await_span.end
@@ -116,10 +160,28 @@ fn request(q: &ShowQuery) -> bool {
         && q.request_span.start == q.span.start
         && q.request_span.end < q.operation_span.start
         && inside(&q.span, &q.operation_span)
-        && q.operation_span.end < input.span.start
-        && inside(&q.span, &input.span)
-        && input.span.end < q.span.end
-        && inside(&input.span, &input.name_span)
+        && q.operation_span.end < input.start
+        && inside(&q.span, input)
+        && input.end < q.span.end
+}
+
+fn list_update(update: &ListUpdate) -> bool {
+    let arg = &update.argument_span;
+    inside(&update.span, &update.setter_span)
+        && update.setter_span.start == update.span.start
+        && update.setter_span.end < arg.start
+        && inside(&update.span, arg)
+        && arg.end < update.span.end
+        && inside(arg, &update.receiver_span)
+        && update.receiver_span.start == arg.start
+        && update.receiver_span.end < update.member_span.start
+        && inside(arg, &update.member_span)
+        && identifier(&update.member_span, "list")
+        && arg.end == update.member_span.end
+}
+
+fn valid_input(input: &nowui_ir::client::ShowInput) -> bool {
+    inside(&input.span, &input.name_span)
         && identifier(&input.name_span, &input.name)
         && input.span.start < input.name_span.start
         && input.name_span.end < input.value_span.start

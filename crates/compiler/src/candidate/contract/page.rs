@@ -18,6 +18,9 @@ pub(super) struct PageInput<'a> {
     max_page_size: u32,
     max_offset: u32,
     fields: Vec<InputField<'a>>,
+    // 只给同次受信前端。公开的 UUID 类型不能证明主键身份或排序。
+    #[serde(skip)]
+    pub(super) ordered_list: Option<super::ListColumns<'a>>,
 }
 
 fn related_model<'a>(plan: &'a ApiPlan, base: &Model, name: &str) -> Result<&'a Model, String> {
@@ -109,6 +112,45 @@ fn filters<'a>(
     Ok(filters)
 }
 
+// page 已核实末项按本表主键排序。首显只接收这一项升序及同表直接正文。
+fn ordered_list<'a>(base: &Model, query: &'a nowui_ir::Query) -> Option<super::ListColumns<'a>> {
+    let [order] = query.order_by.as_slice() else {
+        return None;
+    };
+    if order.direction != nowui_ir::Direction::Asc
+        || !query.filters.is_empty()
+        || query.projection.len() != 2
+    {
+        return None;
+    }
+    let (mut key, mut text) = (None, None);
+    for column in &query.projection {
+        let target = &column.field;
+        if target.model != base.name || target.via.is_some() || column.masked.is_some() {
+            return None;
+        }
+        let field = base
+            .fields
+            .iter()
+            .find(|f| f.name == target.field && !f.nullable)?;
+        match field.kind {
+            FieldKind::PrimaryKey if field.name == order.field.field => {
+                key = Some(column.name.as_str())
+            }
+            FieldKind::Text => text = Some((column.name.as_str(), field.max_length?)),
+            _ => return None,
+        }
+    }
+    let (text, max_length) = text?;
+    Some(super::ListColumns {
+        key: key?,
+        text,
+        max_length,
+        default_page_size: query.page.default_page_size,
+        max_items: query.page.max_page_size,
+    })
+}
+
 pub(in crate::candidate) fn page<'a>(
     plan: &'a ApiPlan,
     op: &'a Operation,
@@ -153,6 +195,7 @@ pub(in crate::candidate) fn page<'a>(
         max_page_size: page.max_page_size,
         max_offset: 100_000,
         fields: filters(plan, base, query, scope)?,
+        ordered_list: ordered_list(base, query),
     });
     let output = Output::Page {
         name: "list",

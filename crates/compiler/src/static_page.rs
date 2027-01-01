@@ -187,6 +187,12 @@ fn render<'a>(
             reason: "当前目标尚不支持固定只读列表",
         });
     }
+    if let Some(show) = &content.show_list {
+        return Err(Error {
+            span: &show.query.span,
+            reason: "首显查询列表缺少已核实的展示宿主",
+        });
+    }
     if let Some(show) = &content.show {
         if !matches!(binding, Some(Binding::Show(_))) {
             return Err(Error {
