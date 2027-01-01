@@ -19,7 +19,7 @@ async function installedFiles(directory: string) {
   if (entries.some(file => !file.isFile())) return
   for (const name of entries.map(file => file.name).sort()) {
     if (name === "index.d.ts" || name === "api-map.json") continue
-    if (!["README.md", "package.json", "index.js", "client.js", "wire.js", "json.js",
+    if (!["README.md", "package.json", "index.js", "authorization.js", "body.js", "client.js", "wire.js", "json.js",
       "submit.js", "error-codes.js", "calendar.js", "decimal.js"].includes(name)) return
     const path = join(directory, name)
     await using file = await open(path)

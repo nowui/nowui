@@ -228,9 +228,24 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
       output.kind !== resultKind || output.name !== entry.bounded.result) {
       throw new Error("主键单行候选的输入、结果名或可空性与本操作不符")
     }
-  } else if (entry.bounded?.bound.kind === "limit") {
-    if (input.kind !== "none" || output.kind !== "list" || output.name !== entry.bounded.result ||
-      output.maxItems !== entry.bounded.bound.limit) throw new Error("限量读取候选与输入、结果或条数上限不符")
+  } else if (entry.bounded) {
+    const { bound, result, resultMaxItems } = entry.bounded
+    only(output, ["kind", "name", "maxItems", "fields"])
+    if (bound.kind === "keySet") {
+      only(input, ["kind", "name", "minItems", "maxItems"])
+      if (input.kind !== "uuidArray" || filters.size !== 1 || !filters.has(text(input.name)) ||
+        input.minItems !== bound.minItems || input.maxItems !== bound.maxItems || bound.minItems > bound.maxItems) {
+        throw new Error("键集候选的输入名称或数量限制与原操作不符")
+      }
+    } else {
+      only(input, ["kind"])
+      if (bound.kind !== "limit" || input.kind !== "none") throw new Error("限量读取候选不能增加输入")
+    }
+    const maximum = bound.kind === "keySet" ? bound.maxItems : bound.limit
+    if (maximum < 1 || maximum > 100 || maximum > (resultMaxItems ?? 0) ||
+      output.kind !== "list" || output.name !== result || output.maxItems !== maximum) {
+      throw new Error("有界读取候选与结果或条数上限不符")
+    }
   }
   if (!group && (!command || entry.result)) projection(totals?.fields ?? output.fields, text(output.name) + ".")
   function paths(selection: unknown, uses: Map<string, CandidateSource>) {

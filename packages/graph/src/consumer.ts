@@ -66,7 +66,7 @@ function sha256(bytes: Uint8Array) {
 }
 
 // 以已核准的公开合同确定本包文件，不按安装记录提供的路径读盘。
-const baseFiles = ["README.md", "package.json", "index.js", "client.js", "json.js", "wire.js"]
+const baseFiles = ["README.md", "package.json", "index.js", "authorization.js", "body.js", "client.js", "json.js", "wire.js"]
 export const generatedFiles = [...baseFiles, "submit.js", "error-codes.js", "calendar.js", "decimal.js"]
 
 function expectedFiles(candidate: Candidate) {

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { test } from "node:test"
+import { candidateIndex } from "../dist/candidate.js"
+import { queryErrors } from "../dist/error-codes.js"
 import { consumerIndex } from "../dist/consumer.js"
 
 // 仅验证离线证据能否关联。特意让两支共享一个路径，交换其余路径后并集仍不变。
@@ -102,7 +104,7 @@ function withFiles() {
     peerDependencies: { "@nowui/api-host": "0.0.1", "@nowui/core": "0.0.1" },
     peerDependenciesMeta: { "@nowui/api-host": { optional: true } },
   }
-  const files = ["README.md", "index.js", "client.js", "json.js", "wire.js",
+  const files = ["README.md", "index.js", "authorization.js", "body.js", "client.js", "json.js", "wire.js",
     "submit.js", "error-codes.js", "calendar.js", "decimal.js", "package.json"].sort()
   evidence.files = files.map(name => ({
     name, bytes: Buffer.from(name === "package.json" ? JSON.stringify(manifest, null, 2) + "\n" : name),
@@ -147,5 +149,33 @@ test("即使两侧摘要一致也拒绝替换入口、重复键和额外清单�
     evidence.facts.consumer.installation.files.find(file => file.name === pkg.name).sha256 =
       digest(JSON.stringify(JSON.parse(pkg.bytes)))
     assert.equal(index(evidence)("w").artifacts.reason, "manifest-mismatch")
+  }
+})
+
+test("键集和限量候选不能把未批准的示例或字段带入公开合同", () => {
+  const plan = { buildId: "build" }
+  const field = { kind: "primaryKey", nullable: false, modelId: "m" }
+  const models = new Map([["m", { keyGroups: [] }]])
+  for (const keyed of [true, false]) {
+    const bound = keyed ? { kind: "keySet", minItems: 0, maxItems: 8 } : { kind: "limit", limit: 8 }
+    const entry = { origin: { kind: "boundedQuery", name: "read", model: { id: "m" } },
+      bounded: { bound, result: "list", resultMaxItems: 100 },
+      uses: [{ role: "read", field, output: "key" }] }
+    if (keyed) entry.uses.push({ role: "filter", field, input: { name: "keys" } })
+    const approval = { ...identity, ...plan, operations: [{ operationId: "r", input: keyed ? ["keys"] : [], output: ["list.key"] }] }
+    const op = { operationId: "r", name: "read", kind: "query", errors: queryErrors,
+      input: keyed ? { kind: "uuidArray", name: "keys", minItems: 0, maxItems: 8 } : { kind: "none" },
+      output: { kind: "list", name: "list", maxItems: 8, fields: [{ name: "key", kind: "uuid", nullable: false }] } }
+    function inspect(input = op.input, output = op.output) {
+      const candidate = { ...identity, ...plan, formatVersion: 1, operations: [{ ...op, input, output }] }
+      const evidenceId = createHash("sha256").update(JSON.stringify([plan, approval, candidate])).digest("base64url")
+      return candidateIndex(plan, { complete: true, scope: "candidate", candidate, approval, evidenceId },
+        "provider", new Map([["r", entry]]), models)
+    }
+    assert.equal(inspect().links.size, 1)
+    assert.throws(() => inspect({ ...op.input, example: {} }), /合同以外/)
+    assert.throws(() => inspect(op.input, { ...op.output, extra: [] }), /合同以外/)
+    assert.throws(() => inspect(op.input, { ...op.output, maxItems: 100 }), /上限/)
+    if (keyed) assert.throws(() => inspect({ ...op.input, name: "other" }), /键集/)
   }
 })
