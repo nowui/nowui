@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
-import { clientArtifact, hash, parameterRead, visitLayout, type SourceBasis } from "./artifact.js"
+import { clientArtifact, hash, parameterRead, stateSources, visitLayout, type SourceBasis } from "./artifact.js"
 import { moduleFile } from "./assembly.js"
 import { count, list, location, only, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
@@ -17,61 +17,9 @@ function check(ok: unknown): asserts ok {
 
 type Artifact = ReturnType<typeof clientArtifact>
 
-// 状态的读取和更新必须分别指向同一次解构的两个绑定。设置值只沿已核更新调用定位。
-function stateSources({ plan, bindings, checkSpan }: Artifact, web: boolean,
-  page: Record<string, unknown>, body: Record<string, unknown>) {
-  check(!list(body.texts).length && body.layout === undefined && body.button === undefined &&
-    body.reference === undefined && page.parameter === undefined && plan.destination === undefined && plan.pushTarget === undefined)
-  const state = record(body.state), label = record(state.text), button = record(state.button)
-  check(button.navigation === undefined)
-  const update = record(button.update)
-  const same = (a: SourceSpan, b: unknown) => spanKey(a) === spanKey(location(b))
-  const site = (kind: string, at: unknown): Site => {
-    const span = location(at)
-    checkSpan(span)
-    return { kind, span }
-  }
-  const init = site("state", state.span), initial = site("initial", state.initialSpan)
-  const read = site("read", label.expressionSpan), event = site("event", button.handlerSpan)
-  const write = site("update", update.setterSpan), value = site("value", update.valueSpan)
-  const caption = site("text", button.valueSpan)
-  const owner = location(page.declaration), pageSites = bindings(owner)
-  check(pageSites.some(b => b.kind === "clientRoute" && b.route.name === "initialRoute" &&
-    same(b.route.declaration, owner)))
-  check(pageSites.some(b => b.kind === "clientPage" && same(b.page.declaration, owner) &&
-    same(b.page.setupSpan, page.setupSpan) && same(b.page.span, page.span)))
-  const sdk = location(state.importSpan)
-  check(sdk.file === init.span.file && bindings(sdk).some(b => b.kind === "clientSdk"))
-  check(bindings(init.span).some(b => b.kind === "clientState" && same(b.state.owner, owner) &&
-    same(b.state.span, init.span) && same(b.state.initialSpan, initial.span) && b.state.bindings.length === 2 &&
-    same(b.state.bindings[0]!, state.bindingSpan) && same(b.state.bindings[1]!, state.setterSpan)))
-  for (const [use, binding] of [[read, state.bindingSpan], [write, state.setterSpan]] as const) {
-    const refs = bindings(use.span)
-    check(refs.some(b => b.kind === "reference" && same(b.declaration.span, binding)) &&
-      refs.some(b => b.kind === "clientState" && b.binding && same(b.state.span, init.span) && same(b.binding, binding)))
-  }
-
-  function component(raw: Record<string, unknown>, name: string) {
-    const tag = location(raw.tagSpan)
-    const hit = bindings(tag).find(b => b.kind === "clientComponent" && b.component.name === name &&
-      b.component.origin.kind === "sdk" && same(b.component.origin.importSpan, raw.importSpan) &&
-      same(b.component.tagSpan, tag) && same(b.component.span, raw.span))
-    check(hit?.kind === "clientComponent")
-    return hit.component
-  }
-  const parent = component(body, "Page"), display = component(label, "Text"), control = component(button, "Button")
-  const elements = parent.children.filter(c => c.kind === "element")
-  check(parent.span.file === init.span.file && init.span.end <= parent.span.start && elements.length === 2 &&
-    same(elements[0]!.span, display.span) && same(elements[1]!.span, control.span))
-  check(display.children.some(c => c.kind === "expression" && c.span.file === read.span.file &&
-    c.span.start < read.span.start && read.span.end < c.span.end))
-  check(control.children.some(c => c.kind === "text" && same(c.span, caption.span)) &&
-    control.attributes.some(a => a.kind === "property" && a.name === "onClick" && !a.uncertain && !a.overriddenBy &&
-      same(a.span, button.clickSpan) && same(a.valueSpan, event.span)))
-  const call = location(update.span)
-  check(call.file === event.span.file && call.file === write.span.file && call.file === value.span.file &&
-    event.span.start < call.start && call.end === event.span.end && call.start === write.span.start &&
-    write.span.end < value.span.start && value.span.end < call.end)
+function stateFiles(artifact: Artifact, web: boolean, page: Record<string, unknown>, body: Record<string, unknown>) {
+  const { init, initial, read, event, write, value, caption, readBound, writeBound } = stateSources(artifact, page, body)
+  check(readBound && writeBound)
   const files = new Map<string, Site[]>()
   if (web) files.set("app/Action.jsx", [init, initial, event, write, value, read, event, caption])
   else {
@@ -109,7 +57,7 @@ function sources(artifact: Artifact, web: boolean) {
   const { plan, bindings } = artifact
   const root = record(web ? plan.document : plan.root)
   const body = record(web ? root.body : root.content)
-  if (body.state !== undefined) return stateSources(artifact, web, record(root.page), body)
+  if (body.state !== undefined) return stateFiles(artifact, web, record(root.page), body)
   const result: Site[] = []
   function component(kind: string, source: unknown, node: Record<string, unknown>, name: string) {
     const span = location(source)
@@ -146,7 +94,7 @@ function sources(artifact: Artifact, web: boolean) {
         spanKey(b.navigation.span) === spanKey(call) && spanKey(b.navigation.target) === spanKey(declaration)))
       result.push({ kind, span })
     }
-    const read = parameterRead(bindings, page, reference)
+    const read = parameterRead(artifact, page, reference)
     check(read)
     result.push({ kind: "read", span: location(reference.expressionSpan), ...(!read.direct && { field: read.field }) })
   }
