@@ -7,6 +7,7 @@ mod assembly;
 mod bounded;
 mod collection;
 mod collection_save;
+mod create_archive;
 mod digest;
 mod group_source;
 mod grouped;
