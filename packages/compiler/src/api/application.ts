@@ -92,6 +92,7 @@ async function moduleInput(bindings: Bindings, declarations: Declaration[], sele
   const groups = sets.map(({ name, references }) => {
     const key = bindings.symbol(name)
     const use = selected.get(key)
+    if (use) bindings.workspace.checkGroupImport(use, name)
     selected.delete(key)
     const members = references.map(item => {
       const operation = byName.get(bindings.local(item))

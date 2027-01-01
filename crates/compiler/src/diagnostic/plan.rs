@@ -17,7 +17,7 @@ fn module_dir(package: &Package) -> Option<&str> {
     local(base.trim_start_matches("../")).then_some(base)
 }
 
-fn imported(site: &ImportSite, provider: &Package) -> bool {
+pub(crate) fn imported(site: &ImportSite, provider: &Package) -> bool {
     if site.span.start >= site.span.end {
         return false;
     }

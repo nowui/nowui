@@ -13,6 +13,11 @@ interface Metadata {
   exports?: Record<string, string>
 }
 
+interface NamedImport {
+  provider: Package
+  path: string
+}
+
 interface Package {
   directory: string
   metadata: Metadata
@@ -32,7 +37,7 @@ export class Workspace {
   readonly packages = new Map<string, Package>()
   readonly imports: ImportSite[] = []
   readonly #owners = new Map<string, Package>()
-  readonly #namedImports = new Map<ts.SourceFile, Map<string, Package>>()
+  readonly #namedImports = new Map<ts.SourceFile, Map<string, NamedImport>>()
 
   constructor(readonly root: string, readonly program: Program) {}
 
@@ -73,7 +78,15 @@ export class Workspace {
 
   // 符号给出最终声明，这里核对实际导入路径的直接提供方。
   directImport(node: ts.Identifier, declaration: ts.Node) {
-    return this.#namedImports.get(node.getSourceFile())?.get(node.text) === this.owner(declaration)
+    return this.#namedImports.get(node.getSourceFile())?.get(node.text)?.provider === this.owner(declaration)
+  }
+
+  checkGroupImport(use: ts.Identifier, declaration: ts.Identifier) {
+    const source = this.#namedImports.get(use.getSourceFile())?.get(use.text)
+    check(source && source.provider === this.owner(declaration), use, "应用须直接从操作集合所属模块具名导入")
+    const api = source.provider.identity.name + "/api"
+    check(source.path === api || source.path.startsWith(api + "/"), use,
+      "选用的集合须来自模块的公开 API 入口，其他导入不能代替本次绑定")
   }
 
   async dependency(statement: ts.ImportDeclaration | ts.ExportDeclaration) {
@@ -112,8 +125,8 @@ export class Workspace {
       const bindings = ts.isImportDeclaration(statement) && statement.importClause?.namedBindings
       if (bindings && ts.isNamedImports(bindings)) {
         const source = statement.getSourceFile()
-        const imports = this.#namedImports.get(source) ?? new Map<string, Package>()
-        for (const item of bindings.elements) imports.set(item.name.text, provider)
+        const imports = this.#namedImports.get(source) ?? new Map<string, NamedImport>()
+        for (const item of bindings.elements) imports.set(item.name.text, { provider, path })
         this.#namedImports.set(source, imports)
       }
     }
