@@ -1,4 +1,5 @@
 import type { Authorize, Context } from "./authorization.js"
+import { sessions, type SessionHost } from "./authentication-session.js"
 import { key } from "./wire.js"
 
 export type Scope = Omit<Context, "candidateId">
@@ -11,17 +12,12 @@ export type Selection = Readonly<{
   source: Readonly<{ moduleId: string, modelId: string, accountFieldId: string, phoneFieldId: string }>
   roots: readonly Root[]
 }>
-type Session = Readonly<{
-  session: () => Promise<boolean>
-  renew: () => Promise<void>
-  logout: () => Promise<void>
-}>
-export type Installation = Session & Readonly<{
+export type Installation = SessionHost & Readonly<{
   approved: Selection
   domain: string, environment: string, assembly: string, approvalRevision: string
   generation: string, signal: AbortSignal
   // 同时核实安装文件、批准修订、来源及绑定的会话能力。撤销须中止本代信号。
-  current: (generation: string, approved: Selection, capabilities: Session) => boolean
+  current: (generation: string, approved: Selection, capabilities: SessionHost) => boolean
 }>
 
 function invalid(): never {
@@ -44,14 +40,15 @@ function validate({ context, source, roots }: Selection) {
 
 export function installation(selected: Selection, host: Installation) {
   const { generation, signal, domain, environment, assembly, approvalRevision, session, renew, logout, current } = host
-  const capabilities = Object.freeze({ session, renew, logout })
+  const { currentSession, successor } = host
+  const capabilities = Object.freeze({ currentSession, session, renew, successor, logout })
   const roots = selected.roots.map(({ operationId, intent }) => Object.freeze({ operationId, intent }))
   const { context } = selected
   const source = { ...selected.source }
   validate({ context, source, roots })
   const approval = host.approved
   if (!Object.isFrozen(selected.context) ||
-      !(signal instanceof AbortSignal) || [session, renew, logout, current].some(fn => typeof fn !== "function") ||
+      !(signal instanceof AbortSignal) || [...Object.values(capabilities), current].some(fn => typeof fn !== "function") ||
       [generation, domain, environment, assembly, approvalRevision].some(value => typeof value !== "string" || !value)) invalid()
 
   // 原批准由宿主提供。撤销、换代或原地改写都只允许重新装配。
@@ -66,14 +63,17 @@ export function installation(selected: Selection, host: Installation) {
       roots.every(root => approval.roots.some(item =>
         item.operationId === root.operationId && item.intent === root.intent))
   }
+  const stopped = new AbortController()
+  const lifetime = AbortSignal.any([signal, stopped.signal])
   let valid = true
   function live() {
     try {
-      valid = valid && !signal.aborted && host.generation === generation && host.signal === signal &&
+      valid = valid && !lifetime.aborted && host.generation === generation && host.signal === signal &&
         host.domain === domain && host.environment === environment && host.assembly === assembly &&
         host.approvalRevision === approvalRevision && host.session === session && host.renew === renew &&
+        host.currentSession === currentSession && host.successor === successor &&
         host.logout === logout && host.approved === approval && host.current === current &&
-        unchanged() && host.current(generation, approval, capabilities) === true && !signal.aborted
+        unchanged() && host.current(generation, approval, capabilities) === true && !lifetime.aborted
     } catch {
       valid = false
     }
@@ -85,9 +85,10 @@ export function installation(selected: Selection, host: Installation) {
     return ticket => {
       if (!live()) invalid()
       const access = grant(ticket)
-      return { ticket: access.ticket, signal: AbortSignal.any([signal, access.signal]),
+      return { ticket: access.ticket, signal: AbortSignal.any([lifetime, access.signal]),
         current: () => live() && access.current() === true }
     }
   }
-  return { roots, live, authorize, domain, environment, assembly, approvalRevision, generation }
+  const sessionCalls = sessions(capabilities, live, lifetime, () => stopped.abort())
+  return { roots, live, authorize, domain, environment, assembly, approvalRevision, generation, sessionCalls }
 }
