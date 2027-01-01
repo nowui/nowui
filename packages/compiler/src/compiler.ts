@@ -129,9 +129,14 @@ export class Compiler {
             safe.push(...await checkApplication(project, this.#root, this.#entry))
           }
         }
-        const sources = checked?.sources ?? await readFacts(this.#root, project, revision, safe, files)
+        let sources = checked?.sources ?? await readFacts(this.#root, project, revision, safe, files)
         const changed = await checked?.verify?.()
-        if (changed) safe.push(changed)
+        if (changed) {
+          safe.push(changed)
+          if (sources.consumer?.status === "checked") {
+            sources = { ...sources, consumer: { revision, status: "incomplete", installation: null, calls: [] } }
+          }
+        }
         const client = !changed && checked?.client
         const facts = client ? { ...sources, client: { revision, ...client } } : sources
         this.#current = next
