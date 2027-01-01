@@ -1,7 +1,7 @@
-//! 受信工具为本次浏览器或微信构建准备公开静态插图。工程清单不能签发许可。
-use super::{Binding, CheckedPlan, Plan, Project, Target, render};
+//! 按本次构建和独立目标核对静态图片原件。工程清单不能签发许可。
+use super::{Binding, CheckedPlan, Error, Plan, Project, Target, render};
 use crate::{Failure, valid_digest};
-use nowui_ir::client::{ImageUse, StaticImage};
+use nowui_ir::client::{ImageEntry, ImageUse, StaticImage};
 
 /// 由独立安装记录固定的逻辑成员。即使两份素材同字节，也要分别核对。
 #[derive(PartialEq, Eq)]
@@ -14,10 +14,10 @@ pub struct Member<'a> {
     pub directional: bool,
 }
 
-/// 一次批准覆盖原构建的全部展示用途。撤回后重新批准须换代。
+/// 一次批准覆盖指定目标上原构建的全部展示用途。撤回后重新批准须换代。
 #[derive(PartialEq, Eq)]
-pub struct Approval<'a> {
-    pub target: Target,
+pub struct Approval<'a, T = Target> {
+    pub target: T,
     /// 需要由 Graph 精确表示的正安全整数。
     pub generation: u64,
     pub build_id: &'a str,
@@ -30,28 +30,37 @@ pub struct Approval<'a> {
 /// 仅限获准随目标分发的自足静态 SVG，浏览器还须允许直接公开打开。
 /// 禁止脚本、外部引用和私人内容。微信须另核当前基础库的格式及辅助语义支持。
 /// 宿主在读取时须原子复核同一批准及成员，不能按工程路径查找或执行文件。
-pub trait Assets {
+pub trait Assets<T = Target> {
     fn archive_sha256(&self) -> &str;
-    fn current(&self) -> Option<Approval<'_>>;
-    fn svg(&self, approval: &Approval<'_>, member: &Member<'_>) -> Option<&str>;
+    fn current(&self) -> Option<Approval<'_, T>>;
+    fn svg(&self, approval: &Approval<'_, T>, member: &Member<'_>) -> Option<&str>;
 }
 
 fn unavailable() -> Failure {
     Failure::configuration("静态图片的公开分发许可、安装或原件不符")
 }
 
-fn selected(image: &StaticImage, usage: &ImageUse, member: &Member<'_>) -> bool {
+fn selected<'a>(
+    image: &'a StaticImage,
+    usage: &ImageUse,
+    member: &Member<'_>,
+) -> Result<&'a ImageEntry, Failure> {
     // 清单按源码排序，回退属性可以出现在主图之前。
-    image.resources.entries.iter().any(|entry| {
-        usage.name == entry.name
-            && entry.name == member.name
-            && entry.file == member.file
-            && entry.file.ends_with(".svg")
-            && entry.sha256 == member.sha256
-            && entry.width == member.width
-            && entry.height == member.height
-            && entry.directional == member.directional
-    })
+    image
+        .resources
+        .entries
+        .iter()
+        .find(|entry| {
+            usage.name == entry.name
+                && entry.name == member.name
+                && entry.file == member.file
+                && entry.file.ends_with(".svg")
+                && entry.sha256 == member.sha256
+                && entry.width == member.width
+                && entry.height == member.height
+                && entry.directional == member.directional
+        })
+        .ok_or_else(unavailable)
 }
 
 /// 只准备未发布的工程。安装端实际投用时仍须核对原批准及当前代次。
@@ -75,20 +84,66 @@ pub fn prepare(
         .image
         .as_deref()
         .ok_or_else(|| Failure::configuration("页面没有静态图片"))?;
-    if approval.build_id != build_id
+
+    with_originals(
+        build_id,
+        image,
+        approval.target,
+        approval,
+        assets,
+        |originals| {
+            render(
+                plan,
+                approval.target,
+                palette,
+                Some(Binding::Image(originals)),
+            )
+            .map_err(Failure::from)
+        },
+    )
+}
+
+pub(crate) struct Original<'a> {
+    pub(crate) entry: &'a ImageEntry,
+    pub(crate) svg: &'a str,
+}
+
+pub(crate) struct Originals<'a> {
+    source: Original<'a>,
+    fallback: Option<Original<'a>>,
+}
+
+impl<'a> Originals<'a> {
+    pub(crate) fn source(&self) -> &Original<'a> {
+        &self.source
+    }
+    pub(crate) fn fallback(&self) -> Option<&Original<'a>> {
+        self.fallback.as_ref()
+    }
+}
+
+/// 先核齐全部声明用途，再逐份借用原件。仅在末次核验后交付内存结果。
+pub(crate) fn with_originals<'a, T: Eq, R>(
+    build_id: &str,
+    image: &'a StaticImage,
+    target: T,
+    approval: &Approval<'_, T>,
+    assets: &'a impl Assets<T>,
+    prepare: impl FnOnce(Originals<'_>) -> Result<R, Failure>,
+) -> Result<R, Failure> {
+    if approval.target != target
+        || approval.build_id != build_id
         || !(1..=(1_u64 << 53) - 1).contains(&approval.generation)
         || !valid_digest(approval.archive_sha256)
     {
         return Err(unavailable());
     }
-    if !selected(image, &image.source, &approval.source) {
-        return Err(unavailable());
-    }
-    match (&image.fallback, &approval.fallback) {
-        (Some(site), Some(member)) if selected(image, site, member) => (),
-        (None, None) => (),
+    let source = selected(image, &image.source, &approval.source)?;
+    let fallback = match (&image.fallback, &approval.fallback) {
+        (Some(site), Some(member)) => Some((site, member, selected(image, site, member)?)),
+        (None, None) => None,
         _ => return Err(unavailable()),
-    }
+    };
     let check = || {
         if assets.current().as_ref() != Some(approval)
             || assets.archive_sha256() != approval.archive_sha256
@@ -97,16 +152,25 @@ pub fn prepare(
         }
         Ok(())
     };
-    let read = |member: &Member<'_>| {
+    let read = |site: &ImageUse, member: &Member<'_>, entry: &'a ImageEntry| {
         check()?;
-        assets.svg(approval, member).ok_or_else(unavailable)
+        let svg = assets.svg(approval, member).ok_or_else(unavailable)?;
+        if entry.byte_length as usize != svg.len()
+            || nowui_ir::digest_bytes(svg.as_bytes()).ok().as_ref() != Some(&entry.sha256)
+        {
+            return Err(Failure::from(Error {
+                span: &site.span,
+                reason: "图片材料与本次实际引用的原件不符",
+            }));
+        }
+        Ok(Original { entry, svg })
     };
-    let binding = Binding::Image {
-        source: read(&approval.source)?,
-        fallback: approval.fallback.as_ref().map(read).transpose()?,
-    };
+    let source = read(&image.source, &approval.source, source)?;
+    let fallback = fallback
+        .map(|(site, member, entry)| read(site, member, entry))
+        .transpose()?;
     check()?;
-    let project = render(plan, approval.target, palette, Some(binding))?;
+    let output = prepare(Originals { source, fallback })?;
     check()?;
-    Ok(project)
+    Ok(output)
 }

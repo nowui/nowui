@@ -1,20 +1,6 @@
 //! 仅接收按目标与用途核准、离线自足且无执行能力的静态 SVG。浏览器还要求允许直接公开打开。
-use super::{Error, File, Target, digest_bytes, quoted};
+use super::{Error, File, Target, image::Originals, quoted};
 use nowui_ir::client::{ImageUse, StaticImage};
-
-fn asset<'a>(image: &'a StaticImage, site: &'a ImageUse, svg: &str) -> Result<String, Error<'a>> {
-    let entry = image.resources.entries.iter().find(|e| e.name == site.name);
-    let Some(entry) = entry.filter(|e| {
-        e.byte_length as usize == svg.len()
-            && digest_bytes(svg.as_bytes()).ok().as_ref() == Some(&e.sha256)
-    }) else {
-        return Err(Error {
-            span: &site.span,
-            reason: "图片材料与本次实际引用的原件不符",
-        });
-    };
-    Ok(format!("/images/{}.svg", entry.sha256))
-}
 
 struct Assets<'a, 'b> {
     primary: String,
@@ -23,8 +9,7 @@ struct Assets<'a, 'b> {
 
 fn assets<'a, 'b>(
     image: &'a StaticImage,
-    source: &str,
-    fallback: Option<&'b str>,
+    originals: &Originals<'b>,
     target: Target,
 ) -> Result<Assets<'a, 'b>, Error<'a>> {
     for size in [&image.width, &image.height] {
@@ -38,9 +23,9 @@ fn assets<'a, 'b>(
             });
         }
     }
-    let primary = asset(image, &image.source, source)?;
-    let backup = match (&image.fallback, fallback) {
-        (Some(site), Some(svg)) => Some((site, svg, asset(image, site, svg)?)),
+    let primary = format!("/images/{}.svg", originals.source().entry.sha256);
+    let backup = match (&image.fallback, originals.fallback()) {
+        (Some(site), Some(o)) => Some((site, o.svg, format!("/images/{}.svg", o.entry.sha256))),
         (None, None) => None,
         _ => {
             return Err(Error {
@@ -54,11 +39,10 @@ fn assets<'a, 'b>(
 
 pub(super) fn browser<'a>(
     image: &'a StaticImage,
-    source: &str,
-    fallback: Option<&str>,
+    originals: &Originals<'_>,
     files: &mut Vec<File>,
 ) -> Result<(), Error<'a>> {
-    let Assets { primary, backup } = assets(image, source, fallback, Target::Browser)?;
+    let Assets { primary, backup } = assets(image, originals, Target::Browser)?;
     let (kind, span, alt) = match (&image.decorative, &image.accessibility_label) {
         (Some(site), None) => ("decorative", site, ""),
         (None, Some(label)) if !label.value.contains(['\0', '\r']) => (
@@ -119,7 +103,10 @@ export default function Picture() {
     js.contents.push_str("} alt={");
     js.mark(kind, span, &quoted(alt));
     js.contents.push('}');
-    files.push(File::new(format!("public{primary}"), source));
+    files.push(File::new(
+        format!("public{primary}"),
+        originals.source().svg,
+    ));
     if let Some((site, svg, path)) = backup {
         // 独立核准的两处使用分别定位，只有文件按内容去重。
         if path != primary {
@@ -145,7 +132,7 @@ export default function Home() {
     }
     js.mark("source", &image.source.span, &quoted(&primary));
     js.contents.push_str("} />");
-    if fallback.is_none() {
+    if originals.fallback().is_none() {
         js.contents.push_str("</main>");
     }
     js.contents.push_str("\n}");
@@ -155,11 +142,10 @@ export default function Home() {
 
 pub(super) fn wechat<'a>(
     image: &'a StaticImage,
-    source: &str,
-    fallback: Option<&str>,
+    originals: &Originals<'_>,
     files: &mut Vec<File>,
 ) -> Result<(), Error<'a>> {
-    let Assets { primary, backup } = assets(image, source, fallback, Target::WeChat)?;
+    let Assets { primary, backup } = assets(image, originals, Target::WeChat)?;
     let mut wxml = File::new(
         "pages/home/index.wxml",
         r#"<view class="root"><view class="frame" "#,
@@ -218,7 +204,7 @@ pub(super) fn wechat<'a>(
     wxml.contents.push_str(ATTR);
     wxml.mark("source", &image.source.span, &primary);
     wxml.contents.push_str("\"/>");
-    files.push(File::new(&primary[1..], source));
+    files.push(File::new(&primary[1..], originals.source().svg));
     if let Some((site, svg, path)) = backup {
         if path != primary {
             files.push(File::new(&path[1..], svg));
