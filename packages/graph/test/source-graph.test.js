@@ -1233,15 +1233,15 @@ function listFixture(target = "wechat") {
   return { graph, facts, files, basis, sites, rows, js, view, map, hash, query: { span: label.expressionSpan } }
 }
 
-test("状态列表逐跳核对原赋值，更正缺失、改绑或歧义时只撤下本列表", () => {
-  for (const indirect of [false, true]) {
+test("固定与状态列表逐跳核对原赋值，更正缺失、改绑或歧义时只撤下本列表", () => {
+  for (const state of [false, true]) for (const indirect of [false, true]) {
     const { facts } = listFixture()
     const { client, revision } = facts
     const [list] = client.lists
     const { sourceSpan, itemsSpan } = list
     const pos = (start, end) => ({ file: sourceSpan.file, start, end })
     const setter = pos(110, 113), key = pos(42, 44)
-    client.states = [{ owner: client.pages[0].declaration, span: pos(118, 128), initialSpan: pos(125, 127),
+    if (state) client.states = [{ owner: client.pages[0].declaration, span: pos(118, 128), initialSpan: pos(125, 127),
       bindings: [sourceSpan, setter] }]
     list.declarations = [key]
     facts.declarations.push({ id: "setter", name: "set", span: setter }, { id: "key", name: list.rowKey, span: key })
@@ -1270,11 +1270,13 @@ test("状态列表逐跳核对原赋值，更正缺失、改绑或歧义时只�
     for (const span of path) {
       const other = original.filter(r => r.span !== span)
       const wrong = { target: "setter", span }
-      for (const refs of [other, [...other, wrong], [...original, wrong]]) {
+      const repeated = original.find(r => r.span === span)
+      for (const refs of [other, [...other, wrong], [...original, wrong], [...original, repeated]]) {
         assert.ok(has(span, "clientList"))
         correct(refs)
         for (const site of [sourceSpan, itemsSpan, key]) assert.ok(!has(site, "clientList"))
-        assert.ok(has(key, "declaration") && has(sourceSpan, "clientState") && has(itemsSpan, "clientComponent"))
+        assert.ok(has(key, "declaration") && has(sourceSpan, state ? "clientState" : "declaration") &&
+          has(itemsSpan, "clientComponent"))
         correct(original)
         assert.ok(has(key, "clientList"))
       }

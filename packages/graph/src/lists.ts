@@ -50,9 +50,9 @@ export function collectionSites(client: ClientFacts, selected: ReadonlySet<strin
     check((inline || source) && raw.declarations.length)
     const bindingIndex = stateBindings.get(spanKey(sourceSpan))
     const table = component.name === "Table"
-    if (raw.aliases !== undefined) check(bindingIndex === 0 && raw.aliases.length)
+    if (raw.aliases !== undefined) check(!inline && raw.aliases.length)
     const aliases = []
-    if (bindingIndex !== undefined || (table && !inline)) {
+    if (!inline) {
       // 同修订可单独更正引用。只沿编译器已核实的常量赋值，缺一跳就撤下本集合。
       let input = itemsSpan
       for (const { declaration, initializer } of raw.aliases ?? []) {
