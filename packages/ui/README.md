@@ -39,6 +39,27 @@ return {
 
 列表和表格共用行键检查。固定数组中直接写出的行键不能是空串或重复值。动态记录由宿主核实键的稳定性与唯一性。换页后缺少某行，不能据此判定该行已删除。
 
+### Web 树
+
+从 `@nowui/web` 导入 `Tree`。在 `setup` 中声明根节点，`childrenKey` 指定每个节点存放子数组的字段。整棵树共用一个行键范围，即使两个节点分属不同分支，也要使用不同的键。
+
+```tsx
+const folders = [
+  { id: "docs", title: "文档", parts: [
+    { id: "notes", title: "笔记", parts: [] }
+  ] }
+]
+return {
+  render: () => <Page>
+    <Tree items={folders} rowKey="id" childrenKey="parts">
+      {folder => <Text>{folder.title}</Text>}
+    </Tree>
+  </Page>
+}
+```
+
+当前编写检查支持直接声明的固定数组。每一层都要给出子数组。`[]` 表示本次输入明确给出零个子项。分支尚未加载时，不能用空数组推断原记录已删除。
+
 ### 首次展示时如何接管查询
 
 先由[受信构建宿主](../compiler/README.md#受信宿主如何接入首显查询)核对安装与查询。下面三个模块只供平台宿主接线。页面仍在 `onShow` 的原位置发起查询。
