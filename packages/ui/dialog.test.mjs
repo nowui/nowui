@@ -69,6 +69,54 @@ test("窗口关停和同键重建不转交旧决定，另一个窗口独立", as
   assert.deepEqual(a.focused, [])
 })
 
+test("核权中重入不能重复打开或决定，关窗后不再交付", () => {
+  for (const phase of ["open", "decide", "stopOpen", "stopDecide"]) {
+    const { window, source, host } = fixture()
+    const actions = []
+    const open = () => window.open(source, {
+      onConfirm: () => actions.push("confirm"), onCancel: () => actions.push("cancel")
+    })
+    let during
+    host.current = () => {
+      const run = during
+      during = undefined
+      run?.()
+      return true
+    }
+    if (phase === "open") during = () => assert(!open())
+    if (phase === "stopOpen") during = window.stop
+    const dialog = open()
+    if (phase === "stopOpen") {
+      assert.equal(dialog, undefined)
+      continue
+    }
+    if (phase === "decide") during = () => assert(!dialog.cancel())
+    if (phase === "stopDecide") during = window.stop
+    assert.equal(dialog.confirm(), phase !== "stopDecide")
+    assert.deepEqual(actions, phase === "stopDecide" ? [] : ["confirm"])
+  }
+})
+
+test("定位或复核时焦点已转移，不再挂载、聚焦或确认原请求", async () => {
+  for (const phase of ["mount", "focus", "after"]) {
+    const { window, source, host } = fixture()
+    const dialog = window.open(source, { onCancel: assert.fail })
+    const calls = []
+    host.mount = () => { calls.push("mount"); return false }
+    host.location = () => {
+      if (phase !== "after") window.focusChanged()
+      return phase === "mount" ? "offscreen" : "mounted"
+    }
+    host.focus = () => {
+      calls.push("focus")
+      host.current = () => { window.focusChanged(); return true }
+      return true
+    }
+    assert.equal(await dialog.closed(), "stale")
+    assert.deepEqual(calls, phase === "after" ? ["focus"] : [])
+  }
+})
+
 test("先挂载再聚焦，等待中重新核授权、触发者和焦点请求", async () => {
   for (const reason of ["mounted", "changed", "revoked", "replaced", "another", "stopped"]) {
     const { window, host, source, install, focused } = fixture()
