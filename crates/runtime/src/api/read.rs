@@ -10,7 +10,7 @@ use tokio_postgres::{Row, types::Type};
 
 use super::{
     Api, Error, Grant, Outcome, Result, Trace,
-    access::allow,
+    access::{MAX_KEYS, allow},
     admission::Admission,
     db::{Bindings, BoundSql, json_value},
     field,
@@ -133,8 +133,17 @@ impl PairedRows {
         let mut right = Vec::new();
         let mut sources = Vec::new();
         let mut targets = Vec::new();
-        for (i, (children, parents)) in self.0.values().enumerate() {
-            let path = i32::try_from(i).map_err(|_| Error::Limit)?;
+        let mut distinct = BTreeSet::new();
+        for pair in self.0.values() {
+            let (children, parents) = pair;
+            // 重核保留全部路径。送库时仅合并两端都相同的范围，每一侧分别限制实际绑定的键数。
+            if children.is_empty() || !distinct.insert(pair) {
+                continue;
+            }
+            if left.len() + children.len() > MAX_KEYS || right.len() + parents.len() > MAX_KEYS {
+                return Err(Error::Limit);
+            }
+            let path = i32::try_from(distinct.len()).map_err(|_| Error::Limit)?;
             left.extend_from_slice(children);
             right.extend_from_slice(parents);
             sources.extend(std::iter::repeat_n(path, children.len()));
