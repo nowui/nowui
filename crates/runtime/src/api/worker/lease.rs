@@ -18,7 +18,7 @@ fn duration(ms: u32) -> Result<i32> {
 }
 
 impl Claim {
-    fn validate(self) -> Result<()> {
+    pub(super) fn validate(self) -> Result<()> {
         self.lane.validate()?;
         duration(self.lease_ms)?;
         if self.holder.is_nil() {

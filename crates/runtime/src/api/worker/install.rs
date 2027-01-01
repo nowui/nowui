@@ -48,6 +48,7 @@ impl<A: Authority> Worker<A> {
             target,
             scope,
             authority,
+            instance: Uuid::new_v4(),
             drain_until: OnceLock::new(),
             layout,
             installation,

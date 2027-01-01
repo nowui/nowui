@@ -1,7 +1,8 @@
 -- 直达待办本身保存原事实引用和不可改投的路径。版本 1 仅指已提交的分段记录。
 CREATE TABLE __nowui_message (
     task uuid NOT NULL,
-    position integer NOT NULL,
+    position integer NOT NULL CHECK (position BETWEEN 1 AND 4096),
+    audit uuid NOT NULL,
     item uuid NOT NULL,
     version integer NOT NULL DEFAULT 1 CHECK (version=1),
     consumer uuid NOT NULL,
@@ -16,7 +17,6 @@ CREATE TABLE __nowui_message (
     failure integer CHECK (failure BETWEEN 1 AND 65535),
     completed_at timestamptz,
     PRIMARY KEY (task,position),
-    FOREIGN KEY (task,position) REFERENCES __nowui_task_record(task,position),
     UNIQUE (consumer,task,item),
     CHECK ((holder IS NULL) = (until_at IS NULL)),
     CHECK (num_nonnulls(holder,failure,completed_at) <= 1)
@@ -34,6 +34,6 @@ CREATE TABLE __nowui_message_effect (
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (task,item,purpose,target)
 );
-GRANT SELECT, INSERT(task,position,item,consumer,purpose,destination,target,binding),
+GRANT SELECT, INSERT(task,position,item,audit,consumer,purpose,destination,target,binding),
     UPDATE(generation,holder,until_at,failure,completed_at) ON __nowui_message TO {role};
 GRANT SELECT, INSERT(task,item,purpose,target,generation) ON __nowui_message_effect TO {role};
