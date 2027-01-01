@@ -57,7 +57,7 @@ test("仅用交付声明推导本端页面、导航及 TSX", () => {
     }}))
     writeFileSync(join(dir.path, "check.tsx"), `
 import { application, page, navigate, useState, Page, Text, Button, type Element, t, type Message } from "${sdk}"
-import { RadioGroup, CheckboxGroup } from "${sdk}"
+import { RadioGroup, CheckboxGroup, Dialog } from "${sdk}"
 import { Icon, Image, Input, Switch, Form, FormItem, List, type Resource } from "${sdk}"
 import { type Resource as ForeignResource } from "@nowui/${other}"
 import { PageSection, Row, Column, Expanded, ScrollView, Divider } from "${sdk}"
@@ -98,6 +98,18 @@ const content = <Slot key="a" value={1} onChange={n => n.toFixed()}>
 </Slot>
 const progress = <Button loading disabled={false} onClick={() => {}}>Next</Button>
 const blocked = <Button disabled loading={false}>Next</Button>
+declare const visible: boolean, accept: () => Promise<void>, dismiss: () => void
+const both = <Dialog open={visible} title={title} onConfirm={accept} onCancel={dismiss}>{caption}</Dialog>
+const confirmOnly = <Dialog open={visible} title={title} onConfirm={accept}>{caption}</Dialog>
+const cancelOnly = <Dialog open={visible} title={title} onCancel={dismiss}>{caption}</Dialog>
+// @ts-expect-error 至少有一个决定出口
+const noExit = <Dialog open={visible} title={title}>{caption}</Dialog>
+// @ts-expect-error 底部动作不能再用按钮插槽重复声明
+const extraFooter = <Dialog open={visible} title={title} onConfirm={accept} footer={progress}>{caption}</Dialog>
+// @ts-expect-error 正文只收一个本端元素
+const twoBodies = <Dialog open={visible} title={title} onCancel={dismiss}>{caption}{content}</Dialog>
+// @ts-expect-error 动作不接收系统事件
+const rawCancel = <Dialog open={visible} title={title} onCancel={(event: object) => {}}>{caption}</Dialog>
 declare const icon: Resource<"icon", "mark">
 declare const image: Resource<"image", "picture">
 declare const otherIcon: ForeignResource<"icon", "mark">
