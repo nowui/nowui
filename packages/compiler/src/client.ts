@@ -211,7 +211,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const { components, values, controls, functions, lists: listElements } = await componentSites(project, sdkFile, selectedSources, escaped)
   const states = checkStates(stateCalls, owners, functions)
   const events = await checkEvents(project, components, values)
-  const lists = await checkLists(project, listElements)
+  const lists = await checkLists(project, listElements, new Set(stateCalls))
   const forms = await checkForms(project, controls, indirect)
   const display = await checkResources(project, root, target, components, values, edits)
   const messages = await checkLocalization(project, root, target, translations, edits)
