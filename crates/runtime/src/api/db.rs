@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_postgres::{
     Config, NoTls,
     types::{ToSql, Type},
@@ -188,32 +188,110 @@ impl Database {
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Usage {
+    wait_micros: u128,
+    held_micros: u128,
+    disposition: Disposition,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Disposition {
+    Returned,
+    Discarded,
+}
+
+// 仅业务连接取得后分配。Trace 可在持有期间继续记录语句，直到连接结束才有完整事实。
+#[derive(Default)]
+pub(super) struct ConnectionRecord(Option<Arc<OnceLock<Usage>>>);
+
+impl ConnectionRecord {
+    fn usage(&self) -> Option<&Usage> {
+        self.0.as_ref()?.get()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.usage().is_none()
+    }
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&self.usage(), serializer)
+    }
+}
+
+struct Timing {
+    acquired: Instant,
+    wait: Duration,
+    record: Arc<OnceLock<Usage>>,
+}
+
+impl Timing {
+    fn start(record: &mut ConnectionRecord, requested: Instant, acquired: Instant) -> Self {
+        let slot = record.0.insert(Arc::new(OnceLock::new()));
+        Self {
+            acquired,
+            wait: acquired.duration_since(requested),
+            record: Arc::clone(slot),
+        }
+    }
+
+    fn finish(self, disposition: Disposition) {
+        let _ = self.record.set(Usage {
+            wait_micros: self.wait.as_micros(),
+            held_micros: self.acquired.elapsed().as_micros(),
+            disposition,
+        });
+    }
+}
+
 // 只有明确结束的连接才归池。中途取消或事务清理失败时直接弃用。
-pub struct Lease(Option<Object>);
+pub struct Lease {
+    client: Option<Object>,
+    timing: Option<Timing>,
+}
 
 impl Lease {
     pub async fn acquire(pool: &Pool) -> Result<Self> {
         let client = pool.get().await.map_err(|_| Error::Busy)?;
-        Ok(Self(Some(client)))
+        Ok(Self {
+            client: Some(client),
+            timing: None,
+        })
+    }
+    pub(super) fn observe(&mut self, record: &mut ConnectionRecord, requested: Instant) {
+        self.timing = Some(Timing::start(record, requested, Instant::now()));
     }
     pub fn client(&mut self) -> &mut Object {
-        self.0.as_mut().expect("连接仍在使用")
+        self.client.as_mut().expect("连接仍在使用")
     }
     pub fn shared(&self) -> &tokio_postgres::Client {
-        self.0.as_ref().expect("连接仍在使用")
+        self.client.as_ref().expect("连接仍在使用")
     }
     pub fn is_open(&self) -> bool {
-        self.0.as_ref().is_some_and(|client| !client.is_closed())
+        self.client
+            .as_ref()
+            .is_some_and(|client| !client.is_closed())
     }
     pub fn release(mut self) {
-        drop(self.0.take());
+        drop(self.client.take());
+        if let Some(timing) = self.timing.take() {
+            timing.finish(Disposition::Returned);
+        }
     }
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if let Some(client) = self.0.take() {
+        if let Some(client) = self.client.take() {
             drop(Object::take(client));
+        }
+        if let Some(timing) = self.timing.take() {
+            timing.finish(Disposition::Discarded);
         }
     }
 }
@@ -393,6 +471,61 @@ impl Bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::Trace;
+    use serde_json::json;
+
+    // 不建立数据库连接，仅用空句柄测试归还、提前退出时的计时和记录生命周期。
+    fn observed(trace: &mut Trace) -> Lease {
+        let acquired = Instant::now() - Duration::from_micros(11);
+        let requested = acquired - Duration::from_micros(7);
+        Lease {
+            client: None,
+            timing: Some(Timing::start(&mut trace.connection, requested, acquired)),
+        }
+    }
+
+    #[test]
+    fn connection_is_reported_only_after_release() {
+        let mut trace = Trace::start("build", "op");
+        assert!(json!(&trace).get("connection").is_none());
+        let lease = observed(&mut trace);
+        assert!(json!(&trace).get("connection").is_none());
+        lease.release();
+        let record = json!(&trace);
+        let usage = &record["connection"];
+        assert_eq!(usage["waitMicros"], 7);
+        assert!(usage["heldMicros"].as_u64().unwrap() >= 11);
+        assert_eq!(usage["disposition"], "returned");
+        assert_eq!(record, json!(&trace));
+    }
+
+    #[test]
+    fn cancelled_work_records_discard_without_adding_a_driver_call() {
+        let mut trace = Trace::start("build", "op");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let work = async {
+                let _lease = observed(&mut trace);
+                std::future::pending::<()>().await
+            };
+            assert!(tokio::time::timeout(Duration::ZERO, work).await.is_err());
+        });
+        let usage = &json!(&trace)["connection"];
+        assert_eq!(usage["disposition"], "discarded");
+        assert_eq!(usage["waitMicros"], 7);
+        assert!(usage["heldMicros"].as_u64().unwrap() >= 11);
+        assert_eq!(
+            (
+                trace.sql_count,
+                trace.driver_call_count,
+                trace.protection_check_count
+            ),
+            (0, 0, 0)
+        );
+    }
 
     #[test]
     fn driver_keeps_microseconds_and_real_nulls() {

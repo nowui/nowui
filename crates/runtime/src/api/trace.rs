@@ -1,4 +1,8 @@
-use super::{Error, admission::Failure, db::Bindings};
+use super::{
+    Error,
+    admission::Failure,
+    db::{Bindings, ConnectionRecord},
+};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -28,6 +32,11 @@ pub struct Trace {
     pub input_paths: Option<Vec<Vec<usize>>>,
     pub sql_count: usize,
     pub driver_call_count: usize,
+    #[serde(
+        skip_serializing_if = "ConnectionRecord::is_empty",
+        serialize_with = "ConnectionRecord::serialize"
+    )]
+    pub(super) connection: ConnectionRecord,
     pub protection_check_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_count: Option<usize>,
@@ -181,6 +190,7 @@ impl Trace {
             input_paths: None,
             sql_count: 0,
             driver_call_count: 0,
+            connection: ConnectionRecord::default(),
             protection_check_count: 0,
             group_count: None,
             result_check: None,
