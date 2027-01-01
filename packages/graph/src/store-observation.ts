@@ -1,3 +1,4 @@
+import { lookupRotation } from "./lookup-rotation.js"
 import { contentRotation } from "./content-rotation.js"
 import { count, list, only, record, text } from "./evidence.js"
 import { observeBound, type Observer } from "./observation.js"
@@ -8,7 +9,7 @@ import { checkUpdateLock, connectionUsage, measured, statement } from "./trace.j
 
 type Model = ReturnType<typeof model>
 type Root = ReturnType<typeof operation>
-export type StoreScope = Omit<PageScope, "access"> & { purpose?: "contentRotation" }
+export type StoreScope = Omit<PageScope, "access"> & { purpose?: "contentRotation" | "lookupRotation" }
 type Ticket = Readonly<StoreScope & {
   moduleId: string
   modelId: string
@@ -20,12 +21,14 @@ type Ticket = Readonly<StoreScope & {
   nullableFieldId: string
 }>
 
-/** 宿主独立核准安装、用途和本次观察资格。内容轮换只接独立获准的阶段与计数，普通读写只接原生轨迹。 */
+/** 宿主独立核准安装、用途和本次观察资格。两种轮换分别只接独立获准的阶段与计数，普通读写只接原生轨迹。 */
 export type BindStoreObservation = (ticket: Ticket) => Observer<Ticket> | undefined
 
 type Observed = ReturnType<NonNullable<ReturnType<typeof storeReader>>>
 type Rotation = ReturnType<typeof contentRotation>
-export type StoreReader = () => Exclude<Observed, NonNullable<Rotation>>
+type Lookup = ReturnType<typeof lookupRotation>
+export type LookupReader = () => Lookup
+export type StoreReader = () => Exclude<Observed, NonNullable<Rotation | Lookup>>
 export type RotationReader = () => Rotation
 
 export function storeReader(scope: StoreScope, applicationId: string, buildId: string, model: Model,
@@ -53,12 +56,14 @@ export function storeReader(scope: StoreScope, applicationId: string, buildId: s
       !filters.some(u => u.field === f && u.protectedInput && u.input?.optional === f.nullable) ||
       !masked.some(u => u.field === f) || !writes.some(u => u.field === f && u.protectedInput))) return
   const { purpose } = scope
-  if ("purpose" in scope && (purpose !== "contentRotation" || operationId !== write.origin.id)) return
+  if ("purpose" in scope && (operationId !== write.origin.id ||
+    purpose !== "contentRotation" && purpose !== "lookupRotation")) return
   const ticket = Object.freeze({ ...(purpose && { purpose }), applicationId, buildId, operationId, domain, environment, targetDigest,
     moduleId: model.origin.moduleId, modelId: model.origin.id, keyId: model.key.id, versionId: version.id,
     readOperationId: read.origin.id, writeOperationId: write.origin.id, uniqueFieldId: required.id, nullableFieldId: nullable.id })
   return observeBound(ticket, bind, ({ trace }) => {
     const data = original(trace)
+    if (purpose === "lookupRotation") return lookupRotation(data, buildId, operationId)
     if (purpose === "contentRotation") return contentRotation(data, buildId, operationId)
     only(data, ["traceId", "buildId", "operationId", "verificationStatus", "connection", "outcome", "inputCount",
       "sqlCount", "driverCallCount", "protectionCheckCount", "groupCount", "resultCount", "statements"])
