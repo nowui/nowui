@@ -36,9 +36,14 @@ type Application = Common & {
   apply: (ticket: Permit, attempt: Attempt, input: unknown) => Promise<{ attempt: Attempt, body: string }>
 }
 
+function checkAction(actionId: unknown, deviceGeneration: unknown) {
+  if ([actionId, deviceGeneration].some(value => typeof value !== "string" || !/[^\p{White_Space}]/u.test(value))) throw new Error()
+}
+
 function identity(context: Scope, root: Root, action: Action) {
   const { providerApplicationId, consumerProjectId, target, buildId } = context
   const { actionId, deviceGeneration, domain, environment, assembly, approvalRevision } = action
+  checkAction(actionId, deviceGeneration)
   const fields = { operationId: root.operationId, intent: root.intent,
     providerApplicationId, consumerProjectId, target, buildId,
     actionId, deviceGeneration, domain, environment, assembly, approvalRevision }
@@ -101,6 +106,7 @@ export function authenticationCalls(selected: Selection, host: Host) {
       if (!bound || "apply" in bound) return "denied"
       const host = bound
       key(data(attempt, "attemptId", "attempt"), "attemptId")
+      checkAction(data(attempt, "actionId", "attempt"), data(attempt, "deviceGeneration", "attempt"))
       const expected = fields(host.root, host.retained(attempt))
       if (Reflect.ownKeys(attempt).length !== Object.keys(expected).length + 1 ||
           Object.entries(expected).some(([name, value]) => data(attempt, name, "attempt") !== value)) return "denied"

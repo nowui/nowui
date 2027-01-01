@@ -231,6 +231,30 @@ function restart() {
   }
 }
 
+test("动作或设备代次纯空白时不使用新尝试，也不读取原登记", async () => {
+  for (const field of ["actionId", "deviceGeneration"]) {
+    const blank = { ...action, [field]: " \u0085\u3000" }
+    let reads = 0
+    const s = setup({ action: () => blank, current() { reads++; return false } })
+    for (const root of roots) {
+      await assert.rejects(s.request(root.intent)(), { code: "EXECUTION_FAILED" })
+    }
+    const { check, record } = restart()
+    assert.equal(await check({ retained() { reads++; return blank } },
+      Object.freeze({ ...record, ...blank })), "denied")
+    assert.equal(reads, 0)
+  }
+})
+
+test("重启核对按原文匹配动作和设备代次", async () => {
+  const { check, record, lookups } = restart()
+  const original = { ...action, actionId: " action ", deviceGeneration: " generation " }
+  const kept = Object.freeze({ ...record, ...original })
+  assert.equal(await check({ retained: () => original }, kept), "committed")
+  assert.equal(await check({}, kept), "denied")
+  assert.equal(lookups(), 1)
+})
+
 test("重启核对只接受原登记、原证明与本次核对资格", async () => {
   const { check, record, lookups } = restart()
   assert.equal(await check({ hasProof: () => false }), "reauthenticate")
@@ -268,6 +292,20 @@ test("重启核对等待时撤权或接管确认期间失去原证明，均不�
   assert.equal(await next.check({
     hasProof: () => proof, applies: () => { proof = false; return true }
   }), "reauthenticate")
+})
+
+test("装配在读取批准前拒绝空白标识，非空代次按原文核对", () => {
+  const { host, calls } = setup({}, { generation: " one " })
+  let reads = 0
+  for (const field of ["generation", "domain", "environment", "assembly", "approvalRevision"]) {
+    assert.throws(() => authenticationCalls(selection, {
+      ...host, [field]: " \u0085\u3000", get approved() { reads++; return host.approved }
+    }))
+  }
+  assert.equal(reads, 0)
+  assert.equal(typeof calls(roots[0]), "function")
+  host.generation = "one"
+  assert.throws(() => calls(roots[0]))
 })
 
 test("装配按选用顺序绑定三根，按永久身份核批准和来源", () => {

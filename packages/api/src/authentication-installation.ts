@@ -61,10 +61,11 @@ export function installation(selected: Selection, host: Installation) {
   const roots = Object.freeze(chosen.map(({ operationId, intent }) => Object.freeze({ operationId, intent })))
   const source = { ...selected.source }
   validate({ context, source, roots })
-  const approval = host.approved
   if (!Object.isFrozen(context) ||
       !(signal instanceof AbortSignal) || [...Object.values(capabilities), current].some(fn => typeof fn !== "function") ||
-      [generation, domain, environment, assembly, approvalRevision].some(value => typeof value !== "string" || !value)) invalid()
+      [generation, domain, environment, assembly, approvalRevision].some(value => typeof value !== "string" || !/[^\p{White_Space}]/u.test(value))) invalid()
+
+  const approval = host.approved
 
   // 原批准由宿主提供。撤销、换代或原地改写都只允许重新装配。
   function matches(actual: Selection) {
