@@ -129,7 +129,7 @@ function entry({ context, operations }: Candidate) {
   const imports = []
   const bindings = []
   const calendar = new Set<CalendarKind>()
-  const files = new Set(["client.js", "wire.js", "json.js"])
+  const files = new Set(["authorization.js", "body.js", "client.js", "wire.js", "json.js"])
   for (const kind of ["query", "command"] as const) {
     const selected = operations.filter(op => op.kind === kind)
     if (!selected.length) continue
@@ -162,7 +162,7 @@ function entry({ context, operations }: Candidate) {
       files.add("decimal.js")
     }
     const args = options.length ? `, { ${options.join(", ")} }` : ""
-    bindings.push(`const ${kind} = ${factory}(context.buildId, ${bind}(context)${args})`)
+    bindings.push(`const ${kind} = ${factory}(context, ${bind}(context)${args})`)
   }
   if (calendar.size) {
     const names = [...calendar].map(kind => calendarNames[kind])

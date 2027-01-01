@@ -1,8 +1,10 @@
+import { authorizeCall, waitForHost, type Authorize, type Context, type Ticket } from "./authorization.js"
+import { readBody } from "./body.js"
 import type { calendarEncoder } from "./calendar.js"
 import { rejected, row, type Call, type Field } from "./client.js"
 import type { encodeDecimal } from "./decimal.js"
 import { commandErrors } from "./error-codes.js"
-import { checkSize, maxBytes, readResponse } from "./json.js"
+import { checkSize, maxBytes, parseBody } from "./json.js"
 import { booleanValue, currency, data, encodeInt64, enumValue, integer, invalid, key, plain, text } from "./wire.js"
 
 export type Batch = {
@@ -15,7 +17,7 @@ export type CommandInput = Batch | {
 export type Result = { kind: "void" } | { kind: "list", name: string, maxItems: number, fields: Field[] }
 type Command = { operationId: string, input: CommandInput, output: Result }
 type Intent = { operationId: string, buildId: string, intentId: string }
-type Submit = (request: Readonly<Intent & { body: string }>) => Promise<unknown>
+type Submit = (ticket: Ticket, request: Readonly<Intent & { body: string }>) => Promise<unknown>
 type Encoders = { calendar?: ReturnType<typeof calendarEncoder>, decimal?: typeof encodeDecimal }
 
 const limit = Symbol()
@@ -152,13 +154,17 @@ function verify(intent: Intent, evidence: unknown) {
   return { outcome, evidence }
 }
 
-export function commands(buildId: string, submit: Submit, encoders: Encoders = {}) {
-  if (typeof submit !== "function") throw new TypeError("缺少可信命令宿主")
+export function commands(context: Context, { authorize, submit }: { authorize: Authorize, submit: Submit },
+  encoders: Encoders = {}) {
+  if (typeof authorize !== "function" || typeof submit !== "function") throw new TypeError("缺少可信命令宿主")
   return (command: Command): Call => async (input, failure) => {
+    const access = authorizeCall(context, command.operationId, authorize)
+    if (!access) throw failure("FORBIDDEN")
     let batch
     try {
       batch = prepare(command.input, input, encoders)
     } catch (error) {
+      if (!access.active()) throw failure("FORBIDDEN")
       throw failure(error === limit ? "LIMIT" : "INVALID_INPUT")
     }
     let intentId
@@ -167,25 +173,30 @@ export function commands(buildId: string, submit: Submit, encoders: Encoders = {
     } catch {
       throw failure("EXECUTION_FAILED")
     }
-    const intent = Object.freeze({ operationId: command.operationId, buildId, intentId, body: batch.body })
+    const intent = Object.freeze({ operationId: command.operationId, buildId: context.buildId, intentId, body: batch.body })
+    if (!access.active()) throw failure("FORBIDDEN")
     let confirmed
     try {
-      confirmed = verify(intent, await submit(intent))
+      confirmed = verify(intent, await waitForHost(submit(access.ticket, intent), access.signal))
     } catch {
       throw failure("COMMIT_UNKNOWN")
     }
     // 只有绑定本次意图的宿主证据能确认提交。交付失败不能改写已经确认的提交。
     const committed = confirmed.outcome === "committed"
-    let code
+    let code, value
     try {
-      const response = data(confirmed.evidence, "response", "response")
-      if (!(response instanceof Response) || response.bodyUsed) invalid("response", "需要原始响应")
-      const body = await readResponse(response)
-      if (committed) return result(command.output, response, body, batch.targets)
-      code = rejected(commandErrors, response.status, body)
+      if (access.active()) {
+        const response = data(confirmed.evidence, "response", "response")
+        if (!(response instanceof Response) || response.bodyUsed) invalid("response", "需要原始响应")
+        const body = await readBody(response, maxBytes, parseBody, access)
+        if (committed) value = result(command.output, response, body, batch.targets)
+        else code = rejected(commandErrors, response.status, body)
+      }
     } catch {
-      throw failure("EXECUTION_FAILED", committed ? "committed" : undefined)
+      code = "EXECUTION_FAILED"
     }
-    throw failure(code)
+    if (!access.active()) code = committed ? "EXECUTION_FAILED" : "FORBIDDEN"
+    if (code) throw failure(code, committed ? "committed" : undefined)
+    return value
   }
 }

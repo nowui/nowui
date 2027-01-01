@@ -1,3 +1,4 @@
+import { readBody } from "./body.js"
 import { invalid } from "./wire.js"
 
 const utf8 = new TextEncoder()
@@ -10,20 +11,8 @@ export function checkSize(text: string) {
 }
 
 // HTTP 传输层保留原始字段和值，调用方仍需按本次操作的响应合同核对。
-export async function readResponse(response: globalThis.Response): Promise<unknown> {
-  if (!response.body) {
-    if (response.status === 204) return undefined
-    invalid("body", "缺少响应正文")
-  }
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-  let size = 0
-  let text = ""
-  for await (const chunk of response.body) {
-    size += chunk.byteLength
-    if (size > maxBytes) invalid("body", "响应超过 256 KiB")
-    text += decoder.decode(chunk, { stream: true })
-  }
-  return parseBody(text + decoder.decode())
+export function readResponse(response: globalThis.Response): Promise<unknown> {
+  return readBody(response, maxBytes, parseBody)
 }
 
 // JSON.parse 会合并重复属性并先把数字转换为浮点数。在此之前只核对原文边界。
