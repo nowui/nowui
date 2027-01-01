@@ -13,7 +13,9 @@ function buildSdk() {
     copyFileSync(new URL(`./types/${file}`, import.meta.url), `dist/${file}`)
   }
   if (name === "@nowui/web") {
-    appendFileSync("dist/index.d.ts", "\n" + readFileSync("table.d.ts", "utf8"))
+    for (const file of ["table.d.ts", "tree.d.ts"]) {
+      appendFileSync("dist/index.d.ts", "\n" + readFileSync(file, "utf8"))
+    }
   }
   const theme = {
     target: name.slice("@nowui/".length),
