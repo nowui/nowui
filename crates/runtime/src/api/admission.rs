@@ -111,7 +111,11 @@ impl Admission {
     }
 
     pub async fn acquire(&self, pool: &Pool, trace: &mut Trace) -> Result<Lease> {
-        let connection = Lease::acquire(pool).await;
+        let requested = Instant::now();
+        let mut connection = Lease::acquire(pool).await;
+        if let Ok(lease) = &mut connection {
+            lease.observe(&mut trace.connection, requested);
+        }
         // 新连接的环境核对即使失败，也可能已撤销所有旧连接的准入。
         if self.target.changed() {
             pool.close();
