@@ -29,6 +29,11 @@ impl ApiPlan {
             if matches!(op.action, Action::Authentication(_)) {
                 return Err((span, "认证命令不能重复声明普通访问例外"));
             }
+            if matches!(op.action, Action::CollectionSave(_))
+                || matches!(&op.action, Action::Delete(delete) if delete.lock.is_some())
+            {
+                return Err((span, "带参数锁的命令暂不支持访问例外"));
+            }
             // 跨模块转调时，只有第一次调用仍在根操作中。
             let boundary = op
                 .service_calls

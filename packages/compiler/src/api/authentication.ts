@@ -2,6 +2,15 @@ import * as ts from "typescript/ast"
 import { check, location } from "./source.js"
 import { call, parameters, type Reader } from "./syntax.js"
 
+// public 也适用于普通操作。只有实际绑定的 SDK 调用才进入专用认证检查。
+export function callsAuthentication(reader: Reader, body: ts.Block) {
+  const first = body.statements[0]
+  if (!first || !(ts.isExpressionStatement(first) || ts.isReturnStatement(first))) return false
+  const value = first.expression
+  return !!value && ts.isCallExpression(value) && ts.isPropertyAccessExpression(value.expression) &&
+    reader.bindings.sdkExport(value.expression.expression) === "authentication"
+}
+
 // 只接受原参数直传的一次 SDK 调用。参数结构相同不能证明来自本次请求。
 export function authentication(reader: Reader, access: ts.Node, request: ts.Node | undefined,
   response: ts.Node | undefined, execute: ts.MethodDeclaration, body: ts.Block) {

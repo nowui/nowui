@@ -95,7 +95,7 @@ fn compile_module(
             id: id.clone(),
             name: op.name.clone(),
             span: op.span.clone(),
-            access: None,
+            access: op.access.clone(),
             service_calls: op.service_calls.clone(),
             execute: op.execute.clone(),
             action,

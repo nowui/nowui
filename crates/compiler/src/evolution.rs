@@ -555,6 +555,9 @@ fn index(plan: &ApiPlan) -> Index {
             }
         }
         let entry = item(&mut index, "operation", op, &operation.span);
+        if let Some(access) = &operation.access {
+            entry.properties.insert("access", json!(access.mode));
+        }
         if !services.is_empty() {
             entry.properties.insert("serviceCalls", json!(services));
         }

@@ -340,6 +340,9 @@ pub(super) fn plan<'a>(
     if previous.requires_protection() || next.requires_protection() {
         blockers.push("protectedStorageUnsupported");
     }
+    if super::assembly::access_changed(previous, next) {
+        blockers.push("accessChanged");
+    }
     let basis = evidence.check(previous, &source.digest, &mut blockers);
     if previous.assembly.project.id != next.assembly.project.id
         || previous.assembly.application.id != next.assembly.application.id
