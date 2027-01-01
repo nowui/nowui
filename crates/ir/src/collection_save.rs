@@ -299,3 +299,41 @@ impl CollectionSave {
         crate::collection::check_declarations(op, &declarations)
     }
 }
+
+impl ApiPlan {
+    /// 分别验证完各操作的关系后，按真实范围匹配同一装配的读写。
+    /// 外键和父主键的永久身份各自已确定所属模型。单独读取不要求同时部署保存。
+    pub fn collection_capacity_conflict(&self) -> Option<(&Operation, &Operation)> {
+        let mut scopes = std::collections::BTreeMap::new();
+        for op in &self.operations {
+            let (parent, foreign, capacity, reading) = match &op.action {
+                Action::CollectionQuery(q) => (&q.parent, &q.filter, q.max_items, true),
+                Action::CollectionSave(s) => (&s.parent, &s.filter, s.max_items, false),
+                _ => continue,
+            };
+            let key = (op.provider_id(), &parent.field_id, &foreign.field_id);
+            let (reads, saves) = scopes
+                .entry(key)
+                .or_insert_with(|| (Vec::new(), Vec::new()));
+            if reading {
+                reads.push((op, capacity));
+            } else {
+                saves.push((op, capacity));
+            }
+        }
+        for (reads, saves) in scopes.values() {
+            let (Some(&(read, read_limit)), Some(&(save, save_limit))) =
+                (reads.first(), saves.first())
+            else {
+                continue;
+            };
+            if let Some(&(other, _)) = reads.iter().find(|(_, n)| *n != save_limit) {
+                return Some((other, save));
+            }
+            if let Some(&(other, _)) = saves.iter().find(|(_, n)| *n != read_limit) {
+                return Some((read, other));
+            }
+        }
+        None
+    }
+}
