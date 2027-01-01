@@ -121,6 +121,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
   const pageSites: PageSite[] = []
   const owners = new Map<ts.Node, PageSite | undefined>()
+  const stateCalls: ts.CallExpression[] = []
   const navigation = new Set<ts.Node>()
   const paths = new Map<string, ts.StringLiteral>()
   for (const source of files) {
@@ -154,9 +155,17 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
           refs.push(node)
           references.set(target, refs)
         }
-        if (target.name !== "page" && target.name !== "t" && target.name !== "navigate" && !isControl(target.name)) continue
+        if (target.name !== "page" && target.name !== "t" && target.name !== "navigate" &&
+          target.name !== "useState" && !isControl(target.name)) continue
         const factory = await target.valueDeclaration?.resolve()
         if (!factory || !ts.isFunctionDeclaration(factory) || factory.getSourceFile().fileName !== sdk) continue
+        if (target.name === "useState") {
+          const use = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : node
+          check(ts.isCallExpression(use.parent) && use.parent.expression === use &&
+            !use.parent.questionDotToken, use, "请直接调用本端 useState")
+          stateCalls.push(use.parent)
+          continue
+        }
         if (target.name === "navigate") {
           navigation.add(node)
           continue
@@ -194,5 +203,5 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     }
   }
   const navigations = await checkNavigations(project, navigation, references, owners, pages)
-  return { pages, pageSites, navigations, translations, escaped, indirect }
+  return { pages, pageSites, navigations, stateCalls, owners, translations, escaped, indirect }
 }

@@ -1,5 +1,5 @@
 import * as ts from "typescript/ast"
-import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
+import { IndexKind, isUnionType, TypeFlags, SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { check, fail, location, paths } from "./api/source.js"
 import type { ComponentProperty, ComponentSite, ComponentSpread, SourceSpan } from "./facts.js"
 
@@ -21,6 +21,15 @@ export function checkControlUse(node: ts.Node) {
     ts.isJsxClosingElement(owner)) && owner.tagName === use, use, "请用 JSX 直接声明此组件")
 }
 
+export async function checkSpread(project: Project, node: ts.Node, slots: string[], message: string) {
+  const type = await project.checker.getTypeAtLocation(node)
+  for (const part of isUnionType(type) ? await type.getTypes() : [type]) {
+    check(!(part.flags & (TypeFlags.Any | TypeFlags.Unknown | TypeFlags.TypeParameter)) &&
+      !await project.checker.getIndexInfoOfType(part, IndexKind.String) &&
+      !(await project.checker.getPropertiesOfType(part)).some(p => slots.includes(p.name)), node, message)
+  }
+}
+
 export function onlyChild(element: Element) {
   check(ts.isJsxElement(element), element, "需要一个直接子项")
   const children = element.children.filter(child => !(ts.isJsxText(child) && !child.text.trim()) &&
@@ -38,7 +47,8 @@ function moduleSite(node: ts.Node) {
 }
 
 // 只追具名导入、重导出或直接 const 别名，不执行组件及其初始化代码。
-async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpression) {
+async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpression,
+  functions: Map<ts.Node, SourceSpan>) {
   const { checker } = project
   const name = ts.isPropertyAccessExpression(tag) ? tag.name : tag
   let symbol = await checker.getSymbolAtLocation(name)
@@ -89,6 +99,11 @@ async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpres
     }
     const id = ts.getNameOfDeclaration(declaration)
     if (!id || !paths.has(declaration.getSourceFile())) break
+    if (ts.isFunctionDeclaration(declaration)) functions.set(declaration, location(id))
+    if (ts.isVariableDeclaration(declaration) && declaration.initializer &&
+      (ts.isArrowFunction(declaration.initializer) || ts.isFunctionExpression(declaration.initializer))) {
+      functions.set(declaration.initializer, location(id))
+    }
     return { name: symbol.name, origin: {
       kind: "source", declaration: location(id), ...(imported && { importSpan: imported }),
     } } as const
@@ -175,6 +190,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
   }
   for (const file of files) visit(file)
   const components: ComponentSite[] = []
+  const functions = new Map<ts.Node, SourceSpan>()
   const controls = new Map<Element, ComponentSite>()
   const lists: Element[] = []
   const values = new Map<ComponentProperty | ComponentSpread, ts.Node>()
@@ -192,7 +208,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
       }
     }
     const children = ts.isJsxElement(element) ? element.children.map(childSite) : []
-    const binding = await component(project, sdk, open.tagName)
+    const binding = await component(project, sdk, open.tagName, functions)
     const display = binding.origin.kind === "sdk" && ["Icon", "Image", "Button"].includes(binding.name)
     if (display && binding.name === "Button" && ts.isJsxElement(element) && element.children.length === 1) {
       const child = element.children[0]!
@@ -202,12 +218,12 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
       }
     }
     const site = { span: location(element), tagSpan: location(open.tagName),
-      ...binding, ...properties(open, objects, display ? values : undefined), children }
+      ...binding, ...properties(open, objects, display || binding.origin.kind === "sdk" && isControl(binding.name) ? values : undefined), children }
     components.push(site)
     if (binding.origin.kind === "sdk" && isControl(binding.name)) {
       if (binding.name === "List") lists.push(element)
       else controls.set(element, site)
     }
   }
-  return { components, values, controls, lists }
+  return { components, values, controls, lists, functions }
 }

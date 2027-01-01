@@ -10,6 +10,7 @@ import type { ClientFacts } from "./facts.js"
 import { checkLocalization, type CatalogEdits } from "./localization.js"
 import { checkClientCalls, importsValues, original } from "./pages.js"
 import { checkResources } from "./resources.js"
+import { checkEvents, checkStates } from "./state.js"
 import { checkLists } from "./lists.js"
 import { checkForms } from "./forms.js"
 import { componentSites } from "./components.js"
@@ -192,8 +193,10 @@ async function validate(project: Project, root: string, entry: string, files: Fi
     for (const dependency of dependencies.get(file) ?? []) selected.add(dependency)
   }
   const sources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
-  const { pages, pageSites, navigations, translations, escaped, indirect } = await checkClientCalls(project, sdkFile, sources)
-  const { components, values, controls, lists: listElements } = await componentSites(project, sdkFile, sources, escaped)
+  const { pages, pageSites, navigations, stateCalls, owners, translations, escaped, indirect } = await checkClientCalls(project, sdkFile, sources)
+  const { components, values, controls, functions, lists: listElements } = await componentSites(project, sdkFile, sources, escaped)
+  const states = checkStates(stateCalls, owners, functions)
+  await checkEvents(project, components, values)
   const lists = await checkLists(project, listElements)
   const forms = await checkForms(project, controls, indirect)
   const display = await checkResources(project, root, target, components, values, edits)
@@ -206,6 +209,7 @@ async function validate(project: Project, root: string, entry: string, files: Fi
   const client = {
     ...entryFacts, theme: brand.theme, pages: pageSites,
     ...(navigations.length && { navigations }),
+    ...(states.length && { states }),
     ...(lists.length && { lists }),
     ...(forms.length && { forms }),
     ...(messages.localization && { localization: messages.localization }),
