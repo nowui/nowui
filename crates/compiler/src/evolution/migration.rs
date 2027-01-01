@@ -124,7 +124,7 @@ impl<'a> Structure<'a> {
 }
 
 // 工程和参数锁的身份在应用、操作属性内，未单列在差异索引中。
-fn identities<'a>(
+pub(super) fn identities<'a>(
     plan: &'a ApiPlan,
     index: &'a Index,
 ) -> impl Iterator<Item = (&'a str, &'static str)> {
