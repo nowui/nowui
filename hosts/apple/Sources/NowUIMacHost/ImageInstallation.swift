@@ -71,6 +71,13 @@ public final class ImageInstallation: Sendable {
         let direction: NSUserInterfaceLayoutDirection
         let surface, foreground: CGColor
 
+        // 同名外观也可能切换系统对比度。此快照只用于失效核对，不能代替宿主批准。
+        private let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+
+        var currentContrast: Bool {
+            increasedContrast == NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        }
+
         public init?(appearance: NSAppearance.Name, direction: NSUserInterfaceLayoutDirection,
                      surfaceRGB: UInt32, boundaryRGB: UInt32) {
             guard surfaceRGB <= 0xffffff, boundaryRGB <= 0xffffff else { return nil }
