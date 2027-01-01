@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { dirname, relative, resolve, sep } from "node:path"
 import * as ts from "typescript/ast"
 import { JsxEmit, ModuleKind, ModuleResolutionKind, SymbolFlags, type Project } from "typescript/async"
-import { ApiError, check, location, paths } from "./api/source.js"
+import { ApiError, check, ConfigurationError, location, paths } from "./api/source.js"
 import { Workspace } from "./api/workspace.js"
 import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
 import { initialReads, checkCycles, type Edge } from "./initialization.js"
@@ -20,6 +20,13 @@ async function original(project: Project, node: ts.Identifier) {
   const symbol = await project.checker.getSymbolAtLocation(node)
   const target = symbol && symbol.flags & SymbolFlags.Alias ? await project.checker.getAliasedSymbol(symbol) : symbol
   return target?.valueDeclaration?.resolve()
+}
+
+// 独立 TSX 文件仍可做普通类型分析。已指明本端 JSX 环境时，错误的应用入口也要诊断。
+export function clientEntry(project: Project, root: string, entry: string) {
+  if (entry === resolve(root, "src/main.tsx")) return true
+  const sdk = project.program.getCompilerOptions().jsxImportSource
+  return entry.endsWith(".tsx") && (sdk === "@nowui/web" || sdk === "@nowui/app")
 }
 
 async function checkRoot(project: Project, entry: ts.SourceFile, sdk: string) {
@@ -196,6 +203,10 @@ export async function checkClient(project: Project, root: string, entry: string,
   try {
     return { client: await validate(project, root, entry, files ?? await projectFiles(root, project)), diagnostics: [] }
   } catch (error) {
+    if (error instanceof ConfigurationError) return { diagnostics: [{
+      code: "NUI9002", severity: "error", span: null, message: error.message,
+      suggestion: "检查工程清单、配置文件和相对入口。",
+    }] }
     if (error instanceof ApiError) return { diagnostics: [error.diagnostic] }
     throw error
   }

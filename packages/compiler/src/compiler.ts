@@ -6,7 +6,7 @@ import { checkApplication } from "./api/check.js"
 import { readDiagnostics, type Diagnostic } from "./diagnostics.js"
 import type { SourceFacts } from "./facts.js"
 import { createProject, projectPaths, sourcePath } from "./project.js"
-import { checkClient, type ClientSource } from "./client.js"
+import { checkClient, clientEntry, type ClientSource } from "./client.js"
 import { projectFiles, readFacts } from "./symbols.js"
 
 export interface CompilerOptions {
@@ -106,7 +106,7 @@ export class Compiler {
         const files = await projectFiles(this.#root, project)
         let client: ClientSource | undefined
         if (!safe.some(item => item.severity === "error")) {
-          if (this.#entry === resolve(this.#root, "src/main.tsx")) {
+          if (clientEntry(project, this.#root, this.#entry)) {
             const checked = await checkClient(project, this.#root, this.#entry, files)
             safe.push(...checked.diagnostics)
             client = checked.client
