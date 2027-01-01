@@ -1,5 +1,6 @@
 //! 独立的隔离迁移入口。业务进程不接收迁移授权文件。
 mod batch;
+mod index;
 mod ledger;
 mod plan;
 
@@ -43,6 +44,12 @@ struct Record<'a> {
     copy: Option<&'a TextCopy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     switch: Option<&'a TextCopy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index: Option<&'a index::IndexBinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index_oid: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt_transaction_id: Option<String>,
     previous_release_id: Option<&'a str>,
     transaction_id: String,
     verification_id: &'a str,
@@ -86,7 +93,7 @@ fn input(args: &[OsString]) -> Result<(Database, Database, ApiPlan, Release)> {
             Ok((settings.database, settings.owner, old, release))
         }
         [mode, settings, old, next, evidence, original]
-            if mode == "apply" || mode == "backfill" =>
+            if mode == "apply" || mode == "backfill" || mode == "index" =>
         {
             let settings = load_settings(settings)?;
             let old = read_plan(&load(old, false)?)?;
@@ -100,7 +107,7 @@ fn input(args: &[OsString]) -> Result<(Database, Database, ApiPlan, Release)> {
             Ok((settings.database, settings.owner, old, release))
         }
         _ => Err(Error(
-            "用法为 nowui-migrate baseline <配置> <初始计划> 或 nowui-migrate apply|backfill <配置> <上版计划> <目标计划> <核对资料> <差异原件>",
+            "用法为 nowui-migrate baseline <配置> <初始计划> 或 nowui-migrate apply|backfill|index <配置> <上版计划> <目标计划> <核对资料> <差异原件>",
         )),
     }
 }
@@ -118,7 +125,24 @@ async fn apply(
     before: Report,
     release: &Release,
 ) -> Result<Vec<u8>> {
-    check_report(&before, &release.ledger.target_digest)?;
+    let index = match &release.step {
+        Step::Upgrade {
+            change: Change::Index(step),
+            ..
+        } => {
+            if before.target_digest() != release.ledger.target_digest
+                || !before.index_cost_changed()
+            {
+                return Err(Error("目标库不符或未见本次索引变化"));
+            }
+            Some(step)
+        }
+        _ => {
+            check_report(&before, &release.ledger.target_digest)?;
+            None
+        }
+    };
+    let mut attempt_transaction_id = None;
     let present = ledger::check_scope(tx, api.plan(), &release.step).await?;
     let mut switch = None;
     let (previous, after, copy) = match &release.step {
@@ -153,6 +177,16 @@ async fn apply(
                 tx.batch_execute(&sql).await?;
             }
             let (after, copy) = match change {
+                Change::Index(step) => {
+                    attempt_transaction_id =
+                        Some(step.confirm(tx, release, &last.release_id).await?);
+                    let binding = &step.binding;
+                    let report = api
+                        .refresh_index(tx, &before, next, &binding.model_id, &binding.field_id)
+                        .await
+                        .map_err(|_| Error("普通索引增量或目录复核未通过"))?;
+                    (report, None)
+                }
                 Change::Extend(copy) => {
                     let report = api
                         .extend_text(tx, &before, next, &copy.model_id, &copy.target_field_id)
@@ -179,6 +213,9 @@ async fn apply(
         ledger: &release.ledger,
         copy,
         switch,
+        index: index.map(|step| &step.binding),
+        index_oid: index.and_then(|step| step.oid.as_deref()),
+        attempt_transaction_id,
         previous_release_id: previous,
         transaction_id,
         verification_id: after.verification_id(),
@@ -194,11 +231,35 @@ async fn execute(args: &[OsString]) -> Result<ExitCode> {
     if args[0] == "backfill" {
         return batch::run(database, owner, &release).await;
     }
+    let creating = args[0] == "index";
+    let index = match &release.step {
+        Step::Upgrade {
+            change: Change::Index(step),
+            ..
+        } => {
+            if creating == step.oid.is_some() {
+                return Err(Error("创建前须省略索引 OID，收尾前须独立核准实际 OID"));
+            }
+            true
+        }
+        _ if creating => return Err(Error("此命令需要单独批准的索引追加")),
+        _ => false,
+    };
     let api = Api::new(old, database, vec![], None).map_err(|_| Error("无法核准原部署"))?;
     let mut connection = api
         .migration_owner(&owner, &release.ledger.target_digest)
         .await
         .map_err(|_| Error("目标库或独立所有者未通过核对"))?;
+    if index {
+        connection
+            .lock_index_step()
+            .await
+            .map_err(|_| Error("未能取得本次索引的专属会话锁"))?;
+        if creating {
+            let attempt = index::start(&api, &mut connection, &release).await?;
+            return output(&attempt, ExitCode::SUCCESS);
+        }
+    }
     let (tx, report) = connection
         .verify_locked()
         .await

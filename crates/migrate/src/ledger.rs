@@ -11,6 +11,7 @@ use crate::{
 pub async fn check_scope(tx: &Transaction<'_>, plan: &ApiPlan, step: &Step) -> Result<bool> {
     let tables: Vec<_> = plan.models.iter().map(|m| m.table.as_str()).collect();
     let baseline = matches!(step, Step::Baseline);
+    let index_history = !baseline && crate::index::check_pending(tx, step).await?;
     let switching = matches!(
         step,
         Step::Upgrade {
@@ -27,8 +28,9 @@ pub async fn check_scope(tx: &Transaction<'_>, plan: &ApiPlan, step: &Step) -> R
               AND relname <> '__nowui_build' AND NOT (relname=ANY($1::text[]))
               AND ($2 OR relname <> '__nowui_migrations')
               AND (NOT $3 OR relname <> '__nowui_backfill')
+              AND (NOT $4 OR relname <> '__nowui_index_step')
         )",
-            &[&tables, &baseline, &switching],
+            &[&tables, &baseline, &switching, &index_history],
         )
         .await?
         .try_get(0)?;
@@ -63,7 +65,10 @@ pub async fn initialize(tx: &Transaction<'_>) -> Result<()> {
 
 // 部署表已锁定。账本必须为同一所有者的普通表，并且没有对其他角色的授权。
 pub async fn check_owner(tx: &Transaction<'_>, table: &'static str) -> Result<()> {
-    if !matches!(table, "__nowui_migrations" | "__nowui_backfill") {
+    if !matches!(
+        table,
+        "__nowui_migrations" | "__nowui_backfill" | "__nowui_index_step"
+    ) {
         return Err(Error("不支持的迁移记录表"));
     }
     tx.batch_execute(&format!(

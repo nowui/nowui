@@ -4,6 +4,7 @@ use nowui_ir::{ApiPlan, FieldKind, KeyPredicate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::index::{IndexBinding, IndexStep};
 use crate::{Error, Result};
 
 #[derive(Deserialize)]
@@ -15,6 +16,8 @@ pub struct Approval {
     evidence_digest: Option<String>,
     copy: Option<TextCopy>,
     switch: Option<TextCopy>,
+    index: Option<IndexBinding>,
+    index_oid: Option<String>,
 }
 
 /// 仅按批准的永久身份逐行原样复制，不从字段类型推断用途。
@@ -49,6 +52,7 @@ pub enum Change {
     Rename(Rename),
     Extend(TextCopy),
     Switch(TextCopy),
+    Index(Box<IndexStep>),
 }
 
 pub struct Rename {
@@ -93,8 +97,12 @@ impl Approval {
 
     pub fn baseline(self, plan: &ApiPlan, original: Vec<u8>) -> Result<Release> {
         self.check(&original, None)?;
-        if self.copy.is_some() || self.switch.is_some() {
-            return Err(Error("建立初始账本时不能指定回填或切换"));
+        if self.copy.is_some()
+            || self.switch.is_some()
+            || self.index.is_some()
+            || self.index_oid.is_some()
+        {
+            return Err(Error("建立初始账本时不能夹带迁移步骤"));
         }
         // 首次发布只取同一声明的结构摘要。空库与无账本需在目标事务内证明。
         let empty = Evidence::default();
@@ -134,10 +142,24 @@ impl Approval {
         {
             return Err(Error("核对资料不足、发布身份重复或存在迁移阻断项"));
         }
-        let change = match (self.copy.take(), self.switch.take()) {
-            (Some(_), Some(_)) => return Err(Error("扩列和读写切换须分别批准")),
-            (None, Some(binding)) => text_switch(old, &next, &report, binding)?,
-            (copy, None) => permitted_change(old, &next, &report, copy)?,
+        let change = match (
+            self.copy.take(),
+            self.switch.take(),
+            self.index.take(),
+            self.index_oid.take(),
+        ) {
+            (None, None, Some(index), oid) => {
+                let proof = self
+                    .evidence_digest
+                    .take()
+                    .ok_or(Error("缺少核对资料摘要"))?;
+                let step =
+                    index.approve(old, &next, &report, &self.migration_digest, proof, oid)?;
+                Change::Index(Box::new(step))
+            }
+            (None, Some(binding), None, None) => text_switch(old, &next, &report, binding)?,
+            (copy, None, None, None) => permitted_change(old, &next, &report, copy)?,
+            _ => return Err(Error("扩列、读写切换和普通索引须分别批准")),
         };
         Ok(Release {
             ledger: self.ledger(&next, migration.target_structure_digest()),
@@ -290,6 +312,8 @@ mod tests {
             evidence_digest: None,
             copy: None,
             switch: None,
+            index: None,
+            index_oid: None,
         };
         assert!(approval.check(original, None).is_ok());
         assert!(approval.check(original, Some(evidence)).is_err());
