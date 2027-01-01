@@ -76,7 +76,7 @@ export function creation(action: Record<string, unknown>, parent: Model, child: 
     uses, result,
     creation: {
       parent: parents, child: children, maxTotalItems: count(action.maxTotalItems),
-      prefix: path.prefix, recovery: text(action.recovery),
+      prefix: path.prefix, recovery: text(action.recovery), recoverySpan: location(action.recoverySpan),
       sites: {
         flatten: location(sites.flatten), parentKey: location(sites.parentKey),
         childGuard: location(sites.childGuard),

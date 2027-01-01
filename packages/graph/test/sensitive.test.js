@@ -422,3 +422,34 @@ test("访问例外属于根操作，声明不证明授权，也不能替代认�
   const duplicate = authPlan("loginWithSms", (_, data) => { data.operations[0].access = access })
   assert.throws(() => new ApiGraph(duplicate), /认证声明/)
 })
+
+test("回执只按根声明独立定位，不凭承诺确认实际提交", () => {
+  const data = updatePlan((action, model) => {
+    delete action.protectedInputs
+    for (const field of model.fields) delete field.sensitive
+    action.set = [action.set[1]]
+    action.recovery = "receipt"
+    action.recoverySpan = span(183, 192)
+    action.span = span(195)
+  })
+  data.assembly.groups[0].members.shift()
+  data.operations.shift()
+  const op = data.operations[0]
+  const { revision, buildId } = data
+  const [result, position] = new ApiGraph(data).query({ revision, buildId,
+    roots: [{ operationId: op.id }, { span: op.action.recoverySpan }] }).results
+  assert.equal(result.execution.reason, "no-trace-requested")
+  assert.deepEqual(result.batch.recoverySpan, op.action.recoverySpan)
+  assert.equal(position.sites[0].role, "recovery")
+  assert.equal(position.sites[0].operation.id, op.id)
+  for (const invalid of [null, span(183, 191), span(181, 190), span(186, 195), { ...span(183, 192), file: "other.ts" }]) {
+    const copy = structuredClone(data)
+    copy.operations[0].action.recoverySpan = invalid
+    assert.throws(() => new ApiGraph(copy), /回执|模块/)
+  }
+  op.access = { mode: "public", span: op.action.recoverySpan }
+  assert.throws(() => new ApiGraph(data), /回执/)
+  delete op.access
+  op.action.recovery = null
+  assert.throws(() => new ApiGraph(data), /回执/)
+})

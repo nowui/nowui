@@ -61,6 +61,7 @@ export function batchCommand(action: Record<string, unknown>, base: Model, kind:
   const batch = {
     span: location(action.span), items: text(action.items), minItems: count(action.minItems),
     maxItems: count(action.maxItems), ...(kind === "command" && { recovery: recovery(action.recovery) }),
+    ...(action.recovery === "receipt" && action.recoverySpan != null && { recoverySpan: location(action.recoverySpan) }),
   }
   if (batch.minItems < 1 || batch.maxItems > 100 || batch.minItems > batch.maxItems) {
     throw new Error("集合写入只支持 1 至 100 项")
@@ -205,7 +206,7 @@ export function variantCommand(action: Record<string, unknown>, models: Readonly
     const command = record(raw.command)
     if (command.lock !== undefined) throw new Error("互斥分支不支持锁声明")
     if (command.precondition !== undefined) throw new Error("互斥分支不支持更新前置条件")
-    if (command.model !== base.origin.name || command.recovery !== null) {
+    if (command.model !== base.origin.name || command.recovery !== null || "recoverySpan" in command) {
       throw new Error("两支须更新同一模型且不能声明回执")
     }
     const part = batchCommand(command, base, "command", index)
