@@ -427,6 +427,7 @@ impl Bundle<'_> {
                 column: true,
                 expanded: true,
                 state: true,
+                list: true,
             },
             limits: codec::MAX,
         };
