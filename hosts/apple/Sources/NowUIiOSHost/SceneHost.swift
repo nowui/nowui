@@ -114,15 +114,19 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     }
 
     /// 返回 nil 表示未登记，不持有回调。登记后只按原票结算一次，可能在返回前同步结算。
-    /// 只有受信的相册适配器能接管系统引用，回调中的 nil 只做清理。
+    /// 只向受信适配器交接受限引用，回调中的 nil 只做清理。
     /// 读取、解码与上传须另核资格和预算。静态正文没有选择权限。
     public func selectPhoto(from sender: UIControl,
-                            finish: @escaping @MainActor (PhotoTicket, NSItemProvider?) -> Void) -> PhotoTicket? {
+                            finish: @escaping @MainActor (PhotoTicket, PhotoReference?) -> Void) -> PhotoTicket? {
         guard !busy, picker == nil, let controller = root else { return nil }
         busy = true
         defer { busy = false }
-        guard let origin = origin(sender), let request = selection.begin(origin, finish: finish)
-        else { return nil }
+        guard let origin = origin(sender) else { return nil }
+        let stamp = generation
+        guard let request = selection.beginPhoto(origin, check: { [weak self, weak sender] in
+            guard let self, let sender, self.generation === stamp else { return nil }
+            return self.origin(sender)
+        }, finish: finish) else { return nil }
         var config = PHPickerConfiguration()
         config.filter = .images
         config.selectionLimit = 1
