@@ -100,6 +100,65 @@ export type AssemblySite = Membership | ServiceSite | { role: "group"; group: Gr
   span: SourceSpan
 }
 
+type ImportSite = Extract<AssemblySite, { role: "import" }>
+
+function reachable(files: string[], edges: Map<string, string[]>) {
+  const seen = new Set(files)
+  for (const file of seen) {
+    for (const target of edges.get(file) ?? []) seen.add(target)
+  }
+  return seen
+}
+
+// 文件边只能证明可达性。逐名导出、别名和绑定由编译器核实。
+function groupSources(group: Group, projectId: string, application: SourceSpan, imports: ImportSite[]) {
+  const { module, span } = group
+  const root = module.manifest.slice(0, -"/package.json".length)
+  const local = (path: string) => ordinaryPath(path) && !path.split("/").includes("node_modules")
+  function source(file: string) {
+    return file.startsWith(root + "/") && file.endsWith(".ts") && !file.endsWith(".d.ts") &&
+      local(file.slice(root.length + 1))
+  }
+  if (module.id === projectId || !module.manifest.endsWith("/package.json") ||
+    !local(root.replace(/^(?:\.\.\/)+/, "")) || !source(span.file)) {
+    throw new Error("选用集合的声明须属于实际模块")
+  }
+  const exports = new Map<string, string[]>()
+  const exportedBy = new Map<string, string[]>()
+  const direct: string[] = []
+  function edge(map: Map<string, string[]>, from: string, to: string) {
+    const targets = map.get(from)
+    if (targets) targets.push(to)
+    else map.set(from, [to])
+  }
+  for (const { consumerId, providerId, span: site, specifier, target, reexport } of imports) {
+    if (consumerId !== module.id || providerId !== module.id || site.start >= site.end ||
+      !source(site.file) || !source(target) || !/^\.{1,2}\//.test(specifier) ||
+      !specifier.endsWith(".js") || specifier.includes("//") ||
+      posix.join(posix.dirname(site.file), specifier.slice(0, -3) + ".ts") !== target) continue
+    if (reexport) {
+      edge(exports, site.file, target)
+      edge(exportedBy, target, site.file)
+    } else if (site.file === span.file && site.end <= span.start) direct.push(target)
+  }
+  const entries = reachable([span.file], exportedBy)
+  let found = false
+  for (const site of imports) {
+    if (site.consumerId !== projectId || site.span.file !== application.file || !entries.has(site.target)) continue
+    const path = site.specifier.slice(module.name.length + 1)
+    if (site.providerId !== module.id || site.reexport || site.span.start >= site.span.end ||
+      site.span.end > application.start || !site.specifier.startsWith(module.name + "/") ||
+      /\p{White_Space}/u.test(site.specifier) || !local(path) || path !== "api" && !path.startsWith("api/")) {
+      throw new Error("选用集合须从所属模块的公开 API 入口直接导入")
+    }
+    found = true
+  }
+  if (!found) throw new Error("应用缺少选用集合的公开入口导入")
+  const members = reachable(direct, exports)
+  members.add(span.file)
+  return members
+}
+
 /** 导入、集合成员、应用选用分别索引。导入所在文件不能证明应用选用了其中的任何操作。 */
 export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: SourceSpan[]) => void) {
   const data = record(raw)
@@ -123,6 +182,7 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
     return entry
   }
 
+  const imports: ImportSite[] = []
   for (const raw of list(data.imports)) {
     const item = record(raw)
     const site: AssemblySite = {
@@ -130,6 +190,7 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
       specifier: text(item.specifier), target: text(item.target), reexport: flag(item.reexport),
       span: location(item.span),
     }
+    imports.push(site)
     lookup(site.consumerId).sites.push(site)
     if (site.consumerId !== site.providerId) lookup(site.providerId).sites.push(site)
     bind(site, site.span)
@@ -151,6 +212,7 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
       }
       ranges.push(selectedAt)
     }
+    const sources = selectedAt && groupSources(group, project.id, application.span, imports)
     const entries = list(item.members)
     if (span.file === application.span.file || !entries.length) throw new Error("集合须在入口外声明并包含操作")
     let end = span.end
@@ -167,6 +229,7 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
       end = member.span.end
       if (members.has(member.id)) throw new Error("同一操作重复出现在集合内")
       const link: Membership = { role: "member", group, member, declaration: location(data.declaration) }
+      if (sources && !sources.has(link.declaration.file)) throw new Error("选用成员缺少本模块的声明或直接导入来源")
       members.set(member.id, link)
       entry.sites.push(link)
       bind(link, ...sites, member.span, link.declaration)

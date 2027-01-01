@@ -3,10 +3,10 @@ import { createHash, randomUUID } from "node:crypto"
 import { test } from "node:test"
 import { ApiGraph } from "../dist/index.js"
 
-const span = (start, end = start + 1) => ({ file: "schema.ts", start, end })
+const span = (start, end = start + 1) => ({ file: "module/schema.ts", start, end })
 function plan() {
   const project = { id: randomUUID(), name: "project", version: "1", manifest: "package.json" }
-  const module = { ...project, id: randomUUID(), name: "module" }
+  const module = { ...project, id: randomUUID(), name: "module", manifest: "module/package.json" }
   const model = { id: randomUUID(), moduleId: module.id, name: "Row", table: "row", span: span(1) }
   const field = (name, kind, site) => ({ id: randomUUID(), name, kind, column: name, span: site,
     references: null, nullable: false, default: null })
@@ -30,7 +30,8 @@ function plan() {
   const op = { id: randomUUID(), name: "read", moduleId: module.id, span: span(95), execute: span(106), action }
   const data = { buildId: "", revision: "source", maxRequestBytes: 1024, operations: [op], models: [{ ...model, fields }],
     assembly: { project, application: { id: randomUUID(), span: { ...span(1, 10), file: "src/main.ts" } }, sdkVersion: "1", sdkAbi: "1",
-      modules: [module], imports: [], groups: [{ moduleId: module.id, name: "ops", span: span(4), selectedAt: { ...span(5), file: "src/main.ts" },
+      modules: [module], imports: [{ consumerId: project.id, providerId: module.id, specifier: "module/api",
+        target: "module/schema.ts", span: { file: "src/main.ts", start: 0, end: 1 }, reexport: false }], groups: [{ moduleId: module.id, name: "ops", span: span(4), selectedAt: { ...span(5), file: "src/main.ts" },
         members: [{ id: op.id, name: op.name, span: span(6), declaration: op.span }] }] } }
   data.buildId = createHash("sha256").update(JSON.stringify(data)).digest("hex")
   return data
@@ -193,7 +194,7 @@ function filteredPlan(edit = () => {}) {
   const model = data.models[0]
   const op = data.operations[0]
   const [, a, b] = model.fields
-  const file = { file: "model.ts" }
+  const file = { file: "module/model.ts" }
   model.unique = [{ fields: [{ fieldId: a.id, span: { ...span(51, 59), ...file } }], span: { ...span(50, 60), ...file } }]
   Object.assign(model.span, file)
   for (const f of model.fields) {
@@ -262,12 +263,11 @@ test("受保护装配只交付包内定位，不转发导入、别名和运行�
   const marker = "private-input-marker"
   function build(edit) {
     const data = filteredPlan()
-    const { project, modules, imports } = data.assembly
+    const { modules, imports } = data.assembly
     const module = modules[0]
-    imports.push({ consumerId: project.id, providerId: module.id, specifier: module.name + "/api",
-      target: "schema.ts", span: { file: "src/main.ts", start: 0, end: 1 }, reexport: false, extra: marker },
-    { consumerId: module.id, providerId: module.id, specifier: "../schema.js", target: "schema.ts",
-      span: { file: "src/index.ts", start: 0, end: 1 }, reexport: false })
+    imports[0].extra = marker
+    imports.push({ consumerId: module.id, providerId: module.id, specifier: "../schema.js", target: "module/schema.ts",
+      span: { file: "module/src/index.ts", start: 0, end: 1 }, reexport: false })
     data.operations[0].action.filters[1].inputAlias.sourceSpan.extra = marker
     edit?.(data.assembly)
     data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
@@ -419,7 +419,7 @@ test("访问例外属于根操作，声明不证明授权，也不能替代认�
   }
   const access = { mode: "public", span: span(80, 88) }
   for (const invalid of [null, { ...access, mode: "other" }, { ...access, extra: true },
-    ...[span(77, 85), span(80, 87), span(98, 106), { ...span(80, 88), file: "other.ts" }]
+    ...[span(77, 85), span(80, 87), span(98, 106), { ...span(80, 88), file: "module/other.ts" }]
       .map(span => ({ ...access, span }))]) {
     assert.throws(() => new ApiGraph(ordinary(invalid)), /对象|访问例外/)
   }
@@ -446,7 +446,7 @@ test("回执只按根声明独立定位，不凭承诺确认实际提交", () =>
   assert.deepEqual(result.batch.recoverySpan, op.action.recoverySpan)
   assert.equal(position.sites[0].role, "recovery")
   assert.equal(position.sites[0].operation.id, op.id)
-  for (const invalid of [null, span(183, 191), span(181, 190), span(186, 195), { ...span(183, 192), file: "other.ts" }]) {
+  for (const invalid of [null, span(183, 191), span(181, 190), span(186, 195), { ...span(183, 192), file: "module/other.ts" }]) {
     const copy = structuredClone(data)
     copy.operations[0].action.recoverySpan = invalid
     assert.throws(() => new ApiGraph(copy), /回执|模块/)
