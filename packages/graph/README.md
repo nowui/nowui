@@ -69,7 +69,7 @@ node packages/graph/dist/cli.js graph --plan plan.json \
 
 认证操作按 `origin.intent` 区分登录和发码。可从原列、请求属性、形参、实参或 SDK 调用位置反查。申请标识在发码响应中是输出，在短信登录中是输入。两处使用同一声明不能证明发生过一次认证。
 
-对受保护计划，Graph 仅返回静态来源。执行和保护证据中的 `sensitive-static-only` 表示缺口。即使提供普通执行记录，也不能据此断言完成了身份验证、权限检查或脱敏。
+对受保护计划，普通执行和保护入口只返回静态来源。`sensitive-static-only` 表示缺少相应用途的独立证据。受信宿主可通过 `bindPasswordAttempt` 核对一次口令尝试，通过 `bindStoreObservation` 核对受控存储的读取、锁定和更新。存储观察只返回用途序号、阶段、匿名计数与成本。回滚中缺失的行数和命中数保持未知。身份核实、当前权限和脱敏结果要分别取证。
 
 ## 追溯跨包 Service
 
@@ -83,7 +83,7 @@ node packages/graph/dist/cli.js graph --plan plan.json \
 
 `batch.recovery` 为 `null` 表示普通集合更新，`receipt` 表示声明了回执要求。按 `batch.recoverySpan` 或 `creation.recoverySpan` 查找原字面量，也可用该处源码位置反查 `role` 为 `recovery` 的根操作。计划中缺少必要声明或错用执行点时拒绝核对。按根事务的 `outcome` 核对实际结果。声明不能证明已收到回执或具备恢复能力，提交未知时不得重发。
 
-直接分页可由受信宿主通过 `bindPageObservation` 核对同次轨迹、输入存在性、准入与交付。缺少同次授权范围证据时保留未知。关联分页的静态来源沿同一实际外键找到两端模型及所用列，不能用两端各自的授权总数推断哪些行允许配对。
+直接分页可由受信宿主通过 `bindPageObservation` 核对同次轨迹、输入存在性、准入与交付。独立批准的访问模式要与根声明一致。关联分页由 `bindRelatedPageObservation` 沿实际外键核对两端用途，并区分等待期间的配对变化与最终交付。缺少同次授权范围证据时保留未知，不能用两端各自的授权总数推断哪些行允许配对。
 
 ## 从消费工程反查客户端候选
 
