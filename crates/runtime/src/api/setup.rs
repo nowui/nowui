@@ -526,6 +526,9 @@ fn validate_system_fields(table: &Model) -> Result<()> {
 }
 
 pub fn validate(plan: &ApiPlan, collection: Option<&super::CollectionVersion>) -> Result<()> {
+    if plan.assembly.invalid_group_span().is_some() {
+        return Err(Error::Plan);
+    }
     let mut operations = HashSet::new();
     let mut selected = HashMap::new();
     for group in plan
