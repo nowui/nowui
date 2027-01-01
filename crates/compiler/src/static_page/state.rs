@@ -114,7 +114,14 @@ export default function Editor() {
     js.mark("argument", &input.update.argument_span, "next");
     js.contents.push_str(")\n  }\n  return <>\n    <");
     js.mark("input", &input.tag_span, "input");
-    js.contents.push_str(r#" ref={field} type="text" value={"#);
+    js.contents
+        .push_str(r#" ref={field} type="text" aria-label={"#);
+    js.mark(
+        "accessibilityLabel",
+        &input.label_span,
+        &quoted(&input.label),
+    );
+    js.contents.push_str("} value={");
     js.mark("read", &input.read_span, "value");
     js.contents.push_str("} onChange={");
     js.mark("event", &input.handler_span, "change");

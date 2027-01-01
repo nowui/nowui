@@ -69,12 +69,17 @@ function checkEditor(site: ComponentSite, field?: SourceSpan) {
     for (const prop of attr.kind === "spread" ? attr.properties ?? [] : [attr]) {
       if (prop.name === "disabled" || site.name === "Input" && prop.name === "readOnly") continue
       if (field) throw new ApiError(prop.nameSpan, "表单主编辑器不能重复控制字段", "请保留表单字段绑定。", related)
-      if (prop.name !== value && prop.name !== "onChange") throw new ApiError(prop.nameSpan, "不支持此编辑器属性")
+      if (prop.name !== value && prop.name !== "onChange" && !(site.name === "Input" && prop.name === "accessibilityLabel")) {
+        throw new ApiError(prop.nameSpan, "不支持此编辑器属性")
+      }
       names.add(prop.name)
     }
   }
   if (!field && !(names.has(value) && names.has("onChange"))) {
     throw new ApiError(site.tagSpan, "独立控件须同时声明 " + value + " 和 onChange")
+  }
+  if (!field && site.name === "Input" && !names.has("accessibilityLabel")) {
+    throw new ApiError(site.tagSpan, "独立 Input 须声明 accessibilityLabel")
   }
 }
 

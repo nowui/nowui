@@ -425,6 +425,8 @@ pub struct StateInput {
     pub span: SourceSpan,
     pub tag_span: SourceSpan,
     pub import_span: SourceSpan,
+    pub label: String,
+    pub label_span: SourceSpan,
     pub value_span: SourceSpan,
     pub read_span: SourceSpan,
     pub change_span: SourceSpan,
