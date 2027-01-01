@@ -24,7 +24,9 @@ export function sourceEditor(field, signal, selection, form) {
     finish = undefined
   }
 
-  function receive({ text, unit, anchor, focus, composition }) {
+  function receive({ text, unit, anchor, focus, composition }, previous) {
+    // 读取原生事件字段时可能同步回填文字或移动选区。
+    if (previous && (snapshot !== previous || !bound())) return false
     if (signal.aborted || unit !== "utf16" || typeof text !== "string" || !text.isWellFormed() ||
         !boundary(text, anchor) || !boundary(text, focus) ||
         !["confirmed", "composing", "unknown"].includes(composition)) return false
@@ -50,7 +52,7 @@ export function sourceEditor(field, signal, selection, form) {
 
   const editor = Object.freeze({
     current,
-    update: (previous, next) => !!previous && current() === previous && receive(next),
+    update: (previous, next) => !!previous && current() === previous && receive(next, previous),
     canReparent: () => current()?.composition === "confirmed",
     // 同一次选词回车可能在确认之后才到达，必须按原按键的修订与处理结果核对。
     enter(previous, consumed) {

@@ -19,6 +19,23 @@ function setup(confirm = () => true) {
   return { window, page, draft, bind, edits, calls }
 }
 
+test("读取事件期间回填同一字段，旧文字和选区都不能覆盖新修订", () => {
+  const { draft, bind, edits } = setup()
+  const input = bind(), before = input.current()
+  const pending = draft.watch(["text"])
+  const event = {
+    ...caret,
+    get text() {
+      assert(pending.fill("text", "新"))
+      return "旧"
+    }
+  }
+  assert.equal(input.update(before, event), false)
+  assert.equal(input.current(), undefined)
+  assert.deepEqual(bind().current(), { ...caret, text: "新" })
+  assert.deepEqual(edits, [])
+})
+
 test("保留定向选区和原文，独立选区与同值回声不产生变更", () => {
   const { draft, bind, edits } = setup()
   const editor = bind()
