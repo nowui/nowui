@@ -11,7 +11,8 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('../ui/theme.mjs', 'dist/theme.mjs')\"",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('../ui/theme.mjs', 'dist/theme.mjs')\"",
+    "prepack": "pnpm run build",
     "test": "node --test"
   },
   "dependencies": {
