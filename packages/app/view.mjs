@@ -43,11 +43,13 @@ export function viewQueue(page, current, rows, budget, host) {
 
   // 包括区域外提交按钮在内，按动作实际依赖的全部行绑定核对。
   function interactive(scope, dependencies) {
-    if (!usable(scope)) return false
+    if (!Array.isArray(dependencies) || !usable(scope)) return false
+    if (!dependencies.length) return true
+    if (confirmed?.scope !== scope) return false
     const list = rows.bindings()
     return dependencies.every(binding => {
-      const i = list.indexOf(binding)
-      return i >= 0 && confirmed?.scope === scope && confirmed.list[i] === binding &&
+      const i = confirmed.positions.get(binding)
+      return i !== undefined && list[i] === binding &&
         !fields.some(field => dirty.has(path(i, field)))
     })
   }
@@ -92,7 +94,8 @@ export function viewQueue(page, current, rows, budget, host) {
         }
         // 只有全部数据和动作绑定都核准才推进，任务结束本身不算确认。
         if (live() && host.bind(frame) === frame && live()) publish(() => {
-          confirmed = { ...frame, values }
+          const positions = new Map(list.map((binding, index) => [binding, index]))
+          confirmed = { scope, revision: next, positions, values }
           dirty.clear()
         })
       } finally {
