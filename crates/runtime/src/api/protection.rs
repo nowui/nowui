@@ -204,7 +204,7 @@ fn compare(model: &Model, expected: &Value, actual: &Value) -> Protection {
 impl Api {
     fn write_blocked(&self, blocked: &BTreeSet<String>, name: &str) -> bool {
         blocked.contains(name)
-            || self.plan.models.iter().any(|m| {
+            || self.storage_models().any(|m| {
                 m.fields.iter().any(|f| {
                     f.references.as_deref().is_some_and(|target| {
                         (m.name == name && blocked.contains(target))
@@ -215,11 +215,25 @@ impl Api {
     }
 
     pub(super) async fn catalog(&self, client: &Client, owner_deployment: bool) -> Result<Catalog> {
-        let mut names: Vec<_> = self.plan.models.iter().map(|m| m.table.as_str()).collect();
+        let mut names: Vec<_> = self.storage_models().map(|m| m.table.as_str()).collect();
         if self.collection_version.is_some() {
             names.extend([collection::TABLE, "__nowui_build"]);
         } else if owner_deployment {
             names.push("__nowui_build");
+        }
+        if self.page_tables.is_some() {
+            let tables: Vec<_> = self.storage_models().map(|m| m.table.as_str()).collect();
+            let allowed: bool = client.query_one(
+                "SELECT count(*)=cardinality($1::text[]) AND bool_and(
+                    has_table_privilege($2::name,c.oid,'MAINTAIN')
+                    AND NOT has_table_privilege($2::name,c.oid,'DELETE,TRUNCATE,TRIGGER')
+                    AND NOT has_any_column_privilege($2::name,c.oid,'INSERT,UPDATE,REFERENCES'))
+                 FROM pg_catalog.pg_class c WHERE c.relnamespace=current_schema()::regnamespace AND c.relname=ANY($1::text[]) AND c.relname<>'__nowui_build'",
+                &[&tables, &self.target.user],
+            ).await?.try_get(0)?;
+            if !allowed {
+                return Err(Error::Protection);
+            }
         }
         let rows = client
             .query(
@@ -269,8 +283,8 @@ impl Api {
                 return Err(Error::Protection);
             }
         }
-        if catalog.len() != self.plan.models.len() + usize::from(independent_owner)
-            || self.plan.models.iter().any(|model| {
+        if catalog.len() != self.storage_models().count() + usize::from(independent_owner)
+            || self.storage_models().any(|model| {
                 let Some(t) = catalog.get(&model.table) else {
                     return true;
                 };
@@ -282,7 +296,8 @@ impl Api {
                     || t["partition"] != false
                     || t["policies"] != false
                     || t["permissions"][1] != true
-                    || self.collection_version.is_none() && t["permissions"][2] != true
+                    || self.collection_version.is_none()
+                        && t["permissions"][2] != self.page_tables.is_none()
             })
         {
             return Err(Error::Protection);
@@ -334,7 +349,7 @@ impl Api {
         changed: &BTreeSet<String>,
     ) -> Result<()> {
         let mut checks = Vec::new();
-        for (index, source) in self.plan.models.iter().enumerate() {
+        for (index, source) in self.storage_models().enumerate() {
             if !models[index].existing_rows_validated {
                 continue;
             }
@@ -404,6 +419,9 @@ impl Api {
         let owner_deployment =
             self.collection_version.is_none() && expected.get("__nowui_build").is_some();
         let actual = self.catalog(client, owner_deployment).await?;
+        if self.page_tables.is_some() && !owner_deployment {
+            return Err(Error::Protection);
+        }
         if owner_deployment {
             self.check_build_reader(client).await?;
             if actual.get("__nowui_build") != expected.get("__nowui_build") {
@@ -413,7 +431,7 @@ impl Api {
         let mut models = Vec::new();
         let mut trigger_revisions = BTreeMap::new();
         let mut changed = BTreeSet::new();
-        for model in &self.plan.models {
+        for model in self.storage_models() {
             let protection = compare(
                 model,
                 &expected[&model.table],
@@ -433,7 +451,7 @@ impl Api {
         }
         self.check_references(client, &mut models, &changed).await?;
         let mut blocked = BTreeSet::new();
-        for (model, result) in self.plan.models.iter().zip(&models) {
+        for (model, result) in self.storage_models().zip(&models) {
             if !result.differences.is_empty() {
                 trigger_revisions.remove(&model.name);
                 blocked.insert(model.name.clone());
@@ -459,7 +477,8 @@ impl Api {
                     blocked.contains(&q.model) || blocked.contains(&q.child_model)
                 }
                 Action::Query(q) => {
-                    blocked.contains(&q.model)
+                    (self.page_tables.is_some() && !blocked.is_empty())
+                        || blocked.contains(&q.model)
                         || q.projection
                             .iter()
                             .any(|p| blocked.contains(&p.field.model))

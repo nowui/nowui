@@ -229,7 +229,15 @@ impl Api {
     }
 
     pub(super) fn page_sql(&self, query: &Query, grant: &Grant, raw: &str) -> Result<BoundSql> {
-        let mut input = input::object(raw)?;
+        self.page_input(query, grant, input::object(raw)?)
+    }
+
+    pub(super) fn page_input(
+        &self,
+        query: &Query,
+        grant: &Grant,
+        mut input: Object<'_>,
+    ) -> Result<BoundSql> {
         let (size, offset) = pagination(&query.page, &mut input)?;
         let base = model(&self.plan, &query.model)?;
         let mut select = Select {
@@ -358,7 +366,23 @@ impl Api {
         trace: &mut Trace,
     ) -> Result<Value> {
         let page = self.page_sql(query, grant, raw)?;
+        self.fetch_page(query, page, admission, trace, async || Ok(()))
+            .await
+    }
+
+    pub(super) async fn fetch_page(
+        &self,
+        query: &Query,
+        page: BoundSql,
+        admission: &Admission,
+        trace: &mut Trace,
+        check: impl AsyncFnOnce() -> Result<()>,
+    ) -> Result<Value> {
         let mut conn = admission.acquire(&self.pool, trace).await?;
+        if let Err(err) = check().await.and_then(|_| admission.check(trace)) {
+            conn.release();
+            return Err(err);
+        }
         trace.outcome = Outcome::Failed;
         trace.record(page.statement);
         trace.driver_call_count += 1;
