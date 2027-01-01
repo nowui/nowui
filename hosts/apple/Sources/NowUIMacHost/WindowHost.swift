@@ -38,7 +38,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private let imageReaders = NSHashTable<ImageReader>.weakObjects()
     private var drawingImage: ImageReader?
     private var state: StatePage?
-    private var launchBinding: LaunchBinding?
+    private var launchProbe: LaunchProbe?
     private weak var launchWindow: NSWindow?
     var firstFrame: FirstFrame? { mounting || closed ? nil : state?.firstFrame }
     private var cancelled = false
@@ -81,14 +81,23 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     /// 仅在初次安装前由受信宿主选定。失败或结束后不得把同窗再用作另一轮启动。
-    func observeLaunch(_ expected: LaunchBinding) throws {
-        guard !closed, !mounting, !cancelled, !dirty, state == nil, launchBinding == nil,
+    func observeLaunch(_ expected: LaunchBinding, authority: @escaping LaunchProbe.Authority) throws {
+        guard !closed, !mounting, !cancelled, !dirty, state == nil, launchProbe == nil,
               expected.namespace.count == 32, expected.serial != 0, expected.display != 0,
               expected.window == channel.target.window, expected.windowGeneration == channel.target.generation,
               let window = controller.window, let editor, editor.window === window,
               window.contentView === editor else { throw TextFailure.unavailable }
         launchWindow = window
-        launchBinding = expected
+        launchProbe = LaunchProbe(expected, authority: authority)
+    }
+
+    /// 只解除本次状态页的探测限制，不改变业务权限。
+    func finishLaunch(_ proof: consuming LaunchProbe.Confirmation) throws {
+        guard !closed, !mounting, !cancelled, let state else { throw TextFailure.unavailable }
+        try state.finishLaunch(proof)
+        // 只有原页确已开放，后续展示才按各自的安装资格重新挂载。
+        guard !closed, !cancelled, self.state === state else { throw TextFailure.unavailable }
+        launchProbe = nil
     }
 
     /// 由应用显式展示本窗，构造和挂载页面不会改变桌面焦点。
@@ -141,7 +150,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private func mountStatic<Root: NSView>(
         _ make: (TextInstallation, @MainActor () -> TextInstallation?, ControlLifetime) throws -> Root
     ) throws -> Root {
-        guard launchBinding == nil, !mounting, !closed, !dirty, state == nil, let lifetime,
+        guard launchProbe == nil, !mounting, !closed, !dirty, state == nil, let lifetime,
               let window = controller.window, editor?.hasMarkedText() != true else { throw TextFailure.unavailable }
         mounting = true
         defer { mounting = false }
@@ -190,7 +199,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
               editor?.hasMarkedText() != true else { throw TextFailure.unavailable }
         mounting = true
         defer { mounting = false }
-        if launchBinding != nil {
+        if launchProbe != nil {
             let original = launchWindow
             launchWindow = nil
             guard original === window, let editor, window.contentView === editor,
@@ -198,7 +207,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         }
         cancelled = false
         guard let approved = installation(), !cancelled, !closed else { throw TextFailure.unavailable }
-        if let launchBinding {
+        if let launchBinding = launchProbe?.binding {
             guard launchBinding.installation == approved, launchBinding.display == display else {
                 throw TextFailure.unavailable
             }
@@ -210,10 +219,10 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
                   editor?.hasMarkedText() != true else { return nil }
             return revision
         }
-        if launchBinding != nil, window.contentView !== editor { throw TextFailure.unavailable }
+        if launchProbe != nil, window.contentView !== editor { throw TextFailure.unavailable }
         state = candidate
         do {
-            try candidate.render(observe: launchBinding)
+            try candidate.render(observe: launchProbe)
             guard !closed, state === candidate else { throw TextFailure.unavailable }
         } catch {
             candidate.close()
@@ -244,6 +253,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     public func endState() {
         cancelled = true
+        launchProbe?.cancel()
         launchWindow = nil
         let previous = state
         state = nil

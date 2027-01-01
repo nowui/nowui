@@ -306,6 +306,8 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
                 _ => return Err(Error::Protection),
             }
         };
+        // 等待当前授权及核对原资源期间，保护连接和准入期限仍可能失效。
+        admission.check(trace)?;
         trace.outcome = Outcome::Read;
         trace.receipt_status = Some(result);
         Ok(result)
