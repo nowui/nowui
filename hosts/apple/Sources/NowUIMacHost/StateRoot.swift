@@ -33,14 +33,14 @@ final class FirstFrame {
     private weak var root: StateRoot?
     private let probe: LaunchProbe
     private let stamp: Stamp
-    private var validate: (@MainActor () -> Bool)?
+    private var validate: (@MainActor (Bool) -> Bool)?
     private var checking = false
     private var painting = false
     private var drewLabel = false
     private var drewButton = false
     private var next: Step? = .mounted
 
-    init(_ root: StateRoot, _ probe: LaunchProbe, _ stamp: Stamp, validate: @escaping @MainActor () -> Bool) {
+    init(_ root: StateRoot, _ probe: LaunchProbe, _ stamp: Stamp, validate: @escaping @MainActor (Bool) -> Bool) {
         self.root = root
         self.probe = probe
         self.stamp = stamp
@@ -53,13 +53,13 @@ final class FirstFrame {
         probe.cancel()
     }
 
-    private func current() -> Bool {
+    private func current(buttonEnabled: Bool = false) -> Bool {
         guard !checking, let validate else { cancel(); return false }
         checking = true
         defer { checking = false }
         guard let root, root.watch === self, let window = root.window,
               window.contentView === root, window.isVisible, !window.isMiniaturized,
-              validate(), self.validate != nil, window.isVisible, !window.isMiniaturized else {
+              validate(buttonEnabled), self.validate != nil, window.isVisible, !window.isMiniaturized else {
             cancel()
             return false
         }
@@ -95,11 +95,17 @@ final class FirstFrame {
         return Observation(probe, stamp, step, previous, revision)
     }
 
-    func accepts(_ proof: borrowing LaunchProbe.Confirmation) -> Bool {
+    func enableButton(_ proof: borrowing LaunchProbe.Confirmation) -> Bool {
         guard proof.belongs(to: probe, stamp: stamp), next == nil, !painting, current() else { return false }
         defer { cancel() }
-        // 授权回调可能同步撤下原根，须在返回后再次核实。
-        return proof.authorized() && current()
+        // 授权与控件更新都可能同步撤下原根。复核完之前，点击入口仍被观察票阻断。
+        guard proof.authorized(), current(), let root else { return false }
+        root.button.isEnabled = true
+        guard current(buttonEnabled: true) else {
+            root.button.isEnabled = false
+            return false
+        }
+        return true
     }
 
     fileprivate func drawn(_ view: NSView, _ dirty: NSRect) {

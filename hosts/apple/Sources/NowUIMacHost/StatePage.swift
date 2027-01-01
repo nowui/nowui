@@ -62,7 +62,7 @@ final class StatePage: NSObject {
 
     func finishLaunch(_ proof: consuming LaunchProbe.Confirmation) throws {
         guard let watch = firstFrame, !rendering, handle != nil,
-              watch.accepts(proof), firstFrame === watch else { throw TextFailure.unavailable }
+              watch.enableButton(proof), firstFrame === watch else { throw TextFailure.unavailable }
         root?.watch = nil
         firstFrame = nil
     }
@@ -100,7 +100,7 @@ final class StatePage: NSObject {
             windowGeneration: frame.target.generation, display: frame.display, mount: frame.mount,
             environment: frame.environment, revision: frame.revision)
         let bytes = Array(data.prefix(Int(frame.title.offset + frame.title.length)))
-        let watch = FirstFrame(candidate, probe, stamp) { [weak self, weak candidate, weak window] in
+        let watch = FirstFrame(candidate, probe, stamp) { [weak self, weak candidate, weak window] enabled in
             guard let self, !rendering, let candidate, let window,
                   handle != nil, (try? environmentID()) == stamp.environment,
                   root === candidate, self.window === window,
@@ -111,7 +111,7 @@ final class StatePage: NSObject {
                   last.mount == stamp.mount, last.revision == stamp.revision else { return false }
             do {
                 try candidate.confirm(last, data: bytes)
-                try checkButton(candidate.button, enabled: true)
+                try checkButton(candidate.button, enabled: enabled)
                 return true
             } catch { return false }
         }
@@ -184,10 +184,12 @@ final class StatePage: NSObject {
             if !click {
                 root?.suspend()
                 root = candidate
-                candidate.button.isEnabled = true
+                // 探测中途重测会取消观察，不能借换根恢复动作。
+                let enabled = probe == nil && firstFrame == nil
+                candidate.button.isEnabled = enabled
                 try verify(candidate)
                 try candidate.confirm(frame, data: data)
-                try checkButton(candidate.button, enabled: true)
+                try checkButton(candidate.button, enabled: enabled)
                 if let probe {
                     observe(candidate, probe, frame, data)
                 }

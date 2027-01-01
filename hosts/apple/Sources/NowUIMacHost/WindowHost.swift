@@ -95,6 +95,9 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     func finishLaunch(_ proof: consuming LaunchProbe.Confirmation) throws {
         guard !closed, !mounting, !cancelled, let state else { throw TextFailure.unavailable }
         try state.finishLaunch(proof)
+        // 只有原页确已开放，后续展示才按各自的安装资格重新挂载。
+        guard !closed, !cancelled, self.state === state else { throw TextFailure.unavailable }
+        launchProbe = nil
     }
 
     /// 由应用显式展示本窗，构造和挂载页面不会改变桌面焦点。
