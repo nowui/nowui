@@ -8,14 +8,6 @@ const EVENT: u8 = 17;
 const UPDATE: u8 = 18;
 const VALUE: u8 = 19;
 
-fn charge(remaining: &mut usize, value: &str) -> std::result::Result<(), E> {
-    *remaining = remaining.checked_sub(value.len()).ok_or(E::Budget)?;
-    if value.contains('\0') {
-        return Err(E::Encoding);
-    }
-    Ok(())
-}
-
 impl<'a> Writer<'a> {
     pub(super) fn state(&mut self, s: &'a State) -> Result<()> {
         let mut remaining = MAX.text_bytes;

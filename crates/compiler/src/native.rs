@@ -455,6 +455,7 @@ impl Bundle<'_> {
                 expanded: true,
                 state: true,
                 list: true,
+                image: true,
             },
             limits: codec::MAX,
         };
