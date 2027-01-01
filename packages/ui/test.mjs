@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url"
 
 const tsc = fileURLToPath(new URL("./bin/tsc", import.meta.resolve("typescript/package.json")))
 if (basename(process.cwd()) === "web") {
+  await import("../web/dialog.test.mjs")
   await import("../web/initial-read.test.mjs")
   await import("../web/table.test.mjs")
 }

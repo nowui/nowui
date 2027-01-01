@@ -1,0 +1,108 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { webDialogWindow } from "./dialog.mjs"
+
+// 复现浏览器 close() 同步回焦、close 事件另行到达的顺序。
+function fixture() {
+  const focused = []
+  const document = { body: {} }
+  class Button extends EventTarget {
+    ownerDocument = document
+    isConnected = true
+    disabled = false
+    focus() {
+      if (this.isConnected && !this.disabled) {
+        document.activeElement = this
+        focused.push(this)
+      }
+    }
+    click() { this.dispatchEvent(new Event("click", { cancelable: true })) }
+  }
+  class Box extends EventTarget {
+    ownerDocument = document
+    isConnected = true
+    open = false
+    contains(button) { return button === confirm || button === cancel }
+    showModal() {
+      this.open = true
+      this.origin = document.activeElement
+      document.activeElement = cancel
+    }
+    close() {
+      this.open = false
+      if (this.contains(document.activeElement)) document.activeElement = document.body
+      this.origin.focus()
+    }
+  }
+  document.defaultView = { HTMLButtonElement: Button, HTMLDialogElement: Box }
+  const box = new Box(), confirm = new Button(), cancel = new Button()
+  const trigger = new Button()
+  document.activeElement = trigger
+  const window = webDialogWindow(document, button => document.current === button)
+  document.current = trigger
+  return { window, document, trigger, focused, box, confirm, cancel, Button }
+}
+
+test("原生取消只走取消，实际关闭前不重复决定，重开不受旧关闭影响", async () => {
+  const { window, trigger, focused, box, confirm, cancel } = fixture()
+  const actions = []
+  const nodes = { box, confirm, cancel }
+  const props = { open: true, onConfirm: () => actions.push("yes"), onCancel: () => actions.push("no") }
+  const first = window.open(trigger, nodes, props)
+  const escape = () => assert(!box.dispatchEvent(new Event("cancel", { cancelable: true })))
+  escape()
+  first.update(props)
+  confirm.click()
+  cancel.click()
+  assert(box.open)
+  assert.deepEqual(actions, ["no"])
+  assert.deepEqual(focused, [])
+  assert.equal(await first.update({ open: false }), "trigger")
+  assert.deepEqual(focused, [trigger])
+
+  const next = window.open(trigger, { box, confirm }, { open: true, onConfirm: assert.fail })
+  first.update({ open: false })
+  box.dispatchEvent(new Event("close"))
+  escape()
+  assert(box.open)
+  next.update({ open: true, onConfirm: props.onConfirm })
+  confirm.click()
+  confirm.click()
+  assert.deepEqual(actions, ["no", "yes"])
+  assert.equal(await next.update({ open: false }), "trigger")
+})
+
+test("换绑或关停先阻断原生回焦，旧操作不转交新入口", async () => {
+  for (const stop of [false, true]) {
+    const { window, document, trigger, focused, box, cancel, Button } = fixture()
+    const old = window.open(trigger, { box, cancel }, { open: true, onCancel: assert.fail })
+    const other = new Button()
+    if (stop) window.stop()
+    else {
+      document.current = other
+      assert.equal(await old.update({ open: false }), "stale")
+    }
+    cancel.click()
+    assert(!box.open)
+    assert(trigger.disabled)
+    assert(!other.disabled)
+    assert.deepEqual(focused, [])
+  }
+})
+
+test("主动转焦后不抢回焦点，原按钮仍可独立激活", async () => {
+  const { window, document, trigger, focused, box, cancel, Button } = fixture()
+  let clicks = 0
+  trigger.addEventListener("click", () => { clicks++ })
+  const view = window.open(trigger, { box, cancel }, { open: true, onCancel: assert.fail })
+  const other = new Button()
+  other.focus()
+  window.focusChanged()
+  assert.equal(await view.update({ open: false }), "stale")
+  assert.deepEqual(focused, [other])
+  assert(!trigger.disabled)
+  assert.equal(document.activeElement, other)
+  assert.equal(clicks, 0)
+  trigger.click()
+  assert.equal(clicks, 1)
+})
