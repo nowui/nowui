@@ -42,6 +42,7 @@ async function checkSetup(project: Project, property: ts.ObjectLiteralElementLik
   check(fn && sourcePaths.has(fn.getSourceFile()) && (ts.isMethodDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) ||
     ts.isFunctionDeclaration(fn)) && fn.body && !fn.asteriskToken &&
     !fn.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword), property, "setup 必须是可定位的同步函数")
+  const render: ts.Node[] = []
   const hooks: PageSite["hooks"][number][] = []
   function collect(node: ts.Node) {
     if (ts.isFunctionLike(node)) return
@@ -57,6 +58,7 @@ async function checkSetup(project: Project, property: ts.ObjectLiteralElementLik
     for (const item of value.properties) {
       if (!("name" in item) || !item.name || !(ts.isIdentifier(item.name) || ts.isStringLiteral(item.name))) continue
       const name = item.name.text
+      if (name === "render") render.push(item)
       if (name === "onLoad" || name === "onShow" || name === "onHide" || name === "onDispose") {
         hooks.push({ name, span: location(item) })
       }
@@ -64,7 +66,7 @@ async function checkSetup(project: Project, property: ts.ObjectLiteralElementLik
   }
   if (ts.isBlock(fn.body)) collect(fn.body)
   else result(fn.body)
-  return { fn, hooks }
+  return { fn, hooks, render }
 }
 
 function checkRoute(route: ts.Expression) {
@@ -106,10 +108,10 @@ async function checkPage(project: Project, call: ts.CallExpression) {
     }
   }
   check(setup, options, "请声明 setup")
-  const { fn, hooks } = await checkSetup(project, setup)
+  const { fn, hooks, render } = await checkSetup(project, setup)
   const site: PageSite = { declaration: location(declaration.name), span: location(call),
     setupSpan: location(fn), hooks, ...(route && { route: route.site }) }
-  return { declaration, route, fn, site }
+  return { declaration, route, fn, site, render }
 }
 
 export async function checkClientCalls(project: Project, sdk: string, files: Iterable<ts.SourceFile>) {
@@ -119,6 +121,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const references = new Map<Binding, ts.Node[]>()
   const translations: ts.CallExpression[] = []
   const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
+  const renders: ts.Node[] = []
   const pageSites: PageSite[] = []
   const owners = new Map<ts.Node, PageSite | undefined>()
   const stateCalls: ts.CallExpression[] = []
@@ -181,7 +184,8 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
           translations.push(call)
           continue
         }
-        const { declaration, route, fn, site } = await checkPage(project, call)
+        const { declaration, route, fn, site, render } = await checkPage(project, call)
+        renders.push(...render)
         pageSites.push(site)
         owners.set(fn, owners.has(fn) ? undefined : site)
         if (!route) continue
@@ -202,6 +206,6 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
       if (next) aliases.add(next)
     }
   }
-  const navigations = await checkNavigations(project, navigation, references, owners, pages)
-  return { pages, pageSites, navigations, stateCalls, owners, translations, escaped, indirect }
+  const { navigations, calls } = await checkNavigations(project, navigation, references, owners, pages)
+  return { pages, pageSites, navigations, calls, renders, stateCalls, owners, translations, escaped, indirect }
 }
