@@ -18,6 +18,8 @@ mod grouped;
 mod input;
 mod key_evidence;
 mod keys;
+#[cfg(feature = "migration")]
+mod migration;
 mod output;
 mod protection;
 mod read;
@@ -29,6 +31,8 @@ pub use access::Grant;
 pub use collection::CollectionVersion;
 pub use db::Database;
 pub use delete_lock::DeleteLockApproval;
+#[cfg(feature = "migration")]
+pub use migration::MigrationOwner;
 pub use protection::Report;
 use std::sync::Arc;
 use tokio::sync::RwLock;

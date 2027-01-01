@@ -68,21 +68,29 @@ impl Target {
         self.accept(row.try_get(0)?, row.try_get(1)?)
     }
 
-    // 先由普通连接独立核准写库。所有者只复算同一普通角色的目标摘要，
-    // 不能作为普通连接通过 verify，也不能接管已存在的部署。
+    // 初始化仍要求真正空的命名空间。迁移只复用所有权检查，另核受锁的部署。
     pub(super) async fn verify_owner(
         &self,
         client: &tokio_postgres::Client,
         owner: &str,
     ) -> Result<()> {
-        let observed = self.observed.get().ok_or(Error::Protection)?;
+        self.verify_owner_target(client, owner, true).await
+    }
+
+    pub(super) async fn verify_owner_target(
+        &self,
+        client: &tokio_postgres::Client,
+        owner: &str,
+        require_empty: bool,
+    ) -> Result<()> {
+        let observed = self.observed()?;
         let row = client
             .query_one(
                 include_str!("environment.sql"),
                 &[&self.schema, &self.name, &self.user],
             )
             .await?;
-        let empty = client
+        let allowed = client
             .query_opt(
                 "SELECT FROM pg_catalog.pg_namespace n
              WHERE n.nspname = $1 AND current_schema() = n.nspname
@@ -90,19 +98,22 @@ impl Target {
                AND current_user = session_user
                AND n.nspowner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
                AND pg_my_temp_schema() = 0
+               AND EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolname = $2
+                   AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolreplication))
                AND NOT has_schema_privilege($2::name, n.oid, 'CREATE')
                AND NOT pg_has_role($2::name, n.nspowner, 'MEMBER')
                AND NOT EXISTS (SELECT FROM aclexplode(n.nspacl) a
                    WHERE a.grantee <> n.nspowner AND a.privilege_type = 'CREATE')
-               AND NOT EXISTS (SELECT FROM pg_catalog.pg_depend
-                   WHERE refclassid = 'pg_namespace'::regclass AND refobjid = n.oid)
-               AND NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE relnamespace = n.oid)
-               AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc WHERE pronamespace = n.oid)
-               AND NOT EXISTS (SELECT FROM pg_catalog.pg_type WHERE typnamespace = n.oid)",
-                &[&self.schema, &self.user, &self.name, &owner],
+               AND (NOT $5::boolean OR (
+                   NOT EXISTS (SELECT FROM pg_catalog.pg_depend
+                       WHERE refclassid = 'pg_namespace'::regclass AND refobjid = n.oid)
+                   AND NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE relnamespace = n.oid)
+                   AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc WHERE pronamespace = n.oid)
+                   AND NOT EXISTS (SELECT FROM pg_catalog.pg_type WHERE typnamespace = n.oid)))",
+                &[&self.schema, &self.user, &self.name, &owner, &require_empty],
             )
             .await?;
-        if row.try_get::<_, &str>(0)? != observed || empty.is_none() {
+        if self.changed() || row.try_get::<_, &str>(0)? != observed || allowed.is_none() {
             return Err(Error::Protection);
         }
         Ok(())
@@ -134,7 +145,7 @@ impl Database {
         Ok(config)
     }
 
-    // 只有空 schema 初始化可传独立所有者连接，绝不进入服务连接池。
+    // 独立所有者连接绝不进入服务连接池。
     pub(super) async fn owner(&self, target: &Target) -> Result<tokio_postgres::Client> {
         if !self.owner_for(target) {
             return Err(Error::Plan);
