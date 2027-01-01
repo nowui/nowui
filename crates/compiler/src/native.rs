@@ -1,0 +1,259 @@
+//! 只从同次已核的双端计划生成页块。原位映射借用该计划，宿主能力另核。
+use crate::client::CheckedPlan;
+use nowui_client::native::{self as codec, Failure, Reason, Target};
+use nowui_ir::{SourceSpan, client::*};
+
+#[derive(Debug)]
+pub struct Bundle<'a> {
+    build_id: &'a str,
+    origin: &'a Origin,
+    target: Target,
+    pages: Vec<Page<'a>>,
+}
+
+impl<'a> Bundle<'a> {
+    pub fn build_id(&self) -> &'a str {
+        self.build_id
+    }
+    pub fn origin(&self) -> &'a Origin {
+        self.origin
+    }
+    pub fn target(&self) -> Target {
+        self.target
+    }
+    pub fn pages(&self) -> &[Page<'a>] {
+        &self.pages
+    }
+}
+
+#[derive(Debug)]
+pub struct Page<'a> {
+    route: &'a str,
+    bytes: Vec<u8>,
+    references: Vec<u32>,
+    sources: Vec<Source<'a>>,
+}
+
+impl<'a> Page<'a> {
+    pub fn route(&self) -> &'a str {
+        self.route
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn references(&self) -> &[u32] {
+        &self.references
+    }
+    /// 与 references 一一对应，按页内指令顺序保留全部设置，包括被覆盖项。
+    pub fn sources(&self) -> &[Source<'a>] {
+        &self.sources
+    }
+    pub fn block(&self) -> codec::Block<'_> {
+        codec::Block {
+            bytes: self.bytes(),
+            references: self.references(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Source<'a> {
+    Page(&'a PageSite),
+    Content(&'a Content),
+    Text(&'a Text),
+    Button(&'a Button),
+    Setting {
+        property: &'a Property,
+        spread: Option<&'a Attribute>,
+    },
+    Navigation(&'a Navigation),
+    Argument(&'a Argument),
+    Read(&'a TextReference),
+    Parameter(&'a Parameter),
+}
+
+impl<'a> Source<'a> {
+    pub fn span(&self) -> &'a SourceSpan {
+        match self {
+            Self::Page(p) => &p.declaration,
+            Self::Content(c) => &c.tag_span,
+            Self::Text(t) => &t.value_span,
+            Self::Button(b) => &b.tag_span,
+            Self::Setting { property, .. } => &property.name_span,
+            Self::Navigation(n) => &n.span,
+            Self::Argument(a) => &a.span,
+            Self::Read(r) => &r.expression_span,
+            Self::Parameter(p) => &p.span,
+        }
+    }
+}
+
+pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure> {
+    use Target::*;
+    let (build_id, origin, first, second) = match (plan.plan(), target) {
+        (
+            Plan::WebDocument {
+                build_id,
+                origin,
+                document,
+                destination,
+            },
+            MacOs | Windows | Linux,
+        ) => {
+            fn view(d: &Document) -> (&str, &PageSite, &Content) {
+                (&d.address, &d.page, &d.body)
+            }
+            (
+                build_id,
+                origin,
+                view(document),
+                destination.as_deref().map(view),
+            )
+        }
+        (
+            Plan::AppNavigation {
+                build_id,
+                origin,
+                root,
+                push_target,
+            },
+            Ios | Android | HarmonyOs,
+        ) => {
+            fn view(s: &Screen) -> (&str, &PageSite, &Content) {
+                (&s.route, &s.page, &s.content)
+            }
+            (
+                build_id,
+                origin,
+                view(root),
+                push_target.as_deref().map(view),
+            )
+        }
+        _ => {
+            return Err(Failure {
+                page: 0,
+                reference: None,
+                reason: Reason::Target,
+            });
+        }
+    };
+    let mut pages = Vec::new();
+    let mut next = 1;
+    for (page, (route, site, content)) in std::iter::once(first).chain(second).enumerate() {
+        let mut sources = Vec::new();
+        let start = next;
+        let mut assign = |source| {
+            sources.push(source);
+            let id = next;
+            next += 1;
+            id
+        };
+        let id = assign(Source::Page(site));
+        let root = assign(Source::Content(content));
+        let body = if let Some(button) = &content.button {
+            codec::Body::Button(lower_button(button, &mut assign))
+        } else if let (Some(read), Some(param)) = (&content.reference, &site.parameter) {
+            codec::Body::Parameter {
+                reference: assign(Source::Read(read)),
+                parameter: assign(Source::Parameter(param)),
+                name: param.name.clone(),
+            }
+        } else {
+            if content.texts.len() > codec::MAX.nodes - 2 {
+                return Err(Failure {
+                    page,
+                    reference: Some(root),
+                    reason: Reason::Budget,
+                });
+            }
+            codec::Body::Texts(
+                content
+                    .texts
+                    .iter()
+                    .map(|text| codec::Text {
+                        reference: assign(Source::Text(text)),
+                        value: text.value.clone(),
+                    })
+                    .collect(),
+            )
+        };
+        let bytes = codec::encode(&codec::Page {
+            page: id,
+            content: root,
+            body,
+        })
+        .map_err(|e| Failure { page, ..e })?;
+        pages.push(Page {
+            route,
+            bytes,
+            references: (start..next).collect(),
+            sources,
+        });
+    }
+    Ok(Bundle {
+        build_id,
+        origin,
+        target,
+        pages,
+    })
+}
+
+fn lower_button<'a>(
+    button: &'a Button,
+    assign: &mut impl FnMut(Source<'a>) -> u32,
+) -> codec::Button {
+    let reference = assign(Source::Button(button));
+    let mut options = Vec::new();
+    let (mut disabled, mut loading) = (false, false);
+    if let Some(named) = &button.named {
+        for attr in &named.attributes {
+            let (spread, items) = match attr {
+                Attribute::Spread { properties, .. } => (Some(attr), properties.as_slice()),
+                Attribute::Property(_) => (None, std::slice::from_ref(attr)),
+            };
+            for item in items {
+                let Attribute::Property(p) = item else {
+                    unreachable!("已核单层属性展开")
+                };
+                let AttributeValue::Boolean(value) = p.value else {
+                    continue;
+                }; // onClick 由导航指令承接
+                let property = match p.name.as_str() {
+                    "disabled" => {
+                        disabled = value;
+                        codec::Property::Disabled
+                    }
+                    "loading" => {
+                        loading = value;
+                        codec::Property::Loading
+                    }
+                    _ => unreachable!("已核按钮属性"),
+                };
+                options.push(codec::Setting {
+                    reference: assign(Source::Setting {
+                        property: p,
+                        spread,
+                    }),
+                    property,
+                    value,
+                });
+            }
+        }
+    }
+    let nav = &button.navigation;
+    let navigation = assign(Source::Navigation(nav));
+    let argument = assign(Source::Argument(&nav.parameter));
+    // 已核双页形状中，参数之后紧接目标页。跨页引用不另分配编号。
+    codec::Button {
+        reference,
+        value: button.value.clone(),
+        options,
+        disabled,
+        loading,
+        navigation,
+        target: argument + 1,
+        argument,
+        name: nav.parameter.name.clone(),
+        argument_value: nav.parameter.value.clone(),
+    }
+}

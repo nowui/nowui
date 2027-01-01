@@ -15,6 +15,7 @@ pub mod evolution;
 mod grouped;
 mod input;
 mod model;
+pub mod native;
 mod predicate;
 mod query;
 mod service;
