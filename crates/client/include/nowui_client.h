@@ -163,6 +163,21 @@ uint32_t nowui_list_index(const NowuiInstallation *, uint32_t size,
     const uint8_t *page, uint32_t page_length,
     NowuiListRow *rows, uint32_t row_size, uint32_t capacity, uint32_t *count);
 
+/* iOS 固定索引专用。同步借用本次原件，调用方在挂载及使用前重核安装。
+ * 两个 size 分别为段和行结构的 sizeof，容量按项计，均可用 NOWUI_MAX_LABELS。
+ * 先核整页与两组容量，成功后按声明顺序输出。所有字符串均为原页的 UTF-8 字节范围。
+ * value 在本索引内唯一，行键仅在直属列表内唯一，均按原字节比较。label 为段标题。
+ * first_row 从 0 开始。空段保留标题。row_capacity 为 0 时 rows 可为空指针。 */
+typedef struct {
+    uint32_t reference, list_reference, value_offset, value_length;
+    uint32_t label_offset, label_length, first_row, row_count;
+} NowuiIndexSection;
+uint32_t nowui_index_list(const NowuiInstallation *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length,
+    NowuiIndexSection *sections, uint32_t section_size, uint32_t section_capacity, uint32_t *section_count,
+    NowuiListRow *rows, uint32_t row_size, uint32_t row_capacity, uint32_t *row_count);
+
 /* macOS 单个输入框与正文回显。仅原窗生产端创建线程同步调用。
  * state 为两处读取共用的状态，read 属于输入框，echo 属于正文。
  * initial 与 label 的字节区间指向本次不可变 page，初值可空，名称必须有内容。
