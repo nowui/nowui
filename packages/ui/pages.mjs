@@ -1,6 +1,8 @@
+import { navigationSlot } from "./navigation.mjs"
+
 // 每个窗口的展示位置独立持有。实例由实际挂载创建，不以路由名或业务键索引。
 // 宿主只在展示事实改变时切换。预取、临时遮挡和取消手势不提交切换。
-export function pageWindow(report) {
+export function pageWindow(report, navigation) {
   const pages = new Map()
   let current = Object.freeze({})
   const owner = new AbortController()
@@ -89,6 +91,7 @@ export function pageWindow(report) {
   return Object.freeze({
     mount, commit, show, rebind, dispose,
     current: () => current,
+    beginNavigation: navigationSlot(() => current, show, navigation),
     stop() {
       if (owner.signal.aborted) return
       owner.abort()
