@@ -50,9 +50,9 @@ function backfill(raw: NonNullable<MigrationEvidence["batch"]>, copy: unknown, s
     throw new Error("回填批量上限须为 1 至 100 且与发布一致")
   }
   const target = site.target
-  const sourceId = text(binding.sourceFieldId)
-  const source = site.fields.get(sourceId)
-  const previous = site.previousFields.get(sourceId)
+  const sourceFieldId = text(binding.sourceFieldId)
+  const source = site.fields.get(sourceFieldId)
+  const previous = site.previousFields.get(sourceFieldId)
   if (!target || !source || !previous || source.id === target.id || site.previousFields.has(target.id) ||
     target.kind !== "text" || !target.nullable || target.maxLength === undefined ||
     target.maxLength < 1 || target.maxLength > 4096 ||

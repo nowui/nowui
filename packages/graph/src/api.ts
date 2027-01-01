@@ -136,10 +136,20 @@ export class ApiGraph {
     this.#assembly = assembly(data.assembly, (site, ...spans) => this.#bind(site, ...spans))
     const { application } = this.#assembly.context
     this.#bind({ role: "application", ...application }, application.span)
+    // 装配中的声明共享身份空间。未选集合仍含操作声明，重复调用只登记一次服务定义。
+    const identities = new Set<string>()
+    function register(id: string) {
+      if (!permanentId.test(id)) throw new Error("永久身份须为小写 UUIDv4")
+      if (identities.has(id)) throw new Error("不同声明不能共用永久身份")
+      identities.add(id)
+    }
+    register(application.id)
+    for (const id of this.#assembly.modules.keys()) register(id)
+    for (const id of this.#assembly.members.keys()) register(id)
     const byModule = new Map<string, Map<string, ReturnType<typeof model>>>()
     for (const [index, raw] of list(data.models).entries()) {
       const entry = model(record(raw), index)
-      if (this.#models.has(entry.origin.id)) throw new Error("模型身份重复")
+      register(entry.origin.id)
       // 模型和写点只在装入时合并一次。分页读取不能反复扫描所有操作。
       const items = [...entry.fields.values(), ...entry.keyGroups, ...entry.currencyBindings]
       this.#models.set(entry.origin.id, { ...entry, items, writeCount: 0 })
@@ -151,7 +161,7 @@ export class ApiGraph {
       models.set(entry.origin.name, entry)
       this.#bind({ role: "model", declaration: entry.origin }, entry.origin.span)
       for (const field of entry.fields.values()) {
-        if (this.#fields.has(field.id)) throw new Error("不同模型不能共用持久字段身份")
+        if (!field.system) register(field.id)
         this.#fields.set(field.id, field)
         this.#bind({ role: "field", declaration: field }, field.span)
         for (const member of entry.details.get(field.id)?.enumValues?.values() ?? []) {
@@ -192,7 +202,6 @@ export class ApiGraph {
     // 按应用选用顺序核对根操作，同组保持成员声明顺序。
     const selected = [...this.#assembly.members.values()].filter(m => m.group.selectedAt)
       .sort((a, b) => a.group.selectedAt!.start - b.group.selectedAt!.start)
-    let hasLockedService = false
     for (const raw of list(data.operations)) {
       const data = record(raw)
       const calls = serviceCalls(data.serviceCalls)
@@ -233,7 +242,6 @@ export class ApiGraph {
         const lock = entry.lock
         const service = calls[0]
         this.#assembly.checkLockProvider(op, lock, service)
-        if (service) hasLockedService = true
         const sites = this.#locks.get(lock.id) ?? []
         const prior = sites[0]?.lock
         if (prior && (prior.moduleId !== lock.moduleId || prior.name !== lock.name || prior.keyName !== lock.keyName ||
@@ -439,21 +447,17 @@ export class ApiGraph {
       }
     }
     if (selected.length !== this.#operations.size) throw new Error("已选用的操作缺少执行计划")
-    const declared = (id: string) => id === application.id || this.#assembly.modules.has(id) ||
-      this.#assembly.members.has(id) || this.#models.has(id) || this.#fields.has(id)
-    if (hasLockedService) {
-      const names = new Set<string>()
-      for (const [id, sites] of this.#assembly.callers) {
-        if (!permanentId.test(id) || declared(id)) throw new Error("Service 须具有独立的永久身份")
-        const { moduleId, name } = sites[0]!.service
-        const qualified = moduleId + "\0" + name
-        if (names.has(qualified)) throw new Error("同一模块的同名服务不能指向不同身份")
-        names.add(qualified)
-      }
+    const serviceNames = new Set<string>()
+    for (const [id, sites] of this.#assembly.callers) {
+      register(id)
+      const { moduleId, name } = sites[0]!.service
+      const qualified = moduleId + "\0" + name
+      if (serviceNames.has(qualified)) throw new Error("同一模块的同名服务不能指向不同身份")
+      serviceNames.add(qualified)
     }
     const lockNames = new Set<string>()
     for (const [id, sites] of this.#locks) {
-      if (declared(id) || this.#assembly.callers.has(id)) throw new Error("锁与其他声明不能共用永久身份")
+      register(id)
       const { moduleId, name } = sites[0]!.lock
       const qualified = moduleId + "\0" + name
       if (lockNames.has(qualified)) throw new Error("同一模块的同名锁不能指向不同身份")
