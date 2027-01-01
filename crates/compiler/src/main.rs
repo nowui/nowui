@@ -1,4 +1,7 @@
-use nowui_compiler::{Failure, diagnostic::Kind};
+use nowui_compiler::{
+    Failure,
+    diagnostic::{Kind, json_error},
+};
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -49,7 +52,7 @@ fn read_plan(path: &OsStr) -> Result<nowui_ir::ApiPlan, Failure> {
 
 fn read_scope(path: &OsStr) -> Result<nowui_compiler::candidate::Scope, Failure> {
     serde_json::from_slice(&read_file(path)?)
-        .map_err(|e| Failure::configuration(format!("批准范围无效：{e}")))
+        .map_err(|e| Failure::configuration(json_error("批准范围", e)))
 }
 
 fn write(value: &impl serde::Serialize) -> Result<(), Failure> {
@@ -84,7 +87,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
             [_, _, _] => nowui_compiler::evolution::Evidence::default(),
             [_, _, _, flag, file] if flag == "--evidence" => {
                 serde_json::from_slice(&read_file(file)?)
-                    .map_err(|e| Failure::configuration(format!("迁移核对资料无效：{e}")))?
+                    .map_err(|e| Failure::configuration(json_error("迁移核对资料", e)))?
             }
             _ => {
                 return Err(Failure::configuration(

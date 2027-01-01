@@ -228,7 +228,8 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, Failure> {
 }
 
 fn parse_plan(bytes: &[u8]) -> std::result::Result<(ApiPlan, HashSet<String>), String> {
-    let mut plan: ApiPlan = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let mut plan: ApiPlan =
+        serde_json::from_slice(bytes).map_err(|e| diagnostic::json_error("计划", e))?;
     plan.verify_build_id()?;
     let ids = model::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     command_result::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;

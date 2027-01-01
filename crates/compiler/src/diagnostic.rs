@@ -2,6 +2,37 @@ use nowui_ir::SourceSpan;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
+/// 反序列化失败时尚不能按计划判断保护用途。只交付位置和固定的结构错误。
+pub fn json_error(document: &str, error: serde_json::Error) -> String {
+    let position = format!(
+        "{document}无效，第 {} 行第 {} 列",
+        error.line(),
+        error.column()
+    );
+    if !error.is_data() {
+        return format!("{position}，请检查 JSON 语法和完整性");
+    }
+    // 缺失字段由声明类型提供。未知字段、枚举值和类型错误原文均可能来自输入。
+    let message = error.to_string();
+    if let Some((name, _)) = message
+        .strip_prefix("missing field `")
+        .and_then(|s| s.split_once('`'))
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return format!("{position}，缺少必填项（missing field `{name}`）");
+    }
+    if let Some(kind) = message.strip_prefix("invalid type: ")
+        && let Some(kind) = kind.split_ascii_whitespace().next()
+        && matches!(
+            kind,
+            "boolean" | "integer" | "string" | "map" | "sequence" | "null"
+        )
+    {
+        return format!("{position}，此处不接受 {kind} 类型");
+    }
+    format!("{position}，请核对同版字段、类型及允许的取值")
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
@@ -155,6 +186,20 @@ impl Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_documents_do_not_print_supplied_keys_or_values() {
+        for input in [
+            r#""SYNTHETIC""#,
+            r#"{"SYNTHETIC":"x"}"#,
+            r#"{"file":"x","start":"SYNTHETIC"}"#,
+        ] {
+            let error = serde_json::from_str::<SourceSpan>(input).unwrap_err();
+            let summary = json_error("位置", error);
+            assert!(summary.contains("第 1 行"));
+            assert!(!summary.contains("SYNTHETIC"));
+        }
+    }
 
     #[test]
     fn protected_diagnostics_retain_static_reasons_and_nested_locations() {
