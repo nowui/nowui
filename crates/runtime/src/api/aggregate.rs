@@ -5,7 +5,7 @@ use tokio_postgres::{Row, types::Type};
 use uuid::Uuid;
 
 use super::{
-    Api, Error, Grant, Outcome, Result, Trace,
+    Api, Error, Grant, Result, Trace,
     access::allow,
     admission::Admission,
     db::{Bindings, BoundSql},
@@ -132,25 +132,6 @@ impl Api {
         })
     }
 
-    async fn aggregate_rows(
-        &self,
-        query: BoundSql,
-        admission: &Admission,
-        trace: &mut Trace,
-    ) -> Result<Vec<Row>> {
-        let mut conn = admission.acquire(&self.pool, trace).await?;
-        trace.outcome = Outcome::Failed;
-        trace.record(query.statement);
-        trace.driver_call_count += 1;
-        let rows = conn
-            .client()
-            .query_typed(&query.sql, &query.args.params())
-            .await?;
-        trace.rows(rows.len());
-        conn.release();
-        Ok(rows)
-    }
-
     pub(super) async fn total(
         &self,
         q: &TotalQuery,
@@ -160,7 +141,7 @@ impl Api {
         trace: &mut Trace,
     ) -> Result<Value> {
         let query = self.total_sql(q, grant, raw)?;
-        let rows = self.aggregate_rows(query, admission, trace).await?;
+        let rows = self.read_rows(query, admission, trace).await?;
         let [row] = rows.as_slice() else {
             return Err(Error::Database);
         };
@@ -181,7 +162,7 @@ impl Api {
         trace: &mut Trace,
     ) -> Result<Value> {
         let (query, fields) = self.aggregate_sql(q, grant, raw)?;
-        let rows = self.aggregate_rows(query, admission, trace).await?;
+        let rows = self.read_rows(query, admission, trace).await?;
         if rows.len() > q.limit as usize {
             return Err(Error::Database);
         }

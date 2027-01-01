@@ -347,6 +347,9 @@ impl Api {
             .operations
             .iter()
             .filter(|op| match &op.action {
+                Action::CollectionQuery(q) => {
+                    blocked.contains(&q.key.field.model) || blocked.contains(&q.version.field.model)
+                }
                 Action::BoundedQuery(q) => blocked.contains(&q.model),
                 Action::AggregateQuery(q) => blocked.contains(&q.model),
                 Action::TotalQuery(q) => blocked.contains(&q.model),
@@ -398,6 +401,13 @@ impl Api {
             }
             if !evidence.existing_scopes_validated {
                 blocked_operations.extend(scope.operation_ids.iter().cloned());
+                blocked_operations.extend(
+                    self.plan
+                        .operations
+                        .iter()
+                        .filter(|op| matches!(op.action, Action::CollectionQuery(_)))
+                        .map(|op| op.id.clone()),
+                );
             }
             collection_version = Some(evidence);
         }

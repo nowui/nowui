@@ -15,7 +15,7 @@ const FUNCTION: &str = "__nowui_advance_collection";
 #[serde(rename_all = "camelCase")]
 pub(super) struct Scope {
     #[serde(flatten)]
-    role: CollectionVersion,
+    pub role: CollectionVersion,
     pub operation_ids: Vec<String>,
 }
 

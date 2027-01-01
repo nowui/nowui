@@ -523,7 +523,7 @@ fn validate_system_fields(table: &Model) -> Result<()> {
     Ok(())
 }
 
-pub fn validate(plan: &ApiPlan) -> Result<()> {
+pub fn validate(plan: &ApiPlan, collection: Option<&super::CollectionVersion>) -> Result<()> {
     let mut operations = HashSet::new();
     let mut selected = HashMap::new();
     for group in plan
@@ -612,6 +612,14 @@ pub fn validate(plan: &ApiPlan) -> Result<()> {
             return Err(Error::Plan);
         }
         match &op.action {
+            Action::CollectionQuery(_) => {
+                let query = plan.collection_relation(op).map_err(|_| Error::Plan)?;
+                let protected = collection.ok_or(Error::Plan)?.relation(plan)?;
+                // 字段永久身份已在整个计划中核过唯一性，须命中同一实际关系。
+                if query.foreign.id != protected.foreign.id {
+                    return Err(Error::Plan);
+                }
+            }
             Action::AggregateQuery(q) => validate_aggregate(plan, op, q)?,
             Action::TotalQuery(q) => validate_total(plan, op, q)?,
             Action::BoundedQuery(q) => validate_bound(plan, op, q)?,
