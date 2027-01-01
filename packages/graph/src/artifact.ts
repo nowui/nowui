@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
-import { count, exactNumber, list, location, record } from "./evidence.js"
+import { count, exactNumber, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 
 export type SourceBasis = {
@@ -27,15 +27,47 @@ export function read(bytes: Uint8Array) {
   return data
 }
 
+// 受信宿主仅在原批准与实际安装代次仍有效时返回同一份基准。重授须重新绑定。
+export function bindArtifact<B extends { signal: AbortSignal }, A extends unknown[], R>(current: () => B | undefined,
+  inspect: (basis: Omit<B, "signal">, signal: AbortSignal, ...args: A) => R) {
+  try {
+    const original = current()
+    if (!original || !(original.signal instanceof AbortSignal) || original.signal.aborted) return
+    const { signal, ...snapshot } = original
+    const basis = structuredClone(snapshot)
+    let valid = true
+    const active = () => {
+      if (!valid || signal.aborted || current() !== original) return false
+      const { signal: live, ...now } = original
+      return live === signal && isDeepStrictEqual(now, basis) && !signal.aborted
+    }
+    return (...args: A) => {
+      try {
+        if (active()) {
+          const result = inspect(basis, signal, ...args)
+          if (active()) return result
+        }
+      } catch {
+        // 旧件、缺证及宿主异常均不得返回部分映射或错误原文。
+      }
+      valid = false
+    }
+  } catch {
+    return
+  }
+}
+
 // 宿主独立确认同一次编写修订和源码清单。编写修订与前端原件摘要是两种身份。
 export function clientArtifact(graph: SourceGraph, basis: SourceBasis, web: boolean,
   files: { plan: Uint8Array; sourceMap: Uint8Array }) {
   check(hash(files.sourceMap) === basis.sourceMapSha256)
   const artifact = clientPlan(graph, basis, web, files.plan)
-  // 首显查询须另核宿主与安装资格，不能走普通生成物或原生页块入口。
+  // 首显查询和只读列表另核宿主，不走普通生成物或原生页块入口。
   const { plan } = artifact
   for (const page of web ? [plan.document, plan.destination] : [plan.root, plan.pushTarget]) {
-    if (page !== undefined) check(record(web ? record(page).body : record(page).content).show === undefined)
+    if (page === undefined) continue
+    const body = record(web ? record(page).body : record(page).content)
+    check(body.show === undefined && body.list === undefined)
   }
   return { ...artifact, map: read(files.sourceMap) }
 }
@@ -68,7 +100,30 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
     const defs = bindings(declaration.span).filter(b => b.kind === "declaration")
     if (defs.length === 1 && defs[0]?.kind === "declaration" && defs[0].declaration.id === declaration.id) return declaration
   }
-  return { plan, origin, bindings, checkSpan, target }
+  function component(raw: Record<string, unknown>, name: string) {
+    const tag = location(raw.tagSpan)
+    const hit = bindings(tag).find(b => b.kind === "clientComponent" && b.component.name === name &&
+      b.component.origin.kind === "sdk" && isDeepStrictEqual(b.component.origin.importSpan, raw.importSpan) &&
+      isDeepStrictEqual(b.component.tagSpan, tag) && isDeepStrictEqual(b.component.span, raw.span))
+    check(hit?.kind === "clientComponent")
+    return hit.component
+  }
+  return { plan, origin, bindings, checkSpan, target, component }
+}
+
+// 带宿主的生成物还要逐字核前端原件，再核计划中对应的单页内容。
+export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "sourceMapSha256"> & { target: "web" | "app" },
+  files: { plan: Uint8Array; input: Uint8Array }) {
+  const web = basis.target === "web"
+  const artifact = clientPlan(graph, basis, web, files.plan)
+  const { plan, origin } = artifact
+  const root = record(web ? plan.document : plan.root)
+  const page = record(root.page), body = record(web ? root.body : root.content)
+  const { compilerVersion, revision, ...source } = origin
+  check((web || basis.target === "app") && text(compilerVersion) && hash(files.input) === revision &&
+    isDeepStrictEqual(read(files.input), { kind: "client", target: basis.target, ...source,
+      page: { ...page, path: web ? root.address : root.route, root: body } }))
+  return { ...artifact, page, body }
 }
 
 // 目标页可以直接读取形参属性，也可以解构后引用局部声明。更正引用后逐处重核。
@@ -100,9 +155,9 @@ export function parameterRead({ bindings, target }: ReturnType<typeof clientArti
 }
 
 // 状态的读取和更新必须分别指向同一次解构的两个绑定。
-export function stateRead({ plan, bindings, checkSpan, target }: ReturnType<typeof clientPlan>,
+export function stateRead({ plan, bindings, checkSpan, target, component }: ReturnType<typeof clientPlan>,
   page: Record<string, unknown>, body: Record<string, unknown>, state: Record<string, unknown>) {
-  check(!list(body.texts).length && body.layout === undefined && body.button === undefined &&
+  check(!list(body.texts).length && body.list === undefined && body.layout === undefined && body.button === undefined &&
     body.reference === undefined && page.parameter === undefined && plan.destination === undefined && plan.pushTarget === undefined)
   const label = record(state.text)
   const same = (a: SourceSpan, b: unknown) => spanKey(a) === spanKey(location(b))
@@ -129,14 +184,6 @@ export function stateRead({ plan, bindings, checkSpan, target }: ReturnType<type
       b.kind === "clientState" && b.binding && same(b.state.span, init.span) && same(b.binding, binding))
   }
 
-  function component(raw: Record<string, unknown>, name: string) {
-    const tag = location(raw.tagSpan)
-    const hit = bindings(tag).find(b => b.kind === "clientComponent" && b.component.name === name &&
-      b.component.origin.kind === "sdk" && same(b.component.origin.importSpan, raw.importSpan) &&
-      same(b.component.tagSpan, tag) && same(b.component.span, raw.span))
-    check(hit?.kind === "clientComponent")
-    return hit.component
-  }
   const parent = component(body, "Page"), display = component(label, "Text")
   const elements = parent.children.filter(c => c.kind === "element")
   check(parent.span.file === init.span.file && init.span.end <= parent.span.start &&

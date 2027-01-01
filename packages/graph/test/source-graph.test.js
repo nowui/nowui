@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createHash } from "node:crypto"
 import { locateNativeFailure } from "../dist/native.js"
+import { listGenerated } from "../dist/list-generated.js"
 import { locateGenerated } from "../dist/generated.js"
 import { showGenerated, showSources } from "../dist/show.js"
 import { SourceGraph } from "@nowui/graph"
@@ -604,6 +605,115 @@ test("列表逐项回查原行键和本层回调，引用未查全时保留已�
   assert.equal(row.scope.status, "incomplete")
   assert.equal(row.verifiedZero, false)
   assert.ok(key.bindings.some(b => b.kind === "clientList"))
+})
+
+function listFixture() {
+  const facts = clientFacts("app"), { client, revision } = facts
+  const { application, sdk, theme, entry } = client
+  const { declaration, span, setupSpan, route } = client.pages[0]
+  const at = (start, end) => ({ file: span.file, start, end })
+  const importSpan = sdk.references[1].span
+  const rows = [114, 139].map((i, n) => ({
+    span: at(i, i + 22), key: String(n), keyFieldSpan: at(i + 1, i + 3), keySpan: at(i + 5, i + 8),
+    text: "甲", textFieldSpan: at(i + 10, i + 14), textSpan: at(i + 16, i + 19),
+  }))
+  const label = { span: at(223, 246), tagSpan: at(224, 228), importSpan, expressionSpan: at(230, 238),
+    receiverSpan: at(230, 233), fieldSpan: at(234, 238) }
+  const loop = { span: at(180, 255), itemsSpan: at(193, 197), sourceSpan: at(104, 108),
+    rowKey: "id", keySpan: at(206, 210), callbackSpan: at(213, 246), rowSpan: at(213, 216) }
+  client.lists = [{ ...loop, declarations: rows.map(r => r.keyFieldSpan) }]
+  const spec = { ...loop, tagSpan: at(181, 185), importSpan, arraySpan: at(111, 163), rows, textField: "text", text: label }
+  const root = { span: at(173, 262), tagSpan: at(174, 178), importSpan, texts: [], list: spec }
+  const origin = { kind: "sdk", importSpan }
+  client.components = [
+    { name: "Page", span: root.span, tagSpan: root.tagSpan, origin, attributes: [], children: [{ kind: "element", span: loop.span }] },
+    { name: "List", span: loop.span, tagSpan: spec.tagSpan, origin, attributes: [
+      { kind: "property", name: "items", span: at(186, 198), nameSpan: at(186, 191), valueSpan: loop.itemsSpan, value: "dynamic" },
+      { kind: "property", name: "rowKey", span: at(199, 210), nameSpan: at(199, 205), valueSpan: loop.keySpan, value: "dynamic" },
+    ], children: [{ kind: "expression", span: at(212, 247) }] },
+    { name: "Text", span: label.span, tagSpan: label.tagSpan, origin, attributes: [], children: [{ kind: "expression", span: at(229, 239) }] },
+  ]
+  for (const [id, span, use] of [["rows", loop.sourceSpan, loop.itemsSpan], ["row", loop.rowSpan, label.receiverSpan],
+    ["text", rows[0].textFieldSpan, label.fieldSpan]]) {
+    facts.declarations.push({ id, name: id, span })
+    facts.references.push({ target: id, span: use })
+  }
+  facts.coverage[1].referenceCount = 3
+  const graph = new SourceGraph(facts)
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex")
+  const encode = value => Buffer.from(JSON.stringify(value))
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 310, sha256: hash(file) }))
+  const source = { entry, sdk, theme, application, sources, initialRoute: client.routes[0] }
+  const page = { declaration, span, setupSpan, pathSpan: route.pathSpan }
+  const input = encode({ kind: "client", target: "app", ...source, page: { ...page, path: "/", root } })
+  const plan = { kind: "appNavigation", buildId: "", origin: { ...source, compilerVersion: "test", revision: hash(input) },
+    root: { route: "/", page, content: root } }
+  const buildId = plan.buildId = hash(encode(plan))
+  const js = "pages/home/index.js", view = "pages/home/index.wxml"
+  const generated = new Map(["app.js", "app.json", "app.wxss", "pages/home/index.json"].map(path => [path, Buffer.alloc(0)]))
+  const sites = new Map()
+  function mark(path, parts) {
+    const bytes = []
+    sites.set(path, parts.map(([kind, span, token]) => {
+      const start = bytes.length
+      bytes.push(...Buffer.from(token))
+      return { kind, span, start, end: bytes.length }
+    }))
+    generated.set(path, Buffer.from(bytes))
+  }
+  mark(js, [...rows.map(r => ["text", r.textSpan, JSON.stringify(r.text)]),
+    ["rowKey", loop.keySpan, "rowsHost"], ["items", loop.itemsSpan, "texts"]])
+  mark(view, [["list", spec.tagSpan, "view"], ...rows.map((_, i) => ["read", label.expressionSpan, `rows[${i}].text`])])
+  const map = () => encode({ buildId, target: "wechat", files: [...generated].map(([path, bytes]) =>
+    ({ path, sha256: hash(bytes), sites: sites.get(path) ?? [] })) })
+  const signal = new AbortController().signal
+  const basis = { revision, sources, buildId, signal, target: "wechat", sourceMapSha256: hash(map()) }
+  const host = { signal, target: "wechat", clientBuild: buildId, list: encode(spec) }
+  const files = { host, plan: encode(plan), input, sourceMap: map(), generated }
+  return { graph, facts, files, basis, sites, rows, js, view, map, hash, query: { span: label.expressionSpan } }
+}
+
+test("微信列表逐项定位同文及重复的读取表达式，换位或撤回源引用时整件失效", () => {
+  const { graph, facts, files, basis, sites, rows, js, view, map, hash, query } = listFixture()
+  const open = () => listGenerated(graph, files, () => basis)
+  const lookup = open()
+  assert.deepEqual(lookup(query), sites.get(view).slice(1).map(site => ({ path: view, ...site })))
+  for (const [i, row] of rows.entries()) {
+    const site = sites.get(js)[i]
+    assert.deepEqual(lookup({ span: row.textSpan }), [{ path: js, ...site }])
+    assert.deepEqual(lookup({ path: js, offset: site.start + 1 }), [{ path: js, ...site }])
+    assert.deepEqual(lookup({ span: row.keySpan }), [])
+  }
+  assert.throws(() => locateGenerated(graph, basis, files, query))
+  const [a, b] = sites.get(js)
+  ;[a.span, b.span] = [b.span, a.span]
+  const sourceMap = map()
+  const changed = { ...basis, sourceMapSha256: hash(sourceMap) }
+  assert.equal(listGenerated(graph, { ...files, sourceMap }, () => changed)(query), undefined)
+  const references = facts.references.slice(1)
+  function replace(version, refs) {
+    assert(graph.update(facts.revision, { revision: facts.revision, declarations: [], references: refs,
+      coverage: [{ ...facts.coverage[1], replaces: version, version: version + 1, referenceCount: refs.length }] }))
+  }
+  replace(1, references.slice(0, -1))
+  assert.equal(lookup(query), undefined)
+  replace(2, references)
+  assert.equal(lookup(query), undefined)
+  assert.equal(open()(query).length, 2)
+})
+
+test("行窗口绑定逐次核原件、宿主与末次资格，重授不能复用旧实例", () => {
+  const { graph, files, basis, query } = listFixture()
+  assert.equal(listGenerated(graph, files, () => undefined), undefined)
+  for (const change of [{ input: files.plan }, { host: { ...files.host, list: files.input } },
+    { host: { ...files.host, clientBuild: "other" } }, { host: { ...files.host, signal: new AbortController().signal } }]) {
+    assert.equal(listGenerated(graph, { ...files, ...change }, () => basis)(query), undefined)
+  }
+  let checks = 0
+  const late = listGenerated(graph, files, () => ++checks === 3 ? undefined : basis)
+  assert.equal(late(query), undefined)
+  assert.equal(late(query), undefined)
+  assert.equal(listGenerated(graph, files, () => basis)(query).length, 2)
 })
 
 function navigationFacts(platform) {

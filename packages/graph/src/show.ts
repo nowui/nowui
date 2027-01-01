@@ -1,7 +1,7 @@
 import type { ConsumerFacts } from "@nowui/compiler"
 import { isDeepStrictEqual as equal } from "node:util"
 import type { ApiGraph, SourceGraph } from "./index.js"
-import { clientPlan, hash, read, stateRead, type SourceBasis } from "./artifact.js"
+import { bindArtifact, clientInput, hash, read, stateRead, type SourceBasis } from "./artifact.js"
 import { matchGenerated, type GeneratedQuery } from "./generated.js"
 import { singleCallInstalled } from "./client.js"
 import { list, location, record, text } from "./evidence.js"
@@ -29,14 +29,8 @@ type ShowHost = {
 
 function locate(graph: SourceGraph, api: ApiGraph, basis: Basis, files: Files, host?: ShowHost) {
   const web = basis.target === "web"
-  const artifact = clientPlan(graph, basis, web, files.plan)
-  const { plan, origin, bindings, target } = artifact
-  const root = record(web ? plan.document : plan.root)
-  const page = record(root.page), body = record(web ? root.body : root.content)
-  const { compilerVersion, revision, ...source } = origin
-  check((web || basis.target === "app") && text(compilerVersion) && hash(files.input) === revision &&
-    equal(read(files.input), { kind: "client", target: basis.target, ...source,
-      page: { ...page, path: web ? root.address : root.route, root: body } }))
+  const artifact = clientInput(graph, basis, files)
+  const { origin, page, body, bindings, target } = artifact
   const show = record(body.show), query = record(show.query), update = record(show.update), label = record(show.text)
   const { init, initial, read: display, readBound, elements, bound, site } = stateRead(artifact, page, body, show)
   const hook = site("onShow", show.hookSpan), write = site("setter", update.setterSpan)
@@ -110,46 +104,16 @@ function locate(graph: SourceGraph, api: ApiGraph, basis: Basis, files: Files, h
   }
 }
 
-// 受信宿主仅在原批准与实际安装代次仍有效时返回同一份基准。重授须重新绑定。
-function bind<B extends Basis & { signal: AbortSignal }, A extends unknown[], R>(current: () => B | undefined,
-  inspect: (basis: Omit<B, "signal">, signal: AbortSignal, ...args: A) => R) {
-  try {
-    const original = current()
-    if (!original || !(original.signal instanceof AbortSignal) || original.signal.aborted) return
-    const { signal, ...snapshot } = original
-    const basis = structuredClone(snapshot)
-    let valid = true
-    const active = () => {
-      if (!valid || signal.aborted || current() !== original) return false
-      const { signal: live, ...now } = original
-      return live === signal && equal(now, basis) && !signal.aborted
-    }
-    return (...args: A) => {
-      try {
-        if (active()) {
-          const result = inspect(basis, signal, ...args)
-          if (active()) return result
-        }
-      } catch {
-        // 旧件、缺证及宿主异常均不得返回部分映射或错误原文。
-      }
-      valid = false
-    }
-  } catch {
-    return
-  }
-}
-
 export function showSources(graph: SourceGraph, api: ApiGraph, files: Files,
   current: () => (Basis & { signal: AbortSignal }) | undefined) {
-  return bind(current, basis => locate(graph, api, basis, files))
+  return bindArtifact(current, basis => locate(graph, api, basis, files))
 }
 
 // 同一端构建可以有不同模板。独立核本次映射及宿主实持的三份原件，只返回生成位置。
 export function showGenerated(graph: SourceGraph, api: ApiGraph,
   files: Files & { host: ShowHost; sourceMap: Uint8Array; generated: ReadonlyMap<string, Uint8Array> },
   current: () => (Basis & { signal: AbortSignal; sourceMapSha256: string }) | undefined) {
-  return bind(current, (basis, signal, query: GeneratedQuery) => {
+  return bindArtifact(current, (basis, signal, query: GeneratedQuery) => {
     const { host, sourceMap, generated } = files
     check(host.signal === signal && hash(sourceMap) === basis.sourceMapSha256)
     const { client } = locate(graph, api, basis, files, host)
