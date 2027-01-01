@@ -15,7 +15,7 @@ import { checkEvents, checkStates } from "./state.js"
 import { checkLists } from "./lists.js"
 import { checkForms } from "./forms.js"
 import { componentSites, onlyChild } from "./components.js"
-import { apiPackage } from "./consumer.js"
+import { apiPackage, type ClientInstallation } from "./consumer.js"
 import { projectFiles, readFacts } from "./symbols.js"
 
 const sdkVersion = "0.0.1"
@@ -219,9 +219,9 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const checkedSdk = await checkClientSdk(target, (await program.getSourceFile(sdkFile))!, entryFacts.entry, color)
   // 联编与普通引用共用一次符号分析，客户端不得借其他工程的安装补齐来源。
   const requestCalls = new Map<ts.CallExpression, SourceSpan>()
-  const sources = apiImport
-    ? await readFacts(root, project, revision, [], files, { api, target, projectId: application.id, requests: requestCalls })
-    : undefined
+  const installation: ClientInstallation | undefined = apiImport
+    ? { api, target, projectId: application.id, requests: requestCalls } : undefined
+  const sources = installation && await readFacts(root, project, revision, [], files, installation)
   let requests: readonly RequestSite[] = []
   if (calls.size || requestCalls.size) {
     const rows: ts.Node[] = []
@@ -257,7 +257,11 @@ async function validate(api: API, revision: string, project: Project, root: stri
     if (apiImport && (!sources?.consumer?.installation?.files || sources.consumer.status !== "checked")) {
       return new ApiError(location(apiImport), "无法核实本端 API 的实际安装、消费工程或调用来源").diagnostic
     }
-    return await messages.verify() ?? await display?.verify() ?? await checkedSdk.verify()
+    const changed = await messages.verify() ?? await display?.verify() ?? await checkedSdk.verify()
+    if (!changed && apiImport && !await installation?.verify?.()) {
+      return new ApiError(location(apiImport), "本端 API 安装在分析期间发生变化，请重新分析").diagnostic
+    }
+    return changed
   }
   return { client, verify, sources }
 }

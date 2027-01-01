@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { open, readdir, readFile, realpath } from "node:fs/promises"
 import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import * as ts from "typescript/ast"
 import type { API, Project, Symbol as Binding } from "typescript/async"
 import type { ConsumerCall, ConsumerFacts, SourceSpan } from "./facts.js"
@@ -17,6 +18,7 @@ export type ClientInstallation = {
   target: "web" | "app"
   projectId: string
   requests: Map<ts.CallExpression, SourceSpan>
+  verify?: () => Promise<boolean>
 }
 type Mapping = {
   candidateId: string
@@ -87,7 +89,7 @@ async function installedFiles(directory: string, map: Mapping, client?: ClientIn
   return files
 }
 
-// 同一快照只读一次本工程安装的声明与同目录映射。附加材料缺失不抹去已定位的源码调用。
+// 核对本工程安装的声明与同目录映射。附加材料缺失不抹去已定位的源码调用。
 async function installed(root: string, source: ts.SourceFile, client?: ClientInstallation) {
   const directory = await realpath(join(root, "node_modules", apiPackage))
   if (await realpath(source.fileName) !== join(directory, "index.d.ts") ||
@@ -117,7 +119,7 @@ async function installed(root: string, source: ts.SourceFile, client?: ClientIns
   }
   const files = await installedFiles(directory, map, client).catch(() => undefined)
   return {
-    path: source.path, operations,
+    path: source.path, operations, directory, manifestDigest: digest(Buffer.from(manifest)),
     installation: { consumerProjectId, declarationSha256: digest(declaration), mapSha256: digest(mapping),
       ...(files && { files }) },
   }
@@ -225,5 +227,9 @@ export async function readConsumer(root: string, { program }: Project, files: It
   if (!path) return
   const declaration = await program.getSourceFile(path)
   const api = declaration && await installed(root, declaration, client).catch(() => undefined)
+  if (client && declaration && api?.installation.files) {
+    // 交付前只复核来源、文件清单与摘要，不再解析安装的脚本。
+    client.verify = async () => isDeepStrictEqual(api, await installed(root, declaration).catch(() => undefined))
+  }
   return new Consumer(api, imports, complete && !!api && (!client || !!api.installation.files))
 }
