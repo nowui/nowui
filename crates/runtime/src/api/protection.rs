@@ -33,6 +33,12 @@ impl Report {
         &self.snapshot
     }
 
+    pub fn index_cost_changed(&self) -> bool {
+        self.models
+            .iter()
+            .any(|model| !model.index_differences.is_empty())
+    }
+
     pub(super) fn protection_complete(&self) -> bool {
         self.blocked_operations.is_empty()
             && self.models.iter().all(|m| {
@@ -555,6 +561,9 @@ mod tests {
             }],
         };
         assert!(report.protection_complete());
+        assert!(report.index_cost_changed());
+        report.models[0].index_differences.clear();
+        assert!(!report.index_cost_changed());
         report.models[0].existing_rows_validated = false;
         assert!(!report.protection_complete());
         report.models[0].existing_rows_validated = true;
