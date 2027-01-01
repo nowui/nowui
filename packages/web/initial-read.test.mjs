@@ -3,6 +3,7 @@ import test from "node:test"
 import { setImmediate as turn } from "node:timers/promises"
 import { showHost } from "../ui/show-host.mjs"
 import { initialRead } from "./initial-read.mjs"
+import { sessionReads } from "./session-reads.mjs"
 
 function sample() {
   const context = Object.freeze({ target: "web" })
@@ -121,4 +122,75 @@ test("接管在途或已就绪的原结果，撤销原票立即撤下已采纳�
     assert(s.task.stop.signal.aborted)
     page.dispose()
   }
+})
+
+test("同一装配本地退出或原会话换代，同步停止未领首显及各自的已绘视图", async () => {
+  for (const change of ["logout", "renew"]) {
+    const local = new AbortController(), generation = new AbortController()
+    const original = Object.freeze({ signal: generation.signal })
+    const other = Object.freeze({ signal: new AbortController().signal })
+    let current = original
+    const reads = sessionReads(local.signal, original, () => current)
+    const s = sample(), waiting = reads.initialRead(() => s.task)
+    assert(waiting.keep(s.task))
+    const host = {
+      query: s.query, approved: () => true, report: assert.fail,
+      capture: (_, window, page, query) => Object.freeze({
+        window, page, query, signal: page.record, current: () => true,
+        request: async () => "A"
+      }),
+      confirm: (_, token) => token, cover: (_, token) => token,
+      adopt(node, token) { node.adopted++; return token },
+      mask(node, token) { node.masked++; return token }
+    }
+    function mount(scope) {
+      const node = { adopted: 0, masked: 0 }
+      const slot = scope.showHost("build", s.query, host)("build", node, (text, confirm) => {
+        node.text = text
+        if (confirm) node.confirm = confirm
+        return true
+      })
+      assert(slot.show())
+      return { node, slot }
+    }
+    const a = mount(reads), b = mount(reads)
+    const c = mount(sessionReads(new AbortController().signal, other, () => other))
+    await turn()
+    a.node.confirm()
+    await turn()
+    assert.equal(a.node.adopted, 1)
+    assert.equal(b.node.text, "A")
+    if (change === "logout") local.abort()
+    else { current = other; generation.abort() }
+    assert(s.task.stop.signal.aborted)
+    assert.equal(waiting.claim(s.query, s.scope, s.query.body, s.view), undefined)
+    for (const { node, slot } of [a, b]) {
+      assert.equal(node.text, "")
+      assert.equal(node.masked, 1)
+      assert(!slot.show())
+      node.confirm()
+    }
+    s.reject(new Error("迟到"))
+    c.node.confirm()
+    await turn()
+    assert.deepEqual([a.node.adopted, b.node.adopted, c.node.adopted], [1, 0, 1])
+    assert.equal(c.node.text, "A")
+    c.slot.dispose()
+  }
+})
+
+test("首次登记时已退出，原错误也有接收方，换代不能再领", async () => {
+  const s = sample(), local = new AbortController()
+  const original = Object.freeze({ signal: new AbortController().signal })
+  let current = original
+  const reads = sessionReads(local.signal, original, () => current)
+  const slot = reads.initialRead(() => s.task)
+  local.abort()
+  assert(!slot.keep(s.task))
+  assert(s.task.stop.signal.aborted)
+  s.reject(new Error("已退出"))
+  current = Object.freeze({ signal: new AbortController().signal })
+  await turn()
+  assert.equal(slot.claim(s.query, s.scope, s.query.body, s.view), undefined)
+  assert.throws(() => sessionReads(new AbortController().signal, original, () => current))
 })
