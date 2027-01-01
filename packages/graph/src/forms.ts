@@ -83,7 +83,8 @@ export function formSites(client: ClientFacts, resolve: (s: SourceSpan) => Decla
       const { itemSpan, editorSpan, editor, fieldSpan } = binding
       const item = controls.get(spanKey(itemSpan))
       const control = controls.get(spanKey(editorSpan))
-      check(item && owners.get(spanKey(itemSpan)) === site && inside(callbackSpan, itemSpan) &&
+      check(item && owners.get(spanKey(itemSpan)) === site &&
+        callbackSpan.file === itemSpan.file && callbackSpan.start < itemSpan.start && itemSpan.end <= callbackSpan.end &&
         control && control.name === editor && editor === (kind === "text" ? "Input" : "Switch"))
       // 已绑定的主编辑器不能再独立接收受控值或变更处理器。
       for (const attr of control.attributes) {
