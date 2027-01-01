@@ -7,7 +7,7 @@ import { isPrecondition, type VariantBranch } from "./command.js"
 import { consumerIndex, type ConsumerEvidence, type ConsumerPage } from "./consumer.js"
 import { currencyProjections, currencyUpdates, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
 import { deleteLockScope } from "./delete-lock.js"
-import { count, list, permanentId, record, text } from "./evidence.js"
+import { count, list, location, permanentId, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import type { KeyGroup } from "./keys.js"
@@ -119,6 +119,7 @@ export class ApiGraph {
   readonly #assembly: ReturnType<typeof assembly>
   readonly #candidate?: ReturnType<typeof candidateIndex>
   readonly #consumer?: ReturnType<typeof consumerIndex>
+  readonly #fields = new Map<string, FieldOrigin>()
   readonly #models = new Map<string, ModelEntry>()
   readonly #dependencies = new Map<string, ReturnType<typeof model>[]>()
   readonly #operations = new Map<string, Operation>()
@@ -135,7 +136,6 @@ export class ApiGraph {
     const { application } = this.#assembly.context
     this.#bind({ role: "application", ...application }, application.span)
     const byModule = new Map<string, Map<string, ReturnType<typeof model>>>()
-    const fieldIds = new Set<string>()
     for (const [index, raw] of list(data.models).entries()) {
       const entry = model(record(raw), index)
       if (this.#models.has(entry.origin.id)) throw new Error("模型身份重复")
@@ -150,8 +150,8 @@ export class ApiGraph {
       models.set(entry.origin.name, entry)
       this.#bind({ role: "model", declaration: entry.origin }, entry.origin.span)
       for (const field of entry.fields.values()) {
-        if (fieldIds.has(field.id)) throw new Error("不同模型不能共用持久字段身份")
-        fieldIds.add(field.id)
+        if (this.#fields.has(field.id)) throw new Error("不同模型不能共用持久字段身份")
+        this.#fields.set(field.id, field)
         this.#bind({ role: "field", declaration: field }, field.span)
         for (const member of entry.details.get(field.id)?.enumValues?.values() ?? []) {
           this.#bind({ role: "enumValue", declaration: member }, member.span)
@@ -438,7 +438,7 @@ export class ApiGraph {
       if (group.selectedAt && !this.#operations.has(member.id)) throw new Error("已选用的操作缺少执行计划")
     }
     const declared = (id: string) => id === application.id || this.#assembly.modules.has(id) ||
-      this.#assembly.members.has(id) || this.#models.has(id) || fieldIds.has(id)
+      this.#assembly.members.has(id) || this.#models.has(id) || this.#fields.has(id)
     if (hasLockedService) {
       const names = new Set<string>()
       for (const [id, sites] of this.#assembly.callers) {
@@ -485,6 +485,74 @@ export class ApiGraph {
       if (sites) sites.push(site)
       else this.#positions.set(key, [site])
     }
+  }
+
+  // changeIndex 只在这一份编译器差异内有效。提议未证明核验、执行或恢复。
+  traceMigration(previous: ApiGraph, diff: unknown, changeIndex: number, offset?: string) {
+    const report = record(diff)
+    if (report.previousBuildId !== previous.#buildId || report.buildId !== this.#buildId) {
+      return { kind: "gap", reason: "build-mismatch" } as const
+    }
+    const migration = record(report.migration)
+    const raw = list(report.changes)[count(changeIndex)]
+    const proposals = list(migration.proposals).map(record).filter(p => p.changeIndex === changeIndex)
+    if (!raw || !proposals.length) return { kind: "gap", reason: "proposal-not-found" } as const
+    if (proposals.length !== 1) throw new Error("同一差异的迁移提议重复")
+    const proposal = proposals[0]!
+    const change = record(raw)
+    const id = text(change.id)
+    const entity = change.entity
+    if (entity !== "model" && entity !== "field") throw new Error("迁移提议须对应模型或字段")
+    const before = previous.#migrationSite(entity, id, change.beforeSpan, proposal.before)
+    const after = this.#migrationSite(entity, id, change.afterSpan, proposal.after)
+    if (!before.declaration && !after.declaration) throw new Error("两版均未找到迁移声明")
+
+    // 编译器给出前后两版影响的并集。按根操作核对装配，不把一侧的使用推给另一侧。
+    const ids = list(change.operationIds).map(text)
+    if (new Set(ids).size !== ids.length) throw new Error("受影响操作身份重复")
+    const basis = record(migration.basis)
+    const part = page(ids, offset, ["migration", report, changeIndex])
+    if (!part) return { kind: "gap", reason: "stale-offset" } as const
+    const operations = part.items.map(operationId => ({
+      operationId, before: previous.#selectedOperation(operationId), after: this.#selectedOperation(operationId),
+    }))
+    return {
+      kind: "migration" as const, changeIndex, entity, id, aspect: text(change.aspect),
+      proposal: text(proposal.kind), status: text(migration.status), blockers: list(migration.blockers).map(text),
+      conflictingId: proposal.conflictingId === null ? null : text(proposal.conflictingId),
+      before, after, operations, ...part.next,
+      ...(basis.verificationId != null && { referencedVerificationId: text(basis.verificationId) }),
+      verification: "unknown" as const, execution: "unknown" as const, recoveryPoint: "unknown" as const,
+    }
+  }
+
+  #selectedOperation(id: string) {
+    const op = this.#operations.get(id)?.origin
+    if (!op) return { kind: "gap", reason: "not-in-selected-plan" } as const
+    return { kind: "selected" as const, moduleId: op.moduleId, providerModuleId: op.model.moduleId,
+      name: op.name, span: op.span }
+  }
+
+  #migrationSite(entity: "model" | "field", id: string, span: unknown, physical: unknown) {
+    const { project, application } = this.#assembly.context
+    const scope = { buildId: this.#buildId, revision: this.#revision, projectId: project.id, applicationId: application.id }
+    const field = entity === "field" ? this.#fields.get(id) : undefined
+    const model = entity === "model" ? this.#models.get(id)?.origin
+      : field && this.#models.get(field.modelId)?.origin
+    if (!model) {
+      if (span !== null || physical !== null) throw new Error("迁移对象与当前装配不符")
+      const other = entity === "field" ? this.#models.get(id)?.origin : this.#fields.get(id)
+      if (other) return { ...scope, declaration: null, reason: "identity-kind-changed" as const,
+        otherDeclaration: { entity: entity === "field" ? "model" : "field", id, moduleId: other.moduleId,
+          modelId: "modelId" in other ? other.modelId : id, span: other.span } }
+      return { ...scope, declaration: null, reason: "not-in-selected-plan" as const }
+    }
+    const site = field ?? model
+    const mapping = record(physical)
+    if (spanKey(location(span)) !== spanKey(site.span) || mapping.table !== model.table ||
+      mapping.column !== (field?.column ?? null)) throw new Error("迁移位置或物理映射与当前声明不符")
+    return { ...scope, declaration: { entity, id, name: site.name, span: site.span,
+      moduleId: model.moduleId, modelId: model.id, table: model.table, column: field?.column ?? null } }
   }
 
   query({ revision, buildId, targetDigest, roots, candidate }: ApiQuery, traces: Iterable<unknown> = [],
