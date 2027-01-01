@@ -119,17 +119,19 @@ function manifestDigest(bytes: Uint8Array, core: boolean) {
 // 仅从已核准的公开输入推导表单约束。不同分支分别核对，禁止按字段并集放行。
 function controls(input: Record<string, unknown>, output: Record<string, unknown>): unknown {
   const required = { optional: false, nullable: false }
+  const columnLimit = { maxColumnGroups: 16 }
   switch (input.kind) {
     case "none": return input
     case "uuid":
     case "uuidArray": return { ...input, ...required }
     case "batchCreate":
-      return { ...input, ...required, child: { ...record(input.child), ...required } }
+      return { ...input, ...required, ...columnLimit, child: { ...record(input.child), ...required } }
     case "batchUpdate":
     case "batchDelete": {
       const fields = list(input.fields).map(record)
       const changes = fields.filter(field => field.optional).map(field => field.name)
-      return { ...input, ...required, uniqueBy: fields[0]!.name, ...(changes.length && { atLeastOneOf: changes }) }
+      return { ...input, ...required, uniqueBy: fields[0]!.name, ...(input.kind === "batchUpdate" && columnLimit),
+        ...(changes.length && { atLeastOneOf: changes }) }
     }
     case "variantUpdate":
       return { ...input, ...required, branches: list(input.branches).map(value => {

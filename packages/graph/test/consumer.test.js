@@ -115,7 +115,7 @@ function withFiles() {
   const view = { formatVersion: 1, candidateId: identity.candidateId, ...limits, operations: [
     { name: "read", kind: "query", input: { kind: "none" }, output, errors: queryErrors },
     { name: "write", kind: "command", input: { kind: "variantUpdate", name: "source", tag: "tag", ...required,
-      branches: branches.map(({ name, input }) => ({ name, input: { ...input, ...required, uniqueBy: "id" } })) },
+      branches: branches.map(({ name, input }) => ({ name, input: { ...input, ...required, uniqueBy: "id", maxColumnGroups: 16 } })) },
       output: { kind: "void" }, errors: commandErrors },
   ] }
   const files = ["README.md", "api-contract.json", "index.js", "authorization.js", "body.js", "client.js", "json.js", "wire.js",
@@ -159,6 +159,9 @@ test("同时替换生成和实装合同不能扩大字段、错误或分支范�
     text => text.replace("{", '{"formatVersion":1,'),
     text => text.replace('"maxItems":4', '"maxItems":5'),
     text => text.replace('"uniqueBy":"id"', '"uniqueBy":"a"'),
+    text => text.replace(',"maxColumnGroups":16', ""),
+    text => text.replace('"maxColumnGroups":16', '"maxColumnGroups":15'),
+    text => text.replace('"branches":', '"maxColumnGroups":16,"branches":'),
     text => text.replace('"name":"a"', '"name":"b"'),
     text => text.replace('"errors":', '"example":{},"errors":'),
     text => text.replace('"CONFLICT",', ""),
@@ -276,6 +279,19 @@ test("普通命令包不能夹带回执文件，即使安装与生成目录相�
   }
 })
 
+function appendCommand(evidence, member, contract) {
+  const installation = evidence.facts.consumer.installation
+  const mapping = JSON.parse(evidence.map)
+  mapping.operations.push(member)
+  evidence.map = Buffer.from(JSON.stringify(mapping))
+  installation.mapSha256 = digest(evidence.map)
+  const file = evidence.files.find(f => f.name === "api-contract.json")
+  const view = JSON.parse(file.bytes)
+  view.operations.push({ name: member.name, ...contract })
+  file.bytes = Buffer.from(JSON.stringify(view))
+  installation.files.find(f => f.name === file.name).sha256 = digest(file.bytes)
+}
+
 test("受信创建只接受两层必传数组、完整点路径和同版编解码文件", () => {
   const required = { optional: false, nullable: false }
   const field = { name: "value", kind: "boolean", ...required }
@@ -290,18 +306,10 @@ test("受信创建只接受两层必传数组、完整点路径和同版编解�
   function check(edit = () => {}, missing) {
     const evidence = withFiles()
     const installation = evidence.facts.consumer.installation
-    const mapping = JSON.parse(evidence.map)
-    const contract = evidence.files.find(f => f.name === "api-contract.json")
-    const view = JSON.parse(contract.bytes)
-    const controls = { ...input, ...required, child: { ...input.child, ...required } }
+    const controls = { ...input, ...required, maxColumnGroups: 16, child: { ...input.child, ...required } }
     const member = { operationId: "c", name: "create", kind: "command", input: [...paths], output: ["rows.id"] }
     edit(controls, member)
-    mapping.operations.push(member)
-    evidence.map = Buffer.from(JSON.stringify(mapping))
-    installation.mapSha256 = digest(evidence.map)
-    view.operations.push({ name: "create", kind: "command", input: controls, output: result, errors: commandErrors })
-    contract.bytes = Buffer.from(JSON.stringify(view))
-    installation.files.find(f => f.name === contract.name).sha256 = digest(contract.bytes)
+    appendCommand(evidence, member, { kind: "command", input: controls, output: result, errors: commandErrors })
     for (const name of ["receipt.js", "creation.js"]) {
       if (name === missing) continue
       const bytes = Buffer.from(name)
@@ -314,7 +322,31 @@ test("受信创建只接受两层必传数组、完整点路径和同版编解�
   assert.equal(check(undefined, "creation.js").reason, "generated-files-missing")
   assert.throws(() => check((_, m) => m.input[1] = "rows.value"), /映射/)
   for (const change of [c => c.optional = true, c => c.child.nullable = true,
+    c => delete c.maxColumnGroups, c => c.maxColumnGroups++, c => c.child.maxColumnGroups = 16,
     c => delete c.child.optional, c => c.maxTotalItems--, c => c.child.uniqueBy = "value"]) {
     assert.equal(check(change).reason, "contract-mismatch")
+  }
+})
+
+test("批量更新表单要求列组上限，批量删除不得带入该限制", () => {
+  for (const kind of ["batchUpdate", "batchDelete"]) {
+    const update = kind === "batchUpdate"
+    const fields = [{ name: "id", kind: "uuid", optional: false }, { name: "version", kind: "version", optional: false }]
+    if (update) fields.push({ name: "value", kind: "boolean", optional: true })
+    const input = { kind, name: "rows", minItems: 1, maxItems: 100, fields }
+    const paths = fields.map(f => "rows." + f.name)
+    const contract = { kind: "command", errors: commandErrors, output: { kind: "void" }, input }
+    const source = structuredClone(candidate)
+    source.links.set("d", { contract, input: paths.map(path => ({ path })), output: [] })
+    const entries = new Map(operations).set("d", { origin: { name: "direct" } })
+    for (const limit of [undefined, 16, 17]) {
+      const evidence = withFiles()
+      const member = { operationId: "d", name: "direct", kind: "command", input: paths, output: [] }
+      appendCommand(evidence, member, { ...contract, input: { ...input, optional: false, nullable: false,
+        uniqueBy: "id", maxColumnGroups: limit, ...(update && { atLeastOneOf: ["value"] }) } })
+      const result = consumerIndex(evidence, "build", source, entries)("d").artifacts
+      if (limit === (update ? 16 : undefined)) assert.equal(result.kind, "matched")
+      else assert.equal(result.reason, "contract-mismatch")
+    }
   }
 })
