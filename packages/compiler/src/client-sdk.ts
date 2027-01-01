@@ -18,7 +18,7 @@ const fieldSlots = readFileSync(new URL("./field-slots.txt", import.meta.url))
 
 export async function checkClientSdk(target: "web" | "app", sdk: ts.SourceFile,
   loaded: ReadonlyMap<string, ts.SourceFile>, links: ReadonlyMap<string, string>,
-  entry: SourceSpan, color?: ts.StringLiteral) {
+  entry: SourceSpan, color?: ts.StringLiteral, time?: { at: ts.StringLiteral, version: string }) {
   const span = color && location(color)
   const origin = span ?? entry
   const expected = JSON.stringify({ target, algorithm, source, types: digest(sdk.text) }) + "\n"
@@ -26,6 +26,7 @@ export async function checkClientSdk(target: "web" | "app", sdk: ts.SourceFile,
   const mismatch = new ApiError(origin, "无法核实本端 SDK 的主题算法和声明", "请安装与编译工具同版的本端 SDK。")
   const layout = join(dirname(sdk.fileName), "field-slots.txt")
   const slots = new ApiError(entry, "无法核实本端 SDK 的表单插槽顺序", "请安装与编译工具同版的本端 SDK。")
+  const picker = time && new ApiError(location(time.at), "无法核实本端 SDK 的时间选择器声明和 Core 依赖")
   async function metadata() {
     try {
       if (await readFile(path, "utf8") !== expected) return mismatch
@@ -33,22 +34,35 @@ export async function checkClientSdk(target: "web" | "app", sdk: ts.SourceFile,
     try {
       if (!fieldSlots.equals(await readFile(layout))) return slots
     } catch { return slots }
+    if (time && picker) {
+      try {
+        const pkg = JSON.parse(await readFile(join(dirname(sdk.fileName), "../package.json"), "utf8"))
+        const peer = pkg.peerDependencies?.["@nowui/core"]
+        if (pkg.name !== "@nowui/" + target || pkg.version !== time.version || pkg.type !== "module" ||
+          JSON.stringify(pkg.exports?.["./time"]) !== '{"types":"./dist/time.d.ts"}' ||
+          (peer !== time.version && peer !== "workspace:" + time.version) || pkg.peerDependenciesMeta?.["@nowui/core"]?.optional !== true)
+          return picker
+      } catch { return picker }
+    }
   }
   const failure = await metadata()
   if (failure) throw failure
   async function verify() {
     const changed = await metadata()
     if (changed) return changed.diagnostic
+    // 同一个物理声明可能由多个工作区包链接。逐条核实解析结果，每份声明只对照一次。
     try {
-      // 同一个物理声明可能由多个工作区包链接。逐条核实解析结果，每份声明只对照一次。
       for (const [original, resolved] of links) {
         if (await realpath(original) !== normalize(resolved)) return mismatch.diagnostic
       }
-      for (const file of loaded.values()) {
-        if (await realpath(file.fileName) !== normalize(file.fileName) ||
-          !Buffer.from(file.text).equals(await readFile(file.fileName))) return mismatch.diagnostic
-      }
     } catch { return mismatch.diagnostic }
+    for (const [name, file] of loaded) {
+      const error = name === "dist/time.d.ts" && picker ? picker : mismatch
+      try {
+        if (await realpath(file.fileName) !== normalize(file.fileName) ||
+          !Buffer.from(file.text).equals(await readFile(file.fileName))) return error.diagnostic
+      } catch { return error.diagnostic }
+    }
   }
   try {
     const palette = color ? deriveTheme(color.text) : deriveTheme()

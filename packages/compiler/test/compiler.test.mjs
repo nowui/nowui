@@ -587,6 +587,38 @@ test("弹窗按本端真实绑定分别保留确认和取消的事件来源，�
   await assert.rejects(inspect(source.replace("onCancel={close} onConfirm={accept}", "onCancel={() => {}}")), /空动作/)
 })
 
+test("时间选择器按子路径的实际声明识别别名和事件，区分同名本地组件", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
+  const time = projectPaths(tsconfig, "time.d.ts").entry
+  const types = `
+    type Props = { value: number, onChange(value: number): void }
+    export declare function DatePicker(p: Props): unknown
+    export declare function TimePicker(p: Props): unknown
+  `
+  const source = `
+    import { DatePicker as Day, TimePicker } from "./time.js"
+    function DatePicker(p: Parameters<typeof Day>[0]) { return <Day value={p.value} onChange={p.onChange} /> }
+    function change() {}
+    const clock = <TimePicker value={0} onChange={change} />
+    const local = <DatePicker value={0} onChange={change} />
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const layer = createFileSystemLayer([[entry, source], [time, types]])
+  const { snapshot, id } = await createProject(api, config, entry, layer)
+  const project = snapshot.getProject(id)
+  const file = await project.program.getSourceFile(entry)
+  paths.set(file, "view.tsx")
+  const { escaped, setters } = await checkClientCalls(project, "", [file], time)
+  const sites = await componentSites(project, "", [file], escaped, time)
+  const cut = s => source.slice(s.start, s.end)
+  assert.deepEqual(sites.components.map(c => [c.name, c.origin.kind, cut(c.tagSpan)]), [
+    ["DatePicker", "sdk", "Day"], ["TimePicker", "sdk", "TimePicker"], ["DatePicker", "source", "DatePicker"],
+  ])
+  assert.equal(cut(sites.components[0].origin.importSpan), '"./time.js"')
+  const handlers = await checkEvents(project, sites, setters, new Set())
+  assert.deepEqual(handlers.map(node => node.getStart()), [source.indexOf("p.onChange"), source.indexOf("change}")])
+})
+
 test("同一函数逐项调用不同的实参，区分注册、改绑和实际调用", async () => {
   const { config, root, entry } = projectPaths(tsconfig, "main.ts")
   const source = `

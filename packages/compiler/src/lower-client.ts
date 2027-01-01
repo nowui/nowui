@@ -15,6 +15,7 @@ import { ApiError, check, location } from "./api/source.js"
 import { safeTypeDiagnostics } from "./api/diagnostic-context.js"
 import { readDiagnostics } from "./diagnostics.js"
 import { checkClient, type ClientSource } from "./client.js"
+import { isTimePicker } from "./components.js"
 import { apiPackage } from "./consumer.js"
 import { lowerShow, lowerShowList, showSource } from "./lower-show.js"
 import type { ShowProjection } from "./show.js"
@@ -131,6 +132,8 @@ export async function extractShow(api: API, project: Project, root: string, entr
 async function lowerPage(project: Project, client: ClientSource, files: Awaited<ReturnType<typeof projectFiles>>,
   show?: ReturnType<typeof showSource>, image?: ImageInput) {
   const { target, application, entry, sdk, theme } = client
+  const picker = client.components.find(site => site.origin.kind === "sdk" && isTimePicker(site.name))
+  if (picker) throw new ApiError(picker.tagSpan, "当前目标尚不支持生成日期或时间选择器")
   const [indexList, anotherIndex] = client.indexLists ?? []
   if (anotherIndex) throw new ApiError(anotherIndex.span, "只支持一个独立索引列表")
   if (indexList && (target !== "app" || show || image || client.navigations || client.states || client.forms || client.tables || client.trees)) {
