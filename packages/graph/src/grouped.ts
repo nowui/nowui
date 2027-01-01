@@ -42,7 +42,20 @@ export function constantCondition(raw: unknown, owner: Model, path: string) {
 function predicates(source: Record<string, unknown>, owner: Model, path: string) {
   const terms = list(source.conditions)
   if (!terms.length || terms.length > 64) throw new Error("筛选函数需要 1 至 64 项条件")
-  return terms.map((raw, i) => constantCondition(raw, owner, `${path}.conditions[${i}]`))
+  // 同一函数可跨文件调用，也可由两组 exists 分别调用。只在本次函数体内比较位置。
+  let previous: SourceSpan | undefined
+  return terms.map((raw, i) => {
+    const use = constantCondition(raw, owner, `${path}.conditions[${i}]`)
+    const { span, reference: column } = use
+    const bare = use.operator === "equal" && use.value === true
+    if (!column || column.file !== span.file || column.start !== span.start || column.start >= column.end ||
+      column.end > span.end || !bare && column.end === span.end ||
+      previous && (previous.file !== span.file || previous.end > span.start)) {
+      throw new Error("同一筛选函数的条件须按源码顺序定位，原列须位于每项开头且不能借用其他条件")
+    }
+    previous = span
+    return use
+  })
 }
 
 /** 普通分页的每次存在判断和分组读取都要求同一条可见子项满足一组条件。 */
@@ -167,15 +180,10 @@ export function totalQuery(action: Record<string, unknown>, owner: Model, declar
     throw new Error("总计的计数与合计须分别定位到响应属性，原列须位于合计内")
   }
   const filters = predicates(action, owner, "action")
-  let previous: SourceSpan | undefined
   for (const use of filters) {
-    const { span, reference: column } = use
-    if (!column || column.file !== span.file || column.start < span.start || column.end > span.end ||
-      previous && (previous.file !== span.file || previous.end > span.start) ||
-      overlaps(body, span) || overlaps(countSpan, span) || overlaps(sum.span, span)) {
-      throw new Error("总计的条件须按源码顺序定位到独立的筛选函数和原列")
+    if (overlaps(body, use.span) || overlaps(countSpan, use.span) || overlaps(sum.span, use.span)) {
+      throw new Error("总计的条件不能与操作或计数、合计声明重叠")
     }
-    previous = span
     use.permission = "filter"
   }
   const total = {
