@@ -686,6 +686,8 @@ fn index(plan: &ApiPlan) -> Index {
             }
             Action::CollectionSave(s) => {
                 let child = &s.version.field.model;
+                // 差集可能新增子行，系统列由创建路径维护。父行只用于锁定和核对范围。
+                usage.system_writes(op, child, true);
                 let lock = &s.lock;
                 let input = json!({
                     "key": s.parent.input, "version": s.version_input.name,
@@ -1020,4 +1022,38 @@ fn changes(before: &Index, after: &Index) -> Vec<Change> {
         }
     }
     changes
+}
+
+#[test]
+fn system_columns_follow_the_written_model_and_write_kind() {
+    let span = json!({"file":"schema.ts","start":0,"end":1});
+    let model = |id: &str| {
+        let fields = ["primaryKey", "version", "createdAt", "updatedAt"].map(|kind| {
+            json!({
+                "id": format!("{id}/{kind}"), "name": kind, "column": kind,
+                "kind": kind, "nullable": false, "span": span,
+            })
+        });
+        serde_json::from_value::<Model>(json!({
+            "moduleId":"m", "id":id, "name":id, "table":id, "fields":fields, "span":span,
+        }))
+        .unwrap()
+    };
+    let parent = model("p");
+    let child = model("c");
+    let mut usage = Usage {
+        models: BTreeMap::from([("p", &parent), ("c", &child)]),
+        affected: BTreeMap::new(),
+        default_users: BTreeMap::new(),
+    };
+    usage.system_writes("insert", "c", true);
+    usage.system_writes("update", "c", false);
+    assert_eq!(usage.affected.len(), 3);
+    for id in ["c/version", "c/createdAt"] {
+        assert_eq!(usage.affected[id], BTreeSet::from(["insert".to_owned()]));
+    }
+    assert_eq!(
+        usage.affected["c/updatedAt"],
+        BTreeSet::from(["insert".to_owned(), "update".to_owned()])
+    );
 }
