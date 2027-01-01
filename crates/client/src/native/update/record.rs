@@ -175,10 +175,16 @@ impl State {
         let Some(active) = self.active() else {
             return self.phase() == Phase::Recovery && self.rollback().is_none() && previous > 0;
         };
+        // 至少一次启动和三次健康确认，之后才可能开始同版重开。
+        if matches!(self.phase(), Phase::Restarting(_)) && active.generation.get() < 5 {
+            return false;
+        }
         let steps = match self.phase() {
-            Phase::Waiting(Signal::RootMounted) => 0,
-            Phase::Waiting(Signal::FirstFrame) => 1,
-            Phase::Waiting(Signal::AfterFrame) => 2,
+            Phase::Waiting(signal) | Phase::Restarting(signal) => match signal {
+                Signal::RootMounted => 0,
+                Signal::FirstFrame => 1,
+                Signal::AfterFrame => 2,
+            },
             Phase::Healthy => 3,
             Phase::Recovery => return false,
         };

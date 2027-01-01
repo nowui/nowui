@@ -43,6 +43,8 @@ pub enum Signal {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Phase {
     Waiting(Signal),
+    /// 重开此前已确认健康的版本，仍须由新窗口完成三步确认。
+    Restarting(Signal),
     Healthy,
     Recovery,
 }
@@ -57,6 +59,7 @@ pub enum Fault {
 pub enum Switch {
     Bundled,
     Upgrade,
+    Restart,
     Recover(Launch, Fault),
 }
 
@@ -77,6 +80,8 @@ pub enum Check {
     Destination(Switch, Launch),
     /// 本次真实窗口依次确认挂载、候选首帧和帧后主循环。
     Observed(Launch, Signal),
+    /// 帧后复核本次启动仍持有同一有效安装、目标合同与交付资格。
+    Ready(Launch),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,10 +190,20 @@ impl State {
 
     /// 激活只允许在下一次安全冷启动。暂存不改变现有会话。
     pub fn activate(&self, window: NonZeroU64, authority: &impl Authority) -> Result<Self, Error> {
-        if self.staged() != Some(self.highest()) || matches!(self.phase(), Phase::Waiting(_)) {
+        if self.staged() != Some(self.highest())
+            || !matches!(self.phase(), Phase::Healthy | Phase::Recovery)
+        {
             return Err(Error::Phase);
         }
         self.switch(Switch::Upgrade, window, authority)
+    }
+
+    /// 以新窗口冷启动当前健康版。原 Launch 只作历史依据，不能沿用其健康信号。
+    pub fn restart(&self, window: NonZeroU64, authority: &impl Authority) -> Result<Self, Error> {
+        if self.phase() != Phase::Healthy {
+            return Err(Error::Phase);
+        }
+        self.switch(Switch::Restart, window, authority)
     }
 
     /// 发现损坏时先停相关入口。故障经独占方确认后，顺序尝试保留版和内嵌版。
@@ -203,8 +218,13 @@ impl State {
         if Some(failed) != self.active() {
             return Err(Error::Stale);
         }
-        if fault == Fault::Interrupted && !matches!(self.phase(), Phase::Waiting(_)) {
-            return Err(Error::Phase);
+        if fault == Fault::Interrupted {
+            match self.phase() {
+                // 同版重开中断不证明版本损坏。核实旧窗口停止后另分配一次启动。
+                Phase::Restarting(_) => return self.switch(Switch::Restart, window, authority),
+                Phase::Waiting(_) => {}
+                _ => return Err(Error::Phase),
+            }
         }
         self.switch(Switch::Recover(failed, fault), window, authority)
     }
@@ -219,14 +239,22 @@ impl State {
         authority.check(self, Check::Preserve(action))?;
         let mut next = self.advance()?;
         let recovering = matches!(action, Switch::Recover(..));
-        let candidates = if let Switch::Recover(failed, fault) = action {
-            next.isolate(failed, fault)?;
-            [
-                self.rollback(),
-                Some(self.embedded()).filter(|r| Some(*r) != self.rollback()),
-            ]
-        } else {
-            [Some(self.highest()), None]
+        let candidates = match action {
+            Switch::Restart => {
+                let current = self.active().ok_or(Error::Phase)?;
+                if current.window == window {
+                    return Err(Error::Stale);
+                }
+                [Some(current.release), None]
+            }
+            Switch::Recover(failed, fault) => {
+                next.isolate(failed, fault)?;
+                [
+                    self.rollback(),
+                    Some(self.embedded()).filter(|r| Some(*r) != self.rollback()),
+                ]
+            }
+            Switch::Bundled | Switch::Upgrade => [Some(self.highest()), None],
         };
         for release in candidates.into_iter().flatten() {
             if next.isolated(release) {
@@ -247,7 +275,7 @@ impl State {
                 Err(e) => return Err(e.into()),
                 Ok(()) => {}
             }
-            if !recovering {
+            if action == Switch::Upgrade {
                 next.record.staged = None;
                 next.record.rollback = [self.active().map(|l| l.release), self.rollback()]
                     .into_iter()
@@ -255,7 +283,11 @@ impl State {
                     .find(|r| r.manifest_sha256 != release.manifest_sha256);
             }
             next.record.active = Some(launch);
-            next.record.phase = Phase::Waiting(Signal::RootMounted);
+            next.record.phase = if action == Switch::Restart {
+                Phase::Restarting(Signal::RootMounted)
+            } else {
+                Phase::Waiting(Signal::RootMounted)
+            };
             return Ok(next);
         }
         if recovering {
@@ -275,15 +307,21 @@ impl State {
         if self.active() != Some(launch) {
             return Err(Error::Stale);
         }
-        if self.phase() != Phase::Waiting(signal) {
-            return Err(Error::Phase);
-        }
+        let waiting = match self.phase() {
+            Phase::Waiting(expected) if expected == signal => Phase::Waiting,
+            Phase::Restarting(expected) if expected == signal => Phase::Restarting,
+            _ => return Err(Error::Phase),
+        };
         authority.check(self, Check::Observed(launch, signal))?;
         let mut next = self.advance()?;
         next.record.phase = match signal {
-            Signal::RootMounted => Phase::Waiting(Signal::FirstFrame),
-            Signal::FirstFrame => Phase::Waiting(Signal::AfterFrame),
-            Signal::AfterFrame => Phase::Healthy,
+            Signal::RootMounted => waiting(Signal::FirstFrame),
+            Signal::FirstFrame => waiting(Signal::AfterFrame),
+            Signal::AfterFrame => {
+                self.permit(authority, launch.release)?;
+                authority.check(self, Check::Ready(launch))?;
+                Phase::Healthy
+            }
         };
         Ok(next)
     }
