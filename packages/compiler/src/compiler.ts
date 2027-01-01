@@ -1,11 +1,12 @@
 import { relative, resolve, sep } from "node:path"
-import { API, type Snapshot, type SyntheticProjectId } from "typescript/async"
+import type { API, Snapshot, SyntheticProjectId } from "typescript/async"
 import { createFileSystemLayer } from "typescript/fs"
 import { safeTypeDiagnostics } from "./api/diagnostic-context.js"
 import { checkApplication } from "./api/check.js"
 import { readDiagnostics, type Diagnostic } from "./diagnostics.js"
 import type { SourceFacts } from "./facts.js"
 import { createProject, projectPaths, sourcePath } from "./project.js"
+import { TypeScriptSession } from "./session.js"
 import { catalogFile, type CatalogEdits } from "./localization.js"
 import { resourceFile } from "./resources.js"
 import { checkClient, clientEntry } from "./client.js"
@@ -89,7 +90,7 @@ export class Compiler {
   readonly #config: string
   readonly #root: string
   readonly #entry: string
-  readonly #api: API
+  readonly #session: TypeScriptSession
   readonly #published = new Set<string>()
   #current: State | undefined
   #busy = false
@@ -100,7 +101,7 @@ export class Compiler {
     this.#config = paths.config
     this.#root = paths.root
     this.#entry = paths.entry
-    this.#api = new API({ cwd: this.#root, runExternalCode: false })
+    this.#session = new TypeScriptSession(this.#root, () => this.#invalidate())
   }
 
   async analyze({ revision, edits }: AnalysisInput): Promise<Analysis> {
@@ -112,64 +113,71 @@ export class Compiler {
     if (this.#published.size >= 4096) throw new Error("会话已发布 4096 版，请用完整输入新建会话")
     this.#busy = true
     try {
-      const previous = this.#current
-      const next = await this.#update(edits)
-      try {
-        const project = next.snapshot.getProject(next.id)
-        if (!project) throw new Error("TypeScript 快照缺少入口工程")
-        const diagnostics = await readDiagnostics(this.#root, project.program)
-        const safe = await safeTypeDiagnostics(project, this.#root, this.#entry, diagnostics)
-        const files = await projectFiles(this.#root, project)
-        let checked: Awaited<ReturnType<typeof checkClient>> | undefined
-        if (!safe.some(item => item.severity === "error")) {
-          if (clientEntry(project, this.#root, this.#entry)) {
-            checked = await checkClient(this.#api, revision, project, this.#root, this.#entry, files, next.catalogEdits)
-            safe.push(...checked.diagnostics)
-          } else {
-            safe.push(...await checkApplication(project, this.#root, this.#entry))
+      return await this.#session.run(async api => {
+        const previous = this.#current
+        const next = await this.#update(api, edits)
+        try {
+          const project = next.snapshot.getProject(next.id)
+          if (!project) throw new Error("TypeScript 快照缺少入口工程")
+          const diagnostics = await readDiagnostics(this.#root, project.program)
+          const safe = await safeTypeDiagnostics(project, this.#root, this.#entry, diagnostics)
+          const files = await projectFiles(this.#root, project)
+          let checked: Awaited<ReturnType<typeof checkClient>> | undefined
+          if (!safe.some(item => item.severity === "error")) {
+            if (clientEntry(project, this.#root, this.#entry)) {
+              checked = await checkClient(api, revision, project, this.#root, this.#entry, files, next.catalogEdits)
+              safe.push(...checked.diagnostics)
+            } else {
+              safe.push(...await checkApplication(project, this.#root, this.#entry))
+            }
           }
-        }
-        let sources = checked?.sources ?? await readFacts(this.#root, project, revision, safe, files)
-        const changed = await checked?.verify?.()
-        if (changed) {
-          safe.push(changed)
-          if (sources.consumer?.status === "checked") {
-            sources = { ...sources, consumer: { revision, status: "incomplete", installation: null, calls: [] } }
+          let sources = checked?.sources ?? await readFacts(this.#root, project, revision, safe, files)
+          const changed = await checked?.verify?.()
+          if (changed) {
+            safe.push(changed)
+            if (sources.consumer?.status === "checked") {
+              sources = { ...sources, consumer: { revision, status: "incomplete", installation: null, calls: [] } }
+            }
           }
+          const client = !changed && checked?.client
+          const facts = client ? { ...sources, client: { revision, ...client } } : sources
+          if (this.#closed) throw new Error("编译器会话已关闭")
+          this.#current = next
+          this.#published.add(revision)
+          return { facts, diagnostics: safe }
+        } finally {
+          // 读取失败时保留上一版，避免把半成品当成下一次编辑的基线。
+          if (this.#current === next) await previous?.snapshot.dispose()
+          else await next.snapshot.dispose()
         }
-        const client = !changed && checked?.client
-        const facts = client ? { ...sources, client: { revision, ...client } } : sources
-        this.#current = next
-        this.#published.add(revision)
-        return { facts, diagnostics: safe }
-      } finally {
-        // 读取失败时保留上一版，避免把半成品当成下一次编辑的基线。
-        if (this.#current === next) await previous?.snapshot.dispose()
-        else await next.snapshot.dispose()
-      }
+      })
     } finally {
       this.#busy = false
     }
   }
 
-  async #update(edits: AnalysisInput["edits"]): Promise<State> {
+  async #update(api: API, edits: AnalysisInput["edits"]): Promise<State> {
     const { fileSystem, ...state } = await editLayer(this.#root, this.#entry, edits, this.#current)
     if (this.#current) {
       const { snapshot, id } = this.#current
       return { snapshot: await snapshot.update({ fileSystem, ensurePrograms: true }), id, ...state }
     }
 
-    const project = await createProject(this.#api, this.#config, this.#entry, fileSystem)
+    const project = await createProject(api, this.#config, this.#entry, fileSystem)
     return { ...project, ...state }
   }
 
   async close(): Promise<void> {
     if (this.#busy) throw new Error("请等待分析完成后再关闭会话")
     if (this.#closed) return
+    this.#invalidate()
+    await this.#session.close()
+  }
+
+  #invalidate() {
     this.#closed = true
     this.#current = undefined
     this.#published.clear()
-    await this.#api.close()
   }
 
   async [Symbol.asyncDispose](): Promise<void> {

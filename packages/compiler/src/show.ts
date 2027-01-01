@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises"
-import { API } from "typescript/async"
+import { TypeScriptSession } from "./session.js"
 import type { CompilerOptions } from "./compiler.js"
 import type { Diagnostic } from "./diagnostics.js"
 import type { ClientFacts, ConsumerFacts } from "./facts.js"
@@ -56,16 +56,18 @@ export async function extractShow({ tsconfig, entry: file }: CompilerOptions, cu
 
   const { root, config, entry } = paths
   try {
-    await using api = new API({ cwd: root, runExternalCode: false })
-    const opened = await createProject(api, config, entry)
-    await using snapshot = opened.snapshot
-    const project = snapshot.getProject(opened.id)
-    if (!project) throw new Error("入口工程未加载")
-    const result = await extract(api, project, root, entry, current)
-    if (result.input) return { diagnostics: [], source: JSON.stringify(result.input) }
-    const [first, ...rest] = result.diagnostics
-    if (!first) throw new Error("缺少展示查询诊断")
-    return { diagnostics: [first, ...rest] }
+    await using session = new TypeScriptSession(root)
+    return await session.run(async api => {
+      const opened = await createProject(api, config, entry)
+      await using snapshot = opened.snapshot
+      const project = snapshot.getProject(opened.id)
+      if (!project) throw new Error("入口工程未加载")
+      const result = await extract(api, project, root, entry, current)
+      if (result.input) return { diagnostics: [], source: JSON.stringify(result.input) } as const
+      const [first, ...rest] = result.diagnostics
+      if (!first) throw new Error("缺少展示查询诊断")
+      return { diagnostics: [first, ...rest] } as const
+    })
   } catch {
     return { diagnostics: [{
       code: "NUI9001", severity: "error", span: null, message: "无法完成 TypeScript 前端检查。",
