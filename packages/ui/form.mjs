@@ -1,3 +1,5 @@
+import { sourceEditor } from "./editor.mjs"
+
 // 一个已绑定的表单实例和提交目的使用一份草稿。换记录时关闭旧实例。
 // 宿主保管编辑资格、编辑器和命令回执，业务 onSubmit 只接收值快照。
 export function formDraft(initial, host) {
@@ -75,12 +77,12 @@ export function formDraft(initial, host) {
     })
   }
 
-  async function submit() {
+  async function submit(signal) {
     if (signal.aborted || pending || composition) return false
     const attempt = Symbol()
     const start = revision
     pending = attempt
-    const valid = () => active() && !composition && revision === start
+    const valid = () => !signal.aborted && active() && !composition && revision === start
     const stopped = Promise.withResolvers()
     const stop = () => stopped.resolve(false)
     signal.addEventListener("abort", stop, { once: true })
@@ -110,9 +112,23 @@ export function formDraft(initial, host) {
     }
   }
 
+  // 一个字段只绑定一个源编辑器。结束展示仅取消临时组字，表单实例仍可留存。
+  function editor(name, display, selection) {
+    const field = fields.get(name)
+    if (!active() || display.aborted || typeof field?.value !== "string" ||
+        composition?.name === name || field.editor?.current()) return
+    const owner = AbortSignal.any([signal, display])
+    field.editor = sourceEditor(field, owner, selection, {
+      active, submit: () => submit(owner),
+      compose: () => compose(name), edit: text => change(name, text, true)
+    })
+    return field.editor
+  }
+
   return Object.freeze({
+    editor,
     edit: (name, value) => active() && change(name, value, true),
-    compose, watch, submit,
+    compose, watch, submit: () => submit(signal),
     close: () => lifetime.abort()
   })
 }
