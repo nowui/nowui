@@ -18,6 +18,24 @@ public final class PhotoTicket: Sendable {
     fileprivate init(_ origin: PhotoOrigin) { self.origin = origin }
 }
 
+/// 只由本次 present 的完成块持有。UIKit 放弃完成块时按未完成收尾。
+@MainActor
+final class PhotoPresentation {
+    private var resolve: (@MainActor (Bool) -> Void)?
+
+    init(_ resolve: @escaping @MainActor (Bool) -> Void) {
+        self.resolve = resolve
+    }
+
+    func appeared() {
+        let callback = resolve
+        resolve = nil
+        callback?(true)
+    }
+
+    isolated deinit { resolve?(false) }
+}
+
 /// 每个窗口独占一次系统选择。取消使结果失效，原选择器实际结束前不接受下一次。
 @MainActor
 final class Selection<Value: AnyObject> {
@@ -28,6 +46,7 @@ final class Selection<Value: AnyObject> {
     private var cancelled = false
     private var closed = false
 
+    var awaitingResult: Bool { pending != nil && phase == .presented }
     var dismissing: Bool { pending != nil && phase == .dismissing }
 
     func begin(_ origin: PhotoOrigin, finish: @escaping @MainActor (PhotoTicket, Value?) -> Void) -> PhotoTicket? {
@@ -55,6 +74,10 @@ final class Selection<Value: AnyObject> {
 
     func beginDismissal(_ ticket: PhotoTicket) -> Bool {
         guard ticket === pending, finish != nil, !dismissing else { return false }
+        guard awaitingResult else {
+            cancelled = true
+            return false
+        }
         phase = .dismissing
         return true
     }

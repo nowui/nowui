@@ -191,15 +191,34 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         source = sender
         picker = modal
         modal.delegate = self
-        controller.present(modal, animated: true) { [weak self] in
-            // 展示过渡中收到取消，待 UIKit 完成展示再收回本次面板。
-            guard let self, self.selection.presented(request) else { return }
-            self.dismiss(request, nil)
+        // PHPicker 可以在 present 返回很久以后才挂到原窗。只在完成时核实。
+        let presentation = PhotoPresentation { [weak self, weak modal, weak controller] appeared in
+            guard let modal, Self.owns(modal, from: controller) else {
+                self?.end(request, nil)
+                return
+            }
+            guard let self, self.picker === modal, self.selection.pending === request else {
+                // 进场期间 Scene 已断开，原票已结清，不能再向宿主交付。
+                modal.dismiss(animated: false)
+                return
+            }
+            modal.presentationController?.delegate = self
+            if !appeared || !self.attached(modal) { self.cancelPhoto(request) }
+            if self.selection.presented(request) { self.dismiss(request, nil) }
         }
-        guard selection.pending === request, !selection.dismissing else { return request }
-        modal.presentationController?.delegate = self
-        if modal.presentingViewController !== controller { end(request, nil) }
+        controller.present(modal, animated: true) { presentation.appeared() }
         return request
+    }
+
+    private static func owns(_ modal: PHPickerViewController, from controller: UIViewController?) -> Bool {
+        guard let controller else { return false }
+        return controller.presentedViewController === modal && modal.presentingViewController === controller &&
+            modal.presentedViewController == nil && !modal.isBeingDismissed
+    }
+
+    private func attached(_ modal: PHPickerViewController) -> Bool {
+        guard let window, let scene, let root else { return false }
+        return window.windowScene === scene && window.rootViewController === root && modal.viewIfLoaded?.window === window
     }
 
     public func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
@@ -215,7 +234,11 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     }
 
     private func dismiss(_ request: PhotoTicket, _ result: NSItemProvider?) {
-        picker?.dismiss(animated: true) { [weak self] in self?.end(request, result) }
+        guard let picker, Self.owns(picker, from: root) else {
+            end(request, nil)
+            return
+        }
+        picker.dismiss(animated: true) { [weak self] in self?.end(request, result) }
     }
 
     private func end(_ request: PhotoTicket, _ result: NSItemProvider?) {
@@ -244,13 +267,14 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
 
     public func disconnect(_ closing: UIWindowScene) {
         guard closing === scene else { return }
-        let owned = selection.dismissing ? nil : picker
+        let owned = selection.awaitingResult ? picker : nil
+        let controller = root
         scene = nil
         window = nil
         root = nil
         clearPicker()
         selection.close()
-        owned?.dismiss(animated: false)
+        if let owned, Self.owns(owned, from: controller) { owned.dismiss(animated: false) }
         unmount()
     }
 }
