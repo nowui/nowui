@@ -89,7 +89,8 @@ impl Window {
     pub fn rows(&self) -> &[Row] {
         &self.order.rows
     }
-    /// 当前顺序下的行顶与高度，均为逻辑单位。
+    /// 返回逻辑行顶和投影高度，二者可直接用作单行视口。
+    /// 高度取相邻边界之差，浮点舍入后可能与原测量值不同。
     pub fn bounds(&self, index: usize) -> Option<(f64, f64)> {
         self.order.bounds(index)
     }
