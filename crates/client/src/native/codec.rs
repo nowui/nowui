@@ -1,4 +1,5 @@
 use super::*;
+mod state;
 mod tree;
 use Reason as E;
 use tree::{COLUMN, ROW};
@@ -98,6 +99,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
     w.op(PAGE, page.page)?;
     w.op(CONTENT, page.content)?;
     match &page.body {
+        Body::State(state) => {
+            w.count(1)?;
+            w.state(state)?;
+        }
         Body::Layout(root) => {
             w.count(1)?;
             w.layout(root)?;
@@ -280,6 +285,13 @@ impl<'a> Reader<'a> {
             return Err(self.fail(E::Instruction));
         }
         let (name, depth) = match self.op()? {
+            state::STATE if n == 1 && next.is_none() && parameter.is_none() => {
+                let state = self.state(host, required)?;
+                if let Some(out) = view {
+                    *out = Some(View::State(state));
+                }
+                (None, 4)
+            }
             tag @ (ROW | COLUMN) if n == 1 && next.is_none() && parameter.is_none() => {
                 let depth = self.layout(tag, host, required, view)?;
                 (None, depth)
@@ -396,7 +408,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// 入口为一页正文，或按钮和唯一目标两页。首屏通过仍不得提前激活。
+/// 入口为单页正文、布局、状态，或按钮和唯一目标两页。首屏通过仍不得提前激活。
 pub fn verify(host: &Host, target: Target, blocks: &[Block<'_>]) -> Result<Verified> {
     inspect(host, target, blocks, None).map(|(stats, _)| stats)
 }
