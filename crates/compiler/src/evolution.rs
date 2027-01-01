@@ -1,9 +1,11 @@
 //! 比较已校验的两版计划，只说明可见差异和需要复核的操作。
 //! 上版缺失不能证明首次创建，本版缺失不能证明可以删除物理数据。
+mod assembly;
 mod evidence;
 mod migration;
 mod projection;
 
+pub use assembly::check_migration_assembly;
 pub use evidence::{DataState, Evidence, Ledger};
 pub use migration::{Location, Migration, Proposal};
 pub use projection::{Delivery, compare_candidates};

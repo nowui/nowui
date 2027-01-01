@@ -181,6 +181,7 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, Failure> {
     let plan = parse_plan(bytes).map_err(Failure::configuration)?;
     constraint::check_plan(&plan).map_err(|d| Failure::invalid_plan(*d))?;
     delete_lock::check_coverage(&plan).map_err(|d| Failure::invalid_plan(*d))?;
+    assembly::check_selection(&plan).map_err(|d| Failure::invalid_plan(*d))?;
     Ok(plan)
 }
 
