@@ -147,6 +147,12 @@ fn render<'a>(
             });
         }
     };
+    if let Some(list) = &content.list {
+        return Err(Error {
+            span: &list.tag_span,
+            reason: "当前目标尚不支持固定只读列表",
+        });
+    }
     if let Some(show) = &content.show {
         if show_build.is_none() {
             return Err(Error {

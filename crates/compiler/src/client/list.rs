@@ -1,0 +1,122 @@
+//! 核对同一次固定集合、直接行参数和逐项原值。展示只读取正文。
+use super::{Input, inside, state::quoted};
+use nowui_ir::{SourceSpan, client::StaticList};
+use std::collections::HashSet;
+
+fn width(span: &SourceSpan, name: &str) -> bool {
+    span.start < span.end && (span.end - span.start) as usize >= name.encode_utf16().count()
+}
+
+fn separate(a: &SourceSpan, b: &SourceSpan) -> bool {
+    a.end < b.start || b.end < a.start
+}
+
+impl Input {
+    pub(super) fn valid_list(&self, list: &StaticList) -> bool {
+        let page = &self.page;
+        let root = &page.root;
+        let text = &list.text;
+        let Some(receiver) = &text.receiver_span else {
+            return false;
+        };
+        let tag =
+            |outer: &SourceSpan, span: &SourceSpan, name: &SourceSpan, import: &SourceSpan| {
+                inside(outer, span)
+                    && inside(span, name)
+                    && span.start < name.start
+                    && self.imported(span, import)
+                    && separate(import, &page.span)
+            };
+        let array = &list.array_span;
+        let source = &list.source_span;
+        let items = &list.items_span;
+        let key = &list.key_span;
+        let callback = &list.callback_span;
+        let collection = if source == array {
+            items == array
+        } else {
+            inside(&page.setup_span, source)
+                && inside(&page.setup_span, array)
+                && source.start > page.setup_span.start
+                && source.end < array.start
+                && array.end < page.render_span.start
+        };
+        let selection = collection
+            && (self.entry.file != page.span.file || separate(&self.entry, &page.span))
+            && separate(&page.path_span, &page.setup_span)
+            && root.span.start < root.tag_span.start
+            && separate(&root.import_span, &page.span)
+            && tag(&root.span, &list.span, &list.tag_span, &list.import_span)
+            && root.tag_span.end < list.span.start
+            && list.span.end < root.span.end
+            && inside(&list.span, items)
+            && inside(&list.span, key)
+            && separate(items, key)
+            && list.tag_span.end < items.start.min(key.start)
+            && items.end.max(key.end) < callback.start
+            && quoted(key, &list.row_key);
+        let read = inside(&list.span, callback)
+            && callback.end < list.span.end
+            && inside(callback, &list.row_span)
+            && list.row_span.end < text.span.start
+            && tag(callback, &text.span, &text.tag_span, &text.import_span)
+            && text.span.end == callback.end
+            && inside(&text.span, &text.expression_span)
+            && text.tag_span.end < text.expression_span.start
+            && text.expression_span.end < text.span.end
+            && inside(&text.expression_span, receiver)
+            && receiver.start == text.expression_span.start
+            && receiver.end < text.field_span.start
+            && inside(&text.expression_span, &text.field_span)
+            && text.expression_span.end == text.field_span.end
+            && width(&text.field_span, &list.text_field);
+        selection && read && valid_rows(list)
+    }
+}
+
+fn valid_rows(list: &StaticList) -> bool {
+    // 页身份、Page、List 和每行一个 Text 共用一页的预算。
+    if !(1..=509).contains(&list.rows.len())
+        || list.row_key == list.text_field
+        || [&list.row_key, &list.text_field]
+            .iter()
+            .any(|s| s.is_empty() || *s == "__proto__")
+    {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    let mut end = list.array_span.start;
+    let mut bytes = 0;
+    for row in &list.rows {
+        let column = |name: &str, field: &SourceSpan, value: &str, span: &SourceSpan| {
+            inside(&row.span, field)
+                && row.span.start < field.start
+                && width(field, name)
+                && field.end < span.start
+                && inside(&row.span, span)
+                && span.end < row.span.end
+                && quoted(span, value)
+        };
+        bytes += row.key.len() + row.text.len();
+        if bytes > 49_152
+            || row.key.is_empty()
+            || !seen.insert(&row.key)
+            || !inside(&list.array_span, &row.span)
+            || row.span.start <= end
+            || row.span.end >= list.array_span.end
+            || !column(&list.row_key, &row.key_field_span, &row.key, &row.key_span)
+            || !column(
+                &list.text_field,
+                &row.text_field_span,
+                &row.text,
+                &row.text_span,
+            )
+            || !(row.key_span.end < row.text_field_span.start
+                || row.text_span.end < row.key_field_span.start)
+        {
+            return false;
+        }
+        end = row.span.end;
+    }
+    true
+}
