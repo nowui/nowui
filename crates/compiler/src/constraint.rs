@@ -118,15 +118,15 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
         .flat_map(|m| {
             m.fields
                 .iter()
-                .map(|f| ((m.name.as_str(), f.name.as_str()), f))
+                .map(|f| ((m.module_id.as_str(), m.name.as_str(), f.name.as_str()), f))
         })
         .collect();
     for op in &plan.operations {
         let mut parameters = filter_and_create_inputs(&op.action);
         match &op.action {
+            Action::GroupedQuery(q) => crate::grouped::check_bounds(q)?,
             Action::Command(c) => {
-                check_key(&c.key)?;
-                check_key(&c.version)?;
+                command::check_plan(plan, op, c)?;
                 parameters.extend(update_inputs(c, None));
             }
             Action::VariantCommand(v) => {
@@ -160,10 +160,12 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
             _ => {}
         }
         for input in parameters {
-            let field = fields.get(&(input.model, input.field)).ok_or_else(|| {
-                let span = input.rule.map_or(&op.span, |rule| &rule.source_span);
-                error(span, "找不到请求输入的原字段")
-            })?;
+            let field = fields
+                .get(&(op.provider_id(), input.model, input.field))
+                .ok_or_else(|| {
+                    let span = input.rule.map_or(&op.span, |rule| &rule.source_span);
+                    error(span, "找不到请求输入的原字段")
+                })?;
             if field.kind == FieldKind::Reference && !matches!(op.action, Action::Query(_)) {
                 return Err(error(&op.span, "创建和更新不能从请求直接写入外键"));
             }

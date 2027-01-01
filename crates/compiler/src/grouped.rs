@@ -10,6 +10,17 @@ use nowui_ir::{
     SourceSpan,
 };
 
+// 当前游标合同不接受自定义页长。重读和生成计划共用相同的默认值与上限。
+const DEFAULT_PAGE_SIZE: u32 = 20;
+const MAX_PAGE_SIZE: u32 = 100;
+
+fn check_preview(limit: u32, site: &SourceSpan) -> Result<()> {
+    if !(1..=100).contains(&limit) {
+        return Err(error(site, "每组预览上限须在 1 至 100 内"));
+    }
+    Ok(())
+}
+
 pub fn column(model: &Model, source: &input::Column) -> Result<FieldRef> {
     let reference = FieldRef {
         model: source.model.clone(),
@@ -64,6 +75,16 @@ fn order(model: &Model, terms: &[OrderBy], site: &SourceSpan) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+pub fn check_bounds(q: &GroupedQuery) -> Result<()> {
+    if q.page.default_page_size != DEFAULT_PAGE_SIZE || q.page.max_page_size != MAX_PAGE_SIZE {
+        return Err(error(
+            &q.page.span,
+            "游标页长须与分组声明的默认值及上限一致",
+        ));
+    }
+    check_preview(q.preview.limit, &q.preview.span)
 }
 
 // 编译和候选交付共用同一份来源核对。入选、统计、预览必须沿同一外键。
@@ -158,11 +179,9 @@ pub fn compile(
 
     // 按绑定核对每个公开字段的真正来源，不按名称猜测计数、合计和预览的对应关系。
     let output = response(catalog, &q.output, &op.span)?;
-    if output.fields.len() != q.mapping.len() || q.limit == 0 || q.limit > 100 {
-        return Err(error(
-            &q.sites.result,
-            "返回值必须覆盖全部公开字段，每组预览上限须在 1 至 100 内",
-        ));
+    check_preview(q.limit, &q.preview_span)?;
+    if output.fields.len() != q.mapping.len() {
+        return Err(error(&q.sites.result, "返回值必须覆盖全部公开字段"));
     }
     let mut projection = Vec::new();
     let mut count_name = None;
@@ -233,8 +252,8 @@ pub fn compile(
         projection,
         order_by: q.order_by.clone(),
         page: Page {
-            default_page_size: 20,
-            max_page_size: 100,
+            default_page_size: DEFAULT_PAGE_SIZE,
+            max_page_size: MAX_PAGE_SIZE,
             span: op.execute.clone(),
         },
         child_model: child.name.clone(),

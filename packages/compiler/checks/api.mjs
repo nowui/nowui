@@ -248,6 +248,33 @@ test("账本与快照须分别匹配上版结构、目标库和已选范围", t 
   assert.deepEqual(migration.blockers, ["ledgerMismatch", "verificationMismatch", "protectionUnconfirmed"])
 })
 
+test("重读计划时按实际提供方核对更新批界、原项守卫和分组限量", t => {
+  const copy = copyProject(t)
+  const main = plan(sample)
+  const services = plan(join(sample, "apps/services"))
+  function reject(baseline, kind, edit, reason) {
+    const next = structuredClone(baseline)
+    const op = next.operations.find(o => o.action.kind === kind)
+    const span = edit(op.action)
+    next.buildId = createHash("sha256").update(JSON.stringify({ ...next, buildId: "" })).digest("hex")
+    const result = diff(copy, baseline, next)
+    assert.equal(result.status, 2)
+    assert.match(result.stderr, reason)
+    assert.ok(result.stderr.includes(`${span.file} [${span.start},${span.end})`), result.stderr)
+  }
+  for (const baseline of [main, services]) {
+    assert.deepEqual(changes(copy, baseline, baseline), [])
+    reject(baseline, "command", c => { c.maxItems = 101; return c.span }, /1 至 100/)
+    reject(baseline, "command", c => { c.minItems = 0; return c.span }, /1 至 100/)
+    reject(baseline, "command", c => { c.version.field = "quantity"; return c.version.span }, /主键和旧版本/)
+    reject(baseline, "command", c => { c.set[1].input = c.set[0].input; return c.set[1].span }, /一一对应/)
+  }
+  for (const limit of [0, 101]) {
+    reject(main, "groupedQuery", q => { q.preview.limit = limit; return q.preview.span }, /预览上限/)
+  }
+  reject(main, "groupedQuery", q => { q.page.maxPageSize = 101; return q.page.span }, /页长/)
+})
+
 test("分组查询按永久身份比较筛选值，单独移动源码不会产生合同变化", t => {
   const copy = copyProject(t)
   const file = join(copy, "modules/inventory/api/web/group/list.ts")

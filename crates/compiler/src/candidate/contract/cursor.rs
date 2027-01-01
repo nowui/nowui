@@ -106,12 +106,6 @@ pub(in crate::candidate) fn cursor<'a>(
         return Err("游标输入须完整批准 cursor 和 pageSize，不能重复或追加".into());
     }
     let page = &q.page;
-    if !(1..=100).contains(&page.max_page_size)
-        || !(1..=page.max_page_size).contains(&page.default_page_size)
-        || !(1..=100).contains(&q.preview.limit)
-    {
-        return Err("游标页长或每组预览上限超出执行范围".into());
-    }
     let model = |name: &str| {
         plan.models
             .iter()

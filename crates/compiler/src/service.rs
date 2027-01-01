@@ -47,7 +47,10 @@ pub fn provider<'a>(
             && site.span.file == first.call.file
     });
     if !direct || first.module_id == root {
-        return Err(error(&first.call, "必须直接导入公开的跨包服务"));
+        return Err(error(
+            &first.call,
+            "必须从提供方的公开 API 子路径直接导入跨包服务",
+        ));
     }
     if !first.service_id.as_deref().is_some_and(nowui_ir::uuid_v4) {
         return Err(error(&first.declaration, "公开服务缺少有效永久身份"));
