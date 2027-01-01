@@ -16,9 +16,9 @@ pub struct Evidence {
     verification: Option<Verification>,
 }
 
-#[derive(Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-enum DataState {
+pub enum DataState {
     #[default]
     Unknown,
     Empty,
@@ -27,12 +27,12 @@ enum DataState {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Ledger {
-    release_id: String,
-    target_digest: String,
-    build_id: String,
-    structure_digest: String,
-    migration_digest: String,
+pub struct Ledger {
+    pub release_id: String,
+    pub target_digest: String,
+    pub build_id: String,
+    pub structure_digest: String,
+    pub migration_digest: String,
 }
 
 // 直接读取 nowui-server verify 生成的一次快照。它不包含迁移账本。
@@ -227,6 +227,25 @@ fn is_digest(value: &str) -> bool {
 }
 
 impl Evidence {
+    /// 核对资料中的预期目标，实际连接的库和模式仍须独立确认。
+    pub fn target_digest(&self) -> Option<&str> {
+        self.target_digest.as_deref()
+    }
+
+    pub fn ledger(&self) -> Option<&Ledger> {
+        self.ledger.as_ref()
+    }
+
+    pub fn data_state(&self) -> DataState {
+        self.data_state
+    }
+
+    pub fn verification_id(&self) -> Option<&str> {
+        self.verification
+            .as_ref()
+            .map(|v| v.verification_id.as_str())
+    }
+
     pub(super) fn check<'a>(
         &'a self,
         previous: &ApiPlan,
