@@ -529,7 +529,7 @@ test("访问例外属于根操作，声明不证明授权，也不能替代认�
   assert.throws(() => new ApiGraph(duplicate), /认证声明/)
 })
 
-test("回执只按根声明独立定位，不凭承诺确认实际提交", () => {
+function receiptPlan() {
   const data = updatePlan((action, model) => {
     delete action.protectedInputs
     for (const field of model.fields) delete field.sensitive
@@ -540,6 +540,12 @@ test("回执只按根声明独立定位，不凭承诺确认实际提交", () =>
   })
   data.assembly.groups[0].members.shift()
   data.operations.shift()
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  return data
+}
+
+test("回执只按根声明独立定位，不凭承诺确认实际提交", () => {
+  const data = receiptPlan()
   const op = data.operations[0]
   const { revision, buildId } = data
   const [result, position] = new ApiGraph(data).query({ revision, buildId,
@@ -1225,4 +1231,107 @@ test("同一次登录下的会话事务、服务交付与设备生效分别确�
   const revoked = graph.bindLoginSession(base, t => ({ ...bind(t), signal: controller.signal,
     confirmDecision: proof => { controller.abort(); return proof } }))
   assert.equal(revoked(), undefined)
+})
+
+test("审计观察只关联当次受控更新，受理、尝试、登记、导出和交付各自取证", () => {
+  const plan = receiptPlan()
+  const graph = new ApiGraph(plan)
+  const [op] = plan.operations
+  const [model] = plan.models
+  const scope = { applicationId: plan.assembly.application.id, operationId: op.id, buildId: plan.buildId,
+    traceId: randomUUID(), environment: randomUUID(), domain: randomUUID(), targetDigest: randomUUID() }
+  const lock = { kind: "updateLock", columns: [op.action.key.field, op.action.version.field],
+    inputIndexes: [0, 1], matchedIndexes: [0, 1], rowCount: 2, parameterCount: 2, bindingElementCount: 4 }
+  const write = { kind: "update", columns: [op.action.set[0].field], inputIndexes: [1, 0], matchedIndexes: [1, 0], rowCount: 2 }
+  const trace = { buildId: scope.buildId, operationId: scope.operationId, traceId: scope.traceId,
+    verificationStatus: "checked", verificationId: randomUUID(), verificationAllowed: true, outcome: "committed",
+    inputCount: 2, groupCount: 1, sqlCount: 2, driverCallCount: 2, protectionCheckCount: 1, statements: [lock, write] }
+  let confirm
+  let controller = new AbortController()
+  const bind = ticket => {
+    assert.equal(ticket.modelId, model.id)
+    assert.equal(ticket.moduleId, model.moduleId)
+    return { ticket, signal: controller.signal, current: () => true,
+      observe: request => ({ ticket: request, trace: JSON.stringify(trace) }),
+      confirm: sample => confirm?.(sample) }
+  }
+  const open = () => graph.bindAuditObservation(scope, bind)
+  const read = open()
+  const unknown = { outcome: "committed", mandatory: "unknown", acceptance: "unknown", attempt: "unknown",
+    transaction: "unknown", registration: "unknown", export: "unknown", delivery: "unknown" }
+  assert.deepEqual(read(), unknown)
+  confirm = observation => ({ observation, mandatory: true, delivery: "withheld" })
+  assert.deepEqual(read(), { ...unknown, mandatory: true, delivery: "withheld" })
+  confirm = observation => ({ observation, acceptance: "accepted" })
+  assert.deepEqual(read(), { ...unknown, acceptance: "accepted" })
+  function evidence(observation) {
+    const attempt = { observation }
+    const transaction = { attempt, outcome: trace.outcome }
+    const registration = trace.outcome === "committed" ? { transaction, state: "registered", inputIndexes: [0, 1] }
+      : { transaction, state: "failed" }
+    return { observation, mandatory: true, acceptance: "accepted", attempt, transaction, registration }
+  }
+  confirm = observation => {
+    const proof = evidence(observation)
+    return { ...proof, exported: { registration: proof.registration }, delivery: "withheld" }
+  }
+  assert.deepEqual(read(), { outcome: "committed", mandatory: true, acceptance: "accepted", attempt: "started",
+    transaction: "committed", registration: "registered", export: "exported", delivery: "withheld" })
+  confirm = undefined
+  assert.deepEqual(read(), unknown)
+  let old
+  confirm = sample => old ??= evidence(sample)
+  assert.equal(read().registration, "registered")
+  assert.equal(read(), undefined)
+  confirm = sample => ({ ...evidence(sample), exported: { registration: old.registration } })
+  assert.equal(open()(), undefined)
+  for (const change of [p => p.attempt.observation = {}, p => p.transaction.attempt = { ...p.attempt },
+    p => p.registration.transaction = { ...p.transaction }, p => p.exported = { registration: { ...p.registration } },
+    p => p.mandatory = false, p => p.acceptance = "rejected", p => p.registration.state = "failed",
+    p => p.registration.extra = true, p => p.registration.inputIndexes = [1, 0],
+    p => p.registration.inputIndexes = [0, 0], p => p.registration.inputIndexes = [0]]) {
+    confirm = sample => { const proof = evidence(sample); change(proof); return proof }
+    assert.equal(open()(), undefined)
+  }
+  confirm = evidence
+  trace.outcome = "rolledBack"
+  trace.protectionCheckCount = 0
+  const failed = open()()
+  assert.equal(failed.registration, "failed")
+  assert.equal(failed.export, "unknown")
+  confirm = sample => {
+    const proof = evidence(sample)
+    proof.registration.inputIndexes = [0, 1]
+    return proof
+  }
+  assert.equal(open()(), undefined)
+  confirm = evidence
+  write.matchedIndexes = [1]
+  write.rowCount = 1
+  assert.equal(open()(), undefined)
+  write.matchedIndexes = [1, 0]
+  write.rowCount = 2
+  confirm = undefined
+  assert.equal(open()().registration, "unknown")
+  trace.outcome = "unknown"
+  assert.deepEqual(open()(), { ...unknown, outcome: "unknown" })
+  confirm = sample => { controller.abort(); return { observation: sample, mandatory: true } }
+  const interrupted = open()
+  assert.equal(interrupted(), undefined)
+  controller = new AbortController()
+  assert.equal(interrupted(), undefined)
+  confirm = undefined
+  assert.equal(graph.bindAuditObservation({ ...scope, traceId: randomUUID() }, bind)(), undefined)
+  for (const key of ["applicationId", "buildId", "operationId"]) {
+    assert.equal(graph.bindAuditObservation({ ...scope, [key]: randomUUID() }, () => assert.fail()), undefined)
+  }
+  Object.assign(trace, { receiptLookup: true, receiptStatus: "committed", outcome: "read", inputCount: 0,
+    sqlCount: 0, driverCallCount: 0, statements: [], groupCount: undefined })
+  assert.equal(open()(), undefined)
+  plan.revision += "changed"
+  assert.equal(new ApiGraph(plan).bindAuditObservation(scope, () => assert.fail()), undefined)
+  op.action.recovery = null
+  delete op.action.recoverySpan
+  plan.buildId = createHash("sha256").update(JSON.stringify({ ...plan, buildId: "" })).digest("hex")
+  assert.equal(new ApiGraph(plan).bindAuditObservation({ ...scope, buildId: plan.buildId }, () => assert.fail()), undefined)
 })

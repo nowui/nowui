@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, moduleFile, rootAccess, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
+import { auditReader, type AuditScope, type BindAuditObservation } from "./audit-observation.js"
 import { authentication, checkAuthenticationGroups, type Authentication } from "./authentication.js"
 import { completeReceiptGroups, original, receiptReader, type ReceiptAuthority, type ReceiptInstallation } from "./receipt-candidate.js"
 import { candidateIndex, projectCandidate, type CandidateProjection, type CandidateRoot } from "./candidate.js"
@@ -136,6 +137,7 @@ type ApiResult =
 /** 一份已获准读取的 ApiPlan 对应一个索引。无需加载业务代码或访问数据库。 */
 export class ApiGraph {
   #sensitive = false
+  readonly #verifiedBuild: boolean
   readonly #revision: string
   readonly #buildId: string
   readonly #maxRequestBytes: number
@@ -611,9 +613,11 @@ export class ApiGraph {
       if (candidateCheck !== undefined) throw new Error("受保护计划不支持客户端候选")
     }
     this.#hasAccessExceptions = operations.some(op => "access" in op)
-    if (this.#sensitive || this.#hasAccessExceptions) {
-      const id = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
-      if (id !== this.#buildId) throw new Error(this.#sensitive ? "受保护计划与原构建标识不符" : "访问例外与原构建标识不符")
+    const checkBuild = this.#sensitive || this.#hasAccessExceptions
+    this.#verifiedBuild = (checkBuild || operations.some(op => record(op.action).recovery === "receipt")) &&
+      createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex") === this.#buildId
+    if (checkBuild && !this.#verifiedBuild) {
+      throw new Error(this.#sensitive ? "受保护计划与原构建标识不符" : "访问例外与原构建标识不符")
     }
     if (candidateCheck !== undefined) {
       this.#candidate = candidateIndex(data, candidateCheck, application.id, this.#operations, this.#models)
@@ -622,6 +626,14 @@ export class ApiGraph {
       if (!this.#candidate) throw new Error("关联消费源码需要同版候选核对记录")
       this.#consumer = consumerIndex(consumer, this.#buildId, this.#candidate, this.#operations, this.#views)
     }
+  }
+
+  /** 只核同版受控更新的本次审计。查证回执不能代替一次执行尝试。 */
+  bindAuditObservation(scope: AuditScope, bind: BindAuditObservation) {
+    if (!this.#verifiedBuild || this.#sensitive || this.#hasAccessExceptions) return
+    const update = this.#operations.get(scope.operationId)
+    if (!update) return
+    return auditReader(scope, this.#assembly.context.application.id, this.#buildId, update, bind)
   }
 
   /** 独立核对同一受信分页调用。多根静态反查与普通轨迹入口不扩大。 */
