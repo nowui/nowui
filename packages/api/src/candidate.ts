@@ -379,6 +379,11 @@ function operationOf(value: unknown) {
     check(codes.length === known.length, "命令错误合同不符")
     exact(value, ...properties, "recovery")
     check(value.recovery === null || value.recovery === "receipt", "不支持承诺恢复的命令")
+    object(value.input)
+    if (value.recovery === "receipt" && value.input.kind === "batchCreate") {
+      return { operationId, name, kind: "command" as const, recovery: "receipt" as const,
+        ...creationContract(value.input, value.output), errors: known }
+    }
     const input = commandInput(value.input)
     const output = resultOf(value.output, input)
     if (value.recovery === "receipt") {
@@ -454,9 +459,19 @@ export function receiptCandidate(source: string, authority: ReceiptAuthority) {
     const type = Object.freeze({ providerApplicationId: context.providerApplicationId, operationId: op.operationId })
     check(authority.approveCheck(context, type) === type, "缺少独立核对批准")
     const history = authority.history(context, type)
-    check(history && validHistory(history), "缺少同版独立核对批准或服务历史")
+    check(history && validHistory(history, op), "缺少同版独立核对批准或服务历史")
     const { domain, environment, targetDigest, epoch, normalization } = history
-    const service = Object.freeze({ domain, environment, targetDigest, epoch, normalization })
+    const service = Object.freeze({ domain, environment, targetDigest, epoch, normalization,
+      capability: Object.freeze({ ...history.capability }) })
+    if (op.input.kind === "batchCreate") {
+      op.input.child.fields.forEach(Object.freeze)
+      Object.freeze(op.input.child.fields)
+      Object.freeze(op.input.child)
+    }
+    if (op.output.kind === "list") {
+      Object.freeze(op.output.fields[0])
+      Object.freeze(op.output.fields)
+    }
     for (const field of op.input.fields) {
       if (field.kind === "enum") Object.freeze(field.values)
       Object.freeze(field)
@@ -467,6 +482,6 @@ export function receiptCandidate(source: string, authority: ReceiptAuthority) {
     Object.freeze(op.errors)
     receipts.set(op.operationId, Object.freeze({ context, command: Object.freeze(op), service }))
   }
-  check(receipts.size > 0, "缺少回执更新")
+  check(receipts.size > 0, "缺少回执命令")
   return { context, operations, installation: (operationId: string) => receipts.get(operationId) }
 }

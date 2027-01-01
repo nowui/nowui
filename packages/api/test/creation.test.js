@@ -1,8 +1,13 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { creationContract } from "../dist/candidate.js"
-import { creationLimit, decodeCreation, encodeCreation } from "../dist/creation.js"
+import { createHash } from "node:crypto"
+import { candidate, creationContract, receiptCandidate } from "../dist/candidate.js"
+import * as creation from "../dist/creation.js"
+import { receiptCheck, receiptWrite } from "../dist/receipt.js"
+import { createClient } from "../dist/client.js"
+import { commandErrors } from "../dist/error-codes.js"
 
+const { creationLimit, decodeCreation, encodeCreation } = creation
 const text = { name: "label", kind: "text", maxLength: 4, optional: false, nullable: false }
 const input = {
   kind: "batchCreate", name: "parents", minItems: 1, maxItems: 100, maxTotalItems: 100,
@@ -71,10 +76,140 @@ test("按独立父位置核对返回的全部键，缺一读权拒绝整份", ()
   const result = read(raw)
   assert.deepEqual(result.keys.map(row => row.id), ids)
   assert.ok(Object.isFrozen(result) && Object.isFrozen(result.keys) && result.keys.every(Object.isFrozen))
-  for (const missing of ids) assert.throws(() => read(raw, pairs, id => id !== missing))
+  for (const missing of ids) assert.throws(() => read(raw, pairs, keys => !keys.includes(missing)))
   for (const invalid of [body([]), body(ids.toReversed()), body([ids[0], ids[0]]), body([null, ids[1]]),
     '{"keys":[],"keys":[]}', '{"keys":[{},{}]}']) assert.throws(() => read(invalid))
   for (const invalid of [[], [pairs[0], pairs[0]], [[0, ids[0]], [1, ids[0]]]]) {
     assert.throws(() => read(raw, invalid))
   }
+})
+
+const capability = { kind: "create", installationId: "a".repeat(64), parentKeyId: crypto.randomUUID() }
+const service = { domain: "domain", environment: "test", targetDigest: "b".repeat(64),
+  epoch: crypto.randomUUID(), normalization: 1, capability }
+const installed = {
+  context: Object.freeze({ providerApplicationId: "provider", consumerProjectId: "client",
+    target: "web", buildId: "build", candidateId: "candidate" }),
+  service, command: { ...contract, operationId: "create", kind: "command", recovery: "receipt",
+    errors: Object.keys(commandErrors) }
+}
+
+function attempt() {
+  const ids = [crypto.randomUUID(), crypto.randomUUID()]
+  const epoch = new AbortController()
+  const grant = ticket => ({ ticket, signal: epoch.signal, current: () => true })
+  const history = { ...service, subject: "subject", appointment: "role", scope: "scope",
+    revision: "revision", actionId: "action" }
+  const keys = ids.map((id, index) => [index, id])
+  const result = { keys: ids.map(id => ({ id })) }
+  const proof = record => ({ record, retained: true, state: "committed",
+    body: JSON.stringify(result), parentKeys: keys.toReversed() })
+  const events = []
+  let saved
+  const host = {
+    authorize: grant, authorizeCheck: (_, ticket) => grant(ticket), history: () => history,
+    async digest() { return "digest" },
+    async register(_, record) {
+      if (saved) return "existing"
+      saved = JSON.stringify(record)
+      return record
+    },
+    async submit(_, record) { events.push("submit"); return proof(record) },
+    async restore() {
+      const record = JSON.parse(saved)
+      Object.freeze(record.capability)
+      return Object.freeze(record)
+    },
+    async lookup(_, record) { events.push("lookup"); return proof(record) },
+    allowed: () => true,
+    canReadAll(ticket, record, field, requested) {
+      events.push("read")
+      assert.equal(field, capability.parentKeyId)
+      assert.equal(record.parentCount, ids.length)
+      assert.equal(ticket.operationId, installed.command.operationId)
+      assert.ok(Object.isFrozen(requested))
+      assert.deepEqual(requested, ids)
+      return host.allowed(requested)
+    }
+  }
+  const client = createClient()
+  const op = client.operation(receiptWrite(installed, host, {}, creation))
+  const send = () => client.request(op, { parents: ids.map(() => ({ label: "", children: [] })) })
+  const check = receiptCheck(installed, host, creation)
+  return { host, history, events, send, check, result, epoch }
+}
+
+test("创建将原序全部父键一次交给同一授权路径，重启只查原登记", async () => {
+  const { host, events, send, check, result } = attempt()
+  assert.deepEqual(await send(), result)
+  assert.deepEqual(await check(), { state: "committed", result })
+  await assert.rejects(send(), { code: "COMMIT_UNKNOWN" })
+  assert.deepEqual(events, ["submit", "read", "lookup", "read"])
+  const record = await host.restore()
+  for (const change of [{ installationId: "c".repeat(64) }, { parentKeyId: crypto.randomUUID() }]) {
+    host.restore = async () => Object.freeze({ ...record, capability: Object.freeze({ ...capability, ...change }) })
+    assert.equal(await check(), "incompatible")
+  }
+  assert.equal(events.length, 4)
+})
+
+test("缺少同一条完整授权或撤权时整份拒交，保留确认提交", async () => {
+  const { host, events, send, check, result, epoch } = attempt()
+  const paths = result.keys.map(row => [row.id])
+  host.allowed = ids => paths.some(path => ids.every(id => path.includes(id)))
+  await assert.rejects(send(), { code: "EXECUTION_FAILED", outcome: "committed" })
+  assert.deepEqual(await check(), { state: "committed" })
+  host.allowed = () => { epoch.abort(); return true }
+  assert.equal(await check(), "denied")
+  assert.deepEqual(events, ["submit", "read", "lookup", "read", "lookup", "read"])
+})
+
+test("创建不得借更新资格，登记后及等待核对时须重验存储与父键来源", async () => {
+  const { host, history, send, events } = attempt()
+  assert.throws(() => receiptWrite(installed, { ...host, canReadAll: undefined }, {}, creation))
+  for (const invalid of [undefined, { kind: "update" }, { ...capability, installationId: "A".repeat(64) },
+    { ...capability, parentKeyId: crypto.randomUUID() }]) {
+    history.capability = invalid
+    await assert.rejects(send(), { code: "FORBIDDEN" })
+  }
+  history.capability = capability
+  host.register = async (_, record) => { history.capability = { kind: "update" }; return record }
+  await assert.rejects(send(), { code: "FORBIDDEN" })
+  assert.deepEqual(events, [])
+  const pending = attempt()
+  await pending.send()
+  const lookup = pending.host.lookup
+  pending.host.lookup = async (...args) => {
+    const proof = await lookup(...args)
+    pending.history.capability = { ...capability, installationId: "c".repeat(64) }
+    return proof
+  }
+  assert.equal(await pending.check(), "denied")
+  assert.deepEqual(pending.events, ["submit", "read", "lookup"])
+})
+
+test("创建候选要求独立核对和创建存储依据，不能沿用更新能力或普通入口", () => {
+  const root = { ...installed.command, operationId: crypto.randomUUID(), name: "create" }
+  const source = {
+    formatVersion: 1, candidateId: "", providerApplicationId: crypto.randomUUID(),
+    consumerProjectId: crypto.randomUUID(), target: "web", buildId: "0".repeat(64),
+    maxRequestBytes: 262144, maxResponseBytes: 262144, operations: [root]
+  }
+  source.candidateId = createHash("sha256").update(JSON.stringify(source)).digest("hex")
+  const bytes = JSON.stringify(source)
+  const approve = { approve: c => c, approveCheck: (_, type) => type, history: () => service }
+  assert.throws(() => candidate(bytes), /不支持承诺恢复/)
+  assert.throws(() => receiptCandidate(bytes, { ...approve, approveCheck: () => undefined }))
+  for (const invalid of [undefined, { kind: "update" }, { ...capability, installationId: "f".repeat(63) },
+    { ...capability, parentKeyId: "other" }, { ...capability, extra: true }]) {
+    assert.throws(() => receiptCandidate(bytes, {
+      ...approve, history: () => ({ ...service, capability: invalid })
+    }))
+  }
+  const { installation } = receiptCandidate(bytes, approve)
+  const accepted = installation(root.operationId)
+  assert.deepEqual(accepted.command, root)
+  assert.ok(Object.isFrozen(accepted.service.capability))
+  assert.ok(Object.isFrozen(accepted.command.input.child.fields[0]))
+  assert.ok(Object.isFrozen(accepted.command.output.fields[0]))
 })

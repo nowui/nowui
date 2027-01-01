@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { candidate, receiptCandidate } from "../dist/candidate.js"
 import { generateReceipts } from "../dist/generate.js"
 import { createClient } from "../dist/client.js"
-import { receiptCheck, receiptUpdate, receipts } from "../dist/receipt.js"
+import { receiptCheck, receiptWrite, receipts } from "../dist/receipt.js"
 import { commandErrors } from "../dist/error-codes.js"
 import { commands } from "../dist/submit.js"
 
@@ -25,7 +25,7 @@ const input = { items: [2, 1].map(i => ({
   id: "00000000-0000-4000-8000-00000000000" + i, version: 9007199254740993n, value: i === 1 ? 0 : null
 })) }
 const service = { domain: "domain", environment: "test", targetDigest: "a".repeat(64),
-  epoch: "12345678-1234-4000-8000-000000000001", normalization: 1 }
+  epoch: "12345678-1234-4000-8000-000000000001", normalization: 1, capability: { kind: "update" } }
 const installed = { context, command, service }
 const history = {
   ...service, subject: "subject", appointment: "appointment", scope: "scope",
@@ -69,21 +69,25 @@ function fixture() {
   }
   const reader = {
     ...authority,
-    async restore() { return Object.freeze(JSON.parse(stored)) },
+    async restore() {
+      const record = JSON.parse(stored)
+      Object.freeze(record.capability)
+      return Object.freeze(record)
+    },
     async lookup(ticket, record) {
       events.push("lookup")
       return { record, state: "committed", retained: true }
     }
   }
-  const update = client.operation(receiptUpdate(installed, writer))
+  const update = client.operation(receiptWrite(installed, writer))
   return { writer, reader, events, epoch, send: value => client.request(update, value) }
 }
 
-test("只允许无输出回执更新进入内部通道，普通提交不能代发", async () => {
+test("无输出回执更新必须与输入形状一致，普通提交不能代发", async () => {
   const { writer } = fixture()
   for (const patch of [{ recovery: null }, { kind: "query" }, { authentication: true },
     { input: { kind: "batchDelete" } }, { output: { kind: "list" } }]) {
-    assert.throws(() => receiptUpdate({ ...installed, command: { ...command, ...patch } }, writer), TypeError)
+    assert.throws(() => receiptWrite({ ...installed, command: { ...command, ...patch } }, writer), TypeError)
   }
   const client = createClient()
   const { operationId, input: batch, output } = command
@@ -152,7 +156,7 @@ test("原登记的主体、范围、目标和合同必须同版，等待时撤�
   const record = await reader.restore()
   for (const field of [...Object.keys(context), ...Object.keys(history), "operationId"]) {
     reader.restore = async () => Object.freeze({ ...record, [field]: "changed" })
-    const incompatible = ["buildId", "candidateId", "normalization", "epoch", "targetDigest"].includes(field)
+    const incompatible = ["buildId", "candidateId", "normalization", "epoch", "targetDigest", "capability"].includes(field)
     assert.equal(await receiptCheck(installed, reader)(), incompatible ? "incompatible" : "denied")
   }
   assert.equal(events.includes("lookup"), false)
@@ -175,7 +179,7 @@ test("不能把终态留存失败当作已交付，也不抹去确认提交的�
 
 test("缺登记或核对能力不能装配，缺原键或混入额外内容不得调用核对服务", async () => {
   const { writer, reader, send, events } = fixture()
-  assert.throws(() => receiptUpdate(installed, { ...writer, register: undefined }), TypeError)
+  assert.throws(() => receiptWrite(installed, { ...writer, register: undefined }), TypeError)
   assert.throws(() => receiptCheck(installed, { ...reader, lookup: undefined }), TypeError)
   await send(input)
   const original = await reader.restore()
@@ -330,4 +334,14 @@ test("同包后一个根未完成核对接管时，已挂接的根也不能使�
   assert.equal(await first(), "denied")
   assert.throws(assembly.activate)
   assert.deepEqual(events, [])
+})
+
+test("更新历史必须明确属于更新，不能借用创建或仅凭规范化版本", () => {
+  const source = fixtureSource()
+  for (const capability of [undefined, null, { kind: "update", extra: true },
+    { kind: "create", installationId: "a".repeat(64), parentKeyId: randomUUID() }]) {
+    assert.throws(() => receiptCandidate(source, {
+      approve: c => c, approveCheck: (_, type) => type, history: () => ({ ...service, capability })
+    }))
+  }
 })

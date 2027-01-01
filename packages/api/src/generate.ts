@@ -7,6 +7,7 @@ import { calendarNames, candidate, isCalendarKind, receiptCandidate } from "./ca
 import type { Field, Input, Output } from "./client.js"
 import { description } from "./description.js"
 import { maxBytes, parseBody } from "./json.js"
+import type { CreateInput } from "./creation.js"
 import type { ServiceHistory } from "./receipt.js"
 import type { Batch, CommandInput, Result } from "./submit.js"
 
@@ -28,9 +29,14 @@ function batchType(input: Batch) {
   return `readonly ${input.name}: readonly (${item})[]`
 }
 
-function inputType(input: Input | CommandInput) {
+function inputType(input: Input | CommandInput | CreateInput) {
   if (input.kind === "none") return "Readonly<Record<string, never>>"
   if (input.kind === "cursorPage") return "{ readonly cursor?: string; readonly pageSize?: number }"
+  if (input.kind === "batchCreate") {
+    const fields = input.fields.map(inputField)
+    fields.push(`readonly ${input.child.name}: readonly { ${input.child.fields.map(inputField).join("; ")} }[]`)
+    return `{ readonly ${input.name}: readonly { ${fields.join("; ")} }[] }`
+  }
   if (input.kind === "variantUpdate") {
     const choices = input.branches.map(branch =>
       `{ readonly ${input.tag}: ${JSON.stringify(branch.name)}; ${batchType(branch.input)} }`)
@@ -75,9 +81,13 @@ function outputType(output: Output | Result) {
   return `{ readonly ${output.name}: readonly ${row}[]${total} }`
 }
 
-function inputs(input: Input | CommandInput) {
+function inputs(input: Input | CommandInput | CreateInput) {
   if (input.kind === "none") return []
   if (input.kind === "cursorPage") return ["cursor", "pageSize"]
+  if (input.kind === "batchCreate") return [
+    ...input.fields.map(field => input.name + "." + field.name),
+    ...input.child.fields.map(field => input.name + "." + input.child.name + "." + field.name)
+  ]
   if (input.kind === "variantUpdate") return [input.name + "." + input.tag]
   if (input.kind === "batchUpdate" || input.kind === "batchDelete") {
     return input.fields.map(field => input.name + "." + field.name)
@@ -101,13 +111,17 @@ function declarations({ operations }: Candidate) {
   const members = operations.map(({ name }, index) =>
     `declare const op${index}: Operation<"${name}">\nexport { op${index} as ${name} }`)
   const hasCommand = operations.some(op => op.kind === "command")
+  const nested = operations.some(op => op.input.kind === "batchCreate")
+    ? " | ExtraInChild<I[keyof I], T[keyof T]>" : ""
   const changes = hasCommand ? `type Changes<T> = { [K in keyof T]-?: T & Required<Pick<T, K>> }[keyof T]
 type Keys<T> = T extends unknown ? keyof T : never
 type RowKeys<V> = V extends readonly (infer Row extends object)[] ? Keys<Row> : never
 type ExtraColumns<I, T> = Exclude<RowKeys<I[keyof I]>, RowKeys<T[keyof T]>>
-type ExtraInBranch<I, T> = T extends readonly unknown[] ? never : T extends object
+${nested ? `type ExtraInChild<I, T> = I extends readonly (infer R)[] ? T extends readonly (infer S)[]
+  ? ExtraColumns<R, S> : never : never
+` : ""}type ExtraInBranch<I, T> = T extends readonly unknown[] ? never : T extends object
   ? I extends T ? Exclude<keyof I, keyof T> | ExtraColumns<I, T> : never : never
-type KnownColumns<I, T> = ExtraColumns<I, T> | ExtraInBranch<I[keyof I], T[keyof T]> extends never ? unknown : never
+type KnownColumns<I, T> = ExtraColumns<I, T>${nested} | ExtraInBranch<I[keyof I], T[keyof T]> extends never ? unknown : never
 ` : ""
   const check = hasCommand ? " & KnownColumns<I, InputOf<NoInfer<O>>>" : ""
   return `${changes}declare const identity: unique symbol
@@ -172,7 +186,13 @@ function entry({ context, operations }: Candidate) {
     if (selected.some(op => op.recovery === "receipt")) {
       files.add("receipt.js")
       imports.push('import { bindReceipt } from "@nowui/api-host"', 'import { receipts } from "./receipt.js"')
-      bindings.push(`const receipt = receipts(context, bindReceipt${args})`)
+      let parameters = args
+      if (selected.some(op => op.input.kind === "batchCreate")) {
+        files.add("creation.js")
+        imports.push('import * as creation from "./creation.js"')
+        parameters = (args || ", {}") + ", creation"
+      }
+      bindings.push(`const receipt = receipts(context, bindReceipt${parameters})`)
     }
   }
   if (calendar.size) {
