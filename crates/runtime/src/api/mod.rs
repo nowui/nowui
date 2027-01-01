@@ -38,6 +38,7 @@ mod setup;
 #[cfg(feature = "security-openssl")]
 pub mod sms;
 mod trace;
+pub mod worker;
 mod write;
 
 pub use access::Grant;
