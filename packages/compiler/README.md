@@ -24,6 +24,21 @@ Web 和 App 各用一个独立配置，入口为 `src/main.tsx`。在 `tsconfig.
 
 `Compiler.analyze` 在同一份 TypeScript 快照内检查入口、路由和公开依赖。成功时从 `facts.client` 读取本次修订、端、工程、导入位置和实际加载的 SDK 声明摘要。外部模块仅能编辑本次已加载的源码。检查失败时丢弃旧修订的客户端事实。此处只核对来源，目标生成和交付需要各自的构建结果。
 
+组件保留原始声明、标签、属性展开、覆盖顺序及子项位置。`key` 单列。能确定的布尔值直接记录，不能确定的展开保留不确定标记。编译工具核对本端 SDK 的 `dist/theme.json` 和根声明，使用工具自身的算法生成色表。显式品牌色另有字面量位置。当前 Rust 命令会检查端内入口，合法入口仍以配置诊断说明暂不产出客户端构建。
+
+### 准备消息与资源声明
+
+在工程工具中从 `@nowui/compiler` 导入 `deriveClientDeclarations`，调用 `await deriveClientDeclarations(target, read)`。`target` 为 `"web"` 或 `"app"`。`read(file)` 异步返回同一工程快照中该相对路径的全文，仅在文件不存在时返回 `undefined`。调用方取得全部结果后按返回的 `file` 保存 `text`，或作为同一轮草稿交给编译器。函数不写盘。
+
+| 清单 | 输入内容 | 返回路径 |
+| --- | --- | --- |
+| `src/localization/catalog.json` | `locales` 和 `fallback` 为非空有序数组。回退项须属于所选语言 | `src/localization/messages.d.ts` |
+| `src/resources/catalog.json` | 每个资源名对应 `kind`、`file`、`sha256`、`width`、`height` 和 `directional` | `src/resources/index.d.ts` |
+
+没有清单时省略对应输出。每种选用语言在 `src/localization/<语言标签>/messages.json` 中提供相同的键和参数。无参消息用非空字符串，计数消息按该语言的基数复数类别列全分支，每个分支都使用 `{count}`。
+
+资源种类为 `icon` 或 `image`。文件直接放在清单同一目录，尺寸为正整数，方向标记为布尔值。派生声明只读清单。实际检查引用时，再逐个核对本端原始成员和文件摘要。单件上限为 16 MiB。资源使用许可、平台解码以及动态尺寸和名称须另行核实。
+
 ## 安装到独立工具目录
 
 先完成上述构建。以下命令创建一个新工具目录，安装同版的 Rust 命令、npm 包及其 TypeScript 依赖。请将工具放在受信任的位置，与被分析的工程分开。

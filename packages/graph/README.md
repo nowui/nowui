@@ -50,6 +50,20 @@ export PATH="$tool/bin:$tool/node_modules/.bin:$PATH"
 nowui lint --api --tsconfig "$config" --entry "$entry"
 ```
 
+## 定位双端页面
+
+用同版 [Compiler](../compiler/README.md#准备消息与资源声明) 的 `analyze` 取得 `facts`，再用 `new SourceGraph(facts)` 建立索引。调用 `graph.query({ revision, roots: [{ span }] })`，位置取自该修订的 `facts.client`。换稿后用 `graph.update(previousRevision, facts)` 更新，旧位置不能跨修订使用。
+
+| 查询位置 | 可以核对 |
+| --- | --- |
+| 入口、路由引用或页面声明 | 本端入口、实际引用和页面声明 |
+| SDK 导入、组件声明或标签 | 组件使用点、声明来源、实例键、展开和覆盖位置 |
+| 品牌色字面量或省略品牌色的入口 | 主题来源、算法、色表摘要和对应组件 |
+| 消息声明、译项、复数分支或调用 | 所选目录摘要、语言、声明和调用参数位置 |
+| 资源清单键、派生成员或组件属性 | 选用资源、文件摘要和具体引用位置 |
+
+共享导入只列使用点，跟随标签查具体属性。编译期位置无法证明加载、交互、回退或显示已经发生。
+
 ## 从应用选用查到操作集合
 
 每份计划单独建立索引。将下面的占位值替换为该计划的版本、构建标识和包的永久身份。
