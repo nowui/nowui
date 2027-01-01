@@ -1,5 +1,6 @@
 mod aggregate;
 mod assembly;
+mod authentication;
 mod bounded;
 pub mod candidate;
 mod collection;
@@ -174,15 +175,25 @@ fn validate(input: &input::Input) -> Result<ApiPlan> {
     assembly::validate(input).map_err(|mut error| {
         let protected = input.modules.iter().any(|module| {
             module
-                .models
+                .operations
                 .iter()
-                .flat_map(|m| &m.fields)
-                .any(|f| f.sensitive.is_some())
+                .any(|op| matches!(op.action, input::Action::Authentication(_)))
                 || module
-                    .contracts
+                    .models
                     .iter()
-                    .flat_map(|c| &c.fields)
-                    .any(|f| matches!(f.computed, Some(input::Computed::Masked { .. })))
+                    .flat_map(|m| &m.fields)
+                    .any(|f| f.sensitive.is_some())
+                || module.contracts.iter().flat_map(|c| &c.fields).any(|f| {
+                    matches!(
+                        f.computed,
+                        Some(
+                            input::Computed::Masked { .. }
+                                | input::Computed::Password { .. }
+                                | input::Computed::VerificationCode { .. }
+                                | input::Computed::VerificationId { .. }
+                        )
+                    )
+                })
         });
         if protected {
             error.omit_details();

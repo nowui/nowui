@@ -196,6 +196,10 @@ function variant(reader: Reader, value: ts.Node) {
 
 function contractField(reader: Reader, name: string, node: ts.Node, value: ts.Node, response: boolean) {
   const field = { name, span: location(node) }
+  if (ts.isPropertyAccessExpression(value) && reader.bindings.sdkExport(value.expression) === "authentication") {
+    check(!value.questionDotToken && value.name.text === "verificationId", value, "须直接引用 SDK 验证申请标识")
+    return { ...field, computed: { kind: "verificationId", span: location(value) } }
+  }
   if (ts.isCallExpression(value)) {
     const invocation = call(value)
     if (ts.isPropertyAccessExpression(invocation.expression)) {
@@ -208,6 +212,11 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
       }
     }
     const factory = reader.bindings.sdk(invocation.expression)
+    if (factory === "Field.password" || factory === "Field.verificationCode") {
+      check(!response, value, "秘密输入不能作为响应")
+      call(value, 0)
+      return { ...field, computed: { kind: factory.slice("Field.".length), span: location(value) } }
+    }
     if (factory === "Field.variant") {
       check(!response, value, "Field.variant 仅可用于请求")
       return { ...field, variant: variant(reader, value) }

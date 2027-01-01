@@ -127,6 +127,15 @@ pub struct Constraint {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Computed {
+    Password {
+        span: SourceSpan,
+    },
+    VerificationCode {
+        span: SourceSpan,
+    },
+    VerificationId {
+        span: SourceSpan,
+    },
     Masked {
         column: Column,
         masked: Box<nowui_ir::Masked>,
@@ -198,6 +207,7 @@ pub struct Operation {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
+    Authentication(Box<Authentication>),
     Query(Query),
     BoundedQuery(Box<BoundedQuery>),
     CollectionQuery(Box<CollectionQuery>),
@@ -552,4 +562,23 @@ pub struct SaveLock {
     pub call_span: SourceSpan,
     pub input_span: SourceSpan,
     pub locked_span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Authentication {
+    pub access: nowui_ir::Access,
+    pub access_span: SourceSpan,
+    pub parameter_span: SourceSpan,
+    pub input_span: SourceSpan,
+    pub intent: Intent,
+    pub response: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Intent {
+    LoginWithPassword,
+    SendLoginCode,
+    LoginWithSms,
 }
