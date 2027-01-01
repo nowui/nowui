@@ -1,22 +1,26 @@
-// 一次展示一份草稿。current 返回原字段当前的冻结快照，换修订必须换对象。
+// 一次展示一份草稿。current 同步读取冻结的 { source, offer }，换修订必须换对应对象。
 // 只有 Dialog 的确认回调调用 confirm。取消直接丢弃草稿，不从控件回读初值。
 export function timeDraft(core, source, host) {
   if (!core || !source || !Object.isFrozen(source)) return
   const initial = source.value
   const Type = [core.DateOnly, core.TimeOnly, core.LocalDateTime, core.Instant]
     .find(type => typeof type === "function" && initial instanceof type)
-  if (!Type || host.current() !== source) return
+  if (!Type || !snapshot()) return
   let draft = { value: initial }
 
+  // 分开读取会留下两次回调互相换掉字段或候选的窗口。
+  function snapshot() {
+    const state = host.current()
+    if (state?.source === source && Object.isFrozen(state)) return state
+  }
+
   function current(item) {
-    let valid = host.current() === source
-    if (valid && item.offer) {
-      valid = host.candidates?.(item.offer.local) === item.offer && host.current() === source
-    }
+    const state = snapshot()
     // 回调中可能已经重新编辑。只撤销原候选，换回相同地区也不能复活旧选择。
     if (draft !== item) return false
-    if (!valid) draft = {}
-    return valid
+    if (state && (!item.offer || state.offer === item.offer)) return true
+    draft = {}
+    return false
   }
 
   function edit(text) {
@@ -30,10 +34,9 @@ export function timeDraft(core, source, host) {
   function resolve(local) {
     const pending = {}
     draft = pending
-    if (Type !== core.Instant || !core.LocalDateTime || !(local instanceof core.LocalDateTime) ||
-        !current(pending)) return
-    const offer = host.candidates?.(local)
-    if (offer?.local !== local || !Object.isFrozen(offer) ||
+    if (Type !== core.Instant || !core.LocalDateTime || !(local instanceof core.LocalDateTime)) return
+    const offer = snapshot()?.offer
+    if (draft !== pending || offer?.local !== local || !Object.isFrozen(offer) ||
         typeof offer.zone !== "string" || !offer.zone.trim() ||
         typeof offer.rules !== "string" || !offer.rules.trim()) return
     const { options } = offer
@@ -45,7 +48,7 @@ export function timeDraft(core, source, host) {
       if (!parsed.ok || (values.length && parsed.value.compare(values[0]) === 0)) return
       values.push(parsed.value)
     }
-    if (!current(pending)) return
+    if (draft !== pending) return
     // 空缺必须重选，重叠必须指明本次原项。
     draft = { offer, values, value: values.length === 1 ? values[0] : undefined }
     return options
@@ -65,9 +68,9 @@ export function timeDraft(core, source, host) {
 
   function confirm() {
     if (!ready()) return false
-    const { value } = draft
-    // 同值保留原对象。宿主在实际写入点按原快照同步比较并写入。
-    return initial.compare(value) === 0 || host.commit(source, value) === true
+    const { value, offer } = draft
+    // 同值保留原对象。实际写入时宿主须同步核实原字段和本次所用的地区候选。
+    return initial.compare(value) === 0 || host.commit(source, value, offer) === true
   }
 
   return Object.freeze({ edit, resolve, choose, ready, confirm })
