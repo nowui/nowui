@@ -60,7 +60,11 @@ export function authentication(data: Record<string, unknown>, fields: ReadonlyMa
     const item = properties(intent[role], ["span", "sourceSpan"])
     const span = location(item.span)
     const sourceSpan = location(item.sourceSpan)
-    if (span.end !== sourceSpan.end) throw new Error("认证字段须直接使用原 SDK 声明")
+    const member = role === "password" ? "password()" : role === "code" ? "verificationCode()" : "verificationId"
+    // 即使导入别名只有一个字符，位置也须覆盖接收者、点和完整成员。
+    if (span.end !== sourceSpan.end || sourceSpan.end - sourceSpan.start < member.length + 2) {
+      throw new Error("认证字段须直接使用原 SDK 声明")
+    }
     add({ role, direction, span, sourceSpan })
   }
   function column(role: "userAccount" | "phone") {

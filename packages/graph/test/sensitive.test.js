@@ -364,6 +364,10 @@ test("认证拒绝错列、异常位置、额外输入及普通命令的提交�
   reject((a, d) => a.intent.phone.fieldId = d.models[0].fields[1].id, /真实文本列/)
   reject(a => a.intent.inputConstraint.maxLength = 8, /排除空值/)
   reject(a => a.intent.verificationId.span.file = "/outside.ts", /对应模块/)
+  reject(a => {
+    const source = a.intent.verificationId.sourceSpan
+    source.start = source.end - 1
+  }, /原 SDK 声明/)
   reject(a => a.intent.verificationId.span.start = 90, /声明位置重叠/)
   const data = authPlan("loginWithSms", (_, d) => {
     d.assembly.groups[0].selectedAt = null
