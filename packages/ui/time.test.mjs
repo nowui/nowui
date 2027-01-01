@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import * as core from "../core/dist/index.js"
 import { dialogWindow } from "./dialog.mjs"
-import { timeDraft } from "./time.mjs"
+import { openTimePicker, timeDraft } from "./time.mjs"
 
 function fixture(value) {
   const source = Object.freeze({ value })
@@ -19,6 +19,98 @@ function fixture(value) {
   }
   return { host, writes, draft: timeDraft(core, source, host) }
 }
+
+test("选择器按已挂载的字段修订打开，改绑和独立回填都阻断旧事件", async () => {
+  const trigger = {}
+  const win = dialogWindow({ current: target => target === trigger })
+  const value = core.DateOnly.parse("2028-02-28").value
+  const first = Object.freeze({ kind: "DatePicker", value })
+  let source = first
+  const host = {
+    current: target => target === trigger && Object.freeze({ source }),
+    commit: assert.fail
+  }
+  const open = revision => openTimePicker(core, win, trigger, revision, host)
+  for (const kind of ["TimePicker", "Other"]) {
+    source = Object.freeze({ kind, value })
+    assert.equal(open(source), undefined)
+  }
+  source = first
+  const picker = open(first)
+  assert(picker.edit("2028-02-29"))
+  source = Object.freeze({ ...first })
+  assert(!picker.confirm())
+  assert(picker.cancel())
+  await picker.closed()
+  assert.equal(open(first), undefined)
+  assert.equal(open(Object.freeze({ ...source })), undefined)
+  const next = open(source)
+  assert(!picker.confirm())
+  assert(next.edit("2028-02-29"))
+  assert(next.cancel())
+  assert(!next.confirm())
+})
+
+test("按时分或毫秒编辑保留未改的秒和微秒，同值不发，重入不重复决定", async () => {
+  const trigger = {}
+  const win = dialogWindow({ current: target => target === trigger })
+  const value = core.TimeOnly.parse("01:30:59.123456").value
+  const source = Object.freeze({ kind: "TimePicker", value })
+  const writes = []
+  const host = {
+    current: () => Object.freeze({ source }),
+    commit(target, before, next) {
+      assert.equal(target, trigger)
+      assert.equal(before, source)
+      assert(!picker.confirm())
+      assert(!picker.cancel())
+      writes.push(next)
+      return true
+    }
+  }
+  const open = () => openTimePicker(core, win, trigger, source, host)
+  let picker = open()
+  assert(picker.edit("01:30"))
+  assert(picker.edit("01:30:59.123"))
+  assert(picker.confirm())
+  assert.deepEqual(writes, [])
+  await picker.closed()
+  picker = open()
+  assert(picker.edit("01:30:58.123457"))
+  assert(!picker.edit("24:00"))
+  assert(!picker.confirm())
+  assert(picker.edit("02:30"))
+  assert(picker.confirm())
+  assert(!picker.confirm())
+  assert.equal(writes.length, 1)
+  assert(writes[0] instanceof core.TimeOnly)
+  assert.equal(writes[0].toString(), "02:30:58.123457")
+})
+
+test("开窗核权中换修订，或决定后核字段时原窗关停，均不交付", () => {
+  const value = core.DateOnly.parse("2028-02-28").value
+  const source = Object.freeze({ kind: "DatePicker", value })
+  let current = source, stop = false, confirming = false
+  const win = dialogWindow({
+    current() {
+      if (current === source) current = Object.freeze({ ...source })
+      if (confirming) stop = true
+      return true
+    }
+  })
+  const host = {
+    current() {
+      if (stop) win.stop()
+      return Object.freeze({ source: current })
+    },
+    commit: assert.fail
+  }
+  assert.equal(openTimePicker(core, win, {}, source, host), undefined)
+  const picker = openTimePicker(core, win, {}, current, host)
+  assert(picker.edit("2028-02-29"))
+  confirming = true
+  assert(!picker.confirm())
+})
 
 test("无编辑或同值保留原值，非法输入先纠正，由原弹窗确认一次", () => {
   const initial = core.TimeOnly.parse("01:30:00.123456").value
