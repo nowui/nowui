@@ -1,35 +1,41 @@
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { test } from "node:test"
 import { ApiGraph } from "../dist/index.js"
 
+const ids = new Map()
+function identity(name) {
+  if (!ids.has(name)) ids.set(name, randomUUID())
+  return ids.get(name)
+}
+
 const span = start => ({ file: "schema.ts", start, end: start + 1 })
 function graph(buildId, modelId, position, selected = [], table = modelId, columns = [], constraints = {}) {
-  const project = { id: "project", name: "project", version: "1", manifest: "package.json" }
+  const project = { id: identity("project"), name: "project", version: "1", manifest: "package.json" }
   const field = (id, name, kind, column, site) => ({
     id, name, kind, column, span: site, references: null, nullable: false, default: null,
   })
   const match = (field, start) => ({ field, input: field, span: span(start), inputSpan: span(start + 1) })
   const operations = selected.map(([id, start]) => ({
-    id, name: id, moduleId: project.id, span: span(start), execute: span(start + 8),
+    id: identity(id), name: id, moduleId: project.id, span: span(start), execute: span(start + 8),
     action: { kind: "delete", model: modelId, items: "rows", minItems: 1, maxItems: 100, span: span(start + 1),
       key: match("key", start + 2), version: match("version", start + 4) },
   }))
   const members = operations.map(({ id, name, span: declaration }, i) => ({ id, name, declaration, span: span(100 + i) }))
   return new ApiGraph({
     buildId, revision: buildId, maxRequestBytes: 1024, operations,
-    assembly: { project, application: { id: "application", span: { file: "src/main.ts", start: 1, end: 10 } },
+    assembly: { project, application: { id: identity("application"), span: { file: "src/main.ts", start: 1, end: 10 } },
       sdkVersion: "1", sdkAbi: "1", modules: [], imports: [],
       groups: members.length ? [{ moduleId: project.id, name: "ops", span: span(7),
         selectedAt: { ...span(8), file: "src/main.ts" }, members }] : [] },
-    models: [{ id: modelId, moduleId: project.id, name: modelId, table, span: span(2),
+    models: [{ id: identity(modelId), moduleId: project.id, name: modelId, table, span: span(2),
       fields: [
-        field("key", "key", "primaryKey", "key", span(position)),
+        field(identity("key"), "key", "primaryKey", "key", span(position)),
         ...columns.map((name, i) => ({
-          ...field(name, name, "text", name, span(50 + i)), nullable: true, maxLength: 32, default: "null", ...constraints,
+          ...field(identity(name), name, "text", name, span(50 + i)), nullable: true, maxLength: 32, default: "null", ...constraints,
         })),
         ...["version", "createdAt", "updatedAt"].map((kind, i) =>
-          field(modelId + "/" + kind, kind, kind, ["version", "created_at", "updated_at"][i], span(2))),
+          field(identity(modelId) + "/" + kind, kind, kind, ["version", "created_at", "updated_at"][i], span(2))),
       ] }],
   })
 }
@@ -37,15 +43,15 @@ function graph(buildId, modelId, position, selected = [], table = modelId, colum
 test("迁移下标只对应本报告的差异，字段归属和物理位置逐版核对", () => {
   const previous = graph("before", "a", 3, [["both", 10], ["old", 20]])
   const current = graph("after", "b", 4, [["both", 30], ["next", 40]])
-  const change = { entity: "field", id: "key", aspect: "model", beforeSpan: span(3), afterSpan: span(4), operationIds: ["both", "old", "next"] }
+  const change = { entity: "field", id: identity("key"), aspect: "model", beforeSpan: span(3), afterSpan: span(4), operationIds: ["both", "old", "next"].map(identity) }
   const proposal = { changeIndex: 1, conflictingId: null, kind: "ownershipChanged",
     before: { table: "a", column: "key" }, after: { table: "b", column: "key" } }
   const report = { previousBuildId: "before", buildId: "after", changes: [{}, change],
     migration: { status: "reviewRequired", basis: { verificationId: "ref" }, blockers: ["manualResolutionRequired"], proposals: [proposal] } }
   const trace = () => current.traceMigration(previous, report, 1)
   const result = trace()
-  assert.equal(result.before.declaration.modelId, "a")
-  assert.equal(result.after.declaration.modelId, "b")
+  assert.equal(result.before.declaration.modelId, identity("a"))
+  assert.equal(result.after.declaration.modelId, identity("b"))
   assert.equal(result.referencedVerificationId, "ref")
   assert.equal(result.verification, "unknown")
   assert.equal(result.execution, "unknown")
@@ -86,7 +92,7 @@ test("迁移提交绑定原字节、两份账本和事务内复验，不能代�
   const ledger = { releaseId: "old", targetDigest, buildId: previousBuildId,
     structureDigest: previousStructureDigest, migrationDigest: "f".repeat(64) }
   const report = { previousBuildId, buildId,
-    changes: [{ entity: "model", id: "a", aspect: "table", before: "a", after: "b", beforeSpan: span(2), afterSpan: span(2), operationIds: [] }],
+    changes: [{ entity: "model", id: identity("a"), aspect: "table", before: "a", after: "b", beforeSpan: span(2), afterSpan: span(2), operationIds: [] }],
     migration: { status: "reviewRequired", previousStructureDigest, targetStructureDigest,
       basis: { targetDigest, ledger, verificationId: "before" }, blockers: [],
       proposals: [{ changeIndex: 0, kind: "rename", before: { table: "a", column: null }, after: { table: "b", column: null }, conflictingId: null }] } }
@@ -134,13 +140,13 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
   const ledger = { releaseId: "old", targetDigest, buildId: previousBuildId,
     structureDigest: previousStructureDigest, migrationDigest: "6".repeat(64) }
   const report = { previousBuildId, buildId,
-    changes: [{ entity: "field", id: "target", aspect: "presence", beforeSpan: null, afterSpan: span(51), operationIds: [] }],
+    changes: [{ entity: "field", id: identity("target"), aspect: "presence", beforeSpan: null, afterSpan: span(51), operationIds: [] }],
     migration: { status: "reviewRequired", previousStructureDigest, targetStructureDigest,
       basis: { targetDigest, ledger, verificationId: "before" }, blockers: [],
       proposals: [{ changeIndex: 0, kind: "newInTarget", before: null, after: { table: "a", column: "target" }, conflictingId: null }] } }
   const diffBytes = Buffer.from(JSON.stringify(report))
-  const copy = { applicationId: "application", moduleId: "project", modelId: "a",
-    sourceFieldId: "source", targetFieldId: "target", batchSize: 3 }
+  const copy = { applicationId: identity("application"), moduleId: identity("project"), modelId: identity("a"),
+    sourceFieldId: identity("source"), targetFieldId: identity("target"), batchSize: 3 }
   const release = { releaseId: "new", buildId, targetDigest, migrationDigest: createHash("sha256").update(diffBytes).digest("hex") }
   const execution = { outcome: "committed", previousReleaseId: "old", transactionId: "10",
     verificationId: "after", checkedAt: "time", snapshot: "snapshot", copy,
@@ -192,11 +198,16 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
   assert.throws(() => trace({ outcome: "verified" }), /终态/)
   assert.equal(trace({ batchSize: 1, keys: keys.slice(0, 1), versions: ["1"], matchedIndexes: [0] },
     { ...execution, copy: { ...copy, batchSize: 1 } }).batch.items.length, 1)
-  assert.throws(() => trace({ sourceFieldId: "target" }, { ...execution, copy: { ...copy, sourceFieldId: "target" } }))
-  for (const patch of [{ releaseId: "other" }, { targetDigest: "other" }, { sourceFieldId: "key" },
+  assert.throws(() => trace({ sourceFieldId: identity("target") }, { ...execution, copy: { ...copy, sourceFieldId: identity("target") } }))
+  for (const patch of [{ releaseId: "other" }, { targetDigest: "other" }, { sourceFieldId: identity("key") },
     { matchedIndexes: [1] }, { matchedIndexes: [1, 1] }, { matchedIndexes: [0, 2] },
     { keys: [keys[0], keys[0]] }, { keys: ["invalid", keys[1]] }, { versions: ["1"] },
     { versions: ["0", "1"] }, { versions: ["01", "1"] }, { versions: ["1", "9223372036854775808"] }]) {
     assert.throws(() => trace(patch), /回填/)
   }
+})
+
+test("字段和操作不能冒用其他声明的永久身份", () => {
+  assert.throws(() => graph("before", "a", 3, [["key", 10]]), /不同声明不能共用永久身份/)
+  assert.throws(() => graph("after", "a", 3, [], "a", ["application"]), /不同声明不能共用永久身份/)
 })
