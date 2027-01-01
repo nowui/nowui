@@ -20,7 +20,7 @@ import { aggregateConsumers, consumers } from "./grouped.js"
 import { groupSet, type KeyGroup } from "./keys.js"
 import { digest, maxRoots, ordered, page, spanKey, type Page } from "./locations.js"
 import { loginSessionReader, type BindLoginSession, type LoginSessionScope } from "./login-session.js"
-import { smsReader, type BindSmsAttempt, type SmsScope } from "./sms-attempt.js"
+import { deliveryReader, smsReader, type BindSmsAttempt, type BindSmsDelivery, type SmsDeliveryScope, type SmsScope } from "./sms-attempt.js"
 import { storeReader, type BindStoreObservation, type LookupReader, type RotationReader, type StoreReader, type StoreScope } from "./store-observation.js"
 import { switchSites } from "./switch.js"
 import { migrationEvidence, switchEvidence, type MigrationEvidence, type SwitchEvidence } from "./migration.js"
@@ -717,6 +717,12 @@ export class ApiGraph {
   bindSmsAttempt(scope: SmsScope, bind: BindSmsAttempt) {
     if (!this.#completeAuthentication()) return
     return smsReader(scope, this.#assembly.context.application.id, this.#buildId,
+      this.#authentication.get(scope.operationId), bind)
+  }
+
+  bindSmsDelivery(scope: SmsDeliveryScope, bind: BindSmsDelivery) {
+    if (!this.#completeAuthentication()) return
+    return deliveryReader(scope, this.#assembly.context.application.id, this.#buildId,
       this.#authentication.get(scope.operationId), bind)
   }
 

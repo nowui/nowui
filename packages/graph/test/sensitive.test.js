@@ -1421,3 +1421,51 @@ test("主键集缓存按原位置核对获准、命中、共享和回源，普�
   controller.abort()
   assert.equal(read(), undefined)
 })
+
+test("固定回执只关联发送根，渠道交接、事件与历史查阅各核当次证据", () => {
+  const data = mixedPlan()
+  const graph = new ApiGraph(data)
+  const [, , issue, login] = data.operations
+  const scope = { applicationId: data.assembly.application.id, environment: randomUUID(), domain: randomUUID(),
+    buildId: data.buildId, operationId: issue.id, purpose: "inspect" }
+  let facts = {}, checked = true, allowed = true
+  const bind = ticket => ({ ticket, signal: new AbortController().signal, current: () => allowed,
+    observe: ticket => ({ ticket, ...facts }), confirmDecision: proof => checked ? proof : undefined })
+  for (const change of [{ operationId: login.id }, { purpose: "issue" }, { buildId: randomUUID() }]) {
+    assert.equal(graph.bindSmsDelivery({ ...scope, ...change }, () => assert.fail()), undefined)
+  }
+  const dispatch = graph.bindSmsDelivery({ ...scope, purpose: "dispatch" }, bind)
+  const receipt = graph.bindSmsDelivery({ ...scope, purpose: "receipt" }, bind)
+  const inspect = graph.bindSmsDelivery(scope, bind)
+  facts = { handoff: "withheld" }
+  assert.equal(dispatch().status, "unknown")
+  assert.equal(inspect(), undefined)
+  facts = { status: "unconfirmed" }
+  assert.equal(inspect().handoff, "unknown")
+  assert.equal(receipt(), undefined)
+  const separate = graph.bindSmsDelivery(scope, bind)
+  facts = { status: "accepted" }
+  assert.equal(separate().status, "accepted")
+  facts = { status: "unconfirmed" }
+  assert.equal(separate(), undefined)
+  facts = { event: "recorded", reported: "accepted", status: "failed" }
+  assert.equal(inspect(), undefined)
+  checked = false
+  assert.ok(Object.values(receipt()).every(value => value === "unknown"))
+  checked = true
+  assert.deepEqual(receipt(), { ...facts, handoff: "unknown" })
+  facts = { event: "conflict", status: "failed" }
+  assert.equal(receipt(), undefined)
+  facts = { reported: "delivered", status: "failed" }
+  assert.equal(receipt(), undefined)
+  facts = { event: "duplicate", reported: "delivered", status: "delivered" }
+  assert.equal(receipt(), undefined)
+  facts = { status: "delivered", body: true }
+  assert.equal(inspect(), undefined)
+  facts = { status: "delivered" }
+  assert.equal(inspect().status, "delivered")
+  allowed = false
+  assert.equal(inspect(), undefined)
+  allowed = true
+  assert.equal(inspect(), undefined)
+})

@@ -57,3 +57,54 @@ export function smsReader(scope: SmsScope, applicationId: string, buildId: strin
     return true
   })
 }
+
+export type SmsDeliveryScope = AttemptScope & { purpose: "dispatch" | "receipt" | "inspect" }
+type DeliveryTicket = Readonly<SmsDeliveryScope & { intent: "sendLoginCode" }>
+const deliveryStages = {
+  handoff: ["withheld", "awaitingReceipt"],
+  event: ["recorded", "duplicate", "conflict"],
+  reported: ["accepted", "delivered", "failed"],
+  status: ["notAttempted", "unconfirmed", "accepted", "delivered", "failed"],
+} as const
+
+/**
+ * 宿主核原申请、环境、用途、渠道绑定及模板，分别核发送、固定回执和历史查阅权及有效期。
+ * 每次绑定只查同一原投递。回执另核来源、原尝试和事件，reported 为该事件报告，
+ * status 为核对后的持久状态。原文、摘要和所有定位材料留在宿主。
+ */
+export type BindSmsDelivery = BindAttempt<DeliveryTicket, typeof deliveryStages>
+
+export function deliveryReader(scope: SmsDeliveryScope, applicationId: string, buildId: string,
+  auth: Authentication | undefined, bind: BindSmsDelivery) {
+  const { purpose, operationId, domain, environment } = scope
+  if (auth?.origin.intent !== "sendLoginCode" ||
+    purpose !== "dispatch" && purpose !== "receipt" && purpose !== "inspect") return
+  const ticket: DeliveryTicket = Object.freeze({ applicationId: scope.applicationId, buildId: scope.buildId,
+    operationId, environment, domain, intent: "sendLoginCode", purpose })
+  let previous: typeof deliveryStages.status[number] | undefined
+  return attemptReader(ticket, applicationId, buildId, auth, deliveryStages, bind, (result, verified) => {
+    const { handoff, event, reported, status } = result
+    if (purpose !== "dispatch" && handoff !== "unknown") return false
+    if (purpose !== "receipt" && (event !== "unknown" || reported !== "unknown")) return false
+    if (purpose === "dispatch" && status !== "unknown") return false
+    if (purpose === "receipt") {
+      if (status === "notAttempted" || status === "unconfirmed") return false
+      if (event === "conflict" && (reported !== "unknown" || status !== "unknown")) return false
+      // 迟到的接受回执可与既有终态共存。两种终态不能互换。
+      if ((reported === "delivered" || reported === "failed") && status !== "unknown" && status !== reported) return false
+    }
+    if (!verified()) {
+      result.handoff = "unknown"
+      result.event = "unknown"
+      result.reported = "unknown"
+      result.status = "unknown"
+    } else if (status !== "unknown") {
+      if (previous && previous !== status && (previous === "delivered" || previous === "failed" ||
+        status === "notAttempted" || previous === "accepted" && status === "unconfirmed")) {
+        throw new Error("同一投递的状态回退或终态冲突")
+      }
+      previous = status
+    }
+    return true
+  })
+}
