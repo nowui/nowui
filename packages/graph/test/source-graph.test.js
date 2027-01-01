@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createHash } from "node:crypto"
+import { locateNativeFailure } from "../dist/native.js"
 import { locateGenerated } from "../dist/generated.js"
 import { SourceGraph } from "@nowui/graph"
 
@@ -970,7 +971,7 @@ test("嵌套布局逐个核对标签和叶节点，微信正文数据不能替�
   assert.throws(() => query(layout.tagSpan, [view, { ...data, sites: [] }]))
 })
 
-test("状态页按同一声明区分读取、点击与设置值，重复事件和微信模板必须完整", () => {
+test("状态读写按同一声明核对，原生错误位置与生成代码区分读取、点击及设置值", () => {
   const encode = data => Buffer.from(JSON.stringify(data))
   const hash = data => createHash("sha256").update(data).digest("hex")
   for (const web of [true, false]) {
@@ -1009,7 +1010,7 @@ test("状态页按同一声明区分读取、点击与设置值，重复事件�
     const body = { ...element(root), texts: [], state }
     const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: hash(file) }))
     const ir = { kind: web ? "webDocument" : "appNavigation", buildId: "", origin: { application, entry, sdk, theme, sources },
-      ...(web ? { document: { page, body } } : { root: { page, content: body } }) }
+      ...(web ? { document: { address: "/", page, body } } : { root: { route: "/", page, content: body } }) }
     const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId })
     const target = web ? "browser" : "wechat"
     const generated = new Map()
@@ -1044,6 +1045,53 @@ test("状态页按同一声明区分读取、点击与设置值，重复事件�
       const copy = structuredClone(files)
       change(copy)
       assert.throws(() => locate(positions.state, copy))
+    }
+    const rows = Object.entries({ page: page.declaration, content: body.tagSpan, state: positions.state,
+      initial: positions.initial, read: positions.read, button: button.tagSpan, text: positions.text,
+      event: positions.event, update: positions.update, value: positions.value }).map(([kind, span]) => ({ kind, span }))
+    const host = web ? "linux" : "android"
+    const required = { content: true, text: true, button: true, disabled: false, loading: false,
+      navigate: false, parameter: false, state: true }
+    function native(reference, mapping = rows, capabilities = required) {
+      const manifest = encode({ version: 1, entry: 1, target: host, buildId, sdkAbi: sdk.abi, theme: theme.digest,
+        required: capabilities, pages: [{ route: "/", references: rows.map((_, i) => i + 1) }] })
+      const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages: [mapping] })
+      const basis = { buildId, revision, sources, target: host, manifestSha256, sourceMapSha256: hash(sourceMap) }
+      const reason = reference === 5 ? "Capability" : "Instruction"
+      return locateNativeFailure(graph, basis, { plan, manifest, sourceMap }, { page: 0, reference, reason })
+    }
+    for (const [i, site] of rows.entries()) {
+      const hit = native(i + 1)
+      assert.equal(hit.scope, i === 0 ? "page" : "site")
+      assert.equal(hit.kind, site.kind)
+      assert.deepEqual(hit.span, site.span)
+      assert.equal(hit.direct, site.kind !== "value")
+    }
+    assert.equal(native(undefined).scope, "unknown")
+    assert.throws(() => native(3, rows, { ...required, state: false }))
+    assert.throws(() => native(3, rows.with(8, rows[4])))
+    assert.throws(() => native(5, rows.with(4, { ...rows[4], kind: "parameter" })))
+    const coverage = facts.coverage[1]
+    let version = coverage.version
+    function replace(references) {
+      const next = version + 1
+      assert.ok(graph.update(revision, { revision, declarations: [], references,
+        coverage: [{ ...coverage, referenceCount: references.length, replaces: version, version: next }] }))
+      version = next
+    }
+    for (const [use, other] of [[5, 9], [9, 5]]) {
+      const active = facts.references.slice(1)
+      const retained = active.find(r => r.span === rows[other - 1].span)
+      const wrong = { span: rows[use - 1].span, target: retained.target }
+      for (const refs of [[retained], [retained, wrong], [...active, wrong]]) {
+        replace(refs)
+        assert.equal(native(use).direct, false)
+        for (const ref of [3, 4, 8, other]) assert.equal(native(ref).direct, true)
+        assert.throws(() => locate(positions.state))
+      }
+      replace(active)
+      assert.equal(native(use).direct, true)
+      assert.equal(locate(positions.update).length, 1)
     }
     facts.references[2].target = "read"
     assert.throws(() => locate(positions.text, files, new SourceGraph(facts)))
