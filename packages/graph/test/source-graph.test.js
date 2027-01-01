@@ -1058,10 +1058,13 @@ test("同一主编辑器不可再接收独立值，变更稿不沿用旧表单�
   assert.equal(query("failed").reason, "span-not-found")
 })
 
-test("Web 表格按展示列回查每行原字段和键，字段书写顺序不影响对应", () => {
+function tableFacts() {
   const facts = clientFacts()
-  const { client, revision } = facts
-  const at = (start, end) => ({ file: client.entry.file, start, end })
+  const { client } = facts
+  const page = client.pages[0]
+  page.span.end = 400
+  page.setupSpan.end = 390
+  const at = (start, end) => ({ file: page.span.file, start, end })
   const field = (name, start) => {
     const span = at(start, start + 1)
     facts.declarations.push({ id: String(start), name, span })
@@ -1078,14 +1081,21 @@ test("Web 表格按展示列回查每行原字段和键，字段书写顺序不�
   const table = { span, itemsSpan, sourceSpan, keySpan, rowKey: "k", columnsSpan,
     declarations: [field("k", 180), field("k", 206)] }
   client.tables = [{ ...table, columns }]
-  client.components.push({ name: "Table", origin: { kind: "sdk", importSpan: client.sdk.references[0].span },
+  client.components.push({ name: "Table", origin: { kind: "sdk", importSpan: client.sdk.references[1].span },
     span, tagSpan: at(231, 236), children: [], attributes: [
       { name: "items", span: at(237, 246), nameSpan: at(237, 242), valueSpan: itemsSpan },
       { name: "rowKey", span: at(247, 257), nameSpan: at(247, 253), valueSpan: keySpan },
       { name: "columns", span: at(258, 361), nameSpan: at(258, 265), valueSpan: columnsSpan },
     ].map(a => ({ ...a, kind: "property", value: "dynamic" })) })
   facts.references.push({ target: "170", span: itemsSpan })
-  facts.coverage[0].referenceCount++
+  facts.coverage[1].referenceCount++
+  return { facts, at, table, columns }
+}
+
+test("Web 表格按展示列回查每行原字段和键，字段书写顺序不影响对应", () => {
+  const { facts, table, at, columns } = tableFacts()
+  const { itemsSpan, sourceSpan, columnsSpan } = table
+  const { revision } = facts
   const graph = new SourceGraph(facts)
   const atSite = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
   const from = span => atSite(span).filter(b => b.kind === "clientTableColumn")
@@ -1108,13 +1118,14 @@ test("Web 表格按展示列回查每行原字段和键，字段书写顺序不�
   const repeated = structuredClone(facts)
   for (const column of repeated.client.tables[0].columns) column.declarations[0] = at(185, 188)
   assert.throws(() => new SourceGraph(repeated), /表格/)
-  const references = [...facts.references, { target: "180", span: itemsSpan }]
+  const original = facts.references.filter(r => r.span.file === itemsSpan.file)
+  const references = [...original, { target: "180", span: itemsSpan }]
   assert(graph.update(revision, { revision, declarations: [], references,
-    coverage: [{ ...facts.coverage[0], referenceCount: references.length, version: 2, replaces: 1 }] }))
+    coverage: [{ ...facts.coverage[1], referenceCount: references.length, version: 2, replaces: 1 }] }))
   assert.deepEqual(from(columnsSpan), [])
   assert(atSite(sourceSpan).some(b => b.kind === "declaration"))
-  assert(graph.update(revision, { revision, declarations: [], references: facts.references,
-    coverage: [{ ...facts.coverage[0], version: 3, replaces: 2 }] }))
+  assert(graph.update(revision, { revision, declarations: [], references: original,
+    coverage: [{ ...facts.coverage[1], version: 3, replaces: 2 }] }))
   assert.deepEqual(from(columnsSpan).map(b => b.column), columns)
 })
 
@@ -1160,11 +1171,10 @@ test("列表逐项回查原行键和本层回调，引用未查全时保留已�
 
 function listFixture(target = "wechat") {
   const web = target === "browser"
-  const facts = clientFacts(web ? "web" : "app"), { client, revision } = facts
-  const { application, sdk, theme, entry } = client
-  const { declaration, span, setupSpan, route } = client.pages[0]
+  const facts = clientFacts(web ? "web" : "app"), { client } = facts
+  const { span } = client.pages[0]
   const at = (start, end) => ({ file: span.file, start, end })
-  const importSpan = sdk.references[1].span
+  const importSpan = client.sdk.references[1].span
   const rows = [114, 139].map((i, n) => ({
     span: at(i, i + 22), key: String(n), keyFieldSpan: at(i + 1, i + 3), keySpan: at(i + 5, i + 8),
     text: "甲", textFieldSpan: at(i + 10, i + 14), textSpan: at(i + 16, i + 19),
@@ -1191,10 +1201,18 @@ function listFixture(target = "wechat") {
     facts.references.push({ target: id, span: use })
   }
   facts.coverage[1].referenceCount = 3
+  return collectionFixture(target, facts, root)
+}
+
+function collectionFixture(target, facts, root) {
+  const web = target === "browser", { client, revision } = facts
+  const { application, sdk, theme, entry } = client
+  const { declaration, span, setupSpan, route } = client.pages[0]
+  const spec = root.list ?? root.table, { rows, text: label } = spec
   const graph = new SourceGraph(facts)
   const hash = bytes => createHash("sha256").update(bytes).digest("hex")
   const encode = value => Buffer.from(JSON.stringify(value))
-  const sources = facts.coverage.map(({ file }) => ({ file, length: 310, sha256: hash(file) }))
+  const sources = facts.coverage.map(({ file }) => ({ file, length: span.end + 10, sha256: hash(file) }))
   const source = { entry, sdk, theme, application, sources, initialRoute: client.routes[0] }
   const page = { declaration, span, setupSpan, pathSpan: route.pathSpan }
   const input = encode({ kind: "client", target: client.target, ...source, page: { ...page, path: "/", root } })
@@ -1216,12 +1234,17 @@ function listFixture(target = "wechat") {
     }))
     generated.set(path, Buffer.from(bytes))
   }
-  if (web) {
+  if (root.table) {
+    mark(view, [["table", spec.tagSpan, "table"],
+      ...spec.columns.flatMap(c => [["column", c.colKeySpan, "th"], ["title", c.titleSpan, JSON.stringify(c.title)]]),
+      ...rows.flatMap(r => [["row", r.span, "tr"],
+        ...r.cells.flatMap(c => [["cell", c.fieldSpan, "td"], ["text", c.textSpan, JSON.stringify(c.text)]])])])
+  } else if (web) {
     mark(view, [["list", spec.tagSpan, "ol"], ...rows.flatMap(r =>
       [["read", label.expressionSpan, "li"], ["text", r.textSpan, JSON.stringify(r.text)]])])
   } else {
     mark(js, [...rows.map(r => ["text", r.textSpan, JSON.stringify(r.text)]),
-      ["rowKey", loop.keySpan, "rowsHost"], ["items", loop.itemsSpan, "texts"]])
+      ["rowKey", spec.keySpan, "rowsHost"], ["items", spec.itemsSpan, "texts"]])
     mark(view, [["list", spec.tagSpan, "view"], ...rows.map((_, i) => ["read", label.expressionSpan, `rows[${i}].text`])])
   }
   const map = () => encode({ buildId, target, files: [...generated].map(([path, bytes]) =>
@@ -1230,8 +1253,68 @@ function listFixture(target = "wechat") {
   const basis = { revision, sources, buildId, signal, target, sourceMapSha256: hash(map()) }
   const host = { signal, target, clientBuild: buildId, list: encode(spec) }
   const files = { ...(!web && { host }), plan: encode(plan), input, sourceMap: map(), generated }
-  return { graph, facts, files, basis, sites, rows, js, view, map, hash, query: { span: label.expressionSpan } }
+  return { graph, facts, files, basis, sites, rows, js, view, map, hash, query: { span: label?.expressionSpan ?? spec.tagSpan } }
 }
+
+test("浏览器表格按列和原项核生成区间，同标题、同文不能互换", () => {
+  const { facts, table, columns, at } = tableFacts()
+  const { span, tagSpan, origin } = facts.client.components[0]
+  const { importSpan } = origin
+  const { declarations, ...site } = table
+  const value = s => at(s.end + 1, s.end + 4)
+  const rows = [at(179, 198), at(199, 218)].map((span, i) => ({
+    span, key: String(i), keyFieldSpan: declarations[i], keySpan: value(declarations[i]),
+    cells: columns.map(c => ({ field: c.colKey, fieldSpan: c.declarations[i],
+      text: "甲", textSpan: value(c.declarations[i]) })),
+  }))
+  const root = { span: at(223, 378), tagSpan: at(224, 228), importSpan, texts: [],
+    table: { ...site, tagSpan, importSpan, rows, arraySpan: at(177, 220),
+      columns: columns.map(({ declarations, ...c }) => ({ ...c, title: "乙" })) } }
+  facts.client.components.unshift({ name: "Page", span: root.span, tagSpan: root.tagSpan, origin,
+    attributes: [], children: [{ kind: "element", span }] })
+  const { graph, files, basis, view, sites, query, map, hash } = collectionFixture("browser", facts, root)
+  const read = listGenerated(graph, files, () => basis)
+  for (const entry of sites.get(view)) {
+    const expected = [{ path: view, ...entry }]
+    assert.deepEqual(read({ span: entry.span }), expected)
+    assert.deepEqual(read({ path: view, offset: entry.start }), expected)
+  }
+  assert.deepEqual(read({ span: rows[0].keySpan }), [])
+  assert.throws(() => locateGenerated(graph, basis, files, query))
+  const typed = structuredClone(facts)
+  const [source] = typed.client.tables
+  for (const [i, field] of [source, ...source.columns].entries()) {
+    const span = at(30 + i * 10, 31 + i * 10)
+    typed.declarations.push({ span, name: field.colKey ?? field.rowKey, id: "type" + i })
+    field.declarations = [span]
+  }
+  const typedGraph = new SourceGraph(typed), lookup = typedGraph.query.bind(typedGraph)
+  const batches = []
+  typedGraph.query = request => {
+    if (request.roots.length > 1) batches.push(request.roots.length)
+    return lookup(request)
+  }
+  const explicit = listGenerated(typedGraph, files, () => basis)
+  assert.deepEqual(explicit({ span: source.columns[0].declarations[0] }), [])
+  assert.deepEqual(batches, [6])
+  for (const row of rows) {
+    const field = { span: row.cells[0].fieldSpan }
+    assert.deepEqual(explicit(field), read(field))
+  }
+  const last = rows.at(-1).cells.at(-1)
+  typed.declarations.find(d => d.span.start === last.fieldSpan.start).name = "b"
+  assert.equal(listGenerated(new SourceGraph(typed), files, () => basis)(query), undefined)
+  for (const kind of ["title", "row", "cell", "text"]) {
+    const copy = JSON.parse(map())
+    const [a, b] = copy.files.find(f => f.path === view).sites.filter(s => s.kind === kind)
+    const old = a.span
+    a.span = b.span
+    b.span = old
+    const sourceMap = Buffer.from(JSON.stringify(copy))
+    const current = { ...basis, sourceMapSha256: hash(sourceMap) }
+    assert.equal(listGenerated(graph, { ...files, sourceMap }, () => current)(query), undefined)
+  }
+})
 
 test("固定与状态列表逐跳核对原赋值，更正缺失、改绑或歧义时只撤下本列表", () => {
   for (const state of [false, true]) for (const indirect of [false, true]) {
