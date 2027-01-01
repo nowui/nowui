@@ -257,3 +257,35 @@ test("受保护分页拒绝错源、漏项、缩短的位置和无依据的查�
   reject((_, m) => { m.indexes = m.unique; delete m.unique }, /无条件唯一/)
   reject((_, m) => m.unique[0].fields[0].fieldId = m.fields[2].id, /非空持久字段/)
 })
+
+test("受保护装配只交付包内定位，不转发导入、别名和运行材料的附加值", () => {
+  const marker = "private-input-marker"
+  function build(edit) {
+    const data = filteredPlan()
+    const { project, modules, imports } = data.assembly
+    const module = modules[0]
+    imports.push({ consumerId: project.id, providerId: module.id, specifier: module.name + "/api",
+      target: "schema.ts", span: { file: "src/main.ts", start: 0, end: 1 }, reexport: false, extra: marker },
+    { consumerId: module.id, providerId: module.id, specifier: "../schema.js", target: "schema.ts",
+      span: { file: "src/index.ts", start: 0, end: 1 }, reexport: false })
+    data.operations[0].action.filters[1].inputAlias.sourceSpan.extra = marker
+    edit?.(data.assembly)
+    data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+    return { data, graph: new ApiGraph(data) }
+  }
+  const { data, graph } = build()
+  const { buildId, revision } = data
+  const operationId = data.operations[0].id
+  const roots = [{ moduleId: data.models[0].moduleId }, { operationId, traceId: "prior" }]
+  const answer = graph.query({ revision, buildId, roots }, [{ buildId, operationId, traceId: "prior", extra: marker }])
+  assert.equal(answer.results[1].execution.reason, "sensitive-static-only")
+  assert.ok(!JSON.stringify(answer).includes(marker))
+  const external = "/" + marker
+  for (const edit of [
+    a => a.project.manifest = external + "/package.json",
+    a => a.imports[0].specifier = external,
+    a => a.imports[0].target = external,
+    a => a.imports[1].span.file = external,
+    a => a.imports[1].specifier = "../../" + marker + ".js",
+  ]) assert.throws(() => build(edit), error => /清单|导入|模块/.test(error.message) && !error.message.includes(marker))
+})
