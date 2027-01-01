@@ -1150,3 +1150,70 @@ test("查找轮换按相邻快照核双写与覆盖，换读和停用必须分�
   controller.abort()
   assert.equal(observe(sequence), undefined)
 })
+
+test("同一次登录下的会话事务、服务交付与设备生效分别确认", () => {
+  const data = mixedPlan()
+  const graph = new ApiGraph(data)
+  const [page, password, issue, sms] = data.operations
+  const base = { applicationId: data.assembly.application.id, environment: randomUUID(), domain: randomUUID(),
+    buildId: data.buildId, operationId: password.id, purpose: "adopt" }
+  let facts, confirmed = true, deviceConfirmed = false
+  const bind = ticket => ({ ticket, signal: new AbortController().signal, current: () => true,
+    observe: ticket => ({ ticket, ...facts }), confirmDecision: proof => confirmed ? proof : undefined,
+    confirmDevice: t => deviceConfirmed ? t : undefined })
+  const success = { original: "committed", transaction: "committed" }
+  for (const change of [{ operationId: page.id }, { operationId: issue.id }, { purpose: "other" }, { buildId: "other" }]) {
+    assert.equal(graph.bindLoginSession({ ...base, ...change }, () => assert.fail()), undefined)
+  }
+  for (const op of [password, sms]) {
+    const observe = (purpose, input, host = bind) => {
+      facts = input
+      return graph.bindLoginSession({ ...base, operationId: op.id, purpose }, host)()
+    }
+    for (const purpose of ["adopt", "renew"]) {
+      assert.deepEqual(observe(purpose, { ...success, refusal: "denied", delivery: "withheld" }),
+        { ...success, refusal: "denied", delivery: "withheld", device: "unknown" })
+      const applied = { ...success, delivery: "returned", device: "applied" }
+      deviceConfirmed = false
+      assert.equal(observe(purpose, applied).device, "unknown")
+      deviceConfirmed = true
+      assert.equal(observe(purpose, applied).device, "applied")
+      assert.equal(observe(purpose, applied, t => ({ ...bind(t), confirmDevice: () => t })).device, "unknown")
+      confirmed = false
+      assert.deepEqual(observe(purpose, applied), { original: "unknown", transaction: "unknown",
+        delivery: "unknown", device: "unknown", refusal: "unknown" })
+      confirmed = true
+      assert.equal(observe(purpose, { original: "committed", refusal: "denied" }).transaction, "unknown")
+      assert.equal(observe(purpose, { ...success, transaction: "rolledBack", refusal: "denied" }).transaction, "rolledBack")
+      for (const invalid of [{ ...success, original: "pending" }, { ...applied, delivery: "withheld" },
+        { ...applied, transaction: "read" }, { ...success, extra: true }]) assert.equal(observe(purpose, invalid), undefined)
+    }
+    const read = { ...success, transaction: "read", delivery: "returned" }
+    assert.equal(observe("validate", read).transaction, "read")
+    assert.equal(observe("validate", success), undefined)
+    assert.equal(observe("validate", { ...read, device: "applied" }), undefined)
+    assert.equal(observe("logout", success).device, "unknown")
+    assert.equal(observe("logout", { ...success, delivery: "returned" }), undefined)
+  }
+  facts = success
+  const once = graph.bindLoginSession(base, bind)
+  facts = { ...success, delivery: "withheld", refusal: "denied" }
+  assert.equal(once().transaction, "committed")
+  facts = { ...success, delivery: "returned" }
+  assert.equal(once(), undefined)
+  facts = success
+  const old = graph.bindLoginSession(base, bind)
+  assert.equal(old().transaction, "committed")
+  facts = { ...success, transaction: "rolledBack" }
+  assert.equal(old(), undefined)
+  facts = success
+  assert.equal(old(), undefined)
+  let prior
+  const replay = graph.bindLoginSession(base, t => ({ ...bind(t), observe: ticket => prior ??= { ticket, ...success } }))
+  assert.equal(replay().transaction, "committed")
+  assert.equal(replay(), undefined)
+  const controller = new AbortController()
+  const revoked = graph.bindLoginSession(base, t => ({ ...bind(t), signal: controller.signal,
+    confirmDecision: proof => { controller.abort(); return proof } }))
+  assert.equal(revoked(), undefined)
+})
