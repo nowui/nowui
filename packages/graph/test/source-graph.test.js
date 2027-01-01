@@ -1273,7 +1273,7 @@ function collectionFixture(target, facts, root) {
   const web = target === "browser", { client, revision } = facts
   const { application, sdk, theme, entry } = client
   const { declaration, span, setupSpan, route } = client.pages[0]
-  const spec = root.list ?? root.table, { rows, text: label } = spec
+  const spec = root.list ?? root.table ?? root.tree, { rows, text: label } = spec
   const graph = new SourceGraph(facts)
   const hash = bytes => createHash("sha256").update(bytes).digest("hex")
   const encode = value => Buffer.from(JSON.stringify(value))
@@ -1299,7 +1299,14 @@ function collectionFixture(target, facts, root) {
     }))
     generated.set(path, Buffer.from(bytes))
   }
-  if (root.table) {
+  if (root.tree) {
+    mark(view, [["tree", spec.tagSpan, "Outline"]])
+    mark("app/Tree.jsx", [["label", spec.labelSpan, JSON.stringify(spec.label)], ...spec.nodes.flatMap((n, i) => [
+      ["node", n.keySpan, String(i)],
+      ...(n.parentKeySpan ? [["parent", n.parentKeySpan, "1"]] : []),
+      ["text", n.textSpan, JSON.stringify(n.text)],
+    ])])
+  } else if (root.table) {
     mark(view, [["table", spec.tagSpan, "table"],
       ...spec.columns.flatMap(c => [["column", c.colKeySpan, "th"], ["title", c.titleSpan, JSON.stringify(c.title)]]),
       ...rows.flatMap(r => [["row", r.span, "tr"],
@@ -1379,6 +1386,76 @@ test("浏览器表格按列和原项核生成区间，同标题、同文不能�
     const current = { ...basis, sourceMapSha256: hash(sourceMap) }
     assert.equal(listGenerated(graph, { ...files, sourceMap }, () => current)(query), undefined)
   }
+})
+
+test("浏览器树按直接父项及共同读取定位同文，转绑到另一处同名声明时失效", () => {
+  const facts = clientFacts(), { client, revision } = facts
+  const at = (start, end) => ({ file: client.pages[0].span.file, start, end })
+  const importSpan = client.sdk.references[1].span, origin = { kind: "sdk", importSpan }
+  function node(i, end, parent) {
+    return { span: at(i, end), keyFieldSpan: at(i + 1, i + 2), keySpan: at(i + 3, i + 6),
+      textFieldSpan: at(i + 7, i + 8), textSpan: at(i + 9, i + 12),
+      childrenFieldSpan: at(i + 13, i + 14), childrenSpan: at(i + 15, end - 1),
+      ...(parent && { parentKeySpan: parent.keySpan }) }
+  }
+  const a = node(110, 128), b = node(129, 189)
+  const nodes = [a, b, node(145, 163, b), node(164, 182, b)]
+  const tree = { span: at(200, 294), itemsSpan: at(212, 213), sourceSpan: at(104, 105),
+    rowKey: "k", keySpan: at(222, 225), arraySpan: at(109, 190), childrenKey: "c",
+    childrenKeySpan: at(238, 241), callbackSpan: at(267, 286), rowSpan: at(267, 268) }
+  client.trees = [{ ...tree, declarations: [a.keyFieldSpan, b.keyFieldSpan], nodes }]
+  const text = { span: at(270, 286), tagSpan: at(271, 275), importSpan, expressionSpan: at(277, 280),
+    receiverSpan: at(277, 278), fieldSpan: at(279, 280) }
+  const spec = { ...tree, text, textField: "v", tagSpan: at(201, 205), importSpan, label: "甲", labelSpan: at(261, 264),
+    nodes: nodes.map((n, i) => ({ ...n, key: String(i), text: "乙" })) }
+  client.pages[0].span.end = 308
+  client.pages[0].setupSpan.end = 306
+  const root = { span: at(193, 302), tagSpan: at(194, 198), importSpan, texts: [], tree: spec }
+  const attr = (name, start, valueSpan) => ({ kind: "property", name, valueSpan, value: "dynamic",
+    span: at(start, valueSpan.end), nameSpan: at(start, start + name.length) })
+  client.components = [
+    { name: "Page", origin, span: root.span, tagSpan: root.tagSpan, attributes: [], children: [{ kind: "element", span: tree.span }] },
+    { name: "Tree", origin, span: tree.span, tagSpan: spec.tagSpan, children: [{ kind: "expression", span: at(266, 287) }],
+      attributes: [attr("items", 206, tree.itemsSpan), attr("rowKey", 215, tree.keySpan),
+        attr("childrenKey", 226, tree.childrenKeySpan), attr("accessibilityLabel", 242, spec.labelSpan)] },
+    { name: "Text", origin, span: text.span, tagSpan: text.tagSpan, attributes: [], children: [{ kind: "expression", span: at(276, 281) }] },
+  ]
+  for (const [id, name, span, use] of [["s", "s", tree.sourceSpan, tree.itemsSpan], ["r", "r", tree.rowSpan, text.receiverSpan],
+    ["a", "v", a.textFieldSpan], ["b", "v", b.textFieldSpan, text.fieldSpan]]) {
+    facts.declarations.push({ id, name, span })
+    if (use) facts.references.push({ target: id, span: use })
+  }
+  facts.coverage[1].referenceCount = 3
+  const { graph, basis, files, map, hash } = collectionFixture("browser", facts, root)
+  const read = listGenerated(graph, files, () => basis)
+  assert.deepEqual(read({ span: b.keySpan }).map(s => s.kind), ["node", "parent", "parent"])
+  const hits = read({ span: text.expressionSpan })
+  assert.deepEqual(hits.map(s => s.span), nodes.map(n => n.textSpan))
+  for (const hit of hits) {
+    assert.deepEqual(read({ path: hit.path, offset: hit.start }), [hit])
+    assert.deepEqual(hit.readSpan, text.expressionSpan)
+  }
+  const query = { span: a.textSpan }
+  assert.deepEqual(read(query), [hits[0]])
+  assert.throws(() => clientArtifact(graph, basis, true, files), /客户端产物/)
+  const copy = JSON.parse(map())
+  const [one, two] = copy.files.flatMap(f => f.sites).filter(s => s.kind === "text")
+  const first = one.span
+  one.span = two.span
+  two.span = first
+  const sourceMap = Buffer.from(JSON.stringify(copy))
+  const changed = { ...basis, sourceMapSha256: hash(sourceMap) }
+  assert.equal(listGenerated(graph, { ...files, sourceMap }, () => changed)(query), undefined)
+  const other = new SourceGraph(facts)
+  const change = (id, version) => graph.update(revision, { revision, declarations: [],
+    references: facts.references.slice(1).with(-1, { target: id, span: text.fieldSpan }),
+    coverage: [{ ...facts.coverage[1], version, replaces: version - 1 }] })
+  assert(change("a", 2))
+  assert.equal(read(query), undefined)
+  assert.equal(listGenerated(graph, files, () => basis)(query), undefined)
+  assert.deepEqual(listGenerated(other, files, () => basis)(query), [hits[0]])
+  assert(change("b", 3))
+  assert.deepEqual(listGenerated(graph, files, () => basis)(query), [hits[0]])
 })
 
 test("固定与状态列表逐跳核对原赋值，更正缺失、改绑或歧义时只撤下本列表", () => {
