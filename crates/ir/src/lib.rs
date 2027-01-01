@@ -567,6 +567,13 @@ pub struct Command {
     /// null 表示普通命令，receipt 只表示声明了回执要求。两者都须保护同一次提交。
     #[serde(deserialize_with = "Option::deserialize")]
     pub recovery: Option<Recovery>,
+    /// 仅有回执承诺时记录 recovery 字符串字面量，不能以执行点替代。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "protection::present"
+    )]
+    pub recovery_span: Option<SourceSpan>,
     /// 省略时只确认提交。互斥分支和服务转调不交付结果。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Box<CommandResult>>,

@@ -25,6 +25,55 @@ pub(super) fn invalid_sequence<'a>(
     None
 }
 
+impl ApiPlan {
+    /// 核对源码声明与回执要求的对应关系，不证明服务端已提供恢复能力。
+    pub fn check_recovery(&self) -> Result<(), (&SourceSpan, &'static str)> {
+        for op in &self.operations {
+            let (span, input) = match &op.action {
+                Action::Command(command) => match (command.recovery, &command.recovery_span) {
+                    (None, None) => continue,
+                    (Some(Recovery::Receipt), Some(span)) => (span, &command.span),
+                    (Some(_), None) => return Err((&op.span, "回执命令缺少声明位置")),
+                    (None, Some(span)) => return Err((span, "普通命令不能保留回执声明位置")),
+                },
+                Action::Create(create) => (&create.recovery_span, &create.parent.span),
+                Action::VariantCommand(variant) => {
+                    for branch in &variant.branches {
+                        if branch.command.recovery.is_some()
+                            || branch.command.recovery_span.is_some()
+                        {
+                            return Err((&branch.span, "互斥分支不能声明回执"));
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let owner = self
+                .assembly
+                .modules
+                .iter()
+                .find(|m| m.id == op.module_id)
+                .ok_or((span, "回执声明缺少根操作所属模块"))?;
+            super::service_lock::source(owner, span)?;
+            // 字符串允许转义。声明必须在根标识符之后、写入链之前。
+            if !op.service_calls.is_empty()
+                || invalid_sequence([&op.span, span, input, &op.execute]).is_some()
+                || span.start == op.span.end
+                || span.end == input.start
+                || span.end - span.start < r#""receipt""#.len() as u32
+                || op
+                    .access
+                    .as_ref()
+                    .is_some_and(|access| super::bounded::overlaps(&access.span, span))
+            {
+                return Err((span, "回执须定位到根操作声明与写入链之间的独立字符串字面量"));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn invalid_input_span(item: &Assignment) -> Option<&SourceSpan> {
     let input = &item.input_span;
     (input.file != item.span.file
@@ -154,6 +203,7 @@ pub struct Create {
     pub result: CommandResult,
     /// 声明的恢复要求，实际恢复能力另行核验。
     pub recovery: Recovery,
+    pub recovery_span: SourceSpan,
     pub sites: CreateSites,
 }
 
