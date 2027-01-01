@@ -47,10 +47,12 @@ export function formDraft(initial, host) {
   }
 
   // 临时文字留在原生编辑器。选词回车、取消和旧编辑器的迟到确认都不提交。
-  function compose(name, owner) {
+  function compose(name, owner, unchanged) {
     const field = fields.get(name)
     const before = field?.revision
     if (typeof field?.value !== "string" || !active(owner) || composition || field.revision !== before) return
+    // 核权中可能只移动选区，须在占用组字前核对原编辑器和快照。
+    if (unchanged && !unchanged()) return
     const token = { name, revision: Symbol() }
     composition = token
     revision = token.revision
@@ -124,14 +126,19 @@ export function formDraft(initial, host) {
   // 一个字段只绑定一个源编辑器。结束展示仅取消临时组字，表单实例仍可留存。
   function editor(name, display, selection) {
     const field = fields.get(name)
-    if (!active() || display.aborted || typeof field?.value !== "string" ||
-        composition?.name === name || field.editor?.current()) return
+    const previous = field?.editor
+    const before = field?.revision
+    if (!active(display) || typeof field?.value !== "string" || composition?.name === name) return
+    // 原编辑器核权时可能同步切换展示并交付新实例。
+    if (previous?.current() || field.editor !== previous || field.revision !== before) return
     const owner = AbortSignal.any([signal, display])
-    field.editor = sourceEditor(field, owner, selection, {
+    if (owner.aborted) return
+    const next = sourceEditor(field, owner, selection, {
       active: () => active(owner), submit: () => submit(owner),
-      compose: () => compose(name, owner), edit: text => change(name, text, true)
+      compose: unchanged => compose(name, owner, unchanged), edit: text => change(name, text, true)
     })
-    return field.editor
+    if (next) field.editor = next
+    return next
   }
 
   return Object.freeze({
