@@ -3,7 +3,11 @@ import test from "node:test"
 import { createClient } from "../dist/client.js"
 import { authenticationCalls } from "../dist/takeover.js"
 
-const context = Object.freeze({ providerApplicationId: "app", consumerProjectId: "client", target: "web", buildId: "build" })
+const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0")
+const context = Object.freeze({ providerApplicationId: id(1), consumerProjectId: id(2), target: "web", buildId: "a".repeat(64) })
+const source = { moduleId: id(3), modelId: id(4), accountFieldId: id(5), phoneFieldId: id(6) }
+const roots = ["loginWithPassword", "sendLoginCode", "loginWithSms"].map((intent, i) => ({ operationId: id(i+7), intent }))
+const selection = { context, source, roots }
 const action = Object.freeze({
   domain: "domain", environment: "test", assembly: "assembly", approvalRevision: "revision",
   actionId: "action", deviceGeneration: "generation"
@@ -11,7 +15,7 @@ const action = Object.freeze({
 const locator = "00000000-0000-4000-8000-000000000001"
 const reply = attempt => Object.freeze({ attempt, state: "committed" })
 
-function setup(overrides = {}) {
+function setup(overrides = {}, installation = {}, selected = selection) {
   const client = createClient()
   const attempts = []
   const sent = []
@@ -19,8 +23,10 @@ function setup(overrides = {}) {
   const adopted = []
   const generation = new AbortController()
   const authorize = ticket => ({ ticket, signal: generation.signal, current: () => true })
-  const calls = authenticationCalls(context, (context, root) => {
-    const common = { context, root, authorize, action: () => action, current: () => true }
+  const bound = []
+  function bind(context, root) {
+    bound.push(root.operationId)
+    const common = { context, root, generation: installation.generation ?? "one", authorize, action: () => action, current: () => true }
     if (root.intent === "sendLoginCode") return {
       ...common,
       async apply(ticket, attempt) {
@@ -29,6 +35,7 @@ function setup(overrides = {}) {
       },
       ...overrides
     }
+    const { apply, ...login } = overrides
     return {
       ...common,
       async register(ticket, attempt) {
@@ -47,14 +54,23 @@ function setup(overrides = {}) {
       verified: (attempt, decision) => attempt === decision.attempt,
       async adopt(attempt) { adopted.push(attempt); return true },
       applies: attempt => adopted.at(-1) === attempt,
-      ...overrides
+      retained: () => action, hasProof: () => true,
+      ...login
     }
-  })
+  }
+  const host = {
+    domain: action.domain, environment: action.environment, assembly: action.assembly,
+    approvalRevision: action.approvalRevision, approved: structuredClone(selection), generation: "one",
+    signal: new AbortController().signal, current: () => true, bind,
+    async session() { return true }, async renew() {}, async logout() {},
+    ...installation
+  }
+  const calls = authenticationCalls(selected, host)
   const request = intent => {
-    const handle = client.operation(calls({ operationId: "root-" + intent, intent }))
+    const handle = client.operation(calls(roots.find(r => r.intent === intent)))
     return () => client.request(handle, Object.freeze({}))
   }
-  return { attempts, sent, checked, adopted, generation, request }
+  return { attempts, sent, checked, adopted, generation, request, calls, host, bound }
 }
 
 test("每次登录先确认动作登记，只传最小绑定，接管完成才返回空确认", async () => {
@@ -63,7 +79,7 @@ test("每次登录先确认动作登记，只传最小绑定，接管完成才�
     assert.equal(await s.request(intent)(), undefined)
     const [attempt] = s.attempts
     assert.ok(Object.isFrozen(attempt))
-    assert.deepEqual(attempt, { ...context, ...action, intent, operationId: "root-" + intent, attemptId: attempt.attemptId })
+    assert.deepEqual(attempt, { ...context, ...action, intent, operationId: roots.find(r => r.intent === intent).operationId, attemptId: attempt.attemptId })
     assert.match(attempt.attemptId, /^[0-9a-f-]{36}$/)
     assert.deepEqual(s.sent, [attempt])
     assert.deepEqual(s.adopted, [attempt])
@@ -193,13 +209,11 @@ test("原尝试查证后独立核对权失效，已提交也不能继续接管",
 })
 
 function restart() {
-  const root = Object.freeze({ operationId: "root", intent: "loginWithSms" })
+  const root = roots[2]
   const record = Object.freeze({ ...context, ...root, ...action, attemptId: locator })
-  const calls = authenticationCalls(context, () => { throw new Error() })
   const generation = new AbortController()
   let lookups = 0
   const host = {
-    context, root, action,
     current: () => true, hasProof: () => true,
     authorizeCheck: (_, ticket) => ({ ticket, signal: generation.signal, current: () => true }),
     async lookup(ticket, attempt) {
@@ -211,7 +225,7 @@ function restart() {
     applies: attempt => attempt === record
   }
   return {
-    check: (overrides, attempt = record) => calls.check({ ...host, ...overrides }, attempt),
+    check: (overrides, attempt = record) => setup({ ...host, ...overrides }).calls.check(attempt),
     record, lookups: () => lookups, generation
   }
 }
@@ -220,7 +234,7 @@ test("重启核对只接受原登记、原证明与本次核对资格", async ()
   const { check, record, lookups } = restart()
   assert.equal(await check({ hasProof: () => false }), "reauthenticate")
   assert.equal(await check({ current: () => false }), "stale")
-  assert.equal(await check({ context: { ...context } }), "denied")
+  assert.throws(() => check({ context: { ...context } }))
   assert.equal(await check({ authorizeCheck: (_, ticket) => ({
     ticket: { ...ticket }, signal: new AbortController().signal, current: () => true
   }) }), "denied")
@@ -253,4 +267,88 @@ test("重启核对等待时撤权或接管确认期间失去原证明，均不�
   assert.equal(await next.check({
     hasProof: () => proof, applies: () => { proof = false; return true }
   }), "reauthenticate")
+})
+
+test("装配按选用顺序绑定三根，按永久身份核批准和来源", () => {
+  const reordered = { ...selection, roots: [roots[2], roots[0], roots[1]] }
+  assert.deepEqual(setup({}, {}, reordered).bound, reordered.roots.map(root => root.operationId))
+  for (const original of roots) {
+    const short = { ...selection, roots: roots.filter(root => root !== original) }
+    assert.throws(() => setup({}, {}, short))
+    assert.throws(() => setup({}, { approved: short }))
+  }
+  for (const field of Object.keys(source)) {
+    const changed = { ...selection, source: { ...source, [field]: id(10) } }
+    assert.throws(() => setup({}, { approved: changed }))
+  }
+  const mixed = { ...selection, roots: roots.map((r, i) => ({ ...r, operationId: roots[(i+1)%3].operationId })) }
+  assert.throws(() => setup({}, { approved: mixed }))
+  for (const change of [{ target: "app" }, { buildId: "b".repeat(64) }, { consumerProjectId: id(21) }]) {
+    assert.throws(() => setup({}, { approved: { ...selection, context: { ...context, ...change } } }))
+  }
+})
+
+test("核对、退出或代次能力不全时不交付任何入口", () => {
+  for (const name of ["session", "renew", "logout", "current", "signal", "approved"]) {
+    assert.throws(() => setup({}, { [name]: undefined }))
+  }
+  for (const name of ["lookup", "authorizeCheck", "hasProof", "retained", "applies", "adopt"]) {
+    assert.throws(() => setup({ [name]: undefined }))
+  }
+  assert.throws(() => setup({ generation: "other" }))
+  assert.throws(() => setup({}, { current: () => false }))
+  assert.throws(() => setup({}, { signal: AbortSignal.abort() }))
+})
+
+test("撤权结束发送前的等待，重授后旧调用和旧核对仍不可用", async () => {
+  const waiting = Promise.withResolvers()
+  const controller = new AbortController()
+  const s = setup({ register: () => waiting.promise }, { signal: controller.signal })
+  const submit = s.request("loginWithSms")
+  const pending = submit()
+  controller.abort()
+  const fresh = setup({}, { generation: "two" })
+  await assert.rejects(pending, { code: "FORBIDDEN" })
+  await assert.rejects(submit(), { code: "FORBIDDEN" })
+  await fresh.request("loginWithSms")()
+  assert.equal(await s.calls.check(fresh.attempts[0]), "denied")
+  assert.equal(s.sent.length + s.checked.length, 0)
+  assert.equal(fresh.sent.length, 1)
+})
+
+test("同一宿主暂失资格后不能用原句柄恢复，核对闭包不走提交", async () => {
+  let allowed = true
+  const s = setup({}, { current: () => allowed })
+  const submit = s.request("loginWithPassword")
+  allowed = false
+  await assert.rejects(submit(), { code: "FORBIDDEN" })
+  allowed = true
+  await assert.rejects(submit(), { code: "FORBIDDEN" })
+  const fresh = setup()
+  const record = Object.freeze({ ...context, ...roots[0], ...action, attemptId: locator })
+  assert.equal(await fresh.calls.check(record), "committed")
+  assert.deepEqual(fresh.checked, [record])
+  assert.equal(fresh.attempts.length + fresh.sent.length + fresh.adopted.length, 0)
+})
+
+test("批准来源变化后不读取参数，原地恢复字段也不能重用旧句柄", async () => {
+  const s = setup()
+  const client = createClient()
+  const operation = client.operation(s.calls(roots[0]))
+  let reads = 0
+  const inspect = () => { reads++; throw new Error() }
+  const input = new Proxy({}, { get: inspect, ownKeys: inspect, getPrototypeOf: inspect })
+  s.host.approved.source.accountFieldId = id(20)
+  await assert.rejects(client.request(operation, input), { code: "FORBIDDEN" })
+  s.host.approved.source.accountFieldId = source.accountFieldId
+  await assert.rejects(client.request(operation, input), { code: "FORBIDDEN" })
+  assert.equal(reads + s.sent.length + s.attempts.length, 0)
+})
+
+test("受信核验按本次会话能力的实际引用判定，不能混用其他装配的退出能力", () => {
+  const logout = async () => {}
+  const current = (generation, approval, capabilities) =>
+    generation === "one" && approval.context.target === "web" && capabilities.logout === logout
+  assert.doesNotThrow(() => setup({}, { current, logout }))
+  assert.throws(() => setup({}, { current, logout: async () => {} }))
 })
