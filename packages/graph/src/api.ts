@@ -17,6 +17,7 @@ import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import { groupSet, type KeyGroup } from "./keys.js"
 import { digest, maxRoots, ordered, page, spanKey, type Page } from "./locations.js"
+import { smsReader, type BindSmsAttempt, type SmsScope } from "./sms-attempt.js"
 import { storeReader, type BindStoreObservation } from "./store-observation.js"
 import { switchSites } from "./switch.js"
 import { migrationEvidence, switchEvidence, type MigrationEvidence, type SwitchEvidence } from "./migration.js"
@@ -656,6 +657,20 @@ export class ApiGraph {
   /** 仅供独立获准的认证宿主使用。普通查询、回执和工具没有尝试核对资格。 */
   bindPasswordAttempt(scope: PasswordScope, bind: BindPasswordAttempt) {
     return passwordReader(scope, this.#assembly.context.application.id, this.#buildId,
+      this.#authentication.get(scope.operationId), bind)
+  }
+
+  /** 两个短信根只在同版选用的完整认证集合内提供匿名阶段观察。 */
+  bindSmsAttempt(scope: SmsScope, bind: BindSmsAttempt) {
+    if (!this.#hasAuthenticationPages) {
+      const selected = [...this.#assembly.members.values()].filter(m => m.group.selectedAt)
+      try {
+        checkAuthenticationGroups(selected, this.#authentication, this.#fields.values(), false)
+      } catch {
+        return
+      }
+    }
+    return smsReader(scope, this.#assembly.context.application.id, this.#buildId,
       this.#authentication.get(scope.operationId), bind)
   }
 

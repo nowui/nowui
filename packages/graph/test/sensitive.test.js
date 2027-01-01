@@ -933,3 +933,61 @@ test("受控存储只核同一双根的匿名成本与终态，不把锁定和�
   controller.abort()
   assert.equal(read(), undefined)
 })
+
+test("短信申请、登录与只读复核分开绑定，入口拒绝不能证明原尝试已裁决", () => {
+  const data = mixedPlan()
+  const graph = new ApiGraph(data)
+  const [, password, issue, login] = data.operations
+  const scope = { applicationId: data.assembly.application.id, environment: randomUUID(), domain: randomUUID(),
+    buildId: data.buildId, operationId: login.id, purpose: "confirm" }
+  const controller = new AbortController()
+  let facts = {}
+  let verified = false
+  const bind = ticket => ({ ticket, signal: controller.signal, current: () => true,
+    observe: ticket => ({ ticket, ...facts }), confirmDecision: proof => verified ? proof : undefined })
+  for (const change of [{ operationId: issue.id }, { operationId: password.id }, { purpose: "issue" },
+    { purpose: "other" }, { buildId: randomUUID() }]) {
+    assert.equal(graph.bindSmsAttempt({ ...scope, ...change }, () => assert.fail()), undefined)
+  }
+  const partial = authPlan("loginWithSms")
+  assert.equal(new ApiGraph(partial).bindSmsAttempt({ ...scope, applicationId: partial.assembly.application.id,
+    operationId: partial.operations[0].id, buildId: partial.buildId }, () => assert.fail()), undefined)
+  const request = graph.bindSmsAttempt({ ...scope, operationId: issue.id, purpose: "issue" }, bind)
+  const confirm = graph.bindSmsAttempt(scope, bind)
+  const inspect = graph.bindSmsAttempt({ ...scope, purpose: "inspect" }, bind)
+  facts = { issue: "committed", dispatch: "allowed" }
+  assert.equal(request().issue, "unknown")
+  verified = true
+  assert.equal(request().issue, "committed")
+  assert.equal(confirm(), undefined)
+  facts = { admission: "denied", decision: "rejected" }
+  assert.equal(confirm(), undefined)
+  facts = { admission: "denied" }
+  assert.equal(confirm().decision, "unknown")
+  facts = { admission: "accepted", finalization: "denied", decision: "pending" }
+  const pending = graph.bindSmsAttempt(scope, bind)()
+  assert.equal(pending.decision, "pending")
+  assert.equal(pending.finalization, "denied")
+  facts = { admission: "accepted", decision: "rejected" }
+  verified = false
+  const attempt = graph.bindSmsAttempt(scope, bind)
+  assert.equal(attempt().decision, "unknown")
+  verified = true
+  assert.equal(attempt().decision, "rejected")
+  facts = { decision: "committed" }
+  assert.equal(attempt(), undefined)
+  assert.equal(inspect(), undefined)
+  facts = { inspection: "absent" }
+  assert.equal(inspect().decision, "unknown")
+  facts = { inspection: "checked", decision: "committed" }
+  const checked = graph.bindSmsAttempt({ ...scope, purpose: "inspect" }, bind)
+  const result = checked()
+  assert.equal(result.decision, "committed")
+  assert.deepEqual(Object.keys(result).sort(), ["admission", "decision", "dispatch", "finalization", "inspection", "issue"])
+  for (const extra of [{ receiptLookup: true }, { input: "extra" }, { takeover: "confirmed" }]) {
+    facts = { ...extra }
+    assert.equal(checked(), undefined)
+  }
+  controller.abort()
+  assert.equal(checked(), undefined)
+})

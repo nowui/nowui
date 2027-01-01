@@ -116,7 +116,7 @@ export type AuthenticationSite = { role: "authentication"; operation: Authentica
 
 // 选用顺序和每项声明已由 checkSelection 逐项核实。集合按实际绑定分开，允许先选分页。
 export function checkAuthenticationGroups(selected: readonly Membership[],
-  authentications: ReadonlyMap<string, Authentication>, fields: Iterable<FieldOrigin>) {
+  authentications: ReadonlyMap<string, Authentication>, fields: Iterable<FieldOrigin>, requirePages = true) {
   const methods = new Set<string>()
   let login: Membership["group"] | undefined
   let pages: Membership["group"] | undefined
@@ -137,7 +137,7 @@ export function checkAuthenticationGroups(selected: readonly Membership[],
       if (use.role === "phone") phoneId = use.field?.id
     }
   }
-  if (authentications.size !== 3 || methods.size !== 3 || !pages || login === pages) {
+  if (authentications.size !== 3 || methods.size !== 3 || !!pages !== requirePages || login === pages) {
     throw new Error("三项认证须各出现一次，认证与普通分页须分属两个选用集合")
   }
   if (sources.size !== 1) throw new Error("登录与发码须来自同一认证模型")
