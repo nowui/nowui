@@ -138,6 +138,7 @@ export class ApiGraph {
   readonly #models = new Map<string, ModelEntry>()
   readonly #dependencies = new Map<string, ReturnType<typeof model>[]>()
   readonly #authentication = new Map<string, Authentication>()
+  readonly #hasAccessExceptions: boolean
   readonly #operations = new Map<string, Operation>()
   readonly #locks = new Map<string, LockSite[]>()
   readonly #deleteLocks: ReturnType<typeof deleteLockScope>
@@ -560,7 +561,8 @@ export class ApiGraph {
       checkSensitiveSites(this.#assembly, this.#models.values(), this.#operations.values(), this.#authentication.values())
       if (candidateCheck !== undefined) throw new Error("受保护计划不支持客户端候选")
     }
-    if (this.#sensitive || operations.some(op => "access" in op)) {
+    this.#hasAccessExceptions = operations.some(op => "access" in op)
+    if (this.#sensitive || this.#hasAccessExceptions) {
       const id = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
       if (id !== this.#buildId) throw new Error(this.#sensitive ? "受保护计划与原构建标识不符" : "访问例外与原构建标识不符")
     }
@@ -906,7 +908,7 @@ export class ApiGraph {
         return { ...sample, origin: entry.origin, nodes: part.items, protection: part.protection, ...part.next }
       }
       const observed = this.#sensitive && root.traceId ? staticOnly : root.traceId
-        ? execution(entry, buildId, records.get(root.traceId), root.inputPath)
+        ? execution(entry, buildId, records.get(root.traceId), root.inputPath, this.#hasAccessExceptions)
         : { kind: "gap" as const, reason: "no-trace-requested" }
       const verify = (): Verification => {
         if (this.#sensitive) return staticOnly
