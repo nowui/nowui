@@ -80,6 +80,8 @@ export function dialogWindow(host) {
     }
 
     const dialog = Object.freeze({
+      // 决定回调读取受控字段时可能同步关窗。只认原弹层，不能借用新一轮的触发者。
+      get active() { return active === dialog },
       confirm: () => decide(onConfirm),
       cancel: () => decide(onCancel),
       closed
