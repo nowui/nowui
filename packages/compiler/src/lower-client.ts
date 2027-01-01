@@ -200,17 +200,18 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   const prefix: ts.Statement[] = []
   const { root, hook, path, renderSpan } = renderPage(call, false, nav || state || listSite ? prefix : undefined, !!show)
   const tags = new Map(client.components.map(site => [site.span.file + ":" + site.span.start, site]))
-  function component(element: ts.JsxElement) {
+  function component(element: ts.JsxElement | ts.JsxSelfClosingElement) {
     const at = location(element)
     return tags.get(at.file + ":" + at.start)
   }
-  function tag(element: ts.JsxElement, name: string) {
+  function tag(element: ts.JsxElement | ts.JsxSelfClosingElement, name: string) {
+    const opening = ts.isJsxElement(element) ? element.openingElement : element
     const at = location(element)
     const site = component(element)
     check(site?.name === name && site.origin.kind === "sdk" && same(site.span, at),
-      element.openingElement, "静态页须使用本端 " + name)
-    const attribute = element.openingElement.attributes.properties[0]
-    check(name === "Button" || name === "List" || !attribute, attribute ?? element, "静态页暂不支持标签属性")
+      opening, "静态页须使用本端 " + name)
+    const attribute = opening.attributes.properties[0]
+    check(name === "Button" || name === "List" || name === "Input" || !attribute, attribute ?? element, "静态页暂不支持标签属性")
     return { span: at, tagSpan: site.tagSpan, importSpan: site.origin.importSpan }
   }
   const container = tag(root, "Page")
@@ -255,10 +256,12 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     return { ...result, page: { ...home, root: { ...container, texts: [], show: body } } }
   }
   if (state) {
-    const { text, button, expressionSpan, clickSpan, handlerSpan, update, ...init } =
-      await lowerState(project, root, prefix, state, sdk.name)
-    const body = { ...init, text: { ...tag(text, "Text"), expressionSpan },
-      button: { ...tag(button, "Button"), ...literal(button), clickSpan, handlerSpan, update } }
+    const action = await lowerState(project, root, prefix, state, sdk.name)
+    const text = { ...tag(action.text, "Text"), expressionSpan: action.expressionSpan }
+    const control = action.input
+      ? { input: { ...tag(action.input, "Input"), ...action.fields } }
+      : { button: { ...tag(action.button, "Button"), ...literal(action.button), ...action.fields } }
+    const body = { ...action.init, text, ...control }
     return { ...result, page: { ...home, root: { ...container, texts: [], state: body } } }
   }
   if (nav) {

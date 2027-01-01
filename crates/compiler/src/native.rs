@@ -264,7 +264,12 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         let body = if let Some(list) = &content.list {
             codec::Body::List(lower_list(list, &mut assign))
         } else if let Some(state) = &content.state {
-            codec::Body::State(lower_state(state, &mut assign))
+            let button = state.button.as_deref().ok_or(Failure {
+                page,
+                reference: None,
+                reason: Reason::Capability,
+            })?;
+            codec::Body::State(lower_state(state, button, &mut assign))
         } else if let Some(layout) = &content.layout {
             codec::Body::Layout(lower_layout(layout, &mut assign))
         } else if let Some(button) = &content.button {
@@ -361,9 +366,9 @@ fn lower_layout<'a>(
 
 fn lower_state<'a>(
     state: &'a StringState,
+    button: &'a StateButton,
     assign: &mut impl FnMut(Source<'a>) -> u32,
 ) -> codec::State {
-    let button = &state.button;
     let update = &button.update;
     codec::State {
         state: assign(Source::State(state)),

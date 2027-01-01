@@ -173,7 +173,7 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub list: Option<Box<StaticList>>,
-    /// 单状态页整组保留初始化、读取及点击更新，与其他内容形状互斥。
+    /// 单状态页保留初始化、正文读取和唯一的更新方式。
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -404,7 +404,41 @@ pub struct StringState {
     pub binding_span: SourceSpan,
     pub setter_span: SourceSpan,
     pub text: StateText,
-    pub button: StateButton,
+    /// button 与 input 必须且只能出现一个。输入分支只记录来源，不保存用户输入。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub button: Option<Box<StateButton>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub input: Option<Box<StateInput>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateInput {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub value_span: SourceSpan,
+    pub read_span: SourceSpan,
+    pub change_span: SourceSpan,
+    pub handler_span: SourceSpan,
+    pub parameter_span: SourceSpan,
+    pub update: InputUpdate,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InputUpdate {
+    pub span: SourceSpan,
+    pub setter_span: SourceSpan,
+    pub argument_span: SourceSpan,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
