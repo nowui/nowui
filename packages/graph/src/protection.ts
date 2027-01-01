@@ -55,6 +55,40 @@ function gap(reason: string) {
   return { kind: "gap" as const, reason }
 }
 
+/** 只核对本次装配的写入口和装载快照。报告不包含一次请求前后的集合版本。 */
+function collectionEvidence(raw: unknown, locks: readonly LockScope[], declared: ReadonlyMap<string, LockScope>,
+  models: ReadonlyMap<string, Model>) {
+  if (raw === undefined) return
+  if (!declared.size) return gap("collection-role-mismatch")
+  if (!locks.length) return
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return gap("invalid-collection-evidence")
+  const data = record(raw)
+  const fields = ["moduleId", "modelId", "foreignKeyId", "parentModelId", "parentKeyId",
+    "operationIds", "newWritesProtected", "existingScopesValidated", "differences"]
+  if (Object.keys(data).some(key => !fields.includes(key))) return gap("invalid-collection-evidence")
+  // deleteLockScope 已核对每个实际写点均为同一角色的带锁删除。单根查询也须核对其余根。
+  const writers = [...declared.values()].filter(lock => lock.modelId === data.modelId)
+  const role = writers[0]
+  if (!role) return gap("collection-role-mismatch")
+  if (!locks.some(lock => lock.modelId === role.modelId)) return
+  const { modelId, foreignKeyId, parentModelId, parentKeyId } = role
+  const moduleId = models.get(modelId)?.origin.moduleId
+  if (!moduleId || modelId === parentModelId || data.moduleId !== moduleId ||
+    models.get(parentModelId)?.origin.moduleId !== moduleId || data.foreignKeyId !== foreignKeyId ||
+    data.parentModelId !== parentModelId || data.parentKeyId !== parentKeyId) return gap("collection-role-mismatch")
+
+  const { operationIds, newWritesProtected, existingScopesValidated, differences } = data
+  if (!Array.isArray(operationIds) || operationIds.length !== writers.length) return gap("collection-writers-mismatch")
+  const ids = new Set(operationIds)
+  if (writers.some(lock => !ids.has(lock.operationId))) return gap("collection-writers-mismatch")
+  if (typeof newWritesProtected !== "boolean" || typeof existingScopesValidated !== "boolean" ||
+    !Array.isArray(differences) || !differences.every((value): value is string => typeof value === "string" && !!value.trim())) {
+    return gap("invalid-collection-evidence")
+  }
+  return { moduleId, modelId, foreignKeyId, parentModelId, parentKeyId,
+    operationIds: writers.map(lock => lock.operationId), newWritesProtected, existingScopesValidated, differences }
+}
+
 /** 报告只说明核对快照。即使同一构建、同一个库，也不能借另一次核对为本次请求背书。 */
 export function protection(
   buildId: string, targetDigest: string | undefined, verificationId: string,
@@ -86,6 +120,7 @@ export function protection(
       deleteLocks.push(lock)
     }
   }
+  const collection = lockGap ? undefined : collectionEvidence(report.collectionVersion, deleteLocks, declaredLocks, pending)
   const models = []
   const seen = new Set<string>()
   let missingUnique = false
@@ -131,11 +166,21 @@ export function protection(
     kind: "verification" as const, verificationId, targetDigest,
     checkedAt: text(report.checkedAt), snapshot: text(report.snapshot), models,
     ...(deleteLocks.length && { deleteLocks }),
+    ...(collection && !("kind" in collection) && { collectionVersion: collection }),
   }
   // 保留原报告中的声明和逐组比对，缺证或矛盾时不发出准入结论。
   if (inconsistent) return { ...snapshot, ...gap("inconsistent-protection") }
   if (missingUnique) return { ...snapshot, ...gap("unique-evidence-missing") }
   if (lockGap) return { ...snapshot, ...gap(lockGap) }
+  if (collection) {
+    if ("kind" in collection) return { ...snapshot, ...collection }
+    if (collection.newWritesProtected && collection.existingScopesValidated) {
+      if (collection.differences.length) return { ...snapshot, ...gap("inconsistent-collection-protection") }
+    } else {
+      const blocked = new Set(list(report.blockedOperations))
+      if (collection.operationIds.some(id => !blocked.has(id))) return { ...snapshot, ...gap("collection-admission-conflict") }
+    }
+  }
   if (!request || "root" in request) return { ...snapshot, admission: "snapshot-only" as const }
 
   const blocked = list(report.blockedOperations).includes(request.operationId)
