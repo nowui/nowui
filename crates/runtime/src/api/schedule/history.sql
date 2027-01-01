@@ -1,5 +1,7 @@
 -- 单一快照核原任务和到期点。序号 1 所属段的审计只在效果提交后存在。
 SELECT s.through_us,s.contract,f.at_us,f.task,f.registered_at,a.started_at,
+       (SELECT b.started_at FROM __nowui_start b WHERE b.task=f.task
+        ORDER BY b.generation LIMIT 1) AS first_started_at,
        t.id IS NOT NULL AND t.source_revision=$4 AND t.mapping_revision=$5 AND t.shard=$6
        AND t.items=$7 AND t.segment=$8 AND t.allow_reject=$9
        AND extract(epoch FROM t.due)*1000000=f.at_us

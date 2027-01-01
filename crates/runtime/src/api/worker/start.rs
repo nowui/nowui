@@ -10,10 +10,6 @@ pub struct Attempt {
 }
 
 impl<A: Authority> Worker<A> {
-    pub(in crate::api) fn tracks_starts(&self) -> bool {
-        self.layout == Layout::ScheduledStarts
-    }
-
     /// 同持有者和同通道的一批当前票据。每代至多开始一次，后续段沿用这一交接。
     pub async fn start(&self, batch: &[Ticket]) -> Result<()> {
         let first = lease::validate_batch(batch, self.scope)?;

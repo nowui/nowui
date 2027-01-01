@@ -159,13 +159,12 @@ impl<A: Authority> Worker<A> {
         self.check_stop(request)?;
         if matches!(
             request,
-            Request::Define(_) | Request::Dispatch(_) | Request::ReadSchedule(_)
-        ) && !self.layout.scheduled()
-        {
-            return Err(Error::Plan);
-        }
-        if matches!(request, Request::Start(_) | Request::InspectAttempt(..))
-            && !self.tracks_starts()
+            Request::Define(_)
+                | Request::Dispatch(_)
+                | Request::ReadSchedule(_)
+                | Request::Start(_)
+                | Request::InspectAttempt(..)
+        ) && self.layout != Layout::Scheduled
         {
             return Err(Error::Plan);
         }
@@ -405,10 +404,10 @@ mod tests {
             scope,
         };
         let request = Request::Start(std::slice::from_ref(&t));
-        for layout in [Layout::Tasks, Layout::Scheduled, Layout::ScheduledStarts] {
+        for layout in [Layout::Tasks, Layout::Scheduled] {
             let db=serde_json::from_value(serde_json::json!({"port":0,"name":"offline","user":"offline","password":"","schema":"nu_offline"})).unwrap();
             let w = Worker::bind(db, scope, layout, StartOnly, "0".repeat(64)).unwrap();
-            if layout != Layout::ScheduledStarts {
+            if layout != Layout::Scheduled {
                 assert_eq!(w.authorize(request), Err(Error::Plan));
                 continue;
             }

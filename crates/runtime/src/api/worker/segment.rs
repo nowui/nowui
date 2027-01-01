@@ -66,7 +66,7 @@ impl<A: Authority> Worker<A> {
                 ];
                 let locked = tx
                     .query_opt(
-                        if self.tracks_starts() {
+                        if self.layout == Layout::Scheduled {
                             concat!(include_str!("lock_segment.sql"),
                             " AND EXISTS (SELECT FROM __nowui_start WHERE task=$1 AND generation=$6) FOR UPDATE")
                         } else {

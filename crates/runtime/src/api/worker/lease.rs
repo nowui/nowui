@@ -94,7 +94,7 @@ impl<A: Authority> Worker<A> {
             async |tx| {
                 let rows = tx
                     .query(
-                        if self.tracks_starts() {
+                        if self.layout == Layout::Scheduled {
                             concat!(include_str!("claim.sql"), include_str!("claimed.sql"))
                         } else {
                             concat!(
