@@ -567,6 +567,22 @@ function receiptPlan() {
   return data
 }
 
+test("普通更新的原键、旧版本和可选赋值按永久列分别反查", () => {
+  const data = receiptPlan()
+  const graph = new ApiGraph(data)
+  const query = root => graph.query({ revision: data.revision, buildId: data.buildId, roots: [root] }).results[0]
+  const operationId = data.operations[0].id
+  const { uses, execution } = query({ operationId })
+  assert.deepEqual(uses.map(use => use.role), ["key", "version", "write"])
+  assert.equal(uses[2].input.optional, true)
+  assert.equal(execution.reason, "no-trace-requested")
+  for (const use of uses) {
+    const field = query({ modelId: use.field.modelId, fieldId: use.field.id })
+    const sites = use.field.system ? field.systemSites : field.inputSites
+    assert.deepEqual(sites.filter(s => s.role === "use"), query({ span: use.input.span }).sites)
+  }
+})
+
 test("回执只按根声明独立定位，不凭承诺确认实际提交", () => {
   const data = receiptPlan()
   const op = data.operations[0]
@@ -1468,4 +1484,42 @@ test("固定回执只关联发送根，渠道交接、事件与历史查阅各�
   assert.equal(inspect(), undefined)
   allowed = true
   assert.equal(inspect(), undefined)
+})
+
+test("创建时同名父子输入按所属列反查，派生列与生成键保留独立用途", () => {
+  const data = ordinary()
+  const parent = data.models[0]
+  const child = ordinary().models[0]
+  Object.assign(child, { moduleId: parent.moduleId, name: "Child", table: "child" })
+  for (const item of [child, ...child.fields]) item.span.file = "module/child.ts"
+  parent.fields[2].maxLength = 64
+  Object.assign(child.fields[2], { kind: "reference", references: parent.name, nullable: false })
+  delete child.fields[2].maxLength
+  data.models.push(child)
+  const op = data.operations[0]
+  const insert = (model, items, start) => ({
+    model: model.name, items, key: "key", minItems: 1, maxItems: 2, span: span(start), execute: span(start + 15),
+    values: [{ input: "value", field: "a", optional: false, span: span(start + 3, start + 9),
+      inputSpan: span(start + 5, start + 9) }],
+  })
+  op.action = {
+    kind: "create", recovery: "receipt", recoverySpan: span(82, 91), maxTotalItems: 6,
+    parent: insert(parent, "parents", 100), child: insert(child, "children", 120),
+    path: { field: "b", prefix: "", span: span(110, 114), keySpan: span(112, 114) },
+    sites: { flatten: span(118), parentKey: span(121), childGuard: span(122) },
+    foreignKey: { model: child.name, field: "b", via: null, span: span(130) },
+    result: { name: "list", maxItems: 2, span: span(60), returnSpan: span(140), projection: [
+      { name: "key", field: { model: parent.name, field: "key", via: null, span: span(62) }, span: span(61, 63) },
+    ] },
+  }
+  op.execute = op.action.parent.execute
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  const graph = new ApiGraph(data)
+  const query = root => graph.query({ revision: data.revision, buildId: data.buildId, roots: [root] }).results[0]
+  const inserts = query({ operationId: op.id }).uses.filter(use => use.insert)
+  assert.equal(inserts.length, 6)
+  for (const use of inserts) {
+    const column = query({ modelId: use.field.modelId, fieldId: use.field.id })
+    assert.deepEqual(column.inputSites.map(site => site.use), [use])
+  }
 })
