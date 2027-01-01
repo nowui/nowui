@@ -178,13 +178,25 @@ impl<A: SmsAuthority> Sms<A> {
                 ],
             )
             .await?;
-        if n != 1 || expires_at <= SystemTime::now() {
+        if n != 1 {
             return Err(Error::Forbidden);
         }
-        self.validate(Intent::LoginWithSms, &proof)?;
+        let current = || {
+            self.validate(Intent::LoginWithSms, &proof)?;
+            if !self.auth.authority.current_binding(binding)
+                || expires_at <= SystemTime::now()
+                || self.target.changed()
+            {
+                return Err(Error::Forbidden);
+            }
+            Ok(())
+        };
+        current()?;
         deadline.dispatch()?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         lease.release();
+        // 保留受理事实。交接前失效时不向提供方交付材料引用。
+        current()?;
         Ok(Work {
             target: self.target.clone(),
             login,
