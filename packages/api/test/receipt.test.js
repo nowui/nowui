@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { archivedReceiptCheck } from "../dist/archived-receipt.js"
 import { candidate, receiptCandidate } from "../dist/candidate.js"
 import { generateReceipts } from "../dist/generate.js"
 import { createClient } from "../dist/client.js"
@@ -344,4 +345,71 @@ test("更新历史必须明确属于更新，不能借用创建或仅凭规范�
       approve: c => c, approveCheck: (_, type) => type, history: () => ({ ...service, capability })
     }))
   }
+})
+
+test("跨版核对仅沿已批准方向读取原登记，等待后重核两端资格", async () => {
+  const next = Object.freeze({ ...context, buildId: "next", candidateId: "next-candidate" })
+  const current = { ...installed, context: next }
+  const { reader, send, events } = fixture()
+  await send(input)
+  const record = await reader.restore()
+  for (const mode of ["allow", "reverse", "prior", "current", "revision", "history", "revoke", "renew", "lost"]) {
+    const epoch = new AbortController()
+    let reads = 0, restores = 0, allowed = true
+    const host = {
+      ...reader, context: next, generation: "first", signal: epoch.signal,
+      current: generation => generation === "first",
+      approveArchive(pair, ticket) {
+        if (!allowed || mode === "reverse" || pair.from !== context || pair.to !== next ||
+            pair.operationId !== command.operationId || pair.generation !== "first" || ticket.context !== next) return
+        return pair
+      },
+      authorizeCheck(root, ticket) {
+        if (mode === "prior" && ticket.context === context || mode === "current" && ticket.context === next) return
+        return reader.authorizeCheck(root, ticket)
+      },
+      history(ticket) {
+        if (ticket.context === next && mode === "revision") return { ...history, revision: "other" }
+        if (mode === "history" && reads) return { ...history, targetDigest: "b".repeat(64) }
+        return history
+      },
+      async restore(ticket) {
+        assert.equal(ticket.context, context)
+        restores++
+        return record
+      },
+      async lookupArchived(pair, active, original, saved) {
+        assert.equal(pair.to, active.context)
+        assert.equal(pair.from, original.context)
+        assert.equal(saved, record)
+        reads++
+        if (mode === "revoke") allowed = false
+        if (mode === "renew") host.generation = "second"
+        if (mode === "lost") throw new Error()
+        return { record, state: "committed", retained: true }
+      }
+    }
+    const check = archivedReceiptCheck(installed, current, host)
+    assert.equal(await check(), mode === "allow" ? "committed" : mode === "lost" ? "unknown" : "denied", mode)
+    assert.equal(reads, +["allow", "history", "revoke", "renew", "lost"].includes(mode), mode)
+    assert.equal(restores, reads)
+    host.generation = "first"
+    if (mode === "renew") assert.equal(await check(), "denied")
+    epoch.abort()
+    assert.equal(await check(), "denied")
+    assert.equal(restores, reads)
+  }
+  assert.deepEqual(events, ["digest", "register", "submit"])
+})
+
+test("同构建、异端、合同或服务历史不连续及创建不得装入跨版核对", () => {
+  const next = Object.freeze({ ...context, buildId: "next", candidateId: "second" })
+  const current = { ...installed, context: next }
+  const reject = (old, now) => assert.throws(() => archivedReceiptCheck(old, now, {}), /跨版更新合同不一致/)
+  reject(installed, installed)
+  reject(installed, { ...current, context: Object.freeze({ ...next, target: "app" }) })
+  reject(installed, { ...current, service: { ...service, epoch: randomUUID() } })
+  reject(installed, { ...current, command: { ...command, input: { ...command.input, maxItems: 1 } } })
+  const create = { ...command, input: { kind: "batchCreate" }, output: { kind: "list" } }
+  reject({ ...installed, command: create }, { ...current, command: create })
 })
