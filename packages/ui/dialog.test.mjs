@@ -117,6 +117,43 @@ test("定位或复核时焦点已转移，不再挂载、聚焦或确认原请�
   }
 })
 
+test("定位中撤权或同键重建，执行前不聚焦，执行后不冒认恢复", async () => {
+  for (const viaEntry of [false, true]) {
+    for (const after of [false, true]) {
+      const { window, host, source, entry, install, focused } = fixture()
+      if (viaEntry) source.location = "unloaded"
+      const focus = host.focus
+      host.focus = (target, signal, ready) => {
+        function change() {
+          if (viaEntry) host.entry = () => { install(entry.key); return entry }
+          else host.location = () => { source.allowed = false; return "mounted" }
+        }
+        if (!after) change()
+        const result = focus(target, signal, ready)
+        if (after) change()
+        return result
+      }
+      const dialog = window.open(source, { onCancel: assert.fail })
+      assert.equal(await dialog.closed(), "stale")
+      assert.equal(focused.length, Number(after))
+    }
+  }
+})
+
+test("定位离屏入口时原触发者失效，不再派发挂载", async () => {
+  const { window, host, source, entry } = fixture()
+  source.location = "unloaded"
+  entry.location = "offscreen"
+  host.location = target => {
+    if (target === entry) source.allowed = false
+    return target.location
+  }
+  let mounts = 0
+  host.mount = () => { mounts++; return false }
+  assert.equal(await window.open(source, { onConfirm: assert.fail }).closed(), "stale")
+  assert.equal(mounts, 0)
+})
+
 test("先挂载再聚焦，等待中重新核授权、触发者和焦点请求", async () => {
   for (const reason of ["mounted", "changed", "revoked", "replaced", "another", "stopped"]) {
     const { window, host, source, install, focused } = fixture()
