@@ -111,6 +111,35 @@ export function statement(raw: Record<string, unknown>) {
   }
 }
 
+// 受控更新只锁定当前批次。返回的键按原下标核对，不代表授权仍有效或后续写入已命中。
+function checkUpdateLock(target: ReturnType<typeof operation>, raw: Record<string, unknown>, size: number, followed: boolean) {
+  if (target.origin.kind !== "command" || target.batch?.recovery !== null ||
+    "serviceCalls" in target || target.result || raw.currencyChecks !== undefined ||
+    target.uses.some(use => use.role === "write" && (use.field.kind === "currency" || use.field.decimal?.currency))) {
+    return gap("unexpected-update-lock")
+  }
+  const guards = target.uses.filter(use => use.role === "key" || use.role === "version" || isPrecondition(use))
+  const step = statement(raw)
+  const { columns, parameterCount, bindingElementCount, inputIndexes, matchedIndexes, rowCount } = step
+  if (guards[0]?.role !== "key" || guards[1]?.role !== "version" || columns.length !== guards.length ||
+    guards.some((use, i) => columns[i] !== use.field.name || use.permission !== "filter")) {
+    return gap("update-lock-columns-mismatch")
+  }
+  if (parameterCount !== null && parameterCount !== guards.length ||
+    bindingElementCount !== null && bindingElementCount !== 2 * size + guards.length - 2) {
+    return gap("update-lock-binding-mismatch")
+  }
+  if (inputIndexes.length !== size || inputIndexes.some((index, i) => index !== i) ||
+    matchedIndexes.some((index, i) => index >= size || i > 0 && index <= matchedIndexes[i - 1]!) ||
+    rowCount !== null && (rowCount > size || rowCount < matchedIndexes.length)) {
+    return gap("update-lock-rows-mismatch")
+  }
+  if (followed && (matchedIndexes.length !== size || rowCount !== size)) return gap("incomplete-update-lock")
+  const conditions = writeConditions(target, step, raw.conditionIndexes)
+  if ("kind" in conditions) return conditions
+  return { ...step, ...conditions, paths: guards.map(use => use.path) }
+}
+
 /** HTTP 执行、独立采样及其准备读取都按同一份投影、阶段顺序与条件来源核对。 */
 export function readSource(target: ReturnType<typeof operation>, index: number,
   observed: ReturnType<typeof statement>, indexes: unknown) {
@@ -198,7 +227,8 @@ function commandEvidence(check: unknown, outcome: string, expected: number | und
 
 /** SQL 次数仅取自运行时记录。命中项按原下标关联，事务终态单独返回。 */
 export function execution(target: ReturnType<typeof operation>, buildId: string,
-  trace: Record<string, unknown> | null | undefined, inputPath?: readonly number[]) {
+  trace: Record<string, unknown> | null | undefined, inputPath?: readonly number[],
+  hasAccessExceptions = !!target.origin.access) {
   if (trace === undefined) return gap("trace-not-found")
   if (trace === null) return gap("conflicting-trace")
   if (trace.kind === "explain" || trace.sampleId !== undefined ||
@@ -329,18 +359,28 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     }
     locked = stages
   }
-  // 原币种预读计入业务 SQL，但不占用赋值组和更新命中的原项。
+  // 锁定和原币种预读计入业务 SQL，各自不占用赋值组和更新命中的原项。
   const first = !query && sqlCount ? record(statements[0]) : undefined
+  if (first?.kind === "updateLock" && hasAccessExceptions) return gap("unexpected-update-lock")
+  const updateLock = first?.kind === "updateLock" ? checkUpdateLock(target, first, inputCount, sqlCount > 1) : undefined
+  if (updateLock) {
+    if (!("paths" in updateLock)) return updateLock
+    if (groupCount === 0) return gap("group-count-mismatch")
+    if (protectionCheckCount !== null && (protectionCheckCount > 1 ||
+      (outcome === "committed" || outcome === "unknown") && protectionCheckCount !== 1)) {
+      return gap("protection-count-mismatch")
+    }
+  }
   const preRead = first?.kind === "currencyCheck" ? currencyCheck(target, statement(first), first.currencyChecks,
     inputCount, sqlCount > 1 ? "beforeUpdate" : "checkOnly") : undefined
   if (first?.kind === "currencyCheck" && !preRead) return gap("currency-check-mismatch")
   const preReadConditions = preRead ? writeConditions(target, preRead.statement, first?.conditionIndexes) : {}
   if ("kind" in preReadConditions) return preReadConditions
-  if (driverCallCount !== null && driverCallCount !== sqlCount && (preRead || target.uses.some(isPrecondition))) {
+  if (driverCallCount !== null && driverCallCount !== sqlCount && (preRead || updateLock || target.uses.some(isPrecondition))) {
     return gap("driver-count-mismatch")
   }
-  const beforeWrite = locked?.stages.length ?? (preRead ? 1 : 0)
-  const writes = sqlCount - beforeWrite
+  const preliminary = locked?.stages ?? (updateLock ? [updateLock] : preRead ? [{ ...preRead.statement, ...preReadConditions }] : [])
+  const writes = sqlCount - preliminary.length
   if (!query && groupCount !== null && (groupCount < writes || groupCount > inputCount ||
     outcome === "committed" && groupCount !== writes)) return gap("group-count-mismatch")
   if (query && sqlCount > (grouped ? 3 : 1)) return { ...gap("unexpected-read-count"), sqlCount }
@@ -381,7 +421,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       (item.resourceInputIndexes !== undefined || item.acquiredResourceIndexes !== undefined)) {
       return gap("unexpected-lock-evidence")
     }
-    if (index < beforeWrite) continue
+    if (index < preliminary.length) continue
     if (item.kind === "currencyCheck" || item.currencyChecks !== undefined) return gap("unexpected-currency-check")
     const observed = statement(item)
     if (query) {
@@ -421,6 +461,10 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       linked.push({ ...observed, ...source })
     } else {
       const { kind, columns, inputIndexes, matchedIndexes } = observed
+      if (updateLock && index + 1 < sqlCount &&
+        (matchedIndexes.length !== inputIndexes.length || observed.rowCount !== inputIndexes.length)) {
+        return gap("incomplete-update")
+      }
       const assignments = locked ? { paths: locked.paths, execute: target.origin.execute }
         : writeColumns(target, kind, columns, branch)
       if (!assignments || !inputIndexes.length) return gap("assignment-not-found")
@@ -454,6 +498,9 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   }
   const incomplete = !writes || seen.size < inputCount || missed || groupCount !== null && writes < groupCount
   const matches = incomplete ? "incomplete" : matched.size === inputCount ? "complete" : "unrecorded"
+  if (updateLock && (outcome === "unknown" || protectionCheckCount) && matches !== "complete") {
+    return gap("incomplete-update")
+  }
   if (outcome === "committed" && matches !== "complete") return gap("incomplete-commit")
   const expected = target.result ? originals?.filter(path => path.length === 1).length ?? inputCount : undefined
   const evidence = query ? undefined : commandEvidence(trace.resultCheck, outcome, expected, matches,
@@ -462,7 +509,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const item = inputPath && (processedOnly ? gap("input-count-unrecorded")
     : target.variant && !branch ? gap("branch-unrecorded")
     : create && !originals ? gap("input-paths-unrecorded")
-    : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses, preRead, locked))
+    : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses, preRead, locked, updateLock))
   // 更新按真实主键排序，脱敏记录没有键值，不能由输入或语句顺序推算结果行号。
   const row = item?.kind === "write" && inputPath?.length === 1 && target.result &&
     evidence?.resultCheck === "passed" && evidence.resultDelivery === "responseRecorded"
@@ -475,7 +522,6 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       invalidInputIndex, invalidInputPath: `${target.variant.source}.${branch.batch.items}[${invalidInputIndex}]`,
     }),
     ...(originals && { inputPaths: originals }), ...(item && { item: row ? { ...item, result: row } : item }),
-    statements: locked ? [...locked.stages, ...linked]
-      : preRead ? [{ ...preRead.statement, ...preReadConditions }, ...linked] : linked,
+    statements: [...preliminary, ...linked],
   }
 }

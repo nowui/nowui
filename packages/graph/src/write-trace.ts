@@ -70,12 +70,18 @@ interface Statement {
   defaulted?: string[]
 }
 
+function match(statement: Statement, index: number) {
+  if (statement.matchedIndexes.includes(index)) return true
+  // 驱动可能未读完，或核对返回键时中断。此时剩余项是否命中未知。
+  return statement.rowCount === statement.matchedIndexes.length ? false : null
+}
+
 /** 命中只说明本次语句已核对该项，最终效果取决于整个事务。 */
 export function writeItem(
   path: readonly number[], total: number, paths: number[][] | undefined,
   statements: Statement[], outcome: string, uses: ApiUse[],
   preRead?: ReturnType<typeof currencyCheck>,
-  locked?: LockStages,
+  locked?: LockStages, updateLock?: Statement,
 ) {
   const index = paths
     ? paths.findIndex(p => p.length === path.length && p.every((value, i) => value === path[i]))
@@ -85,14 +91,12 @@ export function writeItem(
   const statement = statements[statementIndex]
   const origin = {
     inputIndex: index,
+    ...(updateLock && { updateLock: { statementIndex: 0, matched: match(updateLock, index) } }),
     ...(locked && { lock: locked.item(index) }),
     ...(paths && path.length === 2 && { parentInputIndex: path[0] }),
     ...(uses.some(use => use.currencyRead) && { currencyCheck: preRead?.item(index) ?? null }),
   }
   if (!statement) return { kind: "not-executed" as const, ...origin }
-  // 驱动可能未读完，或虽已收到行，核对键及值时中断。此时不能断言剩下的项没有命中。
-  const verified = statement.matchedIndexes.includes(index)
-  const complete = statement.rowCount === statement.matchedIndexes.length
   const fields = uses.filter(use => statement.paths.includes(use.path) || statement.defaulted?.includes(use.path))
     .map(use => ({
       path: use.path, fieldId: use.field.id,
@@ -102,8 +106,8 @@ export function writeItem(
         : use.keySource ? "derived-key" : "generated-key",
     }))
   return {
-    kind: "write" as const, ...origin, statementIndex: statementIndex + (locked?.stages.length ?? (preRead ? 1 : 0)), fields,
-    matched: verified || complete ? verified : null,
+    kind: "write" as const, ...origin, statementIndex: statementIndex + (locked?.stages.length ?? (preRead || updateLock ? 1 : 0)), fields,
+    matched: match(statement, index),
     effect: outcome === "committed" ? "committed" : outcome === "rolledBack" ? "rolledBack" : "unknown",
   }
 }

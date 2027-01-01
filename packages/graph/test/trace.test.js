@@ -695,3 +695,63 @@ test("逐条读取只采用记录的条件，缺失、越界和重复都不能�
   assert.equal(partial.missingRequired, true)
   assert.equal(read(undefined).reason, "conditions-unrecorded")
 })
+
+test("更新锁按原项核对键、旧版本和状态，不能代替更新命中或提交", () => {
+  const guards = ["key", "version", "precondition"].map(role => ({
+    role: role === "precondition" ? "filter" : role, permission: "filter",
+    path: "action." + role, field: { name: role, id: role }, span: role,
+  }))
+  const operation = { ...target, uses: [...guards, ...target.uses], batch: { ...target.batch, recovery: null } }
+  const lock = {
+    kind: "updateLock", columns: guards.map(use => use.field.name), inputIndexes: [0, 1, 2],
+    matchedIndexes: [0, 1, 2], rowCount: 3, parameterCount: 3, bindingElementCount: 7, conditionIndexes: [0],
+  }
+  const updates = rollback.statements.map(row => ({
+    ...row, matchedIndexes: row.inputIndexes.toSorted(), rowCount: row.inputIndexes.length,
+    parameterCount: 4, bindingElementCount: 3 * row.inputIndexes.length + 1, conditionIndexes: [0],
+  }))
+  function check(statements, changes = {}, index = 0, plan = operation) {
+    return execution(plan, "build", { ...rollback, statements, sqlCount: statements.length,
+      driverCallCount: statements.length, groupCount: 2, protectionCheckCount: 0, ...changes }, [index])
+  }
+  const denied = check([], { outcome: "rejected", groupCount: undefined, verificationStatus: "notReached" })
+  assert.equal(denied.item.kind, "not-executed")
+  assert.ok(!("updateLock" in denied.item))
+  const stopped = check([lock])
+  assert.equal(stopped.item.kind, "not-executed")
+  assert.deepEqual(stopped.item.updateLock, { statementIndex: 0, matched: true })
+  assert.equal(stopped.outcome, "rolledBack")
+  assert.deepEqual(stopped.statements[0].paths, guards.map(use => use.path))
+  assert.equal(stopped.statements[0].conditions.applied[0].path, guards[2].path)
+  const partial = { ...lock, matchedIndexes: [1], rowCount: 1 }
+  assert.equal(check([partial]).item.updateLock.matched, false)
+  assert.equal(check([{ ...partial, rowCount: undefined }]).item.updateLock.matched, null)
+  assert.equal(check([partial, ...updates]).reason, "incomplete-update-lock")
+  assert.equal(check([lock, updates[0]]).item.effect, "rolledBack")
+  assert.equal(check([lock, updates[0]], {}, 1).item.kind, "not-executed")
+  const missed = check([lock, { ...updates[0], matchedIndexes: [2], rowCount: 1 }])
+  assert.equal(missed.item.updateLock.matched, true)
+  assert.equal(missed.item.matched, false)
+  const complete = [lock, ...updates]
+  for (const outcome of ["committed", "unknown", "rolledBack"]) {
+    const result = check(complete, { outcome, protectionCheckCount: 1 }, 1)
+    assert.equal(result.item.effect, outcome)
+    assert.equal(result.item.statementIndex, 2)
+    assert.equal(result.statements.length, 3)
+  }
+  assert.equal(check([lock], { outcome: "committed", protectionCheckCount: 1 }).kind, "gap")
+  assert.equal(check([{ ...lock, conditionIndexes: undefined }]).statements[0].conditions.reason, "conditions-unrecorded")
+  for (const invalid of [{ conditionIndexes: [] }, { columns: lock.columns.toReversed() },
+    { matchedIndexes: [1, 1] }, { inputIndexes: [0, 1] }, { parameterCount: 2 }, { bindingElementCount: 6 }]) {
+    assert.equal(check([{ ...lock, ...invalid }]).kind, "gap")
+  }
+  for (const invalid of [{ batch: { ...operation.batch, recovery: "receipt" } }, { serviceCalls: [{}] }, { result: {} }]) {
+    assert.equal(check([lock], {}, 0, { ...operation, ...invalid }).reason, "unexpected-update-lock")
+  }
+  assert.equal(execution(operation, "build", { ...rollback, statements: [lock], sqlCount: 1 }, [0], true).reason,
+    "unexpected-update-lock")
+  const plain = { ...operation, uses: operation.uses.filter(use => use !== guards[2]) }
+  const plainLock = { ...lock, columns: ["key", "version"], parameterCount: 2, bindingElementCount: 6,
+    conditionIndexes: undefined }
+  assert.equal(check([plainLock], {}, 0, plain).item.updateLock.matched, true)
+})
