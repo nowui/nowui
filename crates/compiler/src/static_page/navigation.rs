@@ -284,7 +284,10 @@ pub(super) fn wechat(action: Action<'_>, files: &mut Vec<File>) {
     js.contents.push_str(
         r#", success, fail })
     } catch {
-      fail()
+      // 宿主可能已接收本次调用。保留原票，等明确回调或页面卸载。
+      if (this.opening === attempt && !attempt.accepted && this.visible) {
+        wx.showToast({ title: "打开结果待确认", icon: "none" })
+      }
     }
   },
   onHide() {
