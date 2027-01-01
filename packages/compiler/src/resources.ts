@@ -3,7 +3,7 @@ import { constants, lstat, open, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
-import { checkSpread, hasLabel } from "./components.js"
+import { checkLiteralLabel, checkSpread } from "./components.js"
 import { ApiError, check, location } from "./api/source.js"
 import { document } from "./catalog.js"
 import type { ComponentSite, ResourceFacts, SourceSpan } from "./facts.js"
@@ -157,10 +157,7 @@ async function displayUses(project: Project, components: readonly ComponentSite[
           uses.push({ node: value, kind: name === "Image" ? "image" : "icon", attributeSpan: field.span })
         }
         if (field.overriddenBy || field.uncertain) continue
-        if ((field.name === label || name === "Button" && field.name === "children") &&
-          ts.isStringLiteralLikeNode(value)) {
-          check(hasLabel(value.text), value, "辅助名称不能为空白")
-        }
+        if (field.name === label || name === "Button" && field.name === "children") checkLiteralLabel(value)
         if (name === "Image" && ["width", "height", "aspectRatio"].includes(field.name)) await checkSize(project, value)
       }
     }

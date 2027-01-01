@@ -22,6 +22,15 @@ export function hasLabel(text: string) {
   return /[^\s\u0085]/u.test(text)
 }
 
+// 只检查直接字面量，不改变原表达式的位置，也不求值动态名称或翻译。
+export function checkLiteralLabel(value: ts.Node, message = "辅助名称须为有效的非空白文字") {
+  while (ts.isParenthesizedExpression(value) || ts.isSatisfiesExpression(value) ||
+    ts.isAssertionExpression(value) || ts.isNonNullExpression(value)) value = value.expression
+  if (ts.isStringLiteralLikeNode(value) || ts.isJsxText(value)) {
+    check(value.text.isWellFormed() && hasLabel(value.text), value, message)
+  }
+}
+
 // 编写时可保留动态名称。静态生成只接收能原样还原的字符串字面量。
 export function staticLabel(label: ts.JsxAttribute | undefined, element: Element) {
   const init = label?.initializer
@@ -240,9 +249,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
     if (display && binding.name === "Button" && ts.isJsxElement(element) && element.children.length === 1) {
       const child = element.children[0]!
       const text = ts.isJsxExpression(child) ? child.expression : child
-      if (text && (ts.isStringLiteralLikeNode(text) || ts.isJsxText(text))) {
-        check(text.text.trim(), text, "按钮正文不能为空白")
-      }
+      if (text) checkLiteralLabel(text, "按钮正文须为有效的非空白文字")
     }
     const site = { span: location(element), tagSpan: location(open.tagName),
       ...binding, ...properties(open, objects, display || binding.origin.kind === "sdk" && isControl(binding.name) ? values : undefined), children }

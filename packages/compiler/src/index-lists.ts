@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import { ApiError, check, location } from "./api/source.js"
-import { directChildren, hasLabel, onlyChild, type Element } from "./components.js"
+import { checkLiteralLabel, directChildren, hasLabel, onlyChild, type Element } from "./components.js"
 import type { IndexListSite, SourceSpan } from "./facts.js"
 import { ungroup } from "./symbols.js"
 
@@ -26,13 +26,7 @@ function sectionFields(section: ts.JsxElement) {
   const id = ungroup(value)
   check(ts.isStringLiteralLikeNode(id) && id.text.isWellFormed() && hasLabel(id.text),
     id, "索引段 value 须为非空的固定字符串")
-  // 只核实直接字面量。动态名称及翻译保留原表达式，交由展示时核实。
-  let text = label
-  while (ts.isParenthesizedExpression(text) || ts.isSatisfiesExpression(text) ||
-    ts.isAssertionExpression(text) || ts.isNonNullExpression(text)) text = text.expression
-  if (ts.isStringLiteralLikeNode(text)) {
-    check(text.text.isWellFormed() && hasLabel(text.text), text, "索引段 label 须为有效的非空白文字")
-  }
+  checkLiteralLabel(label, "索引段 label 须为有效的非空白文字")
   return { id: id.text, valueSpan: location(value), labelSpan: location(label) }
 }
 
