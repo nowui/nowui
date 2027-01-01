@@ -1,4 +1,4 @@
-//! 每次安装只接一条直达路径。实际目标必须来自受信绑定，不能由消费端另行解析。
+//! 每次安装核准一条或两条直达路径。实际目标必须来自受信绑定，不能由消费端另行解析。
 use super::*;
 use std::num::NonZeroU16;
 use tokio_postgres::{Row, types::ToSql};
@@ -28,33 +28,41 @@ impl Route {
         }
         Ok(())
     }
+}
 
-    pub(super) async fn emit(
-        self,
-        tx: &Transaction<'_>,
-        ticket: &Ticket,
-        results: &[Decision],
-        audit: Uuid,
-    ) -> Result<()> {
-        let wanted = results.iter().filter(|d| d.rejection.is_none()).count();
-        if wanted == 0 {
-            return Ok(());
-        }
-        let end = ticket.through + results.len() as i32;
-        let count = tx.execute(
-            "INSERT INTO __nowui_message(task,position,item,audit,consumer,purpose,destination,target,binding)
-             SELECT task,position,item,audit,$5,$6,$7,$8,$9 FROM __nowui_task_record
-             WHERE task=$1 AND position>$2 AND position<=$3 AND audit=$4 AND reason IS NULL",
-            &[
-                &ticket.identity.id, &ticket.through, &end, &audit,
-                &self.consumer, &self.purpose, &self.destination, &self.target, &self.binding,
-            ],
-        ).await?;
-        if count != wanted as u64 {
-            return Err(Error::Protection);
-        }
-        Ok(())
+pub(super) async fn emit(
+    routes: &[Route],
+    tx: &Transaction<'_>,
+    ticket: &Ticket,
+    results: &[Decision],
+    audit: Uuid,
+) -> Result<()> {
+    if routes.is_empty() {
+        return Ok(());
     }
+    let wanted = routes.len() * results.iter().filter(|d| d.rejection.is_none()).count();
+    if wanted == 0 {
+        return Ok(());
+    }
+    let end = ticket.through + results.len() as i32;
+    let columns: [Vec<Uuid>; 5] =
+        std::array::from_fn(|i| routes.iter().map(|r| r.ids()[i]).collect());
+    let count = tx.execute(
+        "INSERT INTO __nowui_message(task,position,item,audit,consumer,purpose,destination,target,binding)
+         SELECT task,position,item,audit,p.consumer,p.purpose,p.destination,p.target,p.binding
+         FROM __nowui_task_record
+         CROSS JOIN unnest($5::uuid[],$6::uuid[],$7::uuid[],$8::uuid[],$9::uuid[])
+             AS p(consumer,purpose,destination,target,binding)
+         WHERE task=$1 AND position>$2 AND position<=$3 AND audit=$4 AND reason IS NULL",
+        &[
+            &ticket.identity.id, &ticket.through, &end, &audit,
+            &columns[0],&columns[1],&columns[2],&columns[3],&columns[4],
+        ],
+    ).await?;
+    if count != wanted as u64 {
+        return Err(Error::Protection);
+    }
+    Ok(())
 }
 
 /// 单个固定大小的版本 1 投递，含原事实、路径、租约和编码余量。
@@ -79,7 +87,7 @@ impl Fact {
         }
         Ok(())
     }
-    fn params(&self) -> [&(dyn ToSql + Sync); 7] {
+    fn params<'a>(&'a self, consumer: &'a Uuid) -> [&'a (dyn ToSql + Sync); 8] {
         let lane = &self.task.lane;
         [
             &self.task.id,
@@ -89,6 +97,7 @@ impl Fact {
             &lane.source_revision,
             &lane.mapping_revision,
             &lane.shard,
+            consumer,
         ]
     }
 }
@@ -219,9 +228,24 @@ fn limit(c: Claim) -> Result<i64> {
 }
 
 impl<A: Authority> Worker<A> {
+    /// 双路径消费者须在领取前选定原消费者。选定不会替代各次授权，也不改变生产侧的双路义务。
+    pub fn for_consumer(mut self, consumer: Uuid) -> Result<Self> {
+        if self.consumer.is_some() {
+            return Err(Error::Plan);
+        }
+        self.consumer = Some(consumer);
+        self.route()?;
+        Ok(self)
+    }
+
     fn route(&self) -> Result<Route> {
-        match self.layout {
-            Layout::Messages(route) => Ok(route),
+        match (self.layout.routes(), self.consumer) {
+            ([route], None) => Ok(*route),
+            (routes, Some(id)) => routes
+                .iter()
+                .copied()
+                .find(|r| r.consumer == id)
+                .ok_or(Error::Plan),
             _ => Err(Error::Plan),
         }
     }
@@ -246,6 +270,7 @@ impl<A: Authority> Worker<A> {
                             &count,
                             &c.holder,
                             &(c.lease_ms as i32),
+                            &route.consumer,
                         ],
                     )
                     .await?;
@@ -287,15 +312,16 @@ impl<A: Authority> Worker<A> {
         fact: Fact,
         request: Request<'_>,
     ) -> Result<MessageState> {
+        let route = self.route()?;
         let row = tx
             .query_opt(
                 concat!(include_str!("message_state.sql"), " FOR UPDATE OF m"),
-                &fact.params(),
+                &fact.params(&route.consumer),
             )
             .await?
             .ok_or(Error::Conflict)?;
         self.authorize(request)?;
-        self.route()?.state(&row)
+        route.state(&row)
     }
 
     /// 逐项提交，某一项隔离或过期不改变其他在途项。确认未知时仅按原事实核对。
@@ -331,6 +357,7 @@ impl<A: Authority> Worker<A> {
                             &t.generation,
                             &t.expires,
                             &reason,
+                            &route.consumer,
                         ],
                     )
                     .await?;
@@ -350,7 +377,8 @@ impl<A: Authority> Worker<A> {
         if generation <= 0 {
             return Err(Error::Input);
         }
-        let request = Request::RetryMessage(self.route()?, f, generation, reason);
+        let route = self.route()?;
+        let request = Request::RetryMessage(route, f, generation, reason);
         self.write(MESSAGE_BYTES as usize, request, async |tx| {
             let state = self.lock_message(tx, f, request).await?;
             if state != (MessageState::Isolated { generation, reason }) {
@@ -358,8 +386,8 @@ impl<A: Authority> Worker<A> {
             }
             let n = tx.execute(
                 "UPDATE __nowui_message SET failure=NULL
-                 WHERE task=$1 AND position=$2 AND generation=$3 AND failure=$4 AND completed_at IS NULL",
-                &[&f.task.id, &f.position, &generation, &i32::from(reason.get())],
+                 WHERE task=$1 AND position=$2 AND generation=$3 AND failure=$4 AND consumer=$5 AND completed_at IS NULL",
+                &[&f.task.id, &f.position, &generation, &i32::from(reason.get()), &route.consumer],
             ).await?;
             if n != 1 {
                 return Err(Error::Conflict);
@@ -377,7 +405,10 @@ impl<A: Authority> Worker<A> {
             Request::InspectMessage(route, f),
             async |tx| {
                 Ok(tx
-                    .query(include_str!("message_state.sql"), &f.params())
+                    .query(
+                        include_str!("message_state.sql"),
+                        &f.params(&route.consumer),
+                    )
                     .await?)
             },
             |rows| match rows {
@@ -428,6 +459,42 @@ mod tests {
         fn allows(&self, _: Uuid, r: Request<'_>) -> bool {
             matches!(r, Request::Commit(..))
         }
+    }
+
+    #[test]
+    fn paired_installation_separates_consumers_and_destinations() {
+        let a = Route {
+            consumer: Uuid::new_v4(),
+            purpose: Uuid::new_v4(),
+            destination: Uuid::new_v4(),
+            target: Uuid::new_v4(),
+            binding: Uuid::new_v4(),
+        };
+        let b = Route {
+            consumer: Uuid::new_v4(),
+            destination: Uuid::new_v4(),
+            target: Uuid::new_v4(),
+            ..a
+        };
+        for wrong in [
+            Route {
+                consumer: a.consumer,
+                ..b
+            },
+            Route {
+                destination: a.destination,
+                ..b
+            },
+            Route {
+                target: a.target,
+                ..b
+            },
+        ] {
+            assert_eq!(Layout::Paired([a, wrong]).validate(), Err(Error::Plan));
+        }
+        let layout = Layout::Paired([a, b]);
+        assert!(layout.validate().is_ok());
+        assert!(layout.routes() == [a, b]);
     }
 
     #[test]

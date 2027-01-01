@@ -8,13 +8,35 @@ pub enum Layout {
     Tasks,
     Scheduled,
     Messages(Route),
+    /// 两个消费者分别处理同一原事实，安装时核准两条不同的目标路径。
+    Paired([Route; 2]),
 }
 
 impl Layout {
+    pub(super) fn routes(&self) -> &[Route] {
+        match self {
+            Self::Messages(r) => std::slice::from_ref(r),
+            Self::Paired(pair) => pair,
+            _ => &[],
+        }
+    }
+
+    pub(super) fn validate(self) -> Result<()> {
+        for r in self.routes() {
+            r.validate()?
+        }
+        if let Self::Paired([a, b]) = self
+            && (a.consumer == b.consumer || a.destination == b.destination || a.target == b.target)
+        {
+            return Err(Error::Plan);
+        }
+        Ok(())
+    }
+
     fn ddl(self) -> &'static str {
         match self {
             Self::Tasks => include_str!("tables.sql"),
-            Self::Messages(_) => concat!(
+            Self::Messages(_) | Self::Paired(_) => concat!(
                 include_str!("tables.sql"),
                 "\n",
                 include_str!("messages.sql")
@@ -39,9 +61,7 @@ impl<A: Authority> Worker<A> {
         if scope.is_nil() || installation.len() != 64 {
             return Err(Error::Plan);
         }
-        if let Layout::Messages(route) = layout {
-            route.validate()?
-        }
+        layout.validate()?;
         let (pool, target) = database.background_pool()?;
         Ok(Self {
             pool,
@@ -49,6 +69,7 @@ impl<A: Authority> Worker<A> {
             scope,
             authority,
             instance: Uuid::new_v4(),
+            consumer: None,
             drain_until: OnceLock::new(),
             layout,
             installation,
@@ -67,9 +88,7 @@ impl<A: Authority> Worker<A> {
         }
         Deadline::run(async |deadline| {
             let _permit = capacity::admit(&capacity::process().background, 0)?;
-            if let Layout::Messages(route) = layout {
-                route.validate()?
-            }
+            layout.validate()?;
             let (pool, target) = database.background_pool()?;
             let conn = Lease::acquire(&pool).await?;
             target.verify(conn.shared()).await?;
@@ -97,7 +116,7 @@ impl<A: Authority> Worker<A> {
             tx.batch_execute("LOCK TABLE __nowui_schedule, __nowui_trigger IN ACCESS SHARE MODE")
                 .await?;
         }
-        if matches!(self.layout, Layout::Messages(_)) {
+        if !self.layout.routes().is_empty() {
             tx.batch_execute(
                 "LOCK TABLE __nowui_message, __nowui_message_effect IN ACCESS SHARE MODE",
             )
@@ -121,7 +140,7 @@ async fn fingerprint(
     if layout == Layout::Scheduled {
         tables.extend(["__nowui_schedule", "__nowui_trigger"]);
     }
-    if matches!(layout, Layout::Messages(_)) {
+    if !layout.routes().is_empty() {
         tables.extend(["__nowui_message", "__nowui_message_effect"]);
     }
     let mut facts = BTreeMap::new();
@@ -155,6 +174,9 @@ async fn fingerprint(
     match layout {
         Layout::Messages(route) => {
             nowui_ir::digest(&(original, route.ids().map(|id| id.to_string())))
+        }
+        Layout::Paired(pair) => {
+            nowui_ir::digest(&(original, pair.map(|r| r.ids().map(|id| id.to_string()))))
         }
         _ => nowui_ir::digest(&original),
     }

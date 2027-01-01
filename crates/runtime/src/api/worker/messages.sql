@@ -16,12 +16,12 @@ CREATE TABLE __nowui_message (
     until_at timestamptz,
     failure integer CHECK (failure BETWEEN 1 AND 65535),
     completed_at timestamptz,
-    PRIMARY KEY (task,position),
+    PRIMARY KEY (task,position,consumer),
     UNIQUE (consumer,task,item),
     CHECK ((holder IS NULL) = (until_at IS NULL)),
     CHECK (num_nonnulls(holder,failure,completed_at) <= 1)
 );
-CREATE INDEX __nowui_pending ON __nowui_message(registered_at,task,position)
+CREATE INDEX __nowui_pending ON __nowui_message(consumer,registered_at,task,position)
     WHERE completed_at IS NULL AND failure IS NULL;
 
 -- 本地消费效果即此记录。版本、位置、投递次数均不增加效果资格。

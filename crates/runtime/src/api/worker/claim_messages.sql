@@ -4,7 +4,7 @@ WITH picked AS MATERIALIZED (
     FROM __nowui_message m
     JOIN __nowui_task t ON t.id=m.task
     JOIN __nowui_task_record r ON r.task=m.task AND r.position=m.position
-    WHERE t.source_revision=$1 AND t.mapping_revision=$2 AND t.shard=$3
+    WHERE m.consumer=$7 AND t.source_revision=$1 AND t.mapping_revision=$2 AND t.shard=$3
       AND m.completed_at IS NULL AND m.failure IS NULL
       AND (m.until_at IS NULL OR m.until_at<=statement_timestamp())
       AND r.item=m.item AND r.audit=m.audit AND r.reason IS NULL AND t.items[m.position]=m.item
@@ -13,6 +13,6 @@ WITH picked AS MATERIALIZED (
 )
 UPDATE __nowui_message m SET holder=$5,generation=m.generation+1,
        until_at=clock_timestamp()+$6::integer * interval '1 millisecond'
-FROM picked p WHERE m.task=p.task AND m.position=p.position
+FROM picked p WHERE m.consumer=$7 AND m.task=p.task AND m.position=p.position
 RETURNING m.task,m.position,m.item,p.audit,m.generation,m.until_at,
           m.consumer,m.purpose,m.destination,m.target,m.binding,m.version

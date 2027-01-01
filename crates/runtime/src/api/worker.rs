@@ -90,6 +90,7 @@ pub struct Worker<A> {
     authority: A,
     layout: Layout,
     instance: Uuid,
+    consumer: Option<Uuid>,
     drain_until: OnceLock<tokio::time::Instant>,
 }
 
@@ -164,11 +165,13 @@ impl<A: Authority> Worker<A> {
         if !self.authority.allows(self.scope, request) {
             return Err(Error::Forbidden);
         }
-        if let (Layout::Messages(route), Request::Commit(ticket, results)) = (self.layout, request)
+        if let Request::Commit(ticket, results) = request
             && results.iter().any(|r| r.rejection.is_none())
-            && !self
-                .authority
-                .allows(self.scope, Request::Emit(route, ticket, results))
+            && self.layout.routes().iter().any(|&route| {
+                !self
+                    .authority
+                    .allows(self.scope, Request::Emit(route, ticket, results))
+            })
         {
             return Err(Error::Forbidden);
         }
