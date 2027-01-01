@@ -1,8 +1,13 @@
 //! 唯一命中、按完整键取集合和稳定排序后的前几项。一次读取不查总数。
 use futures_util::TryStreamExt;
-use nowui_ir::{ApiPlan, BoundedQuery, ReadBound, UniqueMatch, quote_identifier as quote};
+use nowui_ir::{
+    ApiPlan, BoundedQuery, Direction, Model, ReadBound, UniqueMatch, quote_identifier as quote,
+};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, pin::pin};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    pin::pin,
+};
 use tokio_postgres::types::Type;
 use uuid::Uuid;
 
@@ -23,6 +28,17 @@ fn parse_key(raw: &str) -> Result<Uuid> {
     input::key(&value)
 }
 
+fn key_values<'a>(
+    raw: &'a serde_json::value::RawValue,
+    min: u32,
+    max: u32,
+    trace: &mut Trace,
+) -> Result<impl Iterator<Item = Result<Uuid>> + 'a> {
+    let items = input::Items::parse(raw)?;
+    trace.input_count = Some(items.count);
+    Ok(items.checked(min, max)?.into_iter().map(parse_key))
+}
+
 // 先校验每个原项，再按完整元组去重。不能把各列的值分别收集成集合。
 fn parse_tuples(rows: Vec<&str>, keys: &[UniqueMatch]) -> Result<BTreeSet<Vec<Uuid>>> {
     let mut tuples = BTreeSet::new();
@@ -39,6 +55,79 @@ fn parse_tuples(rows: Vec<&str>, keys: &[UniqueMatch]) -> Result<BTreeSet<Vec<Uu
         tuples.insert(tuple);
     }
     Ok(tuples)
+}
+
+fn cache_table<'a>(plan: &'a ApiPlan, q: &BoundedQuery) -> Result<&'a Model> {
+    let table = model(plan, &q.model)?;
+    let pk = primary_key(table)?;
+    let ReadBound::KeySet {
+        key,
+        min_items,
+        max_items,
+    } = &q.bound
+    else {
+        return Err(Error::Plan);
+    };
+    let [term] = q.order_by.as_slice() else {
+        return Err(Error::Plan);
+    };
+    if key.field != pk.name
+        || key.input_constraint.is_some()
+        || min_items > max_items
+        || !(1..=input::MAX_ITEMS as u32).contains(max_items)
+        || q.result_max_items
+            .is_none_or(|n| n < *max_items || n > input::MAX_ITEMS as u32)
+        || q.on_missing.is_some()
+        || q.projection.is_empty()
+        || term.field.model != table.name
+        || term.field.field != pk.name
+        || term.field.via.is_some()
+        || term.direction != Direction::Asc
+    {
+        return Err(Error::Plan);
+    }
+    Ok(table)
+}
+
+// 原数组先判限，授权范围由调用方与返回键取交集。未获准的键也要保留原下标。
+pub(super) fn cache_keys(
+    plan: &ApiPlan,
+    q: &BoundedQuery,
+    grant: &Grant,
+    raw: &str,
+    trace: &mut Trace,
+) -> Result<BTreeMap<Uuid, Vec<usize>>> {
+    let table = cache_table(plan, q)?;
+    let ReadBound::KeySet {
+        key,
+        min_items,
+        max_items,
+    } = &q.bound
+    else {
+        return Err(Error::Plan);
+    };
+    let input::Object(mut input) = input::object(raw)?;
+    let raw = input.remove(&key.input).ok_or(Error::Input)?;
+    let mut positions = BTreeMap::<_, Vec<_>>::new();
+    for (index, value) in key_values(raw, *min_items, *max_items, trace)?.enumerate() {
+        positions.entry(value?).or_default().push(index);
+    }
+    if !input.is_empty() {
+        return Err(Error::Input);
+    }
+    allow(&grant.filter, table, primary_key(table)?)?;
+    grant.keys(table)?;
+    for output in &q.projection {
+        direct(table, &output.field, &grant.read)?;
+    }
+    direct(table, &q.order_by[0].field, &grant.order)?;
+    Ok(positions)
+}
+
+enum Source<'a> {
+    Request(&'a str),
+    // 原请求已验过容量，此处仅限本轮实际负责的有权键。
+    Misses(&'a [Uuid]),
 }
 
 struct Read<'a> {
@@ -76,11 +165,13 @@ impl<'a> Read<'a> {
         plan: &ApiPlan,
         q: &BoundedQuery,
         grant: &'a Grant,
-        raw: &str,
+        source: Source<'_>,
         trace: &mut Trace,
     ) -> Result<Option<Self>> {
-        let input::Object(mut input) = input::object(raw)?;
-        let table = model(plan, &q.model)?;
+        let (table, mut input) = match source {
+            Source::Request(raw) => (model(plan, &q.model)?, input::object(raw)?.0),
+            Source::Misses(_) => (cache_table(plan, q)?, BTreeMap::new()),
+        };
         let pk = primary_key(table)?;
         let column = format!("m.{}", quote(&pk.column));
         let mut args = Bindings::default();
@@ -127,14 +218,26 @@ impl<'a> Read<'a> {
                 min_items,
                 max_items,
             } => {
-                let raw = input.remove(&key.input).ok_or(Error::Input)?;
-                let keys = input::Items::parse(raw)?;
-                trace.input_count = Some(keys.count);
-                let ids = keys
-                    .checked(*min_items, *max_items)?
-                    .into_iter()
-                    .map(parse_key)
-                    .collect::<Result<BTreeSet<_>>>()?;
+                let ids = match source {
+                    Source::Request(_) => {
+                        let raw = input.remove(&key.input).ok_or(Error::Input)?;
+                        key_values(raw, *min_items, *max_items, trace)?
+                            .collect::<Result<BTreeSet<_>>>()?
+                    }
+                    Source::Misses(keys) => {
+                        if keys.is_empty() || keys.len() > *max_items as usize {
+                            return Err(Error::Plan);
+                        }
+                        let ids = keys.iter().copied().collect::<BTreeSet<_>>();
+                        if ids.len() != keys.len() {
+                            return Err(Error::Plan);
+                        }
+                        if !ids.is_subset(grant.keys(table)?) {
+                            return Err(Error::Forbidden);
+                        }
+                        ids
+                    }
+                };
                 allow(&grant.filter, table, pk)?;
                 let count = ids.len();
                 let values = args.push_array(ids.iter().copied().collect(), Type::UUID_ARRAY);
@@ -241,17 +344,13 @@ fn one(mut rows: Vec<Value>, on_missing: Option<&str>) -> Result<Value> {
 }
 
 impl Api {
-    pub(super) async fn bounded(
+    async fn fetch_bounded(
         &self,
-        q: &BoundedQuery,
-        grant: &Grant,
-        raw: &str,
+        mut read: Read<'_>,
         admission: &Admission,
         trace: &mut Trace,
-    ) -> Result<Value> {
-        let Some(mut read) = Read::prepare(&self.plan, q, grant, raw, trace)? else {
-            return Ok(json!({(q.result.as_str()): []}));
-        };
+        mut push: impl FnMut(Uuid, Value),
+    ) -> Result<()> {
         let query = read.query;
         let mut conn = admission.acquire(&self.pool, trace).await?;
         trace.outcome = Outcome::Failed;
@@ -263,19 +362,58 @@ impl Api {
                 .await?
         );
         let mut budget = ReadBudget::default();
-        let mut list = Vec::new();
+        let mut count = 0;
         while let Some(row) = rows.try_next().await? {
-            read.scope.check(row.try_get(0)?)?;
+            let key = row.try_get(0)?;
+            read.scope.check(key)?;
             // 独立核对表中实际返回的键。未请求的组合或同一组合的第二行都不能交付。
             if let Some(tuples) = &mut read.requested_tuples
                 && !tuples.remove(&row.try_get::<_, Vec<Uuid>>(2)?)
             {
                 return Err(Error::Database);
             }
-            list.push(budget.row(&row, 1)?);
+            push(key, budget.row(&row, 1)?);
+            count += 1;
         }
-        trace.rows(list.len());
+        trace.rows(count);
         conn.release();
+        Ok(())
+    }
+
+    pub(super) async fn load_keys(
+        &self,
+        q: &BoundedQuery,
+        grant: &Grant,
+        keys: &[Uuid],
+        admission: &Admission,
+        trace: &mut Trace,
+    ) -> Result<BTreeMap<Uuid, Value>> {
+        let read =
+            Read::prepare(&self.plan, q, grant, Source::Misses(keys), trace)?.ok_or(Error::Plan)?;
+        let mut found = BTreeMap::new();
+        self.fetch_bounded(read, admission, trace, |key, value| {
+            found.insert(key, value);
+        })
+        .await?;
+        admission.check(trace)?;
+        output::check_scalars(&self.plan, &q.model, &q.projection, found.values())?;
+        Ok(found)
+    }
+
+    pub(super) async fn bounded(
+        &self,
+        q: &BoundedQuery,
+        grant: &Grant,
+        raw: &str,
+        admission: &Admission,
+        trace: &mut Trace,
+    ) -> Result<Value> {
+        let Some(read) = Read::prepare(&self.plan, q, grant, Source::Request(raw), trace)? else {
+            return Ok(json!({(q.result.as_str()): []}));
+        };
+        let mut list = Vec::new();
+        self.fetch_bounded(read, admission, trace, |_, value| list.push(value))
+            .await?;
         output::check_scalars(&self.plan, &q.model, &q.projection, list.iter())?;
 
         let value = match q.bound {
@@ -293,6 +431,21 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_limits_precede_deduplication_and_scalar_conversion() {
+        let id = Uuid::new_v4().to_string();
+        let raw = serde_json::value::to_raw_value(&vec![id; 101]).unwrap();
+        let mut trace = Trace::start("test", "op");
+        assert_eq!(
+            key_values(&raw, 0, 100, &mut trace).err(),
+            Some(Error::Limit)
+        );
+        assert_eq!(trace.input_count, Some(101));
+        let raw = serde_json::value::to_raw_value(&json!([null, null])).unwrap();
+        assert_eq!(key_values(&raw, 0, 1, &mut trace).err(), Some(Error::Input));
+        assert_eq!(trace.input_count, Some(2));
+    }
 
     #[test]
     fn only_a_missing_required_row_raises_the_declared_error() {
