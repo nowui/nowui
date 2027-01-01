@@ -397,8 +397,10 @@ function resourceFacts() {
   const manifest = at("src/resources/catalog.json")
   const use = at(client.entry.file)
   const entries = ["first", "second"].map((name, i) => ({
-    name, kind: "image", sha256: String(i).repeat(64),
+    name, kind: "image", sha256: "1".repeat(64), width: 16, height: i ? 8 : 16, directional: !i,
     span: manifest(2 + i * 100, 10 + i * 100), declaration: index(80 + i * 40, 80 + i * 40 + name.length),
+    widthSpan: manifest(40 + i * 100, 45 + i * 100), heightSpan: manifest(20 + i * 100, 22 + i * 100),
+    directionalSpan: i ? manifest(160, 165) : manifest(60, 64),
   }))
   const declaration = index(0, 180)
   const consumerId = client.application.id
@@ -437,6 +439,11 @@ test("清单、派生声明和本端属性沿原成员双向关联，主图与�
     const entry = resources.entries[i]
     assert.deepEqual(site.resource, entry)
     assert.deepEqual(site.use, resources.uses[i])
+    for (const span of [entry.widthSpan, entry.heightSpan, entry.directionalSpan]) {
+      assert.deepEqual(query(span).map(b => b.kind), ["clientResource", "clientResourceUse"])
+      assert.equal(query(span)[0].resource, site.resource)
+      assert.equal(query(span)[1].use.name, entry.name)
+    }
     for (const span of [entry.span, entry.declaration, site.use.span, site.use.attributeSpan, facts.references[i + 1].span]) {
       assert.deepEqual(query(span).filter(b => b.kind === "clientResourceUse"), [site])
     }
@@ -452,12 +459,44 @@ test("拒绝遗漏、串用或脱离真实资源属性的证据", () => {
     c => c.resources.entries[1].kind = "icon",
     c => c.resources.entries[0].span.file = "../outside",
     c => c.resources.entries[1].sha256 = "unknown",
+    c => c.resources.entries[0].width = 0,
+    c => c.resources.entries[0].height = 1.5,
+    c => c.resources.entries[0].directional = 1,
+    c => c.resources.entries[0].directional = false,
+    c => delete c.resources.entries[0].widthSpan,
+    c => c.resources.entries[0].heightSpan.file = c.entry.file,
+    c => c.resources.entries[0].heightSpan = c.resources.entries[0].widthSpan,
+    c => c.resources.entries[0].widthSpan.start = c.resources.entries[0].heightSpan.end - 1,
+    c => c.resources.entries[0].widthSpan = c.resources.entries[1].widthSpan,
+    c => c.resources.entries[0].widthSpan = { ...c.resources.entries[0].widthSpan, start: 115, end: 117 },
     c => c.components[0].name = "Text",
   ]) {
     const facts = resourceFacts()
     edit(facts.client)
     assert.throws(() => new SourceGraph(facts), /资源来源/)
   }
+})
+
+test("同一资源成员引用出现两个目标时停止关联，更正后恢复原值位置", () => {
+  const facts = resourceFacts()
+  const { revision, references, client: { resources } } = facts
+  const { widthSpan, declaration } = resources.entries[0]
+  const graph = new SourceGraph(facts)
+  const query = span => graph.query({ revision, roots: [{ span }] }).results[0]
+  function correct(version, refs) {
+    assert(graph.update(revision, { revision, declarations: [], references: refs,
+      coverage: [{ ...facts.coverage[0], replaces: version, version: version + 1, referenceCount: refs.length }] }))
+  }
+  for (const target of [references[2].target, references[0].target]) {
+    const mixed = [...references, { span: references[1].span, target }]
+    assert.throws(() => new SourceGraph({ ...facts, references: mixed,
+      coverage: [{ ...facts.coverage[0], referenceCount: mixed.length }, ...facts.coverage.slice(1)] }), /资源来源/)
+  }
+  correct(1, [...references, { span: references[1].span, target: references[0].target }])
+  assert.equal(query(widthSpan).reason, "span-not-found")
+  assert.deepEqual(query(declaration).bindings.map(b => b.kind), ["declaration"])
+  correct(2, references)
+  assert.deepEqual(query(widthSpan).bindings.map(b => b.kind), ["clientResource", "clientResourceUse"])
 })
 
 function formFacts() {
