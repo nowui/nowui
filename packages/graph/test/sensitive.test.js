@@ -991,3 +991,51 @@ test("短信申请、登录与只读复核分开绑定，入口拒绝不能证�
   controller.abort()
   assert.equal(checked(), undefined)
 })
+
+test("内容轮换逐批核对封装数量，库存清零与本装配撤旧分别取证", () => {
+  const data = storePlan()
+  const graph = new ApiGraph(data)
+  const [read, write] = data.operations
+  const scope = { applicationId: data.assembly.application.id, environment: randomUUID(), domain: randomUUID(),
+    targetDigest: randomUUID(), buildId: data.buildId, operationId: write.id }
+  const purpose = "contentRotation"
+  const stage = (stage, oldCount, changedContent = 0) => ({
+    stage, oldCount, newCount: 6 - oldCount, changedContent, changedLookup: 0, changedVersion: 0,
+    unchangedLookupGeneration: true, unchangedUniqueConstraint: true,
+  })
+  const stages = [stage("baseline", 6), stage("activate", 6),
+    { ...stage("write", 4, 2), changedVersion: 1, changedLookup: 1 },
+    stage("duplicateRejected", 4), stage("staleRejected", 4), stage("replace", 0, 4)]
+  const rotation = { maintenanceSeparated: true, earlyRetireBlocked: true, replaced: [4] }
+  const evidence = { buildId: data.buildId, operationId: write.id, kind: purpose, stages, rotation }
+  const controller = new AbortController()
+  function inspect(value, target = { ...scope, purpose }) {
+    return graph.bindStoreObservation(target, ticket => ({
+      ticket, signal: controller.signal, current: () => true,
+      observe: request => ({ ticket: request, trace: JSON.stringify(value) }),
+    }))?.()
+  }
+  assert.equal(inspect(evidence).revocation, "unknown")
+  assert.equal(inspect(evidence, scope), undefined)
+  assert.equal(inspect(evidence, { ...scope, purpose, operationId: read.id }), undefined)
+  stages.push(stage("revoke", 0))
+  assert.equal(inspect(evidence), undefined)
+  const complete = { ...evidence, rotation: { ...rotation, revocationApprovalChecked: true },
+    oldReadDenied: true, oldWriteDenied: true }
+  const result = inspect(complete)
+  assert.equal(result.revocation, "local")
+  assert.equal(result.stages[5].changedContent, 4)
+  assert.deepEqual(Object.keys(result), ["kind", "stages", "revocation", "earlyRetireBlocked"])
+  for (const patch of [{ oldWriteDenied: false }, { oldReadDenied: undefined }, { rotation },
+    { buildId: randomUUID() }, { operationId: read.id }, { kind: "lookupRotation" },
+    { rotation: { ...complete.rotation, replaced: [3] } }, { extra: true }]) {
+    assert.equal(inspect({ ...complete, ...patch }), undefined)
+  }
+  for (const [i, patch] of [[1, { stage: "write" }], [2, { newCount: 1 }], [3, { changedContent: 1 }],
+    [4, { changedVersion: 1 }], [5, { unchangedLookupGeneration: false }], [5, { changedLookup: 1 }],
+    [5, { changedVersion: 1 }], [6, { unchangedUniqueConstraint: undefined }], [6, { extra: true }]]) {
+    assert.equal(inspect({ ...complete, stages: stages.with(i, { ...stages[i], ...patch }) }), undefined)
+  }
+  controller.abort()
+  assert.equal(inspect(complete), undefined)
+})
