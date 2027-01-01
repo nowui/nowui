@@ -3,7 +3,7 @@ use super::{
     Change, Index,
     evidence::{Basis, Evidence},
 };
-use nowui_ir::{ApiPlan, MAX_SAFE_INTEGER};
+use nowui_ir::{Action, ApiPlan, MAX_SAFE_INTEGER};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,6 +52,14 @@ struct Structure<'a> {
 }
 
 impl<'a> Structure<'a> {
+    fn location(&self, entity: &str, id: &str) -> Option<&Location> {
+        self.by_id.get(id).filter(|location| match entity {
+            "model" => location.column.is_none(),
+            "field" => location.column.is_some(),
+            _ => false,
+        })
+    }
+
     fn read(plan: &'a ApiPlan, index: &Index) -> Result<Self, String> {
         let mut by_id = BTreeMap::new();
         let mut by_location = BTreeMap::new();
@@ -93,6 +101,26 @@ impl<'a> Structure<'a> {
             by_location,
         })
     }
+}
+
+// 工程和参数锁的身份在应用、操作属性内，未单列在差异索引中。
+fn identities<'a>(
+    plan: &'a ApiPlan,
+    index: &'a Index,
+) -> impl Iterator<Item = (&'a str, &'static str)> {
+    let locks = plan.operations.iter().filter_map(|op| {
+        let id = match &op.action {
+            Action::Delete(delete) => &delete.lock.as_ref()?.id,
+            Action::CollectionSave(save) => &save.lock.id,
+            _ => return None,
+        };
+        Some((id.as_str(), "lock"))
+    });
+    index
+        .keys()
+        .map(|(kind, id)| (id.as_str(), *kind))
+        .chain([(plan.assembly.project.id.as_str(), "project")])
+        .chain(locks)
 }
 
 fn time_kind(value: &Value) -> bool {
@@ -285,6 +313,12 @@ pub(super) fn plan<'a>(
     {
         blockers.push("applicationScopeChanged");
     }
+    let previous_kinds: BTreeMap<_, _> = identities(previous, old).collect();
+    if identities(next, new)
+        .any(|(id, kind)| previous_kinds.get(id).is_some_and(|old| *old != kind))
+    {
+        blockers.push("identityKindChanged");
+    }
 
     let mut proposals = Vec::new();
     for (change_index, change) in changes.iter().enumerate() {
@@ -292,8 +326,8 @@ pub(super) fn plan<'a>(
             continue;
         };
         let id = change.id.as_str();
-        let before = source.by_id.get(id);
-        let after = target.by_id.get(id);
+        let before = source.location(change.entity, id);
+        let after = target.location(change.entity, id);
         let conflict = after
             .and_then(|loc| source.by_location.get(loc))
             .or_else(|| before.and_then(|loc| target.by_location.get(loc)))
@@ -346,4 +380,26 @@ pub(super) fn plan<'a>(
         executor_checks,
         unsupported: ["decimalDataPreflight"],
     })
+}
+
+#[test]
+fn physical_location_must_match_both_identity_and_entity() {
+    let table = Location {
+        table: "t".into(),
+        column: None,
+    };
+    let column = Location {
+        table: "t".into(),
+        column: Some("c".into()),
+    };
+    let structure = Structure {
+        digest: String::new(),
+        by_id: BTreeMap::from([("a", table.clone()), ("b", column.clone())]),
+        by_location: BTreeMap::from([(table.clone(), "a"), (column.clone(), "b")]),
+    };
+    assert!(structure.location("model", "a") == Some(&table));
+    assert!(structure.location("field", "b") == Some(&column));
+    assert!(structure.location("field", "a").is_none());
+    assert!(structure.location("model", "b").is_none());
+    assert!(structure.location("model", "other").is_none());
 }
