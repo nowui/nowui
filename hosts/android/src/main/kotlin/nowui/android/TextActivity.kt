@@ -9,24 +9,22 @@ import android.widget.TextView
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedDispatcher
+import java.lang.ref.WeakReference
 
-/** 全屏静态正文。每个 Activity 独立重建，安装方须在替换或撤销前同步撤下旧页。 */
+/** 每个 Activity 独立重建，安装方须在替换或撤销前同步撤下旧页。 */
 abstract class TextActivity : Activity() {
     protected abstract fun currentInstallation(): TextInstallation?
 
     private var page: ScrollView? = null
+    private var input: InputRoot? = null
+    private var display = Any()
     private var installation: TextInstallation? = null
     private var back: Back? = null
     private var mounting = false
     private var resumed = false
 
     protected fun mountTexts(manifest: ByteArray, block: ByteArray) {
-        check(Looper.myLooper() === Looper.getMainLooper() && !mounting)
-        mounting = true
-        try {
-            val previous = page
-            val approved = checkNotNull(currentInstallation())
-            check(!isDestroyed && !isFinishing)
+        mount { approved ->
             val labels = approved.read(manifest, block)
             val column = LinearLayout(this)
             column.orientation = LinearLayout.VERTICAL
@@ -36,6 +34,29 @@ abstract class TextActivity : Activity() {
                 view.text = label.text
                 column.addView(view)
             }
+            column
+        }
+    }
+
+    /** 结束动作只撤本次展示。已聚焦、组字中或有草稿的输入页不能被直接替换。 */
+    protected fun mountInput(manifest: ByteArray, block: ByteArray): () -> Unit {
+        val mounted = mount { InputRoot(this, it.readInput(manifest, block)) }
+        val owner = WeakReference(this)
+        return {
+            check(Looper.myLooper() === Looper.getMainLooper())
+            owner.get()?.let { if (it.display === mounted) it.withdrawTexts() }
+        }
+    }
+
+    private fun mount(make: (TextInstallation) -> LinearLayout): Any {
+        check(Looper.myLooper() === Looper.getMainLooper() && !mounting && input?.canReplace() != false)
+        mounting = true
+        try {
+            fun live(expected: Any) = display === expected && !isDestroyed && !isFinishing && !isChangingConfigurations
+            val previous = display
+            val approved = checkNotNull(currentInstallation())
+            check(live(previous))
+            val column = make(approved)
             val root = ScrollView(this)
             root.addView(column)
             root.setOnApplyWindowInsetsListener { view, insets ->
@@ -45,13 +66,29 @@ abstract class TextActivity : Activity() {
                 view.setPadding(edges.left, edges.top, edges.right, edges.bottom)
                 WindowInsets.CONSUMED
             }
-            check(currentInstallation() == approved && !isDestroyed && !isFinishing)
-            check(page === previous)
+            check(currentInstallation() == approved && live(previous) && input?.canReplace() != false)
             cancelBack()
+            check(live(previous))
+            val mounted = Any()
+            val old = input
+            display = mounted
             page = root
+            input = column as? InputRoot
             installation = approved
-            setContentView(root)
-            if (resumed && page === root) enableBack()
+            try {
+                old?.stop()
+                check(live(mounted))
+                setContentView(root)
+                fun current() = currentInstallation() == approved && live(mounted) &&
+                    page === root && column.parent === root && root.rootView === window.peekDecorView()
+                check(current())
+                input?.start { current() && resumed && root.isAttachedToWindow }
+                if (resumed) enableBack()
+                return mounted
+            } catch (failure: Throwable) {
+                if (display === mounted) withdrawTexts()
+                throw failure
+            }
         } finally {
             mounting = false
         }
@@ -59,16 +96,24 @@ abstract class TextActivity : Activity() {
 
     protected fun withdrawTexts() {
         check(Looper.myLooper() === Looper.getMainLooper())
-        cancelBack()
-        page?.removeAllViews()
+        val old = page
+        val editor = input
+        display = Any()
         page = null
+        input = null
         installation = null
+        cancelBack()
+        editor?.stop()
+        old?.removeAllViews()
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
-        if (installation != currentInstallation()) withdrawTexts()
+        val previous = display
+        val current = currentInstallation()
+        if (display !== previous) return
+        if (installation != current) withdrawTexts()
         else enableBack()
     }
 

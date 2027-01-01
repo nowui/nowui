@@ -1,4 +1,4 @@
-# Android 静态正文宿主
+# Android Views 宿主
 
 将本目录的 Kotlin 源码纳入 Android Views 应用。当前入口使用 API 34 及以上的预测返回回调，窗口须采用边到边布局并启用系统返回回调。正文根视图独占系统栏、缺口和输入法的边距，外围不要再加同一份边距。
 
@@ -31,15 +31,18 @@ cmake --build target/android/arm64-v8a --target nowui_android
 
 ```proguard
 -keep class nowui.android.TextReader { native <methods>; }
+-keep class nowui.android.InputReader { native <methods>; }
 -keep class nowui.android.ListReader { native <methods>; }
 -keep class nowui.android.InstantReader { native <methods>; }
 ```
 
 ## 窗口接入
 
-每个窗口继承 `TextActivity`，从独立批准的安装记录提供 `currentInstallation()`。该方法同步读取当前记录，失效返回 `null`。在主线程调用 `mountTexts` 并传入完整清单和唯一页块。调用前由宿主完成文件读取，调用期间不得修改字节。核验失败会抛出异常，原页保持原状。不得直接从候选清单推导批准。
+每个窗口继承 `TextActivity`，从独立批准的安装记录提供 `currentInstallation()`。该方法同步读取当前记录，失效返回 `null`。在主线程调用 `mountTexts` 或 `mountInput` 并传入完整清单和唯一页块。调用前由宿主完成文件读取，调用期间不得修改字节。新页准入失败时原页保持原状。挂载期间失效则撤下该次展示。不得直接从候选清单推导批准。
 
-切换安装或撤销时，在主线程同步调用 `withdrawTexts()`，即使应用处于后台也要撤下原页。重新创建 Activity 后重新核准并挂载。返回手势或按键须在同一页的同一回调上先收到开始事件。取消复原位移，单独到达的抬起或确认不关窗。确认前再次核对当前安装，已失效则撤下原页。此入口只处理直接正文，不接导航、编辑或列表任务。
+切换安装或撤销时，在主线程同步调用 `withdrawTexts()`，即使应用处于后台也要撤下原页。重新创建 Activity 后重新核准并挂载。返回手势或按键须在同一页的同一回调上先收到开始事件。取消复原位移，单独到达的抬起或确认不关窗。确认前再次核对当前安装，已失效则撤下原页。
+
+`mountTexts` 只接静态正文。`mountInput` 只接已核的空初值单行输入和同一状态的正文回显，返回只对这次展示有效的主线程停止动作。聚焦、组字中或有草稿时不能直接替换。编辑器保留原文和选区。组字未结束或 UTF-16 尚不完整时，正文保留上次确认值。编辑内容不经过 JNI，不触发业务提交。
 
 ## 固定列表只读模型
 

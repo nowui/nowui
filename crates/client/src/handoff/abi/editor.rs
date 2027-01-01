@@ -57,9 +57,9 @@ unsafe extern "C" fn nowui_input_index(
     })
 }
 
-// UIKit 在主线程直接持有原 Scene、窗口与控制器，没有跨线程队列。
-// 只返回静态绑定，原窗和挂载资格由 SceneHost 在接收和使用时逐次核对。
-#[cfg(target_os = "ios")]
+// 移动宿主在主线程直接持有原窗口，没有跨线程队列。
+// 只返回本端静态绑定，SceneHost 或 Activity 在接收和使用时逐次核对原挂载。
+#[cfg(any(target_os = "ios", target_os = "android"))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn nowui_scene_input_index(
     record: *const Record,
@@ -78,7 +78,11 @@ unsafe extern "C" fn nowui_scene_input_index(
         required(out)?;
         let manifest = unsafe { input(manifest, manifest_length)? };
         let page = unsafe { input(page, page_length)? };
-        let index = unsafe { read_index(native::Target::Ios, record, size, manifest, page)? };
+        #[cfg(target_os = "ios")]
+        let target = native::Target::Ios;
+        #[cfg(target_os = "android")]
+        let target = native::Target::Android;
+        let index = unsafe { read_index(target, record, size, manifest, page)? };
         unsafe { out.write(index) };
         Ok(())
     })
