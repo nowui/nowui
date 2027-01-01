@@ -39,7 +39,7 @@ export function checkAcceptance(fields: Fields) {
 }
 
 // 这里仅检查声明。实际调用、原列身份与应用选用由编译器核对。
-export function checkPublicCommand(request: Input | LoginRequest | undefined, response: Output | Acceptance | undefined) {
+export function checkAuthentication(request: Input | LoginRequest | undefined, response: Output | Acceptance | undefined) {
   if (request?.role === "loginRequest" && !response) return
   if (request?.role === "request" && response?.role === "codeResponse" &&
       Object.keys(request.fields).length === 1 && requiredText(request.fields.phone)) return

@@ -201,3 +201,30 @@ test("嵌套用途按合同核对，缺项、空数组和空对象均不能改�
   const query = api.query({ response: Response({ list: Field.array(row) }), execute: unexpected })
   assert.equal(query.decodeOutput('{"list":[{"value":null}]}').list[0].value, null)
 })
+
+test("普通查询与命令只记录显式访问例外，不改变编解码", () => {
+  const request = Request({ flag: Field.boolean() })
+  const response = Response({ flag: Field.boolean() })
+  for (const options of [{}, { access: "public" }, { access: "authenticated" }]) {
+    const definition = { ...options, request, response, execute: unexpected }
+    for (const operation of [api.query(definition), api.command(definition)]) {
+      assert.equal(Object.hasOwn(operation, "access"), Object.hasOwn(options, "access"))
+      assert.equal(operation.access, options.access)
+      const body = operation.encodeInput({ flag: false })
+      assert.equal(body, '{"flag":false}')
+      assert.equal(operation.decodeOutput(body).flag, false)
+    }
+  }
+})
+
+test("访问例外不接受隐式值、继承属性或访问器", () => {
+  const response = Response({ flag: Field.boolean() })
+  for (const declare of [api.query, api.command]) {
+    const definition = { response, execute: unexpected }
+    for (const access of [null, undefined, true, "PUBLIC", ""]) {
+      assert.throws(() => declare({ ...definition, access }), TypeError)
+    }
+    assert.throws(() => declare({ ...definition, get access() { return unexpected() } }), TypeError)
+    assert.throws(() => declare(Object.assign(Object.create({ access: "public" }), definition)), TypeError)
+  }
+})
