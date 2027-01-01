@@ -7,6 +7,7 @@ import { readDiagnostics, type Diagnostic } from "./diagnostics.js"
 import type { SourceFacts } from "./facts.js"
 import { createProject, projectPaths, sourcePath } from "./project.js"
 import { catalogFile, type CatalogEdits } from "./localization.js"
+import { resourceFile } from "./resources.js"
 import { checkClient, clientEntry } from "./client.js"
 import { projectFiles, readFacts } from "./symbols.js"
 
@@ -53,7 +54,7 @@ async function editLayer(root: string, entry: string, edits: AnalysisInput["edit
       await previous.snapshot.getProject(previous.id)?.program.getSourceFileMetadata(candidate)
     const allowed = restore || (external && external.isFromExternalLibrary && external.packageJsonDirectory)
     const local = relative(root, candidate).split(sep).join("/")
-    const catalog = entry === resolve(root, "src/main.tsx") && catalogFile(local)
+    const catalog = entry === resolve(root, "src/main.tsx") && (catalogFile(local) || resourceFile(local))
     const path = allowed || catalog ? candidate : sourcePath(root, file)
     if (seen.has(path)) throw new Error("同一轮不能重复编辑同一文件")
     seen.add(path)

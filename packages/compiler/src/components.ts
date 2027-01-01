@@ -61,7 +61,8 @@ async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpres
   fail(tag, "无法核实组件的原始声明")
 }
 
-function properties(element: ts.JsxOpeningElement | ts.JsxSelfClosingElement, objects: Map<ts.Node, ts.ObjectLiteralExpression>) {
+function properties(element: ts.JsxOpeningElement | ts.JsxSelfClosingElement, objects: Map<ts.Node, ts.ObjectLiteralExpression>,
+  values?: Map<ComponentProperty | ComponentSpread, ts.Node>) {
   const attributes: (ComponentProperty | ComponentSpread)[] = []
   const keys: Key[] = []
   const last = new Map<string, Mark>()
@@ -86,6 +87,7 @@ function properties(element: ts.JsxOpeningElement | ts.JsxSelfClosingElement, ob
       value: !value || value.kind === ts.SyntaxKind.TrueKeyword ? true :
         value.kind === ts.SyntaxKind.FalseKeyword ? false : "dynamic",
     }
+    values?.set(item, value ?? name)
     last.set(name.text, item)
     return item
   }
@@ -112,8 +114,10 @@ function properties(element: ts.JsxOpeningElement | ts.JsxSelfClosingElement, ob
       const item = property(index, field, field.name, ts.isPropertyAssignment(field) ? field.initializer : field)
       if (item) items.push(item)
     }
-    attributes.push({ kind: "spread", span: location(attr), valueSpan: location(value), dynamic,
-      ...(object && { properties: items }) })
+    const spread: ComponentSpread = { kind: "spread", span: location(attr), valueSpan: location(value), dynamic,
+      ...(object && { properties: items }) }
+    values?.set(spread, value)
+    attributes.push(spread)
   }
   const key = keys.pop()
   return { attributes, ...(key && { key: keys.length ? { ...key, previous: keys } : key }) }
@@ -135,7 +139,8 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
     for (const child of node.childrenIter()) visit(child)
   }
   for (const file of files) visit(file)
-  const result: ComponentSite[] = []
+  const components: ComponentSite[] = []
+  const values = new Map<ComponentProperty | ComponentSpread, ts.Node>()
   for (const element of elements) {
     const open = ts.isJsxElement(element) ? element.openingElement : element
     for (const attr of open.attributes.properties) {
@@ -150,8 +155,17 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
       }
     }
     const children = ts.isJsxElement(element) ? element.children.map(childSite) : []
-    result.push({ span: location(element), tagSpan: location(open.tagName),
-      ...await component(project, sdk, open.tagName), ...properties(open, objects), children })
+    const binding = await component(project, sdk, open.tagName)
+    const display = binding.origin.kind === "sdk" && ["Icon", "Image", "Button"].includes(binding.name)
+    if (display && binding.name === "Button" && ts.isJsxElement(element) && element.children.length === 1) {
+      const child = element.children[0]!
+      const text = ts.isJsxExpression(child) ? child.expression : child
+      if (text && (ts.isStringLiteralLikeNode(text) || ts.isJsxText(text))) {
+        check(text.text.trim(), text, "按钮正文不能为空白")
+      }
+    }
+    components.push({ span: location(element), tagSpan: location(open.tagName),
+      ...binding, ...properties(open, objects, display ? values : undefined), children })
   }
-  return result
+  return { components, values }
 }

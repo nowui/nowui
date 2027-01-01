@@ -139,6 +139,17 @@ export interface LocalizationFacts {
   })[]
 }
 
+export interface ResourceFacts {
+  readonly digest: string
+  readonly declaration: SourceSpan
+  readonly entries: readonly (NamedSite & {
+    readonly kind: "icon" | "image"
+    readonly declaration: SourceSpan
+    readonly sha256: string
+  })[]
+  readonly uses: readonly (NamedSite & { readonly attributeSpan: SourceSpan })[]
+}
+
 export interface ClientFacts {
   readonly theme: {
     readonly algorithm: string
@@ -148,6 +159,7 @@ export interface ClientFacts {
     /** 省略时由本版 SDK 提供默认色。 */
     readonly span?: SourceSpan
   }
+  readonly resources?: ResourceFacts
   readonly localization?: LocalizationFacts
   readonly components: readonly ComponentSite[]
   readonly revision: string

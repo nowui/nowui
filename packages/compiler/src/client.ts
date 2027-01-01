@@ -9,6 +9,7 @@ import { initialReads, checkCycles, type Edge } from "./initialization.js"
 import type { ClientFacts } from "./facts.js"
 import { checkLocalization, type CatalogEdits } from "./localization.js"
 import { checkClientCalls, importsValues, original } from "./pages.js"
+import { checkResources } from "./resources.js"
 import { componentSites } from "./components.js"
 import { projectFiles } from "./symbols.js"
 
@@ -190,7 +191,8 @@ async function validate(project: Project, root: string, entry: string, files: Fi
   }
   const sources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
   const { pages, translations, escaped } = await checkClientCalls(project, sdkFile, sources)
-  const components = await componentSites(project, sdkFile, sources, escaped)
+  const { components, values } = await componentSites(project, sdkFile, sources, escaped)
+  const display = await checkResources(project, root, target, components, values, edits)
   const messages = await checkLocalization(project, root, target, translations, edits)
   const { color, ...entryFacts } = await checkRoot(project, main, sdkFile, pages)
   checkCycles(graph)
@@ -198,14 +200,17 @@ async function validate(project: Project, root: string, entry: string, files: Fi
   const { checkBrand } = await import("./brand.js")
   const brand = await checkBrand(target, (await program.getSourceFile(sdkFile))!, entryFacts.entry, color)
   const client = {
-    ...entryFacts, theme: brand.theme, ...(messages.localization && { localization: messages.localization }),
+    ...entryFacts, theme: brand.theme,
+    ...(messages.localization && { localization: messages.localization }),
+    ...(display && { resources: display.resources }),
     target, application, packages, components, imports: workspace.imports,
     sdk: {
       name: sdk, version: sdkVersion, abi, declaration, references,
       jsxImportSource: sdk, jsxRuntime: sdk + "/jsx-runtime", jsxDeclaration, jsxFiles,
     },
   } as const
-  return { client, verify: async () => await messages.verify() ?? await brand.verify() }
+  const verify = async () => await messages.verify() ?? await display?.verify() ?? await brand.verify()
+  return { client, verify }
 }
 
 // 在当前快照的 TypeScript 诊断通过后使用。只核入口与可达依赖，不生成 API 计划。
