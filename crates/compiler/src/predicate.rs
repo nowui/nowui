@@ -42,9 +42,6 @@ pub fn check_exists<'a>(
 ) -> Result<()> {
     let mut count = filter_count;
     for group in groups {
-        let key = &group.foreign_key;
-        let child = resolve(key)?;
-        relation(parent, child, key, &group.conditions, &group.span)?;
         count += group.conditions.len();
         if count > 64 {
             return Err(error(
@@ -53,12 +50,23 @@ pub fn check_exists<'a>(
             ));
         }
     }
+    for group in groups {
+        let key = &group.foreign_key;
+        let child = resolve(key)?;
+        relation(parent, child, key, &group.conditions, &group.span)?;
+    }
     Ok(())
 }
 
 pub fn check(model: &Model, conditions: &[Condition], span: &SourceSpan) -> Result<()> {
     if !(1..=64).contains(&conditions.len()) {
         return Err(error(span, "筛选函数需要 1 至 64 项可验证的条件"));
+    }
+    if let Some(site) = nowui_ir::invalid_predicate_span(conditions) {
+        return Err(error(
+            site,
+            "同一筛选函数内的条件顺序、范围或原列位置不一致",
+        ));
     }
     for term in conditions {
         let field = direct(model, &term.field)?;

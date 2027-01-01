@@ -60,24 +60,18 @@ impl TotalQuery {
         {
             return Some(sum);
         }
-        let mut previous: Option<&SourceSpan> = None;
+        if let Some(site) = crate::invalid_predicate_span(&self.conditions) {
+            return Some(site);
+        }
         for condition in &self.conditions {
             let site = &condition.span;
-            let column = &condition.field.span;
-            if site.file.is_empty()
-                || in_operation(site)
-                || previous.is_some_and(|last| last.file != site.file || last.end > site.start)
+            if in_operation(site)
                 || [count, sum]
                     .iter()
-                    .any(|s| s.file == site.file && site.start < s.end && s.start < site.end)
-                || column.file != site.file
-                || column.start < site.start
-                || column.start >= column.end
-                || column.end > site.end
+                    .any(|s| crate::bounded::overlaps(site, s))
             {
                 return Some(site);
             }
-            previous = Some(site);
         }
         None
     }
