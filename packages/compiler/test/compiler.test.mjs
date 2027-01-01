@@ -146,6 +146,14 @@ test("计数步进和数组长度按实际绑定判定，括号不改变遍历�
     const values: readonly number[] = []
     const limit = { length: 2, map(f: () => void) { f() } }
     const end = values["length"]
+    const one = 1, first = 0, last = end - 1, two = 2
+    for (let i = 0; i < end && i < one; i++) {}
+    for (let i = 0; i < end && first === i; ++i) {}
+    for (let i = last; i >= 0 && i === last; --i) {}
+    for (let i = 0; i < end && i < two; i++) {}
+    let stop = 1
+    for (let i = 0; i < end && i < stop; i++) { stop++ }
+    for (let i = 0; i < end && i < one; i++) { i = -1 }
     values["map"](() => 1)
     limit["map"](() => {})
     for (let i = 0; i < end; ++i) {}
@@ -171,6 +179,9 @@ test("计数步进和数组长度按实际绑定判定，括号不改变遍历�
   const { iterations } = await checkClientCalls(project, "", [file])
   assert.deepEqual([...iterations].map(loop => loop.getText()), [
     'values["map"]',
+    "for (let i = 0; i < end && i < two; i++) {}",
+    "for (let i = 0; i < end && i < stop; i++) { stop++ }",
+    "for (let i = 0; i < end && i < one; i++) { i = -1 }",
     "for (let i = 0; i < end; ++i) {}",
     "for (let i = 0; i <= values.length - 1; i++) {}",
     "for (let i = end - 1; i >= 0; i--) {}",
