@@ -193,3 +193,9 @@ export declare function RadioGroup<const O extends readonly Option[]>(
 export declare function CheckboxGroup<const O extends readonly Option[]>(
   props: Selection<O, readonly O[number]["key"][]>
 ): Element
+
+/** 标题、单个正文与底部决定动作。动作由已声明的回调确定，每次显示仅交付一个决定。 */
+export declare function Dialog(props: Single & { open: boolean, title: string } & (
+  | { onConfirm: () => void, onCancel?: () => void }
+  | { onConfirm?: () => void, onCancel: () => void }
+)): Element
