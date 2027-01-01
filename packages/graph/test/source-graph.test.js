@@ -504,6 +504,22 @@ test("从原草稿、初值、字段访问及编辑器只回到本表单，未�
   }
 })
 
+test("直接返回的表单项可与回调同尾，不能越界或与回调同位", () => {
+  const facts = formFacts()
+  const form = facts.client.forms[0]
+  const { itemSpan } = form.fields[0].binding
+  form.callbackSpan.end = itemSpan.end
+  const graph = new SourceGraph(facts)
+  const [result] = graph.query({ revision: facts.revision, roots: [{ span: itemSpan }] }).results
+  assert.deepEqual(result.bindings.find(b => b.kind === "clientFormField").form.callbackSpan, form.callbackSpan)
+
+  const short = structuredClone(facts)
+  short.client.forms[0].callbackSpan.end--
+  assert.throws(() => new SourceGraph(short), /表单与本层/)
+  itemSpan.start = form.callbackSpan.start
+  assert.throws(() => new SourceGraph(facts), /表单与本层/)
+})
+
 test("拒绝跨实例拼接、错误编辑器、漏项和错序", () => {
   for (const edit of [
     (a, b) => a.fields[0].binding = b.fields[0].binding,
