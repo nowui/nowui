@@ -1,7 +1,7 @@
 import type { ApiUse, operation } from "./operation.js"
 import { isPrecondition, type VariantBranch } from "./command.js"
 import { saveStages } from "./collection-trace.js"
-import { currencyCheck } from "./currency-trace.js"
+import { currencyCheck, requiresCurrencyCheck } from "./currency-trace.js"
 import { count, list, record, text } from "./evidence.js"
 import { groupSet } from "./keys.js"
 import { lockStages, type LockStages } from "./lock-trace.js"
@@ -580,6 +580,9 @@ function inspectExecution(target: ReturnType<typeof operation>, buildId: string,
       const assignments = locked ? { paths: locked.paths, execute: target.origin.execute }
         : writeColumns(target, kind, columns, branch)
       if (!assignments || !inputIndexes.length) return gap("assignment-not-found")
+      if (kind === "update" && !preRead && requiresCurrencyCheck(target.uses, assignments.paths)) {
+        return gap("currency-check-unrecorded")
+      }
       const guards = writeConditions(target, observed, item.conditionIndexes)
       if ("kind" in guards) return guards
       if (branch && inputIndexes.length !== inputCount) return gap("branch-input-mismatch")

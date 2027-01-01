@@ -1,5 +1,5 @@
 import { count, flag, list, record, text } from "./evidence.js"
-import { currencyCheck } from "./currency-trace.js"
+import { currencyCheck, requiresCurrencyCheck } from "./currency-trace.js"
 import type { operation } from "./operation.js"
 import { measured, readSource, statement, writeConditions } from "./trace.js"
 import { writeColumns } from "./write-trace.js"
@@ -164,7 +164,7 @@ function link(target: Target, sample: Record<string, unknown>, sampleId: string,
     } else {
       const source = writeColumns(target, observed.kind, observed.columns)
       if (!source || !observed.inputIndexes.length) return gap("estimate-mismatch")
-      if (!preRead && target.uses.some(use => use.currencyRead && source.paths.includes(use.path))) {
+      if (!preRead && requiresCurrencyCheck(target.uses, source.paths)) {
         return gap("incomplete-estimate")
       }
       for (const i of observed.inputIndexes) {
