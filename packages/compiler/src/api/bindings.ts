@@ -14,6 +14,9 @@ function key(symbol: Binding): string {
 
 export type Declaration = ts.ClassDeclaration | ts.VariableStatement | ts.FunctionDeclaration
 
+const arrayCallbacks = new Set(["map", "flatMap", "forEach", "filter", "some", "every",
+  "find", "findIndex", "findLast", "findLastIndex", "reduce", "reduceRight"])
+
 // 比较官方前端给出的真实声明。临时符号编号只在当前程序中有效。
 export class Bindings {
   readonly #nodes = new Map<ts.Node, Binding>()
@@ -22,6 +25,7 @@ export class Bindings {
   readonly #aliases = new Map<Binding, Promise<Binding>>()
   readonly #builtinSets = new Set<string>()
   readonly #builtinMaps = new Set<string>()
+  readonly #arrayCallbacks = new Set<ts.Node>()
   readonly usedFunctions = new Set<ts.FunctionDeclaration>()
   readonly workspace: Workspace
 
@@ -53,6 +57,10 @@ export class Bindings {
 
   isBuiltinMap(node: ts.Node) {
     return ts.isIdentifier(node) && this.#builtinMaps.has(this.symbol(node))
+  }
+
+  isArrayCallback(method: ts.Node) {
+    return this.#arrayCallbacks.has(method)
   }
 
   declaration(node: ts.Node) {
@@ -104,6 +112,16 @@ export class Bindings {
         if (!symbol) return
         const original = await this.#original(symbol)
         this.#nodes.set(node, original)
+        if (ts.isPropertyAccessExpression(parent) && parent.name === node &&
+          arrayCallbacks.has(original.name) && original.valueDeclaration) {
+          const declaration = await original.valueDeclaration.resolve()
+          const owner = declaration?.parent
+          if (owner && ts.isInterfaceDeclaration(owner) &&
+            (owner.name.text === "Array" || owner.name.text === "ReadonlyArray") &&
+            await this.project.program.isSourceFileDefaultLibrary(owner.getSourceFile())) {
+            this.#arrayCallbacks.add(parent)
+          }
+        }
         if ((original.name === "Map" || original.name === "Set") && original.valueDeclaration) {
           const declaration = await original.valueDeclaration.resolve()
           if (declaration && await this.project.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {

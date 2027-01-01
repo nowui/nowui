@@ -3,6 +3,7 @@ import type { Bindings } from "./bindings.js"
 import { ApiError, check, fail, location } from "./source.js"
 
 const mutations = new Set(["update", "insert", "delete"])
+const terminals = new Set(["one", "list", "page", "cursorPage", "takePer"])
 const steps = new Set(["from", "where", "wherePresent", "whereExists", "orderBy", "groupBy", "limit"])
 
 // 只跟踪从 SDK 的 db.select 出发的描述。诊断丢弃的分支，不把它并入实际返回链。
@@ -26,24 +27,28 @@ function write(bindings: Bindings, node: ts.Node) {
 
 // 先沿实际调用和具名回调找写入点。只有后续的完整语法和语义核对才能放行查询。
 export function checkReadOnly(bindings: Bindings, body: ts.Block) {
+  // 同一函数可能先单独调用，后又在循环内调用。两种路径分别只检查一次。
   const visited = new Set<ts.FunctionDeclaration>()
+  const repeated = new Set<ts.FunctionDeclaration>()
+  let perItem: ApiError | undefined
   const path: ts.Node[] = []
   const queries = new Set<string>()
   const unused = new Map<string, ts.Expression>()
   let dropped: ts.Expression | undefined
 
-  function follow(node: ts.Node) {
+  function follow(node: ts.Node, loop?: ts.Node) {
     if (!ts.isIdentifier(node)) return
     const fn = bindings.declaration(node)?.parent
-    if (!fn || !ts.isFunctionDeclaration(fn) || !fn.body || visited.has(fn)) return
+    const seen = loop ? repeated : visited
+    if (!fn || !ts.isFunctionDeclaration(fn) || !fn.body || seen.has(fn)) return
     check(path.length < 32, node, "查询调用链超过 32 层，无法核实全部效果")
-    visited.add(fn)
+    seen.add(fn)
     path.push(node)
-    visit(fn.body)
+    visit(fn.body, loop)
     path.pop()
   }
 
-  function visit(node: ts.Node) {
+  function visit(node: ts.Node, loop?: ts.Node) {
     const name = write(bindings, node)
     if (name && mutations.has(name)) {
       throw new ApiError(location(node), `查询不能直接或间接使用 db.${name}`,
@@ -52,9 +57,25 @@ export function checkReadOnly(bindings: Bindings, body: ts.Block) {
           message: `查询经过 ${site.getText()}`, suggestion: "核对调用方及被调函数的实际用途。",
         })))
     }
+    let callback: ts.Expression | undefined
     if (ts.isCallExpression(node)) {
-      follow(node.expression)
-      for (const argument of node.arguments) follow(argument)
+      const method = node.expression
+      if (loop && !perItem && ts.isPropertyAccessExpression(method) &&
+        terminals.has(method.name.text) && querySource(bindings, queries, method.expression)) {
+        // 继续检查剩余调用，查询夹写的诊断优先。
+        perItem = new ApiError(location(method.name), "遍历中逐项执行数据库查询会产生 N+1 访问",
+          "请先收集键并在遍历外一次查询，再按键在内存中对齐结果。",
+          [loop, ...path].map(site => ({
+            code: "NUI1001", severity: "message", span: location(site),
+            message: site === loop ? "此处触发逐项遍历" : `查询经过 ${site.getText()}`,
+            suggestion: "核对每次遍历触发的查询。",
+          })))
+      }
+      follow(method, loop)
+      if (bindings.isArrayCallback(method)) callback = node.arguments[0]
+      for (const argument of node.arguments) {
+        follow(argument, argument === callback ? method : undefined)
+      }
     }
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer &&
       ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const) &&
@@ -71,10 +92,21 @@ export function checkReadOnly(bindings: Bindings, body: ts.Block) {
       while (ts.isVoidExpression(value) || ts.isParenthesizedExpression(value)) value = value.expression
       if (ts.isCallExpression(value) && querySource(bindings, queries, value)) dropped = value
     }
-    for (const child of node.childrenIter()) visit(child)
+    // 集合表达式自身只求值一次，只有循环体按项执行。
+    const iteration = ts.isForOfStatement(node) || ts.isForInStatement(node) ||
+      ts.isForStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)
+    for (const child of node.childrenIter()) {
+      if (iteration && child === node.statement) visit(child, node)
+      else if (ts.isArrowFunction(child) || ts.isFunctionExpression(child)) {
+        // 仅创建函数不代表本次遍历会调用它。
+        visit(child, child === callback && ts.isCallExpression(node) ? node.expression : undefined)
+      } else if (ts.isFunctionDeclaration(child) || ts.isMethodDeclaration(child)) visit(child)
+      else visit(child, loop)
+    }
   }
 
   visit(body)
+  if (perItem) throw perItem
   const lost = dropped ?? unused.values().next().value
   if (lost) fail(lost, "此查询步骤返回了新描述，丢弃结果会丢失该步骤",
     "请从 db.select 连续写到查询终点，保留每个条件和排序的返回值。")
