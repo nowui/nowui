@@ -354,6 +354,9 @@ test("时间比较核两侧原值，保留同域收窄并排除同名本地方�
       const x = maybe as Stamp | null
       if (x) x.compare(x as Stamp)
       x?.compare(m)
+      if (maybe) maybe!.compare(maybe!)
+      maybe?.compare(m)
+      maybe!?.compare(m)
       if (maybe) m.compare(maybe as Stamp)
       m.compare(typed as Stamp)
       m.compare(typed as Stamp)
@@ -365,6 +368,8 @@ test("时间比较核两侧原值，保留同域收窄并排除同名本地方�
       m["compare"]("text" as unknown as Stamp)
       const forced = "other" as unknown as Stamp | null
       if (forced) m.compare(forced)
+      m?.compare(maybe!)
+      maybe!.compare(m)
     }
   `
   const layer = createFileSystemLayer([[entry, source],
@@ -385,7 +390,7 @@ test("时间比较核两侧原值，保留同域收窄并排除同名本地方�
   await checkTimeArguments(project, file, timeArguments.filter(arg => arg.assertion.getStart() < start))
   assert.equal(calls.mock.callCount(), 1)
   const invalid = timeArguments.filter(arg => arg.assertion.getStart() >= start)
-  assert.deepEqual(invalid.map(arg => arg.source.getText()), ["other", "m.toString()", '"text"', '"other"'])
+  assert.deepEqual(invalid.map(arg => arg.source.getText()), ["other", "m.toString()", '"text"', '"other"', "maybe", "maybe"])
   for (const arg of invalid) {
     await assert.rejects(checkTimeArguments(project, file, [arg]), error => {
       const { code, span, related } = error.diagnostic
