@@ -112,7 +112,9 @@ pub fn generate<'a>(
     }
     if content.state.is_some() && matches!(target, Target::Browser) {
         // 正文换行时也要给按钮的键盘焦点环留出页面底色。
-        css.push_str(".root>span+button{display:block;max-inline-size:100%;margin-block-start:6px}");
+        css.push_str(
+            ".root>span+button{display:block;max-inline-size:100%;margin-block-start:6px}",
+        );
     }
     let mut files = Vec::new();
     match target {
