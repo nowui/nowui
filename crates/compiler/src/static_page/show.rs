@@ -5,7 +5,7 @@ use nowui_ir::client::Show;
 
 /// 宿主须按原实例和原帧独立遮蔽。微信还须保证迟到的物理写入排空前不放开新帧。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Capability {
+pub enum Capability {
     Mask,
     DrainWrites,
 }
@@ -13,7 +13,7 @@ pub(crate) enum Capability {
 /// 仅由可信构建侧提供。按本次端计划和原查询核当前安装能力，不接受应用脚本或配置开关。
 /// bind 只准备未公开的接线结果，失败或最终复核不通过时随任务丢弃。
 /// 宿主须固定此处借出的实装操作与查询输入，在发送前按同一实例复核授权与原件。
-pub(crate) struct ShowHost<'a, T> {
+pub struct ShowHost<'a, T> {
     pub target: Target,
     pub client_build: &'a str,
     pub generation: &'a str,
@@ -30,7 +30,7 @@ pub(crate) struct ShowHost<'a, T> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum View<'a> {
+pub enum View<'a> {
     Text(&'a Show),
     List(&'a nowui_ir::client::ShowList),
 }

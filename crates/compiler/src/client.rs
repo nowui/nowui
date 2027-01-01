@@ -7,7 +7,7 @@ mod navigation;
 mod show;
 mod state;
 
-pub(crate) use show::ShowProjection;
+pub use show::ShowProjection;
 
 use crate::{
     Failure,
@@ -142,13 +142,13 @@ impl Input {
             && self.imported(&root.span, &root.import_span)
     }
 
-    fn valid_contents(&self, approved: Option<&Candidate<'_>>) -> bool {
+    fn valid_contents(&self, approved: Option<(&Candidate<'_>, &str)>) -> bool {
         let p = &self.page;
         let root = &p.root;
         if !self.valid_page(p) || p.parameter.is_some() || root.reference.is_some() {
             return false;
         }
-        if let Some(projection) = approved {
+        if let Some((projection, operation_id)) = approved {
             if p.destination.is_some()
                 || !root.texts.is_empty()
                 || root.state.is_some()
@@ -162,8 +162,13 @@ impl Input {
                 return false;
             }
             return match (&root.show, &root.show_list) {
-                (Some(show), None) => self.valid_show(show, projection),
-                (None, Some(list)) => self.valid_show_list(list, projection),
+                (Some(show), None) => {
+                    show.query.operation_id == operation_id && self.valid_show(show, projection)
+                }
+                (None, Some(list)) => {
+                    list.query.operation_id == operation_id
+                        && self.valid_show_list(list, projection)
+                }
                 _ => false,
             };
         }
@@ -291,20 +296,11 @@ impl CheckedPlan {
 
 /// source 必须来自本次调用的受信 TypeScript 前端，不能把外部产物作为前端输入。
 pub fn compile(source: &[u8]) -> Result<CheckedPlan, Failure> {
-    compile_frontend(None, |_| Ok(source))
-}
-
-/// 由同一次受信提取取得源码事实。首显路径仅向前端借出本次完整投影，
-/// 不接受离线候选或先前生成的端计划，安装代次和批准都要在返回前复核。
-pub(crate) fn compile_frontend<B: AsRef<[u8]>>(
-    show: Option<ShowProjection<'_>>,
-    extract: impl FnOnce(Option<&Candidate<'_>>) -> Result<B, Failure>,
-) -> Result<CheckedPlan, Failure> {
-    prepare_frontend::<_, ()>(show, extract, None).map(|(plan, _)| plan)
+    checked(source, None)
 }
 
 /// 只在原批准和安装代次的复核回调内构造。持有计划本身不能再次接线。
-pub(crate) struct CurrentShow<'a> {
+pub struct CurrentShow<'a> {
     pub plan: &'a CheckedPlan,
     generation: &'a str,
 }
@@ -315,50 +311,64 @@ impl CurrentShow<'_> {
     }
 }
 
-/// 同次编译及宿主接线共享批准和安装代次，复核通过后才向调用方交出准备结果。
-pub(crate) fn prepare_frontend<B: AsRef<[u8]>, T>(
-    show: Option<ShowProjection<'_>>,
-    extract: impl FnOnce(Option<&Candidate<'_>>) -> Result<B, Failure>,
-    host: Option<crate::static_page::ShowHost<'_, T>>,
-) -> Result<(CheckedPlan, Option<T>), Failure> {
-    let Some(task) = show else {
-        if host.is_some() {
-            return Err(Failure::configuration("首显接线缺少独立投影"));
-        }
-        return Ok((checked(extract(None)?.as_ref(), None)?, None));
-    };
-    task.approval
-        .with_installation(task.generation, task.current, || {
-            let scope = task.approval.scope(task.scope)?;
-            let plan = crate::read_plan(task.plan)?;
-            let projection = candidate::project(&plan, &scope)?;
-            let source = extract(Some(&projection))?;
-            let source = source.as_ref();
-            if let Some(host) = &host
-                && (host.frontend != source
-                    || host.candidate
-                        != serde_json::to_vec(&projection)
-                            .map_err(|_| Failure::tool("无法编码候选"))?)
+impl ShowProjection<'_> {
+    /// 只检查指定操作的首显绑定，不生成可交付工程。extract 只接收本次查询的
+    /// JSON 字节，须结合独立安装记录调用同版 TypeScript 前端，返回本次提取原件。
+    pub fn compile(
+        self,
+        operation_id: &str,
+        extract: impl FnOnce(&[u8]) -> Result<Vec<u8>, Failure>,
+    ) -> Result<CheckedPlan, Failure> {
+        self.with_source(operation_id, extract, |plan, _, _| Ok(plan))
+    }
+
+    /// 按宿主已选定的操作重新提取源码并准备接线。复核失败时丢弃准备结果。
+    /// 宿主仍须在交付时原子复核批准和安装代次，不得在 bind 中对外发布。
+    pub fn prepare<T>(
+        self,
+        host: crate::static_page::ShowHost<'_, T>,
+        extract: impl FnOnce(&[u8]) -> Result<Vec<u8>, Failure>,
+    ) -> Result<T, Failure> {
+        let generation = self.generation;
+        self.with_source(host.operation_id, extract, |plan, projection, source| {
+            if host.frontend != source
+                || host.candidate
+                    != serde_json::to_vec(projection).map_err(|_| Failure::tool("无法编码候选"))?
             {
                 return Err(Failure::configuration(
                     "首显宿主输入或安装投影与本次原件不一致",
                 ));
             }
-            let checked = checked(source, Some(&projection))?;
-            let output = host
-                .map(|host| {
-                    let current = CurrentShow {
-                        plan: &checked,
-                        generation: task.generation,
-                    };
-                    crate::static_page::prepare_show(&current, &projection, host)
-                })
-                .transpose()?;
-            Ok((checked, output))
+            let current = CurrentShow {
+                plan: &plan,
+                generation,
+            };
+            crate::static_page::prepare_show(&current, projection, host)
         })
+    }
+
+    fn with_source<T>(
+        self,
+        operation_id: &str,
+        extract: impl FnOnce(&[u8]) -> Result<Vec<u8>, Failure>,
+        finish: impl FnOnce(CheckedPlan, &Candidate<'_>, &[u8]) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        self.approval
+            .with_installation(self.generation, self.current, || {
+                let scope = self.approval.scope(self.scope)?;
+                let plan = crate::read_plan(self.plan)?;
+                let projection = candidate::project(&plan, &scope)?;
+                let source = extract(&projection.frontend_query(operation_id)?)?;
+                let plan = checked(&source, Some((&projection, operation_id)))?;
+                finish(plan, &projection, &source)
+            })
+    }
 }
 
-fn checked(source: &[u8], approved: Option<&Candidate<'_>>) -> Result<CheckedPlan, Failure> {
+fn checked(
+    source: &[u8],
+    approved: Option<(&Candidate<'_>, &str)>,
+) -> Result<CheckedPlan, Failure> {
     let mut input: Input =
         serde_json::from_slice(source).map_err(|_| Failure::tool("客户端前端数据无效"))?;
     let files = &input.sources;

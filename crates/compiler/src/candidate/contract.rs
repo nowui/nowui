@@ -51,6 +51,44 @@ impl<'a> Contract<'a> {
 }
 
 impl<'a> super::Candidate<'a> {
+    // 只把指定查询交给本次受信前端。主键依据不能从公开的 UUID 声明推断。
+    pub(crate) fn frontend_query(&self, id: &str) -> Result<Vec<u8>, crate::Failure> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Query<'a> {
+            provider_application_id: &'a str,
+            target: super::Target,
+            build_id: &'a str,
+            candidate_id: &'a str,
+            operation: &'a Contract<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            ordered_key: Option<&'a str>,
+        }
+
+        let unsupported = || crate::Failure::configuration("当前投影没有对应的首显查询");
+        let operation = self
+            .operations
+            .iter()
+            .find(|op| op.operation_id == id && matches!(op.kind, Kind::Query))
+            .ok_or_else(unsupported)?;
+        let ordered_key = match (&operation.input, &operation.output) {
+            (Input::Uuid { .. }, Output::NullableObject { .. }) => None,
+            (Input::Page(_), Output::Page { .. }) if *self.target == super::Target::Web => {
+                Some(operation.list_columns().ok_or_else(unsupported)?.key)
+            }
+            _ => return Err(unsupported()),
+        };
+        serde_json::to_vec(&Query {
+            provider_application_id: self.provider_application_id,
+            target: *self.target,
+            build_id: self.build_id,
+            candidate_id: &self.candidate_id,
+            operation,
+            ordered_key,
+        })
+        .map_err(|_| crate::Failure::tool("无法编码首显查询"))
+    }
+
     fn show_operation<I>(&self, q: &nowui_ir::client::ShowQuery<I>) -> Option<&Contract<'a>> {
         self.operations.iter().find(|op| {
             self.provider_application_id == q.provider_application_id

@@ -6,7 +6,9 @@ use nowui_ir::{
     client::{ListUpdate, Show, ShowImport, ShowList, ShowQuery, ShowUpdate},
 };
 
-pub(crate) struct ShowProjection<'a> {
+/// 受信构建宿主提供的原计划、批准范围与同一安装代次。
+/// current 每次都须从权威来源重新读取批准和安装，无法核实时返回 None。
+pub struct ShowProjection<'a> {
     pub plan: &'a [u8],
     pub scope: &'a [u8],
     pub approval: &'a Approval,

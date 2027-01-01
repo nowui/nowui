@@ -8,7 +8,7 @@ mod picture;
 mod show;
 mod state;
 pub use map::Project;
-pub(crate) use show::{Capability, ShowHost, View};
+pub use show::{Capability, ShowHost, View};
 
 use crate::client::{CheckedPlan, CurrentShow};
 use nowui_ir::{
