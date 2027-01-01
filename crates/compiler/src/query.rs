@@ -116,6 +116,7 @@ pub fn projection(
             return Err(error(&output.span, "投影不能省略字段"));
         }
         projection.push(Projection {
+            masked: None,
             name: output.name.clone(),
             field: reference(model, column)?,
             span: output.span.clone(),

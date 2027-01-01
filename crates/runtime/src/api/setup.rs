@@ -526,7 +526,8 @@ fn validate_system_fields(table: &Model) -> Result<()> {
 }
 
 pub fn validate(plan: &ApiPlan, collection: Option<&super::CollectionVersion>) -> Result<()> {
-    if plan.assembly.invalid_group_span().is_some() {
+    // 此入口只会生成普通物理列和投影。任何保护要求都必须在建表、建连前阻断。
+    if plan.requires_protection() || plan.assembly.invalid_group_span().is_some() {
         return Err(Error::Plan);
     }
     let mut operations = HashSet::new();
@@ -1009,6 +1010,7 @@ mod tests {
             max: Some(12),
             nullable: true,
             default: Some(FieldDefault::Integer(0)),
+            sensitive: None,
             max_length: None,
             references: None,
             decimal: None,

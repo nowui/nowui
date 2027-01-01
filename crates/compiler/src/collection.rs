@@ -11,6 +11,7 @@ fn projection(model: &Model, output: &input::Parameter) -> Result<Projection> {
         .as_ref()
         .ok_or_else(|| error(&output.span, "须直接投影原模型字段"))?;
     Ok(Projection {
+        masked: None,
         name: output.name.clone(),
         field: grouped::column(model, source)?,
         span: output.span.clone(),
@@ -113,6 +114,7 @@ fn scope_fields(
         ));
     };
     let version = Projection {
+        masked: None,
         name: version.name.clone(),
         field: grouped::column(child, column)?,
         span: version.span.clone(),

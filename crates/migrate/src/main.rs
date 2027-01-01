@@ -76,7 +76,11 @@ fn load(path: &OsString, private: bool) -> Result<Vec<u8>> {
 }
 
 fn read_plan(raw: &[u8]) -> Result<ApiPlan> {
-    nowui_compiler::read_plan(raw).map_err(|_| Error("计划未通过编译器重读核对"))
+    let plan = nowui_compiler::read_plan(raw).map_err(|_| Error("计划未通过编译器重读核对"))?;
+    if plan.requires_protection() {
+        return Err(Error("普通迁移不能处理含受保护列或脱敏投影的计划"));
+    }
+    Ok(plan)
 }
 
 fn input(args: &[OsString]) -> Result<(Database, Database, ApiPlan, Release)> {
