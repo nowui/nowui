@@ -85,6 +85,8 @@ pub enum Source<'a> {
     ImageHeight(&'a ImageAttribute<u64>),
     Decorative(&'a SourceSpan),
     AccessibilityLabel(&'a ImageAttribute<String>),
+    IndexList(&'a StaticIndexList),
+    IndexSection(&'a IndexSection),
     List(&'a StaticList),
     ListRow(&'a ListRow),
     Row(&'a Container),
@@ -121,6 +123,8 @@ impl<'a> Source<'a> {
             Self::ImageHeight(_) => "height",
             Self::Decorative(_) => "decorative",
             Self::AccessibilityLabel(_) | Self::InputLabel(_) => "accessibilityLabel",
+            Self::IndexList(_) => "indexList",
+            Self::IndexSection(_) => "indexSection",
             Self::List(_) => "list",
             Self::ListRow(_) => "listRow",
             Self::Row(_) => "row",
@@ -165,6 +169,8 @@ impl<'a> Source<'a> {
             Self::ImageWidth(size) | Self::ImageHeight(size) => &size.value_span,
             Self::Decorative(span) => span,
             Self::AccessibilityLabel(label) => &label.value_span,
+            Self::IndexList(index) => &index.tag_span,
+            Self::IndexSection(section) => &section.tag_span,
             Self::List(list) => &list.tag_span,
             Self::ListRow(row) => &row.span,
             Self::Row(c) | Self::Column(c) | Self::Expanded(c) => &c.tag_span,
@@ -266,7 +272,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
         if content.show_list.is_some()
-            || content.index_list.is_some()
+            || (content.index_list.is_some() && target != Target::Ios)
             || content.table.is_some()
             || content.tree.is_some()
             || content.show.is_some()
@@ -281,6 +287,20 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         }
         let body = if let Some(list) = &content.list {
             codec::Body::List(lower_list(list, &mut assign))
+        } else if let Some(index) = &content.index_list {
+            codec::Body::IndexList(codec::IndexList {
+                reference: assign(Source::IndexList(index)),
+                sections: index
+                    .sections
+                    .iter()
+                    .map(|section| codec::IndexSection {
+                        reference: assign(Source::IndexSection(section)),
+                        value: section.value.clone(),
+                        label: section.label.clone(),
+                        list: lower_list(&section.list, &mut assign),
+                    })
+                    .collect(),
+            })
         } else if let Some(state) = &content.state {
             lower_state(state, &mut assign)
         } else if let Some(layout) = &content.layout {
