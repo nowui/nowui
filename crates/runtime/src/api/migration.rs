@@ -141,7 +141,7 @@ impl MigrationOwner<'_> {
             .query_one(
                 "SELECT count(*) = cardinality($1::text[]) AND bool_and(
                 c.relowner = n.nspowner AND c.relkind = 'r' AND c.relpersistence = 'p'
-                AND NOT (c.relispartition OR c.relhassubclass OR c.relrowsecurity OR c.relhasrules)
+                AND NOT (c.relispartition OR c.relrowsecurity OR c.relhasrules)
                 AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits
                                 WHERE inhrelid = c.oid OR inhparent = c.oid)
                 AND (c.relname <> '__nowui_build' OR (

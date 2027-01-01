@@ -304,8 +304,10 @@ impl Api {
         let valid: bool = client
             .query_one(
                 "SELECT c.relowner = n.nspowner AND c.relkind = 'r' AND c.relpersistence = 'p'
-                AND NOT (c.relispartition OR c.relhassubclass OR c.relrowsecurity
+                AND NOT (c.relispartition OR c.relrowsecurity
                          OR c.relhasrules OR c.relhastriggers)
+                AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits
+                                WHERE inhrelid=c.oid OR inhparent=c.oid)
                 AND NOT pg_has_role($1::name, c.relowner, 'MEMBER')
                 AND NOT has_schema_privilege($1::name,n.oid,'CREATE')
                 AND has_table_privilege($1::name,c.oid,'SELECT')
