@@ -204,6 +204,7 @@ test("同一函数逐项调用不同的实参，区分注册、改绑和实际�
     function relay(f?: () => void) { if (!f) return; const run = f; [1, 2].map(() => run()) }
     function wrapper(g: () => void) { relay(g) }
     function indirect() { wrapper(read) }
+    function wrapped() { (once)((read)) }
   `
   await using api = new API({ cwd: root, runExternalCode: false })
   const { snapshot, id } = await createProject(api, config, entry, createFileSystemLayer([[entry, source]]))
@@ -219,6 +220,13 @@ test("同一函数逐项调用不同的实参，区分注册、改绑和实际�
   const cut = span => source.slice(span.start, span.end)
   const [site] = await inspect(normal)
   assert.deepEqual(site.origins.map(o => o.via.map(cut)), [["once(read)", "f()"]])
+  const [plain, invocation] = site.origins[0].via
+  assert.equal(plain.calleeSpan, undefined)
+  assert.equal(cut(plain.argumentSpan), "read")
+  assert.deepEqual(Object.keys(invocation).sort(), ["end", "file", "start"])
+  const [wrapped] = await inspect(file.statements.at(-1))
+  const first = wrapped.origins[0].via[0]
+  assert.deepEqual([first, first.calleeSpan, first.argumentSpan].map(cut), ["(once)((read))", "once", "read"])
   await assert.rejects(inspect(repeat), error => {
     assert.equal(cut(error.diagnostic.span), "terminal()")
     assert.deepEqual(error.diagnostic.related.map(r => cut(r.span)), ["[1, 2].map", "each(read)", "[1, 2].map(f)"])

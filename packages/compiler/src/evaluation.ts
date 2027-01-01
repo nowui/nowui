@@ -8,7 +8,7 @@ import { ungroup } from "./symbols.js"
 type Origin = RequestSite["origins"][number]
 type Step = { call: ts.CallExpression, target: ts.Expression, row?: ts.Node }
 type Callbacks = ReadonlyMap<ts.Node, ts.ParameterDeclaration>
-type Edge = { call: ts.CallExpression, from?: Edge }
+type Edge = { call: ts.CallExpression, from?: Edge, argument?: ts.Expression }
 type Work = { node: ts.Node, from?: Edge, row?: ts.Node }
 
 // 定义函数和传递引用都不会运行函数体。只追实际调用、直接返回的 render 及其可定位的绑定。
@@ -34,9 +34,24 @@ async function body(project: Project, node: ts.Node) {
 }
 
 function trace(edge?: Edge) {
-  const via = []
-  for (; edge; edge = edge.from) via.push(location(edge.call))
+  const via: Edge[] = []
+  for (; edge; edge = edge.from) via.push(edge)
   return via.reverse()
+}
+
+// 只用已经沿 TS 绑定走过的调用和转交实参。括号和接收者都不能代替被调标识符。
+function reference(expression: ts.Expression) {
+  const value = ungroup(expression)
+  const name = ts.isPropertyAccessExpression(value) ? value.name : value
+  if (ts.isIdentifier(name)) return location(name)
+}
+
+function callSite({ call, argument }: Edge) {
+  const span = location(call)
+  const callee = reference(call.expression)
+  const argumentSpan = argument && reference(argument)
+  return { ...span, ...(callee && callee.start !== span.start && { calleeSpan: callee }),
+    ...(argumentSpan && { argumentSpan }) }
 }
 
 function steps(block: ts.Node, iterations: Set<ts.Node>) {
@@ -99,7 +114,8 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
   // 每个形参在同一函数体内只区分普通和逐项两条路径，递归互传不会展开所有调用链。
   async function forward(pending: Work[], block: ts.Node, parameter: ts.ParameterDeclaration,
     value: ts.Expression, from: Edge, row?: ts.Node) {
-    const queue = [{ block, parameter, from, row }]
+    const first: Edge = { ...from, argument: value }
+    const queue = [{ block, parameter, from: first, row }]
     const ordinary = new Map<ts.ParameterDeclaration, Set<ts.Node>>()
     const perRow = new Map<ts.ParameterDeclaration, Set<ts.Node>>()
     for (const item of queue) {
@@ -125,7 +141,7 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
         if (step.target !== step.call.expression) continue
         for (const pair of argumentPairs(step.call, inner, callbacks)) {
           if (callbacks.get(pair.argument) === item.parameter)
-            queue.push({ block: inner, parameter: pair.parameter, from: edge, row: loop })
+            queue.push({ block: inner, parameter: pair.parameter, from: { ...edge, argument: pair.argument }, row: loop })
         }
       }
     }
@@ -157,13 +173,13 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
             perRow ? "不能按行分别发起请求" : "页面或组件求值时不能发起请求"
           const hint = perRow ? "在共同加载动作中批量取得数据，再按行使用结果。" :
             "请将操作放入事件或生命周期回调，不要在求值时立即调用。"
-          const via = trace(from)
+          const via = trace(from).map(step => location(step.call))
           if (site) via.unshift(location(loop ?? root))
           throw new ApiError(location(call), reason, hint, via.map(span =>
             new ApiError(span, "经此处触发调用").diagnostic))
         }
         if (site) {
-          site.origins.push({ kind, span: location(root), via: trace(from) })
+          site.origins.push({ kind, span: location(root), via: trace(from).map(callSite) })
           continue
         }
         const edge = { call, ...(from && { from }) }
