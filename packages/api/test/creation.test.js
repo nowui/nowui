@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { createHash } from "node:crypto"
+import { archivedReceiptCheck } from "../dist/archived-receipt.js"
 import { candidate, creationContract, receiptCandidate } from "../dist/candidate.js"
 import * as creation from "../dist/creation.js"
 import { receiptCheck, receiptWrite } from "../dist/receipt.js"
@@ -212,4 +213,53 @@ test("创建候选要求独立核对和创建存储依据，不能沿用更新�
   assert.ok(Object.isFrozen(accepted.service.capability))
   assert.ok(Object.isFrozen(accepted.command.input.child.fields[0]))
   assert.ok(Object.isFrozen(accepted.command.output.fields[0]))
+})
+
+test("跨版创建只读核对原序整批父键，交付前须再次取得同一条当前路径", async () => {
+  const { send, host, events, result, epoch } = attempt()
+  await send()
+  const next = Object.freeze({ ...installed.context, buildId: "next", candidateId: "next-candidate" })
+  const current = { ...installed, context: next }
+  const record = await host.restore()
+  const reader = {
+    context: next, signal: epoch.signal, generation: "next", current: () => true,
+    history: host.history, authorizeCheck: host.authorizeCheck,
+    approveArchive: pair => pair,
+    restore: async () => record,
+    lookupArchived: (_, ticket, prior, saved) => {
+      assert.equal(ticket.context, next)
+      assert.equal(prior.context, installed.context)
+      assert.equal(saved, record)
+      return host.lookup(prior, saved)
+    }
+  }
+  assert.throws(() => archivedReceiptCheck(installed, current, reader), /缺少跨版创建结果核对/)
+  for (const mode of ["all", "partial", "switched", "mutable", "old", "failed", "revoked"]) {
+    let first, checks = 0
+    const check = archivedReceiptCheck(installed, current, {
+      ...reader,
+      canReadArchived(pair, ticket, prior, saved, field, ids) {
+        checks++
+        assert.equal(pair.to, ticket.context)
+        assert.equal(pair.from, prior.context)
+        assert.equal(saved, record)
+        assert.equal(field, capability.parentKeyId)
+        assert.deepEqual(ids, result.keys.map(row => row.id))
+        assert.ok(Object.isFrozen(ids))
+        if (mode === "partial") return
+        if (mode === "mutable") return { ticket }
+        if (mode === "old") return Object.freeze({ ticket: prior })
+        if (checks === 1) return first = Object.freeze({ ticket })
+        if (mode === "revoked") epoch.abort()
+        if (mode === "failed") throw new Error()
+        return mode === "switched" ? Object.freeze({ ticket }) : first
+      }
+    })
+    const state = await check()
+    if (mode === "revoked") assert.equal(state, "denied")
+    else assert.deepEqual(state, mode === "all" ? { state: "committed", result } : { state: "committed" })
+    assert.equal(checks, ["partial", "mutable", "old"].includes(mode) ? 1 : 2)
+  }
+  assert.equal(events.filter(name => name === "submit").length, 1)
+  assert.equal(events.filter(name => name === "lookup").length, 7)
 })

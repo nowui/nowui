@@ -402,10 +402,10 @@ test("跨版核对仅沿已批准方向读取原登记，等待后重核两端�
   assert.deepEqual(events, ["digest", "register", "submit"])
 })
 
-test("同构建、异端、合同或服务历史不连续及创建不得装入跨版核对", () => {
+test("同构建、异端、合同或服务历史不连续及借用更新资格的创建不得装入跨版核对", () => {
   const next = Object.freeze({ ...context, buildId: "next", candidateId: "second" })
   const current = { ...installed, context: next }
-  const reject = (old, now) => assert.throws(() => archivedReceiptCheck(old, now, {}), /跨版更新合同不一致/)
+  const reject = (old, now) => assert.throws(() => archivedReceiptCheck(old, now, {}), /跨版回执合同不一致/)
   reject(installed, installed)
   reject(installed, { ...current, context: Object.freeze({ ...next, target: "app" }) })
   reject(installed, { ...current, service: { ...service, epoch: randomUUID() } })
