@@ -132,6 +132,20 @@ fn original_ticket_and_visible_cluster_only() {
 }
 
 #[test]
+fn losing_authority_during_measurement_or_hit_prevents_delivery() {
+    fn once() -> impl Fn(Origin, &Input) -> bool {
+        let fresh = std::cell::Cell::new(true);
+        move |_, _| fresh.replace(false)
+    }
+    let mut w = Window::new(1, 12);
+    let t = w.request(origin(1, 1), input(), Box::new([])).unwrap();
+    assert_eq!(w.accept(&t, HOST, &once()), Err(Error::Stale));
+    assert!(w.get(&t, &current).is_none());
+    w.accept(&t, HOST, &current).unwrap();
+    assert!(!w.hit(&t, [2., 0.], &once()));
+}
+
+#[test]
 fn invalidate_only_actual_dependencies() {
     let mut w = Window::new(2, 128);
     let a = w

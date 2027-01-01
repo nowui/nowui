@@ -260,6 +260,10 @@ impl<P: Paragraph> Window<P> {
         }
         let m = paragraph.metrics();
         let k = &slot.input;
+        // 宿主测量期间，字体、可见范围或挂载可能已失效。
+        if !current(slot.origin, k) {
+            return Err(Error::Stale);
+        }
         if m.width != k.width
             || !length(m.height)
             || m.height > k.height
@@ -315,6 +319,7 @@ impl<P: Paragraph> Window<P> {
                 && link.start <= span.start
                 && span.end <= link.end
                 && s.input.raw.get(span).is_some()
+                && current(s.origin, &s.input)
         })
     }
 
