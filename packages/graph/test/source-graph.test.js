@@ -208,7 +208,7 @@ function componentFacts() {
     name: "Control", span: at(105, 190), tagSpan: at(106, 115),
     origin: { kind: "sdk", importSpan: client.sdk.references[1].span },
     attributes: [spread, attribute, { kind: "spread", span: at(155, 164), valueSpan: at(159, 163), dynamic: true }],
-    key, children: [{ kind: "text", span: at(165, 165) }, { kind: "expression", span: at(165, 169) }],
+    key, children: [{ kind: "text", span: at(164, 165) }, { kind: "expression", span: at(165, 169) }],
   })
   return facts
 }
@@ -232,7 +232,7 @@ test("组件按原位置关联展开、覆盖、实例键和子项，共用导�
   const [first] = query(c.tagSpan).bindings
   assert.deepEqual(first.component, c)
   for (const span of [c.span, c.attributes[0].valueSpan, c.attributes[0].properties[0].span,
-    c.attributes[1].nameSpan, c.key.previous[0].valueSpan, c.key.nameSpan, c.children[1].span]) {
+    c.attributes[1].nameSpan, c.key.previous[0].valueSpan, c.key.nameSpan, ...c.children.map(child => child.span)]) {
     const { bindings } = query(span)
     assert.equal(bindings.length, 1)
     assert.equal(bindings[0], first)
@@ -264,6 +264,7 @@ test("同名源码组件按声明反查，拒绝错导入、原文值、串属�
     c => delete c.attributes[1].uncertain,
     c => delete c.key.uncertain,
     c => c.key.index = 1,
+    c => c.children[0].span.start = c.children[0].span.end,
     c => c.children[1].span = c.tagSpan,
   ]) {
     const invalid = componentFacts()

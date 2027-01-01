@@ -95,10 +95,7 @@ export function componentSite(raw: ComponentSite, origin: Origin, selected: Read
   const children = Object.freeze(raw.children.map(child => {
     next(child.span)
     check(["text", "expression", "element", "fragment"].includes(child.kind))
-    // JSX 空白文本的 getStart 可能已到末端。保留子项次序，不为零宽位置造引用。
-    const { file, start, end } = child.span
-    const empty = child.kind === "text" && Number.isSafeInteger(start) && start === end
-    return Object.freeze({ kind: child.kind, span: empty ? Object.freeze({ file, start, end }) : at(child.span) })
+    return Object.freeze({ kind: child.kind, span: at(child.span) })
   }))
   const component = Object.freeze({ name: text(raw.name), span, tagSpan, origin, attributes, children,
     ...(key && { key: Object.freeze({ ...key, ...(parts.length && { previous: Object.freeze(parts) }) }) }) })
