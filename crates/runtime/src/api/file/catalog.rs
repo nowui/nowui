@@ -10,7 +10,7 @@ use tokio_postgres::Transaction;
 const DDL: &str = include_str!("tables.sql");
 
 pub(super) struct Catalog {
-    pool: Pool,
+    pub(super) pool: Pool,
     target: Arc<Target>,
     installation: String,
 }
@@ -88,6 +88,16 @@ impl Catalog {
         })
     }
 
+    pub(super) async fn verify(&self, tx: &Transaction<'_>, local: &Local) -> Result<()> {
+        tx.batch_execute("LOCK TABLE __nowui_file,__nowui_file_ref IN ACCESS SHARE MODE")
+            .await?;
+        self.target.verify(tx.client()).await?;
+        if fingerprint(tx, &self.target, local).await? != self.installation {
+            return Err(Error::Protection);
+        }
+        Ok(())
+    }
+
     pub(super) async fn run<A: Authority, T>(
         &self,
         local: &Local,
@@ -104,12 +114,7 @@ impl Catalog {
             .read_only(!write)
             .start()
             .await?;
-        tx.batch_execute("LOCK TABLE __nowui_file,__nowui_file_ref IN ACCESS SHARE MODE")
-            .await?;
-        self.target.verify(tx.client()).await?;
-        if fingerprint(&tx, &self.target, local).await? != self.installation {
-            return Err(Error::Protection);
-        }
+        self.verify(&tx, local).await?;
         g.check()?;
         let output = work(&tx).await?;
         g.check()?;

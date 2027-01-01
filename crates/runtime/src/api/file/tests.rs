@@ -3,20 +3,20 @@ use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
 
 // 共用默认进程唯一核对槽，两个完整传输用例各自独立占用。
 static TRANSFER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-struct Root(PathBuf);
+pub(super) struct Root(PathBuf);
 impl Drop for Root {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
 }
-struct Permit;
+pub(super) struct Permit;
 impl Authority for Permit {
     type Proof = bool;
     fn allows(&self, _: Uuid, p: &bool, _: &Upload, a: Action) -> bool {
         *p && !matches!(a, Action::Read(Purpose::Preview, _))
     }
 }
-fn fixture(bytes: &[u8]) -> (Root, Transfer<Permit>) {
+pub(super) fn fixture(bytes: &[u8]) -> (Root, Transfer<Permit>) {
     let root = Root(
         std::env::temp_dir()
             .canonicalize()

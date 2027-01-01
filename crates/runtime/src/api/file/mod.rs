@@ -1,5 +1,9 @@
 //! 受信宿主专用。每个绑定使用宿主独占的本地私有目录，禁止外部写者和路径替换。
 //! 仅支持本地原子硬链接、目录同步和文件锁，调用者不能指定对象路径。
+mod batch;
+pub use batch::{
+    BatchAuthority, Change, ChangeKind, CommitPermit, ItemState, ReferenceBatch, Remaining,
+};
 mod catalog;
 mod local;
 mod store;
