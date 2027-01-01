@@ -200,7 +200,7 @@ async fn main() -> Result<(), &'static str> {
             let db = serde_json::from_str(&load(owner, true)?).map_err(|_| "所有者配置无效")?;
             (file, Some(db))
         }
-        _ => return Err("请指定样本或授权文件，仅集合版本初始化另需所有者配置"),
+        _ => return Err("请指定样本或授权文件，仅初始化可另传所有者配置，集合版本初始化必传"),
     };
     let input = load(file, false)?;
     match mode.as_str() {

@@ -205,10 +205,12 @@ impl Api {
             })
     }
 
-    async fn catalog(&self, client: &Client) -> Result<Catalog> {
+    async fn catalog(&self, client: &Client, owner_deployment: bool) -> Result<Catalog> {
         let mut names: Vec<_> = self.plan.models.iter().map(|m| m.table.as_str()).collect();
         if self.collection_version.is_some() {
             names.extend([collection::TABLE, "__nowui_build"]);
+        } else if owner_deployment {
+            names.push("__nowui_build");
         }
         let rows = client
             .query(include_str!("catalog.sql"), &[&names, &self.target.user])
@@ -232,13 +234,17 @@ impl Api {
     pub(super) async fn record_deployment(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
+        independent_owner: bool,
     ) -> Result<()> {
-        let target = if self.collection_version.is_some() {
+        let target = if independent_owner {
             self.target.observed()?.to_owned()
         } else {
             self.target.verify(tx.client()).await?
         };
-        let catalog = self.catalog(tx.client()).await?;
+        let catalog = self.catalog(tx.client(), independent_owner).await?;
+        if independent_owner && self.collection_version.is_none() {
+            self.check_build_reader(tx.client()).await?;
+        }
         if let Some(scope) = &self.collection_version {
             let version = catalog.get(collection::TABLE).ok_or(Error::Protection)?;
             if !scope.evidence(version, version, true).new_writes_protected
@@ -247,7 +253,7 @@ impl Api {
                 return Err(Error::Protection);
             }
         }
-        if catalog.len() != self.plan.models.len() + usize::from(self.collection_version.is_some())
+        if catalog.len() != self.plan.models.len() + usize::from(independent_owner)
             || self.plan.models.iter().any(|model| {
                 let Some(t) = catalog.get(&model.table) else {
                     return true;
@@ -274,6 +280,30 @@ impl Api {
             ],
         )
         .await?;
+        Ok(())
+    }
+
+    // 普通独立所有者部署只允许执行者读基线，表级和列级的额外写权限都须阻断。
+    async fn check_build_reader(&self, client: &Client) -> Result<()> {
+        let valid: bool = client
+            .query_one(
+                "SELECT c.relowner = n.nspowner AND c.relkind = 'r' AND c.relpersistence = 'p'
+                AND NOT (c.relispartition OR c.relhassubclass OR c.relrowsecurity
+                         OR c.relhasrules OR c.relhastriggers)
+                AND NOT pg_has_role($1::name, c.relowner, 'MEMBER')
+                AND NOT has_schema_privilege($1::name,n.oid,'CREATE')
+                AND has_table_privilege($1::name,c.oid,'SELECT')
+                AND NOT has_table_privilege($1::name,c.oid,'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
+                AND NOT has_any_column_privilege($1::name,c.oid,'INSERT,UPDATE,REFERENCES')
+             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+             WHERE n.nspname=current_schema() AND c.relname='__nowui_build'",
+                &[&self.target.user],
+            )
+            .await?
+            .try_get(0)?;
+        if !valid {
+            return Err(Error::Protection);
+        }
         Ok(())
     }
 
@@ -353,7 +383,15 @@ impl Api {
         {
             return Err(Error::Protection);
         }
-        let actual = self.catalog(client).await?;
+        let owner_deployment =
+            self.collection_version.is_none() && expected.get("__nowui_build").is_some();
+        let actual = self.catalog(client, owner_deployment).await?;
+        if owner_deployment {
+            self.check_build_reader(client).await?;
+            if actual.get("__nowui_build") != expected.get("__nowui_build") {
+                return Err(Error::Protection);
+            }
+        }
         let mut models = Vec::new();
         let mut trigger_revisions = BTreeMap::new();
         let mut changed = BTreeSet::new();

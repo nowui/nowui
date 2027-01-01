@@ -195,17 +195,12 @@ impl Api {
             .iter()
             .map(|m| quote_identifier(&m.table))
             .collect();
-        tables.push("__nowui_build".into());
-        if self.collection_version.is_some() {
-            tables.push(super::collection::TABLE.into());
-        }
-        tables.sort();
-        let lock = format!(
-            "BEGIN; LOCK TABLE {} IN SHARE UPDATE EXCLUSIVE MODE;
-            SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;
-            SET LOCAL idle_in_transaction_session_timeout = '15s'",
-            tables.join(", ")
-        );
+        let collection = self.collection_version.is_some();
+        let read_only_build = !collection && guard.shared().query_one(
+            "SELECT NOT has_table_privilege('__nowui_build','UPDATE, DELETE, TRUNCATE, MAINTAIN')",
+            &[],
+        ).await?.try_get(0)?;
+        let lock = guard_sql(&mut tables, collection, read_only_build);
         guard.client().batch_execute(&lock).await?;
         let report = self.inspect(guard.client(), previous.as_ref()).await?;
         if self.target.changed() || !guard.is_open() {
@@ -262,9 +257,43 @@ impl Api {
     }
 }
 
+// 独立所有者的部署表只授予 SELECT。ACCESS SHARE 与迁移的 ACCESS EXCLUSIVE 互斥。
+// 业务表、原有自建表和集合版本部署继续持原锁。
+fn guard_sql(tables: &mut Vec<String>, collection: bool, read_only_build: bool) -> String {
+    let mut sql = String::from("BEGIN; ");
+    if read_only_build && !collection {
+        sql.push_str("LOCK TABLE ONLY __nowui_build IN ACCESS SHARE MODE; ");
+    } else {
+        tables.push(quote_identifier("__nowui_build"));
+    }
+    if collection {
+        tables.push(quote_identifier(super::collection::TABLE));
+    }
+    tables.sort();
+    sql.push_str(&format!(
+        "LOCK TABLE {} IN SHARE UPDATE EXCLUSIVE MODE;
+         SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;
+         SET LOCAL idle_in_transaction_session_timeout = '15s'",
+        tables.join(", ")
+    ));
+    sql
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_read_only_deployment_uses_the_weaker_lock() {
+        for (collection, read_only) in [(false, false), (false, true), (true, false)] {
+            let mut tables = vec![quote_identifier("t")];
+            let sql = guard_sql(&mut tables, collection, read_only);
+            assert_eq!(sql.matches("__nowui_build").count(), 1);
+            assert_eq!(sql.contains("IN ACCESS SHARE MODE"), read_only);
+            assert_eq!(sql.contains(super::super::collection::TABLE), collection);
+            assert!(sql.contains(r#""t" IN SHARE UPDATE EXCLUSIVE MODE"#));
+        }
+    }
 
     #[test]
     fn timed_out_confirmation_counts_once_separately_from_business_calls() {
