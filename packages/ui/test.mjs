@@ -45,19 +45,25 @@ test("仅用交付声明推导本端页面、导航及 TSX", () => {
   const other = current === "web" ? "app" : "web"
   const dir = mkdtempDisposableSync(join(tmpdir(), "ui-types-"))
   try {
-    for (const target of [current, other]) {
+    function install(target) {
       const path = join(dir.path, "node_modules/@nowui", target)
       mkdirSync(path, { recursive: true })
       copyFileSync(`../${target}/package.json`, join(path, "package.json"))
       cpSync(`../${target}/dist`, join(path, "dist"), { recursive: true })
     }
+    function check(source) {
+      writeFileSync(join(dir.path, "check.tsx"), source)
+      execFileSync(process.execPath, [tsc, "-p", dir.path], { stdio: "inherit" })
+    }
+    install(current)
+    install(other)
     const sdk = `@nowui/${current}`
     writeFileSync(join(dir.path, "tsconfig.json"), JSON.stringify({ compilerOptions: {
       target: "ES2024", lib: ["ES2024"], types: [], module: "ESNext", moduleResolution: "Bundler",
       strict: true, noEmit: true, exactOptionalPropertyTypes: true, noUncheckedIndexedAccess: true,
       jsx: "preserve", jsxImportSource: sdk
     }}))
-    writeFileSync(join(dir.path, "check.tsx"), `
+    check(`
 import { application, page, navigate, useState, Page, Text, Button, type Element, t, type Message } from "${sdk}"
 import { RadioGroup, CheckboxGroup, Dialog } from "${sdk}"
 import { Icon, Image, Input, Switch, Form, FormItem, List, type Resource } from "${sdk}"
@@ -424,7 +430,27 @@ declare const foreign: ForeignElement
 // @ts-expect-error 经变量传入也须拒绝
 const mixed = <Page>{foreign}</Page>
 `)
-    execFileSync(process.execPath, [tsc, "-p", dir.path], { stdio: "inherit" })
+    // 原页面无需 Core。只有选用时间控件时，才由应用提供同一份值类型。
+    install("core")
+    check(`
+import { useState } from "${sdk}"
+import { DatePicker, TimePicker } from "${sdk}/time"
+import type { DateOnly, TimeOnly } from "@nowui/core"
+// @ts-expect-error 根入口不转导时间控件
+import { DatePicker as RootPicker } from "${sdk}"
+declare const day: DateOnly, time: TimeOnly
+const [date, setDate] = useState(day)
+const dateField = <DatePicker value={date} onChange={setDate} />
+const timeField = <TimePicker value={time} onChange={next => next.compare(time)} />
+// @ts-expect-error 日期不能交给时间控件
+const wrongDomain = <TimePicker value={day} onChange={() => {}} />
+// @ts-expect-error 时间变更不能写入日期
+const wrongSetter = <TimePicker value={time} onChange={setDate} />
+// @ts-expect-error 显示字符串不能充当原值
+const formatted = <DatePicker value={day.toString()} onChange={setDate} />
+// @ts-expect-error 受控值与变更回调要成对
+const unbound = <DatePicker value={date} />
+`)
   } finally {
     dir.remove()
   }

@@ -9,7 +9,7 @@ function digest(path) {
 }
 
 function buildSdk() {
-  for (const file of ["index.d.ts", "jsx-runtime.d.ts"]) {
+  for (const file of ["index.d.ts", "jsx-runtime.d.ts", "time.d.ts"]) {
     copyFileSync(new URL(`./types/${file}`, import.meta.url), `dist/${file}`)
   }
   const local = name === "@nowui/web" ? ["table.d.ts", "tree.d.ts"] : ["index-list.d.ts"]
