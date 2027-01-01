@@ -1,5 +1,7 @@
 //! 生成静态根页或带一个参数的两页导航。路径只取自生成器固定部分与已核单段，不读取工程文件或运行工程脚本。
+mod map;
 mod navigation;
+pub use map::Project;
 
 use crate::client::CheckedPlan;
 use nowui_ir::{
@@ -19,6 +21,7 @@ pub enum Target {
 pub struct File {
     pub path: String,
     pub contents: String,
+    sites: Vec<map::Site>,
 }
 
 #[derive(Debug)]
@@ -33,7 +36,7 @@ pub fn generate<'a>(
     plan: &'a CheckedPlan,
     target: Target,
     palette_json: &[u8],
-) -> Result<Vec<File>, Error<'a>> {
+) -> Result<Project, Error<'a>> {
     let (origin, route, site, content, destination) = match (plan.plan(), target) {
         (
             Plan::WebDocument {
@@ -50,7 +53,7 @@ pub fn generate<'a>(
             &document.body,
             destination
                 .as_ref()
-                .map(|d| (&d.address, &d.page.path_span)),
+                .map(|d| (d.address.as_str(), &d.page, &d.body)),
         ),
         (
             Plan::AppNavigation {
@@ -65,7 +68,9 @@ pub fn generate<'a>(
             &root.route,
             &root.page,
             &root.content,
-            push_target.as_ref().map(|d| (&d.route, &d.page.path_span)),
+            push_target
+                .as_ref()
+                .map(|d| (d.route.as_str(), &d.page, &d.content)),
         ),
         (Plan::WebDocument { origin, .. } | Plan::AppNavigation { origin, .. }, _) => {
             return Err(Error {
@@ -94,7 +99,7 @@ pub fn generate<'a>(
         .button
         .as_deref()
         .zip(destination)
-        .map(|(b, (path, span))| navigation::Action::from_button(b, path, span))
+        .map(|(b, (path, site, body))| navigation::Action::from_button(b, path, site, body))
         .transpose()?;
     if button.is_none() && (content.texts.is_empty() || content.reference.is_some()) {
         return Err(Error {
@@ -114,64 +119,58 @@ pub fn generate<'a>(
         reason: "主题算法或派生色与本次构建不符",
     })?;
     let mut files = Vec::new();
-    let mut put = |path: &str, contents: String| {
-        files.push(File {
-            path: path.into(),
-            contents,
-        })
-    };
     match target {
         Target::Browser => {
-            put(
+            files.push(File::new(
                 "app/layout.jsx",
                 r#"import "./base.css"
-export default function Root({children}){return <html><body>{children}</body></html>}"#
-                    .into(),
-            );
-            put("app/base.css", css);
+export default function Root({children}){return <html><body>{children}</body></html>}"#,
+            ));
+            files.push(File::new("app/base.css", css));
             if let Some(button) = button {
-                navigation::browser(button, &mut put);
-                return Ok(files);
+                navigation::browser(button, &mut files);
+                return Ok(Project::new(plan, files));
             }
-            let leaves: String = content
-                .texts
-                .iter()
-                .map(|t| format!(r#"<span className="leaf">{{{}}}</span>"#, quoted(&t.value)))
-                .collect();
-            put(
+            let mut page = File::new(
                 "app/page.jsx",
-                format!(
-                    r#"export default function Home(){{return <main className="root">{leaves}</main>}}"#
-                ),
+                r#"export default function Home(){return <main className="root">"#,
             );
+            for t in &content.texts {
+                page.contents.push_str(r#"<span className="leaf">{"#);
+                page.mark("text", &t.value_span, &quoted(&t.value));
+                page.contents.push_str("}</span>");
+            }
+            page.contents.push_str("</main>}");
+            files.push(page);
         }
         Target::WeChat => {
-            put("app.js", "App({})".into());
+            files.push(File::new("app.js", "App({})"));
+            files.push(File::new("app.wxss", css));
             if let Some(button) = button {
-                put("app.wxss", css);
-                navigation::wechat(button, &mut put);
-                return Ok(files);
+                navigation::wechat(button, &mut files);
+                return Ok(Project::new(plan, files));
             }
-            put("app.json", r#"{"pages":["pages/home/index"]}"#.into());
-            put("app.wxss", css);
-            let mut leaves = String::new();
-            let mut data = String::new();
-            for (i, text) in content.texts.iter().enumerate() {
-                leaves.push_str(&format!(r#"<text class="leaf">{{{{v{i}}}}}</text>"#));
-                if i != 0 {
-                    data.push(',');
+            files.push(File::new("app.json", r#"{"pages":["pages/home/index"]}"#));
+            let mut wxml = File::new("pages/home/index.wxml", r#"<view class="root">"#);
+            let mut js = File::new("pages/home/index.js", "Page({data:{");
+            for (i, t) in content.texts.iter().enumerate() {
+                let name = format!("v{i}");
+                wxml.contents.push_str(r#"<text class="leaf">{{"#);
+                wxml.mark("text", &t.value_span, &name);
+                wxml.contents.push_str("}}</text>");
+                if i > 0 {
+                    js.contents.push(',');
                 }
-                data.push_str(&format!("v{i}:{}", quoted(&text.value)));
+                js.contents.push_str(&name);
+                js.contents.push(':');
+                js.mark("text", &t.value_span, &quoted(&t.value));
             }
-            put(
-                "pages/home/index.wxml",
-                format!(r#"<view class="root">{leaves}</view>"#),
-            );
-            put("pages/home/index.js", format!("Page({{data:{{{data}}}}})"));
-            put("pages/home/index.json", "{}".into());
+            wxml.contents.push_str("</view>");
+            js.contents.push_str("}})");
+            files.extend([wxml, js, File::new("pages/home/index.json", "{}")]);
         }
     }
-    Ok(files)
+    Ok(Project::new(plan, files))
 }
 
 // 正文仅进入 JS 字符串值，不作为 JSX 或 WXML 片段解释。
