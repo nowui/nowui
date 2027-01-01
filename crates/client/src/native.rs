@@ -1,20 +1,28 @@
 //! 首批静态页块。引用编号由同一份已验证清单分配，0 保留。
 //! 调用前必须核对端别、原构建、实际字节摘要及映射。本层不执行动作或创建实例。
 mod codec;
+mod manifest;
 pub use codec::{encode, verify};
+pub use manifest::{Admitted, Installation, Manifest, PageEntry, admit};
+use serde::{Deserialize, Serialize};
 
 pub const VERSION: u16 = 1;
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Target {
+    #[serde(rename = "macOS")]
     MacOs,
     Windows,
     Linux,
+    #[serde(rename = "iOS")]
     Ios,
     Android,
+    #[serde(rename = "harmonyOS")]
     HarmonyOs,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Capabilities {
     pub content: bool,
     pub text: bool,
@@ -29,6 +37,31 @@ pub struct Page {
     pub page: u32,
     pub content: u32,
     pub body: Body,
+}
+
+/// 只在打开指定页面时生成。正文借用已核原件，重复文本共享同一段字节。
+pub enum View<'a> {
+    Texts(Vec<Label<'a>>),
+    Button {
+        label: Label<'a>,
+        disabled: bool,
+        loading: bool,
+        navigation: u32,
+        target: u32,
+        argument: u32,
+        name: &'a str,
+        value: &'a str,
+    },
+    Parameter {
+        reference: u32,
+        parameter: u32,
+        name: &'a str,
+    },
+}
+
+pub struct Label<'a> {
+    pub reference: u32,
+    pub value: &'a str,
 }
 #[derive(Debug)]
 pub enum Body {
@@ -101,6 +134,9 @@ pub const MAX: Limits = Limits {
 };
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reason {
+    Manifest,
+    Installation,
+    Digest,
     Version,
     Target,
     Size,
@@ -120,6 +156,7 @@ pub struct Failure {
 }
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Verified {
+    pub required: Capabilities,
     pub pages: usize,
     pub bytes: usize,
     pub nodes: usize,

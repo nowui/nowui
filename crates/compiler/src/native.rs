@@ -257,3 +257,39 @@ fn lower_button<'a>(
         argument_value: nav.parameter.value.clone(),
     }
 }
+
+impl Bundle<'_> {
+    /// 从同一批页块得出实际所需能力。安装时仍须以目标 Host 的真实能力重核。
+    pub fn manifest(&self) -> Result<Vec<u8>, Failure> {
+        let supported = codec::Host {
+            target: self.target,
+            capabilities: codec::Capabilities {
+                content: true,
+                text: true,
+                button: true,
+                disabled: true,
+                loading: true,
+                navigate: true,
+                parameter: true,
+            },
+            limits: codec::MAX,
+        };
+        let blocks = self.pages.iter().map(Page::block).collect::<Vec<_>>();
+        let stats = codec::verify(&supported, self.target, &blocks)?;
+        codec::Manifest {
+            version: codec::VERSION,
+            target: self.target,
+            build_id: self.build_id.to_owned(),
+            sdk_abi: self.origin.sdk.abi.clone(),
+            theme: self.origin.theme.digest.clone(),
+            entry: self.pages[0].references[0],
+            required: stats.required,
+            pages: self
+                .pages
+                .iter()
+                .map(|p| codec::PageEntry::new(p.route, p.block()))
+                .collect(),
+        }
+        .encode()
+    }
+}

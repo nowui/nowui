@@ -152,7 +152,7 @@ struct Reader<'a> {
     input: &'a [u8],
     refs: &'a [u32],
     page: usize,
-    reference: Option<u32>,
+    reference: u32,
     strings: Vec<&'a str>,
     used: usize,
 }
@@ -161,7 +161,7 @@ impl<'a> Reader<'a> {
         Failure {
             reason,
             page: self.page,
-            reference: self.reference,
+            reference: Some(self.reference),
         }
     }
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
@@ -235,7 +235,7 @@ impl<'a> Reader<'a> {
             .refs
             .split_first()
             .ok_or_else(|| self.fail(E::Reference))?;
-        self.reference = Some(expected);
+        self.reference = expected;
         let tag = self.byte()?;
         if self.id()? != expected {
             return Err(self.fail(E::Reference));
@@ -243,14 +243,15 @@ impl<'a> Reader<'a> {
         self.refs = tail;
         Ok(tag)
     }
-    fn expect(&mut self, tag: u8, allowed: bool) -> Result<()> {
+    fn expect(&mut self, tag: u8) -> Result<()> {
         if self.op()? != tag {
             return Err(self.fail(E::Instruction));
         }
-        self.require(allowed)
+        Ok(())
     }
-    fn require(&self, allowed: bool) -> Result<()> {
-        if allowed {
+    fn require(&self, used: &mut bool, available: bool) -> Result<()> {
+        *used = true;
+        if available {
             Ok(())
         } else {
             Err(self.fail(E::Capability))
@@ -261,27 +262,47 @@ impl<'a> Reader<'a> {
         host: &Host,
         next: Option<u32>,
         parameter: Option<&str>,
+        required: &mut Capabilities,
+        view: Option<&mut Option<View<'a>>>,
     ) -> Result<(Option<&'a str>, usize)> {
         let cap = host.capabilities;
-        self.expect(PAGE, true)?;
-        self.expect(CONTENT, cap.content)?;
+        self.expect(PAGE)?;
+        self.expect(CONTENT)?;
+        self.require(&mut required.content, cap.content)?;
         let n = self.count()?;
         if n == 0 || n > self.refs.len() {
             return Err(self.fail(E::Instruction));
         }
         let (name, depth) = match self.op()? {
             TEXT if next.is_none() && parameter.is_none() => {
-                self.require(cap.text)?;
-                self.string(false)?;
-                for _ in 1..n {
-                    self.expect(TEXT, cap.text)?;
-                    self.string(false)?;
+                self.require(&mut required.text, cap.text)?;
+                let mut labels = Vec::new();
+                if view.is_some() {
+                    labels
+                        .try_reserve_exact(n)
+                        .map_err(|_| self.fail(E::Budget))?;
+                }
+                for i in 0..n {
+                    if i != 0 {
+                        self.expect(TEXT)?;
+                    }
+                    let value = self.string(false)?;
+                    if view.is_some() {
+                        labels.push(Label {
+                            reference: self.reference,
+                            value,
+                        });
+                    }
+                }
+                if let Some(out) = view {
+                    *out = Some(View::Texts(labels));
                 }
                 (None, 2)
             }
             BUTTON if n == 1 && next.is_some() && parameter.is_none() => {
-                self.require(cap.button)?;
-                self.string(false)?;
+                self.require(&mut required.button, cap.button)?;
+                let reference = self.reference;
+                let title = self.string(false)?;
                 let options = self.count()?;
                 if options > self.refs.len() {
                     return Err(self.fail(E::Budget));
@@ -290,11 +311,11 @@ impl<'a> Reader<'a> {
                 for _ in 0..options {
                     let index = match self.op()? {
                         DISABLED => {
-                            self.require(cap.disabled)?;
+                            self.require(&mut required.disabled, cap.disabled)?;
                             0
                         }
                         LOADING => {
-                            self.require(cap.loading)?;
+                            self.require(&mut required.loading, cap.loading)?;
                             1
                         }
                         _ => return Err(self.fail(E::Instruction)),
@@ -304,20 +325,49 @@ impl<'a> Reader<'a> {
                 if [self.flag()?, self.flag()?] != flags {
                     return Err(self.fail(E::Options));
                 }
-                self.expect(NAVIGATE, cap.navigate)?;
-                if Some(self.id()?) != next {
+                self.expect(NAVIGATE)?;
+                self.require(&mut required.navigate, cap.navigate)?;
+                let navigation = self.reference;
+                let target = self.id()?;
+                if Some(target) != next {
                     return Err(self.fail(E::Navigation));
                 }
-                self.expect(ARGUMENT, cap.parameter)?;
+                self.expect(ARGUMENT)?;
+                self.require(&mut required.parameter, cap.parameter)?;
                 let name = self.string(false)?;
-                self.string(true)?;
+                let value = self.string(true)?;
+                if let Some(out) = view {
+                    *out = Some(View::Button {
+                        label: Label {
+                            reference,
+                            value: title,
+                        },
+                        disabled: flags[0],
+                        loading: flags[1],
+                        navigation,
+                        target,
+                        argument: self.reference,
+                        name,
+                        value,
+                    });
+                }
                 (Some(name), 4)
             }
             READ if n == 1 && parameter.is_some() && next.is_none() => {
-                self.require(cap.text)?;
-                self.expect(PARAMETER, cap.parameter)?;
-                if Some(self.string(false)?) != parameter {
+                self.require(&mut required.text, cap.text)?;
+                let reference = self.reference;
+                self.expect(PARAMETER)?;
+                self.require(&mut required.parameter, cap.parameter)?;
+                let name = self.string(false)?;
+                if Some(name) != parameter {
                     return Err(self.fail(E::Navigation));
+                }
+                if let Some(out) = view {
+                    *out = Some(View::Parameter {
+                        reference,
+                        parameter: self.reference,
+                        name,
+                    });
                 }
                 (None, 3)
             }
@@ -338,6 +388,15 @@ impl<'a> Reader<'a> {
 
 /// 入口为一页正文，或按钮和唯一目标两页。首屏通过仍不得提前激活。
 pub fn verify(host: &Host, target: Target, blocks: &[Block<'_>]) -> Result<Verified> {
+    inspect(host, target, blocks, None).map(|(stats, _)| stats)
+}
+
+pub(super) fn inspect<'a>(
+    host: &Host,
+    target: Target,
+    blocks: &[Block<'a>],
+    open: Option<usize>,
+) -> Result<(Verified, Option<View<'a>>)> {
     let fail = |reason| Failure {
         reason,
         page: 0,
@@ -386,21 +445,28 @@ pub fn verify(host: &Host, target: Target, blocks: &[Block<'_>]) -> Result<Verif
         stats.bytes += block.bytes.len();
     }
     let mut parameter = None;
+    let mut view = None;
     for (i, block) in blocks.iter().enumerate() {
         let mut r = Reader {
             input: block.bytes,
             refs: block.references,
             page: i,
-            reference: block.references.first().copied(),
+            reference: block.references[0],
             strings: Vec::new(),
             used: 0,
         };
         stats.scratch_bytes = stats.scratch_bytes.max(r.table(b)?);
         let next = blocks.get(i + 1).map(|p| p.references[0]);
-        let (arg, depth) = r.body(host, next, parameter)?;
+        let (arg, depth) = r.body(
+            host,
+            next,
+            parameter,
+            &mut stats.required,
+            (open == Some(i)).then_some(&mut view),
+        )?;
         parameter = arg;
         stats.pages += 1;
         stats.depth = stats.depth.max(depth);
     }
-    Ok(stats)
+    Ok((stats, view))
 }

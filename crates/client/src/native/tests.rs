@@ -278,3 +278,101 @@ fn repeated_strings_retain_text_order_and_distinct_references() {
         assert_eq!(valid(&bad).unwrap_err().reason, Reason::Reference);
     }
 }
+
+#[test]
+fn only_the_approved_version_can_open_a_page() {
+    use sha2::{Digest, Sha256};
+
+    let first = encode(&page()).unwrap();
+    let second = target("v");
+    let pages = [first.as_slice(), second.as_slice()];
+    let h = host();
+    let id = "a".repeat(64);
+    let mut manifest = Manifest {
+        version: VERSION,
+        target: h.target,
+        build_id: id.clone(),
+        sdk_abi: id.clone(),
+        theme: id.clone(),
+        entry: 1,
+        required: h.capabilities,
+        pages: vec![
+            PageEntry::new(
+                "/",
+                Block {
+                    bytes: &first,
+                    references: HOME,
+                },
+            ),
+            PageEntry::new(
+                "/b",
+                Block {
+                    bytes: &second,
+                    references: TARGET,
+                },
+            ),
+        ],
+    };
+    let raw = manifest.encode().unwrap();
+    let installation = Installation {
+        generation: 1.try_into().unwrap(),
+        manifest_sha256: Sha256::digest(&raw).into(),
+        build_id: &id,
+        sdk_abi: &id,
+        theme: &id,
+        host: &h,
+    };
+    let active = admit(&installation, &raw, &pages).unwrap();
+    let View::Button {
+        target,
+        disabled,
+        loading,
+        value,
+        ..
+    } = active.open(&installation, 1).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((target, disabled, loading, value), (9, false, true, ""));
+    let changed = Installation {
+        generation: 2.try_into().unwrap(),
+        ..installation
+    };
+    assert!(active.open(&changed, target).is_err());
+    let mut damaged = second.clone();
+    let pos = damaged.len() - 12;
+    damaged[pos] = 255;
+    let bad = [first.as_slice(), damaged.as_slice()];
+    assert_eq!(
+        admit(&installation, &raw, &bad).err().unwrap().reason,
+        Reason::Digest
+    );
+    manifest.pages[1] = PageEntry::new(
+        "/b",
+        Block {
+            bytes: &damaged,
+            references: TARGET,
+        },
+    );
+    let replacement = manifest.encode().unwrap();
+    let candidate = Installation {
+        manifest_sha256: Sha256::digest(&replacement).into(),
+        ..changed
+    };
+    assert_eq!(
+        admit(&candidate, &replacement, &bad).err().unwrap(),
+        Failure {
+            page: 1,
+            reference: Some(11),
+            reason: Reason::Instruction
+        }
+    );
+    assert!(matches!(
+        active.open(&installation, target),
+        Ok(View::Parameter {
+            reference: 11,
+            name: "v",
+            ..
+        })
+    ));
+}
