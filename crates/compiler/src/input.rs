@@ -415,7 +415,7 @@ pub struct OrderBy {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Command {
     pub model: String,
     pub items: String,
@@ -425,6 +425,7 @@ pub struct Command {
     pub span: SourceSpan,
     #[serde(deserialize_with = "Option::deserialize")]
     pub recovery: Option<Recovery>,
+    pub recovery_span: Option<SourceSpan>,
     pub result: Option<Box<ReadBack>>,
 }
 
@@ -499,6 +500,7 @@ pub struct Create {
     pub foreign_key: nowui_ir::FieldRef,
     pub result: CommandOutput,
     pub recovery: Recovery,
+    pub recovery_span: SourceSpan,
     pub sites: nowui_ir::CreateSites,
 }
 

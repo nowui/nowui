@@ -139,7 +139,8 @@ export function create(reader: Reader, input: ts.Identifier, body: ts.Block, res
     execute: parents.parent.execute,
     action: {
       kind: "create", parent: parents.parent, path: parents.path, child, foreignKey,
-      result: { response: output, name, returnSpan: location(value) }, recovery: "receipt",
+      result: { response: output, name, returnSpan: location(value) },
+      recovery: "receipt", recoverySpan: location(recovery),
       sites: { flatten: children.flatten, parentKey: children.parentKey, childGuard },
     },
   }

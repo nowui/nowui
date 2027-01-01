@@ -164,6 +164,7 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, create: &input::Create)
         foreign_key: link.clone(),
         result,
         recovery: create.recovery,
+        recovery_span: create.recovery_span.clone(),
         sites: create.sites.clone(),
     })
 }
