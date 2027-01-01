@@ -49,7 +49,7 @@ async function collection(project: Project, items: ts.Expression, states: Readon
         input, "列表需要本端 useState 声明的显式行类型")
       const array = call.arguments[0]
       check(array && ts.isArrayLiteralExpression(array), array ?? call, "列表状态须用直接数组初始化")
-      return { source: decl.name, array, aliases }
+      return { source: decl.name, array, aliases, state: call }
     }
     check(decl && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) &&
       ts.isVariableDeclarationList(decl.parent) && decl.parent.flags & ts.NodeFlags.Const &&
@@ -104,9 +104,11 @@ async function keySites(project: Project, array: ts.ArrayLiteralExpression, key:
 export async function checkLists(project: Project, elements: readonly Element[], states: ReadonlySet<ts.CallExpression>) {
   const { checker } = project
   const lists: ListSite[] = []
+  const bindings = new Map<ts.Node, ts.CallExpression>()
   for (const element of elements) {
     const { items, key, fn, parameter } = listInput(element)
-    const { source, array, aliases } = await collection(project, items, states)
+    const { source, array, aliases, state } = await collection(project, items, states)
+    if (state) bindings.set(element, state)
     const type = await checker.getTypeAtLocation(source)
     check(await checker.isArrayType(type), items, "列表需要可核实的数组类型")
     const row = await checker.getIndexTypeOfType(type, IndexKind.Number)
@@ -138,5 +140,5 @@ export async function checkLists(project: Project, elements: readonly Element[],
       ...(aliases?.length && { aliases }), rowKey: key.text, keySpan: location(key), declarations,
       callbackSpan: location(fn), rowSpan: location(parameter) })
   }
-  return lists
+  return { lists, bindings }
 }

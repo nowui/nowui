@@ -1,5 +1,5 @@
 export type {
-  ClientFacts, ComponentProperty, ComponentSite, ComponentSpread, FormSite, ListSite, NavigationSite, PageSite,
+  ClientFacts, ComponentProperty, ComponentSite, ComponentSpread, FormSite, ListSite, ListUpdateSite, NavigationSite, PageSite,
   LocalizationFacts, RequestSite, ResourceFacts, StateSite,
   ConsumerCall, ConsumerFacts, Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan,
 } from "./facts.js"
