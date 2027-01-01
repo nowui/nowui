@@ -13,6 +13,10 @@ impl<A: LoginAuthority> PasswordLogin<A> {
         owner: Database,
     ) -> Result<Self> {
         let auth = BoundAuthentication::bind(plan, scope, authority).map_err(|_| Error::Plan)?;
+        auth.approval
+            .roots
+            .operation(Intent::LoginWithPassword)
+            .ok_or(Error::Plan)?;
         if policy.failures == 0
             || policy.failures > policy.attempts
             || seeds.is_empty()

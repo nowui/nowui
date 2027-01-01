@@ -4,7 +4,8 @@ use super::{Error, Result};
 use crate::security::{
     self,
     authentication::{
-        Authority, BoundAuthentication, VerifiedRequest, password::Identity, session::Session,
+        Authority, BoundAuthentication, Intent, VerifiedRequest, password::Identity,
+        session::Session,
     },
 };
 use deadpool_postgres::Transaction;
@@ -53,6 +54,15 @@ pub trait SessionAuthority: Authority {
 pub(super) enum Issuer {
     Password,
     Sms,
+}
+
+impl Issuer {
+    pub(super) fn intent(self) -> Intent {
+        match self {
+            Self::Password => Intent::LoginWithPassword,
+            Self::Sms => Intent::LoginWithSms,
+        }
+    }
 }
 
 pub(super) struct Request<'a, A> {
@@ -133,13 +143,8 @@ impl<'a, A: SessionAuthority> Request<'a, A> {
     }
 
     fn source(&self) -> Result<()> {
-        let roots = self.auth.approval.roots;
-        let op = match self.issuer {
-            Issuer::Password => roots.password,
-            Issuer::Sms => roots.sms,
-        };
         self.auth
-            .validate_source(op, &self.proof.source)
+            .validate_source(self.issuer.intent(), &self.proof.source)
             .map_err(|_| Error::Forbidden)
     }
 

@@ -1,7 +1,7 @@
 //! 单进程受信宿主的一次设备代次。受理、裁决、续期与退出均须独占同一份状态。
 //! 口令计算单独执行，不持有设备、账号或数据库锁。这里不产生可对外使用的令牌。
 use super::{
-    Authority, BoundAuthentication, Error, Result, Scope, VerifiedRequest,
+    Authority, BoundAuthentication, Error, Intent, Result, Scope, VerifiedRequest,
     password::{Credential, Identity, Passwords, Verified},
 };
 use std::{
@@ -171,7 +171,7 @@ impl<A: LoginAuthority> BoundAuthentication<A> {
         purpose: Purpose,
     ) -> Result<(VerifiedRequest, Binding)> {
         let (proof, b) = self.authority.verify_login(request, purpose)?;
-        self.validate(self.approval.roots.password, &proof)?;
+        self.validate(Intent::LoginWithPassword, &proof)?;
         if [
             b.device_generation,
             b.attempt,
@@ -190,6 +190,10 @@ impl<A: LoginAuthority> BoundAuthentication<A> {
 
 impl<A: LoginAuthority> Logins<A> {
     pub fn new(auth: BoundAuthentication<A>, device: Uuid, capacity: u16) -> Result<Self> {
+        auth.approval
+            .roots
+            .operation(Intent::LoginWithPassword)
+            .ok_or(Error::Rejected)?;
         if device.is_nil() || capacity == 0 {
             return Err(Error::InvalidInput);
         }

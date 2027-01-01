@@ -11,7 +11,7 @@ use crate::security::authentication::session::Session;
 use crate::security::{
     self,
     authentication::{
-        BoundAuthentication, Scope, VerifiedRequest,
+        BoundAuthentication, Intent, Scope, VerifiedRequest,
         password::{Credential, Passwords, RecordVersion, storage},
         session::{self, Binding, LoginAuthority, Outcome, Purpose},
     },
@@ -139,7 +139,7 @@ impl<A: LoginAuthority> PasswordLogin<A> {
         v: Option<RecordVersion>,
     ) -> Result<()> {
         self.auth
-            .validate(self.auth.approval.roots.password, proof)
+            .validate(Intent::LoginWithPassword, proof)
             .map_err(denied)?;
         if v.is_some_and(|v| !self.auth.authority.current_binding(b, v.identity)) {
             return Err(Error::Forbidden);
@@ -394,7 +394,7 @@ impl<A: LoginAuthority> PasswordLogin<A> {
         tx.commit().await?;
         lease.release();
         self.auth
-            .validate(self.auth.approval.roots.password, &proof)
+            .validate(Intent::LoginWithPassword, &proof)
             .map_err(denied)?;
         Ok(result)
     }
