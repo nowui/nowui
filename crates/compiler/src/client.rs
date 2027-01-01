@@ -266,8 +266,32 @@ pub(crate) fn compile_frontend<B: AsRef<[u8]>>(
     show: Option<ShowProjection<'_>>,
     extract: impl FnOnce(Option<&Candidate<'_>>) -> Result<B, Failure>,
 ) -> Result<CheckedPlan, Failure> {
+    prepare_frontend::<_, ()>(show, extract, None).map(|(plan, _)| plan)
+}
+
+/// 只在原批准和安装代次的复核回调内构造。持有计划本身不能再次接线。
+pub(crate) struct CurrentShow<'a> {
+    pub plan: &'a CheckedPlan,
+    generation: &'a str,
+}
+
+impl CurrentShow<'_> {
+    pub fn generation(&self) -> &str {
+        self.generation
+    }
+}
+
+/// 同次编译及宿主接线共享批准和安装代次，复核通过后才向调用方交出准备结果。
+pub(crate) fn prepare_frontend<B: AsRef<[u8]>, T>(
+    show: Option<ShowProjection<'_>>,
+    extract: impl FnOnce(Option<&Candidate<'_>>) -> Result<B, Failure>,
+    host: Option<crate::static_page::ShowHost<'_, T>>,
+) -> Result<(CheckedPlan, Option<T>), Failure> {
     let Some(task) = show else {
-        return checked(extract(None)?.as_ref(), None);
+        if host.is_some() {
+            return Err(Failure::configuration("首显接线缺少独立投影"));
+        }
+        return Ok((checked(extract(None)?.as_ref(), None)?, None));
     };
     task.approval
         .with_installation(task.generation, task.current, || {
@@ -275,7 +299,28 @@ pub(crate) fn compile_frontend<B: AsRef<[u8]>>(
             let plan = crate::read_plan(task.plan)?;
             let projection = candidate::project(&plan, &scope)?;
             let source = extract(Some(&projection))?;
-            checked(source.as_ref(), Some(&projection))
+            let source = source.as_ref();
+            if let Some(host) = &host
+                && (host.frontend != source
+                    || host.candidate
+                        != serde_json::to_vec(&projection)
+                            .map_err(|_| Failure::tool("无法编码候选"))?)
+            {
+                return Err(Failure::configuration(
+                    "首显宿主输入或安装投影与本次原件不一致",
+                ));
+            }
+            let checked = checked(source, Some(&projection))?;
+            let output = host
+                .map(|host| {
+                    let current = CurrentShow {
+                        plan: &checked,
+                        generation: task.generation,
+                    };
+                    crate::static_page::prepare_show(&current, host)
+                })
+                .transpose()?;
+            Ok((checked, output))
         })
 }
 
