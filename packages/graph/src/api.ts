@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
-import { assembly, checkSelection, rootAccess, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
+import { assembly, checkSelection, moduleFile, rootAccess, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { authentication, type Authentication } from "./authentication.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { checkCollectionCapacities } from "./collection.js"
@@ -14,7 +14,7 @@ import { count, list, location, permanentId, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import { groupSet, type KeyGroup } from "./keys.js"
-import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
+import { digest, maxRoots, ordered, page, spanKey, type Page } from "./locations.js"
 import { switchSites } from "./switch.js"
 import { migrationEvidence, switchEvidence, type MigrationEvidence, type SwitchEvidence } from "./migration.js"
 import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type FieldSite,
@@ -73,6 +73,7 @@ type Site =
   | { role: "keyGroup"; group: KeyGroup; memberIndex?: number }
   | { role: "keyPredicate"; group: Extract<KeyGroup, { kind: "partialUnique" }> }
   | { role: "operation" | "execute" | "access" | "source" | "page" | "batch" | "bound" | "result"; operation: OperationOrigin }
+  | { role: "recovery"; operation: OperationOrigin; recovery: "receipt" }
   | { role: "commandResult"; operation: OperationOrigin; result: NonNullable<Operation["result"]> }
   | FieldSite
   | { role: "groupStep"; operation: OperationOrigin; step: string; declaredError?: string }
@@ -287,6 +288,21 @@ export class ApiGraph {
           throw new Error("受保护计划只支持直接根更新或按本表主键排序的限量、精确分页根查询")
         }
       }
+      // 声明只定位承诺来源，不能证明已受理、已提交或能够恢复。
+      const create = "creation" in entry ? entry.creation : undefined
+      if (create || entry.batch?.recovery === "receipt") {
+        const receipt = create?.recoverySpan ?? entry.batch?.recoverySpan
+        if (!receipt) throw new Error("回执命令缺少 recovery 声明位置")
+        moduleFile(required(this.#assembly.modules.get(op.moduleId)).owner.manifest, receipt.file)
+        const input = create?.parent.span ?? required(entry.batch).span
+        const access = op.access?.span
+        if (calls.length || !ordered(op.span, receipt, input, op.execute) ||
+          receipt.start === op.span.end || receipt.end === input.start || receipt.end - receipt.start < '"receipt"'.length ||
+          access && access.start < receipt.end && receipt.start < access.end) {
+          throw new Error("回执须定位到根操作声明与写入链之间的独立字符串字面量")
+        }
+        this.#bind({ role: "recovery", operation: op, recovery: "receipt" }, receipt)
+      }
       const dependencies = new Set([base])
       for (const use of entry.uses) dependencies.add(required(models.get(use.field.model)))
       if (entry.batch || entry.variant || op.kind === "create") {
@@ -379,7 +395,6 @@ export class ApiGraph {
           this.#bind({ role: "onMissing", operation: op, step, declaredError: missing.code }, missing[step])
         }
       }
-      const create = "creation" in entry ? entry.creation : undefined
       if (create) {
         const child = required(this.#models.get(create.child.model.id))
         entry.systemWrites = [

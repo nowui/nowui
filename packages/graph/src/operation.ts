@@ -376,6 +376,10 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   const origin: OperationOrigin = {
     ...declaration(value), moduleId: text(value.moduleId), kind, model: base.origin, execute: location(value.execute),
   }
+  if (kind === "create" && (action.recovery !== "receipt" || !action.recoverySpan)) throw new Error("创建须声明回执及位置")
+  if ("recoverySpan" in action && (kind !== "command" && kind !== "create" || action.recovery !== "receipt")) {
+    throw new Error("未承诺回执的操作不能携带回执位置")
+  }
   if (kind === "collectionQuery") {
     if (service) throw new Error("整组读取须由根操作直接执行")
     const child = required(models.get(text(record(record(action.version).field).model)))
