@@ -96,8 +96,10 @@ node packages/graph/dist/cli.js lint --plan plan.json --scope scope.json \
 
 要反查实装文件，在查询中同时提供 `--facts` 指定的消费工程编译事实和 `--generated` 指定的受信生成目录。先核对声明和公开映射。再查看 `candidate.consumer.artifacts` 中的 `kind`。
 
-- `matched` 表示入口、示例文档、包清单、授权处理和所需编解码文件均与本次安装记录相符。清单忽略格式空白，保留键序。
+- `matched` 表示入口、示例文档、包清单、公开合同、授权处理和所需编解码文件均与本次安装记录相符。清单忽略格式空白，保留键序。
 - `gap` 表示材料缺失或不一致，具体原因见 `reason`。已定位的直接调用仍可用于排查。文件相符也不能证明真实调用、宿主授权或响应送达。
+
+核对表单或 AI 使用的 `api-contract.json` 时，Graph 根据同版候选逐项检查公开操作、输入限制、输出和错误归属，再比对文件原始字节摘要。即使生成目录与安装目录内容相同，违反候选合同也会返回 `contract-mismatch`。取得说明前还要由宿主核实该安装和本次用途的授权。
 
 ```sh
 node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked.json \
