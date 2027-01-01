@@ -40,7 +40,16 @@ export function requestTargets(requests: ClientFacts["requests"]) {
     files.set(span.file, slots)
   }
   for (const request of requests ?? []) for (const origin of request.origins) {
-    watch(origin.span, "end")
+    // 类型断言的末端可能指向另一个声明。编译器给出实际引用时，只沿这些原位核对。
+    const refs = origin.handlerReferences
+    if (refs === undefined) watch(origin.span, "end")
+    else {
+      check(origin.kind === "event" && Array.isArray(refs) && refs.length)
+      const first = refs[0]!
+      check(first.file === origin.span.file && origin.span.start <= first.start && first.end <= origin.span.end &&
+        (refs.length > 1 || first.end < origin.span.end))
+      for (const ref of refs) watch(ref, "start")
+    }
     for (const step of origin.via) {
       watch(step.calleeSpan ?? step, "start")
       if (step.argumentSpan) watch(step.argumentSpan, "start")
@@ -72,14 +81,18 @@ export function requestTargets(requests: ClientFacts["requests"]) {
     if (before && after && before.id === after.id && before.span.start === after.span.start &&
       before.span.end === after.span.end) return before.span
   }
+  function matchesReference(span: SourceSpan) {
+    return unchanged(span, "start")?.end === span.end
+  }
   function matchesStep(step: Step) {
     const { calleeSpan, argumentSpan } = step
     const callee = unchanged(calleeSpan ?? step, "start")
     if (!callee || callee.end >= step.end || (calleeSpan && callee.end !== calleeSpan.end)) return false
-    return !argumentSpan || (callee.end < argumentSpan.start &&
-      unchanged(argumentSpan, "start")?.end === argumentSpan.end)
+    return !argumentSpan || (callee.end < argumentSpan.start && matchesReference(argumentSpan))
   }
-  function matches({ span, via }: Origin, call: SourceSpan) {
+  function matches({ span, via, handlerReferences }: Origin, call: SourceSpan) {
+    if (!via.every(matchesStep)) return false
+    if (handlerReferences) return handlerReferences.every(matchesReference)
     // 只校验已给出的路径。若首跳在回调外，须另有该回调的原绑定。
     const first = via[0] ?? call
     const inline = span.file === first.file && span.start < first.start && first.end <= span.end
@@ -87,7 +100,7 @@ export function requestTargets(requests: ClientFacts["requests"]) {
       const callback = unchanged(span, "end")
       if (!callback || callback.start < span.start) return false
     }
-    return via.every(matchesStep)
+    return true
   }
   return { capture, matches }
 }
@@ -124,15 +137,22 @@ export function requestSites(client: ClientFacts, selected: ReadonlySet<string>,
       const { kind } = raw
       const span = Object.freeze(location(raw.span))
       check(kind === "event" ? events.has(spanKey(span)) : kind === "lifecycle" && hooks.has(spanKey(span)))
+      const handlerReferences = raw.handlerReferences?.map(ref => {
+        check(selected.has(ref.file))
+        spanKey(ref)
+        return Object.freeze(location(ref))
+      })
       const via = Object.freeze(raw.via.map(step => {
         check(selected.has(step.file))
         return copyStep(step)
       }))
       if (!matches(raw, call.span)) continue
-      const origin = Object.freeze({ kind, span, via })
+      const origin = Object.freeze({ kind, span, via,
+        ...(handlerReferences && { handlerReferences: Object.freeze(handlerReferences) }) })
       // 调用身份和参数位置只保留在 clientCall。路径顺序取自本次编译，不能靠区间嵌套还原。
       const binding = { kind: "clientRequest" as const, span: call.span, origin }
       const sites = [span, call.span, call.requestSpan, call.operationSpan, call.inputSpan]
+      for (const ref of handlerReferences ?? []) sites.push(ref)
       for (const step of via) {
         sites.push(step)
         if (step.calleeSpan) sites.push(step.calleeSpan)
