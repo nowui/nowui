@@ -518,9 +518,8 @@ export class ApiGraph {
         const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery" || totals)
         const via = (relation || use.join?.projection) ? use.join : undefined
         const aggregated = totals && use.role === "aggregate"
-        const protectedUpdate = this.#sensitive && op.kind === "command"
         const pageRead = this.#hasAuthenticationPages && use.role === "read"
-        if (pageRead || protectedUpdate || use.masked || collection || save || via || aggregated || use.field.system ||
+        if (pageRead || entry.batch || create || use.masked || collection || save || via || aggregated || use.field.system ||
           use.role === "filter" || sorted || use.inputConstraint || use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
           if (aggregated) use.permission = "aggregate"
