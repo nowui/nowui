@@ -1,13 +1,19 @@
 //! 同一写库、同一进程的所有受控直接更新共用。本地占位不代替数据库行锁。
 use super::{Error, Result, Target, Uuid};
 use crate::api::{db::CONNECTIONS, input::MAX_ITEMS};
-use std::{collections::HashSet, sync::Mutex};
+use serde_json::Value;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
 
+type Original = [Uuid; 6];
 type Row = (Uuid, Uuid, Uuid);
 
 #[derive(Default)]
 struct State {
     rows: HashSet<Row>,
+    active: HashMap<Original, Value>,
 }
 
 #[derive(Default)]
@@ -18,27 +24,49 @@ impl Gate {
         &self,
         model: &nowui_ir::Model,
         targets: &[Target],
+        binding: Option<(&[Uuid], &Value)>,
     ) -> Result<Permit<'_>> {
         let module = Uuid::parse_str(&model.module_id).map_err(|_| Error::Plan)?;
         let table = Uuid::parse_str(&model.id).map_err(|_| Error::Plan)?;
         let rows = targets.iter().map(|t| (module, table, t.key)).collect();
-        self.claim(rows)
+        let intent = match binding {
+            None => None,
+            Some((original, value)) => {
+                Some((original.try_into().map_err(|_| Error::Plan)?, value.clone()))
+            }
+        };
+        self.claim(rows, intent)
     }
 
-    fn claim(&self, mut rows: Vec<Row>) -> Result<Permit<'_>> {
+    fn claim(&self, mut rows: Vec<Row>, intent: Option<(Original, Value)>) -> Result<Permit<'_>> {
         rows.sort_unstable();
         if rows.is_empty() || rows.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(Error::Input);
         }
         // 临界区只检查和更新本地集合。无论请求顺序如何，均不等待其他批次释放行。
         let mut state = self.0.lock().map_err(|_| Error::Protection)?;
+        // 与持久受理使用同一原键与规范绑定。重复只能另行核对，不代交终态。
+        if let Some((original, binding)) = &intent
+            && let Some(held) = state.active.get(original)
+        {
+            return Err(if held == binding {
+                Error::CommitUnknown
+            } else {
+                Error::Conflict
+            });
+        }
         if state.rows.len() + rows.len() > MAX_ITEMS * CONNECTIONS
             || rows.iter().any(|row| state.rows.contains(row))
         {
             return Err(Error::Busy);
         }
         state.rows.extend(rows.iter().copied());
+        let original = intent.map(|(key, value)| {
+            state.active.insert(key, value);
+            key
+        });
         Ok(Permit {
+            original,
             gate: self,
             rows,
             pending: false,
@@ -48,6 +76,7 @@ impl Gate {
 
 pub(super) struct Permit<'a> {
     gate: &'a Gate,
+    original: Option<Original>,
     rows: Vec<Row>,
     pending: bool,
 }
@@ -68,6 +97,9 @@ impl Drop for Permit<'_> {
         if !self.pending
             && let Ok(mut state) = self.gate.0.lock()
         {
+            if let Some(key) = self.original {
+                state.active.remove(&key);
+            }
             for row in &self.rows {
                 state.rows.remove(row);
             }
@@ -86,19 +118,77 @@ mod tests {
     }
 
     #[test]
+    fn another_path_or_version_cannot_split_the_same_row() {
+        use super::super::super::tests::{context, fixture};
+        let (mut model, _) = fixture(context(), None);
+        model.module_id = Uuid::new_v4().to_string();
+        model.id = Uuid::new_v4().to_string();
+        let gate = Gate::default();
+        let mut target = Target {
+            index: 0,
+            key: Uuid::new_v4(),
+            version: 1,
+            path: Uuid::new_v4(),
+            mask: vec![0],
+        };
+        let _held = gate
+            .reserve(&model, std::slice::from_ref(&target), None)
+            .unwrap();
+        target.version += 1;
+        target.path = Uuid::new_v4();
+        target.mask = vec![1];
+        assert_eq!(
+            gate.reserve(&model, &[target], None).err(),
+            Some(Error::Busy)
+        );
+    }
+
+    #[test]
+    fn active_duplicate_only_allows_independent_lookup() {
+        let g = Gate::default();
+        let original = [Uuid::new_v4(); 6];
+        let same = || Some((original, Value::from(1)));
+        let mut p = g.claim(vec![row(1)], same()).unwrap();
+        assert_eq!(
+            g.claim(vec![row(1)], same()).err(),
+            Some(Error::CommitUnknown)
+        );
+        assert_eq!(
+            g.claim(vec![row(2)], Some((original, Value::from(2))))
+                .err(),
+            Some(Error::Conflict)
+        );
+        assert!(g.claim(vec![row(2)], None).is_ok());
+        p.dispatch();
+        p.confirmed();
+        drop(p);
+        let mut p = g.claim(vec![row(1)], same()).unwrap();
+        p.dispatch();
+        drop(p);
+        assert_eq!(
+            g.claim(vec![row(1)], same()).err(),
+            Some(Error::CommitUnknown)
+        );
+        assert_eq!(g.claim(vec![row(1)], None).err(), Some(Error::Busy));
+    }
+
+    #[test]
     fn no_partial_reservation_or_cross_model_contention() {
         let gate = Gate::default();
-        let mut held = gate.claim(vec![row(2)]).unwrap();
+        let mut held = gate.claim(vec![row(2)], None).unwrap();
         held.dispatch();
-        assert_eq!(gate.claim(vec![row(1), row(2)]).err(), Some(Error::Busy));
+        assert_eq!(
+            gate.claim(vec![row(1), row(2)], None).err(),
+            Some(Error::Busy)
+        );
         let mut other = row(2);
         other.1 = Uuid::new_v4();
         let mut foreign = row(2);
         foreign.0 = Uuid::new_v4();
-        assert!(gate.claim(vec![row(1), other, foreign]).is_ok());
+        assert!(gate.claim(vec![row(1), other, foreign], None).is_ok());
         held.confirmed();
         drop(held);
-        assert!(gate.claim(vec![row(2), row(1)]).is_ok());
+        assert!(gate.claim(vec![row(2), row(1)], None).is_ok());
     }
 
     #[tokio::test]
@@ -106,7 +196,7 @@ mod tests {
         let gate = Gate::default();
         for sent in [false, true] {
             let mut work = Box::pin(async {
-                let mut permit = gate.claim(vec![row(1), row(2)]).unwrap();
+                let mut permit = gate.claim(vec![row(1), row(2)], None).unwrap();
                 if sent {
                     permit.dispatch();
                 }
@@ -120,9 +210,9 @@ mod tests {
             .await;
             drop(work);
             for n in 1..=2 {
-                assert_eq!(gate.claim(vec![row(n)]).is_err(), sent);
+                assert_eq!(gate.claim(vec![row(n)], None).is_err(), sent);
             }
-            assert!(gate.claim(vec![row(3)]).is_ok());
+            assert!(gate.claim(vec![row(3)], None).is_ok());
         }
     }
 
@@ -135,7 +225,7 @@ mod tests {
             let g = gate.clone();
             let wait = meet.clone();
             tasks.push(tokio::spawn(async move {
-                let permit = g.claim(ids.into_iter().map(row).collect());
+                let permit = g.claim(ids.into_iter().map(row).collect(), None);
                 wait.wait().await;
                 permit.is_ok()
             }));

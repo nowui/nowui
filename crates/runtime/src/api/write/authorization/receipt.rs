@@ -457,7 +457,18 @@ impl Attempt {
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(result)
     }
+    pub(super) fn hot_binding(&self) -> (&[Uuid], &Value) {
+        (&self.original, &self.binding)
+    }
+
     pub(super) async fn accept(&self, client: &mut Client) -> Result<()> {
+        if self.accept_once(client).await? {
+            Ok(())
+        } else {
+            Err(Error::CommitUnknown)
+        }
+    }
+    pub(super) async fn accept_once(&self, client: &mut Client) -> Result<bool> {
         let action = if self.binding["kind"] == "create" {
             "acceptCreate"
         } else {
@@ -468,12 +479,11 @@ impl Attempt {
             .await?
             .as_str()
         {
-            Some("accepted") => (),
-            Some("conflict") => return Err(Error::Conflict),
-            Some("duplicate") => return Err(Error::CommitUnknown),
-            _ => return Err(Error::Protection),
+            Some("accepted") => Ok(true),
+            Some("conflict") => Err(Error::Conflict),
+            Some("duplicate") => Ok(false),
+            _ => Err(Error::Protection),
         }
-        Ok(())
     }
     pub(super) async fn start(&self, client: &mut Client) -> Result<()> {
         if self
