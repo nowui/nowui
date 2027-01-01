@@ -11,7 +11,7 @@ type Files = {
   input: Uint8Array
   sourceMap: Uint8Array
   generated: ReadonlyMap<string, Uint8Array>
-  host: { target: "wechat"; signal: AbortSignal; clientBuild: string; list: Uint8Array }
+  host?: { target: "wechat"; signal: AbortSignal; clientBuild: string; list: Uint8Array }
 }
 
 function check(ok: unknown): asserts ok {
@@ -22,12 +22,14 @@ function inside(outer: SourceSpan, inner: SourceSpan) {
   return outer.file === inner.file && outer.start < inner.start && inner.end < outer.end
 }
 
-function listSites({ origin, plan, page, body, bindings, component, target, checkSpan }: ReturnType<typeof clientInput>) {
+function listSites({ origin, plan, page, body, bindings, component, target, checkSpan }: ReturnType<typeof clientInput>,
+  web: boolean) {
   const spec = record(body.list), label = record(spec.text)
   const owner = bindings(location(page.declaration))
-  check(plan.pushTarget === undefined && page.parameter === undefined && !list(body.texts).length &&
-    body.state === undefined && body.show === undefined && body.layout === undefined && body.button === undefined &&
-    body.reference === undefined && owner.some(b => b.kind === "clientRoute" && equal(b.route, origin.initialRoute)) &&
+  check(plan.destination === undefined && plan.pushTarget === undefined && page.parameter === undefined &&
+    !list(body.texts).length && body.state === undefined && body.show === undefined && body.layout === undefined &&
+    body.button === undefined && body.reference === undefined &&
+    owner.some(b => b.kind === "clientRoute" && equal(b.route, origin.initialRoute)) &&
     owner.some(b => b.kind === "clientPage" && equal(b.page.span, page.span) && equal(b.page.setupSpan, page.setupSpan)))
   const parent = component(body, "Page"), loop = component(spec, "List"), display = component(label, "Text")
   const site = bindings(loop.span).find(b => b.kind === "clientList" && equal(b.list.span, loop.span))
@@ -56,38 +58,56 @@ function listSites({ origin, plan, page, body, bindings, component, target, chec
   const texts = rows.map((row, i) => {
     const item = location(row.span), key = location(row.keyFieldSpan), value = location(row.keySpan)
     const column = location(row.textFieldSpan), literal = location(row.textSpan)
-    check(typeof row.text === "string" && inside(array, item) && previous < item.start && equal(key, declarations[i]) &&
+    check(typeof row.text === "string" && !row.text.includes("\0") && (!web || !row.text.includes("\r")) &&
+      inside(array, item) && previous < item.start && equal(key, declarations[i]) &&
       [key, value, column, literal].every(s => inside(item, s)) &&
       (ordered(key, value, column, literal) || ordered(column, literal, key, value)))
     previous = item.end
     return { kind: "text", span: literal }
   })
   const read = { kind: "read", span: expression }
-  const script = [...texts, { kind: "rowKey", span: keySpan }, { kind: "items", span: itemsSpan }]
   const tag = { kind: "list", span: loop.tagSpan }
+  // 同一个读取表达式逐行展开。仅按原序核标出的字节，不以同文或行号建立绑定。
+  function literal(index: number, fragment: string) {
+    check(fragment.startsWith('"') && fragment.endsWith('"') && JSON.parse(fragment) === rows[index]!.text)
+  }
+  if (web) {
+    const paths = new Map([
+      ["app/page.jsx", [tag, ...texts.flatMap(site => [read, site])]],
+      ["app/layout.jsx", []], ["app/base.css", []],
+    ])
+    // 容器之后每行固定为标签、字面量两个区间。
+    function verify(kind: string, index: number, fragment: string) {
+      if (kind === "text") literal((index - 2) / 2, fragment)
+      else check(fragment === (kind === "list" ? "ol" : "li"))
+    }
+    return { files: paths, sites: [tag, read, ...texts], complete: true, layout: false, verify }
+  }
+  const script = [...texts, { kind: "rowKey", span: keySpan }, { kind: "items", span: itemsSpan }]
   const paths = new Map([
     ["pages/home/index.js", script],
     ["pages/home/index.wxml", [tag, ...texts.map(() => read)]],
   ])
   for (const path of ["app.js", "app.json", "app.wxss", "pages/home/index.json"]) paths.set(path, [])
-  // 先按映射及原项次序核准用途，再核标出的字节。正文相同也不能互换来源。
   function verify(kind: string, index: number, fragment: string) {
-    if (kind === "text") check(fragment.startsWith('"') && fragment.endsWith('"') && JSON.parse(fragment) === rows[index]!.text)
+    if (kind === "text") literal(index, fragment)
     else if (kind === "read") check(fragment === `rows[${index - 1}].text`)
     else check(fragment === (kind === "rowKey" ? "rowsHost" : kind === "items" ? "texts" : "view"))
   }
   return { files: paths, sites: [...script, tag, read], complete: true, layout: false, verify }
 }
 
-// 宿主独立核准当次物理页、实装与预算。这里仅交付已核准位置，不交付行内容或确认状态。
+// 两端都要求当前批准。浏览器静态展开没有行窗口，微信另核同一次宿主接线。
 export function listGenerated(graph: SourceGraph, files: Files,
-  current: () => (SourceBasis & { target: "wechat"; signal: AbortSignal }) | undefined) {
+  current: () => (SourceBasis & { target: "browser" | "wechat"; signal: AbortSignal }) | undefined) {
   return bindArtifact(current, (basis, signal, query: GeneratedQuery) => {
     const { host, sourceMap, generated } = files
-    check(basis.target === "wechat" && host.target === basis.target && host.signal === signal &&
-      host.clientBuild === basis.buildId && hash(sourceMap) === basis.sourceMapSha256)
-    const artifact = clientInput(graph, { ...basis, target: "app" }, files)
-    check(Buffer.compare(host.list, Buffer.from(JSON.stringify(artifact.body.list))) === 0)
-    return matchGenerated(basis, read(sourceMap), generated, listSites(artifact), query)
+    const web = basis.target === "browser"
+    check(hash(sourceMap) === basis.sourceMapSha256)
+    const artifact = clientInput(graph, { ...basis, target: web ? "web" : "app" }, files)
+    if (web) check(host === undefined)
+    else check(basis.target === "wechat" && host?.target === basis.target && host.signal === signal &&
+      host.clientBuild === basis.buildId && Buffer.compare(host.list, Buffer.from(JSON.stringify(artifact.body.list))) === 0)
+    return matchGenerated(basis, read(sourceMap), generated, listSites(artifact, web), query)
   })
 }
