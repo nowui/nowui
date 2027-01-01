@@ -50,6 +50,9 @@ fn same_call(a: &ServiceCall, b: &ServiceCall) -> bool {
 
 /// 两份计划须先用 `read_plan` 核验。这里只检查装配，模型、操作语义与迁移权限须另核。
 pub fn check_migration_assembly(previous: &ApiPlan, next: &ApiPlan) -> Result<(), String> {
+    if previous.requires_protection() || next.requires_protection() {
+        return Err("受保护计划不得使用普通结构迁移或回退".into());
+    }
     let a = &previous.assembly;
     let b = &next.assembly;
     if a.project != b.project

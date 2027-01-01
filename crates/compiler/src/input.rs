@@ -51,6 +51,7 @@ pub struct Field {
     pub name: String,
     pub span: SourceSpan,
     pub kind: FieldKind,
+    pub sensitive: Option<nowui_ir::Sensitive>,
     #[serde(default)]
     pub enum_values: Vec<nowui_ir::EnumValue>,
     pub decimal: Option<nowui_ir::DecimalSpec>,
@@ -126,6 +127,10 @@ pub struct Constraint {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Computed {
+    Masked {
+        column: Column,
+        masked: Box<nowui_ir::Masked>,
+    },
     Int64,
     CollectionVersion {
         column: Column,

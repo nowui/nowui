@@ -179,6 +179,8 @@ pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, Failure> {
 
 pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, Failure> {
     let (plan, mut ids) = parse_plan(bytes).map_err(Failure::configuration)?;
+    plan.check_protection()
+        .map_err(|(span, reason)| Failure::invalid_plan(*error(span, reason)))?;
     constraint::check_plan(&plan).map_err(|d| Failure::invalid_plan(*d))?;
     delete_lock::check_coverage(&plan).map_err(|d| Failure::invalid_plan(*d))?;
     // 模型、字段、工程、操作和锁共享身份空间，未选集合的成员也不能占用已有身份。
@@ -190,9 +192,6 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, Failure> {
 fn parse_plan(bytes: &[u8]) -> std::result::Result<(ApiPlan, HashSet<String>), String> {
     let mut plan: ApiPlan = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     plan.verify_build_id()?;
-    if plan.requires_protection() {
-        return Err("受保护计划不可作为普通计划重读".into());
-    }
     let ids = model::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     command_result::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     for op in &plan.operations {

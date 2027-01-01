@@ -108,15 +108,18 @@ pub fn projection(
     }
     let mut projection = Vec::new();
     for output in &response.fields {
-        let column = output
-            .source
-            .as_ref()
-            .ok_or_else(|| error(&output.span, "投影必须直接来自已声明字段"))?;
+        let (column, masked) = match (&output.source, &output.computed) {
+            (Some(column), None) => (column, None),
+            (None, Some(input::Computed::Masked { column, masked })) => {
+                (column, Some(masked.clone()))
+            }
+            _ => return Err(error(&output.span, "投影必须直接来自已声明字段")),
+        };
         if output.optional {
             return Err(error(&output.span, "投影不能省略字段"));
         }
         projection.push(Projection {
-            masked: None,
+            masked,
             name: output.name.clone(),
             field: reference(model, column)?,
             span: output.span.clone(),

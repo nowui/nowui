@@ -121,9 +121,16 @@ function modelField(reader: Reader, members: Properties, name: string, node: ts.
     }
     case "Field.text": {
       call(value, 1)
-      const settings = options(args[0], ["maxLength", "nullable", "default"])
+      const settings = options(args[0], ["maxLength", "nullable", "default", "sensitive"])
+      const marker = settings.get("sensitive")
+      if (marker) {
+        check(marker.value.kind === ts.SyntaxKind.TrueKeyword, marker.value, "保护标记只能声明 sensitive: true")
+        const initial = settings.get("default")
+        check(!initial, initial?.node ?? value, "受保护文本不能声明默认值")
+      }
+      const sensitive = marker && { span: location(marker.node) }
       const maxLength = positive(option(settings, "maxLength"), value)
-      return { ...field, kind: "text", maxLength, ...nullableDefault(settings, value) }
+      return { ...field, kind: "text", maxLength, sensitive, ...nullableDefault(settings, value) }
     }
     case "Field.integer":
     case "Field.boolean": {
@@ -221,6 +228,14 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
       return { ...field, array: { row: reader.bindings.local(args[0]!), minItems, maxItems } }
     }
     if (response) {
+      if (factory === "Field.masked") {
+        const args = call(value, 2).arguments
+        const column = reader.direct(args[0]!)
+        const rule = args[1]!
+        check(ts.isStringLiteral(rule) && rule.text === "phone", rule, "脱敏规则须直接声明为受支持的字符串字面量")
+        const masked = { mask: rule.text, span: location(value), ruleSpan: location(rule) }
+        return { ...field, computed: { kind: "masked", column, masked } }
+      }
       if (factory === "Field.collectionVersion") {
         const column = reader.direct(call(value, 1).arguments[0]!)
         return { ...field, computed: { kind: "collectionVersion", column } }

@@ -127,6 +127,9 @@ fn check_target(plan: &ApiPlan, op: &Operation, target: &Target) -> Result<(), S
 }
 
 pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>, String> {
+    if plan.requires_protection() {
+        return Err("受保护计划尚不支持客户端候选".into());
+    }
     if scope.provider_application_id != plan.assembly.application.id
         || scope.build_id != plan.build_id
     {
