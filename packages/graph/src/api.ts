@@ -189,6 +189,9 @@ export class ApiGraph {
       }
     }
 
+    // 按应用选用顺序核对根操作，同组保持成员声明顺序。
+    const selected = [...this.#assembly.members.values()].filter(m => m.group.selectedAt)
+      .sort((a, b) => a.group.selectedAt!.start - b.group.selectedAt!.start)
     let hasLockedService = false
     for (const raw of list(data.operations)) {
       const data = record(raw)
@@ -198,7 +201,7 @@ export class ApiGraph {
       const models = required(byModule.get(modelModuleId))
       const entry: Operation = operation(data, models, calls)
       const op = entry.origin
-      checkSelection(this.#assembly.members.get(op.id), op)
+      checkSelection(selected[this.#operations.size], op)
       if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
       if (calls.length) {
         if (op.kind === "query") throw new Error("分页须由根操作直接执行")
@@ -435,9 +438,7 @@ export class ApiGraph {
         }
       }
     }
-    for (const { group, member } of this.#assembly.members.values()) {
-      if (group.selectedAt && !this.#operations.has(member.id)) throw new Error("已选用的操作缺少执行计划")
-    }
+    if (selected.length !== this.#operations.size) throw new Error("已选用的操作缺少执行计划")
     const declared = (id: string) => id === application.id || this.#assembly.modules.has(id) ||
       this.#assembly.members.has(id) || this.#models.has(id) || this.#fields.has(id)
     if (hasLockedService) {

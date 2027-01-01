@@ -18,9 +18,10 @@ function graph(buildId, modelId, position, selected = [], table = modelId, colum
   const members = operations.map(({ id, name, span: declaration }, i) => ({ id, name, declaration, span: span(100 + i) }))
   return new ApiGraph({
     buildId, revision: buildId, maxRequestBytes: 1024, operations,
-    assembly: { project, application: { id: "application", span: span(1) },
+    assembly: { project, application: { id: "application", span: { file: "src/main.ts", start: 1, end: 10 } },
       sdkVersion: "1", sdkAbi: "1", modules: [], imports: [],
-      groups: [{ moduleId: project.id, name: "ops", span: span(7), selectedAt: span(8), members }] },
+      groups: members.length ? [{ moduleId: project.id, name: "ops", span: span(7),
+        selectedAt: { ...span(8), file: "src/main.ts" }, members }] : [] },
     models: [{ id: modelId, moduleId: project.id, name: modelId, table, span: span(2),
       fields: [
         field("key", "key", "primaryKey", "key", span(position)),
