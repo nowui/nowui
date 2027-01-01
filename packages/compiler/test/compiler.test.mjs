@@ -117,3 +117,19 @@ const views = [${reads}]`
   assert.equal(new Set(uses.map(ref => ref.span.start)).size, 150)
   assert.ok(uses.every(({ span }) => text.slice(span.start, span.end) === "View"))
 })
+
+test("无法核实 SDK 绑定时不回显类型字面量，移除导入后恢复普通诊断", async () => {
+  await using compiler = new Compiler(options)
+  const marker = "SYNTHETIC_LITERAL"
+  const body = `function accept(x: { field: "${marker}" }) {}\naccept({ field: "other" })`
+  const unresolved = 'import { Field } from "@nowui/api"\n' + body
+  for (const [revision, text] of [["missing", unresolved], ["ordinary", body], ["restored", unresolved]]) {
+    const { diagnostics } = await compiler.analyze({ revision, edits: [{ file: "main.ts", text }] })
+    const type = diagnostics.find(item => item.code === "TS2322")
+    assert.ok(type?.related?.length)
+    assert.equal(type.span.file, "main.ts")
+    assert.equal(type.span.start, text.lastIndexOf("field"))
+    assert.equal(type.related[0].span.start, text.indexOf("field"))
+    assert.equal(JSON.stringify(diagnostics).includes(marker), revision === "ordinary")
+  }
+})

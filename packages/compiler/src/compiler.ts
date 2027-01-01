@@ -1,6 +1,7 @@
 import { resolve } from "node:path"
 import { API, type Snapshot, type SyntheticProjectId } from "typescript/async"
 import { createFileSystemLayer } from "typescript/fs"
+import { safeTypeDiagnostics } from "./api/diagnostic-context.js"
 import { checkApplication } from "./api/check.js"
 import { readDiagnostics, type Diagnostic } from "./diagnostics.js"
 import type { SourceFacts } from "./facts.js"
@@ -47,7 +48,7 @@ async function editLayer(root: string, edits: AnalysisInput["edits"], previous?:
       await previous.snapshot.getProject(previous.id)?.program.getSourceFileMetadata(candidate)
     const allowed = restore || (external && external.isFromExternalLibrary && external.packageJsonDirectory)
     const path = allowed ? candidate : sourcePath(root, file)
-    if (seen.has(path)) throw new Error(`同一轮不能重复编辑：${file}`)
+    if (seen.has(path)) throw new Error("同一轮不能重复编辑同一文件")
     seen.add(path)
     if (text === null) {
       removedPaths.push(path)
@@ -89,7 +90,7 @@ export class Compiler {
     if (this.#closed) throw new Error("编译器会话已关闭")
     if (this.#busy) throw new Error("请等待上一次分析完成后再提交编辑")
     if (!revision.trim() || revision.length > 256) throw new Error("输入版本须为 1 到 256 个字符")
-    if (this.#published.has(revision)) throw new Error(`输入版本已发布：${revision}`)
+    if (this.#published.has(revision)) throw new Error("输入版本已发布")
     // 不淘汰旧版本再接受同名输入。到达边界后由调用方以当前完整输入开启新会话。
     if (this.#published.size >= 4096) throw new Error("会话已发布 4096 版，请用完整输入新建会话")
     this.#busy = true
@@ -100,13 +101,14 @@ export class Compiler {
         const project = next.snapshot.getProject(next.id)
         if (!project) throw new Error("TypeScript 快照缺少入口工程")
         const diagnostics = await readDiagnostics(this.#root, project.program)
-        if (!diagnostics.some(item => item.severity === "error")) {
-          diagnostics.push(...await checkApplication(project, this.#root, this.#entry))
+        const safe = await safeTypeDiagnostics(project, this.#root, this.#entry, diagnostics)
+        if (!safe.some(item => item.severity === "error")) {
+          safe.push(...await checkApplication(project, this.#root, this.#entry))
         }
-        const facts = await readFacts(this.#root, project, revision, diagnostics)
+        const facts = await readFacts(this.#root, project, revision, safe)
         this.#current = next
         this.#published.add(revision)
-        return { facts, diagnostics }
+        return { facts, diagnostics: safe }
       } finally {
         // 读取失败时保留上一版，避免把半成品当成下一次编辑的基线。
         if (this.#current === next) await previous?.snapshot.dispose()

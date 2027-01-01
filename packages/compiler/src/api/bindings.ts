@@ -8,7 +8,7 @@ import { Workspace } from "./workspace.js"
 
 function key(symbol: Binding): string {
   const handle = symbol.valueDeclaration ?? symbol.declarations[0]
-  if (!handle) throw new Error(`无法定位符号 ${symbol.name} 的声明`)
+  if (!handle) throw new Error("无法定位符号的声明")
   return `${handle.sourceFileId}:${handle.index}`
 }
 
@@ -66,6 +66,13 @@ export class Bindings {
   declaration(node: ts.Node) {
     const symbol = this.#nodes.get(node)
     if (symbol?.declarations.length) return this.#local.get(key(symbol))
+  }
+
+  *sdkUses() {
+    for (const node of this.#nodes.keys()) {
+      const name = this.sdkExport(node)
+      if (name) yield { node, name }
+    }
   }
 
   sdkExport(node: ts.Node) {
@@ -133,10 +140,10 @@ export class Bindings {
     }
   }
 
-  async read(entry: string) {
+  async read(entry: string, sources?: Awaited<ReturnType<typeof projectFiles>>) {
     const { program, checker } = this.project
     const { root } = this.workspace
-    const files = await projectFiles(root, this.project)
+    const files = sources ?? await projectFiles(root, this.project)
     const hash = createHash("sha256")
     hash.update(JSON.stringify(program.getCompilerOptions(), (_, value) =>
       typeof value === "string" && isAbsolute(value) ? this.workspace.path(value) : value))

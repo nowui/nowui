@@ -52,11 +52,11 @@ export class Workspace {
         metadata = JSON.parse(await readFile(path, "utf8"))
         if (!metadata || typeof metadata !== "object") throw new Error()
       } catch {
-        throw new ConfigurationError(`无法读取有效的工程清单 ${this.path(path)}`)
+        throw new ConfigurationError("无法读取有效的工程清单")
       }
       const { name, version, nowui } = metadata
       check(typeof name === "string" && name && typeof version === "string" && version &&
-        typeof nowui?.id === "string", source, `${this.path(path)} 须声明 name、version 和 nowui.id`)
+        typeof nowui?.id === "string", source, "工程清单须声明 name、version 和 nowui.id")
       const identity = { id: nowui.id.toLowerCase(), name, version, manifest: this.path(path) }
       owner = { directory, metadata, identity }
       this.packages.set(directory, owner)
@@ -103,7 +103,7 @@ export class Workspace {
         resolved.packageId?.name === name && resolved.packageId.version === version,
         specifier, "跨包导入须由真实工作区依赖解析，不能使用路径别名绕过 exports")
       check(dependencies?.[name] === `workspace:${version}`, specifier,
-        `请在 ${owner.identity.manifest} 的 dependencies 声明 ${name} 的精确 workspace:${version} 版本`)
+        "请在调用方的 dependencies 声明直接依赖的精确 workspace 版本")
       const subpath = "." + path.slice(name.length)
       const target = provider.metadata.exports?.[subpath]
       check(typeof target === "string" && target.startsWith("./") &&

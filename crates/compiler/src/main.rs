@@ -131,9 +131,8 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         {
             return Err(failure);
         }
-        let detail = String::from_utf8_lossy(&output.stderr);
         return Err(Failure::tool(format!(
-            "TypeScript 前端异常退出（{}） {detail}",
+            "TypeScript 前端异常退出（{}）",
             output.status
         )));
     }

@@ -36,10 +36,10 @@ export function sourcePath(root: string, file: string): string {
   const path = resolve(root, file)
   const local = relative(root, path)
   if (!local || local === ".." || local.startsWith(".." + sep) || isAbsolute(local)) {
-    throw new Error(`源码路径超出项目范围：${file}`)
+    throw new Error("源码路径超出项目范围")
   }
   if (!/\.(?:[cm]?ts|tsx)$/i.test(local)) {
-    throw new Error(`需要 TypeScript 源文件：${file}`)
+    throw new Error("需要 TypeScript 源文件")
   }
   return path
 }
