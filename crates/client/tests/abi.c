@@ -18,6 +18,15 @@ int main(void) {
     assert(nowui_state_open(&frame, sizeof(frame), bytes, sizeof(bytes), NULL, 0, &state) == NOWUI_UNVERIFIED);
     assert(!state);
 
+    NowuiImageApproval permit = {0};
+    assert(nowui_check_image(&frame.installation, sizeof(frame.installation), bytes, sizeof(bytes),
+                             NULL, 0, &permit, sizeof(permit), sizeof(NowuiImageMember) - 1) == NOWUI_SIZE_ERROR);
+    assert(nowui_check_image(&frame.installation, sizeof(frame.installation), bytes, sizeof(bytes),
+                             NULL, 0, &permit, sizeof(permit), sizeof(NowuiImageMember)) == NOWUI_STALE);
+    permit.approved = frame.installation;
+    assert(nowui_check_image(&frame.installation, sizeof(frame.installation), bytes, sizeof(bytes),
+                             NULL, 0, &permit, sizeof(permit), sizeof(NowuiImageMember)) == NOWUI_ARGUMENT);
+
     NowuiListRow row = {0};
     uint32_t rows = 42;
     assert(nowui_list_index(&frame.installation, sizeof(frame.installation), bytes, sizeof(bytes),

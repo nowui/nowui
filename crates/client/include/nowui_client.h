@@ -107,6 +107,34 @@ uint32_t nowui_read_texts(const NowuiTexts *, const NowuiInstallation *, uint32_
                           uint32_t *count, uint8_t *utf8, uint32_t bytes);
 uint32_t nowui_release_texts(NowuiTexts *);
 
+/* macOS 受信单图页。调用方在同一有效期内借出独立的安装记录、整份批准和
+ * 安装原件。任何线程同步核对，不反调、不保留指针。长度均指字节，字符串为
+ * UTF-8，摘要为 32 字节原值。原件每份最多 NOWUI_MAX_BYTES，须经宿主另核
+ * 离线格式、分发权限和解码能力。file 只做比对，不用于打开文件。
+ * approved 为签发时绑定的安装，函数首参为独立重取的当前安装。不得从页块补齐。
+ * 仅允许不可变输入相互重叠。没有回退时 fallback 为空指针。装饰图没有辅助名。
+ * 三个 size 分别是安装、批准、成员结构的 sizeof。成功只用于本次挂载，
+ * 每次绘制前仍须核对同一安装、许可及剩余额度。失败不得尝试备用图。 */
+typedef struct {
+    const uint8_t *name, *file, *original;
+    uint32_t name_length, file_length, byte_length, directional;
+    uint64_t width, height;
+    uint8_t sha256[32];
+} NowuiImageMember;
+typedef struct {
+    NowuiInstallation approved;
+    const NowuiImageMember *source, *fallback;
+    const uint8_t *label;
+    uint32_t label_length, pixel_width, pixel_height;
+    uint64_t approval, width, height, row_bytes, scratch_bytes;
+    uint64_t original_bytes, source_pixels, decoded_bytes, peak_bytes;
+    uint8_t archive_sha256[32], installed_sha256[32];
+} NowuiImageApproval;
+uint32_t nowui_check_image(const NowuiInstallation *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length,
+    const NowuiImageApproval *, uint32_t approval_size, uint32_t member_size);
+
 /* macOS 单页静态列表。任意线程同步只读，无回调，不持有指针。
  * size 与 row_size 分别传入 NowuiInstallation、NowuiListRow 的 sizeof。
  * 输出为本次 page 内的 UTF-8 字节区间。调用方保留该页原件，不得换页复用索引。
