@@ -3,6 +3,7 @@ mod assembly;
 mod authentication;
 mod bounded;
 pub mod candidate;
+pub mod client;
 mod collection;
 mod command;
 mod command_result;
@@ -49,6 +50,13 @@ impl Catalog<'_> {
             .filter(|contract| contract.factory == factory)
             .ok_or_else(|| error(span, format!("{name} 必须由 {factory} 声明")))
     }
+}
+
+fn valid_digest(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 fn valid_name(name: &str) -> bool {

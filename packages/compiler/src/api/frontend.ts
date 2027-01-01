@@ -3,7 +3,9 @@ import { resolve } from "node:path"
 import { API, type Program } from "typescript/async"
 import { checkClient, clientEntry } from "../client.js"
 import { readDiagnostics, type Diagnostic } from "../diagnostics.js"
+import { lowerClient } from "../lower-client.js"
 import { createProject, projectPaths } from "../project.js"
+import { projectFiles } from "../symbols.js"
 import { safeTypeDiagnostics } from "./diagnostic-context.js"
 import { readApplication } from "./application.js"
 import { ApiError, ConfigurationError } from "./source.js"
@@ -48,15 +50,18 @@ async function readInput(tsconfig: string, file: string) {
   }
 
   if (clientEntry(project, root, entry)) {
-    const checked = await checkClient(api, "cli", project, root, entry)
+    const files = await projectFiles(root, project)
+    const checked = await checkClient(api, "cli", project, root, entry, files)
     if (checked.client) {
-      const changed = await checked.verify()
-      if (changed) return await report("source", [changed], root, project.program)
-      return await report("configuration", [{
-        code: "NUI9002", severity: "error", span: null,
-        message: "客户端源码检查已通过，当前命令尚不支持生成该端产物。",
-        suggestion: "可在编写会话中查看客户端来源。当前命令仅生成 API 计划。",
-      }], root)
+      try {
+        const input = lowerClient(checked.client, files)
+        const changed = await checked.verify()
+        if (changed) return await report("source", [changed], root, project.program)
+        return input
+      } catch (error) {
+        if (!(error instanceof ApiError)) throw error
+        return await report("source", [error.diagnostic], root, project.program)
+      }
     }
     const kind = checked.diagnostics[0].code === "NUI9002" ? "configuration" : "source"
     return await report(kind, checked.diagnostics, root, project.program)

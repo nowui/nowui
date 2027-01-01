@@ -1,4 +1,6 @@
-# 编译 API 工程
+# 编译工程
+
+## 编译 API 工程
 
 在框架根目录执行。应用须使用同版 SDK。将 `config` 设为应用的 `tsconfig.json` 路径，将 `entry` 设为相对配置目录的入口路径。
 
@@ -18,13 +20,23 @@ target/debug/nowui-compiler diff target/enabled.json target/disabled.json
 
 编译成功时标准输出为一份 `ApiPlan`。失败时退出码非零，诊断写到标准错误。保存候选版本时请使用新路径，确认成功后再交付。Node 只执行框架自己的前端，应用源码只参与官方 TypeScript 绑定和检查。
 
-## 检查客户端编辑稿
+## 编译客户端与检查编辑稿
 
 Web 和 App 各用一个独立配置，入口为 `src/main.tsx`。在 `tsconfig.json` 里启用 `strict`、`exactOptionalPropertyTypes`、`noUncheckedIndexedAccess` 和 `noEmit`。模块解析用 `Bundler`，类型环境用 `lib: ["ES2024"]` 和 `types: []`，JSX 使用 `preserve`，`jsxImportSource` 指向本端直接依赖的 [SDK](../ui/README.md)。
 
 `Compiler.analyze` 在同一份 TypeScript 快照内检查入口、路由和公开依赖。成功时从 `facts.client` 读取本次修订、端、工程、导入位置和实际加载的 SDK 声明摘要。外部模块仅能编辑本次已加载的源码。检查失败时丢弃旧修订的客户端事实。此处只核对来源，目标生成和交付需要各自的构建结果。
 
-组件保留原始声明、标签、属性展开、覆盖顺序及子项位置。`key` 单列。能确定的布尔值直接记录，不能确定的展开保留不确定标记。编译工具核对本端 SDK 的 `dist/theme.json`、`dist/field-slots.txt` 和根声明，使用工具自身的算法生成色表。显式品牌色另有字面量位置。当前 Rust 命令会检查端内入口，合法入口仍以配置诊断说明暂不产出客户端构建。
+组件保留原始声明、标签、属性展开、覆盖顺序及子项位置。`key` 单列。能确定的布尔值直接记录，不能确定的展开保留不确定标记。编译工具核对本端 SDK 的 `dist/theme.json`、`dist/field-slots.txt` 和根声明，使用工具自身的算法生成色表。显式品牌色另有字面量位置。
+
+使用同一个命令编译本端入口。
+
+```sh
+target/debug/nowui-compiler "$config" src/main.tsx
+```
+
+Web 输出 `webDocument`，在 `document` 查看文档地址和正文。App 输出 `appNavigation`，在 `root` 查看首屏路由和内容。两端的 `origin` 都保留实际声明、主题、源码摘要和入口位置。位置按 UTF-16 码元计，起点包含在内，终点不包含。重新计算 `buildId` 时将这个字段置空，按输出顺序对紧凑 JSON 计算 SHA-256。摘要用于核对同版内容，不能代替授权。
+
+当前可生成无参初始页，要求 `setup` 直接返回只含 `render` 的对象，`render` 直接返回 `Page`，每个 `Text` 直接包含一段非空单行正文。标签之间可换行缩进，正文内部保留前后空格。遇到尚不能完整生成的动作、表达式、实体或属性时，命令在原位置报告诊断，不输出部分页面。编写会话仍可检查更广的源码范围。平台代码生成和实际展示需要另行验证。
 
 #`pages` 保留页面和生命周期回调的位置。`navigations`、`states`、`forms` 和 `lists` 只在存在相应声明或使用时提供。用实际绑定区分同名变量和不同草稿。展开后无法确认控件绑定时，按诊断定位原属性。
 

@@ -1,5 +1,7 @@
 //! 从同一份正式计划裁取候选。批准范围由构建侧提供，不能作为运行时授权。
-use crate::{Diagnostic, Failure, diagnostic::error, digest, model::has_current_system_fields};
+use crate::{
+    Diagnostic, Failure, diagnostic::error, digest, model::has_current_system_fields, valid_digest,
+};
 use nowui_ir::{Action, ApiPlan, Operation, Package, SourceSpan, uuid_v4};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -91,13 +93,6 @@ pub struct Candidate<'a> {
     pub(crate) max_request_bytes: u32,
     pub(crate) max_response_bytes: u32,
     pub(crate) operations: Vec<Contract<'a>>,
-}
-
-fn valid_digest(id: &str) -> bool {
-    id.len() == 64
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 fn module_root(module: &Package) -> Result<&str, &'static str> {

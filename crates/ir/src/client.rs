@@ -1,0 +1,161 @@
+//! Web 文档和 App 导航有各自的入口。共用来源、主题和静态正文，不含平台句柄。
+use crate::{Package, SourceSpan};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Plan {
+    WebDocument {
+        build_id: String,
+        origin: Origin,
+        document: Document,
+    },
+    AppNavigation {
+        build_id: String,
+        origin: Origin,
+        root: Screen,
+    },
+}
+
+impl Plan {
+    /// 与 API 计划相同，计算时只清空 buildId。端别也参与摘要。
+    pub fn compute_build_id(&mut self) -> Result<String, String> {
+        let saved = std::mem::take(self.build_id());
+        let result = crate::digest(self);
+        *self.build_id() = saved;
+        result
+    }
+
+    fn build_id(&mut self) -> &mut String {
+        match self {
+            Self::WebDocument { build_id, .. } | Self::AppNavigation { build_id, .. } => build_id,
+        }
+    }
+
+    pub fn seal(&mut self) -> Result<(), String> {
+        *self.build_id() = self.compute_build_id()?;
+        Ok(())
+    }
+
+    pub fn verify_build_id(&mut self) -> Result<(), String> {
+        if self.compute_build_id()? != *self.build_id() {
+            return Err("客户端产物与 buildId 不匹配".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Origin {
+    pub compiler_version: String,
+    /// 同次前端交付的原件摘要，与编辑会话的草稿修订分开。
+    pub revision: String,
+    pub sources: Vec<Source>,
+    pub application: Package,
+    pub entry: SourceSpan,
+    pub sdk: Sdk,
+    pub theme: Theme,
+    pub initial_route: InitialRoute,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub file: String,
+    /// 按 UTF-8 计算摘要，按 UTF-16 码元记录长度。
+    pub sha256: String,
+    pub length: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Sdk {
+    pub name: String,
+    pub version: String,
+    pub abi: String,
+    pub declaration: String,
+    pub references: Vec<Reference>,
+    pub jsx_import_source: String,
+    pub jsx_runtime: String,
+    pub jsx_declaration: String,
+    pub jsx_files: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Reference {
+    pub consumer_id: String,
+    pub span: SourceSpan,
+    pub reexport: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Theme {
+    pub algorithm: String,
+    pub source: String,
+    pub brand: String,
+    pub digest: String,
+    /// 采用 SDK 默认品牌色时没有显式输入位置。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub span: Option<SourceSpan>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitialRoute {
+    pub name: String,
+    pub span: SourceSpan,
+    pub declaration: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Document {
+    pub address: String,
+    pub page: PageSite,
+    pub body: Content,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Screen {
+    pub route: String,
+    pub page: PageSite,
+    pub content: Content,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageSite {
+    pub declaration: SourceSpan,
+    pub span: SourceSpan,
+    pub setup_span: SourceSpan,
+    pub render_span: SourceSpan,
+    pub path_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Content {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub texts: Vec<Text>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Text {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub value: String,
+    pub value_span: SourceSpan,
+}

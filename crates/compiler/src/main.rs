@@ -116,7 +116,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
     }
     if args.len() != 2 {
         return Err(Failure::configuration(
-            "用法：nowui-compiler [--diagnostics=json] <tsconfig.json> <相对入口.ts>",
+            "用法：nowui-compiler [--diagnostics=json] <tsconfig.json> <相对入口.ts 或 .tsx>",
         ));
     }
     // 仅父进程持有写端。即使外层直接终止本进程，前端也能从标准输入收到 EOF。
@@ -144,7 +144,11 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
             output.status
         )));
     }
-    write(&nowui_compiler::compile(&output.stdout)?)
+    if std::path::Path::new(&args[1]).extension() == Some(OsStr::new("tsx")) {
+        write(&nowui_compiler::client::compile(&output.stdout)?)
+    } else {
+        write(&nowui_compiler::compile(&output.stdout)?)
+    }
 }
 
 fn main() -> ExitCode {

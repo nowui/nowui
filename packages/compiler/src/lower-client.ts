@@ -102,7 +102,9 @@ export function lowerClient(client: ClientSource, files: Awaited<ReturnType<type
     return { span: at, tagSpan: site.tagSpan, importSpan: site.origin.importSpan }
   }
   const container = tag(root, "Page")
-  const texts = root.children.map(child => {
+  // 标签间的换行缩进不产生正文。行内空格仍需要明确放在 Text 内。
+  const texts = root.children.filter(child => !ts.isJsxText(child) ||
+    !/^[ \t\r\n]*[\r\n][ \t\r\n]*$/.test(child.text)).map(child => {
     if (ts.isJsxText(child)) {
       throw new ApiError({ ...location(child), start: child.pos }, "Page 的文本和空白须放在 Text 内")
     }

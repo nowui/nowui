@@ -5,6 +5,7 @@ mod access;
 mod aggregate;
 mod assembly;
 mod bounded;
+pub mod client;
 mod collection;
 mod collection_save;
 mod create_archive;
@@ -30,7 +31,7 @@ pub use collection::CollectionQuery;
 pub use collection_save::{
     CollectionLock, CollectionSave, SaveDelete, SaveError, SaveInput, SaveInsert,
 };
-pub use digest::digest;
+pub use digest::{digest, digest_bytes};
 pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
     invalid_predicate_span,

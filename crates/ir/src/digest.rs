@@ -4,7 +4,11 @@ use std::fmt::Write;
 
 /// 依照同版类型的声明顺序序列化为紧凑 JSON，再计算小写十六进制摘要。
 pub fn digest(value: &impl serde::Serialize) -> Result<String, String> {
-    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    digest_bytes(&serde_json::to_vec(value).map_err(|e| e.to_string())?)
+}
+
+/// 对原件直接计算摘要，不改变空白、字段顺序或数字表示。
+pub fn digest_bytes(bytes: &[u8]) -> Result<String, String> {
     let mut id = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
         write!(id, "{byte:02x}").map_err(|e| e.to_string())?;
