@@ -228,13 +228,14 @@ pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, Failure> {
 
 pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, Failure> {
     let (plan, mut ids) = parse_plan(bytes).map_err(Failure::configuration)?;
+    let invalid = |d: Box<Diagnostic>| Failure::invalid_plan(&plan, *d);
     plan.check_protection()
-        .map_err(|(span, reason)| Failure::invalid_plan(*error(span, reason)))?;
-    constraint::check_plan(&plan).map_err(|d| Failure::invalid_plan(*d))?;
-    delete_lock::check_coverage(&plan).map_err(|d| Failure::invalid_plan(*d))?;
+        .map_err(|(span, reason)| invalid(error(span, reason)))?;
+    constraint::check_plan(&plan).map_err(invalid)?;
+    delete_lock::check_coverage(&plan).map_err(invalid)?;
     // 模型、字段、工程、操作和锁共享身份空间，未选集合的成员也不能占用已有身份。
-    assembly::check_selection(&plan, &mut ids).map_err(|d| Failure::invalid_plan(*d))?;
-    delete_lock::check_plan(&plan, ids).map_err(|d| Failure::invalid_plan(*d))?;
+    assembly::check_selection(&plan, &mut ids).map_err(invalid)?;
+    delete_lock::check_plan(&plan, ids).map_err(invalid)?;
     Ok(plan)
 }
 
