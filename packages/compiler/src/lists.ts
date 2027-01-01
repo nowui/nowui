@@ -62,7 +62,7 @@ async function collection(project: Project, items: ts.Expression, states: Readon
       paths.has(decl.getSourceFile()) && !seen.has(decl), input, "无法定位列表的原集合声明")
     seen.add(decl)
     if (!decl.initializer || ts.isArrayLiteralExpression(decl.initializer)) {
-      return { source: decl.name, array: decl.initializer }
+      return { source: decl.name, array: decl.initializer, aliases }
     }
     aliases.push({ declaration: location(decl.name), initializer: location(decl.initializer) })
     input = decl.initializer
