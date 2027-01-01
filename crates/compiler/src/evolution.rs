@@ -684,6 +684,28 @@ fn index(plan: &ApiPlan) -> Index {
                     ("resultMaxItems", json!(query.result_max_items)),
                 ]);
             }
+            Action::CollectionQuery(query) => {
+                let parent = &query.key.field.model;
+                let child = &query.version.field.model;
+                let scope = usage.reference(op, parent, &query.key.field);
+                let foreign = usage.reference(op, child, &query.version.field);
+                let member = usage.reference(op, child, &query.member.field);
+                entry.properties.extend([
+                    ("kind", json!("collectionQuery")),
+                    ("input", json!(query.parent.input)),
+                    ("collection", json!({
+                        "moduleId": operation.module_id, "parentKey": scope,
+                        "foreignKey": foreign, "member": member,
+                    })),
+                    ("output", json!({
+                        "scope": query.scope, "key": query.key.name, "version": query.version.name,
+                        "items": query.items, "member": query.member.name,
+                    })),
+                    ("order", usage.order(op, child, std::slice::from_ref(&query.order_by))),
+                    ("resultMaxItems", json!(query.max_items)),
+                    ("error", json!(query.on_missing.code)),
+                ]);
+            }
             Action::TotalQuery(query) => {
                 let base = query.model.as_str();
                 // 空输入仍有一行。计数没有来源列，合计结果始终允许 null。

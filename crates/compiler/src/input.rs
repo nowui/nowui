@@ -127,6 +127,9 @@ pub struct Constraint {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Computed {
     Int64,
+    CollectionVersion {
+        column: Column,
+    },
     Boolean,
     Count,
     Sum(Sum),
@@ -192,6 +195,7 @@ pub struct Operation {
 pub enum Action {
     Query(Query),
     BoundedQuery(Box<BoundedQuery>),
+    CollectionQuery(Box<CollectionQuery>),
     AggregateQuery(Box<AggregateQuery>),
     TotalQuery(Box<TotalQuery>),
     GroupedQuery(Box<GroupedQuery>),
@@ -222,6 +226,26 @@ pub struct OnMissing {
     pub binding_span: SourceSpan,
     pub test_span: SourceSpan,
     pub fail_span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CollectionQuery {
+    pub response: String,
+    pub scope: String,
+    pub scope_span: SourceSpan,
+    pub parent_model: String,
+    pub scope_row: String,
+    pub parent: UniqueInput,
+    pub one: SourceSpan,
+    pub on_missing: OnMissing,
+    pub items: String,
+    pub items_binding_span: SourceSpan,
+    pub result_span: SourceSpan,
+    pub child_model: String,
+    pub member_row: String,
+    pub filter: UniqueInput,
+    pub order_by: OrderBy,
 }
 
 #[derive(Deserialize)]
