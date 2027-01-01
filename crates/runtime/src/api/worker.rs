@@ -1,6 +1,8 @@
 //! 独立受信宿主的分段记录任务。没有业务命令、外部履约或任意 SQL 入口。
 //! 一次安装绑定一个不可复用的范围。持久身份和修订均由宿主核准。
 mod install;
+mod lease;
+pub use lease::{Claim, Ticket};
 
 use super::{
     Database, Error, MAX_REQUEST_BYTES, Result,
@@ -46,6 +48,9 @@ pub struct Task {
 #[derive(Clone, Copy)]
 pub enum Request<'a> {
     Register(&'a [Task]),
+    Claim(Claim),
+    Renew(&'a [Ticket], u32),
+    Cancel(Identity),
 }
 
 /// 必须核实际范围、操作、源版本和映射，并在失效或无法核实时拒绝。
