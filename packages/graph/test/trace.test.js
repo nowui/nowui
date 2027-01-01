@@ -233,6 +233,13 @@ test("创建结果按原父项归属，子项只参与整批命中与提交检�
   const inspect = path => execution(create, "build", trace, path)
   assert.deepEqual(inspect([1]).item.result, { name: "parents", index: 1 })
   assert.equal(inspect([0, 0]).item.result, undefined)
+  const { resultCount, responseBytes, ...withoutResponse } = trace
+  const saved = execution(create, "build", withoutResponse, [1])
+  assert.equal(saved.item.effect, "committed")
+  assert.equal(saved.resultCheck, "passed")
+  assert.equal(saved.resultDelivery, "unrecorded")
+  assert.equal(saved.item.result, undefined)
+  assert.equal(execution(create, "build", { ...withoutResponse, responseBytes: 0 }).reason, "response-size-mismatch")
   trace.resultCount = 3
   assert.equal(inspect([1]).reason, "result-count-mismatch")
   delete trace.resultCount
@@ -805,4 +812,41 @@ test("只读核对仅交付本次明确记录的回执状态，不归为再次�
     { ...read, operationId: "other" }, { ...read, buildId: "other" }, { ...read, inputCount: 1 },
     { ...read, sqlCount: 1, driverCallCount: 1, statements: [rollback.statements[0]] },
   ]) assert.equal(inspect(invalid).kind, "gap")
+})
+
+test("创建回执独立核对父键读取和本次响应，不借原提交的命中或交付", () => {
+  const field = { name: "key", kind: "primaryKey" }
+  const creation = { recovery: "receipt", recoverySpan: { file: "root.ts", start: 5, end: 14 } }
+  const plan = { origin: { kind: "create", id: "op" }, creation, result: { order: "parentInput" },
+    uses: [{ role: "generatedKey", insert: "insertParent", field }, { role: "read", permission: "read", field }] }
+  const trace = { buildId: "build", operationId: "op", traceId: "lookup", outcome: "read",
+    receiptLookup: true, receiptStatus: "committed", verificationStatus: "checked", verificationId: "check",
+    verificationAllowed: true, inputCount: 0, sqlCount: 0, driverCallCount: 0, protectionCheckCount: 0, statements: [] }
+  const inspect = (patch, root = plan) => execution(root, "build", { ...trace, ...patch })
+  const recorded = inspect({ responseBytes: 80 })
+  assert.equal(recorded.receiptStatus, "committed")
+  assert.equal(recorded.resultDelivery, "responseRecorded")
+  assert.equal(recorded.resultCount, null)
+  assert.ok(!("item" in recorded || "resultCheck" in recorded))
+  assert.equal(inspect({}).resultDelivery, "unrecorded")
+  assert.equal(inspect({ responseBytes: 0 }).reason, "response-size-mismatch")
+  for (const receiptStatus of ["unknown", "accepted", "started", "terminated"]) {
+    assert.equal(inspect({ receiptStatus }).resultDelivery, "notReturned")
+    assert.equal(inspect({ receiptStatus, responseBytes: 80 }).reason, "response-size-mismatch")
+  }
+  const { receiptStatus, ...denied } = { ...trace, outcome: "rejected" }
+  for (const row of [denied, { ...denied, verificationStatus: "notReached", verificationId: undefined,
+    verificationAllowed: undefined }]) {
+    const refusal = execution(plan, "build", row)
+    assert.equal(refusal.receiptLookup, true)
+    assert.ok(!("receiptStatus" in refusal || "resultDelivery" in refusal))
+  }
+  for (const change of [{ serviceCalls: [] }, { creation: { recovery: "receipt" } },
+    { creation: { ...creation, recovery: null } }, { result: { order: "keyAsc" } },
+    { uses: plan.uses.slice(0, 1) }, { uses: [plan.uses[0], { ...plan.uses[1], field: { ...field } }] }]) {
+    assert.equal(inspect({}, { ...plan, ...change }).reason, "unexpected-receipt-lookup")
+  }
+  for (const patch of [{ inputPaths: [[0]] }, { resultCount: 1 }, { resultCheck: "passed" }, { outcome: "committed" },
+    { verificationAllowed: false }, { receiptLookup: false }, { buildId: "other" }]) assert.equal(inspect(patch).kind, "gap")
+  assert.equal(execution(plan, "build", trace, [0]).reason, "not-a-write")
 })
