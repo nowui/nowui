@@ -25,6 +25,8 @@ mod protection;
 mod read;
 mod receipt_installation;
 mod setup;
+#[cfg(feature = "security-openssl")]
+pub mod sms;
 mod trace;
 mod write;
 

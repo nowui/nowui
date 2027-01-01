@@ -94,8 +94,8 @@ pub trait Authority {
 }
 
 pub struct BoundAuthentication<A> {
-    authority: A,
-    approval: Approval,
+    pub(crate) authority: A,
+    pub(crate) approval: Approval,
 }
 
 impl<A: Authority> BoundAuthentication<A> {
@@ -115,11 +115,11 @@ impl<A: Authority> BoundAuthentication<A> {
     /// 只返回本次核实的意图，不产生可反复使用的授权句柄。
     pub fn admit(&self, operation: Uuid, request: A::Request) -> Result<Intent> {
         let intent = self.approval.roots.intent(operation)?;
-        self.validate(operation, self.authority.verify(request)?)?;
+        self.validate(operation, &self.authority.verify(request)?)?;
         Ok(intent)
     }
 
-    fn validate(&self, operation: Uuid, proof: VerifiedRequest) -> Result<()> {
+    pub(crate) fn validate(&self, operation: Uuid, proof: &VerifiedRequest) -> Result<()> {
         let bound = &self.approval;
         let current = self.authority.current(bound.scope.application)?;
         let now = SystemTime::now();

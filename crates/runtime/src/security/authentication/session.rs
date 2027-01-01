@@ -129,7 +129,7 @@ impl<A: LoginAuthority> Logins<A> {
         let (proof, binding) = self.auth.authority.verify_login(request, purpose)?;
         let deadline = proof.expires_at.min(self.auth.approval.expires_at);
         self.auth
-            .validate(self.auth.approval.roots.password, proof)?;
+            .validate(self.auth.approval.roots.password, &proof)?;
         if self.device.is_nil()
             || binding.device_generation != self.device
             || [
