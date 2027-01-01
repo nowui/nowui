@@ -17,6 +17,7 @@ use std::{sync::Arc, time::SystemTime};
 use uuid::Uuid;
 
 pub use attempt::Work;
+pub(super) use attempt::lookup;
 
 /// 目标、账号及其不可复用的绑定修订来自 IAM 的同一条有效记录。
 #[derive(Clone, Copy, PartialEq, Eq)]

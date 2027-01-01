@@ -345,7 +345,18 @@ impl<A: LoginAuthority> PasswordLogin<A> {
             .start()
             .await?;
         self.check(&tx).await?;
-        let row = tx
+        let result = lookup(&tx, &b).await?;
+        tx.commit().await?;
+        lease.release();
+        self.auth
+            .validate(self.auth.approval.roots.password, &proof)
+            .map_err(denied)?;
+        Ok(result)
+    }
+}
+
+pub(super) async fn lookup(tx: &Transaction<'_>, b: &Binding) -> Result<Option<Outcome>> {
+    let row = tx
             .query_opt(
                 "SELECT a.matched,s.attempt IS NOT NULL,s.revision IS NOT DISTINCT FROM a.revision
                  FROM password_attempt a LEFT JOIN password_session s USING(attempt)
@@ -359,16 +370,8 @@ impl<A: LoginAuthority> PasswordLogin<A> {
                 ],
             )
             .await?;
-        let result = row
-            .map(|r| terminal(r.try_get(0)?, r.try_get(1)?, r.try_get(2)?))
-            .transpose()?;
-        tx.commit().await?;
-        lease.release();
-        self.auth
-            .validate(self.auth.approval.roots.password, &proof)
-            .map_err(denied)?;
-        Ok(result)
-    }
+    row.map(|r| terminal(r.try_get(0)?, r.try_get(1)?, r.try_get(2)?))
+        .transpose()
 }
 
 fn terminal(matched: Option<bool>, issued: bool, same_revision: bool) -> Result<Outcome> {

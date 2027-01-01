@@ -27,14 +27,18 @@ impl Work {
     }
 }
 
-impl<A: SmsAuthority> Sms<A> {
-    fn authorize(&self, request: A::Request, purpose: Purpose) -> Result<(VerifiedRequest, Login)> {
+impl<A: SmsAuthority> BoundAuthentication<A> {
+    pub(in crate::api) fn check_sms(
+        &self,
+        request: A::Request,
+        purpose: Purpose,
+    ) -> Result<(VerifiedRequest, Login)> {
         let (proof, login) = self
-            .auth
             .authority
             .login(request, purpose)
             .map_err(|_| Error::Forbidden)?;
-        self.validate(self.auth.approval.roots.sms, &proof)?;
+        self.validate(self.approval.roots.sms, &proof)
+            .map_err(|_| Error::Forbidden)?;
         if [
             login.verification,
             login.action,
@@ -49,7 +53,9 @@ impl<A: SmsAuthority> Sms<A> {
         }
         Ok((proof, login))
     }
+}
 
+impl<A: SmsAuthority> Sms<A> {
     // 先按固定目标锁定绑定，再重取当前时间与修订。重发、停用和并发消费共用这把锁。
     async fn active(
         &self,
@@ -106,7 +112,7 @@ impl<A: SmsAuthority> Sms<A> {
     }
 
     pub async fn start(&self, request: A::Request) -> Result<Work> {
-        let (proof, login) = self.authorize(request, Purpose::Start)?;
+        let (proof, login) = self.auth.check_sms(request, Purpose::Start)?;
         let mut lease = self.acquire().await?;
         let tx = lease.client().transaction().await?;
         self.check(&tx).await?;
@@ -163,7 +169,7 @@ impl<A: SmsAuthority> Sms<A> {
         decision: A::Decision,
         session_end: SystemTime,
     ) -> Result<Outcome> {
-        let (proof, login) = self.authorize(request, Purpose::Decide)?;
+        let (proof, login) = self.auth.check_sms(request, Purpose::Decide)?;
         if !Arc::ptr_eq(&self.target, &work.target)
             || login != work.login
             || work.expires_at <= SystemTime::now()
@@ -246,7 +252,7 @@ impl<A: SmsAuthority> Sms<A> {
 
     /// 只核原尝试的提交事实。缺记录为未知，查到提交也不代表设备完成接管。
     pub async fn inspect(&self, request: A::Request) -> Result<Option<Outcome>> {
-        let (proof, l) = self.authorize(request, Purpose::Inspect)?;
+        let (proof, l) = self.auth.check_sms(request, Purpose::Inspect)?;
         let mut lease = self.acquire().await?;
         let tx = lease
             .client()
@@ -255,26 +261,31 @@ impl<A: SmsAuthority> Sms<A> {
             .start()
             .await?;
         self.check(&tx).await?;
-        let row=tx.query_opt("SELECT a.matched, s.attempt IS NOT NULL
-            FROM login_attempt a LEFT JOIN login_session s USING(attempt,verification)
-            WHERE a.attempt=$1 AND a.action=$2 AND a.device=$3 AND a.proof=$4 AND a.verification=$5",
-            &[&l.attempt,&l.action,&l.device,&l.proof,&l.verification]).await?;
-        let outcome = if let Some(row) = row {
-            match (
-                row.try_get::<_, Option<bool>>(0)?,
-                row.try_get::<_, bool>(1)?,
-            ) {
-                (None, false) => Some(Outcome::Pending),
-                (Some(false), false) => Some(Outcome::Rejected),
-                (Some(true), true) => Some(Outcome::Committed),
-                _ => return Err(Error::Protection),
-            }
-        } else {
-            None
-        };
+        let outcome = lookup(&tx, &l).await?;
         tx.commit().await?;
         lease.release();
         self.validate(self.auth.approval.roots.sms, &proof)?;
         Ok(outcome)
+    }
+}
+
+pub(in crate::api) async fn lookup(tx: &Transaction<'_>, l: &Login) -> Result<Option<Outcome>> {
+    let row = tx
+        .query_opt(
+            "SELECT a.matched, s.attempt IS NOT NULL
+         FROM login_attempt a LEFT JOIN login_session s USING(attempt,verification)
+         WHERE a.attempt=$1 AND a.action=$2 AND a.device=$3 AND a.proof=$4 AND a.verification=$5",
+            &[&l.attempt, &l.action, &l.device, &l.proof, &l.verification],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    match (
+        row.try_get::<_, Option<bool>>(0)?,
+        row.try_get::<_, bool>(1)?,
+    ) {
+        (None, false) => Ok(Some(Outcome::Pending)),
+        (Some(false), false) => Ok(Some(Outcome::Rejected)),
+        (Some(true), true) => Ok(Some(Outcome::Committed)),
+        _ => Err(Error::Protection),
     }
 }

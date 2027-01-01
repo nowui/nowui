@@ -21,6 +21,8 @@ mod keys;
 #[cfg(feature = "security-openssl")]
 mod login_catalog;
 #[cfg(feature = "security-openssl")]
+pub mod login_history;
+#[cfg(feature = "security-openssl")]
 pub mod login_session;
 #[cfg(feature = "migration")]
 mod migration;
