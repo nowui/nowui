@@ -300,7 +300,7 @@ export function checkInstallation(evidence: ConsumerEvidence, buildId: string, c
 }
 
 export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candidate: ReturnType<typeof candidateIndex>,
-  operations: Operations, views?: VerifiedViews) {
+  operations: Operations, views?: VerifiedViews, reader: object = {}) {
   const result = checkInstallation(evidence, buildId, candidate, operations)
   if (result.kind === "gap") return (_id: string, offset?: string) => offset === undefined ? result : undefined
   const { revision, source, installation, checked } = result
@@ -320,7 +320,7 @@ export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candi
   const stamps = new Map(Array.from(calls, ([id, sites]) => [id, digest(sites)]))
   return (operationId: string, offset?: string) => {
     const basis = [candidate.evidenceId, operationId, info, stamps.get(operationId)]
-    const part = page(calls.get(operationId) ?? [], offset, basis)
+    const part = page(reader, calls.get(operationId) ?? [], offset, basis)
     if (part) return { ...info, calls: part.items, ...part.next }
   }
 }

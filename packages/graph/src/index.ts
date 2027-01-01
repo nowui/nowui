@@ -237,7 +237,7 @@ export class SourceGraph {
         const end = file === undefined ? entry.references.length : range?.end ?? 0
         const pending = !scope && index.pending.size > 0
         const basis = scope ? [entry.declaration, scope, part?.report, range?.stamp] : [entry.stamp, pending]
-        const result = page(entry.references, root.offset, [revision, "references", basis], start, end)
+        const result = page(this, entry.references, root.offset, [revision, "references", basis], start, end)
         if (!result) return stale
         if (scope?.status === "pending") return { kind: "gap", reason: "coverage-pending" }
         return { kind: "references", declaration: entry.declaration, references: result.items, ...result.next,
@@ -249,7 +249,7 @@ export class SourceGraph {
       const file = index.files.get(root.span.file)
       const bindings = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? []),
         ...(index.client?.get(key) ?? [])]
-      const result = page(bindings, root.offset, [revision, "bindings", key, file?.report, bindings])
+      const result = page(this, bindings, root.offset, [revision, "bindings", key, file?.report, bindings])
       if (!result) return stale
       if (file?.scope.status === "pending") return { kind: "gap", reason: "coverage-pending" }
       if (!bindings.length) return { kind: "gap", reason: "span-not-found" }

@@ -97,6 +97,10 @@ test("限制每批起点和每页结果，按原位置继续读取", () => {
   const last = query(first.nextOffset)
   assert.equal(last.nextOffset, undefined)
   assert.deepEqual([...first.references, ...last.references], references.map(ref => ref.span))
+  const other = new SourceGraph({ revision: "v1", declarations: [field], references })
+  const borrowed = [first.offset, first.nextOffset].map(offset => ({ id: field.id, offset }))
+  assert.deepEqual(other.query({ revision: "v1", roots: borrowed }).results.map(r => r.reason),
+    ["stale-offset", "stale-offset"])
   assert.equal(query(32).reason, "stale-offset")
   assert.equal(query(first.nextOffset + "x").reason, "stale-offset")
 })

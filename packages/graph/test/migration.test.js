@@ -64,6 +64,13 @@ test("迁移下标只对应本报告的差异，字段归属和物理位置逐�
   assert.deepEqual([both.before.span, both.after.span], [span(10), span(30)])
   assert.equal(old.after.reason, "not-in-selected-plan")
   assert.equal(next.before.reason, "not-in-selected-plan")
+  const other = graph("before", "a", 3, [["both", 10], ["old", 20]])
+  assert.equal(current.traceMigration(other, report, 1, result.offset).reason, "stale-offset")
+  const read = (index, offset) => index.query({ buildId: "before", revision: "before",
+    roots: [{ operationId: identity("both"), offset }] }).results[0]
+  const first = read(previous)
+  assert.deepEqual(read(previous, first.offset), first)
+  assert.equal(read(other, first.offset).reason, "stale-offset")
   const altered = structuredClone(report)
   altered.migration.basis.verificationId = "another"
   assert.equal(current.traceMigration(previous, altered, 1, result.offset).reason, "stale-offset")

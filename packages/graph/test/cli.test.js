@@ -107,6 +107,24 @@ test("同一源码纠正文件漏报，只撤下相关零结果、反查和续�
   assert.equal(query({ ...right, offset: first.nextOffset })[0].reason, "stale-offset")
   const resume = [{ ...lost, offset: zero.offset }, unaffected, { ...left, offset: first.nextOffset },
     { span: oldUse, offset: reverse.offset }]
+  // CLI 以同一份离线输入续查，不能借用进程内索引或另一份输入的游标。
+  const file = join(dir.path, "facts.json")
+  const offline = (roots, path = file) => {
+    const result = run("graph", "--facts", path, "--query", JSON.stringify({ revision, roots }))
+    assert.equal(result.status, 0)
+    return result.output.results
+  }
+  const initial = JSON.stringify({ ...facts, references: facts.references.filter(ref => ref.target !== lost.id),
+    coverage: [report, other] })
+  await writeFile(file, initial)
+  const [aPage, bPage, lostPage, usePage] = offline([left, right, lost, { span: oldUse }])
+  const next = { ...right, offset: bPage.nextOffset }
+  const [tail] = offline([next])
+  assert.deepEqual(tail.references, last.references)
+  assert.equal(offline([unaffected])[0].reason, "stale-offset")
+  const copy = join(dir.path, "copy.json")
+  await writeFile(copy, initial)
+  assert.equal(offline([next], copy)[0].reason, "stale-offset")
   const change = { ...report, version: 2, replaces: 1, status: "pending", referenceCount: 0 }
   const update = (evidence, references) => graph.update(revision, { revision, declarations: [],
     references, coverage: [evidence] })
@@ -129,12 +147,13 @@ test("同一源码纠正文件漏报，只撤下相关零结果、反查和续�
   assert.deepEqual(fixed.references, [span])
   assert.equal(binding.bindings[0].declaration.id, lost.id)
   const roots = [...resume, lost, { span }]
-  const file = join(dir.path, "facts.json")
   await writeFile(file, JSON.stringify({ ...facts, coverage: [corrected, other] }))
-  const reopened = run("graph", "--facts", file, "--query", JSON.stringify({ revision, roots }))
-  assert.deepEqual(reopened.output.results, query(...roots))
-  assert.deepEqual(reopened.output.results.slice(0, 4).map(item => item.reason ?? item),
-    ["stale-offset", last, "stale-offset", "stale-offset"])
+  const reopened = offline([{ ...lost, offset: lostPage.offset }, next, { ...left, offset: aPage.nextOffset },
+    { span: oldUse, offset: usePage.offset }, lost, { span }])
+  assert.deepEqual(reopened.slice(0, 4).map(item => item.reason ?? item),
+    ["stale-offset", tail, "stale-offset", "stale-offset"])
+  const contents = ({ offset, ...result }) => result
+  assert.deepEqual(reopened.map(contents), query(...roots).map(contents))
 })
 
 test("正式编译器不可用时检查未完成，不能伪造源码错误", () => {
