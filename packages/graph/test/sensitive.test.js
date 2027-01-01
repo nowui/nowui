@@ -1039,3 +1039,57 @@ test("内容轮换逐批核对封装数量，库存清零与本装配撤旧分�
   controller.abort()
   assert.equal(inspect(complete), undefined)
 })
+
+test("口令批次分开核末次库存、计算用量和驱动窗口，不据汇总确认某次尝试", () => {
+  const data = authPlan("loginWithPassword")
+  const graph = new ApiGraph(data)
+  const scope = { applicationId: data.assembly.application.id, operationId: data.operations[0].id,
+    buildId: data.buildId, domain: "test", environment: "isolated" }
+  const driver = { event: "driver", facts: { parameterized: 0 } }
+  const sample = { event: "calculation", facts: { noTransactionLocksDuringCpu: true } }
+  const cost = { event: "cost", facts: { verify: { calls: 3, unmeasured: 1, cpuUs: 20 },
+    upgrade: { calls: 1, peak: 2 }, activeKiB: 1, peakKiB: 2 } }
+  const final = { attempts: 5, admitted: 4, committed: 1, sessions: 1, failed: 2, failures: 1, pending: 2 }
+  let rows = [driver, sample, { event: "driver", facts: { simpleBatches: 2 } }, driver, cost, final]
+  const signal = new AbortController()
+  const bind = ticket => {
+    assert.equal(ticket.purpose, "passwordBatch")
+    return { ticket, signal: signal.signal, current: () => true,
+      observe: ticket => ({ ticket, trace: rows.map(v => JSON.stringify(v)).join("\n") }) }
+  }
+  const read = graph.bindPasswordBatch(scope, bind)
+  const batch = read()
+  assert.deepEqual(batch.final, { attempts: 5, committed: 1, sessions: 1, failed: 2, pending: 2 })
+  assert.deepEqual(batch.windows, [
+    { parameterized: 0, simpleBatches: null },
+    { parameterized: null, simpleBatches: 2 },
+    { parameterized: 0, simpleBatches: null },
+  ])
+  assert.equal(batch.noTransactionLocksAtSample, true)
+  assert.equal(batch.usage.create, null)
+  assert.equal(batch.usage.verify.unmeasured, 1)
+  assert.equal(batch.usage.verify.elapsedUs, null)
+  assert.equal(batch.usage.upgrade.cpuUs, null)
+  assert.equal(batch.usage.upgrade.peak, 2)
+  assert.equal("decision" in batch, false)
+  rows = [{ attempts: 2, pending: 1 }]
+  assert.deepEqual(read(), { final: { attempts: 2, pending: 1, failed: null, committed: null, sessions: null },
+    windows: null, usage: null, noTransactionLocksAtSample: null })
+  rows = [cost]
+  assert.equal(read().final, null)
+  assert.equal(graph.bindPasswordBatch({ ...scope, buildId: "other" }, bind), undefined)
+  const sessionsOnly = { attempts: 3, sessions: 1, failed: 1, pending: 1 }
+  rows = [sessionsOnly]
+  assert.deepEqual(read().final, { ...sessionsOnly, committed: null })
+  for (const invalid of [[{ ...sessionsOnly, attempts: 4 }], [{ ...final, attempts: 6 }], [final, cost], [cost, cost], [{ ...final, sessions: 0 }],
+    [{ ...final, failed: 3 }], [{ ...final, admitted: 1 }], [{ attempts: 1, decision: "pending" }],
+    [{ event: "driver", facts: { call: "other", parameterized: 1 } }],
+    [{ event: "cost", facts: { verify: { calls: 1, unmeasured: 2 } } }],
+    [{ event: "cost", facts: { upgrade: { calls: 1, extra: true } } }]]) {
+    rows = invalid
+    assert.equal(graph.bindPasswordBatch(scope, bind)(), undefined)
+  }
+  rows = [final]
+  signal.abort()
+  assert.equal(read(), undefined)
+})
