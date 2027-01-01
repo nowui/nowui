@@ -20,12 +20,12 @@
 
 ## 独立验收
 
-运行时组为每轮准备一个以 `nu_` 开头的新空 PostgreSQL schema 和独立的受限配置文件。不同测试进程不可共享一组可写数据。验收工程提供以下两个不含凭据的 JSON 文件。
+每轮使用一个以 `nu_` 开头的新空 PostgreSQL schema 和独立的受限配置文件。不同进程不可共享可写数据。准备两份不含凭据的 JSON 文件。
 
-1. `seed.json` 是按模型名分组的数组对象。每行用模型字段名，提供所有业务字段和十进制字符串 `version`。禁止指定 `createdAt` 或 `updatedAt`。例如 `{"Group":[{"groupId":"20000000-0000-4000-8000-000000000001","groupName":"甲","treePath":"/g1","version":"1"}],"Item":[{"itemId":"10000000-0000-4000-8000-000000000001","groupId":"20000000-0000-4000-8000-000000000001","itemName":"甲一","quantity":1,"memo":null,"enabled":false,"adjustment":0,"reviewed":false,"version":"1"}]}`。只写合成数据。建议成功、冲突回滚和并发争用分别使用不同目标键。
-2. `grants.json` 是按测试身份别名分组的操作授权。每个身份的值是授权数组。每项有 `operationId`、`rows`、`read`、`filter`、`order`、`join`、`aggregate`、`write`。操作用永久 UUID。行范围按模型列出主键，如 `{"Item":["10000000-0000-4000-8000-000000000001"],"Group":["20000000-0000-4000-8000-000000000001"]}`。其余六项为 `模型名.字段名` 字符串数组，缺项无权限。查询需要全部投影的 read、实际筛选的 filter、排序的 order 和关联两侧键的 join。更新需要主键和版本的 filter 及本项实际写入列的 write。不同权限路径不能拼接。
+1. `seed.json` 按模型名列出初始行。每行提供所有业务字段和十进制字符串 `version`，禁止指定 `createdAt` 或 `updatedAt`。只写合成数据。成功、冲突回滚和并发争用应分别使用不同目标键。
+2. `grants.json` 按身份列出操作授权。每项用 `operationId` 指定操作的永久 UUID，用 `rows` 按模型列出可见主键。`read`、`filter`、`order`、`join`、`aggregate`、`write` 分别列出允许该用途的 `模型名.字段名`。未授予的用途默认拒绝。查询分别核对投影、筛选、排序及关联两侧的键。更新需要主键和旧版本的筛选权，以及实际写入列的写权限。不同授权不能拼接。
 
-运行时组使用权限为 0600 的本机配置，字段为 `port`（HTTP，0 表示自动分配）、`database`（含 `port`、`name`、`user`、`password`、`schema`）、`buildId`、`tokens`（测试身份别名到独立随机 64 位十六进制字符串的映射）。配置只供本机服务使用。
+使用权限为 0600 的本机配置，字段为 `port`（HTTP，0 表示自动分配）、`database`（含 `port`、`name`、`user`、`password`、`schema`）、`buildId`、`tokens`（测试身份别名到独立随机 64 位十六进制字符串的映射）。配置只供本机服务使用。
 
 ```sh
 cargo build -p nowui-server
@@ -33,7 +33,7 @@ target/debug/nowui-server init plan.json private.json seed.json
 target/debug/nowui-server serve plan.json private.json grants.json
 ```
 
-初始化在指定空 schema 中建表和写样本，失败整体回滚，不清表。服务将实际地址写到标准错误流。黑箱测试只需 `NOWUI_API_URL`（如 `http://127.0.0.1:端口`，不含路径）、`NOWUI_API_BUILD`、`NOWUI_API_TOKEN`。切换身份由验收运行器注入对应令牌，不通过 HTTP 自报身份。运行时组负责数据库和服务生命周期，测试工程无需访问数据库或持有数据库凭据。
+初始化在指定空 schema 中建表和写样本，失败整体回滚，不清表。服务将实际地址写到标准错误流。黑箱测试只需 `NOWUI_API_URL`（如 `http://127.0.0.1:端口`，不含路径）、`NOWUI_API_BUILD`、`NOWUI_API_TOKEN`。切换身份由验收运行器注入对应令牌，不通过 HTTP 自报身份。调用方无需访问数据库或持有数据库凭据。
 
 分页偏移至多 100000 行，超过返回 413。版本从 1 开始。
 
@@ -100,7 +100,7 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 分页筛选、创建列和更新列可以在复用的文本、普通整数或布尔字段上使用 `.with(...)`。装入计划时按实际列核对字段身份与限制。文本的 `maxLength` 按 Unicode 标量值计数，整数的 `min` 和 `max` 包含端点。空区间、放宽原范围、用于主键或版本条件的限制都会阻止装入。数据库列、其他操作和响应仍采用原字段定义。
 
-`.with({ nullable: false })` 只排除显式 `null`。末尾的 `.optional()` 决定能否省略。例如 `Item.fields.adjustment.with({ min: -4, max: 8, nullable: false }).optional()` 允许更新时不传该列，省略时不赋值、不使用创建默认值。传入的值超出本次限制时，整批在执行数据库语句前返回 400 `INVALID_INPUT`。
+`.with({ nullable: false })` 排除显式 `null`。末尾的 `.optional()` 决定能否省略。更新时省略可选列会保留原值，不使用创建默认值。传入的值超出本次限制时，整批在执行数据库语句前返回 400 `INVALID_INPUT`。
 
 **普通整数和布尔值**
 
@@ -191,16 +191,16 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 沿用同一 HTTP 入口、编译版本和身份令牌。首屏可传 `{}` 或 `{"pageSize":1}`，后续请求把上一页非空的 `next` 原样作为 `cursor`。游标只在本次服务、同一构建、操作和授权下有效。跨身份、篡改或失效的游标按 400 `INVALID_INPUT` 拒绝。主列表通过 `next` 为 `null` 判断结束。每行的 `hasMore` 只反映本组预览是否完整。计数与整数合计按十进制字符串返回。各次翻页重新检查权限，每一页的读取共用一个只读快照。
 
-示例的 `grants.json` 为这个独立操作提供以下用途。未授予的用途默认拒绝。
+分组查询须在同一份操作授权中覆盖以下用途。
 
 | 用途 | 需要的字段或范围 |
 | --- | --- |
-| `rows` | `Group` 和 `Item` 各自的可见主键列表 |
-| `read` | `Group.groupId`、`Group.groupName`、`Item.itemId`、`Item.itemName`、`Item.quantity` |
-| `join` | `Group.groupId`、`Item.groupId` |
-| `filter` | `Item.enabled`、`Item.quantity` |
-| `order` | `Group.groupId`、`Item.quantity`、`Item.itemId` |
-| `aggregate` | `Item.groupId`、`Item.quantity` |
+| `rows` | 父模型和子模型各自的可见主键 |
+| `read` | 父页和预览中直接展示的源字段 |
+| `join` | 父主键和子外键 |
+| `filter` | 用于判定子项是否入选的字段 |
+| `order` | 父页和组内预览的排序字段，包括用于稳定排序的键 |
+| `aggregate` | 分组键和求和源字段 |
 
 服务记录的 `inputCount` 为 1。空父页只执行 `parentPage`，非空时再执行 `groupTotals` 和 `groupPreview`，按实际顺序写入 `statements[].kind`。三者的 `columns` 分别按声明给出父页投影的源字段名、分组键和求和源字段名、预览投影的源字段名。读操作的两个原项下标数组均为空。缺失应有的汇总或预览时按计划声明的错误返回 409，禁止补零。
 
@@ -210,7 +210,7 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 条数统计组内所有入选行。合计忽略空值，整组该列都为空时保留该组并返回 `null`，正负数相抵时返回 `"0"`。条数和有值的合计按 Int64 十进制字符串交付，合计超出范围时返回 413 `LIMIT`。合计来源需要独立的 `aggregate` 和 `order` 权限。
 
-在条目示例中，`rows.Item` 决定可贡献的明细，`read` 需要 `Item.groupId`，`filter` 需要 `Item.enabled` 和 `Item.quantity`，`aggregate` 与 `order` 都需要 `Item.groupId` 和 `Item.quantity`。只使用授权明细的外键值，不读取父表字段。缺少任一必要用途返回 403，业务 SQL 为 0。
+`rows` 限定可参与汇总的明细。`filter` 覆盖实际筛选字段。分组键需要 `read`、`aggregate` 和 `order`。仅使用明细行的外键值时不读取父表字段。缺少任一必要用途返回 403，不执行业务 SQL。
 
 对普通整数列取最小值和最大值时，数据库在同一条语句中使用相同的获准行和筛选条件。只用于极值的列需要 `aggregate` 权限。极值计算忽略空值，整组该列均为空时返回显式 `null`。零和负数正常参与计算。计数仍包含该列为空的入选行。
 
@@ -238,7 +238,7 @@ target/debug/nowui-server serve plan.json private.json grants.json
 | `statements[].bindingElementCount` | 标量各计一次，数组按实际长度计，空数组为 0，数组内的空值也计入。包括授权、投影名称、条件、分页和写入用到的所有绑定 |
 | `statements[].rowCount` | 驱动完整返回的行数。包括普通空页的总数行、游标预读行或更新回读行。流中断时省略。提交结果另查 `outcome` |
 
-普通页可对照不带筛选与同时传两项筛选的请求。分组页可对照首屏、页长为 1 和空页，分别核对父页、合计和预览。异构更新按每项实际写入的列组合区分。100 个不同目标中，60 项只改数量、30 项只清备注、10 项改两列，若全批获准且每组一条语句足够，每组还要绑定主键和旧版本。预期 3 组、10 个数组槽，共 `60 × 3 + 30 × 3 + 10 × 4 = 310` 个元素。应按实际列名和原项下标逐组验证，不能假定执行顺序。
+普通页可对照有无筛选的请求。分组页可对照首屏、最小页长和空页，分别核对父页、汇总与预览。异构更新按实际写入列分组。每组除赋值列外，还要绑定主键和旧版本。用各组的项数乘以每项绑定的列数，再逐组相加，可核对数组元素总数。另计独立绑定的标量。按实际列名和原项下标核对，不能假定执行顺序。
 
 当前记录不能确认数据库内部追加语句、扫描量、物理网络往返和实际送达字节。计划节点的循环次数也不代表驱动调用次数。
 
@@ -287,7 +287,7 @@ target/debug/nowui-server explain plan.json private.json grants.json "$identity"
 
 同一根命令用一个判别字段选择整批输入。当前支持两个具名分支，使用相同的数组路径，分别更新同一模型的一列。分支没有独立路由、授权或事务。每项都要提供主键、旧版本和本支的赋值。普通增量更新仍可省略不修改的列。
 
-例如 `itemWebAdjust` 的 `source.sourceType` 选择 `quantity` 或 `memo`。每个 `source.items[i]` 都要提供 `itemId`、`version` 和所选列。`memo` 必填，允许显式传入 `null`。未知判别值、混入另一支字段、漏项、重复目标和多余键均返回 400。按根操作检查行范围、主键与旧版本的筛选权限，以及本支的写权限。缺权返回 403。上述拒绝均不发业务 SQL。
+选中分支的赋值列即使允许 `null` 也必须显式提供。未知判别值、混入另一支字段、漏项、重复目标和多余键均返回 400。按根操作检查行范围、主键与旧版本的筛选权限，以及本支的写权限。缺权返回 403。上述拒绝均不发业务 SQL。
 
 执行记录只在识别分支后写入 `branchIndex`，从 0 开始指向同版操作的 `branches`。已定位到具体错误项时，`invalidInputIndex` 指向本支原数组的下标。权限拒绝、版本冲突和整组错误不推断错项。`inputIndexes`、`matchedIndexes` 同样使用原数组下标。记录不含判别值或业务行值。独立更新采样只估算已选分支的 SQL。
 
@@ -333,10 +333,10 @@ target/debug/nowui-server explain plan.json private.json grants.json "$identity"
 
 ## 主子创建和按版本删除
 
-独立写入应用也只使用原有 `POST /api/{operationId}`，一次操作一个授权。以下约定限隔离联调，尚未提供跨进程回执核对能力。提交结果未知时不能重发，也不能据此发布承诺恢复的应用。
+创建和删除沿用 `POST /api/{operationId}`，按操作独立授权。当前仅供隔离联调，尚未提供跨进程回执核对能力。提交结果未知时不能重发。
 
-- 创建示例传 `{"groups":[{"name":"同名","items":[{"name":"甲","quantity":0}]},{"name":"同名","items":[]}]}`。父子合计最多 100 项，子数组必传，可为空。成功返回 200，`groups` 数组按输入父项顺序各含一个 `groupId`。同名父项仍分配不同主键。
-- 创建操作的授权需要 `rows: {}`、`create: ["Group","Item"]`、`read: ["Group.groupId"]`、`join: ["Group.groupId","Item.groupId"]`。`write` 需要 `Group.groupName`、`Group.treePath`、`Item.groupId`、`Item.itemName`、`Item.quantity` 及实际提供的 `Item.enabled`、`Item.memo`、`Item.adjustment`、`Item.reviewed`。生成的主键和版本不能由输入赋值。
-- 删除示例的 `items` 数组逐项提供 `itemId` 和旧 `version`。操作授权需要 `delete: ["Item"]`、`rows.Item` 中的获准主键以及 `filter: ["Item.itemId","Item.version"]`。成功返回 204，重复目标拒绝，漏匹配时整批回滚。
-- 创建的 `inputCount` 为父子合计。`inputPaths` 先列出每个父项 `[i]`，再按父项和子项输入顺序列出 `[i,j]`。上例为 `[[0],[1],[0,0]]`。语句的 `inputIndexes` 和 `matchedIndexes` 都指向这张表，不记录实际键。删除直接按原项下标记录。
+- 父子合计最多 100 项。每个父项必须提供子数组，可以为空。成功返回 200，响应数组按父项输入顺序逐一交付生成的父键。内容相同的父项也有各自的主键。
+- 创建要求提供 `rows: {}`，授予两个模型的 `create`、父主键的 `read` 和关联两侧的 `join`。路径、外键及实际赋值的列均需 `write`。输入不能指定生成的主键和版本。
+- 删除数组逐项提供主键和旧版本。授权需要目标模型的 `delete`、`rows` 中的获准主键以及主键和版本的 `filter`。成功返回 204。重复目标拒绝，漏匹配时整批回滚。
+- 创建的 `inputCount` 为父子合计。`inputPaths` 先列出每个父项 `[i]`，再按父项和子项输入顺序列出 `[i,j]`。语句的 `inputIndexes` 和 `matchedIndexes` 都指向这张表，不记录实际键。删除直接按原项下标记录。
 - `insertParent` 和 `insertChild` 的 `columns` 依次为生成的主键、路径或外键、按声明顺序实际赋值的字段。缺项留给创建默认值，显式空值、零和假值参与对应列写入。分组数为父子合计的实际列组合数。创建结果数为交付的父键数。普通 `delete` 的列依次为主键和版本，带父资源锁的删除还会核对原外键。

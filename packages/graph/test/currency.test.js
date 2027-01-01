@@ -4,7 +4,7 @@ import { currencyUpdates } from "../dist/decimal.js"
 import { explain } from "../dist/explain.js"
 import { execution } from "../dist/trace.js"
 
-// 合成记录只检查归因。真实工程的字段身份和赋值顺序由 checks/api.mjs 核对。
+// 合成记录只检查字段归因和语句顺序。
 const currency = { id: "code-id", name: "code", kind: "currency" }
 const amounts = ["a", "b"].map(name => ({ id: name + "-id", name, kind: "decimal" }))
 const uses = [

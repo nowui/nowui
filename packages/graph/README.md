@@ -4,7 +4,7 @@
 
 ## 检查 API
 
-先在框架根目录构建同版[编译器](../compiler/README.md)和 Graph。请先为外部应用安装同版 SDK，并将 `config` 设为对应应用的 `tsconfig.json` 路径。入口和源码位置均相对应用配置目录。
+先在框架根目录构建同版[编译器](../compiler/README.md)和 Graph。为待检查工程安装同版 SDK，将 `config` 设为工程的 `tsconfig.json` 路径，`entry` 设为源码入口。入口和源码位置均相对配置目录。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -12,23 +12,22 @@ pnpm --filter @nowui/compiler run build
 pnpm --filter @nowui/graph run build
 cargo build --locked -p nowui-compiler
 export PATH="$PWD/target/debug:$PATH"
-node packages/graph/dist/cli.js lint --api --tsconfig "$config" --entry src/main.ts
-nowui-compiler "$config" src/main.ts > plan.json
+node packages/graph/dist/cli.js lint --api --tsconfig "$config" --entry "$entry"
+nowui-compiler "$config" "$entry" > plan.json
 ```
 
 API Lint 调用正式编译器的 `--diagnostics=json`，在标准输出交付一份 JSON。成功时给出 revision 和 buildId。失败时 `complete` 为 false，不交付构建标识。每项诊断保留 code、severity、message、suggestion、span 和已有的 related。无法定位时 span 为 null。若 truncated 为 true，omitted 说明还有多少条未交付。修复后重查，不能用本轮结果撤下未检查部分的错误。
 
 退出码 0 表示检查通过，1 表示源码错误（source），2 表示配置（configuration）或工具（tool）问题。若工具未启动、超时或未返回有效报告，Lint 给出 error，保留空诊断数组。不能把空数组当作检查通过。
 
-检查工作区源码用 `lint --tsconfig "$config" --entry src/main.ts --revision "$revision"`，版本由工作区提供。加 `--edits edits.json` 可检查未保存的修改。文件是编译器的编辑数组，每项提供相对配置目录的 file 及全文 text，删除用 null。诊断中的 span 对应本轮草稿。草稿不写回，也不产生正式构建标识。
+检查工作区源码用 `lint --tsconfig "$config" --entry "$entry" --revision "$revision"`，版本由工作区提供。加 `--edits edits.json` 可检查未保存的修改。文件是编译器的编辑数组，每项提供相对配置目录的 file 及全文 text，删除用 null。诊断中的 span 对应本轮草稿。草稿不写回，也不产生正式构建标识。
 
 草稿涉及上级目录时，Lint 先加载磁盘上的入口，确认本次应用实际引用的工作区源码，再在同一会话中检查草稿。跨包编辑只能覆盖已加载的源码。混入未选用的模块或依赖安装目录中的文件时，整批编辑会被拒绝。
 
-本地单元测试可直接运行。第二条命令需要包含对应应用、模块和声明的外部验收工程。请先安装同版 SDK，将环境变量 `NOWUI_PROJECT_DIR` 设为该工程的根目录并导出。公开仓库不附带该工程。独立工程检查使用临时副本，覆盖选用与停用、身份变化、分组来源、创建和删除、正式编译与草稿的位置、多个错误及截断。无需数据库。
+框架单元测试无需数据库。
 
 ```sh
 pnpm --filter @nowui/graph run test
-node --test packages/graph/checks/api.mjs
 ```
 
 ### 独立安装 Compiler 与 Graph
@@ -48,7 +47,7 @@ pnpm --filter @nowui/graph pack --pack-destination "$tool"
   pnpm install --ignore-scripts
 )
 export PATH="$tool/bin:$tool/node_modules/.bin:$PATH"
-nowui lint --api --tsconfig "$config" --entry src/main.ts
+nowui lint --api --tsconfig "$config" --entry "$entry"
 ```
 
 ## 从应用选用查到操作集合
@@ -66,7 +65,7 @@ node packages/graph/dist/cli.js graph --plan plan.json \
 
 ## 追溯跨包 Service
 
-独立应用使用对应应用的 `tsconfig.json` 和入口 `src/main.ts`。从公开函数的 `{"serviceId":"函数永久身份"}` 查已选操作中的每次调用。也可用声明、调用、实参、形参或最终执行点的源码位置查询。私有函数按位置查，不按名称合并。
+从公开函数的 `{"serviceId":"函数永久身份"}` 查已选操作中的每次调用。也可用声明、调用、实参、形参或最终执行点的源码位置查询。私有函数按位置查，不按名称合并。
 
 `serviceCall` 位置记录保留根操作、调用方包、从零开始的调用顺序和目标函数。从根操作查 `serviceCalls` 可顺序核实每次传参。键集读取与集合更新都原样传递输入。调用、实参和形参位置能反查实际读取或更新的提供方字段。
 
@@ -100,7 +99,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
 - 普通 `int64` 投影用十进制字符串 `"-9223372036854775808"` 标明下界。可空字段仍须存在，版本从 1 起，分页总数从 0 起。候选不包含模型原名或行值。
 - `dateOnly`、`timeOnly` 和 `localDateTime` 输出只保留名称、原类型和可空性。改用同类型的另一列时，公开字段可以完全相同，须按新构建核准，再从投影查原字段身份。候选核对不证明客户端已正确解码微秒或校验日期。
 - 直接投影外键时，公开字段为 `uuid`。构建侧沿原列的 `targetKey` 查同模块目标主键。读取用途只落在原行，不能据此认定访问了目标表或获得了该表的权限。直接投影的 `instant` 保留可空性，非空值使用 UTC 六位微秒原文，客户端对应 `@nowui/core` 的 `Instant`。
-- 小数保留原列的 `precision` 和 `scale`。金额的 `currency` 只给出本行币种的公开别名。两个金额可以共享同一币种，构建侧沿各自的 `currencyPaths` 核对原字段身份和唯一投影。普通小数省略 `currency`。
+- 小数保留原列的 `precision` 和 `scale`。金额的 `currency` 只给出本行币种的公开别名。多个金额可以共享同一币种，构建侧沿各自的 `currencyPaths` 核对原字段身份和唯一投影。普通小数省略 `currency`。
 - 系统时间只有显式读取时才能作为 `instant` 输出。可从投影的 `reference` 回到读取原行，按模型派生身份区分创建时间和更新时间。写入时的自动维护不授予读取权限。
 - 候选检查透传正式编译器的结构化诊断。源码问题按 `span` 回查，配置错误没有原行时保留 `null`。实际文件与重新生成的候选不一致时报告 `mismatch`。
 - 含条件唯一的模型仅在直接读单表、按真实主键升序限量时核对候选。条件唯一不参与筛选或排序，不能据此推断唯一命中、数据库已保护或采用了索引。
@@ -110,7 +109,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
 ### 分组游标查询
 
 - 可省略的 `cursor`、`pageSize` 和必有的 `next` 追到父页 `action.page`。首屏省略游标，空页和末页的 `next` 为 null。客户端原样传递游标，由服务端核准。
-- 按完整路径核对父行与预览的每个公开字段，例如 `list.name` 和 `list.items.name` 分别追到各自投影。批准数组名不能代替批准数组内的字段。
+- 按完整路径核对父行与预览的每个公开字段，同名字段须分别追到各自投影。批准数组名不能代替批准数组内的字段。
 - 计数来自 `action.aggregate` 的合格行集合，合计沿 `action.aggregate.sum` 查字段。组内后续标志追到 `action.preview`。预览长度取计数与每组上限的较小值，计数超过上限时组内仍有更多。该标志不能判断父页是否结束。
 - 计划只有执行点时，`span` 保留该执行点。候选核对不证明某次响应的计数、预览或续读结果正确。
 
@@ -136,7 +135,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 - `origin` 给出声明和执行位置。`uses` 中每项的 path 从该操作开始，分别追到投影、条件、排序、键、版本和赋值。join 保留两侧的键。筛选和写入按实际出现的输入参与，键和版本用于匹配。静态结果只描述所需用途，不能证明某个身份已获准。实际行范围和拒绝原因需要另查获准的授权或响应证据。
 - `execution` 按构建、操作和追踪号核对。statements 的 paths 对应 uses 的 path。inputIndexes 是本次请求的原项下标，matchedIndexes 是核对成功的原项。回滚时即使命中也不能算提交。unknown 仍需核对。sqlCount 只计交给驱动的顶层业务 SQL，库内工作、事务控制和网络往返不在此范围。
-- 反查源码时，把起点换成 `{"span":{"file":"src/main.ts","start":20,"end":24}}`。用同版原文和项目相对路径，按 UTF-16 码元左闭右开定位。没有对应源码时只交付位置，不能借当前文件还原旧代码。
+- 反查源码时，以 `span` 为起点，提供 `file`、`start` 和 `end`。用同版原文和项目相对路径，按 UTF-16 码元左闭右开定位。没有对应源码时只交付位置，不能借当前文件还原旧代码。
 
 按模型和字段身份查 `orderSites`，可以找到普通分页和有界列表中使用该列排序的位置。`direction` 表示排序方向，可空排序键的 `nulls` 为 `last`。执行记录不保存行值，核对某次请求的实际顺序还需要同次响应。
 
@@ -148,7 +147,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 ## 从普通分页查关联存在条件
 
-用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按根操作查 `uses`，或用 `paging.span` 反查该页的投影、筛选、关联和排序。沿每处 `exists.span` 可单查这次 `whereExists` 使用的外键和谓词。比较式和字段各有原行，分别保存在 `span` 和 `reference`。
+按根操作查 `uses`，或用 `paging.span` 反查该页的投影、筛选、关联和排序。沿每处 `exists.span` 可单查这次 `whereExists` 使用的外键和谓词。比较式和字段各有原行，分别保存在 `span` 和 `reference`。
 
 - 同一操作内，`exists.index` 相同的条件必须由同一条可见子项满足。两次调用的下标不同，即使用相同外键，也允许由不同子项满足。每组至少一项，连同普通筛选合计最多 64 项。
 - `exists.rowModelIds` 标明需要行权限的父、子模型。两端关联键见 `join.from` 和 `join.to`。谓词需要 filter 用途。仅参与关联或筛选的子项字段不会变成 read 投影。Graph 不据此判定某次请求已经获权。
@@ -157,7 +156,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 ## 从返回字段查单行、键集和限量读取
 
-独立读取应用使用对应应用的 `tsconfig.json` 和入口 `src/main.ts`。按操作查询后，取 `bounded.resultSpan` 或 `origin.execute` 作为源码起点，可反查投影别名、原模型字段、条件与排序。授权按原字段检查。以下读取方式都不计算总数。
+按操作查询后，取 `bounded.resultSpan` 或 `origin.execute` 作为源码起点，可反查投影别名、原模型字段、条件与排序。授权按原字段检查。以下读取方式都不计算总数。
 
 | `bounded.bound.kind` | 读取依据 | 同版执行记录 |
 | --- | --- | --- |
@@ -173,7 +172,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 ## 从原项查创建和删除
 
-独立写入应用使用 对应应用的 `tsconfig.json` 和同一入口 `src/main.ts`。用该应用实际生成的计划和同一构建的记录查询。例如第二个父项的第一个子项用下列起点。
+用实际生成的计划和同一构建的记录查询。例如第二个父项的第一个子项用下列起点。
 
 ```json
 {"operationId":"操作身份","traceId":"追踪号","inputPath":[1,0]}
@@ -234,7 +233,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 按 `modelId` 和 `fieldId` 查询，`fields` 保留原声明，`inputSites` 列出该列的局部限制和互斥分支用途。操作的 `uses[].inputConstraint` 只保留 `.with()` 的显式设置。用 `sourceSpan` 查请求里的原字段名，用 `span` 查限制对象，用 `input.span` 查执行表达式。三处都能回到同一字段身份和具体用途。
 
-例如同一文本列的筛选输入可限制为 40 个 Unicode 码点，返回投影仍允许 80 个。沿 `candidate.input[].source` 和 `candidate.output[].source` 分别核对。整数输入未指定的一端沿用模型边界。`nullable: false` 排除空值，是否允许缺项由 `input.optional` 决定。创建缺项的默认值仍来自模型，更新缺项不赋值。
+文本长度按 Unicode 码点核对。局部筛选限制不改变返回投影的上限。沿 `candidate.input[].source` 和 `candidate.output[].source` 分别核对。整数输入未指定的一端沿用模型边界。`nullable: false` 排除空值，是否允许缺项由 `input.optional` 决定。创建缺项的默认值仍来自模型，更新缺项不赋值。
 
 ### 查集合更新的前置状态
 
@@ -248,7 +247,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 每支的主键、旧版本和赋值都必须提供，可空字段允许显式传 `null`。普通局部更新仍允许省略赋值。按 `execution.branchIndex` 关联同版 `uses` 与 `systemWrites` 中同一下标的要求，再核对实际语句、命中和根事务终态。授权用途只说明本支所需权限。
 
-沿用原项查询 `inputPath: [i]`。整批校验拒绝且确认错项时，`execution.invalidInputPath` 用声明路径和原下标指出位置，例如 `source.items[1]`。未识别分支且零 SQL 时，`branchIndex` 为 `null`。有 SQL 却缺分支下标、列集不符或原项不全时报告缺口。不能用列名推断选支，也不会保存用户提交的判别原文或行值。
+沿用原项查询 `inputPath: [i]`。整批校验拒绝且确认错项时，`execution.invalidInputPath` 用声明路径和原下标指出位置。未识别分支且零 SQL 时，`branchIndex` 为 `null`。有 SQL 却缺分支下标、列集不符或原项不全时报告缺口。不能用列名推断选支，也不会保存用户提交的判别原文或行值。
 
 ### 从系统字段查维护和读取位置
 
@@ -287,7 +286,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 ## 从按合计排序的全局前几组查来源
 
-用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按根操作或返回位置查 `aggregateQuery`。沿 `aggregate.whereSpan`、`groupSpan`、`limitSpan` 分别回到筛选、分组和决定前几组的排序。
+按根操作或返回位置查 `aggregateQuery`。沿 `aggregate.whereSpan`、`groupSpan`、`limitSpan` 分别回到筛选、分组和决定前几组的排序。
 
 - `aggregate.rowModelId` 是获准贡献行所属的模型。分组键本身直接返回，需要 read。用外键分组不读取它指向的模型。条件需要 filter，键与合计来源列各需 aggregate 和 order。
 - `orderSource` 指向本操作中同一份合计或分组键。先按合计降序，空值排在最后，再按键升序。按计数位置查入选行的筛选和分组依据。计数为非空 Int64。合计沿用原列的可空性，`aggregate.sum.nullable` 为真时，整组该列都为空仍有正计数，合计为 `null`。含可空合计的查询暂不生成客户端候选。
@@ -321,10 +320,10 @@ node packages/graph/dist/cli.js graph --plan plan.json --samples samples.jsonl \
 
 ## 反查外键角色、组合唯一和普通索引
 
-用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按 `modelId` 查模型，可用同模型的 `fieldId` 限定某个字段及其参与的组合。字段与组合共用同一分页预算。省略核验编号时只查声明。
+按 `modelId` 查模型，可用同模型的 `fieldId` 限定某个字段及其参与的组合。字段与组合共用同一分页预算。省略核验编号时只查声明。
 
 ```sh
-node packages/graph/dist/cli.js graph --plan links.plan.json --reports reports.jsonl \
+node packages/graph/dist/cli.js graph --plan plan.json --reports reports.jsonl \
   --query '{"revision":"输入版本","buildId":"构建标识","targetDigest":"预期目标摘要","roots":[{"modelId":"模型身份","fieldId":"字段身份","verificationId":"核对标识"}]}'
 ```
 
@@ -337,28 +336,24 @@ node packages/graph/dist/cli.js graph --plan links.plan.json --reports reports.j
 
 ### 从空值条件查保护范围
 
-用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按 `GroupRun` 的 `groupId` 或 `endedAt` 字段身份都能查到同一条件唯一组。`predicate.span` 指向 `row.endedAt === null`，`predicate.fieldSpan` 指向 `row.endedAt`。这两个位置和 `endedAt` 声明都可反查 `keyPredicate`。投影保留 `instant` 和可空性，Graph 不采集实际时间值。
+用唯一键成员或判空字段的身份查询同一条件唯一组。`predicate.span` 指向判空表达式，`predicate.fieldSpan` 指向其中的字段访问。这两个位置和原字段声明都可反查 `keyPredicate`。投影保留 `instant` 和可空性，Graph 不采集实际时间值。
 
-仅在 `endedAt` 为空的行中核对 `groupId` 唯一。核验按 `isNull` 与本模型的可空字段身份匹配。若同列改为全表唯一，查 `unique.additional` 和 `partialUnique.unconfirmed`。用 `.one()` 查未结束的记录时，按 `[0, 1]` 依次核对组键等值与结束时间判空。实际约束是否生效须另查同版核验报告。
+仅在满足判空条件的行中核对键组唯一性。核验按 `isNull` 与本模型的可空字段身份匹配。若同列改为全表唯一，查 `unique.additional` 和 `partialUnique.unconfirmed`。用 `.one()` 读取时，按声明键序核对每项等值和最后的判空条件。实际约束是否生效须另查同版核验报告。
 
 ### 从枚举键查到投影和语句
 
-用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。沿用同一构建的 `revision` 和 `buildId`。以下为 `roots` 中的一个起点。
-
-```json
-{"modelId":"模型身份","fieldId":"枚举字段身份","enumKey":"甲"}
-```
+沿用同一构建的 `revision` 和 `buildId`。在 `roots` 中用 `modelId` 指定所属模型。
 
 1. 指定 `fieldId` 查该字段声明的 `enumValues`，和字段、组合共用分页。加上 `enumKey` 精确查一个成员。成员按所属模块、模型、字段和解码后的键识别，大小写和 Unicode 原样保留。同名异源的键不会合并。当前定义缺少该键时返回 `enum-key-not-found`。
-2. 用成员的 `span` 查字符串字面量，`enumValue.declaration.field.span` 指向声明。再查字段声明上的 `use`，可从 `ValueSample.state` 追到投影别名 `status`。反查投影时，`use.span` 指向整项，`use.reference` 指向源字段引用。删除一个键前还须核对旧数据、任务及其他消费者。
-3. 用操作身份和追踪号查本次执行。语句的 `columns` 按源字段名和顺序核对，沿 `paths` 查同版投影。合法键集合不能证明返回了哪个键。`delta` 声明为可空 `int64`，实际是否返回 null、是否无损编码须另验。Graph 不读取响应行值，也不能单凭列名证明同名列的来源或驱动编码。
+2. 用成员的 `span` 查字符串字面量，`enumValue.declaration.field.span` 指向声明。再查字段声明上的 `use`，可追到使用该字段的投影和公开别名。反查投影时，`use.span` 指向整项，`use.reference` 指向源字段引用。删除一个键前还须核对旧数据、任务及其他消费者。
+3. 用操作身份和追踪号查本次执行。语句的 `columns` 按源字段名和顺序核对，沿 `paths` 查同版投影。合法键集合不能证明返回了哪个键。对可空 `int64`，实际是否返回 null、是否无损编码须另验。Graph 不读取响应行值，也不能单凭列名证明同名列的来源或驱动编码。
 
 ### 反查小数精度、金额和币种
 
-用 对应应用的 `tsconfig.json` 和 `src/main.ts` 生成计划。按 `modelId` 和 `fieldId` 查原字段。小数的 `decimal.precision` 和 `decimal.scale` 分别表示总位数和固定小数位数。普通小数 `fraction` 没有币种绑定。
+按 `modelId` 和 `fieldId` 查原字段。小数的 `decimal.precision` 和 `decimal.scale` 分别表示总位数和固定小数位数。普通小数没有币种绑定。
 
 - 从金额或币种字段都可查 `currencyBindings`。每项给出金额字段、币种字段和原字符串字面量的 `span`。按该位置或任一字段声明查 `currencyBinding`，可区分共用同一币种的多个金额。
-- 从上述位置或两侧投影反查 `currencyProjection`。本例 `price` 和 `secondPrice` 分别来源于 `amount` 和 `secondAmount`，共用的 `unit` 来源于 `currencyCode`。金额用途的 `currencyPaths` 指向同一读取阶段、同一关联角色下的币种用途。各列都须单独取得读取权限。
+- 从上述位置或两侧投影反查 `currencyProjection`。多个金额共用币种时，按各自投影查原金额列和同一币种列。金额用途的 `currencyPaths` 指向同一读取阶段、同一关联角色下的币种用途。各列都须单独取得读取权限。
 - 从任一声明、币种引用、赋值或原项取值位置查 `currencyUpdate`。`binding` 说明字段关系，`amountWrite` 和 `currencyWrite` 仅在命令允许赋值时出现。只改金额也要读取原币种。币种可变时，按模型查所有共用金额，包括未列入 `set` 的金额。赋值用途上的 `currencyRead` 给出原币种字段、所需的 read 权限及共用金额数。
 - 用同版操作和追踪号核对语句中的源字段名、列序和 `paths`。声明和语句无法证明实际金额、币种、编码或是否发生舍入。零条业务 SQL 不能定位缺少哪项权限。
 
@@ -395,12 +390,12 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --r
 
 ### 核对文件里的引用
 
-声明起点可加 `file`，指定要检查的引用文件。例如 `{"id":"声明标识","file":"src/view.ts"}`。只有该文件的引用已查完、交付数量相符、目标都能定位并且零匹配时，`verifiedZero` 才是 true。其他文件和调用方不可见的范围没有这项结论。未限定文件时只列出已知引用。
+声明起点可加 `file`，指定要检查的引用文件。只有该文件的引用已查完、交付数量相符、目标都能定位并且零匹配时，`verifiedZero` 才是 true。其他文件和调用方不可见的范围没有这项结论。未限定文件时只列出已知引用。
 
 `Compiler.analyze` 在 facts 的 `coverage` 数组中按文件交付检查记录。下例只展示结构。实际核对以获准的输入清单和编译器记录为准。部分解析的文件为 incomplete，保留已知位置、生产方和修订。pending 暂不交付引用。未收到记录时标为 unrecorded。三者都不能证明零引用。没有文件筛选时若存在待核文件，结果中会有 `pending: true`。
 
 ```json
-{"revision":"v10","producer":"@nowui/compiler","file":"src/view.ts","version":1,"status":"checked","referenceCount":33}
+{"revision":"v10","producer":"@nowui/compiler","file":"项目相对路径","version":1,"status":"checked","referenceCount":33}
 ```
 
 同一源码下纠正漏报时，用 `graph.update("v10", { revision: "v10", declarations: [], references, coverage: [report] })`。每次只替换一份文件的全部引用。先由原生产方给出 `version: 2, replaces: 1, status: "pending"`，清空该文件的引用。核清后提交 `version: 3, replaces: 2, status: "checked"`、该文件的实测引用数与全部位置。迟到任务不能恢复旧证据。更正中返回 coverage-pending，数量不符或目标缺失时标为 incomplete。CLI 重新打开时应提供更新后的完整快照。
