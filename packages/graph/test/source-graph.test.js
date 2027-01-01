@@ -1058,6 +1058,66 @@ test("同一主编辑器不可再接收独立值，变更稿不沿用旧表单�
   assert.equal(query("failed").reason, "span-not-found")
 })
 
+test("Web 表格按展示列回查每行原字段和键，字段书写顺序不影响对应", () => {
+  const facts = clientFacts()
+  const { client, revision } = facts
+  const at = (start, end) => ({ file: client.entry.file, start, end })
+  const field = (name, start) => {
+    const span = at(start, start + 1)
+    facts.declarations.push({ id: String(start), name, span })
+    return span
+  }
+  const span = at(230, 365), itemsSpan = at(244, 245), sourceSpan = field("s", 170)
+  const keySpan = at(254, 257), columnsSpan = at(269, 360)
+  const columns = [
+    { span: at(270, 306), colKey: "b", colKeySpan: at(280, 283), titleSpan: at(295, 298),
+      declarations: [field("b", 192), field("b", 200)] },
+    { span: at(310, 350), colKey: "a", titleSpan: at(320, 323), colKeySpan: at(337, 340),
+      declarations: [field("a", 186), field("a", 212)] },
+  ]
+  const table = { span, itemsSpan, sourceSpan, keySpan, rowKey: "k", columnsSpan,
+    declarations: [field("k", 180), field("k", 206)] }
+  client.tables = [{ ...table, columns }]
+  client.components.push({ name: "Table", origin: { kind: "sdk", importSpan: client.sdk.references[0].span },
+    span, tagSpan: at(231, 236), children: [], attributes: [
+      { name: "items", span: at(237, 246), nameSpan: at(237, 242), valueSpan: itemsSpan },
+      { name: "rowKey", span: at(247, 257), nameSpan: at(247, 253), valueSpan: keySpan },
+      { name: "columns", span: at(258, 361), nameSpan: at(258, 265), valueSpan: columnsSpan },
+    ].map(a => ({ ...a, kind: "property", value: "dynamic" })) })
+  facts.references.push({ target: "170", span: itemsSpan })
+  facts.coverage[0].referenceCount++
+  const graph = new SourceGraph(facts)
+  const atSite = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+  const from = span => atSite(span).filter(b => b.kind === "clientTableColumn")
+  assert.deepEqual(from(columnsSpan).map(b => b.column), columns)
+  for (const column of columns) {
+    for (const site of [column.span, column.titleSpan, column.colKeySpan, ...column.declarations]) {
+      assert.deepEqual(from(site).map(b => [b.table, b.column]), [[table, column]])
+    }
+  }
+  for (const key of table.declarations) {
+    assert.deepEqual(atSite(key).find(b => b.kind === "clientTable").table, table)
+    assert.deepEqual(from(key), [])
+  }
+  for (const change of [c => c.declarations.reverse(), c => c.declarations.pop(),
+    c => c.colKey = "a", c => c.titleSpan = c.colKeySpan, c => c.declarations[0] = columns[1].declarations[0]]) {
+    const copy = structuredClone(facts)
+    change(copy.client.tables[0].columns[0])
+    assert.throws(() => new SourceGraph(copy), /表格/)
+  }
+  const repeated = structuredClone(facts)
+  for (const column of repeated.client.tables[0].columns) column.declarations[0] = at(185, 188)
+  assert.throws(() => new SourceGraph(repeated), /表格/)
+  const references = [...facts.references, { target: "180", span: itemsSpan }]
+  assert(graph.update(revision, { revision, declarations: [], references,
+    coverage: [{ ...facts.coverage[0], referenceCount: references.length, version: 2, replaces: 1 }] }))
+  assert.deepEqual(from(columnsSpan), [])
+  assert(atSite(sourceSpan).some(b => b.kind === "declaration"))
+  assert(graph.update(revision, { revision, declarations: [], references: facts.references,
+    coverage: [{ ...facts.coverage[0], version: 3, replaces: 2 }] }))
+  assert.deepEqual(from(columnsSpan).map(b => b.column), columns)
+})
+
 test("列表逐项回查原行键和本层回调，引用未查全时保留已知位置", () => {
   const facts = clientFacts()
   const { client, revision } = facts
@@ -1173,15 +1233,15 @@ function listFixture(target = "wechat") {
   return { graph, facts, files, basis, sites, rows, js, view, map, hash, query: { span: label.expressionSpan } }
 }
 
-test("状态列表逐跳核对原赋值，更正缺失、改绑或歧义时只撤下本列表", () => {
-  for (const indirect of [false, true]) {
+test("固定与状态列表逐跳核对原赋值，更正缺失、改绑或歧义时只撤下本列表", () => {
+  for (const state of [false, true]) for (const indirect of [false, true]) {
     const { facts } = listFixture()
     const { client, revision } = facts
     const [list] = client.lists
     const { sourceSpan, itemsSpan } = list
     const pos = (start, end) => ({ file: sourceSpan.file, start, end })
     const setter = pos(110, 113), key = pos(42, 44)
-    client.states = [{ owner: client.pages[0].declaration, span: pos(118, 128), initialSpan: pos(125, 127),
+    if (state) client.states = [{ owner: client.pages[0].declaration, span: pos(118, 128), initialSpan: pos(125, 127),
       bindings: [sourceSpan, setter] }]
     list.declarations = [key]
     facts.declarations.push({ id: "setter", name: "set", span: setter }, { id: "key", name: list.rowKey, span: key })
@@ -1210,11 +1270,13 @@ test("状态列表逐跳核对原赋值，更正缺失、改绑或歧义时只�
     for (const span of path) {
       const other = original.filter(r => r.span !== span)
       const wrong = { target: "setter", span }
-      for (const refs of [other, [...other, wrong], [...original, wrong]]) {
+      const repeated = original.find(r => r.span === span)
+      for (const refs of [other, [...other, wrong], [...original, wrong], [...original, repeated]]) {
         assert.ok(has(span, "clientList"))
         correct(refs)
         for (const site of [sourceSpan, itemsSpan, key]) assert.ok(!has(site, "clientList"))
-        assert.ok(has(key, "declaration") && has(sourceSpan, "clientState") && has(itemsSpan, "clientComponent"))
+        assert.ok(has(key, "declaration") && has(sourceSpan, state ? "clientState" : "declaration") &&
+          has(itemsSpan, "clientComponent"))
         correct(original)
         assert.ok(has(key, "clientList"))
       }
