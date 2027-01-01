@@ -6,7 +6,7 @@ import type { CalendarKind } from "./calendar.js"
 import { calendarNames, candidate, isCalendarKind, receiptCandidate } from "./candidate.js"
 import type { Field, Input, Output } from "./client.js"
 import { description } from "./description.js"
-import { maxBytes } from "./json.js"
+import { maxBytes, parseBody } from "./json.js"
 import type { ServiceHistory } from "./receipt.js"
 import type { Batch, CommandInput, Result } from "./submit.js"
 
@@ -327,6 +327,8 @@ export async function generateReceipts(source: string, destination: string, auth
       const path = join(directory, name)
       if (name === "package.json") {
         const raw = await readFile(path, "utf8")
+        // 先按完整 JSON 解析，避免忽略标记内部非法的空白。
+        parseBody(raw)
         if (raw.replace(/"(?:[^"\\]|\\.)*"|\s+/g, part => part.startsWith('"') ? part : "") !== bytes.toString()) {
           throw new Error("回执包安装元数据不符")
         }

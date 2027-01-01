@@ -277,6 +277,11 @@ test("交付前与实装后逐根重新核准，代次变化不交付，实装�
     assert.deepEqual(await readdir(root), ["candidate.json"])
   }
   const verify = await generateReceipts(source, destination, authority)
+  const metadata = join(destination, "package.json")
+  const manifest = await readFile(metadata, "utf8")
+  await writeFile(metadata, manifest.replace("true", "tr ue"))
+  await assert.rejects(verify(destination))
+  await writeFile(metadata, JSON.stringify(JSON.parse(manifest)))
   const verified = await verify(destination)
   assert.equal(verified.roots[0].generation, "private-revision")
   const entry = await readFile(join(destination, "index.js"), "utf8")
