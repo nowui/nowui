@@ -20,6 +20,7 @@ type Intent = { operationId: string, buildId: string, intentId: string }
 type Submit = (ticket: Ticket, request: Readonly<Intent & { body: string }>) => Promise<unknown>
 export type Encoders = { calendar?: ReturnType<typeof calendarEncoder>, decimal?: typeof encodeDecimal }
 
+export const maxColumnGroups = 16
 const limit = Symbol()
 
 function change(field: Field, value: unknown, encoders: Encoders) {
@@ -54,6 +55,8 @@ function encodeBatch(batch: Batch, input: object, encoders: Encoders) {
 
   const [id, version, ...changes] = batch.fields
   if (!id || !version) invalid(batch.name, "缺少主键或版本")
+  // 最多 32 个赋值列。非空组合总数本就不超预算时，无需维护集合。
+  const groups = 2 ** changes.length - 1 > maxColumnGroups ? new Set<number>() : undefined
   const targets = new Map<string, bigint>()
   const rows = []
   let remaining = maxBytes
@@ -66,7 +69,9 @@ function encodeBatch(batch: Batch, input: object, encoders: Encoders) {
     targets.set(value, BigInt(previous))
     const encoded: Record<string, unknown> = { [id.name]: value, [version.name]: previous }
     let count = 0
+    let mask = 0
     for (const field of changes) {
+      mask *= 2
       if (field.optional && !Object.hasOwn(item, field.name)) continue
       const raw = data(item, field.name, field.name)
       if (typeof raw === "string") {
@@ -74,10 +79,15 @@ function encodeBatch(batch: Batch, input: object, encoders: Encoders) {
         if (remaining < 0) throw limit
       }
       encoded[field.name] = change(field, raw, encoders)
+      mask++
       count++
     }
     if (batch.kind === "batchUpdate" && !count) invalid(batch.name, "缺少更新字段")
     if (Reflect.ownKeys(item).length !== count + 2) invalid(batch.name, "存在未声明的字段")
+    if (groups) {
+      groups.add(mask)
+      if (groups.size > maxColumnGroups) throw limit
+    }
     rows.push(encoded)
   }
   return { rows, targets }

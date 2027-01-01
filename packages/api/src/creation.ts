@@ -1,4 +1,5 @@
 import { row, type Column } from "./client.js"
+import { maxColumnGroups } from "./submit.js"
 import { checkSize, maxBytes, parseBody } from "./json.js"
 import { booleanValue, data, integer, invalid, key, plain, text } from "./wire.js"
 
@@ -57,7 +58,7 @@ export function encodeCreation(input: CreateInput, value: unknown) {
         }
       }
       combinations.add(mask)
-      if (combinations.size > 16) throw creationLimit
+      if (combinations.size > maxColumnGroups) throw creationLimit
       if (child) encoded[child.name] = encodeRows(item, child, location + "." + child.name)
       if (Reflect.ownKeys(item).length !== Object.keys(encoded).length) invalid(location, "存在未声明的字段")
       rows.push(encoded)
