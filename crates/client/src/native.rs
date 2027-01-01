@@ -50,6 +50,8 @@ pub struct Capabilities {
     pub image: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub icon: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub input: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -65,6 +67,7 @@ pub enum View<'a> {
     Image(Box<Image<&'a str>>),
     Icon(Box<Icon<&'a str>>),
     State(State<Label<'a>>),
+    Input(Input<Label<'a>>),
     Layout(Layout<Label<'a>>),
     Button {
         label: Label<'a>,
@@ -94,6 +97,7 @@ pub enum Body {
     Image(Box<Image>),
     Icon(Box<Icon>),
     State(State),
+    Input(Input),
     Layout(Layout),
     Button(Button),
     Parameter {
@@ -128,6 +132,22 @@ pub struct State<T = Text> {
     pub event: u32,
     pub update: u32,
     pub value: T,
+}
+
+/// 输入框与回显正文读取同一空初值状态。处理器将原参数直接交给 setter。
+/// 这里只保留静态原件和来源引用，编辑内容、组合态和选区归当前实例。
+#[derive(Debug)]
+pub struct Input<T = Text> {
+    pub state: u32,
+    pub initial: T,
+    pub input: u32,
+    pub read: u32,
+    pub label: T,
+    pub event: u32,
+    pub parameter: u32,
+    pub update: u32,
+    pub argument: u32,
+    pub echo: u32,
 }
 
 /// 编译时持有正文，打开时借用局部字符串表。两处共用同一种树结构。

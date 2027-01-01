@@ -1,4 +1,4 @@
-//! 状态页只有一种指令顺序。常量可共用字符串表项，按每次出现计入正文上限。
+//! 状态与初值之后，按钮页先读正文，输入页先声明输入框。两种更新不可混用。
 use super::*;
 
 pub(super) const STATE: u8 = 14;
@@ -7,6 +7,17 @@ const STATE_READ: u8 = 16;
 const EVENT: u8 = 17;
 const UPDATE: u8 = 18;
 const VALUE: u8 = 19;
+const INPUT: u8 = 30;
+const INPUT_PARAMETER: u8 = 31;
+const INPUT_ARGUMENT: u8 = 32;
+
+fn charge_literal(tag: u8, value: &str, remaining: &mut usize) -> std::result::Result<(), E> {
+    charge(remaining, value)?;
+    if tag == LABEL && !value.chars().any(|c| !c.is_whitespace() && c != '\u{feff}') {
+        return Err(E::Encoding);
+    }
+    Ok(())
+}
 
 impl<'a> Writer<'a> {
     pub(super) fn state(&mut self, s: &'a State) -> Result<()> {
@@ -21,37 +32,73 @@ impl<'a> Writer<'a> {
         self.literal(VALUE, &s.value, &mut remaining)
     }
 
+    pub(super) fn input(&mut self, s: &'a Input) -> Result<()> {
+        let mut remaining = MAX.text_bytes;
+        self.op(STATE, s.state)?;
+        self.literal(INITIAL, &s.initial, &mut remaining)?;
+        if !s.initial.value.is_empty() {
+            return Err(self.fail(E::Encoding));
+        }
+        self.op(INPUT, s.input)?;
+        self.op(STATE_READ, s.read)?;
+        self.literal(LABEL, &s.label, &mut remaining)?;
+        self.op(EVENT, s.event)?;
+        self.op(INPUT_PARAMETER, s.parameter)?;
+        self.op(UPDATE, s.update)?;
+        self.op(INPUT_ARGUMENT, s.argument)?;
+        self.op(STATE_READ, s.echo)
+    }
+
     fn literal(&mut self, tag: u8, text: &'a Text, remaining: &mut usize) -> Result<()> {
         self.op(tag, text.reference)?;
-        charge(remaining, &text.value).map_err(|e| self.fail(e))?;
+        charge_literal(tag, &text.value, remaining).map_err(|e| self.fail(e))?;
         self.string(&text.value, tag != TEXT)
     }
 }
 
 impl<'a> Reader<'a> {
-    pub(super) fn state(
-        &mut self,
-        host: &Host,
-        required: &mut Capabilities,
-    ) -> Result<State<Label<'a>>> {
+    pub(super) fn state(&mut self, host: &Host, required: &mut Capabilities) -> Result<View<'a>> {
         let cap = host.capabilities;
         let mut remaining = host.limits.text_bytes.min(MAX.text_bytes);
         self.require(&mut required.state, cap.state)?;
         let state = self.reference;
         let initial = self.literal(INITIAL, &mut remaining)?;
-        self.expect(STATE_READ)?;
+        if self.input.first() == Some(&INPUT) {
+            if !initial.value.is_empty() {
+                return Err(self.fail(E::Encoding));
+            }
+            let input = self.expect(INPUT)?;
+            self.require(&mut required.input, cap.input)?;
+            let read = self.expect(STATE_READ)?;
+            let label = self.literal(LABEL, &mut remaining)?;
+            let event = self.expect(EVENT)?;
+            let parameter = self.expect(INPUT_PARAMETER)?;
+            let update = self.expect(UPDATE)?;
+            let argument = self.expect(INPUT_ARGUMENT)?;
+            let echo = self.expect(STATE_READ)?;
+            self.require(&mut required.text, cap.text)?;
+            return Ok(View::Input(Input {
+                state,
+                initial,
+                input,
+                read,
+                label,
+                event,
+                parameter,
+                update,
+                argument,
+                echo,
+            }));
+        }
+        let read = self.expect(STATE_READ)?;
         self.require(&mut required.text, cap.text)?;
-        let read = self.reference;
-        self.expect(BUTTON)?;
+        let button = self.expect(BUTTON)?;
         self.require(&mut required.button, cap.button)?;
-        let button = self.reference;
         let label = self.literal(TEXT, &mut remaining)?;
-        self.expect(EVENT)?;
-        let event = self.reference;
-        self.expect(UPDATE)?;
-        let update = self.reference;
+        let event = self.expect(EVENT)?;
+        let update = self.expect(UPDATE)?;
         let value = self.literal(VALUE, &mut remaining)?;
-        Ok(State {
+        Ok(View::State(State {
             state,
             initial,
             read,
@@ -60,13 +107,13 @@ impl<'a> Reader<'a> {
             event,
             update,
             value,
-        })
+        }))
     }
 
     fn literal(&mut self, tag: u8, remaining: &mut usize) -> Result<Label<'a>> {
         self.expect(tag)?;
         let value = self.string(tag != TEXT)?;
-        charge(remaining, value).map_err(|e| self.fail(e))?;
+        charge_literal(tag, value, remaining).map_err(|e| self.fail(e))?;
         Ok(Label {
             reference: self.reference,
             value,
