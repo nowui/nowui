@@ -8,6 +8,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod batch;
+pub(crate) mod storage;
 pub use batch::BatchCheck;
 mod budget;
 pub use budget::{Counts, Usage};
@@ -226,7 +227,7 @@ impl Passwords {
         cost == self.current || Some(cost) == self.previous
     }
 
-    pub(super) fn accepts_record(&self, v: RecordVersion) -> bool {
+    pub(crate) fn accepts_record(&self, v: RecordVersion) -> bool {
         v.identity.valid()
             && !v.revision.is_nil()
             && !v.generation.is_nil()
@@ -244,7 +245,19 @@ impl Passwords {
         salt: [u8; 16],
         verifier: Zeroizing<[u8; 32]>,
     ) -> Result<Credential> {
-        if stored != expected || !self.accepts_record(stored) {
+        if stored != expected {
+            return Err(Error::Rejected);
+        }
+        self.decode(stored, salt, verifier)
+    }
+
+    fn decode(
+        &self,
+        stored: RecordVersion,
+        salt: [u8; 16],
+        verifier: Zeroizing<[u8; 32]>,
+    ) -> Result<Credential> {
+        if !self.accepts_record(stored) {
             return Err(Error::Rejected);
         }
         Ok(Credential {

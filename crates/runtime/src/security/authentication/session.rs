@@ -100,6 +100,14 @@ pub struct Decision {
 }
 
 impl Work {
+    pub(crate) fn accepted(owner: Uuid, scope: Scope, stored: Option<Credential>) -> Self {
+        Self {
+            owner,
+            scope,
+            stored,
+        }
+    }
+
     pub async fn verify(self, passwords: &Passwords, input: Vec<u8>) -> Decision {
         let stored = self.stored.as_ref().map(|c| (c, c.revision()));
         Decision {
@@ -116,6 +124,24 @@ impl Work {
 
 impl Decision {
     // 占位计算不能把失效的原材料或已变化的绑定记成口令错误。
+    pub(crate) fn resolve<A: LoginAuthority>(
+        self,
+        owner: Uuid,
+        authority: &A,
+        binding: &Binding,
+        current: Option<&Credential>,
+    ) -> Result<Option<Verified>> {
+        if self.owner != owner {
+            return Err(Error::Rejected);
+        }
+        self.check(authority, binding, current)?;
+        match self.verified {
+            Ok(proof) => Ok(Some(proof)),
+            Err(Error::Rejected) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn check<A: LoginAuthority>(
         &self,
         authority: &A,
@@ -138,6 +164,30 @@ impl Decision {
     }
 }
 
+impl<A: LoginAuthority> BoundAuthentication<A> {
+    pub(crate) fn check_login(
+        &self,
+        request: A::Request,
+        purpose: Purpose,
+    ) -> Result<(VerifiedRequest, Binding)> {
+        let (proof, b) = self.authority.verify_login(request, purpose)?;
+        self.validate(self.approval.roots.password, &proof)?;
+        if [
+            b.device_generation,
+            b.attempt,
+            b.action,
+            b.proof_revision,
+            b.account_revision,
+        ]
+        .iter()
+        .any(Uuid::is_nil)
+        {
+            return Err(Error::Rejected);
+        }
+        Ok((proof, b))
+    }
+}
+
 impl<A: LoginAuthority> Logins<A> {
     pub fn new(auth: BoundAuthentication<A>, device: Uuid, capacity: u16) -> Result<Self> {
         if device.is_nil() || capacity == 0 {
@@ -156,24 +206,11 @@ impl<A: LoginAuthority> Logins<A> {
     }
 
     fn check(&self, request: A::Request, purpose: Purpose) -> Result<(Binding, SystemTime)> {
-        let (proof, binding) = self.auth.authority.verify_login(request, purpose)?;
-        let deadline = proof.expires_at.min(self.auth.approval.expires_at);
-        self.auth
-            .validate(self.auth.approval.roots.password, &proof)?;
-        if self.device.is_nil()
-            || binding.device_generation != self.device
-            || [
-                binding.attempt,
-                binding.action,
-                binding.proof_revision,
-                binding.account_revision,
-            ]
-            .iter()
-            .any(Uuid::is_nil)
-        {
+        let (proof, binding) = self.auth.check_login(request, purpose)?;
+        if binding.device_generation != self.device {
             return Err(Error::Rejected);
         }
-        Ok((binding, deadline))
+        Ok((binding, proof.expires_at.min(self.auth.approval.expires_at)))
     }
 
     pub fn start(&mut self, request: A::Request, credential: Option<&Credential>) -> Result<Work> {
@@ -196,11 +233,11 @@ impl<A: LoginAuthority> Logins<A> {
             expires_at,
             outcome: Outcome::Pending,
         });
-        Ok(Work {
+        Ok(Work::accepted(
             owner,
-            scope: self.auth.approval.scope,
-            stored: credential.map(Credential::snapshot),
-        })
+            self.auth.approval.scope,
+            credential.map(Credential::snapshot),
+        ))
     }
 
     pub fn counts(&self) -> (usize, u16) {
@@ -229,10 +266,11 @@ impl<A: LoginAuthority> Logins<A> {
         absolute_end: SystemTime,
     ) -> Result<Outcome> {
         let original = self.original(request, Purpose::Decide)?;
-        if original.owner != decision.owner || original.outcome != Outcome::Pending {
+        if original.outcome != Outcome::Pending {
             return Err(Error::Rejected);
         }
-        decision.check(
+        let verified = decision.resolve(
+            original.owner,
             &self.auth.authority,
             &original.binding,
             credential.as_deref(),
@@ -241,8 +279,8 @@ impl<A: LoginAuthority> Logins<A> {
             return Err(Error::Rejected);
         }
         let attempt = self.latest.as_mut().ok_or(Error::Rejected)?;
-        match decision.verified {
-            Ok(proof) => {
+        match verified {
+            Some(proof) => {
                 let current = credential.ok_or(Error::Rejected)?;
                 let identity = current.active_identity().ok_or(Error::Rejected)?;
                 let end = absolute_end.min(self.auth.approval.expires_at);
@@ -266,11 +304,10 @@ impl<A: LoginAuthority> Logins<A> {
                 });
                 attempt.outcome = Outcome::Committed;
             }
-            Err(Error::Rejected) => {
+            None => {
                 self.failures += 1;
                 attempt.outcome = Outcome::Rejected;
             }
-            Err(error) => return Err(error),
         }
         Ok(attempt.outcome)
     }

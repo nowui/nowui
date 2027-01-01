@@ -1,8 +1,7 @@
 use super::*;
 use crate::api::db::Lease;
+use crate::api::login_catalog::fingerprint;
 use nowui_ir::ApiPlan;
-use serde_json::Value;
-use std::collections::BTreeMap;
 use tokio_postgres::Transaction;
 
 const TABLES: [&str; 4] = [
@@ -11,35 +10,6 @@ const TABLES: [&str; 4] = [
     "login_attempt",
     "login_session",
 ];
-
-async fn fingerprint(tx: &Transaction<'_>, user: &str) -> Result<String> {
-    let mut facts = BTreeMap::new();
-    for row in tx
-        .query(
-            include_str!("../catalog.sql"),
-            &[&TABLES.as_slice(), &user, &true],
-        )
-        .await?
-    {
-        let name: String = row.try_get(0)?;
-        let item: Value = row.try_get(1)?;
-        if item["kind"] != "r"
-            || item["persistence"] != "p"
-            || item["partition"] != false
-            || item["policies"] != false
-            || item["permissions"][1] != true
-            || item["validated"] != true
-            || !item["triggers"].is_null()
-        {
-            return Err(Error::Protection);
-        }
-        facts.insert(name, item);
-    }
-    if facts.len() != TABLES.len() {
-        return Err(Error::Protection);
-    }
-    nowui_ir::digest(&facts).map_err(|_| Error::Protection)
-}
 
 impl<A: SmsAuthority> Sms<A> {
     /// 只初始化独立空模式。绑定来自已核准的 IAM 快照，不接受号码和验证材料。
@@ -84,7 +54,7 @@ impl<A: SmsAuthority> Sms<A> {
         if count != bindings.len() as u64 {
             return Err(Error::Database);
         }
-        let catalog = fingerprint(&tx, &target.user).await?;
+        let catalog = fingerprint(&TABLES, &tx, &target.user).await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(Self {
             auth,
@@ -98,7 +68,7 @@ impl<A: SmsAuthority> Sms<A> {
     pub(super) async fn check(&self, tx: &Transaction<'_>) -> Result<()> {
         tx.batch_execute("LOCK TABLE login_binding, login_delivery, login_attempt, login_session IN ACCESS SHARE MODE").await?;
         self.target.verify(tx.client()).await?;
-        if fingerprint(tx, &self.target.user).await? != self.catalog {
+        if fingerprint(&TABLES, tx, &self.target.user).await? != self.catalog {
             return Err(Error::Protection);
         }
         Ok(())

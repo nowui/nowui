@@ -278,3 +278,34 @@ async fn both_decisions_require_the_current_binding() {
     }
     assert_eq!(host.counts(), (2, 0));
 }
+
+#[tokio::test]
+async fn late_negative_after_reset_and_invalid_input_leave_attempts_pending() {
+    let (mut host, mut b, who, pool) = setup(2);
+    let mut row = pool.create(who, input().to_vec()).await.unwrap();
+    for reset in [true, false] {
+        let work = host.start((Purpose::Start, b), Some(&row)).unwrap();
+        let decision = work
+            .verify(&pool, if reset { input().to_vec() } else { Vec::new() })
+            .await;
+        let expected = if reset {
+            row = pool.create(who, input().to_vec()).await.unwrap();
+            Error::Rejected
+        } else {
+            Error::InvalidInput
+        };
+        assert!(
+            host.decide(
+                (Purpose::Decide, b),
+                decision,
+                Some(&mut row),
+                TTL,
+                SystemTime::now() + TTL
+            ) == Err(expected)
+        );
+        assert!(host.inspect((Purpose::Inspect, b)) == Ok(Outcome::Pending));
+        b.attempt = Uuid::new_v4();
+        b.action = Uuid::new_v4();
+    }
+    assert_eq!(host.counts(), (2, 0));
+}

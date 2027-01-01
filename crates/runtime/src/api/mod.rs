@@ -18,9 +18,13 @@ mod grouped;
 mod input;
 mod key_evidence;
 mod keys;
+#[cfg(feature = "security-openssl")]
+mod login_catalog;
 #[cfg(feature = "migration")]
 mod migration;
 mod output;
+#[cfg(feature = "security-openssl")]
+pub mod password_login;
 mod protection;
 mod read;
 mod receipt_installation;
