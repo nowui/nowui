@@ -231,6 +231,30 @@ function restart() {
   }
 }
 
+test("动作或设备代次纯空白时不使用新尝试，也不读取原登记", async () => {
+  for (const field of ["actionId", "deviceGeneration"]) {
+    const blank = { ...action, [field]: " \u0085\u3000" }
+    let reads = 0
+    const s = setup({ action: () => blank, current() { reads++; return false } })
+    for (const root of roots) {
+      await assert.rejects(s.request(root.intent)(), { code: "EXECUTION_FAILED" })
+    }
+    const { check, record } = restart()
+    assert.equal(await check({ retained() { reads++; return blank } },
+      Object.freeze({ ...record, ...blank })), "denied")
+    assert.equal(reads, 0)
+  }
+})
+
+test("重启核对按原文匹配动作和设备代次", async () => {
+  const { check, record, lookups } = restart()
+  const original = { ...action, actionId: " action ", deviceGeneration: " generation " }
+  const kept = Object.freeze({ ...record, ...original })
+  assert.equal(await check({ retained: () => original }, kept), "committed")
+  assert.equal(await check({}, kept), "denied")
+  assert.equal(lookups(), 1)
+})
+
 test("重启核对只接受原登记、原证明与本次核对资格", async () => {
   const { check, record, lookups } = restart()
   assert.equal(await check({ hasProof: () => false }), "reauthenticate")
