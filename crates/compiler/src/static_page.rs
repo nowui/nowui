@@ -167,6 +167,8 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, button: bool) -> Option
         #[serde(borrow)]
         text: Ink<'a>,
         #[serde(borrow)]
+        focus: Ink<'a>,
+        #[serde(borrow)]
         solid: Solid<'a>,
     }
     #[derive(Deserialize)]
@@ -234,14 +236,28 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, button: bool) -> Option
                  button[disabled]{{background-color:{};color:{fg}}}",
                 b.normal, b.hover, b.pressed, b.disabled
             ));
+            if matches!(target, Target::Browser) {
+                // 主题按页面底色核对焦点环，两侧都要留出底色。系统强制配色仍可覆盖。
+                let ring = mode.focus.base;
+                if !color(ring) {
+                    return None;
+                }
+                css.push_str(&format!(
+                    "button:focus-visible{{outline:2px solid {ring};outline-offset:2px}}"
+                ));
+            }
         }
         Some(css)
     };
-    Some(format!(
+    let mut css = format!(
         "{}@media (prefers-color-scheme: dark){{{}}}.leaf{{white-space:pre-wrap;overflow-wrap:anywhere}}",
         rule(p.light)?,
         rule(p.dark)?
-    ))
+    );
+    if button && matches!(target, Target::Browser) {
+        css.push_str("button+[role=alert]{display:block;margin-block-start:6px}");
+    }
+    Some(css)
 }
 
 impl From<Error<'_>> for crate::Failure {
