@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 
-use super::{Error, Result};
+use super::{Error, Result, field, primary_key};
 
 pub(super) const TABLE: &str = "__nowui_collection_version";
 const FUNCTION: &str = "__nowui_advance_collection";
+pub(super) const LOCK: &str = "__nowui_lock_collection";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +38,26 @@ pub struct CollectionVersion {
     foreign_key_id: String,
     parent_model_id: String,
     parent_key_id: String,
+    #[serde(
+        default,
+        deserialize_with = "provided_save",
+        skip_serializing_if = "Option::is_none"
+    )]
+    save: Option<SaveApproval>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveApproval {
+    operation_id: String,
+    lock_id: String,
+    member_field_id: String,
+}
+
+fn provided_save<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<SaveApproval>, D::Error> {
+    SaveApproval::deserialize(d).map(Some)
 }
 
 impl CollectionVersion {
@@ -76,17 +97,34 @@ impl CollectionVersion {
             .model_writes(&self.module_id, &self.model_id)
             .ok_or(Error::Plan)?;
         let mut operations = Vec::new();
+        let mut save = self.save.as_ref();
         for (op, site) in writers {
-            let ModelWrite::Delete(delete) = site else {
-                return Err(Error::Plan);
-            };
-            let lock = delete.lock.as_deref().ok_or(Error::Plan)?;
-            if !relation.matches_lock(lock) {
-                return Err(Error::Plan);
+            match site {
+                ModelWrite::Delete(delete) => {
+                    let lock = delete.lock.as_deref().ok_or(Error::Plan)?;
+                    if !relation.matches_lock(lock) {
+                        return Err(Error::Plan);
+                    }
+                }
+                ModelWrite::CollectionDelete(s) | ModelWrite::CollectionInsert(s) => {
+                    // 同一根的删除与新增已通过关系和映射核对，只消费一次独立批准。
+                    if operations.last() == Some(&op.id) {
+                        continue;
+                    }
+                    let approved = save.take().ok_or(Error::Plan)?;
+                    if approved.operation_id != op.id
+                        || approved.lock_id != s.lock.id
+                        || approved.member_field_id
+                            != field(relation.child, &s.member.field.field)?.id
+                    {
+                        return Err(Error::Plan);
+                    }
+                }
+                _ => return Err(Error::Plan),
             }
             operations.push(op.id.clone());
         }
-        if operations.is_empty() {
+        if operations.is_empty() || save.is_some() {
             return Err(Error::Plan);
         }
         Ok(Scope {
@@ -97,6 +135,23 @@ impl CollectionVersion {
 }
 
 impl Scope {
+    fn insert_columns<'a>(&self, r: Relation<'a>) -> Result<Vec<&'a str>> {
+        let Some(save) = &self.role.save else {
+            return Ok(Vec::new());
+        };
+        let member = r
+            .child
+            .fields
+            .iter()
+            .find(|f| f.id == save.member_field_id)
+            .ok_or(Error::Plan)?;
+        Ok(vec![
+            &primary_key(r.child)?.column,
+            &r.foreign.column,
+            &member.column,
+        ])
+    }
+
     pub(super) async fn catalog(
         &self,
         client: &Client,
@@ -113,6 +168,8 @@ impl Scope {
                     &r.parent.table,
                     &FUNCTION,
                     &r.key.column,
+                    &self.insert_columns(r)?,
+                    &LOCK,
                 ],
             )
             .await?;
@@ -158,6 +215,12 @@ impl Scope {
         if after["function"]["trusted"] != true || after["function"] != before["function"] {
             differences.push("集合版本函数缺失或修订改变，须可靠重建".into());
         }
+        if self.role.save.is_some()
+            && (after["versionLock"]["trusted"] != true
+                || after["versionLock"] != before["versionLock"])
+        {
+            differences.push("集合版本锁函数或其授权已改变".into());
+        }
         if after["enabled"] != true || after["triggers"] != before["triggers"] {
             differences.push("集合版本触发器缺失或修订改变，须可靠重建".into());
         }
@@ -199,7 +262,7 @@ impl Scope {
             foreign = quote(&r.foreign.column),
             stop_at = 2 * super::input::MAX_ITEMS + 1,
         );
-        Ok(format!(
+        let mut ddl = format!(
             include_str!("collection_install.sql"),
             versions = versions,
             model_id = model_id,
@@ -210,7 +273,30 @@ impl Scope {
             function = qualified(FUNCTION),
             body = escape_literal(&body),
             writer = quote(writer)
-        ))
+        );
+        if self.role.save.is_some() {
+            // 仅所有者能改版本。执行者可按批准角色锁定一条有效版本，并取得锁后的值。
+            let lock = qualified(LOCK);
+            let lock_body = escape_literal(&format!(
+                "SELECT version FROM {versions} WHERE model_id = {model_id}
+                 AND foreign_key_id = {field_id} AND parent_id = $1 AND active FOR UPDATE"
+            ));
+            let columns = self
+                .insert_columns(r)?
+                .into_iter()
+                .map(quote)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let writer = quote(writer);
+            ddl.push_str(&format!(
+                "CREATE FUNCTION {lock}(uuid) RETURNS SETOF bigint LANGUAGE sql
+                 VOLATILE STRICT SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS {lock_body};
+                 REVOKE ALL ON FUNCTION {lock}(uuid) FROM PUBLIC;
+                 GRANT EXECUTE ON FUNCTION {lock}(uuid) TO {writer};
+                 GRANT INSERT ({columns}) ON {child} TO {writer};"
+            ));
+        }
+        Ok(ddl)
     }
 }
 
@@ -236,6 +322,7 @@ mod tests {
                 foreign_key_id: "source".into(),
                 parent_model_id: "parent".into(),
                 parent_key_id: "key".into(),
+                save: None,
             },
             operation_ids: vec!["direct".into(), "service".into()],
         };
@@ -252,6 +339,48 @@ mod tests {
             "enabled":true,"triggers":[{"revision":"a"}]
         });
         (scope, table)
+    }
+
+    #[test]
+    fn saving_requires_a_distinct_approval_and_a_trusted_version_lock() {
+        let (mut scope, mut expected) = sample();
+        let mut config = json!(scope.role);
+        assert!(config.get("save").is_none());
+        for invalid in [
+            Value::Null,
+            json!({ "operationId": "save", "lockId": "lock" }),
+        ] {
+            config["save"] = invalid;
+            assert!(serde_json::from_value::<CollectionVersion>(config.clone()).is_err());
+        }
+        config["save"] = json!({"operationId":"save","lockId":"lock","memberFieldId":"member"});
+        scope.role = serde_json::from_value(config).unwrap();
+        scope.operation_ids.push("save".into());
+        expected["maintenance"]["scope"] = json!(scope);
+        assert!(
+            !scope
+                .evidence(&expected, &expected, true)
+                .new_writes_protected
+        );
+        expected["maintenance"]["versionLock"] = json!({"trusted":true,"revision":"a"});
+        assert!(
+            scope
+                .evidence(&expected, &expected, true)
+                .new_writes_protected
+        );
+        for lock in [
+            Value::Null,
+            json!({"trusted":false,"revision":"a"}),
+            json!({"trusted":true,"revision":"b"}),
+        ] {
+            let mut actual = expected.clone();
+            actual["maintenance"]["versionLock"] = lock;
+            assert!(
+                !scope
+                    .evidence(&expected, &actual, true)
+                    .new_writes_protected
+            );
+        }
     }
 
     #[test]

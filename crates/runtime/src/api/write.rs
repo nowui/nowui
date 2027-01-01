@@ -1,3 +1,4 @@
+mod collection;
 mod currency;
 mod locked_delete;
 
@@ -35,16 +36,17 @@ pub(super) struct Write {
     pub expected: Vec<Change>,
 }
 
-enum Work {
+enum Work<'a> {
     Groups {
         currency: Option<Box<currency::Read>>,
         groups: Vec<Write>,
     },
     LockedDelete(Box<locked_delete::Queries>),
+    Collection(Box<collection::Save<'a>>),
 }
 
 pub(super) struct Batch<'a> {
-    work: Work,
+    work: Work<'a>,
     pub(super) result: Option<Pending<'a>>,
 }
 
@@ -310,6 +312,11 @@ impl Write {
             .map(|change| (change.key, change))
             .collect();
         let statement = trace.statements.last_mut().ok_or(Error::Plan)?;
+        let matched = if statement.current_indexes.is_some() {
+            statement.matched_current_indexes.insert(Vec::new())
+        } else {
+            &mut statement.matched_indexes
+        };
         for row in rows {
             let id: uuid::Uuid = row.try_get(0)?;
             let original = expected.remove(&id).ok_or(Error::Conflict)?;
@@ -319,12 +326,12 @@ impl Write {
             {
                 return Err(Error::Conflict);
             }
-            statement.matched_indexes.push(original.index);
+            matched.push(original.index);
             if let Some(pending) = result.as_deref_mut() {
                 pending.record(original.index, id, version);
             }
         }
-        statement.matched_indexes.sort_unstable();
+        matched.sort_unstable();
         if !expected.is_empty() {
             return Err(Error::Conflict);
         }
@@ -467,17 +474,16 @@ impl Api {
     ) -> Result<Option<Vec<u8>>> {
         let Batch { work, mut result } = batch;
         let group_count = match &work {
-            Work::Groups { groups, .. } => groups.len(),
+            Work::Groups { groups, .. } if (1..=MAX_GROUPS).contains(&groups.len()) => groups.len(),
+            Work::Groups { .. } => return Err(Error::Limit),
             Work::LockedDelete(_) => 1,
+            Work::Collection(_) => 0,
         };
-        if !(1..=MAX_GROUPS).contains(&group_count) {
-            return Err(Error::Limit);
-        }
         trace.group_count = Some(group_count);
         let mut conn = admission.acquire(&self.pool, trace).await?;
         let tx = match &work {
             Work::Groups { .. } => conn.client().transaction().await?,
-            Work::LockedDelete(_) => {
+            Work::LockedDelete(_) | Work::Collection(_) => {
                 conn.client()
                     .build_transaction()
                     .isolation_level(IsolationLevel::ReadCommitted)
@@ -489,6 +495,7 @@ impl Api {
         let applied = async {
             match work {
                 Work::LockedDelete(queries) => queries.apply(&tx, admission, trace).await?,
+                Work::Collection(save) => save.apply(&tx, admission, trace).await?,
                 Work::Groups { currency, groups } => {
                     if let Some(read) = currency {
                         admission.check(trace)?;

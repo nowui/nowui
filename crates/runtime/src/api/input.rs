@@ -130,13 +130,17 @@ pub(super) fn split<'a, 'p>(
         Action::Delete(c) => direct(body, &c.items, c.min_items, c.max_items)?,
         Action::Query(_)
         | Action::CollectionQuery(_)
+        | Action::CollectionSave(_)
         | Action::GroupedQuery(_)
         | Action::BoundedQuery(_)
         | Action::TotalQuery(_)
         | Action::AggregateQuery(_) => vec![body],
     };
-    // 创建和有界读取在展开原始输入时计数，不能把外层对象当作一项。
-    if !matches!(action, Action::Create(_) | Action::BoundedQuery(_)) {
+    // 含嵌套数组的操作在展开原始输入时计数，不能把外层对象当作一项。
+    if !matches!(
+        action,
+        Action::Create(_) | Action::BoundedQuery(_) | Action::CollectionSave(_)
+    ) {
         trace.input_count = rows.len();
     }
     Ok(Request { rows, update })
@@ -245,7 +249,7 @@ pub(super) fn int64(text: &str) -> Result<i64> {
         .ok_or(Error::Input)
 }
 
-fn string(raw: &RawValue) -> Result<String> {
+pub(super) fn string(raw: &RawValue) -> Result<String> {
     serde_json::from_str(raw.get()).map_err(|_| Error::Input)
 }
 

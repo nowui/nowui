@@ -82,6 +82,11 @@ pub struct Statement {
     pub condition_indexes: Option<Vec<usize>>,
     pub input_indexes: Vec<usize>,
     pub matched_indexes: Vec<usize>,
+    // 整组删除的下标来自锁后按成员键升序读出的原组，不能与请求下标混用。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_indexes: Option<Vec<usize>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_current_indexes: Option<Vec<usize>>,
     // 仅父行锁语句记录。资源按原项首次出现编号，观察完成后才有获锁下标。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_input_indexes: Option<Vec<Vec<usize>>>,
@@ -122,6 +127,8 @@ impl Statement {
             condition_indexes: None,
             input_indexes: Vec::new(),
             matched_indexes: Vec::new(),
+            current_indexes: None,
+            matched_current_indexes: None,
             resource_input_indexes: None,
             acquired_resource_indexes: None,
             currency_checks: None,

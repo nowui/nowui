@@ -2,7 +2,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use nowui_ir::{Action, ApiPlan, Delete, DeleteLock, LockMode, Operation, Relation};
+use nowui_ir::{Action, ApiPlan, LockMode, Operation, Relation};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{Error, Result, input, model, setup::valid_name};
@@ -60,29 +60,14 @@ impl DeleteLockApproval {
     }
 }
 
-fn check_declaration(delete: &Delete, lock: &DeleteLock, manifest: &str) -> Result<()> {
-    let manifest = Path::new(manifest);
-    if !valid_id(&lock.id)
-        || !valid_name(&lock.name)
-        || !valid_name(&lock.slot)
-        || !valid_name(&lock.key_name)
-        || lock.input == delete.key.input
-        || lock.input == delete.version.input
-        || !manifest.ends_with("package.json")
-        || manifest.with_file_name("locks.ts") != Path::new(&lock.declaration_span.file)
-    {
-        return Err(Error::Plan);
-    }
-    Ok(())
-}
-
 pub(super) fn validate(plan: &ApiPlan, approvals: &[DeleteLockApproval]) -> Result<()> {
     let mut locked = plan
         .operations
         .iter()
-        .filter_map(|op| match &op.action {
-            Action::Delete(delete) => Some((op, delete, delete.lock.as_deref()?)),
-            _ => None,
+        .filter(|op| match &op.action {
+            Action::Delete(delete) => delete.lock.is_some(),
+            Action::CollectionSave(_) => true,
+            _ => false,
         })
         .peekable();
     if locked.peek().is_none() && approvals.is_empty() {
@@ -99,11 +84,11 @@ pub(super) fn validate(plan: &ApiPlan, approvals: &[DeleteLockApproval]) -> Resu
     let assembly = &plan.assembly;
     let mut modules = HashMap::new();
     for package in assembly.modules.iter().chain([&assembly.project]) {
-        if modules.insert(&package.id, &package.manifest).is_some() {
+        if modules.insert(package.id.as_str(), package).is_some() {
             return Err(Error::Plan);
         }
     }
-    let mut ids: HashSet<_> = modules.keys().copied().collect();
+    let mut ids: HashSet<_> = modules.values().map(|package| &package.id).collect();
     ids.insert(&assembly.application.id);
     for group in &assembly.groups {
         ids.extend(group.members.iter().map(|m| &m.id));
@@ -122,38 +107,66 @@ pub(super) fn validate(plan: &ApiPlan, approvals: &[DeleteLockApproval]) -> Resu
 
     let mut definitions = HashMap::new();
     let mut names = HashSet::new();
-    for (op, delete, lock) in locked {
-        // 批准跟随根操作，锁声明与模型跟随实际执行删除的模块。
-        let approval = pending.remove(&op.id).ok_or(Error::Plan)?;
-        let table = model(plan, &delete.model)?;
-        if !approval.matches_provider(op) {
+    for op in locked {
+        // 批准跟随根操作，锁声明与模型跟随实际执行的模块。
+        let (id, name, slot, key_name, key, declaration) = match &op.action {
+            Action::Delete(delete) => {
+                let lock = delete.lock.as_deref().ok_or(Error::Plan)?;
+                let approval = pending.remove(&op.id).ok_or(Error::Plan)?;
+                let table = model(plan, &delete.model)?;
+                let relation = Relation::resolve(plan, table, lock).ok_or(Error::Plan)?;
+                if !approval.matches_provider(op)
+                    || approval.lock_id != lock.id
+                    || approval.mode != lock.mode
+                    || approval.model_id != table.id
+                    || approval.foreign_key_id != relation.foreign.id
+                    || approval.parent_model_id != relation.parent.id
+                    || approval.parent_key_id != relation.key.id
+                    || lock.input == delete.key.input
+                    || lock.input == delete.version.input
+                {
+                    return Err(Error::Plan);
+                }
+                (
+                    &lock.id,
+                    &lock.name,
+                    &lock.slot,
+                    &lock.key_name,
+                    &lock.key,
+                    &lock.declaration_span,
+                )
+            }
+            Action::CollectionSave(s) => {
+                // 保存有独立批准，但同一把锁在各入口必须指向同一声明。
+                let lock = &s.lock;
+                (
+                    &lock.id,
+                    &lock.name,
+                    &lock.slot,
+                    &lock.key_name,
+                    &lock.key,
+                    &lock.declaration_span,
+                )
+            }
+            _ => return Err(Error::Plan),
+        };
+        let module = op.provider_id();
+        let manifest = Path::new(&modules.get(module).ok_or(Error::Plan)?.manifest);
+        if !valid_id(id)
+            || !valid_name(name)
+            || !valid_name(slot)
+            || !valid_name(key_name)
+            || !manifest.ends_with("package.json")
+            || manifest.with_file_name("locks.ts") != Path::new(&declaration.file)
+        {
             return Err(Error::Plan);
         }
-        let manifest = modules.get(&table.module_id).ok_or(Error::Plan)?;
-        check_declaration(delete, lock, manifest)?;
-        let definition = (
-            &table.module_id,
-            &lock.name,
-            &lock.key_name,
-            &lock.key,
-            &lock.declaration_span,
-        );
-        if let Some(previous) = definitions.insert(&lock.id, definition) {
+        let definition = (module, name, key_name, key, declaration);
+        if let Some(previous) = definitions.insert(id, definition) {
             if previous != definition {
                 return Err(Error::Plan);
             }
-        } else if !ids.insert(&lock.id) || !names.insert((&table.module_id, &lock.name)) {
-            return Err(Error::Plan);
-        }
-
-        let relation = Relation::resolve(plan, table, lock).ok_or(Error::Plan)?;
-        if approval.lock_id != lock.id
-            || approval.mode != lock.mode
-            || approval.model_id != table.id
-            || approval.foreign_key_id != relation.foreign.id
-            || approval.parent_model_id != relation.parent.id
-            || approval.parent_key_id != relation.key.id
-        {
+        } else if !ids.insert(id) || !names.insert((module, name)) {
             return Err(Error::Plan);
         }
     }
