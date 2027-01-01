@@ -102,18 +102,48 @@ export declare function Expanded(props: Single): Element
 export declare function ScrollView(props: Single): Element
 export declare function Divider(props: { children?: never }): Element
 
-/** 独立文本控件。只读保留阅读和选择，禁用阻断操作。 */
-export declare function Input(props: {
-  value: string
-  readOnly?: boolean
-  disabled?: boolean
-  /** 仅交付用户变更，不传平台事件。 */
-  onChange: (value: string) => void
+type Initial = Readonly<Record<string, string | boolean>>
+type Values<T extends Initial> = {
+  readonly [K in keyof T]: T[K] extends string ? string : T[K] extends boolean ? boolean : never
+}
+type NamedValues<T extends Initial> = keyof T extends never ? never
+  : string extends keyof T ? never
+  : "" extends keyof T ? never
+  : keyof T extends string ? T & Values<T> : never
+
+declare class BoundField<T> { private readonly value: T }
+type Draft<T extends Initial> = {
+  readonly fields: { readonly [K in keyof T]: BoundField<Values<T>[K]> }
+}
+
+/** 每个表单实例拥有一份草稿。提交只交付通过校验的值快照。 */
+export declare function Form<const T extends Initial>(props: {
+  initialValues: NamedValues<T>
+  onSubmit: (values: Values<NoInfer<T>>) => void
+  children: (draft: Draft<NoInfer<T>>) => Element
 }): Element
 
-/** 独立布尔开关。父级回填不触发变更。 */
-export declare function Switch(props: {
-  checked: boolean
-  disabled?: boolean
-  onChange: (checked: boolean) => void
+/** 编译器核对所属草稿、字段与唯一直接编辑器。 */
+export declare function FormItem(props: {
+  field: BoundField<string | boolean>
+  label: string
+  children: Element
 }): Element
+
+// JSX 类型无法判断父项。无受控值的分支仅允许编译器核实的 FormItem 子项。
+type BoundOnly = { value?: never, checked?: never, onChange?: never }
+type Editor = { disabled?: boolean, defaultValue?: never, field?: never }
+
+/** 只读保留阅读和选择。独立输入只交付用户变更，不传平台事件。 */
+export declare function Input(props: Editor & { readOnly?: boolean } & (BoundOnly | {
+  value: string
+  checked?: never
+  onChange: (value: string) => void
+})): Element
+
+/** 独立开关由 checked 和 onChange 共同控制。父级回填不触发变更。 */
+export declare function Switch(props: Editor & (BoundOnly | {
+  checked: boolean
+  value?: never
+  onChange: (checked: boolean) => void
+})): Element

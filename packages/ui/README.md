@@ -22,6 +22,12 @@
 
 内部 [windowLanguage](localization.mjs) 为每个窗口独立选表。先匹配请求语言的完整基本标签，再按显式回退顺序匹配相同语言和文字体系，最后取首个回退项。选定后整表使用，缺少必需分支时停止交付。目标端仍需核对实际排版方向、读屏名称和焦点。
 
+## 文本和布尔表单
+
+独立的 `Input` 同时接收 `value` 和 `onChange`，独立的 `Switch` 同时接收 `checked` 和 `onChange`。`Form` 从 `initialValues` 的具名文本和布尔字段推导草稿，唯一子函数接收 `draft`。`FormItem` 通过 `field={draft.fields.text}` 绑定当前表单的字段，并给出 `label`。直接子项只放一个匹配的 `<Input />` 或 `<Switch />`。`onSubmit` 只接收合法值的只读快照。
+
+JSX 类型无法判断无参控件的父项。交付前必须由配套编译器检查独立控件、草稿归属、字段类型和重复绑定。仅通过 TypeScript 检查不足以证明这些条件。
+
 ## 核对配色
 
 在 `application` 中用 `theme` 直接给出一个 `#RRGGBB` 品牌色，省略时使用 `#4488ff`。编译工具内置同版 [theme.mjs](theme.mjs)，按算法版本生成亮暗两张表。先在线性 sRGB 中向黑、白各取 64 步候选，逐层量化并去重。优先保留通过全部状态检查的原色，再比较各态的最大通道偏移。
