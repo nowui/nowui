@@ -12,7 +12,12 @@ function digest(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex")
 }
 
-export type ClientInstallation = { api: API, target: "web" | "app", projectId: string }
+export type ClientInstallation = {
+  api: API
+  target: "web" | "app"
+  projectId: string
+  requests: Map<ts.CallExpression, SourceSpan>
+}
 type Mapping = {
   candidateId: string
   operations: readonly { name: string, kind?: string }[]
@@ -157,7 +162,7 @@ class Consumer {
     this.complete = false
   }
 
-  collect(file: string, uses: Map<ts.Node, string>) {
+  collect(file: string, uses: Map<ts.Node, string>, requests?: ClientInstallation["requests"]) {
     const span = (node: ts.Node): SourceSpan => ({ file, start: node.getStart(), end: node.end })
     for (const [node, exported] of uses) {
       const call = node.parent
@@ -174,8 +179,10 @@ class Consumer {
         this.complete = false
         continue
       }
+      const site = span(call)
+      requests?.set(call, site)
       this.calls.push({
-        operationId, name, span: span(call), requestSpan: span(node),
+        operationId, name, span: site, requestSpan: span(node),
         operationSpan: span(operation), inputSpan: span(input),
       })
     }

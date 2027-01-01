@@ -6,7 +6,7 @@ import { ApiError, check, ConfigurationError, location, paths } from "./api/sour
 import { Workspace } from "./api/workspace.js"
 import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
 import { initialReads, checkCycles, type Edge } from "./initialization.js"
-import type { ClientFacts, SourceFacts } from "./facts.js"
+import type { ClientFacts, RequestSite, SourceFacts, SourceSpan } from "./facts.js"
 import { checkLocalization, type CatalogEdits } from "./localization.js"
 import { checkClientCalls, importsValues, original } from "./pages.js"
 import { checkResources } from "./resources.js"
@@ -203,23 +203,13 @@ async function validate(api: API, revision: string, project: Project, root: stri
     for (const dependency of dependencies.get(file) ?? []) selected.add(dependency)
   }
   const selectedSources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
-  const { pages, pageSites, navigations, calls, renders, stateCalls, owners, translations, escaped, indirect } =
+  const { pages, pageSites, navigations, calls, iterations, renders, lifecycle, stateCalls, owners, translations, escaped, indirect } =
     await checkClientCalls(project, sdkFile, selectedSources)
   const { components, values, controls, functions, lists: listElements } = await componentSites(project, sdkFile, selectedSources, escaped)
   const states = checkStates(stateCalls, owners, functions)
-  await checkEvents(project, components, values)
+  const events = await checkEvents(project, components, values)
   const lists = await checkLists(project, listElements)
   const forms = await checkForms(project, controls, indirect)
-  if (calls.size) {
-    // 已核实的表单草稿与列表行子函数负责渲染，不是延后触发的事件。
-    const children = [...listElements]
-    for (const [element, site] of controls) if (site.name === "Form") children.push(element)
-    for (const element of children) {
-      const child = onlyChild(element)
-      if (ts.isJsxExpression(child) && child.expression) renders.push(child.expression)
-    }
-    await checkEvaluation(project, calls, [...owners.keys(), ...renders, ...functions.keys()])
-  }
   const display = await checkResources(project, root, target, components, values, edits)
   const messages = await checkLocalization(project, root, target, translations, edits)
   const { color, ...entryFacts } = await checkRoot(project, main, sdkFile, pages)
@@ -227,8 +217,30 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const abi = await sdkAbi(project, main, sdk, sdkFile, declaration, jsxDeclaration)
   const { checkClientSdk } = await import("./client-sdk.js")
   const checkedSdk = await checkClientSdk(target, (await program.getSourceFile(sdkFile))!, entryFacts.entry, color)
+  // 联编与普通引用共用一次符号分析，客户端不得借其他工程的安装补齐来源。
+  const requestCalls = new Map<ts.CallExpression, SourceSpan>()
+  const sources = apiImport
+    ? await readFacts(root, project, revision, [], files, { api, target, projectId: application.id, requests: requestCalls })
+    : undefined
+  let requests: readonly RequestSite[] = []
+  if (calls.size || requestCalls.size) {
+    const rows: ts.Node[] = []
+    for (const element of listElements) {
+      const child = onlyChild(element)
+      if (ts.isJsxExpression(child) && child.expression) rows.push(child.expression)
+    }
+    for (const [element, site] of controls) {
+      if (site.name !== "Form") continue
+      const child = onlyChild(element)
+      if (ts.isJsxExpression(child) && child.expression) renders.push(child.expression)
+    }
+    requests = await checkEvaluation(project, calls, iterations, requestCalls, {
+      setup: owners.keys(), render: [...renders, ...functions.keys()], row: rows, event: events, lifecycle,
+    })
+  }
   const client = {
     ...entryFacts, theme: checkedSdk.theme, pages: pageSites,
+    ...(requests.length && { requests }),
     ...(navigations.length && { navigations }),
     ...(states.length && { states }),
     ...(lists.length && { lists }),
@@ -241,10 +253,6 @@ async function validate(api: API, revision: string, project: Project, root: stri
       jsxImportSource: sdk, jsxRuntime: sdk + "/jsx-runtime", jsxDeclaration, jsxFiles,
     },
   } as const
-  // 联编与普通引用共用一次符号分析，客户端不得借其他工程的安装补齐来源。
-  const sources = apiImport
-    ? await readFacts(root, project, revision, [], files, { api, target, projectId: application.id })
-    : undefined
   const verify = async () => {
     if (apiImport && (!sources?.consumer?.installation?.files || sources.consumer.status !== "checked")) {
       return new ApiError(location(apiImport), "无法核实本端 API 的实际安装、消费工程或调用来源").diagnostic

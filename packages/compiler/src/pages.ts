@@ -5,7 +5,7 @@ import { object } from "./api/syntax.js"
 import { checkControlUse, isControl } from "./components.js"
 import type { PageSite } from "./facts.js"
 import { checkNavigations } from "./navigation.js"
-import { batches } from "./symbols.js"
+import { batches, isArrayCallback } from "./symbols.js"
 
 // 类型导入参与类型检查，但不会把另一份页面声明注册到当前应用。
 export function importsValues(statement: ts.ImportDeclaration | ts.ExportDeclaration) {
@@ -28,7 +28,7 @@ export async function original(project: Project, node: ts.Identifier) {
   return target?.valueDeclaration?.resolve()
 }
 
-async function checkSetup(project: Project, property: ts.ObjectLiteralElementLike) {
+async function checkSetup(project: Project, property: ts.ObjectLiteralElementLike, lifecycle: ts.Node[]) {
   let fn: ts.Node | undefined = property
   if (ts.isPropertyAssignment(property)) fn = property.initializer
   if (ts.isShorthandPropertyAssignment(property)) fn = property.name
@@ -60,6 +60,7 @@ async function checkSetup(project: Project, property: ts.ObjectLiteralElementLik
       const name = item.name.text
       if (name === "render") render.push(item)
       if (name === "onLoad" || name === "onShow" || name === "onHide" || name === "onDispose") {
+        lifecycle.push(item)
         hooks.push({ name, span: location(item) })
       }
     }
@@ -86,7 +87,7 @@ function checkRoute(route: ts.Expression) {
   return { path, params, site: { span: location(route), pathSpan: location(path), params: keys } }
 }
 
-async function checkPage(project: Project, call: ts.CallExpression) {
+async function checkPage(project: Project, call: ts.CallExpression, lifecycle: ts.Node[]) {
   const declaration = call.parent
   check(ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name) &&
     ts.isVariableDeclarationList(declaration.parent) && (declaration.parent.flags & ts.NodeFlags.Const) &&
@@ -108,7 +109,7 @@ async function checkPage(project: Project, call: ts.CallExpression) {
     }
   }
   check(setup, options, "请声明 setup")
-  const { fn, hooks, render } = await checkSetup(project, setup)
+  const { fn, hooks, render } = await checkSetup(project, setup, lifecycle)
   const site: PageSite = { declaration: location(declaration.name), span: location(call),
     setupSpan: location(fn), hooks, ...(route && { route: route.site }) }
   return { declaration, route, fn, site, render }
@@ -121,6 +122,8 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const references = new Map<Binding, ts.Node[]>()
   const translations: ts.CallExpression[] = []
   const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
+  const iterations = new Set<ts.Node>()
+  const lifecycle: ts.Node[] = []
   const renders: ts.Node[] = []
   const pageSites: PageSite[] = []
   const owners = new Map<ts.Node, PageSite | undefined>()
@@ -147,6 +150,8 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
             node.parent.name.text === "fields" && ts.isPropertyAccessExpression(node.parent.parent) &&
             node.parent.parent.expression === node.parent)) indirect.set(symbol, node)
         const target = symbol.flags & SymbolFlags.Alias ? await project.checker.getAliasedSymbol(symbol) : symbol
+        if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node &&
+          await isArrayCallback(project, target)) iterations.add(node.parent)
         if ((target.flags & SymbolFlags.ValueModule) && !ts.isNamespaceImport(node.parent) &&
           !ts.isPropertyAccessExpression(node.parent)) {
           check((await target.valueDeclaration?.resolve())?.getSourceFile().fileName !== sdk, node,
@@ -184,7 +189,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
           translations.push(call)
           continue
         }
-        const { declaration, route, fn, site, render } = await checkPage(project, call)
+        const { declaration, route, fn, site, render } = await checkPage(project, call, lifecycle)
         renders.push(...render)
         pageSites.push(site)
         owners.set(fn, owners.has(fn) ? undefined : site)
@@ -207,5 +212,5 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     }
   }
   const { navigations, calls } = await checkNavigations(project, navigation, references, owners, pages)
-  return { pages, pageSites, navigations, calls, renders, stateCalls, owners, translations, escaped, indirect }
+  return { pages, pageSites, navigations, calls, iterations, renders, lifecycle, stateCalls, owners, translations, escaped, indirect }
 }

@@ -71,6 +71,7 @@ async function handler(project: Project, value: ts.Node) {
 
 export async function checkEvents(project: Project, components: readonly ComponentSite[],
   values: ReadonlyMap<ComponentSite["attributes"][number], ts.Node>) {
+  const handlers: ts.Node[] = []
   for (const site of components) {
     if (site.origin.kind !== "sdk") continue
     const event = site.name === "Button" ? "onClick" : site.name === "Form" ? "onSubmit" :
@@ -81,8 +82,12 @@ export async function checkEvents(project: Project, components: readonly Compone
         await checkSpread(project, values.get(attr)!, [event], "无法核实动态展开中的事件处理器")
       }
       for (const prop of attr.kind === "spread" ? attr.properties ?? [] : [attr]) {
-        if (prop.name === event) await handler(project, values.get(prop)!)
+        if (prop.name !== event) continue
+        const value = values.get(prop)!
+        await handler(project, value)
+        if (!prop.overriddenBy && !prop.uncertain) handlers.push(value)
       }
     }
   }
+  return handlers
 }
