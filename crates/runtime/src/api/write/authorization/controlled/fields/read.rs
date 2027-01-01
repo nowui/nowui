@@ -63,6 +63,7 @@ impl<A: FieldAuthority, K: security::Authority> Store<'_, A, K> {
             "SELECT {},rev0,data0,rev1,data1 FROM {} WHERE {}=ANY({rows})",
             self.key, self.table, self.key
         );
+        let (slot, generation_id) = self.lookup_state.read(self.generation);
         let mut conditions = Vec::new();
         for (i, column) in self.columns.iter().enumerate() {
             let (filter, _) = self
@@ -84,13 +85,19 @@ impl<A: FieldAuthority, K: security::Authority> Store<'_, A, K> {
                 None => Input::Missing,
                 _ => return Err(Error::Input),
             };
-            let condition = protection(column.lookup.condition(self.keys, who, input))?;
+            let condition = protection(if generation_id != self.generation {
+                column
+                    .lookup
+                    .condition_at(self.keys, who, input, generation_id)
+            } else {
+                column.lookup.condition(self.keys, who, input)
+            })?;
             if let Some(c) = &condition {
-                if c.generation != self.generation {
+                if c.generation != generation_id {
                     return Err(Error::Protection);
                 }
                 let tag = args.push(c.tag.to_vec(), Type::BYTEA);
-                sql.push_str(&format!(" AND tag{i}={tag}"));
+                sql.push_str(&format!(" AND {}tag{i}={tag}", slot.prefix()));
             }
             conditions.push(condition);
         }

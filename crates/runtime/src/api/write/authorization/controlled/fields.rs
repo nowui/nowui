@@ -1,4 +1,7 @@
 //! 隔离的双列存储。装配独占空模式，密钥仅用于本次合成数据，不允许重开已有表。
+mod lookup_rotation;
+use lookup_rotation::LookupState;
+pub use lookup_rotation::{LookupRow, LookupSlot, LookupStep};
 mod read;
 mod rotation;
 mod storage;
@@ -33,6 +36,17 @@ pub enum Use {
 
 pub trait FieldAuthority: Authority {
     fn allows(&self, path: &super::super::Path, field: Uuid, usage: Use) -> bool;
+
+    /// 查找依据换代独立授权。退回、撤旧及恢复依赖需分别核准。
+    fn allows_lookup_rotation(
+        &self,
+        _write: Root,
+        _service: Uuid,
+        _previous: Uuid,
+        _step: LookupStep,
+    ) -> bool {
+        false
+    }
 
     /// 维护权限独立于业务操作。撤旧前宿主还须核清恢复点和回退依赖。
     fn allows_rotation(
@@ -87,6 +101,7 @@ pub struct Store<'a, A, K> {
     writer: BoundUpdate<'a, ()>,
     columns: [Column<'a>; 2],
     generation: Uuid,
+    lookup_state: LookupState,
     pool: Pool,
     target: Arc<Target>,
     table: String,
@@ -205,6 +220,31 @@ impl<'a, A: Authority, K: security::Authority> Store<'a, A, K> {
         owner: Database,
         seed: (Uuid, &[Seed<'_>]),
     ) -> Result<Self> {
+        Self::initialize_store(plan, approval, source, keys, (database, owner), seed, false).await
+    }
+
+    /// 明确选用新空模式的双槽安装。不能为已有表补录安装依据。
+    pub async fn initialize_rotatable(
+        plan: &'a mut ApiPlan,
+        approval: Approval,
+        source: &'a LocalSource<A>,
+        keys: &'a mut EphemeralKeys<K>,
+        database: Database,
+        owner: Database,
+        seed: (Uuid, &[Seed<'_>]),
+    ) -> Result<Self> {
+        Self::initialize_store(plan, approval, source, keys, (database, owner), seed, true).await
+    }
+
+    async fn initialize_store(
+        plan: &'a mut ApiPlan,
+        approval: Approval,
+        source: &'a LocalSource<A>,
+        keys: &'a mut EphemeralKeys<K>,
+        (database, owner): (Database, Database),
+        seed: (Uuid, &[Seed<'_>]),
+        rotatable: bool,
+    ) -> Result<Self> {
         plan.verify_build_id().map_err(|_| Error::Plan)?;
         let pair = crate::api::setup::validate_protected_pair(plan)?;
         let read = approval.read;
@@ -282,6 +322,7 @@ impl<'a, A: Authority, K: security::Authority> Store<'a, A, K> {
             writer,
             columns,
             generation: approval.lookup_generation,
+            lookup_state: LookupState::new(rotatable, seed.1)?,
             pool,
             target,
             table: quote(&pair.model.table),
