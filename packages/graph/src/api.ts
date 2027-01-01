@@ -502,7 +502,8 @@ export class ApiGraph {
         const items = member ? [member.field, member]
           : details?.items ?? entry.items
         const id = root.verificationId
-        const verified = id ? protection(buildId, targetDigest, id, checks.get(id), [entry], undefined, this.#deleteLocks)
+        const verified = id ? protection(buildId, targetDigest, id, checks.get(id), [entry],
+          { root, models: this.#models }, this.#deleteLocks)
           : { kind: "gap" as const, reason: "static-only" }
         const basis = [revision, buildId, "model", root.modelId, root.fieldId, id, targetDigest]
         if (member) basis.push(member.key)
