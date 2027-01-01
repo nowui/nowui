@@ -267,10 +267,54 @@ test("键集和限量候选不能把未批准的示例或字段带入公开合�
 })
 
 test("普通命令包不能夹带回执文件，即使安装与生成目录相符", () => {
-  const evidence = withFiles()
-  const name = "receipt.js"
-  const bytes = Buffer.from(name)
-  evidence.files.push({ name, bytes })
-  evidence.facts.consumer.installation.files.push({ name, sha256: digest(bytes) })
-  assert.equal(index(evidence)("w").artifacts.reason, "generated-files-mismatch")
+  for (const name of ["receipt.js", "creation.js"]) {
+    const evidence = withFiles()
+    const bytes = Buffer.from(name)
+    evidence.files.push({ name, bytes })
+    evidence.facts.consumer.installation.files.push({ name, sha256: digest(bytes) })
+    assert.equal(index(evidence)("w").artifacts.reason, "generated-files-mismatch")
+  }
+})
+
+test("受信创建只接受两层必传数组、完整点路径和同版编解码文件", () => {
+  const required = { optional: false, nullable: false }
+  const field = { name: "value", kind: "boolean", ...required }
+  const input = { kind: "batchCreate", name: "rows", minItems: 1, maxItems: 100, maxTotalItems: 100,
+    fields: [field], child: { name: "children", minItems: 0, maxItems: 100, fields: [{ ...field, optional: true }] } }
+  const result = { kind: "list", name: "rows", maxItems: 100, fields: [{ name: "id", kind: "uuid", nullable: false }] }
+  const paths = ["rows.value", "rows.children.value"]
+  const command = { kind: "command", recovery: "receipt", input, output: result, errors: commandErrors }
+  const source = structuredClone(candidate)
+  source.links.set("c", { contract: command, input: paths.map(path => ({ path })), output: [{ path: "rows.id" }] })
+  const entries = new Map(operations).set("c", { origin: { name: "create" } })
+  function check(edit = () => {}, missing) {
+    const evidence = withFiles()
+    const installation = evidence.facts.consumer.installation
+    const mapping = JSON.parse(evidence.map)
+    const contract = evidence.files.find(f => f.name === "api-contract.json")
+    const view = JSON.parse(contract.bytes)
+    const controls = { ...input, ...required, child: { ...input.child, ...required } }
+    const member = { operationId: "c", name: "create", kind: "command", input: [...paths], output: ["rows.id"] }
+    edit(controls, member)
+    mapping.operations.push(member)
+    evidence.map = Buffer.from(JSON.stringify(mapping))
+    installation.mapSha256 = digest(evidence.map)
+    view.operations.push({ name: "create", kind: "command", input: controls, output: result, errors: commandErrors })
+    contract.bytes = Buffer.from(JSON.stringify(view))
+    installation.files.find(f => f.name === contract.name).sha256 = digest(contract.bytes)
+    for (const name of ["receipt.js", "creation.js"]) {
+      if (name === missing) continue
+      const bytes = Buffer.from(name)
+      evidence.files.push({ name, bytes })
+      installation.files.push({ name, sha256: digest(bytes) })
+    }
+    return consumerIndex(evidence, "build", source, entries)("c").artifacts
+  }
+  assert.equal(check().kind, "matched")
+  assert.equal(check(undefined, "creation.js").reason, "generated-files-missing")
+  assert.throws(() => check((_, m) => m.input[1] = "rows.value"), /映射/)
+  for (const change of [c => c.optional = true, c => c.child.nullable = true,
+    c => delete c.child.optional, c => c.maxTotalItems--, c => c.child.uniqueBy = "value"]) {
+    assert.equal(check(change).reason, "contract-mismatch")
+  }
 })

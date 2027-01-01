@@ -68,7 +68,7 @@ function sha256(bytes: Uint8Array) {
 
 // 以已核准的公开合同确定本包文件，不按安装记录提供的路径读盘。
 const baseFiles = ["README.md", "api-contract.json", "package.json", "index.js", "authorization.js", "body.js", "client.js", "json.js", "wire.js"]
-export const generatedFiles = [...baseFiles, "submit.js", "receipt.js", "error-codes.js", "calendar.js", "decimal.js"]
+export const generatedFiles = [...baseFiles, "submit.js", "receipt.js", "creation.js", "error-codes.js", "calendar.js", "decimal.js"]
 
 function expectedFiles(candidate: Candidate) {
   const names = new Set(baseFiles)
@@ -84,7 +84,10 @@ function expectedFiles(candidate: Candidate) {
   for (const { contract } of candidate.links.values()) {
     if (contract.kind === "command") {
       names.add("submit.js")
-      if (contract.recovery === "receipt") names.add("receipt.js")
+      if (contract.recovery === "receipt") {
+        names.add("receipt.js")
+        if (contract.input.kind === "batchCreate") names.add("creation.js")
+      }
       names.add("error-codes.js")
       const input = contract.input
       if (input.kind === "variantUpdate") {
@@ -120,6 +123,8 @@ function controls(input: Record<string, unknown>, output: Record<string, unknown
     case "none": return input
     case "uuid":
     case "uuidArray": return { ...input, ...required }
+    case "batchCreate":
+      return { ...input, ...required, child: { ...record(input.child), ...required } }
     case "batchUpdate":
     case "batchDelete": {
       const fields = list(input.fields).map(record)

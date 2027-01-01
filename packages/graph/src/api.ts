@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, moduleFile, rootAccess, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { authentication, checkAuthenticationGroups, type Authentication } from "./authentication.js"
-import { original, receiptReader, type ReceiptAuthority, type ReceiptInstallation } from "./receipt-candidate.js"
+import { completeReceiptGroups, original, receiptReader, type ReceiptAuthority, type ReceiptInstallation } from "./receipt-candidate.js"
 import { candidateIndex, projectCandidate, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { checkCollectionCapacities } from "./collection.js"
 import { saveConsumers } from "./collection-save.js"
@@ -626,6 +626,7 @@ export class ApiGraph {
       if (graph.#sensitive || graph.#hasAccessExceptions) return
       const projected = projectCandidate(data, approval, contract, graph.#assembly.context.application.id,
         graph.#operations, graph.#models, true)
+      if (!completeReceiptGroups(graph.#assembly.members, projected)) return
       return receiptReader(projected, graph.#buildId, graph.#operations, authority, installation, consumer => {
         const result = checkInstallation(consumer, graph.#buildId, projected, graph.#operations)
         return result.kind === "installation" && result.checked.kind === "matched"
