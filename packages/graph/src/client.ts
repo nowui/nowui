@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import type { ClientFacts, ConsumerCall, ConsumerFacts, Declaration, SourceSpan } from "@nowui/compiler"
 import { requestSites, type MatchOrigin, type RequestBinding } from "./requests.js"
 import { consumerCalls } from "./consumer.js"
@@ -36,6 +37,13 @@ export type ClientBinding = Context & (
 
 function check(value: unknown): asserts value {
   if (!value) throw new Error("客户端来源与本次入口、依赖或声明不符")
+}
+
+// 安装依据仅在同次调用对象上核对，不随源码查询交付。
+const singleCallInstallations = new WeakMap<ConsumerCall, NonNullable<ConsumerFacts["installation"]>>()
+
+export function singleCallInstalled(call: ConsumerCall, expected: NonNullable<ConsumerFacts["installation"]>) {
+  return isDeepStrictEqual(singleCallInstallations.get(call), expected)
 }
 
 // 只有编译器掌握实际解析及声明字节。这里按同一快照核对关联，不按包名猜测类型或运行状态。
@@ -191,6 +199,9 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     for (const call of consumerCalls(consumer.calls)) {
       check(owners.get(call.span.file) === application.id && permanentId.test(call.operationId))
       calls.set(spanKey(call.span), call)
+      if (consumer.calls.length === 1 && client.requests?.length === 1 && client.requests[0]?.origins.length === 1) {
+        singleCallInstallations.set(call, consumer.installation)
+      }
       const binding = Object.freeze({ ...context, kind: "clientCall" as const, call })
       for (const span of [call.span, call.requestSpan, call.operationSpan, call.inputSpan]) link(spanKey(span), binding)
     }

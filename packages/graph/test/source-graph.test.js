@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { createHash } from "node:crypto"
 import { locateNativeFailure } from "../dist/native.js"
 import { locateGenerated } from "../dist/generated.js"
+import { showSources } from "../dist/show.js"
 import { SourceGraph } from "@nowui/graph"
 
 const field = { id: "field", name: "id", span: { file: "model.ts", start: 6, end: 8 } }
@@ -921,6 +922,95 @@ test("拒绝错配请求、被覆盖或不确定的事件、冒用求值路径�
     edit(facts.client)
     assert.throws(() => new SourceGraph(facts), /请求来源/)
   }
+})
+
+test("首显只返回位置和用途，查询、安装及回填任一处失效须重新核对", () => {
+  const facts = callFacts(), { client, revision, consumer } = facts
+  const { application, entry, sdk, theme, target } = client
+  const at = (start, end) => ({ file: entry.file, start, end })
+  const hookSpan = at(220, 340), bindingSpan = at(190, 191), setterSpan = at(193, 194)
+  const page = { declaration: at(161, 166), span: at(168, 403), setupSpan: at(186, 401), pathSpan: at(180, 183) }
+  facts.declarations[0].span = client.routes[0].declaration = page.declaration
+  client.pages = [{ ...page, hooks: [{ name: "onShow", span: hookSpan }],
+    route: { span: at(171, 185), pathSpan: page.pathSpan, params: [] } }]
+  const call = consumer.calls[0]
+  Object.assign(call, { span: at(248, 308), requestSpan: at(248, 255), operationSpan: at(256, 260), inputSpan: at(262, 307) })
+  client.requests = [{ span: call.span, origins: [{ kind: "lifecycle", span: hookSpan, via: [] }] }]
+  const sdkImport = sdk.references[0].span
+  function component(name, start, end, child) {
+    const span = at(start, end), tagSpan = at(start + 1, start + name.length + 1)
+    client.components.push({ name, span, tagSpan, origin: { kind: "sdk", importSpan: sdkImport },
+      attributes: [], children: [child] })
+    return { span, tagSpan, importSpan: sdkImport }
+  }
+  const body = component("Page", 360, 392, { kind: "element", span: at(366, 382) })
+  const { inputSpan, ...request } = call
+  const query = { ...request, buildId: "provider", providerApplicationId: "provider", candidateId: "checked",
+    resultSpan: at(237, 238), awaitSpan: at(242, 308), input: { name: "id", span: inputSpan,
+      nameSpan: at(263, 265), valueSpan: at(267, 305), value: application.id },
+    requestImport: { importSpan: at(78, 92), bindingSpan: at(34, 41) },
+    operationImport: { importSpan: at(78, 92), bindingSpan: at(43, 47) } }
+  facts.declarations.push({ id: "input", name: query.input.name, span: query.input.nameSpan })
+  const update = { span: at(310, 338), setterSpan: at(310, 311), expressionSpan: at(312, 337),
+    receiverSpan: at(312, 313), objectSpan: at(314, 317), fieldSpan: at(319, 323), fallbackSpan: at(335, 337),
+    object: "row", field: "text", kind: "text", fallback: "" }
+  const show = { span: at(198, 210), importSpan: sdkImport, initialSpan: at(207, 209), hookSpan, bindingSpan, setterSpan,
+    query, update, text: { ...component("Text", 366, 382, { kind: "expression", span: at(372, 375) }), expressionSpan: at(373, 374) } }
+  client.states = [{ owner: page.declaration, span: show.span, initialSpan: show.initialSpan, bindings: [bindingSpan, setterSpan] }]
+  for (const [id, span, use] of [["read", bindingSpan, show.text.expressionSpan], ["set", setterSpan, update.setterSpan],
+    ["result", query.resultSpan, update.receiverSpan]]) {
+    facts.declarations.push({ id, name: id, span })
+    facts.references.push({ target: id, span: use })
+  }
+  facts.coverage[0].referenceCount = facts.references.length
+  const graph = new SourceGraph(facts)
+  const hash = data => createHash("sha256").update(data).digest("hex")
+  const encode = data => Buffer.from(JSON.stringify(data))
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 410, sha256: hash(file) }))
+  const source = { entry, sdk, theme, application, sources, initialRoute: client.routes[0] }
+  const root = { ...body, texts: [], show }
+  const input = encode({ kind: "client", target, ...source, page: { ...page, path: "/", root } })
+  const plan = { kind: "webDocument", buildId: "", origin: { ...source, compilerVersion: "test", revision: hash(input) },
+    document: { address: "/", page, body: root } }
+  plan.buildId = hash(encode(plan))
+  const files = { input, plan: encode(plan) }
+  const { files: installed, ...installation } = consumer.installation
+  const candidate = { providerApplicationId: "provider", consumer: { ...consumer, kind: "installation",
+    installation, artifacts: { kind: "matched", files: installed } }, contract: { kind: "query",
+    input: { kind: "uuid", name: "id" }, output: { kind: "nullableObject", name: "row",
+      fields: [{ name: "text", kind: "text", nullable: false }] } },
+    input: [{ path: "id", span: field.span }], output: [{ path: "row.text", span: read }] }
+  const api = { query: () => ({ results: [{ kind: "operation", origin: call, candidate }] }) }
+  const controller = new AbortController()
+  let basis = { target, revision, providerRevision: "api", buildId: plan.buildId, sources,
+    installation: consumer.installation, signal: controller.signal }
+  const open = () => showSources(graph, api, files, () => basis)
+  assert.equal(showSources(graph, api, files, () => undefined), undefined)
+  const first = open(), mapped = first()
+  assert.deepEqual(mapped.provider, [{ kind: "filter", span: field.span }, { kind: "read", span: read }])
+  assert.equal(mapped.client.length, 29)
+  for (const site of mapped.client) assert.deepEqual(Object.keys(site), ["kind", "span"])
+  controller.abort()
+  basis = { ...basis, signal: new AbortController().signal }
+  assert.equal(first(), undefined)
+  assert.deepEqual(open()(), mapped)
+  let checks = 0
+  const replaced = showSources(graph, api, files, () => ++checks === 3 ? { ...basis } : basis)
+  assert.equal(replaced(), undefined)
+  assert.equal(replaced(), undefined)
+  const stale = open()
+  files.input = Buffer.concat([input, Buffer.from(" ")])
+  assert.equal(stale(), undefined)
+  files.input = input
+  assert.equal(stale(), undefined)
+  const changed = structuredClone(facts)
+  changed.consumer.installation.mapSha256 = "f".repeat(64)
+  assert.equal(showSources(new SourceGraph(changed), api, files, () => basis)(), undefined)
+  const references = facts.references.slice(0, -1)
+  assert.ok(graph.update(revision, { revision, declarations: [], references, coverage: [
+    { ...facts.coverage[0], version: 2, replaces: 1, referenceCount: references.length }] }))
+  assert.equal(open()(), undefined)
+  assert.ok(graph.query({ revision, roots: [{ span: call.span }] }).results[0].bindings.some(b => b.kind === "clientCall"))
 })
 
 test("生成位置按同版文件字节反查，同文保留各自来源，模板无映射", () => {

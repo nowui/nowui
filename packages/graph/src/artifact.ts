@@ -31,7 +31,18 @@ export function read(bytes: Uint8Array) {
 export function clientArtifact(graph: SourceGraph, basis: SourceBasis, web: boolean,
   files: { plan: Uint8Array; sourceMap: Uint8Array }) {
   check(hash(files.sourceMap) === basis.sourceMapSha256)
-  const plan = read(files.plan), origin = record(plan.origin)
+  const artifact = clientPlan(graph, basis, web, files.plan)
+  // 首显查询尚无静态产物或原生页块映射。
+  const { plan } = artifact
+  for (const page of web ? [plan.document, plan.destination] : [plan.root, plan.pushTarget]) {
+    if (page !== undefined) check(record(web ? record(page).body : record(page).content).show === undefined)
+  }
+  return { ...artifact, map: read(files.sourceMap) }
+}
+
+export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceMapSha256">,
+  web: boolean, bytes: Uint8Array) {
+  const plan = read(bytes), origin = record(plan.origin)
   check(plan.kind === (web ? "webDocument" : "appNavigation") && plan.buildId === basis.buildId &&
     hash(JSON.stringify({ ...plan, buildId: "" })) === basis.buildId && isDeepStrictEqual(origin.sources, basis.sources))
   const lengths = new Map(basis.sources.map(s => [s.file, count(s.length)]))
@@ -57,7 +68,7 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis, web: bool
     const defs = bindings(declaration.span).filter(b => b.kind === "declaration")
     if (defs.length === 1 && defs[0]?.kind === "declaration" && defs[0].declaration.id === declaration.id) return declaration
   }
-  return { plan, origin, map: read(files.sourceMap), bindings, checkSpan, target }
+  return { plan, origin, bindings, checkSpan, target }
 }
 
 // 目标页可以直接读取形参属性，也可以解构后引用局部声明。更正引用后逐处重核。
@@ -88,14 +99,12 @@ export function parameterRead({ bindings, target }: ReturnType<typeof clientArti
     use.span.end <= property.end) return { direct: false as const, field }
 }
 
-// 状态的读取和更新必须分别指向同一次解构的两个绑定。设置值只沿已核更新调用定位。
-export function stateSources({ plan, bindings, checkSpan, target }: ReturnType<typeof clientArtifact>,
-  page: Record<string, unknown>, body: Record<string, unknown>) {
+// 状态的读取和更新必须分别指向同一次解构的两个绑定。
+export function stateRead({ plan, bindings, checkSpan, target }: ReturnType<typeof clientPlan>,
+  page: Record<string, unknown>, body: Record<string, unknown>, state: Record<string, unknown>) {
   check(!list(body.texts).length && body.layout === undefined && body.button === undefined &&
     body.reference === undefined && page.parameter === undefined && plan.destination === undefined && plan.pushTarget === undefined)
-  const state = record(body.state), label = record(state.text), button = record(state.button)
-  check(button.navigation === undefined)
-  const update = record(button.update)
+  const label = record(state.text)
   const same = (a: SourceSpan, b: unknown) => spanKey(a) === spanKey(location(b))
   const site = (kind: string, at: unknown) => {
     const span = location(at)
@@ -103,9 +112,7 @@ export function stateSources({ plan, bindings, checkSpan, target }: ReturnType<t
     return { kind, span }
   }
   const init = site("state", state.span), initial = site("initial", state.initialSpan)
-  const read = site("read", label.expressionSpan), event = site("event", button.handlerSpan)
-  const write = site("update", update.setterSpan), value = site("value", update.valueSpan)
-  const caption = site("text", button.valueSpan)
+  const read = site("read", label.expressionSpan)
   const owner = location(page.declaration), pageSites = bindings(owner)
   check(pageSites.some(b => b.kind === "clientRoute" && b.route.name === "initialRoute" &&
     same(b.route.declaration, owner)))
@@ -130,12 +137,24 @@ export function stateSources({ plan, bindings, checkSpan, target }: ReturnType<t
     check(hit?.kind === "clientComponent")
     return hit.component
   }
-  const parent = component(body, "Page"), display = component(label, "Text"), control = component(button, "Button")
+  const parent = component(body, "Page"), display = component(label, "Text")
   const elements = parent.children.filter(c => c.kind === "element")
-  check(parent.span.file === init.span.file && init.span.end <= parent.span.start && elements.length === 2 &&
-    same(elements[0]!.span, display.span) && same(elements[1]!.span, control.span))
+  check(parent.span.file === init.span.file && init.span.end <= parent.span.start &&
+    elements[0] && same(elements[0].span, display.span))
   check(display.children.some(c => c.kind === "expression" && c.span.file === read.span.file &&
     c.span.start < read.span.start && read.span.end < c.span.end))
+  return { init, initial, read, readBound: bound(read.span, state.bindingSpan), elements, component, bound, same, site }
+}
+
+// 设置值只沿已核更新调用定位。
+export function stateSources(artifact: ReturnType<typeof clientArtifact>,
+  page: Record<string, unknown>, body: Record<string, unknown>) {
+  const state = record(body.state), button = record(state.button), update = record(button.update)
+  const { init, initial, read, readBound, elements, component, bound, same, site } = stateRead(artifact, page, body, state)
+  const control = component(button, "Button")
+  check(button.navigation === undefined && elements.length === 2 && same(elements[1]!.span, control.span))
+  const event = site("event", button.handlerSpan), caption = site("text", button.valueSpan)
+  const write = site("update", update.setterSpan), value = site("value", update.valueSpan)
   check(control.children.some(c => c.kind === "text" && same(c.span, caption.span)) &&
     control.attributes.some(a => a.kind === "property" && a.name === "onClick" && !a.uncertain && !a.overriddenBy &&
       same(a.span, button.clickSpan) && same(a.valueSpan, event.span)))
@@ -144,7 +163,7 @@ export function stateSources({ plan, bindings, checkSpan, target }: ReturnType<t
     event.span.start < call.start && call.end === event.span.end && call.start === write.span.start &&
     write.span.end < value.span.start && value.span.end < call.end)
   return { init, initial, read, tag: site("button", button.tagSpan), caption, event, write, value,
-    readBound: bound(read.span, state.bindingSpan), writeBound: bound(write.span, state.setterSpan) }
+    readBound, writeBound: bound(write.span, state.setterSpan) }
 }
 
 // 两类产物沿同一棵已核布局树按前序定位。容器指标签，文本指原正文。
