@@ -1,7 +1,7 @@
 //! 按本次构建和独立目标核对静态图片原件。工程清单不能签发许可。
 use super::{Binding, CheckedPlan, Error, Plan, Project, Target, render};
 use crate::{Failure, valid_digest};
-use nowui_ir::client::{ImageEntry, ImageResources, ImageUse, StaticImage};
+use nowui_ir::client::{ImageEntry, ImageResources, ImageUse, StaticIcon, StaticImage};
 
 /// 由独立安装记录固定的逻辑成员。即使两份素材同字节，也要分别核对。
 #[derive(PartialEq, Eq)]
@@ -148,6 +148,23 @@ pub(crate) fn with_originals<'a, T: Eq, R>(
     with_selected(build_id, selection, target, approval, assets, prepare)
 }
 
+pub(crate) fn with_icon<'a, T: Eq, R>(
+    build_id: &str,
+    icon: &'a StaticIcon,
+    target: T,
+    approval: &Approval<'_, T>,
+    assets: &'a impl Assets<T>,
+    prepare: impl FnOnce(Originals<'_>) -> Result<R, Failure>,
+) -> Result<R, Failure> {
+    let selection = Selection {
+        kind: "icon",
+        resources: &icon.resources,
+        source: &icon.source,
+        fallback: None,
+    };
+    with_selected(build_id, selection, target, approval, assets, prepare)
+}
+
 fn with_selected<'a, T: Eq, R>(
     build_id: &str,
     image: Selection<'a>,
@@ -237,13 +254,7 @@ pub fn prepare_icon(
             "浏览器图标的展示宽高须在 1 至 4096 之间",
         ));
     }
-    let selection = Selection {
-        kind: "icon",
-        resources: &icon.resources,
-        source: &icon.source,
-        fallback: None,
-    };
-    with_selected(build_id, selection, frame, approval, assets, |originals| {
+    with_icon(build_id, icon, frame, approval, assets, |originals| {
         render(
             plan,
             Target::Browser,
