@@ -7,10 +7,12 @@ import {
   isIdentifier,
   isInterfaceDeclaration,
   isImportSpecifier,
+  isParenthesizedExpression,
   isPrivateIdentifier,
   isShorthandPropertyAssignment,
   isStringLiteral,
   SyntaxKind,
+  type Expression,
   type Node,
   type SourceFile,
 } from "typescript/ast"
@@ -21,6 +23,12 @@ import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan
 
 const arrayCallbacks = new Set(["map", "flatMap", "forEach", "filter", "some", "every",
   "find", "findIndex", "findLast", "findLastIndex", "reduce", "reduceRight"])
+
+// 括号不改变调用和计数变量的绑定。原节点仍用于定位。
+export function ungroup(expression: Expression) {
+  while (isParenthesizedExpression(expression)) expression = expression.expression
+  return expression
+}
 
 export async function isArrayCallback(project: Project, symbol: TypeScriptSymbol) {
   return arrayCallbacks.has(symbol.name) && isArrayMember(project, symbol)

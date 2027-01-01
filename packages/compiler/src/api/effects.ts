@@ -1,4 +1,5 @@
 import * as ts from "typescript/ast"
+import { ungroup } from "../symbols.js"
 import type { Bindings } from "./bindings.js"
 import { ApiError, check, fail, location } from "./source.js"
 
@@ -59,7 +60,7 @@ export function checkReadOnly(bindings: Bindings, body: ts.Block) {
     }
     let callback: ts.Expression | undefined
     if (ts.isCallExpression(node)) {
-      const method = node.expression
+      const method = ungroup(node.expression)
       if (loop && !perItem && ts.isPropertyAccessExpression(method) &&
         terminals.has(method.name.text) && querySource(bindings, queries, method.expression)) {
         // 继续检查剩余调用，查询夹写的诊断优先。
@@ -74,7 +75,7 @@ export function checkReadOnly(bindings: Bindings, body: ts.Block) {
       follow(method, loop)
       if (bindings.isArrayCallback(method)) callback = node.arguments[0]
       for (const argument of node.arguments) {
-        follow(argument, argument === callback ? method : undefined)
+        follow(ungroup(argument), argument === callback ? method : undefined)
       }
     }
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer &&
@@ -97,10 +98,11 @@ export function checkReadOnly(bindings: Bindings, body: ts.Block) {
       ts.isForStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)
     for (const child of node.childrenIter()) {
       if (iteration && child === node.statement) visit(child, node)
-      else if (ts.isArrowFunction(child) || ts.isFunctionExpression(child)) {
-        // 仅创建函数不代表本次遍历会调用它。
-        visit(child, child === callback && ts.isCallExpression(node) ? node.expression : undefined)
-      } else if (ts.isFunctionDeclaration(child) || ts.isMethodDeclaration(child)) visit(child)
+      else if (callback && child === callback && ts.isCallExpression(node)) {
+        const value = ungroup(callback)
+        // 直接传入的函数体按项执行；求出回调的表达式本身只求值一次。
+        visit(value, ts.isArrowFunction(value) || ts.isFunctionExpression(value) ? ungroup(node.expression) : loop)
+      } else if (ts.isFunctionLike(child)) visit(child)
       else visit(child, loop)
     }
   }
