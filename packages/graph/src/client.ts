@@ -3,6 +3,7 @@ import { componentSite, type ComponentBinding } from "./components.js"
 import { catalogSites, type CatalogBinding } from "./localization.js"
 import { resourceSites, type ResourceBinding } from "./resources.js"
 import { formSites, type FormBinding } from "./forms.js"
+import { stateSites, type StateBinding } from "./states.js"
 import { pageSites, type PageBinding } from "./pages.js"
 import { listSites, type ListBinding } from "./lists.js"
 import { moduleFile } from "./assembly.js"
@@ -16,6 +17,7 @@ type Context = {
   sdk: Omit<ClientFacts["sdk"], "references" | "jsxFiles">
 }
 export type ClientBinding = Context & (
+  | StateBinding
   | PageBinding
   | ListBinding
   | FormBinding
@@ -176,5 +178,6 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   formSites(client, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   listSites(client, selected, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
+  stateSites(client, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   return sites
 }

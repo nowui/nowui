@@ -634,3 +634,50 @@ test("导航按目标原引用、来源和参数声明核实，不能借用其�
     assert.throws(() => new SourceGraph(facts), /页面/)
   }
 })
+
+function stateFacts() {
+  const facts = clientFacts()
+  const { client } = facts
+  const owner = client.pages[0].declaration
+  const at = (start, end) => ({ file: owner.file, start, end })
+  const binding = at(115, 116)
+  client.states = [
+    { owner, span: at(120, 131), initialSpan: at(129, 130), bindings: [binding] },
+    { owner, span: at(140, 155), initialSpan: at(149, 154), bindings: [] },
+  ]
+  facts.declarations.push({ id: "local", name: "x", span: binding }, { id: "inner", name: "x", span: at(190, 191) })
+  facts.references.push({ target: "local", span: at(170, 171) }, { target: "inner", span: at(200, 201) })
+  facts.coverage[1].referenceCount = 2
+  return facts
+}
+
+test("只映射本次状态绑定及其原引用，未绑定调用仍可从所属声明反查", () => {
+  const facts = stateFacts()
+  const { client, revision } = facts
+  const [first, second] = client.states
+  const graph = new SourceGraph(facts)
+  const query = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings.filter(b => b.kind === "clientState")
+  assert.deepEqual(query(first.owner).map(b => b.state), client.states)
+  assert.deepEqual(query(second.initialSpan).map(b => b.state), [second])
+  const [ref] = query(facts.references[1].span)
+  assert.deepEqual(ref.binding, first.bindings[0])
+  assert.deepEqual(ref.state, first)
+  assert.deepEqual(query(facts.references[2].span), [])
+  assert.equal(graph.update(revision, { revision: "next", declarations: [], references: [] }), true)
+  assert.equal(graph.query({ revision: "next", roots: [{ span: first.span }] }).results[0].kind, "gap")
+})
+
+test("状态调用不能借用其他声明、越界初值或重复绑定", () => {
+  for (const change of [
+    (a, b) => a.initialSpan = b.initialSpan,
+    (a, b) => b.bindings = a.bindings,
+    a => a.owner = a.bindings[0],
+    a => a.bindings[0].start--,
+  ]) {
+    const facts = stateFacts()
+    const [a, b] = structuredClone(facts.client.states)
+    change(a, b)
+    facts.client.states = [a, b]
+    assert.throws(() => new SourceGraph(facts), /状态调用/)
+  }
+})
