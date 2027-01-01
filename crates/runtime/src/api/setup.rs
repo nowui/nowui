@@ -1,5 +1,5 @@
 use super::{
-    Api, Error, Result,
+    Api, Database, Error, Result,
     db::{Bindings, Lease, TRANSACTION_TIME},
     decimal, input, keys, model, primary_key,
 };
@@ -876,10 +876,23 @@ fn seed_statement(table: &Model, rows: &RawValue) -> Result<(String, Bindings)> 
 
 impl Api {
     /// 仅供隔离验收显式调用。一次事务内初始化空 schema，已有对象不得覆盖。
-    pub async fn initialize(&self, fixtures: &str) -> Result<()> {
+    pub async fn initialize(&self, fixtures: &str, owner: Option<Database>) -> Result<()> {
+        if owner.is_some() != self.collection_version.is_some() {
+            return Err(Error::Plan);
+        }
         let input::Object(mut rows) = input::object(fixtures)?;
         let mut conn = Lease::acquire(&self.pool).await?;
-        let tx = conn.client().transaction().await?;
+        let mut admin;
+        let client: &mut tokio_postgres::Client = if let Some(owner) = &owner {
+            admin = owner.owner(&self.target).await?;
+            &mut admin
+        } else {
+            conn.client()
+        };
+        let tx = client.transaction().await?;
+        if let Some(owner) = &owner {
+            self.target.verify_owner(tx.client(), owner.user()).await?;
+        }
         tx.batch_execute("CREATE TABLE __nowui_build (build_id text PRIMARY KEY, target text NOT NULL, objects jsonb NOT NULL)")
             .await?;
         for table in &self.plan.models {
@@ -908,6 +921,10 @@ impl Api {
                 );
                 tx.batch_execute(&sql).await?;
             }
+        }
+        if let Some(scope) = &self.collection_version {
+            tx.batch_execute(&scope.install(&self.plan, &self.target.schema, &self.target.user)?)
+                .await?;
         }
         self.record_deployment(&tx).await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;

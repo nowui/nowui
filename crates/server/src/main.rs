@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use nowui_ir::ApiPlan;
-use nowui_runtime::api::{Api, Database, DeleteLockApproval, Grant, Trace};
+use nowui_runtime::api::{Api, CollectionVersion, Database, DeleteLockApproval, Grant, Trace};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
@@ -21,7 +21,15 @@ struct Settings {
     build_id: String,
     #[serde(default)]
     delete_locks: Vec<DeleteLockApproval>,
+    #[serde(default, deserialize_with = "collection_version")]
+    collection_version: Option<CollectionVersion>,
     tokens: HashMap<String, String>,
+}
+
+fn collection_version<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<CollectionVersion>, D::Error> {
+    CollectionVersion::deserialize(d).map(Some)
 }
 
 struct Server {
@@ -113,6 +121,7 @@ async fn main() -> Result<(), &'static str> {
         && plan.operations.is_empty()
         && plan.models.is_empty()
         && settings.delete_locks.is_empty()
+        && settings.collection_version.is_none()
         && plan
             .assembly
             .groups
@@ -122,8 +131,13 @@ async fn main() -> Result<(), &'static str> {
         eprintln!("应用未选用操作，无需建表或监听端口");
         return Ok(());
     }
-    let api = Api::new(plan, settings.database, settings.delete_locks)
-        .map_err(|_| "计划、锁批准或数据库配置无效")?;
+    let api = Api::new(
+        plan,
+        settings.database,
+        settings.delete_locks,
+        settings.collection_version,
+    )
+    .map_err(|_| "计划、锁批准或数据库配置无效")?;
     if mode == "verify" && extra.is_empty() {
         let report = api
             .verify()
@@ -180,12 +194,17 @@ async fn main() -> Result<(), &'static str> {
         );
         return Ok(());
     }
-    let [file] = extra else {
-        return Err("请指定一个样本或授权文件");
+    let (file, owner) = match extra {
+        [file] => (file, None),
+        [file, owner] if mode == "init" => {
+            let db = serde_json::from_str(&load(owner, true)?).map_err(|_| "所有者配置无效")?;
+            (file, Some(db))
+        }
+        _ => return Err("请指定样本或授权文件，仅集合版本初始化另需所有者配置"),
     };
     let input = load(file, false)?;
     match mode.as_str() {
-        "init" => api.initialize(&input).await.map_err(|error| {
+        "init" => api.initialize(&input, owner).await.map_err(|error| {
             eprintln!("初始化未确认成功 {error:?}");
             "请核对独立 schema、计划与样本，禁止自动重试"
         }),
