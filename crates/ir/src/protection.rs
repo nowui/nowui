@@ -258,11 +258,7 @@ fn check_filters<'a>(
         rule: f.input_constraint.as_deref(),
         span: &f.span,
     });
-    check_inputs(model, module, &query.protected_inputs, uses, sites)?;
-    if query.protected_inputs.is_empty() {
-        return Err((&op.execute, "受保护分页须声明受保护原列的精确筛选"));
-    }
-    Ok(())
+    check_inputs(model, module, &query.protected_inputs, uses, sites)
 }
 
 struct InputUse<'a> {
@@ -449,6 +445,16 @@ impl ApiPlan {
             }
             return Ok(());
         }
+        let mixed =
+            self.operations
+                .iter()
+                .any(|op| matches!(op.action, Action::Authentication(_)))
+                && self.operations.iter().any(
+                    |op| matches!(&op.action, Action::Query(q) if q.protected_inputs.is_empty()),
+                );
+        if mixed {
+            self.authentication_groups()?;
+        }
         let mut sites = Vec::new();
         for model in &self.models {
             let module = self
@@ -501,6 +507,9 @@ impl ApiPlan {
                 Action::Query(q) => {
                     let model = resolve(&q.model)?;
                     check_filters(op, q, model, module, &mut sites)?;
+                    if !mixed && q.protected_inputs.is_empty() {
+                        return Err((&op.execute, "受保护分页须声明受保护原列的精确筛选"));
+                    }
                     (model, &q.projection, &q.order_by)
                 }
                 _ => return Err((&op.execute, "受保护计划仅支持限量、精确分页和直接集合更新")),

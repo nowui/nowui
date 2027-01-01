@@ -1,6 +1,9 @@
 //! 认证只保留声明、原列和调用来源。公开入口不证明任何身份或执行资格。
 use super::{Error, Shared, Site, contains, module_source};
-use crate::{ApiPlan, FieldKind, FieldRef, InputConstraint, Operation, Package, SourceSpan};
+use crate::{
+    Action, ApiPlan, FieldKind, FieldRef, InputConstraint, Operation, OperationGroup, Package,
+    SourceSpan,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,4 +212,101 @@ pub(super) fn check<'a>(
         row: Some(Shared::Authentication(&auth.intent)),
     });
     Ok(())
+}
+
+impl ApiPlan {
+    /// 配合 check_protection 核对认证集合及可选的独立普通分页集合。选用不代表授权。
+    pub fn authentication_groups(
+        &self,
+    ) -> Result<(&OperationGroup, Option<&OperationGroup>), Error<'_>> {
+        let assembly = &self.assembly;
+        let app = &assembly.application.span;
+        if let Some(site) = assembly.invalid_group_span() {
+            return Err((site, "认证装配的集合选用位置不符"));
+        }
+        let mut selected: Vec<_> = assembly
+            .groups
+            .iter()
+            .filter_map(|g| Some((g.selected_at.as_ref()?.start, g)))
+            .collect();
+        if !(1..=2).contains(&selected.len()) {
+            return Err((app, "仅支持一个认证集合和可选的一个普通分页集合"));
+        }
+        selected.sort_by_key(|(start, _)| *start);
+        let mut operations = self.operations.iter();
+        let mut ids = std::collections::HashSet::new();
+        let mut login = None;
+        let mut phone_id = None;
+        let mut pages = None;
+        for (_, group) in selected {
+            assembly.check_group_source(group)?;
+            let mut methods = std::collections::HashSet::new();
+            let mut account = None;
+            for member in &group.members {
+                let op = operations.next().ok_or((&member.span, "缺少选用的操作"))?;
+                if op.id != member.id
+                    || op.name != member.name
+                    || op.module_id != group.module_id
+                    || op.span != member.declaration
+                    || !ids.insert(&op.id)
+                    || !op.service_calls.is_empty()
+                    || op.access.is_some()
+                {
+                    return Err((&member.span, "须按选用顺序直接绑定无访问例外的原模块根操作"));
+                }
+                match &op.action {
+                    Action::Authentication(auth) => {
+                        methods.insert(auth.intent.method());
+                        if let AuthenticationIntent::SendLoginCode { phone, .. } = &auth.intent {
+                            phone_id = Some(&phone.field_id);
+                        }
+                        if let Some(field) = auth.intent.source()
+                            && account
+                                .replace(&field.field.model)
+                                .is_some_and(|m| m != &field.field.model)
+                        {
+                            return Err((&field.span, "登录与发码须来自同一认证模型"));
+                        }
+                    }
+                    Action::Query(q) if q.protected_inputs.is_empty() => {
+                        let model = self
+                            .models
+                            .iter()
+                            .find(|m| m.module_id == op.module_id && m.name == q.model)
+                            .ok_or((&op.span, "普通分页缺少本模块的原模型"))?;
+                        if model.fields.iter().any(|f| f.sensitive.is_some())
+                            || super::has_protected_use(&op.action)
+                        {
+                            return Err((&op.span, "独立普通分页不能涉及受保护模型或用途"));
+                        }
+                        if let Some(span) =
+                            crate::invalid_order_span(&q.order_by, &op.span, &op.execute)
+                        {
+                            return Err((span, "普通分页排序须在本次根声明和终点之间"));
+                        }
+                    }
+                    _ => return Err((&op.span, "认证集合只可与独立的普通直接分页集合一同选用")),
+                }
+            }
+            if !group.members.is_empty() && methods.is_empty() && pages.is_none() {
+                pages = Some(group);
+            } else if methods.len() == 3 && group.members.len() == 3 && login.is_none() {
+                login = Some(group);
+            } else {
+                return Err((&group.span, "三项认证须在同一独立集合内各声明一次"));
+            }
+        }
+        if let Some(extra) = operations.next() {
+            return Err((&extra.span, "操作不在本次选用集合内"));
+        }
+        // 隐式选入的外键目标也不能夹带未经核对的其他保护声明。
+        if pages.is_some() {
+            for field in self.models.iter().flat_map(|model| &model.fields) {
+                if field.sensitive.is_some() && Some(&field.id) != phone_id {
+                    return Err((&field.span, "独立普通分页装配含认证来源之外的受保护列"));
+                }
+            }
+        }
+        Ok((login.ok_or((app, "缺少认证集合"))?, pages))
+    }
 }
