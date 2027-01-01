@@ -86,7 +86,23 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
         }
         Output::Bundle(t) => {
             let plan = client::compile(&raw)?;
-            let bundle = native::compile(&plan, t).map_err(block_error)?;
+            let bundle = native::compile(&plan, t).map_err(|e| {
+                use nowui_ir::client::Plan;
+                let state = match plan.plan() {
+                    Plan::WebDocument { document, .. } => &document.body.state,
+                    Plan::AppNavigation { root, .. } => &root.content.state,
+                };
+                if e.reason == nowui_client::native::Reason::Capability
+                    && let Some(s) = state
+                {
+                    return static_page::Error {
+                        span: &s.span,
+                        reason: "原生目标暂不支持状态更新",
+                    }
+                    .into();
+                }
+                block_error(e)
+            })?;
             let manifest = bundle.manifest().map_err(block_error)?;
             let sources = bundle.source_map().map_err(block_error)?;
             create()?;

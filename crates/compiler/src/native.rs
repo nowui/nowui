@@ -165,6 +165,13 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
     let mut pages = Vec::new();
     let mut next = 1;
     for (page, (route, site, content)) in std::iter::once(first).chain(second).enumerate() {
+        if content.state.is_some() {
+            return Err(Failure {
+                page,
+                reference: None,
+                reason: Reason::Capability,
+            });
+        }
         let mut sources = Vec::new();
         let start = next;
         let mut assign = |source| {

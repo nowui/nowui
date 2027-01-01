@@ -80,6 +80,12 @@ pub fn generate<'a>(
             });
         }
     };
+    if let Some(state) = &content.state {
+        return Err(Error {
+            span: &state.span,
+            reason: "此端暂不支持状态更新",
+        });
+    }
     if route != "/" {
         return Err(Error {
             span: &site.path_span,

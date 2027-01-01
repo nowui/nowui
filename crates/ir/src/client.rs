@@ -162,6 +162,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub layout: Option<Box<Layout>>,
+    /// 单状态页整组保留初始化、读取及点击更新，与其他内容形状互斥。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub state: Option<Box<StringState>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub button: Option<Box<Button>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -303,4 +310,48 @@ pub struct TextReference {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receiver_span: Option<SourceSpan>,
     pub field_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StringState {
+    pub span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub initial: String,
+    pub initial_span: SourceSpan,
+    pub binding_span: SourceSpan,
+    pub setter_span: SourceSpan,
+    pub text: StateText,
+    pub button: StateButton,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateText {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub expression_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateButton {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub value: String,
+    pub value_span: SourceSpan,
+    pub click_span: SourceSpan,
+    pub handler_span: SourceSpan,
+    pub update: StateUpdate,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateUpdate {
+    pub span: SourceSpan,
+    pub setter_span: SourceSpan,
+    pub value: String,
+    pub value_span: SourceSpan,
 }
