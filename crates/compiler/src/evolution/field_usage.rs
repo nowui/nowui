@@ -28,6 +28,14 @@ pub fn field_usage<'a>(
     model_id: &str,
     field_id: &str,
 ) -> Result<Option<FieldUsage<'a>>, String> {
+    // 先核输入本身，避免将拼错身份或借用其他模型的系统列误报为未收录。
+    let canonical = |id: &str| nowui_ir::uuid_v4(id) && !id.bytes().any(|b| b.is_ascii_uppercase());
+    if !canonical(module_id)
+        || !canonical(model_id)
+        || !(canonical(field_id) || crate::model::is_system_field_id(model_id, field_id))
+    {
+        return Err("请使用小写 UUIDv4 或由指定模型派生的系统字段身份".into());
+    }
     let mut selected = None;
     for model in &plan.models {
         if model.id == model_id && model.module_id != module_id {

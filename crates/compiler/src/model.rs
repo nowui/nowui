@@ -13,6 +13,12 @@ const SYSTEM_FIELDS: [(&str, &str, FieldKind); 3] = [
     ("updatedAt", "updated_at", FieldKind::UpdatedAt),
 ];
 
+pub(crate) fn is_system_field_id(model_id: &str, field_id: &str) -> bool {
+    field_id.split_once('/').is_some_and(|(owner, role)| {
+        owner == model_id && SYSTEM_FIELDS.iter().any(|(name, _, _)| *name == role)
+    })
+}
+
 // 读入计划时已逐列核对身份和约束。旧表可能只有版本列，只有交付候选时要求完整布局。
 pub fn has_current_system_fields(model: &Model) -> bool {
     let Some((ordinary, system)) = model.fields.split_last_chunk::<{ SYSTEM_FIELDS.len() }>()
