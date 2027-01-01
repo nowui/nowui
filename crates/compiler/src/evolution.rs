@@ -69,6 +69,15 @@ fn item<'a>(
     entry
 }
 
+fn protected_inputs(inputs: &[nowui_ir::ProtectedInput]) -> Value {
+    Value::Array(
+        inputs
+            .iter()
+            .map(|input| json!({"fieldId":input.field_id, "input":input.input}))
+            .collect(),
+    )
+}
+
 struct Usage<'a> {
     models: BTreeMap<&'a str, &'a Model>,
     affected: BTreeMap<&'a str, BTreeSet<String>>,
@@ -256,12 +265,10 @@ impl<'a> Usage<'a> {
             ("recovery", json!(command.recovery)),
         ]);
         if !command.protected_inputs.is_empty() {
-            let inputs: Vec<_> = command
-                .protected_inputs
-                .iter()
-                .map(|input| json!({"fieldId":input.field_id, "input":input.input}))
-                .collect();
-            properties.insert("protectedInputs", json!(inputs));
+            properties.insert(
+                "protectedInputs",
+                protected_inputs(&command.protected_inputs),
+            );
         }
         if let Some(state) = &command.precondition {
             properties.insert("precondition", self.condition(op, model, state));
@@ -559,6 +566,11 @@ fn index(plan: &ApiPlan) -> Index {
         match &operation.action {
             Action::Query(query) => {
                 let base = &query.model;
+                if !query.protected_inputs.is_empty() {
+                    entry
+                        .properties
+                        .insert("protectedInputs", protected_inputs(&query.protected_inputs));
+                }
                 let filters: Vec<_> = query
                     .filters
                     .iter()

@@ -253,6 +253,7 @@ fn filter_constraint(
     request: &input::Contract,
     condition: &input::Filter,
     column: &Field,
+    protected: &mut Vec<nowui_ir::ProtectedInput>,
 ) -> Result<Option<Box<nowui_ir::InputConstraint>>> {
     let source = condition
         .input_alias
@@ -269,7 +270,10 @@ fn filter_constraint(
             "必填输入须使用 where，可选输入须使用 wherePresent",
         ));
     }
-    parameter.check_source(column, &condition.field.model, !condition.required, source)
+    let rule =
+        parameter.check_source(column, &condition.field.model, !condition.required, source)?;
+    parameter.record_protection(column, protected)?;
+    Ok(rule)
 }
 
 fn filters(
@@ -277,6 +281,7 @@ fn filters(
     model: &Model,
     request: &input::Contract,
     query: &input::Query,
+    protected: &mut Vec<nowui_ir::ProtectedInput>,
 ) -> Result<Vec<Filter>> {
     if request.fields.len() > 62 {
         return Err(error(
@@ -288,8 +293,8 @@ fn filters(
     let mut used = HashSet::new();
     for condition in &query.filters {
         let (definition, field) = resolve(catalog, model, &condition.field)?;
-        let input_constraint =
-            filter_constraint(request, condition, definition).map_err(|mut diagnostic| {
+        let input_constraint = filter_constraint(request, condition, definition, protected)
+            .map_err(|mut diagnostic| {
                 if condition.input_alias.is_some() {
                     let mut usage = error(&condition.input_span, "wherePresent 在此使用该别名")
                         .suggest("核对筛选条件与别名读取的原请求字段。");
@@ -366,6 +371,7 @@ pub fn check_plan<'a>(
 
 pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -> Result<Query> {
     let model = catalog.model(&query.model, &op.execute)?;
+    let mut protected_inputs = Vec::new();
     let (filters, options) = match (&op.request, &query.inline_page) {
         (Some(name), None) => {
             let request = catalog.contract(name, "Request.page", &op.span)?;
@@ -373,7 +379,10 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
                 .page
                 .as_ref()
                 .ok_or_else(|| error(&request.span, "缺少分页声明"))?;
-            (filters(catalog, model, request, query)?, options)
+            (
+                filters(catalog, model, request, query, &mut protected_inputs)?,
+                options,
+            )
         }
         (None, Some(options)) if query.filters.is_empty() => (Vec::new(), options),
         _ => {
@@ -405,7 +414,7 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
         model: model.name.clone(),
         projection,
         filters,
-        protected_inputs: Vec::new(),
+        protected_inputs,
         exists: query.exists.clone(),
         order_by: order_terms(model, &query.order_by)?,
         page,
