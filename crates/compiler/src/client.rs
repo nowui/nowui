@@ -6,6 +6,7 @@ mod list;
 mod navigation;
 mod show;
 mod state;
+mod table;
 
 pub use show::ShowProjection;
 
@@ -155,6 +156,7 @@ impl Input {
                 || root.layout.is_some()
                 || root.button.is_some()
                 || root.list.is_some()
+                || root.table.is_some()
                 || self.image_source.is_some()
                 || root.image.is_some()
                 || root.icon.is_some()
@@ -179,10 +181,21 @@ impl Input {
             return p.destination.is_none()
                 && root.texts.is_empty()
                 && root.list.is_none()
+                && root.table.is_none()
                 && root.state.is_none()
                 && root.layout.is_none()
                 && root.button.is_none()
                 && self.valid_image();
+        }
+        if let Some(table) = &root.table {
+            return matches!(self.target, Target::Web)
+                && p.destination.is_none()
+                && root.texts.is_empty()
+                && root.list.is_none()
+                && root.state.is_none()
+                && root.layout.is_none()
+                && root.button.is_none()
+                && self.valid_table(table);
         }
         if let Some(list) = &root.list {
             return p.destination.is_none()
@@ -195,6 +208,7 @@ impl Input {
         if let Some(target) = p.destination.as_deref() {
             return root.state.is_none()
                 && target.root.list.is_none()
+                && target.root.table.is_none()
                 && target.root.image.is_none()
                 && target.root.icon.is_none()
                 && target.root.state.is_none()

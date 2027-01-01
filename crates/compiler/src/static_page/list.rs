@@ -57,16 +57,14 @@ pub(super) fn browser<'a>(list: &'a StaticList, page: &mut File) -> Result<(), E
     page.mark("list", &list.tag_span, "ol");
     page.contents.push_str(r#" className="rows" role="list">"#);
     for row in &list.rows {
-        if row.text.contains(['\0', '\r']) {
-            return Err(Error {
-                span: &row.text_span,
-                reason: "HTML 首屏不能原样保留空字符或回车符",
-            });
-        }
         page.contents.push('<');
         page.mark("read", &list.text.expression_span, "li");
         page.contents.push_str(r#" className="leaf">{"#);
-        page.mark("text", &row.text_span, &quoted(&row.text));
+        page.mark(
+            "text",
+            &row.text_span,
+            &super::browser_text(&row.text, &row.text_span)?,
+        );
         page.contents.push_str("}</li>");
     }
     page.contents.push_str("</ol>");

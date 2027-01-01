@@ -10,6 +10,7 @@ import { paths } from "../dist/api/source.js"
 import { checkEvaluation } from "../dist/evaluation.js"
 import { checkClientCalls } from "../dist/pages.js"
 import { checkLists } from "../dist/lists.js"
+import { lowerTable } from "../dist/lower-table.js"
 import { checkTables } from "../dist/tables.js"
 import { createProject, projectPaths } from "../dist/project.js"
 
@@ -167,9 +168,9 @@ test("表格同标题按行字段定位，重复列回指初次选用", async ()
   const { config, root, entry } = projectPaths(tsconfig, "table.tsx")
   const source = `
     const rows = [{ k: "1", a: "", b: "" }, { b: "", k: "2", a: "" }]
-    const table = <Table items={rows} rowKey="k" columns={[
-      { colKey: "b", title: "X" }, { colKey: "a", title: "X" }
-    ]} />
+    const table = <Page><Table items={rows} rowKey="k" columns={[
+      { colKey: "b", title: "X" }, { colKey: "a", title: "X" }, { colKey: "k", title: "K" }
+    ]} /></Page>
     const other = <Table items={rows} rowKey="k" columns={[
       { colKey: "a", title: "X" }, { colKey: "a", title: "Y" }
     ]} />
@@ -184,12 +185,18 @@ test("表格同标题按行字段定位，重复列回指初次选用", async ()
   const project = snapshot.getProject(id)
   const file = await project.program.getSourceFile(entry)
   paths.set(file, "table.tsx")
-  const [first, second, duplicate, empty] = file.statements.slice(1).map(s => s.declarationList.declarations[0].initializer)
-  const [table] = await checkTables(project, "web", [first], new Set())
+  const [page, second, duplicate, empty] = file.statements.slice(1).map(s => s.declarationList.declarations[0].initializer)
+  const [table] = await checkTables(project, "web", [page.children[0]], new Set())
   const offsets = key => [...source.slice(0, source.indexOf("const table")).matchAll(new RegExp(key + ":", "g"))].map(m => m.index)
   assert.deepEqual(table.declarations.map(s => s.start), offsets("k"))
   assert.deepEqual(table.columns.map(c => [c.colKey, c.declarations.map(s => s.start)]),
-    [["b", offsets("b")], ["a", offsets("a")]])
+    [["b", offsets("b")], ["a", offsets("a")], ["k", offsets("k")]])
+  const { rows } = await lowerTable(project, page, [file.statements[0]], table)
+  for (const [index, row] of rows.entries()) {
+    assert.deepEqual(row.cells.map(cell => cell.fieldSpan.start), ["b", "a", "k"].map(k => offsets(k)[index]))
+    assert.deepEqual(row.cells[2].textSpan, row.keySpan)
+    assert.equal(row.cells[2].text, row.key)
+  }
   await assert.rejects(checkTables(project, "web", [second], new Set()), ({ diagnostic }) => {
     assert.equal(diagnostic.span.start, source.lastIndexOf('"a"'))
     assert.equal(diagnostic.related[0].span.start, source.indexOf('"a"', source.indexOf("const other")))

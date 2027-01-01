@@ -12,13 +12,13 @@ function only(parent: ts.JsxElement) {
   return first
 }
 
-function fields(item: ts.Expression) {
-  check(ts.isObjectLiteralExpression(item) && item.properties.length === 2, item, "每项须直接声明行键和正文两列")
+export function fields(item: ts.Expression) {
+  check(ts.isObjectLiteralExpression(item), item, "请直接声明固定集合的行字段")
   return item.properties.map(prop => {
     check(ts.isPropertyAssignment(prop) && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)),
       prop, "请直接声明列名和字符串值")
     const value = prop.initializer
-    check(ts.isStringLiteral(value) && value.text.isWellFormed(), value, "只读列表仅支持有效的字符串字面量")
+    check(ts.isStringLiteral(value) && value.text.isWellFormed(), value, "固定集合仅支持有效的字符串字面量")
     return { name: prop.name, value }
   })
 }
@@ -30,6 +30,7 @@ function lowerRows(array: ts.ArrayLiteralExpression, site: ListSite, field: stri
   check(array.elements.length <= 509, array.elements[509] ?? array, "列表超过 509 行，页面节点总数超过 512")
   return array.elements.map(item => {
     const columns = fields(item)
+    check(columns.length === 2, item, "每项须直接声明行键和正文两列")
     const key = columns.find(c => c.name.text === site.rowKey)
     const text = columns.find(c => c.name.text === field)
     check(key && text, item, "每项须包含本次行键和正文的原列")
@@ -66,20 +67,24 @@ export async function rowRead(project: Project, root: ts.JsxElement, site: ListS
     access: { expressionSpan: location(read), receiverSpan: location(read.expression), fieldSpan: location(read.name) } }
 }
 
-export async function lowerList(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[], site: ListSite) {
-  const { list, text, items, textField, access } = await rowRead(project, root, site)
+export async function fixedArray(project: Project, items: ts.Expression, prefix: readonly ts.Statement[]) {
   let array = items
   if (ts.isIdentifier(array)) {
     const [statement, extra] = prefix
     check(statement && ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const &&
       statement.declarationList.declarations.length === 1, statement ?? array, "请在 setup 中直接声明一个常量数组")
-    check(!extra, extra ?? statement, "列表不能跳过额外的声明或操作")
+    check(!extra, extra ?? statement, "固定集合不能跳过额外的声明或操作")
     const decl = statement.declarationList.declarations[0]!
-    check(decl.initializer && await original(project, array) === decl, array, "列表须直接使用本次声明的数组")
+    check(decl.initializer && await original(project, array) === decl, array, "固定集合须直接使用本次声明的数组")
     array = decl.initializer
-  } else check(!prefix.length, prefix[0] ?? array, "列表不能跳过额外语句")
+  } else check(!prefix.length, prefix[0] ?? array, "固定集合不能跳过额外语句")
   check(ts.isArrayLiteralExpression(array), array, "只支持直接声明的固定数组")
+  return array
+}
 
+export async function lowerList(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[], site: ListSite) {
+  const { list, text, items, textField, access } = await rowRead(project, root, site)
+  const array = await fixedArray(project, items, prefix)
   const { itemsSpan, sourceSpan, rowKey, keySpan, callbackSpan, rowSpan } = site
   return { list, text, itemsSpan, sourceSpan, arraySpan: location(array), rowKey, keySpan, callbackSpan, rowSpan,
     textField, access,

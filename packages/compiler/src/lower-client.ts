@@ -6,6 +6,7 @@ import type { API, Project } from "typescript/async"
 import { lowerImage } from "./lower-image.js"
 import { index, type ImageInput } from "./resources.js"
 import { lowerList } from "./lower-list.js"
+import { lowerTable } from "./lower-table.js"
 import { lowerState } from "./lower-state.js"
 import { children, lowerClick, lowerReference } from "./lower-navigation.js"
 import { ApiError, check, location } from "./api/source.js"
@@ -197,8 +198,13 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   const [listSite, extraList] = client.lists ?? []
   if (extraList) throw new ApiError(extraList.span, "只支持一个固定列表")
   if (listSite && !show?.list && (nav || state || show)) throw new ApiError(listSite.span, "列表只支持独立的只读页面")
+  const [tableSite, extraTable] = client.tables ?? []
+  if (extraTable) throw new ApiError(extraTable.span, "只支持一个固定表格")
+  if (tableSite && (target !== "web" || nav || state || show || image || listSite)) {
+    throw new ApiError(tableSite.span, "表格只支持独立的 Web 只读页面")
+  }
   const prefix: ts.Statement[] = []
-  const { root, hook, path, renderSpan } = renderPage(call, false, nav || state || listSite ? prefix : undefined, !!show)
+  const { root, hook, path, renderSpan } = renderPage(call, false, nav || state || listSite || tableSite ? prefix : undefined, !!show)
   const tags = new Map(client.components.map(site => [site.span.file + ":" + site.span.start, site]))
   function component(element: ts.JsxElement | ts.JsxSelfClosingElement) {
     const at = location(element)
@@ -211,12 +217,19 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     check(site?.name === name && site.origin.kind === "sdk" && same(site.span, at),
       opening, "静态页须使用本端 " + name)
     const attribute = opening.attributes.properties[0]
-    check(name === "Button" || name === "List" || name === "Input" || !attribute, attribute ?? element, "静态页暂不支持标签属性")
+    check(name === "Button" || name === "List" || name === "Table" || name === "Input" || !attribute,
+      attribute ?? element, "静态页暂不支持标签属性")
     return { span: at, tagSpan: site.tagSpan, importSpan: site.origin.importSpan }
   }
   const container = tag(root, "Page")
   const result = { kind: "client", sources, target, application: { ...application }, entry, sdk, theme, initialRoute } as const
   const home = { declaration, span, setupSpan, renderSpan, path, pathSpan }
+  if (tableSite) {
+    const { table, ...data } = await lowerTable(project, root, prefix, tableSite)
+    check(same(location(table), tableSite.span), table, "未能定位原表格")
+    const body = { ...tag(table, "Table"), ...data }
+    return { ...result, page: { ...home, root: { ...container, texts: [], table: body } } }
+  }
   if (image) {
     check(sources.some(s => s.file === index) && path === "/" && !nav && !state && !listSite && !show &&
       !client.requests && !client.forms && !client.localization && client.pages.length === 1, root, "图片或图标只支持独立静态根页")
