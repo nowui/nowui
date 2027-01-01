@@ -15,4 +15,3 @@ WITH picked AS MATERIALIZED (
     RETURNING t.id,t.due,t.generation,t.until_at,t.through,t.allow_reject,
         t.items[t.through+1:t.through+t.segment] AS batch
 )
-SELECT * FROM taken ORDER BY due,id

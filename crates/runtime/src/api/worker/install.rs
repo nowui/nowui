@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
     Tasks,
+    /// 仅新安装。每次领取独立登记，首次处理前须确认本代已经开始。
     Scheduled,
     Messages(Route),
     /// 两个消费者分别处理同一原事实，安装时核准两条不同的目标路径。
@@ -44,7 +45,9 @@ impl Layout {
             Self::Scheduled => concat!(
                 include_str!("tables.sql"),
                 "\n",
-                include_str!("../schedule/tables.sql")
+                include_str!("../schedule/tables.sql"),
+                "\n",
+                include_str!("attempts.sql")
             ),
         }
     }
@@ -113,8 +116,18 @@ impl<A: Authority> Worker<A> {
         )
         .await?;
         if self.layout == Layout::Scheduled {
-            tx.batch_execute("LOCK TABLE __nowui_schedule, __nowui_trigger IN ACCESS SHARE MODE")
-                .await?;
+            tx.batch_execute(
+                "LOCK TABLE __nowui_schedule, __nowui_trigger, __nowui_claim, __nowui_start
+                 IN ACCESS SHARE MODE",
+            )
+            .await
+            .map_err(|e| {
+                if e.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE) {
+                    Error::Protection
+                } else {
+                    Error::from(e)
+                }
+            })?;
         }
         if !self.layout.routes().is_empty() {
             tx.batch_execute(
@@ -138,7 +151,12 @@ async fn fingerprint(
 ) -> Result<String> {
     let mut tables = vec!["__nowui_task", "__nowui_task_record", "__nowui_task_audit"];
     if layout == Layout::Scheduled {
-        tables.extend(["__nowui_schedule", "__nowui_trigger"]);
+        tables.extend([
+            "__nowui_schedule",
+            "__nowui_trigger",
+            "__nowui_claim",
+            "__nowui_start",
+        ]);
     }
     if !layout.routes().is_empty() {
         tables.extend(["__nowui_message", "__nowui_message_effect"]);

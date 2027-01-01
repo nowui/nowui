@@ -67,6 +67,22 @@ impl Ticket {
     }
 }
 
+pub(super) fn validate_batch(batch: &[Ticket], scope: Uuid) -> Result<&Ticket> {
+    let first = batch.first().ok_or(Error::Input)?;
+    let lane = first.identity.lane;
+    if batch.len() > MAX_ITEMS {
+        return Err(Error::Limit);
+    }
+    let mut ids = BTreeSet::new();
+    for t in batch {
+        t.validate(scope)?;
+        if t.holder != first.holder || t.identity.lane != lane || !ids.insert(t.identity.id) {
+            return Err(Error::Input);
+        }
+    }
+    Ok(first)
+}
+
 impl<A: Authority> Worker<A> {
     /// 空批也可能是锁被跳过，或队首段超过本轮预算。不得据此认定队列已空。
     pub async fn claim(&self, c: Claim) -> Result<Vec<Ticket>> {
@@ -78,7 +94,14 @@ impl<A: Authority> Worker<A> {
             async |tx| {
                 let rows = tx
                     .query(
-                        include_str!("claim.sql"),
+                        if self.layout == Layout::Scheduled {
+                            concat!(include_str!("claim.sql"), include_str!("claimed.sql"))
+                        } else {
+                            concat!(
+                                include_str!("claim.sql"),
+                                "SELECT * FROM taken ORDER BY due,id"
+                            )
+                        },
                         &[
                             &lane.source_revision,
                             &lane.mapping_revision,
@@ -123,18 +146,8 @@ impl<A: Authority> Worker<A> {
     /// 同一持有者、同一范围的一批续租。任一租约过期或已变更时整批回滚。
     pub async fn renew(&self, batch: &[Ticket], lease_ms: u32) -> Result<Vec<Ticket>> {
         let ms = duration(lease_ms)?;
-        let first = batch.first().ok_or(Error::Input)?;
+        let first = validate_batch(batch, self.scope)?;
         let lane = first.identity.lane;
-        if batch.len() > MAX_ITEMS {
-            return Err(Error::Limit);
-        }
-        let mut ids = BTreeSet::new();
-        for t in batch {
-            t.validate(self.scope)?;
-            if t.holder != first.holder || t.identity.lane != lane || !ids.insert(t.identity.id) {
-                return Err(Error::Input);
-            }
-        }
         let request = Request::Renew(batch, lease_ms);
         let bytes = batch.iter().map(Ticket::size).sum();
         self.write_fenced(

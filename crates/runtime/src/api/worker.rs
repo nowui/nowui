@@ -5,9 +5,11 @@ mod lease;
 mod message;
 pub use message::{Delivery, Fact, MESSAGE_BYTES, MessageState, Resolution, Route};
 mod segment;
+mod start;
 pub use install::Layout;
 pub use lease::{Claim, Ticket};
 pub use segment::{Decision, Progress, Record};
+pub use start::Attempt;
 
 use super::{
     Database, Error, MAX_REQUEST_BYTES, Result,
@@ -59,6 +61,9 @@ pub struct Task {
 pub enum Request<'a> {
     Register(&'a [Task]),
     Claim(Claim),
+    /// 仅核准当前整批票据的执行交接，不授予效果写回资格。
+    Start(&'a [Ticket]),
+    InspectAttempt(Identity, i64),
     Renew(&'a [Ticket], u32),
     Cancel(Identity),
     Commit(&'a Ticket, &'a [Decision]),
@@ -154,7 +159,11 @@ impl<A: Authority> Worker<A> {
         self.check_stop(request)?;
         if matches!(
             request,
-            Request::Define(_) | Request::Dispatch(_) | Request::ReadSchedule(_)
+            Request::Define(_)
+                | Request::Dispatch(_)
+                | Request::ReadSchedule(_)
+                | Request::Start(_)
+                | Request::InspectAttempt(..)
         ) && self.layout != Layout::Scheduled
         {
             return Err(Error::Plan);
@@ -338,6 +347,79 @@ mod tests {
         assert!(registration_size(std::slice::from_ref(&input)).is_ok());
         input.items[0] = input.items[1];
         assert_eq!(registration_size(&[input]), Err(Error::Input));
+    }
+
+    #[test]
+    fn start_batch_requires_distinct_tasks_one_holder_and_lane() {
+        let scope = Uuid::new_v4();
+        let t = Ticket {
+            identity: task(7, 1).identity,
+            holder: Uuid::new_v4(),
+            generation: 1,
+            expires: UNIX_EPOCH,
+            through: 0,
+            items: task(7, 1).items,
+            allow_reject: false,
+            scope,
+        };
+        let mut other = t.clone();
+        assert!(lease::validate_batch(&[], scope).is_err());
+        assert!(lease::validate_batch(&[t.clone(), other.clone()], scope).is_err());
+        other.identity.id = Uuid::new_v4();
+        let valid = |b: Ticket| lease::validate_batch(&[t.clone(), b], scope).is_ok();
+        assert!(valid(other.clone()));
+        assert!(!valid(Ticket {
+            holder: Uuid::new_v4(),
+            ..other.clone()
+        }));
+        assert!(!valid(Ticket {
+            scope: Uuid::new_v4(),
+            ..other.clone()
+        }));
+        other.identity.lane.shard += 1;
+        assert!(!valid(other));
+        assert!(matches!(
+            lease::validate_batch(&vec![t; MAX_ITEMS + 1], scope),
+            Err(Error::Limit)
+        ));
+    }
+
+    #[test]
+    fn only_explicit_installation_and_authority_can_start_before_stop() {
+        struct StartOnly;
+        impl Authority for StartOnly {
+            fn allows(&self, _: Uuid, r: Request<'_>) -> bool {
+                matches!(r, Request::Start(_))
+            }
+        }
+        let scope = Uuid::new_v4();
+        let t = Ticket {
+            identity: task(7, 1).identity,
+            holder: Uuid::new_v4(),
+            generation: 1,
+            expires: UNIX_EPOCH,
+            through: 0,
+            items: task(7, 1).items,
+            allow_reject: false,
+            scope,
+        };
+        let request = Request::Start(std::slice::from_ref(&t));
+        for layout in [Layout::Tasks, Layout::Scheduled] {
+            let db=serde_json::from_value(serde_json::json!({"port":0,"name":"offline","user":"offline","password":"","schema":"nu_offline"})).unwrap();
+            let w = Worker::bind(db, scope, layout, StartOnly, "0".repeat(64)).unwrap();
+            if layout != Layout::Scheduled {
+                assert_eq!(w.authorize(request), Err(Error::Plan));
+                continue;
+            }
+            assert_eq!(w.authorize(request), Ok(()));
+            assert_eq!(
+                w.authorize(Request::InspectAttempt(t.identity, 1)),
+                Err(Error::Forbidden)
+            );
+            assert_eq!(w.authorize(Request::Commit(&t, &[])), Err(Error::Forbidden));
+            w.stop();
+            assert_eq!(w.authorize(request), Err(Error::Busy));
+        }
     }
 
     #[test]

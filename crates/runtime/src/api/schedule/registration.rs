@@ -32,6 +32,8 @@ pub struct Dispatch {
 pub struct Registered {
     pub trigger: Trigger,
     pub registered_at: SystemTime,
+    /// 首个已确认交接的代次在库内记录的开始时刻。尚未开始时缺省。
+    pub first_started_at: Option<SystemTime>,
     /// 首段已提交的本地记录语句何时开始。缺失时无法确认是否尝试过。
     pub first_effect_started_at: Option<SystemTime>,
 }
@@ -238,6 +240,7 @@ impl<A: Authority> Worker<A> {
                         triggered.push(Registered {
                             trigger: Trigger { at_micros, task },
                             registered_at: row.try_get("registered_at")?,
+                            first_started_at: row.try_get("first_started_at")?,
                             first_effect_started_at: row.try_get("started_at")?,
                         });
                     }
