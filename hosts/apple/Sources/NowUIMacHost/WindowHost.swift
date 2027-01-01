@@ -46,6 +46,15 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     public private(set) var closed = false
     public private(set) var decision: Decision?
 
+    /// 由本窗口的语言环境决定。换向时原图标立即失效，即使随后切回原方向。
+    public var layoutDirection = NSApplication.shared.userInterfaceLayoutDirection {
+        didSet {
+            if oldValue != layoutDirection {
+                (controller.window?.contentView as? ImageRoot)?.directionChanged()
+            }
+        }
+    }
+
     public init(windowID: UInt64, generation: UInt64, frame: NSRect,
                 slots: UInt32, bytes: UInt32,
                 installation: @escaping @MainActor () -> TextInstallation? = { nil }) throws {
@@ -110,8 +119,11 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
             guard let image = current(), original() == approved else { throw TextFailure.unavailable }
             try image.check(current: approved, manifest: manifest, page: page)
             let valid: @MainActor () -> Bool = { [weak self] in
-                guard let self, !self.closed, self.installation() == approved else { return false }
-                return current() === image && !self.closed
+                guard let self, !self.closed, self.installation() == approved,
+                      current() === image, self.installation() == approved, !self.closed else { return false }
+                guard let colors = image.monochrome else { return true }
+                return colors.direction == self.layoutDirection
+                    && colors.appearance == self.controller.window?.effectiveAppearance.name
             }
             // Rust 已经核过两项之和不超过本次 Int 范围内的峰值额度。
             let bytes = (image.rowBytes + 4 * image.pixelWidth) * image.pixelHeight
@@ -335,7 +347,7 @@ extension WindowHost {
     enum ImageUse {
         case image
         case icon(directional: Bool)
-        case monochromeIcon(directional: Bool, foreground: CGColor)
+        case monochromeIcon(directional: Bool, colors: ImageInstallation.MonochromeBoundary)
     }
 
     /// 在请求借用时绑定原窗、原挂载及量化后的目标。此记录本身不授予资源使用权。
@@ -357,6 +369,10 @@ extension WindowHost {
                   rect.size.width > 0, rect.size.height > 0, view.bounds.contains(rect) else { return nil }
             let pixels = view.convertToBacking(rect)
             guard !pixels.isEmpty, pixels == pixels.integral else { return nil }
+            if case let .monochromeIcon(_, colors) = use {
+                guard colors.appearance == view.effectiveAppearance.name,
+                      colors.direction == view.userInterfaceLayoutDirection else { return nil }
+            }
             self.host = host
             self.window = window
             self.root = root
@@ -375,6 +391,7 @@ extension WindowHost {
     @MainActor
     final class ImageReader {
         enum Slot { case source, fallback }
+        enum Purpose { case image, monochromeIcon }
 
         // 许可登记可由 current 闭包的来源持有，不能反向保活读者。
         struct Current {
@@ -385,7 +402,7 @@ extension WindowHost {
 
         let member: String
         let slot: Slot
-        let purpose: UInt32
+        let purpose: Purpose
         let permission: UInt64
         fileprivate let target: ImageTarget
         private var image: CGImage?
@@ -395,7 +412,7 @@ extension WindowHost {
 
         /// 在借出时创建。归还闭包只绑定原借出凭据，不捕获读者或按当前槽位归还。
         init(image: CGImage, target: ImageTarget, member: String, slot: Slot,
-             purpose: UInt32, permission: UInt64,
+             purpose: Purpose, permission: UInt64,
              current: @escaping @MainActor () -> Current?,
              release: @escaping @MainActor () -> Void) {
             self.image = image
@@ -413,9 +430,16 @@ extension WindowHost {
             host.imageReaders.add(self)
         }
 
+        private var matchesTarget: Bool {
+            switch target.use {
+            case .image, .icon: purpose == .image
+            case .monochromeIcon: purpose == .monochromeIcon && slot == .source
+            }
+        }
+
         fileprivate func begin() throws -> CGImage {
             guard !inUse, let image, current != nil, !member.allSatisfy(\.isWhitespace),
-                  purpose != 0, permission != 0 else {
+                  matchesTarget, permission != 0 else {
                 cancel()
                 throw TextFailure.invalid
             }
@@ -506,11 +530,14 @@ extension WindowHost {
                 buffer.scaleBy(x: -1, y: 1)
             }
         }
-        if case let .monochromeIcon(_, foreground) = target.use {
+        if case let .monochromeIcon(_, colors) = target.use {
             guard [.first, .last, .premultipliedFirst, .premultipliedLast].contains(image.alphaInfo),
-                  foreground.colorSpace?.model == .rgb else { throw TextFailure.invalid }
+                  space.name == CGColorSpace.sRGB else { throw TextFailure.invalid }
+            // 承载面和掩码同批绘制，末次复核前不碰窗口。
+            buffer.setFillColor(colors.surface)
+            buffer.fill(area)
             buffer.clip(to: area, mask: image)
-            buffer.setFillColor(foreground)
+            buffer.setFillColor(colors.foreground)
             buffer.fill(area)
         } else {
             buffer.draw(image, in: area)

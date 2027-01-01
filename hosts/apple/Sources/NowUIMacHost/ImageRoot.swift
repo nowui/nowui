@@ -78,6 +78,7 @@ final class ImageRoot: NSView {
         self.lifetime = lifetime
         picture = try Picture(host: host, approval: approval, current: current, release: release)
         super.init(frame: picture.frame)
+        if approval.monochrome != nil { userInterfaceLayoutDirection = host.layoutDirection }
         addSubview(picture)
     }
 
@@ -85,6 +86,20 @@ final class ImageRoot: NSView {
     override var isFlipped: Bool { true }
 
     var ready: Bool { picture.ready }
+
+    func directionChanged() {
+        if picture.monochrome != nil { stop() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let colors = picture.monochrome else { return }
+        guard ready else { stop(); return }
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        context.setFillColor(colors.surface)
+        context.fill(dirtyRect)
+        context.restoreGState()
+    }
 
     func stop() {
         picture.stop()
@@ -111,6 +126,7 @@ private final class Picture: NSView {
         self.current = current
         bitmap = try approval.load(current: current, release: release)
         super.init(frame: NSRect(x: 0, y: 0, width: approval.width, height: approval.height))
+        if approval.monochrome != nil { userInterfaceLayoutDirection = host.layoutDirection }
         setAccessibilityElement(approval.label != nil)
         if let label = approval.label {
             setAccessibilityRole(.image)
@@ -120,6 +136,8 @@ private final class Picture: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    var monochrome: ImageInstallation.MonochromeBoundary? { approval?.monochrome }
+
     var ready: Bool {
         guard !checking else { return false }
         checking = true
@@ -127,14 +145,22 @@ private final class Picture: NSView {
         guard current?() == true, let approval, bitmap != nil,
               let host, !host.closed, let window, host.controller.window === window,
               let root = superview, window.contentView === root else { return false }
+        if let colors = approval.monochrome {
+            guard window.effectiveAppearance.name == colors.appearance,
+                  root.effectiveAppearance.name == colors.appearance,
+                  effectiveAppearance.name == colors.appearance,
+                  userInterfaceLayoutDirection == colors.direction,
+                  root.userInterfaceLayoutDirection == colors.direction else { return false }
+        }
         let pixels = convertToBacking(bounds)
         return pixels == pixels.integral && pixels.size == NSSize(width: approval.pixelWidth, height: approval.pixelHeight)
     }
 
     func stop() {
-        guard approval != nil else { return }
+        guard let approval else { return }
         current = nil
-        approval = nil
+        self.approval = nil
+        if approval.monochrome != nil { (superview as? ImageRoot)?.isHidden = true }
         isHidden = true
         setAccessibilityElement(false)
         setAccessibilityLabel(nil)
@@ -143,15 +169,19 @@ private final class Picture: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard dirtyRect.intersects(bounds) else { return }
-        guard ready, let approval, let bitmap, let host,
-              let target = WindowHost.ImageTarget(host, view: self, rect: bounds,
-                                                  use: .image, environment: approval.environment)
-        else { stop(); return }
+        guard ready, let approval, let bitmap, let host else { stop(); return }
         let member = bitmap.slot == .source ? approval.source : approval.fallback
         guard let member else { stop(); return }
+        let use: WindowHost.ImageUse = approval.monochrome.map {
+            .monochromeIcon(directional: member.directional, colors: $0)
+        } ?? .image
+        guard let target = WindowHost.ImageTarget(host, view: self, rect: bounds,
+                                                  use: use, environment: approval.environment)
+        else { stop(); return }
         weak var active: WindowHost.ImageReader?
         let reader = WindowHost.ImageReader(image: bitmap.image, target: target, member: member.name,
-            slot: bitmap.slot, purpose: 1, permission: approval.permission, current: { [weak self] in
+            slot: bitmap.slot, purpose: approval.monochrome == nil ? .image : .monochromeIcon,
+            permission: approval.permission, current: { [weak self] in
                 guard let self, self.ready, self.bitmap === bitmap else { return nil }
                 return .init(reader: active, permission: approval.permission, environment: approval.environment)
             }, release: { withExtendedLifetime(bitmap) {} })

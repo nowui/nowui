@@ -200,19 +200,26 @@ func borrowedImage() throws {
     let plain = try target(.image)
     let fixed = try target(.icon(directional: false))
     let arrow = try target(.icon(directional: true))
-    let green = CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
-    let tinted = try target(.monochromeIcon(directional: false, foreground: green))
+    func onBlack(_ rgb: UInt32) -> ImageInstallation.MonochromeBoundary? {
+        .init(appearance: view.effectiveAppearance.name, direction: .rightToLeft,
+              surfaceRGB: 0, boundaryRGB: rgb)
+    }
+    #expect(onBlack(0x222222) == nil)
+    #expect(onBlack(0x1000000) == nil)
+    let green = try #require(onBlack(0x00ff00))
+    let tinted = try target(.monochromeIcon(directional: false, colors: green))
     typealias Reader = WindowHost.ImageReader
     var current: Reader.Current?
     var probe: ((Int) -> Void)?
     var checks = 0
     var issued = 0
     var returned: [Int] = []
-    func borrow(_ bitmap: CGImage, _ item: WindowHost.ImageTarget, member: String = "image") -> Reader {
+    func borrow(_ bitmap: CGImage, _ item: WindowHost.ImageTarget, member: String = "image",
+                purpose: Reader.Purpose = .image, slot: Reader.Slot = .source) -> Reader {
         issued += 1
         let id = issued
-        let reader = Reader(image: bitmap, target: item, member: member, slot: .source,
-                            purpose: 1, permission: 3, current: {
+        let reader = Reader(image: bitmap, target: item, member: member, slot: slot,
+                            purpose: purpose, permission: 3, current: {
             checks += 1
             probe?(checks)
             return current
@@ -233,7 +240,11 @@ func borrowedImage() throws {
             let color = try left()
             #expect(color == (mirror ? [0, 0, 255, 255] : [255, 0, 0, 255]))
         }
-        try host.drawBorrowed(borrow(mono, tinted), scratchBytes: bytes)
+        for invalid in [borrow(mono, tinted), borrow(mono, plain, purpose: .monochromeIcon),
+                        borrow(mono, tinted, purpose: .monochromeIcon, slot: .fallback)] {
+            #expect(throws: TextFailure.self) { try host.drawBorrowed(invalid, scratchBytes: bytes) }
+        }
+        try host.drawBorrowed(borrow(mono, tinted, purpose: .monochromeIcon), scratchBytes: bytes)
         #expect(try left() == [0, 255, 0, 255])
         buffer.clear(rect)
         #expect(throws: TextFailure.self) {
