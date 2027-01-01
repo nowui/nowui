@@ -68,6 +68,8 @@ pub enum Source<'a> {
     Value(&'a StateUpdate),
     Page(&'a PageSite),
     Content(&'a Content),
+    List(&'a StaticList),
+    ListRow(&'a ListRow),
     Row(&'a Container),
     Column(&'a Container),
     Expanded(&'a Container),
@@ -93,6 +95,8 @@ impl<'a> Source<'a> {
             Self::Value(_) => "value",
             Self::Page(_) => "page",
             Self::Content(_) => "content",
+            Self::List(_) => "list",
+            Self::ListRow(_) => "listRow",
             Self::Row(_) => "row",
             Self::Column(_) => "column",
             Self::Expanded(_) => "expanded",
@@ -122,6 +126,8 @@ impl<'a> Source<'a> {
             Self::Value(s) => &s.value_span,
             Self::Page(p) => &p.declaration,
             Self::Content(c) => &c.tag_span,
+            Self::List(list) => &list.tag_span,
+            Self::ListRow(row) => &row.span,
             Self::Row(c) | Self::Column(c) | Self::Expanded(c) => &c.tag_span,
             Self::Text(t) => &t.value_span,
             Self::Button(b) => &b.tag_span,
@@ -196,14 +202,16 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         };
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
-        if content.show.is_some() || content.list.is_some() || content.image.is_some() {
+        if content.show.is_some() || content.image.is_some() {
             return Err(Failure {
                 page,
                 reference: None,
                 reason: Reason::Capability,
             });
         }
-        let body = if let Some(state) = &content.state {
+        let body = if let Some(list) = &content.list {
+            codec::Body::List(lower_list(list, &mut assign))
+        } else if let Some(state) = &content.state {
             codec::Body::State(lower_state(state, &mut assign))
         } else if let Some(layout) = &content.layout {
             codec::Body::Layout(lower_layout(layout, &mut assign))
@@ -250,6 +258,25 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         target,
         pages,
     })
+}
+
+fn lower_list<'a>(
+    list: &'a StaticList,
+    assign: &mut impl FnMut(Source<'a>) -> u32,
+) -> codec::List<String> {
+    // 引用只定位本次原行。行身份取原字符串，换序和同文都不能改变它。
+    codec::List {
+        reference: assign(Source::List(list)),
+        rows: list
+            .rows
+            .iter()
+            .map(|row| codec::ListRow {
+                reference: assign(Source::ListRow(row)),
+                key: row.key.clone(),
+                text: row.text.clone(),
+            })
+            .collect(),
+    }
 }
 
 fn lower_text<'a>(text: &'a Text, assign: &mut impl FnMut(Source<'a>) -> u32) -> codec::Text {
