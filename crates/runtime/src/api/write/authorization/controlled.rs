@@ -61,6 +61,15 @@ impl<A> LocalSource<A> {
         Ok(())
     }
 
+    pub(super) async fn commit(&self, tx: deadpool_postgres::Transaction<'_>) -> Result<()> {
+        Commit {
+            uncertain: &self.uncertain,
+            confirmed: false,
+        }
+        .confirm(tx.commit())
+        .await
+    }
+
     pub async fn revoke(&self) -> Result<()> {
         self.change(|_| None).await
     }
@@ -354,11 +363,7 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
             }
         };
         trace.outcome = Outcome::Unknown;
-        let pending = Commit {
-            uncertain: &self.source.uncertain,
-            confirmed: false,
-        };
-        pending.confirm(tx.commit()).await?;
+        self.source.commit(tx).await?;
         drop(guard);
         conn.release();
         trace.result_count = Some(0);

@@ -9,6 +9,8 @@ CREATE TABLE @schema.__nowui_receipts (
   started_at timestamptz,
   finished_at timestamptz,
   reason text,
+  created_keys jsonb,
+  CHECK ((created_keys IS NOT NULL) = (state='committed' AND binding->>'kind' IS NOT DISTINCT FROM 'create')),
   CHECK ((attempt IS NULL) = (started_at IS NULL)),
   CHECK ((state IN ('committed','terminated')) = (finished_at IS NOT NULL)),
   CHECK ((state='terminated') = (reason IS NOT NULL))
@@ -31,13 +33,19 @@ BEGIN
     AND o.storage=pg_relation_filenode(o.relation)) THEN
     RAISE EXCEPTION 'receipt history unavailable' USING ERRCODE='NU001';
   END IF;
+  IF op='lookupCreate' THEN
+    SELECT jsonb_build_object('state',state,'scope',binding - 'digest','keys',created_keys)
+      INTO found_binding FROM @schema.__nowui_receipts WHERE original=k;
+    IF NOT FOUND THEN RETURN '"unknown"'::jsonb; END IF;
+    RETURN found_binding;
+  END IF;
   IF op='lookup' THEN
     SELECT binding,state INTO found_binding,current_state FROM @schema.__nowui_receipts WHERE original=k;
     IF NOT FOUND THEN RETURN '"unknown"'::jsonb; END IF;
     RETURN jsonb_build_object('state',current_state,'scope',found_binding - 'digest');
   END IF;
   IF h IS NULL THEN RAISE EXCEPTION 'missing holder'; END IF;
-  IF op='accept' THEN
+  IF (op='accept' AND NOT b ? 'kind') OR (op='acceptCreate' AND b->>'kind'='create') THEN
     INSERT INTO @schema.__nowui_receipts(original,binding,holder,state)
       VALUES(k,b,h,'accepted') ON CONFLICT (original) DO NOTHING;
     IF FOUND THEN RETURN '"accepted"'::jsonb; END IF;
@@ -47,6 +55,11 @@ BEGIN
   ELSIF op='start' AND a IS NOT NULL THEN
     UPDATE @schema.__nowui_receipts SET state='started',attempt=a,started_at=clock_timestamp()
       WHERE original=k AND holder=h AND state='accepted' AND attempt IS NULL;
+  ELSIF op='commitCreate' AND jsonb_typeof(b)='array' THEN
+    UPDATE @schema.__nowui_receipts SET state='committed',finished_at=clock_timestamp(),created_keys=b
+      WHERE original=k AND holder=h AND state='started' AND attempt=a
+        AND binding->>'kind'='create' AND jsonb_array_length(b) BETWEEN 1 AND 100
+        AND jsonb_array_length(b)=jsonb_array_length(binding->'uses'->'rows');
   ELSIF op='commit' THEN
     UPDATE @schema.__nowui_receipts SET state='committed',finished_at=clock_timestamp()
       WHERE original=k AND holder=h AND state='started' AND attempt=a;
