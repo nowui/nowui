@@ -5,6 +5,7 @@ import { commandInputs } from "../dist/candidate-command.js"
 import { deleteLockScope, lockApprovalGap } from "../dist/delete-lock.js"
 import { operation } from "../dist/operation.js"
 import { execution } from "../dist/trace.js"
+import { selectedWrites } from "../dist/write-sites.js"
 
 // 只模拟已解析的字段、位置和运行记录，不作为真实授权或数据库执行证据。
 const span = (start, end, file = "delete.ts") => ({ file, start, end })
@@ -123,7 +124,7 @@ test("同一把锁的直接删除与服务删除须分别批准，不能换用�
   const op = serviceDeletion()
   const through = operation(op, models)
   const operations = new Map([["op", command], [op.id, through]])
-  const scope = deleteLockScope(operations)
+  const scope = deleteLockScope(selectedWrites(operations.values()))
   const direct = scope.get("op")
   const service = { ...direct, operationId: op.id, serviceId: op.serviceCalls[0].serviceId, providerModuleId: "module" }
   assert.deepEqual(scope.get(op.id), service)
@@ -136,7 +137,7 @@ test("同一把锁的直接删除与服务删除须分别批准，不能换用�
   assert.equal(execution(through, "build", { buildId: "build", operationId: "op" }).reason, "trace-mismatch")
   op.action.lock.foreignKey.field = op.action.lock.input = "right"
   operations.set(op.id, operation(op, models))
-  assert.throws(() => deleteLockScope(operations), /同一外键/)
+  assert.throws(() => deleteLockScope(selectedWrites(operations.values())), /同一外键/)
 })
 
 test("多个根可复用同一服务声明，公开导入仍须分别属于各自的根", () => {
@@ -170,7 +171,7 @@ test("多个根可复用同一服务声明，公开导入仍须分别属于各�
 
 test("锁批准按根操作和两端原列双向核对，不能覆盖未保护的同模型写入", () => {
   const operations = new Map([["op", command]])
-  const scope = deleteLockScope(operations)
+  const scope = deleteLockScope(selectedWrites(operations.values()))
   const expected = {
     operationId: "op", lockId: declaration.action.lock.id, mode: "exclusive", modelId: "link",
     foreignKeyId: "link/left", parentModelId: "parent", parentKeyId: "parent/id",
@@ -183,7 +184,36 @@ test("锁批准按根操作和两端原列双向核对，不能覆盖未保护�
   const ordinary = structuredClone(declaration)
   delete ordinary.action.lock
   operations.set("other", operation({ ...ordinary, id: "other" }, models))
-  assert.throws(() => deleteLockScope(operations), /未声明共同锁.*other/)
+  assert.throws(() => deleteLockScope(selectedWrites(operations.values())), /未声明共同锁.*other/)
+})
+
+test("按实际目标查主子创建和各更新分支，保护核对不能漏过子项或跨包写入", () => {
+  const parent = models.get("Parent").origin
+  const child = models.get("Link").origin
+  const origin = { ...command.origin, id: "add", model: parent, kind: "create" }
+  const create = {
+    origin, creation: {
+      parent: { model: parent, span: span(10, 15), execute: span(20, 25) },
+      child: { model: child, span: span(30, 35), execute: span(40, 45) },
+    },
+  }
+  const branches = ["first", "second"].map((name, index) => ({
+    name, index, batch: { span: span(50, 55) }, execute: span(70 + index * 10, 75 + index * 10),
+  }))
+  const variant = { origin: { ...command.origin, id: "change", kind: "variantCommand" }, variant: { branches } }
+  const serviceCalls = [{ moduleId: child.moduleId }]
+  const update = { origin: { ...command.origin, id: "edit", moduleId: "caller", kind: "command" },
+    batch: command.batch, serviceCalls }
+  const sites = selectedWrites([create, { origin: { kind: "query" } }, variant, update, command])
+  assert.deepEqual(sites.map(s => [s.model.id, s.stage, s.execute.start]), [
+    ["parent", "insertParent", 20], ["link", "insertChild", 40], ["link", "update", 70],
+    ["link", "update", 80], ["link", "update", 90], ["link", "delete", 90],
+  ])
+  assert.deepEqual(sites.slice(2, 4).map(s => s.branch.name), ["first", "second"])
+  assert.equal(sites[4].serviceCalls, serviceCalls)
+  assert.throws(() => deleteLockScope(sites), /未声明共同锁.*add.*40/)
+  assert.throws(() => deleteLockScope(selectedWrites([command, update])), /未声明共同锁.*edit/)
+  assert.throws(() => deleteLockScope(selectedWrites([variant, command])), /未声明共同锁.*change.*70/)
 })
 
 function sample() {

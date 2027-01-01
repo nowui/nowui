@@ -1561,6 +1561,14 @@ test("跨包更新按根命令查原项、匹配条件与可选赋值，普通�
   assert.notEqual(service.moduleId, command.moduleId)
   assert.equal(callers.sites[0].operation.id, command.id)
   assert.equal(asOperation.reason, "operation-not-found")
+  const [written, parent, unknown] = query(plan, { modelId: op.origin.model.id },
+    { modelId: plan.models.find(model => model.name === "Group").id }, { modelId: service.serviceId }).results
+  assert.deepEqual(written.writeSites.map(site => site.operation.id), [command.id])
+  assert.deepEqual(written.writeSites[0].serviceCalls, command.serviceCalls)
+  assert.equal(written.writeSites[0].model.moduleId, service.moduleId)
+  assert.deepEqual(parent.writeSites, [])
+  assert.deepEqual(parent.writeCoverage, { scope: "selected-operations", siteCount: 0, otherWriters: "unverified" })
+  assert.equal(unknown.reason, "model-not-found")
   assert.ok(op.uses.every(use => use.field.moduleId === service.moduleId))
   assert.deepEqual(op.uses.map(use => [use.field.name, use.permission, use.input.optional]), [
     ["itemId", "filter", false], ["version", "filter", false],
@@ -1863,6 +1871,16 @@ test("独立写入应用从按原项展开和返回位置查到生成键，删�
   checkConstraint(plan, root, name, { maxLength: 40 })
   assert.deepEqual(deletion.uses.map(use => use.role), ["key", "version"])
   assert.equal(deletion.systemWrites, undefined)
+  const { parent, child } = insert.creation
+  const [groups, items, atChild] = query(plan, { modelId: parent.model.id },
+    { modelId: child.model.id }, { span: child.execute }).results
+  assert.deepEqual(groups.writeSites.map(site => site.stage), ["insertParent"])
+  assert.deepEqual(items.writeSites.map(site => site.branch?.name ?? site.stage),
+    ["insertChild", "delete", "quantity", "memo"])
+  assert.equal(items.writeCoverage.siteCount, 4)
+  assert.equal(items.writeSites[0].operation.id, create.id)
+  assert.deepEqual(items.writeSites[0].model, child.model)
+  assert.deepEqual(atChild.sites.find(site => site.role === "writeTarget"), items.writeSites[0])
   for (const [stage, part] of [["insertParent", insert.creation.parent], ["insertChild", insert.creation.child]]) {
     const writes = insert.systemWrites.filter(w => w.stage === stage)
     assert.deepEqual(writes.map(w => w.field.kind), ["version", "createdAt", "updatedAt"])
