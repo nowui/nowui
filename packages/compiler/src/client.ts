@@ -7,7 +7,8 @@ import { Workspace } from "./api/workspace.js"
 import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
 import { initialReads, checkCycles, type Edge } from "./initialization.js"
 import type { ClientFacts } from "./facts.js"
-import { checkPages, importsValues, original } from "./pages.js"
+import { checkLocalization, type CatalogEdits } from "./localization.js"
+import { checkClientCalls, importsValues, original } from "./pages.js"
 import { projectFiles } from "./symbols.js"
 
 const sdkVersion = "0.0.1"
@@ -25,7 +26,7 @@ export function clientEntry(project: Project, root: string, entry: string) {
 }
 
 async function checkRoot(project: Project, entry: ts.SourceFile, sdk: string,
-  pages: Awaited<ReturnType<typeof checkPages>>) {
+  pages: Awaited<ReturnType<typeof checkClientCalls>>["pages"]) {
   const defaults = entry.statements.filter(ts.isExportAssignment)
   const root = defaults[0]
   check(root && defaults.length === 1 && !root.isExportEquals, root ?? entry, "请在入口默认导出一次 application()")
@@ -80,7 +81,7 @@ async function sdkAbi(project: Project, entry: ts.SourceFile, sdk: string, file:
   return hash.digest("hex")
 }
 
-async function validate(project: Project, root: string, entry: string, files: Files) {
+async function validate(project: Project, root: string, entry: string, files: Files, edits?: CatalogEdits) {
   const { program } = project
   const config = program.getCompilerOptions()
   const sdk = config.jsxImportSource
@@ -181,27 +182,29 @@ async function validate(project: Project, root: string, entry: string, files: Fi
     for (const dependency of dependencies.get(file) ?? []) selected.add(dependency)
   }
   const sources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
-  const pages = await checkPages(project, sdkFile, sources)
+  const { pages, translations } = await checkClientCalls(project, sdkFile, sources)
+  const verify = await checkLocalization(project, root, target, translations, edits)
   const entryFacts = await checkRoot(project, main, sdkFile, pages)
   checkCycles(graph)
   const abi = await sdkAbi(project, main, sdk, sdkFile, declaration, jsxDeclaration)
-  return {
+  const client = {
     ...entryFacts, target, application, packages, imports: workspace.imports,
     sdk: {
       name: sdk, version: sdkVersion, abi, declaration, references,
       jsxImportSource: sdk, jsxRuntime: sdk + "/jsx-runtime", jsxDeclaration, jsxFiles,
     },
   } as const
+  return { client, verify }
 }
 
 // 在当前快照的 TypeScript 诊断通过后使用。只核入口与可达依赖，不生成 API 计划。
 export type ClientSource = Omit<ClientFacts, "revision">
-type ClientCheck = { client: ClientSource, diagnostics: [] } |
-  { client?: never, diagnostics: [Diagnostic] }
+type ClientCheck = { client: ClientSource, verify: () => Promise<Diagnostic | undefined>, diagnostics: [] } |
+  { client?: never, verify?: never, diagnostics: [Diagnostic] }
 
-export async function checkClient(project: Project, root: string, entry: string, files?: Files): Promise<ClientCheck> {
+export async function checkClient(project: Project, root: string, entry: string, files?: Files, edits?: CatalogEdits): Promise<ClientCheck> {
   try {
-    return { client: await validate(project, root, entry, files ?? await projectFiles(root, project)), diagnostics: [] }
+    return { ...await validate(project, root, entry, files ?? await projectFiles(root, project), edits), diagnostics: [] }
   } catch (error) {
     if (error instanceof ConfigurationError) return { diagnostics: [{
       code: "NUI9002", severity: "error", span: null, message: error.message,

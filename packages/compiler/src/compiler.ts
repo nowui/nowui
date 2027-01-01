@@ -1,4 +1,4 @@
-import { resolve } from "node:path"
+import { relative, resolve, sep } from "node:path"
 import { API, type Snapshot, type SyntheticProjectId } from "typescript/async"
 import { createFileSystemLayer } from "typescript/fs"
 import { safeTypeDiagnostics } from "./api/diagnostic-context.js"
@@ -6,7 +6,8 @@ import { checkApplication } from "./api/check.js"
 import { readDiagnostics, type Diagnostic } from "./diagnostics.js"
 import type { SourceFacts } from "./facts.js"
 import { createProject, projectPaths, sourcePath } from "./project.js"
-import { checkClient, clientEntry, type ClientSource } from "./client.js"
+import { catalogFile, type CatalogEdits } from "./localization.js"
+import { checkClient, clientEntry } from "./client.js"
 import { projectFiles, readFacts } from "./symbols.js"
 
 export interface CompilerOptions {
@@ -31,11 +32,14 @@ interface State {
   snapshot: Snapshot
   id: SyntheticProjectId
   removedExternal: ReadonlySet<string>
+  catalogEdits: CatalogEdits
 }
 
-async function editLayer(root: string, edits: AnalysisInput["edits"], previous?: State) {
+async function editLayer(root: string, entry: string, edits: AnalysisInput["edits"], previous?: State) {
   const removedExternal = previous?.removedExternal ?? new Set<string>()
-  if (!edits?.length) return { fileSystem: undefined, removedExternal }
+  const catalogEdits = previous?.catalogEdits ?? new Map<string, string | null>()
+  if (!edits?.length) return { fileSystem: undefined, removedExternal, catalogEdits }
+  let draft: Map<string, string | null> | undefined
   let changed: Set<string> | undefined
   const files: [string, string][] = []
   const removedPaths: string[] = []
@@ -48,9 +52,16 @@ async function editLayer(root: string, edits: AnalysisInput["edits"], previous?:
       !file.endsWith(".d.ts") && !candidate.includes("/node_modules/") &&
       await previous.snapshot.getProject(previous.id)?.program.getSourceFileMetadata(candidate)
     const allowed = restore || (external && external.isFromExternalLibrary && external.packageJsonDirectory)
-    const path = allowed ? candidate : sourcePath(root, file)
+    const local = relative(root, candidate).split(sep).join("/")
+    const catalog = entry === resolve(root, "src/main.tsx") && catalogFile(local)
+    const path = allowed || catalog ? candidate : sourcePath(root, file)
     if (seen.has(path)) throw new Error("同一轮不能重复编辑同一文件")
     seen.add(path)
+    if (catalog) {
+      draft ??= new Map(catalogEdits)
+      draft.set(local, text)
+      if (local.endsWith(".json")) continue
+    }
     if (text === null) {
       removedPaths.push(path)
       if (allowed && !restore) {
@@ -65,7 +76,11 @@ async function editLayer(root: string, edits: AnalysisInput["edits"], previous?:
       }
     }
   }
-  return { fileSystem: createFileSystemLayer(files, { removedPaths }), removedExternal: changed ?? removedExternal }
+  return {
+    fileSystem: createFileSystemLayer(files, { removedPaths }),
+    removedExternal: changed ?? removedExternal,
+    catalogEdits: draft ?? catalogEdits,
+  }
 }
 
 // 一个会话固定一个工程、入口和类型环境。仅向调用方交付纯数据。
@@ -104,17 +119,19 @@ export class Compiler {
         const diagnostics = await readDiagnostics(this.#root, project.program)
         const safe = await safeTypeDiagnostics(project, this.#root, this.#entry, diagnostics)
         const files = await projectFiles(this.#root, project)
-        let client: ClientSource | undefined
+        let checked: Awaited<ReturnType<typeof checkClient>> | undefined
         if (!safe.some(item => item.severity === "error")) {
           if (clientEntry(project, this.#root, this.#entry)) {
-            const checked = await checkClient(project, this.#root, this.#entry, files)
+            checked = await checkClient(project, this.#root, this.#entry, files, next.catalogEdits)
             safe.push(...checked.diagnostics)
-            client = checked.client
           } else {
             safe.push(...await checkApplication(project, this.#root, this.#entry))
           }
         }
         const sources = await readFacts(this.#root, project, revision, safe, files)
+        const changed = await checked?.verify?.()
+        if (changed) safe.push(changed)
+        const client = !changed && checked?.client
         const facts = client ? { ...sources, client: { revision, ...client } } : sources
         this.#current = next
         this.#published.add(revision)
@@ -130,14 +147,14 @@ export class Compiler {
   }
 
   async #update(edits: AnalysisInput["edits"]): Promise<State> {
-    const { fileSystem, removedExternal } = await editLayer(this.#root, edits, this.#current)
+    const { fileSystem, ...state } = await editLayer(this.#root, this.#entry, edits, this.#current)
     if (this.#current) {
       const { snapshot, id } = this.#current
-      return { snapshot: await snapshot.update({ fileSystem, ensurePrograms: true }), id, removedExternal }
+      return { snapshot: await snapshot.update({ fileSystem, ensurePrograms: true }), id, ...state }
     }
 
     const project = await createProject(this.#api, this.#config, this.#entry, fileSystem)
-    return { ...project, removedExternal }
+    return { ...project, ...state }
   }
 
   async close(): Promise<void> {
