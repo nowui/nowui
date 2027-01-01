@@ -153,7 +153,7 @@ impl<A: Authority> Worker<A> {
         if !self.authority.allows(self.scope, request) {
             return Err(Error::Forbidden);
         }
-        Ok(())
+        self.check_stop(request)
     }
 
     pub(super) async fn read<T>(
