@@ -4,7 +4,7 @@ import { test } from "node:test"
 import { ApiGraph } from "../dist/index.js"
 
 const span = start => ({ file: "schema.ts", start, end: start + 1 })
-function graph(buildId, modelId, position, selected = [], table = modelId, columns = []) {
+function graph(buildId, modelId, position, selected = [], table = modelId, columns = [], constraints = {}) {
   const project = { id: "project", name: "project", version: "1", manifest: "package.json" }
   const field = (id, name, kind, column, site) => ({
     id, name, kind, column, span: site, references: null, nullable: false, default: null,
@@ -25,7 +25,7 @@ function graph(buildId, modelId, position, selected = [], table = modelId, colum
       fields: [
         field("key", "key", "primaryKey", "key", span(position)),
         ...columns.map((name, i) => ({
-          ...field(name, name, "text", name, span(50 + i)), nullable: true, maxLength: 32, default: "null",
+          ...field(name, name, "text", name, span(50 + i)), nullable: true, maxLength: 32, default: "null", ...constraints,
         })),
         ...["version", "createdAt", "updatedAt"].map((kind, i) =>
           field(modelId + "/" + kind, kind, kind, ["version", "created_at", "updated_at"][i], span(2))),
@@ -149,6 +149,26 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
     keys, versions: ["1", "9223372036854775807"], matchedIndexes: [1, 0] }
   const trace = (patch = {}, submit = execution, offset) =>
     current.traceMigration(previous, report, 0, offset, { diffBytes, execution: submit, batch: { ...batch, ...patch } })
+  const checkColumns = constraints => {
+    const old = graph(previousBuildId, "a", 3, [], "a", ["source"], constraints)
+    const next = graph(buildId, "a", 3, [], "a", ["source", "target"], constraints)
+    return next.traceMigration(old, report, 0, undefined, { diffBytes, execution, batch })
+  }
+  for (const maxLength of [1, 4096]) assert.equal(checkColumns({ maxLength }).batch.outcome, "committed")
+  for (const invalid of [{ kind: "integer", min: null, maxLength: null },
+    { nullable: false, default: null }, { maxLength: 4097 }]) {
+    assert.throws(() => checkColumns(invalid), /回填复制关系/)
+  }
+  for (const edit of [r => r.changes[0].aspect = "name", r => r.migration.proposals[0].kind = "rename"]) {
+    const other = structuredClone(report)
+    edit(other)
+    const bytes = Buffer.from(JSON.stringify(other))
+    const migrationDigest = createHash("sha256").update(bytes).digest("hex")
+    assert.throws(() => current.traceMigration(previous, other, 0, undefined, {
+      diffBytes: bytes, execution: { ...execution, ledger: { ...execution.ledger, migrationDigest } },
+      batch: { ...batch, migrationDigest },
+    }), /回填复制关系/)
+  }
   const answer = trace()
   assert.deepEqual(answer.batch.source.span, span(50))
   assert.deepEqual(answer.batch.target.span, span(51))

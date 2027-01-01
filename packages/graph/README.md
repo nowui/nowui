@@ -344,6 +344,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --r
 
 可选的 `evidence` 接收受信的编译器紧凑原件字节 `diffBytes` 和独立执行器输出 `execution`。优先传执行器的原始字节以核对重复键。传已解析对象时，宿主须先拒绝重复键。原件与查询的差异一致、原字节摘要及两版账本匹配且执行器确认提交时，`execution.outcome` 为 `committed`。此时 `verification.phase` 为 `in-transaction`，表示同一事务内变更后的复验，不证明提交后的持续保护或恢复能力。续页须保留同一份证据。
 
+可选的 `evidence.batch` 只核对一次回填。扩展发布须已确认提交，且执行器的 `copy` 指向同一模型的原列和新增列。只接受 `newInTarget` 对应的字段新增差异（`field`、`presence`）。两列均须为可空文本，长度上限相同且在 1 至 4096 之间。每批核对 1 至 100 个原键、旧版本和命中下标，只返回声明位置及批内状态。回滚时所有原项均未提交。单批记录不能证明全量完成或可恢复，列值为空也不能证明未处理。
+
 ## 普通源码与查询限额
 
 普通源码查询使用 `graph --facts facts.json --query '{"revision":"输入版本","roots":[{"id":"快照内声明标识"}]}'`。facts.json 取自 `Compiler.analyze` 的 facts，也支持上面的 span 起点。快照内标识不能跨版本使用。
