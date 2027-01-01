@@ -9,8 +9,61 @@ function check(value: unknown): asserts value {
   if (!value) throw new Error("请求来源与本端回调或同次消费位置不符")
 }
 
+export type MatchOrigin = (origin: Origin, call: SourceSpan) => boolean
+
+// 编译器已给出整段调用及转调顺序。调用起点是被调函数，具名回调的引用在属性末尾。
+// 仅随原文件索引收集这些位置，不按名字重找声明或将实参引用当作被调函数。
+export function requestTargets(requests: ClientFacts["requests"]) {
+  type Target = { span: SourceSpan; id: string }
+  type Slot = { original?: Target | null; current?: Target | null }
+  type Slots = { start: Map<number, Slot>; end: Map<number, Slot> }
+  const files = new Map<string, Slots>()
+  function watch(span: SourceSpan, edge: keyof Slots) {
+    const slots = files.get(span.file) ?? { start: new Map(), end: new Map() }
+    slots[edge].set(span[edge], {})
+    files.set(span.file, slots)
+  }
+  for (const request of requests ?? []) for (const origin of request.origins) {
+    watch(origin.span, "end")
+    for (const step of origin.via) watch(step, "start")
+  }
+  function capture(file: string) {
+    const slots = files.get(file)
+    if (!slots) return
+    const found = new Map<Slot, Target | null>()
+    function record(slot: Slot | undefined, span: SourceSpan, id: string) {
+      if (slot) found.set(slot, found.has(slot) ? null : { span, id })
+    }
+    return {
+      add(span: SourceSpan, id: string) {
+        record(slots.start.get(span.start), span, id)
+        record(slots.end.get(span.end), span, id)
+      },
+      publish() {
+        for (const group of [slots.start, slots.end]) for (const slot of group.values()) {
+          slot.current = found.get(slot) ?? null
+          if (slot.original === undefined) slot.original = slot.current
+        }
+      },
+    }
+  }
+  function unchanged(span: SourceSpan, edge: keyof Slots) {
+    const slot = files.get(span.file)?.[edge].get(span[edge])
+    const before = slot?.original, after = slot?.current
+    return !!before && !!after && before.id === after.id && before.span.start === after.span.start &&
+      before.span.end === after.span.end && (edge === "start" ? before.span.end < span.end : before.span.start >= span.start)
+  }
+  function matches({ span, via }: Origin, call: SourceSpan) {
+    // 只校验已给出的路径。若首跳在回调外，须另有该回调的原绑定。
+    const first = via[0] ?? call
+    const inline = span.file === first.file && span.start < first.start && first.end <= span.end
+    return (inline || unchanged(span, "end")) && via.every(step => unchanged(step, "start"))
+  }
+  return { capture, matches }
+}
+
 export function requestSites(client: ClientFacts, selected: ReadonlySet<string>, calls: ReadonlyMap<string, ConsumerCall>,
-  link: (key: string, binding: RequestBinding) => void) {
+  matches: MatchOrigin, link: (key: string, binding: RequestBinding) => void) {
   if (client.requests === undefined) return
   check(client.requests.length && client.requests.length === calls.size)
   const hooks = new Set(client.pages.flatMap(p => p.hooks.map(h => spanKey(h.span))))
@@ -41,6 +94,7 @@ export function requestSites(client: ClientFacts, selected: ReadonlySet<string>,
         check(selected.has(step.file))
         return Object.freeze(location(step))
       }))
+      if (!matches(raw, call.span)) continue
       const origin = Object.freeze({ kind, span, via })
       // 调用身份和参数位置只保留在 clientCall。路径顺序取自本次编译，不能靠区间嵌套还原。
       const binding = { kind: "clientRequest" as const, span: call.span, origin }
