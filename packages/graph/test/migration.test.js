@@ -140,7 +140,7 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
       proposals: [{ changeIndex: 0, kind: "newInTarget", before: null, after: { table: "a", column: "target" }, conflictingId: null }] } }
   const diffBytes = Buffer.from(JSON.stringify(report))
   const copy = { applicationId: "application", moduleId: "project", modelId: "a",
-    sourceFieldId: "source", targetFieldId: "target" }
+    sourceFieldId: "source", targetFieldId: "target", batchSize: 3 }
   const release = { releaseId: "new", buildId, targetDigest, migrationDigest: createHash("sha256").update(diffBytes).digest("hex") }
   const execution = { outcome: "committed", previousReleaseId: "old", transactionId: "10",
     verificationId: "after", checkedAt: "time", snapshot: "snapshot", copy,
@@ -185,6 +185,13 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
   assert.equal(trace({ versions: ["2", "3"] }, execution, answer.offset).reason, "stale-offset")
   assert.equal(current.traceMigration(previous, report, 0, undefined, { batch }).batch, "unknown")
   assert.throws(() => trace({}, { ...execution, copy: undefined }))
+  for (const batchSize of [undefined, 0, 1, 1.5, 101]) {
+    assert.throws(() => trace({ batchSize }, { ...execution, copy: { ...copy, batchSize } }))
+  }
+  assert.throws(() => trace({ batchSize: 2 }), /批量上限/)
+  assert.throws(() => trace({ outcome: "verified" }), /终态/)
+  assert.equal(trace({ batchSize: 1, keys: keys.slice(0, 1), versions: ["1"], matchedIndexes: [0] },
+    { ...execution, copy: { ...copy, batchSize: 1 } }).batch.items.length, 1)
   assert.throws(() => trace({ sourceFieldId: "target" }, { ...execution, copy: { ...copy, sourceFieldId: "target" } }))
   for (const patch of [{ releaseId: "other" }, { targetDigest: "other" }, { sourceFieldId: "key" },
     { matchedIndexes: [1] }, { matchedIndexes: [1, 1] }, { matchedIndexes: [0, 2] },
