@@ -69,7 +69,7 @@ test("重复键、旧版本及超出容量的页均不改变原窗口", () => {
   const list = rowWindow(2)
   assert(list.begin()([b]))
   const [before] = list.bindings()
-  for (const entries of [[a, a], [a, { ...b, revision: 1n }], [null], [{ ...b, revision: 2 }]]) {
+  for (const entries of [[a, a], [a, { ...b, revision: 1n }], [null], [{ key: "b" }], [{ ...b, revision: 2 }]]) {
     const accept = list.begin()
     assert(!accept(entries))
     assert(!accept([a]))
