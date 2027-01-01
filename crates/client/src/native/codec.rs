@@ -122,6 +122,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
             w.count(1)?;
             w.list(list)?;
         }
+        Body::IndexList(index) => {
+            w.count(1)?;
+            w.index_list(index)?;
+        }
         Body::State(state) => {
             w.count(1)?;
             w.state(state)?;
@@ -335,6 +339,11 @@ impl<'a> Reader<'a> {
                 let scratch = self.list(host, required, view)?;
                 stats.scratch_bytes = stats.scratch_bytes.max(scratch);
                 (None, 3)
+            }
+            list::INDEX_LIST if n == 1 && self.page == 0 && next.is_none() => {
+                let scratch = self.index_list(host, required, view)?;
+                stats.scratch_bytes = stats.scratch_bytes.max(scratch);
+                (None, 5)
             }
             state::STATE if n == 1 && next.is_none() && parameter.is_none() => {
                 let state = self.state(host, required)?;

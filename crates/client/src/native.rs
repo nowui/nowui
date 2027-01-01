@@ -52,6 +52,12 @@ pub struct Capabilities {
     pub icon: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub input: bool,
+    #[serde(
+        default,
+        rename = "indexList",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub index_list: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -64,6 +70,7 @@ pub struct Page {
 pub enum View<'a> {
     Texts(Vec<Label<'a>>),
     List(List<&'a str>),
+    IndexList(IndexList<&'a str>),
     Image(Box<Image<&'a str>>),
     Icon(Box<Icon<&'a str>>),
     State(State<Label<'a>>),
@@ -94,6 +101,7 @@ pub struct Label<'a> {
 pub enum Body {
     Texts(Vec<Text>),
     List(List<String>),
+    IndexList(IndexList<String>),
     Image(Box<Image>),
     Icon(Box<Icon>),
     State(State),
@@ -119,6 +127,22 @@ pub struct ListRow<S = String> {
     pub reference: u32,
     pub key: S,
     pub text: S,
+}
+
+/// 同一滚动区的固定分段。段值在本索引内唯一，标题可重复。
+#[derive(Debug)]
+pub struct IndexList<S = String> {
+    pub reference: u32,
+    pub sections: Vec<IndexSection<S>>,
+}
+
+/// 空段仍保留标题和直属列表。行键只在该列表内比较。
+#[derive(Debug)]
+pub struct IndexSection<S = String> {
+    pub reference: u32,
+    pub value: S,
+    pub label: S,
+    pub list: List<S>,
 }
 
 /// 单个页内状态的静态绑定。只描述一处读取和一次点击赋常量，不持有实例值。
