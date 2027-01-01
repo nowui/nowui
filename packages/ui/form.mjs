@@ -1,0 +1,118 @@
+// 一个已绑定的表单实例和提交目的使用一份草稿。换记录时关闭旧实例。
+// 宿主保管编辑资格、编辑器和命令回执，业务 onSubmit 只接收值快照。
+export function formDraft(initial, host) {
+  const fields = new Map()
+  for (const [name, value] of Object.entries(initial)) {
+    if (!name || name === "__proto__" || !["string", "boolean"].includes(typeof value)) {
+      throw new TypeError("表单初值须为具名文本或布尔值")
+    }
+    fields.set(name, { value, revision: Symbol() })
+  }
+  if (!fields.size) throw new TypeError("表单需要初值")
+
+  const lifetime = new AbortController()
+  // 宿主在撤权或换绑时同步中止原代，重新授权必须新建实例。
+  const signal = AbortSignal.any([host.signal, lifetime.signal])
+  let composition, pending
+  let revision = Symbol()
+
+  function clear() {
+    fields.clear()
+    composition = undefined
+  }
+  if (signal.aborted) clear()
+  else signal.addEventListener("abort", clear, { once: true })
+
+  function active() {
+    if (!signal.aborted && host.current() !== true) lifetime.abort()
+    return !signal.aborted
+  }
+
+  function change(name, value, notify) {
+    if (composition?.name === name) return false
+    const field = fields.get(name)
+    if (!field || typeof field.value !== typeof value) return false
+    if (field.value === value) return true
+    field.value = value
+    revision = Symbol()
+    field.revision = revision
+    if (notify) host.changed(name, value)
+    return true
+  }
+
+  // 临时文字留在原生编辑器。选词回车、取消和旧编辑器的迟到确认都不提交。
+  function compose(name) {
+    if (!active() || composition || typeof fields.get(name)?.value !== "string") return
+    const token = { name }
+    composition = token
+    revision = Symbol()
+    fields.get(name).revision = revision
+    return text => {
+      if (composition !== token || text !== undefined && typeof text !== "string") return false
+      composition = undefined
+      return text === undefined || active() && change(name, text, true)
+    }
+  }
+
+  // 异步校验或回填只对原字段及其依赖仍未改变的实例有效。
+  function watch(names) {
+    const expected = new Map()
+    for (const name of names) {
+      if (!fields.has(name)) throw new TypeError("未声明的校验依赖")
+      expected.set(name, fields.get(name).revision)
+    }
+    const issued = active() && expected.size > 0 && !expected.has(composition?.name)
+    function current() {
+      if (!issued || !active()) return false
+      for (const [name, version] of expected) {
+        if (fields.get(name).revision !== version) return false
+      }
+      return true
+    }
+    return Object.freeze({
+      current,
+      fill: (name, value) => expected.has(name) && current() && change(name, value, false)
+    })
+  }
+
+  async function submit() {
+    if (signal.aborted || pending || composition) return false
+    const attempt = Symbol()
+    const start = revision
+    pending = attempt
+    const valid = () => active() && !composition && revision === start
+    const stopped = Promise.withResolvers()
+    const stop = () => stopped.resolve(false)
+    signal.addEventListener("abort", stop, { once: true })
+    let dispatched = false
+    try {
+      if (!valid()) return false
+      const confirmed = await Promise.race([host.confirm(signal), stopped.promise])
+      if (confirmed !== true || !valid()) return false
+      const values = Object.freeze(Object.fromEntries(
+        Array.from(fields, ([name, field]) => [name, field.value])
+      ))
+      const accepted = await Promise.race([host.validate(values, signal), stopped.promise])
+      if (accepted !== true || !valid()) return false
+      // 先转交结算权。正常返回、抛错或确认丢失都不能自行释放已发命令。
+      dispatched = true
+      const delivery = host.dispatch(values, outcome => {
+        if (pending !== attempt || (outcome !== "notSent" && outcome !== "settled")) return false
+        pending = undefined
+        return true
+      })
+      // 关闭只结束本窗口的等待，原意图仍由宿主独立核对。
+      const returned = await Promise.race([Promise.resolve(delivery).then(() => true), stopped.promise])
+      return returned && valid()
+    } finally {
+      signal.removeEventListener("abort", stop)
+      if (!dispatched) pending = undefined
+    }
+  }
+
+  return Object.freeze({
+    edit: (name, value) => active() && change(name, value, true),
+    compose, watch, submit,
+    close: () => lifetime.abort()
+  })
+}
