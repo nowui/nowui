@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "node ../ui/build.mjs",
-    "test": "node --test ../ui/test.mjs refresh.test.mjs",
+    "test": "node --test ../ui/test.mjs refresh.test.mjs photo.test.mjs",
     "prepack": "pnpm run build"
   }
 }

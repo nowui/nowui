@@ -1,0 +1,115 @@
+import { taskSlot } from "../ui/tasks.mjs"
+
+// 原件和释放线程留在宿主。结束出借后仍须逐份归还，取消等待不能代替归还。
+function readers(reference, signal, authorized, release) {
+  let closed = false, count = 0
+  function current() {
+    return !closed && authorized(reference)
+  }
+  function close() {
+    if (closed) return
+    closed = true
+    signal.removeEventListener("abort", close)
+    if (!count) release(reference)
+  }
+  signal.addEventListener("abort", close, { once: true })
+
+  function borrow() {
+    if (!current()) return
+    let returned = false
+    count++
+    return Object.freeze({
+      current: () => !returned && current() ? reference : undefined,
+      release() {
+        if (returned) return false
+        returned = true
+        if (--count === 0 && closed) release(reference)
+        return true
+      }
+    })
+  }
+  return { current, borrow, close }
+}
+
+// 宿主登记后才申请设备权限。展示、回前台和取消请求的回执均不结算选择。
+// 每次交接独占一个冻结的空标识，宿主另核其来源、资源变体与解码预算。
+function request(ticket, host, adopt) {
+  const { signal, installation } = ticket
+  // 换代后迟到的引用仍交还原分配方。
+  const release = host.release.bind(host)
+  let valid = true, settled = false
+  function authorized(reference) {
+    try {
+      valid = valid && !signal.aborted && host.installation === installation &&
+        host.current(ticket, reference) === true && host.installation === installation && !signal.aborted
+    } catch {
+      valid = false
+    }
+    return valid
+  }
+  if (!authorized()) return false
+  const terminal = Promise.withResolvers()
+  const seen = new WeakSet()
+  function finish(reply, outcome, reference) {
+    const supplied = reference !== null && typeof reference === "object"
+    if (supplied) {
+      if (seen.has(reference)) return false
+      seen.add(reference)
+    }
+    if (reply !== ticket || settled || !["selected", "cancelled", "denied", "failed"].includes(outcome)) {
+      if (supplied) release(reference)
+      return false
+    }
+    settled = true
+    const selected = outcome === "selected" && supplied && Object.isFrozen(reference) &&
+      Object.getPrototypeOf(reference) === Object.prototype && !Reflect.ownKeys(reference).length &&
+      authorized(reference)
+    if (selected) adopt(readers(reference, signal, authorized, release))
+    else if (supplied) release(reference)
+    terminal.resolve(selected)
+    return true
+  }
+  try {
+    Promise.resolve(host.selectPhoto(ticket, finish)).catch(() => finish(ticket, "failed"))
+  } catch {
+    finish(ticket, "failed")
+  }
+  return terminal.promise
+}
+
+// 每个实际来源独立绑定。旧调用未归还前不重开系统选择器。
+export function photoPicker(installation, scope, host) {
+  if (!installation || !Object.isFrozen(installation) || installation.method !== "selectPhoto" ||
+      installation.target !== "app" || !Number.isSafeInteger(installation.version) || installation.version < 1 ||
+      !(scope?.record instanceof AbortSignal) || !(host?.signal instanceof AbortSignal) ||
+      typeof host.selectPhoto !== "function" || typeof host.current !== "function" ||
+      typeof host.release !== "function") return
+  const start = taskSlot(AbortSignal.any([scope.record, host.signal]))
+  let busy = false
+  return function selectPhoto(input, consume) {
+    if (!input || typeof consume !== "function" ||
+        Object.getOwnPropertyDescriptor(input, "source")?.value !== "library" ||
+        Reflect.ownKeys(input).length !== 1 || busy) return
+    busy = true
+    const task = start(async ({ wait, publish }) => {
+      let photo
+      try {
+        // 在等待恢复前接管引用，保证就绪与撤权相遇时仍有释放方。
+        const selected = await wait(signal => request(
+          Object.freeze({ scope, installation, signal, source: "library" }), host, value => { photo = value }
+        ))
+        if (selected && photo.current()) await consume(photo.borrow, {
+          wait: invoke => wait(signal => {
+            if (!photo.current()) throw new Error("选图资格已失效")
+            return invoke(signal)
+          }),
+          publish: effect => photo.current() && publish(effect)
+        })
+      } finally {
+        photo?.close()
+      }
+    })
+    task?.drained.then(() => { busy = false })
+    return task
+  }
+}
