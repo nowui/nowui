@@ -386,6 +386,16 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --r
 - 旧记录缺少状态时不补写。只有编号、报告未阻断且没有业务 SQL 时为 unconfirmed。状态与编号都缺失时为 verification-unrecorded。证据互相矛盾时返回 verification-conflict 或 admission-conflict，不从 HTTP 状态码推断。
 - 未提供目标、构建不符、列映射不符、报告冲突或缺失均返回缺口。不按时间邻近或相同表名补证。
 
+## 从迁移提议查两版声明
+
+在目标版本的 `ApiGraph` 上调用 `traceMigration(previous, diff, changeIndex, offset?, evidence?)`。传入前一版索引、编译器的完整差异报告和对应提议的 `changeIndex`。下标从零开始，只指向该报告的 `changes`。两版构建顺序必须与报告一致。续页沿用原报告和同一下标，传回 `nextOffset`。
+
+按永久身份分别核对两侧的实体类别、所属模块和模型、源码位置及物理表列。某侧未装配时保留缺口，不能据此断言已删除库表。受影响操作取自编译器给出的两版并集，每侧单独返回选用状态和声明位置。两侧均找不到的操作、重复提议及相互矛盾的位置会被拒绝。
+
+`referencedVerificationId` 只记录差异报告引用的核验编号。迁移提议和阻断原因不证明已获批准、事务已提交或存在可用恢复点。没有独立证据时，`verification`、`execution` 和 `recoveryPoint` 均为 `unknown`。
+
+可选的 `evidence` 接收受信的编译器紧凑原件字节 `diffBytes` 和独立执行器输出 `execution`。优先传执行器的原始字节以核对重复键。传已解析对象时，宿主须先拒绝重复键。原件与查询的差异一致、原字节摘要及两版账本匹配且执行器确认提交时，`execution.outcome` 为 `committed`。此时 `verification.phase` 为 `in-transaction`，表示同一事务内变更后的复验，不证明提交后的持续保护或恢复能力。续页须保留同一份证据。
+
 ## 普通源码与查询限额
 
 普通源码查询使用 `graph --facts facts.json --query '{"revision":"输入版本","roots":[{"id":"快照内声明标识"}]}'`。facts.json 取自 `Compiler.analyze` 的 facts，也支持上面的 span 起点。快照内标识不能跨版本使用。
