@@ -37,7 +37,25 @@ impl<'a> Pending<'a> {
         });
     }
 
-    pub fn check(self, trace: &mut Trace) -> Result<(Vec<u8>, usize)> {
+    pub fn check(mut self, trace: &mut Trace) -> Result<(Vec<u8>, usize)> {
+        self.checked(trace)
+    }
+
+    // 核实全部父子回读后，仅保留父项的原下标与实际返回键。
+    #[cfg(feature = "security-openssl")]
+    pub(super) fn created(mut self, trace: &mut Trace) -> Result<(Vec<u8>, Value)> {
+        if self.spec.order_by.is_some() {
+            return Err(Error::Plan);
+        }
+        let (response, count) = self.checked(trace)?;
+        let keys = self.rows[..count]
+            .iter()
+            .map(|r| serde_json::json!([r.index, r.key.to_string()]))
+            .collect();
+        Ok((response, Value::Array(keys)))
+    }
+
+    fn checked(&mut self, trace: &mut Trace) -> Result<(Vec<u8>, usize)> {
         let encoded = self.encode();
         trace.result_check = Some(if encoded.is_ok() {
             ResultCheck::Passed
@@ -47,7 +65,7 @@ impl<'a> Pending<'a> {
         encoded
     }
 
-    fn encode(mut self) -> Result<(Vec<u8>, usize)> {
+    fn encode(&mut self) -> Result<(Vec<u8>, usize)> {
         let spec = self.spec;
         if self.count > spec.max_items as usize {
             return Err(Error::Limit);

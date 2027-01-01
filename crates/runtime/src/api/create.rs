@@ -84,17 +84,8 @@ impl<'a> Target<'a> {
         Ok(())
     }
 
-    fn row(
-        &self,
-        grant: &Grant,
-        groups: &mut Groups,
-        index: usize,
-        key: Uuid,
-        generated: String,
-        Object(mut row): Object<'_>,
-    ) -> Result<()> {
-        let mut mask = Vec::new();
-        let mut values = vec![Value::String(generated)];
+    fn row(&self, Object(mut row): Object<'_>) -> Result<Row> {
+        let mut fields = Vec::new();
         for (i, source) in self.spec.values.iter().enumerate() {
             let Some(raw) = row.remove(&source.input) else {
                 if source.optional {
@@ -102,28 +93,15 @@ impl<'a> Target<'a> {
                 }
                 return Err(Error::Input);
             };
-            let column = self.columns[i];
-            allow(&grant.write, self.table, column)?;
-            mask.push(i);
-            values.push(input::request_value(
-                column,
-                raw,
-                source.input_constraint.as_deref(),
-            )?);
+            fields.push((
+                i,
+                input::request_value(self.columns[i], raw, source.input_constraint.as_deref())?,
+            ));
         }
         if !row.is_empty() {
             return Err(Error::Input);
         }
-        groups.entry(mask).or_default().push(Change {
-            index,
-            key,
-            version: 1,
-            values,
-        });
-        if groups.len() > MAX_GROUPS {
-            return Err(Error::Limit);
-        }
-        Ok(())
+        Ok(fields)
     }
 
     fn batch(&self, mask: Vec<usize>, rows: Vec<Change>) -> Result<Write> {
@@ -210,17 +188,25 @@ pub(super) fn validate(plan: &ApiPlan, c: &Create) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn prepare<'a>(
-    plan: &ApiPlan,
+// 先按合同解码，顺序和缺项一直保留到受理。不能把预分配的键或 SQL 分组纳入原意图。
+type Row = Vec<(usize, Value)>;
+pub(super) struct Draft<'a> {
+    spec: &'a Create,
+    parent: Target<'a>,
+    child: Target<'a>,
+    rows: Vec<(Row, Vec<Row>)>,
+    count: usize,
+}
+
+pub(super) fn draft<'a>(
+    plan: &'a ApiPlan,
     c: &'a Create,
-    grant: &Grant,
     rows: &[&str],
     trace: &mut Trace,
-) -> Result<Batch<'a>> {
+) -> Result<Draft<'a>> {
     let (parent, child) = targets(plan, c)?;
-    let mut parents = Vec::new();
-    let mut children = Vec::new();
     let mut paths: Vec<_> = (0..rows.len()).map(|i| vec![i]).collect();
+    let mut nested_rows = Vec::with_capacity(rows.len());
     for (i, raw) in rows.iter().enumerate() {
         let mut item = input::object(raw)?;
         let nested = item.0.remove(&c.child.items).ok_or(Error::Input)?;
@@ -228,16 +214,156 @@ pub(super) fn prepare<'a>(
         if paths.len() + items.len() > c.max_total_items as usize {
             return Err(Error::Limit);
         }
-        parents.push(item);
-        for (j, entry) in items.into_iter().enumerate() {
-            paths.push(vec![i, j]);
-            children.push((i, entry));
-        }
+        paths.extend((0..items.len()).map(|j| vec![i, j]));
+        nested_rows.push((item, items));
     }
     let count = paths.len();
     trace.input_count = Some(count);
     trace.input_paths = Some(paths);
+    let mut parsed = Vec::with_capacity(rows.len());
+    let mut masks = HashSet::new();
+    for (item, items) in nested_rows {
+        let p = parent.row(item)?;
+        let children = items
+            .into_iter()
+            .map(|entry| child.row(input::object(entry)?))
+            .collect::<Result<Vec<_>>>()?;
+        for (is_parent, row) in
+            std::iter::once((true, &p)).chain(children.iter().map(|r| (false, r)))
+        {
+            masks.insert((is_parent, row.iter().map(|x| x.0).collect::<Vec<_>>()));
+        }
+        if masks.len() > MAX_GROUPS {
+            return Err(Error::Limit);
+        }
+        parsed.push((p, children));
+    }
+    Ok(Draft {
+        spec: c,
+        parent,
+        child,
+        rows: parsed,
+        count,
+    })
+}
 
+fn change(groups: &mut Groups, index: usize, key: Uuid, generated: String, row: Row) {
+    let mut values = vec![Value::String(generated)];
+    let mut mask = Vec::new();
+    for (column, value) in row {
+        mask.push(column);
+        values.push(value);
+    }
+    groups.entry(mask).or_default().push(Change {
+        index,
+        key,
+        version: 1,
+        values,
+    });
+}
+
+impl<'a> Draft<'a> {
+    pub(super) fn allocate(self) -> Result<Batch<'a>> {
+        let ids: Vec<_> = (0..self.count).map(|_| Uuid::new_v4()).collect();
+        if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+            return Err(Error::Database);
+        }
+        let parent_count = self.rows.len();
+        let mut index = parent_count;
+        let mut parents = Groups::new();
+        let mut children = Groups::new();
+        for (i, (row, items)) in self.rows.into_iter().enumerate() {
+            let key = ids[i];
+            change(
+                &mut parents,
+                i,
+                key,
+                format!("{}{key}", self.spec.path.prefix),
+                row,
+            );
+            for item in items {
+                change(&mut children, index, ids[index], key.to_string(), item);
+                index += 1;
+            }
+        }
+        let mut batches = Vec::new();
+        for (target, groups) in [(self.parent, parents), (self.child, children)] {
+            for (mask, items) in groups {
+                batches.push(target.batch(mask, items)?);
+            }
+        }
+        Ok(Batch::new(
+            batches,
+            Some(Pending::new(&self.spec.result, ids, parent_count)),
+        ))
+    }
+
+    #[cfg(feature = "security-openssl")]
+    pub(super) fn digest(&self, build: &str, operation: &str) -> Result<String> {
+        fn fields<'b>(target: &'b Target<'_>, row: &'b Row) -> Vec<(&'b String, &'b Value)> {
+            row.iter()
+                .map(|(i, v)| (&target.columns[*i].id, v))
+                .collect()
+        }
+        let rows = self
+            .rows
+            .iter()
+            .map(|(p, children)| {
+                (
+                    fields(&self.parent, p),
+                    children
+                        .iter()
+                        .map(|r| fields(&self.child, r))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>();
+        nowui_ir::digest(&(
+            "create",
+            1,
+            build,
+            operation,
+            &self.parent.table.id,
+            &self.child.table.id,
+            rows,
+        ))
+        .map_err(|_| Error::Plan)
+    }
+
+    pub(super) fn uses(&self) -> Uses {
+        let columns = |target: &Target<'_>, row: &Row| {
+            row.iter()
+                .map(|(i, _)| target.columns[*i].id.clone())
+                .collect::<Vec<_>>()
+        };
+        Uses {
+            rows: self
+                .rows
+                .iter()
+                .map(|(p, items)| {
+                    (
+                        columns(&self.parent, p),
+                        items.iter().map(|r| columns(&self.child, r)).collect(),
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Uses {
+    rows: Vec<(Vec<String>, Vec<Vec<String>>)>,
+}
+
+pub(super) fn authorize(
+    plan: &ApiPlan,
+    c: &Create,
+    grant: &Grant,
+    uses: Option<&Uses>,
+) -> Result<()> {
+    let (parent, child) = targets(plan, c)?;
     for target in [&parent, &child] {
         if !grant.create.contains(&target.table.name) {
             return Err(Error::Forbidden);
@@ -247,39 +373,65 @@ pub(super) fn prepare<'a>(
     allow(&grant.read, parent.table, parent.key)?;
     allow(&grant.join, parent.table, parent.key)?;
     allow(&grant.join, child.table, child.generated)?;
+    let Some(uses) = uses else { return Ok(()) };
+    uses.check(&parent, &child, c, grant)
+}
 
-    // 每个原项仅分配一次。生成键冲突时在任何写入之前终止。
-    let ids: Vec<_> = (0..count).map(|_| Uuid::new_v4()).collect();
-    if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
-        return Err(Error::Database);
+impl Uses {
+    #[cfg(feature = "security-openssl")]
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
     }
-    let parent_count = parents.len();
-    let mut parent_groups = Groups::new();
-    let mut child_groups = Groups::new();
-    for (i, item) in parents.into_iter().enumerate() {
-        let key = ids[i];
-        let path = format!("{}{key}", c.path.prefix);
-        parent.row(grant, &mut parent_groups, i, key, path, item)?;
-    }
-    for (j, (i, raw)) in children.into_iter().enumerate() {
-        child.row(
-            grant,
-            &mut child_groups,
-            parent_count + j,
-            ids[parent_count + j],
-            ids[i].to_string(),
-            input::object(raw)?,
-        )?;
-    }
-    if parent_groups.len() + child_groups.len() > MAX_GROUPS {
-        return Err(Error::Limit);
-    }
-    let mut batches = Vec::new();
-    for (target, groups) in [(parent, parent_groups), (child, child_groups)] {
-        for (mask, items) in groups {
-            batches.push(target.batch(mask, items)?);
+
+    fn check(
+        &self,
+        parent: &Target<'_>,
+        child: &Target<'_>,
+        c: &Create,
+        grant: &Grant,
+    ) -> Result<()> {
+        let check = |target: &Target<'_>, cols: &[String]| -> Result<()> {
+            let mut used = cols.iter().peekable();
+            for (field, source) in target.columns.iter().zip(&target.spec.values) {
+                if used.next_if(|id| **id == field.id).is_some() {
+                    allow(&grant.write, target.table, field)?;
+                } else if !source.optional {
+                    return Err(Error::Protection);
+                }
+            }
+            if used.next().is_some() {
+                return Err(Error::Protection);
+            }
+            Ok(())
+        };
+        if !(c.parent.min_items..=c.parent.max_items).contains(&(self.rows.len() as u32)) {
+            return Err(Error::Protection);
         }
+        let mut count = self.rows.len();
+        for (p, children) in &self.rows {
+            count += children.len();
+            if count > c.max_total_items as usize
+                || !(c.child.min_items..=c.child.max_items).contains(&(children.len() as u32))
+            {
+                return Err(Error::Protection);
+            }
+            check(parent, p)?;
+            for child_row in children {
+                check(child, child_row)?;
+            }
+        }
+        Ok(())
     }
-    let result = Pending::new(&c.result, ids, parent_count);
-    Ok(Batch::new(batches, Some(result)))
+}
+
+pub(super) fn prepare<'a>(
+    plan: &'a ApiPlan,
+    c: &'a Create,
+    grant: &Grant,
+    rows: &[&str],
+    trace: &mut Trace,
+) -> Result<Batch<'a>> {
+    let draft = draft(plan, c, rows, trace)?;
+    authorize(plan, c, grant, Some(&draft.uses()))?;
+    draft.allocate()
 }

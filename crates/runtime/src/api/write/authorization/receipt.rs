@@ -1,11 +1,13 @@
-//! 首批只支持无输出、单次尝试的直接更新。历史范围由受信宿主独立批准，不能从计划推定。
+//! 无输出直接更新及返回父键的创建，各原键至多尝试一次。历史范围由受信宿主独立批准，不能从计划推定。
 mod archive;
+mod creation;
 use super::{
     Authority, BoundUpdate, Context, ControlledUpdate, Error, LocalSource, Principal, Result, Root,
     Trace, Verified, allow, controlled::Target, intent::Intent,
 };
 use crate::api::{Api, Database, Outcome, Report};
 pub use archive::ArchivedLookup;
+pub use creation::ReceiptCreate;
 use nowui_ir::{ApiPlan, quote_identifier as quote};
 use serde_json::{Value, json};
 use std::{
@@ -61,11 +63,10 @@ pub async fn initialize_with_evidence(
 ) -> Result<String> {
     if epoch.is_nil()
         || api.collection_version.is_some()
-        || !api
-            .plan
-            .operations
-            .iter()
-            .any(|op| matches!(&op.action,nowui_ir::Action::Command(c) if c.recovery.is_some()))
+        || !api.plan.operations.iter().any(|op| {
+            matches!(&op.action, nowui_ir::Action::Create(_))
+                || matches!(&op.action,nowui_ir::Action::Command(c) if c.recovery.is_some())
+        })
     {
         return Err(Error::Plan);
     }
@@ -99,6 +100,33 @@ fn locate(context: Context, key: Uuid) -> Result<Vec<Uuid>> {
         context.root.operation,
         key,
     ])
+}
+
+async fn lookup_row(
+    client: &mut Client,
+    history: &History,
+    action: &str,
+    original: &[Uuid],
+    build: &str,
+) -> Result<Value> {
+    let tx = client.build_transaction().read_only(true).start().await?;
+    let row: Value = tx
+        .query_one(
+            CALL,
+            &[
+                &history.epoch,
+                &action,
+                &original,
+                &None::<Uuid>,
+                &None::<Uuid>,
+                &Value::Null,
+                &build,
+            ],
+        )
+        .await?
+        .try_get(0)?;
+    tx.commit().await?;
+    Ok(row)
 }
 
 impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
@@ -196,28 +224,14 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
         let admission = host.api.authorize(bound.op, trace).await?;
         self.check_target()?;
         let mut conn = admission.acquire(&host.api.pool, trace).await?;
-        let tx = conn
-            .client()
-            .build_transaction()
-            .read_only(true)
-            .start()
-            .await?;
-        let row: Value = tx
-            .query_one(
-                CALL,
-                &[
-                    &self.history.epoch,
-                    &"lookup",
-                    &original,
-                    &None::<Uuid>,
-                    &None::<Uuid>,
-                    &Value::Null,
-                    &bound.build_id,
-                ],
-            )
-            .await?
-            .try_get(0)?;
-        tx.commit().await?;
+        let row = lookup_row(
+            conn.client(),
+            &self.history,
+            "lookup",
+            &original,
+            bound.build_id,
+        )
+        .await?;
         conn.release();
         admission.check(trace)?;
         let source = host.source.current(Some(generation)).await?;
@@ -447,8 +461,13 @@ impl Attempt {
         Ok(result)
     }
     pub(super) async fn accept(&self, client: &mut Client) -> Result<()> {
+        let action = if self.binding["kind"] == "create" {
+            "acceptCreate"
+        } else {
+            "accept"
+        };
         match self
-            .persist(client, "accept", None, &self.binding)
+            .persist(client, action, None, &self.binding)
             .await?
             .as_str()
         {
@@ -470,16 +489,19 @@ impl Attempt {
         Ok(())
     }
     pub(super) async fn commit(&self, tx: &Transaction<'_>) -> Result<()> {
+        self.finish(tx, "commit", &Value::Null).await
+    }
+    async fn finish(&self, tx: &Transaction<'_>, action: &str, body: &Value) -> Result<()> {
         let result: Value = tx
             .query_one(
                 CALL,
                 &[
                     &self.epoch,
-                    &"commit",
+                    &action,
                     &self.original,
                     &self.holder,
                     &self.attempt,
-                    &Value::Null,
+                    body,
                     &self.build_id,
                 ],
             )
