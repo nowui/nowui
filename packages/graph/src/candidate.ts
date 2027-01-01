@@ -289,6 +289,7 @@ export function candidateIndex(plan: Record<string, unknown>, raw: unknown, appl
     const entry = operations.get(id)
     const selection = approved.get(id)
     if (!selection || !entry || entry.origin.name !== contract.name) throw new Error("候选无法关联获准的根操作")
+    if (entry.origin.access) throw new Error("带访问例外的操作尚不支持客户端候选")
     if (entry.origin.kind === "totalQuery") throw new Error("无分组总计暂不支持客户端候选")
     if (entry.origin.kind === "collectionQuery") throw new Error("整组读取暂不支持客户端候选")
     if (entry.origin.kind === "collectionSave") throw new Error("整组保存暂不支持客户端候选")
