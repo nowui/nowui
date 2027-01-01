@@ -1,6 +1,7 @@
 //! 仅供可信 Rust 宿主使用。进程内临时密钥不适用于持久化数据或跨进程恢复。
 #![forbid(unsafe_code)]
 
+pub mod authentication;
 pub mod fields;
 mod keys;
 pub mod lookup;
