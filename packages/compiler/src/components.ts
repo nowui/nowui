@@ -28,6 +28,7 @@ export function checkLiteralLabel(value: ts.Node, message = "辅助名称须为�
     ts.isAssertionExpression(value) || ts.isNonNullExpression(value)) value = value.expression
   if (ts.isStringLiteralLikeNode(value) || ts.isJsxText(value)) {
     check(value.text.isWellFormed() && hasLabel(value.text), value, message)
+    return value
   }
 }
 

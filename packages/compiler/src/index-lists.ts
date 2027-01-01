@@ -4,7 +4,7 @@ import { checkLiteralLabel, directChildren, hasLabel, onlyChild, type Element } 
 import type { IndexListSite, SourceSpan } from "./facts.js"
 import { ungroup } from "./symbols.js"
 
-function sectionFields(section: ts.JsxElement) {
+export function sectionFields(section: ts.JsxElement) {
   const open = section.openingElement
   let value: ts.Expression | undefined
   let label: ts.Expression | undefined
@@ -26,8 +26,8 @@ function sectionFields(section: ts.JsxElement) {
   const id = ungroup(value)
   check(ts.isStringLiteralLikeNode(id) && id.text.isWellFormed() && hasLabel(id.text),
     id, "索引段 value 须为非空的固定字符串")
-  checkLiteralLabel(label, "索引段 label 须为有效的非空白文字")
-  return { id: id.text, valueSpan: location(value), labelSpan: location(label) }
+  const text = checkLiteralLabel(label, "索引段 label 须为有效的非空白文字")
+  return { id: id.text, text: text?.text, valueSpan: location(value), labelSpan: location(label) }
 }
 
 // 仅连接同一份 SDK 绑定判定中的节点。段值在一个 IndexList 内唯一，行键仍归直属 List。

@@ -141,6 +141,14 @@ fn render<'a>(
     palette_json: &[u8],
     binding: Option<Binding<'_>>,
 ) -> Result<Project, Error<'a>> {
+    if let Plan::AppNavigation { root, .. } = plan.plan()
+        && let Some(index) = &root.content.index_list
+    {
+        return Err(Error {
+            span: &index.tag_span,
+            reason: "当前目标尚不支持固定索引列表",
+        });
+    }
     let (origin, route, site, content, destination) = match (plan.plan(), target) {
         (
             Plan::WebDocument {

@@ -24,10 +24,13 @@ export function fields(item: ts.Expression) {
 }
 
 // 页身份、Page 和 List 各计一个节点，每项展开一个 Text。按解码后的原值逐项计量。
-function lowerRows(array: ts.ArrayLiteralExpression, site: ListSite, field: string) {
-  let bytes = 0
+export function lowerRows(array: ts.ArrayLiteralExpression, site: ListSite, field: string,
+  budget = { nodes: 3, bytes: 0 }) {
   check(array.elements.length, array, "只读列表需要非空的固定数组")
-  check(array.elements.length <= 509, array.elements[509] ?? array, "列表超过 509 行，页面节点总数超过 512")
+  const available = 512 - budget.nodes
+  check(array.elements.length <= available, array.elements[available] ?? array,
+    available === 509 ? "列表超过 509 行，页面节点总数超过 512" : "列表页面节点总数超过 512")
+  budget.nodes += array.elements.length
   return array.elements.map(item => {
     const columns = fields(item)
     check(columns.length === 2, item, "每项须直接声明行键和正文两列")
@@ -35,8 +38,8 @@ function lowerRows(array: ts.ArrayLiteralExpression, site: ListSite, field: stri
     const text = columns.find(c => c.name.text === field)
     check(key && text, item, "每项须包含本次行键和正文的原列")
     for (const { value } of columns) {
-      bytes += Buffer.byteLength(value.text)
-      check(bytes <= 49_152, value, "列表行键和正文合计超过 49152 个 UTF-8 字节")
+      budget.bytes += Buffer.byteLength(value.text)
+      check(budget.bytes <= 49_152, value, "列表行键和正文合计超过 49152 个 UTF-8 字节")
     }
     const keySpan = location(key.value)
     return { span: location(item), key: key.value.text, keyFieldSpan: location(key.name), keySpan,
@@ -44,12 +47,19 @@ function lowerRows(array: ts.ArrayLiteralExpression, site: ListSite, field: stri
   })
 }
 
+export function fixedAttributes(element: ts.JsxElement, names: string[], message: string) {
+  const remaining = new Set(names)
+  for (const attr of element.openingElement.attributes.properties) {
+    check(ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name) && remaining.delete(attr.name.text), attr, message)
+  }
+  check(!remaining.size, element.openingElement, message)
+}
+
 export async function rowRead(project: Project, root: ts.JsxElement, site: ListSite | TreeSite) {
   const list = only(root)
   check(ts.isJsxElement(list), list, "childrenKey" in site ? "请在 Page 中直接声明 Tree" : "请在 Page 中直接声明 List")
-  const attrs = list.openingElement.attributes.properties
-  if (!("childrenKey" in site)) check(attrs.length === 2, attrs[2] ?? list, "固定列表只支持集合和行键")
-  const { items, fn } = listInput(list)
+  if (!("childrenKey" in site)) fixedAttributes(list, ["items", "rowKey"], "固定列表只支持集合和行键")
+  const { items, fn, key } = listInput(list)
   const child = only(list)
   check(ts.isJsxExpression(child) && child.expression === fn && !fn.modifiers?.length && ts.isJsxElement(fn.body),
     child, "列表须由同步行函数直接返回文本")
@@ -63,7 +73,7 @@ export async function rowRead(project: Project, root: ts.JsxElement, site: ListS
   const textField = read.name.text
   check(textField !== site.rowKey && textField !== "__proto__" && site.rowKey !== "__proto__",
     read.name, "请使用独立的行键和正文列")
-  return { list, text, items, textField,
+  return { list, text, items, textField, key, column: read.name,
     access: { expressionSpan: location(read), receiverSpan: location(read.expression), fieldSpan: location(read.name) } }
 }
 

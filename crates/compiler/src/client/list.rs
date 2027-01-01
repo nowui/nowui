@@ -1,8 +1,8 @@
 //! 核对同一次固定集合、直接行参数和逐项原值。展示只读取正文。
-use super::{Input, inside, state::quoted};
+use super::{Input, has_label, inside, state::quoted};
 use nowui_ir::{
     SourceSpan,
-    client::{StaticList, TextReference},
+    client::{ListRow, StaticIndexList, StaticList, TextReference},
 };
 use std::collections::HashSet;
 
@@ -16,7 +16,69 @@ pub(super) fn separate(a: &SourceSpan, b: &SourceSpan) -> bool {
 
 impl Input {
     pub(super) fn valid_list(&self, list: &StaticList) -> bool {
-        self.valid_list_read(list) && valid_rows(list)
+        !list.rows.is_empty() && self.valid_list_read(list) && valid_rows(list, &mut 0)
+    }
+
+    pub(super) fn valid_index_list(&self, index: &StaticIndexList) -> bool {
+        let root = &self.page.root;
+        if index.sections.is_empty()
+            || !self.collection_tag(&root.span, &index.span, &index.tag_span, &index.import_span)
+            || index.span.start <= root.tag_span.end
+            || index.span.end >= root.span.end
+        {
+            return false;
+        }
+        let mut nodes = 3;
+        let mut bytes = 0;
+        let mut end = index.tag_span.end;
+        let mut values = HashSet::new();
+        let mut declarations = Vec::new();
+        for part in &index.sections {
+            let list = &part.list;
+            let (value, label) = (&part.value_span, &part.label_span);
+            nodes += 2 + list.rows.len();
+            bytes += part.value.len() + part.label.len();
+            if nodes > 512
+                || bytes > 49_152
+                || !has_label(&part.value)
+                || !values.insert(&part.value)
+                || !has_label(&part.label)
+                || !self.collection_tag(&index.span, &part.span, &part.tag_span, &part.import_span)
+                || part.span.start <= end
+                || part.span.end >= index.span.end
+                || !inside(&part.span, value)
+                || !inside(&part.span, label)
+                || !separate(value, label)
+                || part.tag_span.end >= value.start.min(label.start)
+                || !quoted(value, &part.value)
+                || !quoted(label, &part.label)
+                || !inside(&part.span, &list.span)
+                || list.span.end >= part.span.end
+                || list.span.start <= value.end.max(label.end)
+                || !self.valid_list_read(list)
+                || part.empty_type_span.is_some() != list.rows.is_empty()
+                || part.empty_type_span.as_ref().is_some_and(|ty| {
+                    !inside(&self.page.setup_span, ty)
+                        || list.source_span.end >= ty.start
+                        || ty.end >= list.array_span.start
+                        || !width(&list.array_span, "[]")
+                })
+                || !valid_rows(list, &mut bytes)
+            {
+                return false;
+            }
+            if list.source_span != list.array_span {
+                declarations.push(part);
+            }
+            end = part.span.end;
+        }
+        // 段可以重排或复用同一原数组，但不同声明的范围不可交叠。
+        declarations.sort_unstable_by_key(|part| part.list.source_span.start);
+        declarations.windows(2).all(|pair| {
+            let (a, b) = (pair[0], pair[1]);
+            a.list.array_span.end < b.list.source_span.start
+                || (a.empty_type_span == b.empty_type_span && same_array(&a.list, &b.list))
+        })
     }
 
     fn collection_tag(
@@ -133,9 +195,41 @@ pub(super) fn row_property(
         && span.end < row.end
 }
 
-fn valid_rows(list: &StaticList) -> bool {
+fn same_array(a: &StaticList, b: &StaticList) -> bool {
+    // 按原列位置比较，两个列表可用不同列作键。
+    a.source_span == b.source_span
+        && a.array_span == b.array_span
+        && a.rows.len() == b.rows.len()
+        && a.rows.iter().zip(&b.rows).all(|(first, second)| {
+            first.span == second.span && ordered(a, first) == ordered(b, second)
+        })
+}
+
+type Column<'a> = (&'a str, &'a SourceSpan, &'a SourceSpan, &'a str);
+
+fn ordered<'a>(list: &'a StaticList, row: &'a ListRow) -> [Column<'a>; 2] {
+    let key = (
+        list.row_key.as_str(),
+        &row.key_field_span,
+        &row.key_span,
+        row.key.as_str(),
+    );
+    let text = (
+        list.text_field.as_str(),
+        &row.text_field_span,
+        &row.text_span,
+        row.text.as_str(),
+    );
+    if key.1.start < text.1.start {
+        [key, text]
+    } else {
+        [text, key]
+    }
+}
+
+fn valid_rows(list: &StaticList, bytes: &mut usize) -> bool {
     // 页身份、Page、List 和每行一个 Text 共用一页的预算。
-    if !(1..=509).contains(&list.rows.len())
+    if list.rows.len() > 509
         || list.row_key == list.text_field
         || [&list.row_key, &list.text_field]
             .iter()
@@ -145,10 +239,9 @@ fn valid_rows(list: &StaticList) -> bool {
     }
     let mut seen = HashSet::new();
     let mut end = list.array_span.start;
-    let mut bytes = 0;
     for row in &list.rows {
-        bytes += row.key.len() + row.text.len();
-        if bytes > 49_152
+        *bytes += row.key.len() + row.text.len();
+        if *bytes > 49_152
             || row.key.is_empty()
             || !seen.insert(&row.key)
             || !inside(&list.array_span, &row.span)

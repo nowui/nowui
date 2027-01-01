@@ -138,7 +138,7 @@ export async function collectionSource(project: Project, items: ts.Expression, k
   check(row && !await checker.getIndexInfoOfType(row, IndexKind.String) &&
     !await checker.getIndexInfoOfType(row, IndexKind.Number), key, "不能从宽泛字典推导行键")
 
-  const fieldOf = async (name: ts.StringLiteral) => {
+  const fieldOf = async (name: ts.StringLiteral | ts.Identifier) => {
     const field = await checker.getPropertyOfType(row, name.text)
     const declaration = await field?.declarations[0]?.resolve()
     if (ts.isBindingElement(source.parent)) {
@@ -153,7 +153,7 @@ export async function collectionSource(project: Project, items: ts.Expression, k
       name, name === key ? "无法确认本集合行键的必填原字段" : "无法确认本集合列的必填原字段")
     return { declaration, value: await checker.getTypeOfSymbolAtLocation(field, source) }
   }
-  async function stringField(name: ts.StringLiteral) {
+  async function stringField(name: ts.StringLiteral | ts.Identifier) {
     const { declaration, value } = await fieldOf(name)
     check(!(value.flags & (TypeFlags.Any | TypeFlags.Never)) &&
       await checker.isTypeAssignableTo(value, await checker.getStringType()),
