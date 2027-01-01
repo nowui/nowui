@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import { check, location } from "./source.js"
-import { authentication } from "./authentication.js"
+import { authentication, callsAuthentication } from "./authentication.js"
 import { create } from "./create.js"
 import { readBack } from "./read-back.js"
 import { Statements } from "./group-syntax.js"
@@ -191,14 +191,20 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
     invocation, "请声明 execute 方法")
   if (isQuery) check(response && !recovery, invocation, "查询须声明 response 且不允许 recovery")
   const errors = config.get("errors")?.value
-  const declaration = { id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name) }
+  const root = { id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name) }
   const locks = config.get("locks")?.value
   const access = config.get("access")?.value
-  if (access) {
+  if (callsAuthentication(reader, execute.body)) {
+    check(access, invocation, "认证命令须显式声明公开入口")
     check(!isQuery && !locks && !recovery && !errors, locks ?? recovery ?? errors ?? access,
       "公开认证命令不支持业务锁、回执或自定义错误")
-    return { ...declaration, ...authentication(reader, access, request, response, execute, execute.body) }
+    return { ...root, ...authentication(reader, access, request, response, execute, execute.body) }
   }
+  if (access) {
+    check(ts.isStringLiteral(access) && (access.text === "public" || access.text === "authenticated"),
+      access, "访问例外须直接声明 authenticated 或 public，默认授权请省略 access")
+  }
+  const declaration = { ...root, access: access && { mode: access.text, span: location(access) } }
   if (locks) {
     check(!isQuery && request && ts.isIdentifier(request) && !response && !recovery,
       locks, "参数锁仅支持无回执、无结果的根删除或整组保存命令")

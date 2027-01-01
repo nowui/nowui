@@ -48,10 +48,31 @@ fn same_call(a: &ServiceCall, b: &ServiceCall) -> bool {
         }
 }
 
+// 按根声明的永久身份比较，不把源码移动或选用顺序变化当成访问要求改变。
+pub(super) fn access_changed(previous: &ApiPlan, next: &ApiPlan) -> bool {
+    fn exceptions(
+        plan: &ApiPlan,
+    ) -> std::collections::BTreeMap<(&str, &str), nowui_ir::AccessMode> {
+        plan.operations
+            .iter()
+            .filter_map(|op| {
+                Some((
+                    (op.module_id.as_str(), op.id.as_str()),
+                    op.access.as_ref()?.mode,
+                ))
+            })
+            .collect()
+    }
+    exceptions(previous) != exceptions(next)
+}
+
 /// 两份计划须先用 `read_plan` 核验。这里只检查装配，模型、操作语义与迁移权限须另核。
 pub fn check_migration_assembly(previous: &ApiPlan, next: &ApiPlan) -> Result<(), String> {
     if previous.requires_protection() || next.requires_protection() {
         return Err("受保护计划不得使用普通结构迁移或回退".into());
+    }
+    if access_changed(previous, next) {
+        return Err("根操作的访问要求已改变，须独立核准".into());
     }
     let a = &previous.assembly;
     let b = &next.assembly;

@@ -141,6 +141,7 @@ impl<A: Authority> BoundAuthentication<A> {
 
 fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
     plan.verify_build_id().map_err(|_| Error::Rejected)?;
+    plan.check_access().map_err(|_| Error::Rejected)?;
     plan.check_protection().map_err(|_| Error::Rejected)?;
     let assembly = &plan.assembly;
     let [source] = approval.sources.as_slice() else {
@@ -196,6 +197,15 @@ fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
     if plan.operations.len() != 3 || models.next().is_some() {
         return Err(Error::Rejected);
     }
+    for (member, op) in group.members.iter().zip(&plan.operations) {
+        if op.module_id != module_id
+            || member.id != op.id
+            || member.name != op.name
+            || member.declaration != op.span
+        {
+            return Err(Error::Rejected);
+        }
+    }
     for id in [roots.password, roots.send_code, roots.sms] {
         let operation = id.to_string();
         let op = plan
@@ -203,14 +213,6 @@ fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
             .iter()
             .find(|op| op.id == operation)
             .ok_or(Error::Rejected)?;
-        if op.module_id != module_id
-            || !group
-                .members
-                .iter()
-                .any(|m| m.id == op.id && m.name == op.name && m.declaration == op.span)
-        {
-            return Err(Error::Rejected);
-        }
         let Action::Authentication(auth) = &op.action else {
             return Err(Error::Rejected);
         };

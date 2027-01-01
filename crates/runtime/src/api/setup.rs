@@ -526,9 +526,10 @@ fn validate_system_fields(table: &Model) -> Result<()> {
 }
 
 pub fn validate(plan: &ApiPlan, collection: Option<&super::CollectionVersion>) -> Result<()> {
-    // 此入口只会生成普通物理列和投影。任何保护要求都必须在建表、建连前阻断。
+    // 此入口只有普通物理列和静态操作授权。不能在建表或建连后才发现缺少受信宿主。
     if plan.check_protection().is_err()
         || plan.requires_protection()
+        || plan.has_access_exceptions()
         || plan.assembly.invalid_group_span().is_some()
     {
         return Err(Error::Plan);

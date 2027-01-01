@@ -78,7 +78,12 @@ fn load(path: &OsString, private: bool) -> Result<Vec<u8>> {
 fn read_plan(raw: &[u8]) -> Result<ApiPlan> {
     let plan = nowui_compiler::read_plan(raw).map_err(|_| Error("计划未通过编译器重读核对"))?;
     if plan.requires_protection() {
-        return Err(Error("普通迁移不能处理含受保护列或脱敏投影的计划"));
+        return Err(Error("普通迁移不能处理受保护数据或认证命令"));
+    }
+    if plan.has_access_exceptions() {
+        return Err(Error(
+            "根操作访问例外须由受信宿主独立核准，不能随普通迁移生效",
+        ));
     }
     Ok(plan)
 }

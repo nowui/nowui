@@ -198,6 +198,7 @@ pub struct Operation {
     pub name: String,
     pub request: Option<String>,
     pub span: SourceSpan,
+    pub access: Option<nowui_ir::AccessException>,
     pub execute: SourceSpan,
     #[serde(default)]
     pub service_calls: Vec<nowui_ir::ServiceCall>,
