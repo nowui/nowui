@@ -2,6 +2,8 @@
 //! 一次安装绑定一个不可复用的范围。持久身份和修订均由宿主核准。
 mod install;
 mod lease;
+mod message;
+pub use message::{Delivery, Fact, MESSAGE_BYTES, MessageState, Resolution, Route};
 mod segment;
 pub use install::Layout;
 pub use lease::{Claim, Ticket};
@@ -61,6 +63,13 @@ pub enum Request<'a> {
     Cancel(Identity),
     Commit(&'a Ticket, &'a [Decision]),
     Inspect(Identity),
+    /// 与 Commit 同时核准，只为成功项派生固定路径。
+    Emit(Route, &'a Ticket, &'a [Decision]),
+    /// 须允许该安装路径、通道和持有者的整批领取。
+    ClaimMessages(Route, Claim),
+    ResolveMessage(Delivery, Resolution),
+    InspectMessage(Route, Fact),
+    RetryMessage(Route, Fact, i64, std::num::NonZeroU16),
     Define(&'a super::schedule::Plan),
     Dispatch(&'a super::schedule::Plan),
     ReadSchedule(&'a super::schedule::Plan),
@@ -80,6 +89,8 @@ pub struct Worker<A> {
     installation: String,
     authority: A,
     layout: Layout,
+    instance: Uuid,
+    consumer: Option<Uuid>,
     drain_until: OnceLock<tokio::time::Instant>,
 }
 
@@ -122,7 +133,7 @@ pub(super) fn registration_size(tasks: &[Task]) -> Result<usize> {
 }
 
 impl<A: Authority> Worker<A> {
-    /// 立即停收、停领且不再续租。只允许在原租约和排空期限内写回已领的工作。
+    /// 停收新任务、调度、消息领取、重投及核对，不再续租。只允许在原租约和排空期限内写回已领的工作。
     /// 宿主须停止分派，等在途调用结束后释放本实例。重复停止不能延长排空时间。
     pub fn stop(&self) {
         self.drain_until
@@ -131,7 +142,8 @@ impl<A: Authority> Worker<A> {
 
     fn check_stop(&self, request: Request<'_>) -> Result<()> {
         if let Some(end) = self.drain_until.get()
-            && (!matches!(request, Request::Commit(..)) || tokio::time::Instant::now() >= *end)
+            && (!matches!(request, Request::Commit(..) | Request::ResolveMessage(..))
+                || tokio::time::Instant::now() >= *end)
         {
             return Err(Error::Busy);
         }
@@ -151,6 +163,16 @@ impl<A: Authority> Worker<A> {
             return Err(Error::Protection);
         }
         if !self.authority.allows(self.scope, request) {
+            return Err(Error::Forbidden);
+        }
+        if let Request::Commit(ticket, results) = request
+            && results.iter().any(|r| r.rejection.is_none())
+            && self.layout.routes().iter().any(|&route| {
+                !self
+                    .authority
+                    .allows(self.scope, Request::Emit(route, ticket, results))
+            })
+        {
             return Err(Error::Forbidden);
         }
         self.check_stop(request)
