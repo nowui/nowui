@@ -1,8 +1,10 @@
 //! 保护要求是静态声明。通过形状核对不代表已取得存储、读取或展示权限。
 mod authentication;
+mod page;
 pub use authentication::{
     Access, Authentication, AuthenticationField, AuthenticationIntent, AuthenticationSite,
 };
+pub use page::DirectPage;
 
 use super::service_lock::source as module_source;
 use super::{
@@ -418,6 +420,11 @@ impl ApiPlan {
     }
 
     pub fn check_protection(&self) -> Result<(), (&SourceSpan, &'static str)> {
+        self.checked_page_group().map(|_| ())
+    }
+
+    // 同一次核对保留与认证集合共存的普通分页集合，不能从任一分页操作反推。
+    fn checked_page_group(&self) -> Result<Option<&crate::OperationGroup>, Error<'_>> {
         if !self.requires_protection() {
             // 即使两个标记都被删去，调用内部的列也不能充当直接投影末端。
             for op in &self.operations {
@@ -443,7 +450,7 @@ impl ApiPlan {
                     _ => {}
                 }
             }
-            return Ok(());
+            return Ok(None);
         }
         let mixed =
             self.operations
@@ -452,9 +459,11 @@ impl ApiPlan {
                 && self.operations.iter().any(
                     |op| matches!(&op.action, Action::Query(q) if q.protected_inputs.is_empty()),
                 );
-        if mixed {
-            self.authentication_groups()?;
-        }
+        let pages = if mixed {
+            self.authentication_groups()?.1
+        } else {
+            None
+        };
         let mut sites = Vec::new();
         for model in &self.models {
             let module = self
@@ -507,7 +516,7 @@ impl ApiPlan {
                 Action::Query(q) => {
                     let model = resolve(&q.model)?;
                     check_filters(op, q, model, module, &mut sites)?;
-                    if !mixed && q.protected_inputs.is_empty() {
+                    if pages.is_none() && q.protected_inputs.is_empty() {
                         return Err((&op.execute, "受保护分页须声明受保护原列的精确筛选"));
                     }
                     (model, &q.projection, &q.order_by)
@@ -533,6 +542,7 @@ impl ApiPlan {
             }
             sites.push(response_site(module, projection, &op.span)?);
         }
-        check_sites(sites)
+        check_sites(sites)?;
+        Ok(pages)
     }
 }
