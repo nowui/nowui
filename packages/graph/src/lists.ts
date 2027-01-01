@@ -13,8 +13,8 @@ export type CollectionBinding =
   | { kind: "clientTable"; table: Table }
   | { kind: "clientTableColumn"; table: Table; column: TableSite["columns"][number] }
 
-// 同一读取可能指向第二个根项或显式类型。只留本图当前修订的回调引用，不按首项猜声明。
-export const treeReferences = new WeakMap<SourceGraph, ReadonlyMap<string, string | null>>()
+// 树和空索引段的读取可能绑定到显式类型。只保留当前修订内的原引用，不按首项猜声明。
+export const collectionReferences = new WeakMap<SourceGraph, ReadonlyMap<string, string | null>>()
 
 function check(ok: unknown): asserts ok {
   if (!ok) throw new Error("列表、树或表格与本端集合、原字段或本次使用位置不符")

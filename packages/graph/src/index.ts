@@ -1,5 +1,5 @@
 import { clientSites, type ClientBinding } from "./client.js"
-import { treeReferences } from "./lists.js"
+import { collectionReferences } from "./lists.js"
 import { requestTargets } from "./requests.js"
 import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
 import { count, text } from "./evidence.js"
@@ -148,13 +148,13 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts) {
     reports.set(report.file, report)
     inputs.set(report.file, [])
   }
-  // 只有单棵固定树可以交付。更正引用时仍要核原读点，只保留回调内唯一的目标标识。
-  const trees = facts.client?.trees
-  const callback = trees?.length === 1 ? trees[0]!.callbackSpan : undefined
-  const reads = callback && new Map<string, string | null>()
+  // 固定树或单个索引独占一页。更正引用后仍要核对原读取的唯一目标。
+  const { trees, indexLists } = facts.client ?? {}
+  const scope = trees?.length === 1 ? trees[0]!.callbackSpan : indexLists?.length === 1 ? indexLists[0]!.span : undefined
+  const reads = scope && new Map<string, string | null>()
   for (const ref of facts.references) {
     const file = text(ref.span.file)
-    if (reads && callback.file === file && callback.start <= ref.span.start && ref.span.end <= callback.end) {
+    if (reads && scope.file === file && scope.start <= ref.span.start && ref.span.end <= scope.end) {
       const key = spanKey(ref.span)
       reads.set(key, reads.has(key) ? null : ref.target)
     }
@@ -203,8 +203,8 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts) {
     return { sites, coverage }
   }
   const client = linkClient()
-  if (reads) treeReferences.set(graph, reads)
-  else treeReferences.delete(graph)
+  if (reads) collectionReferences.set(graph, reads)
+  else collectionReferences.delete(graph)
   return { revision, byId, declarations, files, pending, triggers, linkClient, client }
 }
 
