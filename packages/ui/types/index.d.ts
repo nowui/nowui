@@ -47,3 +47,26 @@ export declare function Button(props: {
   /** 每次语义激活只调用一次，不传平台事件。 */
   onClick?: () => void
 }): Element
+
+// 键和参数由同一语言目录派生，业务只使用生成的 messages 成员。
+type Count = Readonly<{ count: number }>
+declare class LocalMessage<K, P> {
+  private readonly key: K
+  private readonly parameters: P
+}
+export type Message<K extends string, P extends void | Count> = LocalMessage<K, P>
+
+export declare function t<K extends string>(key: Message<K, void>): string
+export declare function t<K extends string, A extends Count>(
+  key: Message<K, Count>,
+  params: A & Record<Exclude<keyof A, keyof Count>, never>
+): string
+
+type Sequence = { children: Element | readonly Element[] }
+type Single = { children: Element }
+export declare function PageSection(props: Sequence): Element
+export declare function Row(props: Sequence): Element
+export declare function Column(props: Sequence): Element
+export declare function Expanded(props: Single): Element
+export declare function ScrollView(props: Single): Element
+export declare function Divider(props: { children?: never }): Element
