@@ -49,11 +49,15 @@ async function readInput(tsconfig: string, file: string) {
 
   if (clientEntry(project, root, entry)) {
     const checked = await checkClient(project, root, entry)
-    if (checked.client) return await report("configuration", [{
-      code: "NUI9002", severity: "error", span: null,
-      message: "客户端源码检查已通过，当前命令尚不支持生成该端产物。",
-      suggestion: "可在编写会话中查看客户端来源。当前命令仅生成 API 计划。",
-    }], root)
+    if (checked.client) {
+      const changed = await checked.verify()
+      if (changed) return await report("source", [changed], root, project.program)
+      return await report("configuration", [{
+        code: "NUI9002", severity: "error", span: null,
+        message: "客户端源码检查已通过，当前命令尚不支持生成该端产物。",
+        suggestion: "可在编写会话中查看客户端来源。当前命令仅生成 API 计划。",
+      }], root)
+    }
     const kind = checked.diagnostics[0].code === "NUI9002" ? "configuration" : "source"
     return await report(kind, checked.diagnostics, root, project.program)
   }

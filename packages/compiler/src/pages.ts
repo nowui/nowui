@@ -82,7 +82,8 @@ async function checkPage(project: Project, call: ts.CallExpression) {
   return { declaration, route }
 }
 
-export async function checkPages(project: Project, sdk: string, files: Iterable<ts.SourceFile>) {
+export async function checkClientCalls(project: Project, sdk: string, files: Iterable<ts.SourceFile>) {
+  const translations: ts.CallExpression[] = []
   const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
   const paths = new Map<string, ts.StringLiteral>()
   for (const source of files) {
@@ -91,15 +92,20 @@ export async function checkPages(project: Project, sdk: string, files: Iterable<
         !ts.isExportSpecifier(node.parent) && !ts.isTypeNode(node.parent))
       if (!uses.length) continue
       const symbols = await project.checker.getSymbolAtLocation(uses)
-      for (const [index, symbol] of symbols.entries()) {
+      for (const [index, node] of uses.entries()) {
+        const symbol = ts.isShorthandPropertyAssignment(node.parent)
+          ? await project.checker.getShorthandAssignmentValueSymbol(node.parent) : symbols[index]
         if (!symbol) continue
         const target = symbol.flags & SymbolFlags.Alias ? await project.checker.getAliasedSymbol(symbol) : symbol
-        if (target.name !== "page") continue
+        if (target.name !== "page" && target.name !== "t") continue
         const factory = await target.valueDeclaration?.resolve()
         if (!factory || !ts.isFunctionDeclaration(factory) || factory.getSourceFile().fileName !== sdk) continue
-        const node = uses[index]!
         const call = node.parent
-        check(ts.isCallExpression(call) && call.expression === node, node, "请具名导入并直接调用 page")
+        check(ts.isCallExpression(call) && call.expression === node, node, "请具名导入并直接调用 " + target.name)
+        if (target.name === "t") {
+          translations.push(call)
+          continue
+        }
         const { declaration, route } = await checkPage(project, call)
         if (!route) continue
         const previous = paths.get(route.path.text)
@@ -110,5 +116,5 @@ export async function checkPages(project: Project, sdk: string, files: Iterable<
       }
     }
   }
-  return pages
+  return { pages, translations }
 }
