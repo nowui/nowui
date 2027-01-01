@@ -271,6 +271,30 @@ test("记录缺失、版本错配、次数不符和同一追踪号冲突都不�
   assert.equal(execution(target, "build", traces.get("attempt")).reason, "conflicting-trace")
 })
 
+test("更新和删除早拒时保留超限项数，零项或缺少计数不能证明请求里没有原项", () => {
+  for (const kind of ["command", "delete"]) {
+    const operation = { origin: { id: "op", kind }, batch: { minItems: 1, maxItems: 100 }, uses: [] }
+    const trace = {
+      buildId: "build", operationId: "op", traceId: "t", outcome: "rejected", verificationStatus: "notReached",
+      sqlCount: 0, driverCallCount: 0, protectionCheckCount: 0, statements: [],
+    }
+    const read = changes => execution(operation, "build", { ...trace, ...changes }, [100])
+    const oversized = read({ inputCount: 101 })
+    assert.equal(oversized.inputCount, 101)
+    assert.deepEqual(oversized.item, { kind: "not-executed", inputIndex: 100 })
+    const zero = read({ inputCount: 0 })
+    assert.equal(zero.inputCount, 0)
+    assert.equal(zero.inputCountScope, "processed")
+    assert.equal(zero.item.reason, "input-count-unrecorded")
+    const missing = read({})
+    assert.equal(missing.inputCount, null)
+    assert.equal(missing.outcome, "rejected")
+    assert.equal(missing.sqlCount, 0)
+    assert.equal(missing.item.reason, "input-count-unrecorded")
+    assert.equal(read({ outcome: "committed" }).reason, "input-count-unrecorded")
+  }
+})
+
 test("参数槽、数组元素、返回行和交付量各用各的记录，未观测时不补零", () => {
   const incomplete = execution(target, "build", rollback)
   assert.equal(incomplete.driverCallCount, null)

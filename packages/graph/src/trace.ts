@@ -193,7 +193,6 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (trace.kind === "explain" || trace.sampleId !== undefined ||
     trace.buildId !== buildId || trace.operationId !== target.origin.id) return gap("trace-mismatch")
   const outcome = text(trace.outcome)
-  const inputCount = count(trace.inputCount)
   const sqlCount = count(trace.sqlCount)
   const statements = list(trace.statements)
   if (statements.length !== sqlCount) return gap("sql-count-mismatch")
@@ -232,6 +231,24 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const outcomes = query ? ["read", "rejected", "failed"] : ["committed", "rolledBack", "unknown", "rejected", "failed"]
   if (!outcomes.includes(outcome)) return gap("outcome-mismatch")
   if (outcome === "rejected" && sqlCount !== 0) return gap("unexpected-sql")
+  const summary = {
+    kind: "execution" as const, traceId: text(trace.traceId), outcome, ...check,
+    ...(protectionFailure && { protectionFailure }), driverCallCount, protectionCheckCount, groupCount,
+    resultCount, responseBytes, sqlCount, sqlScope: "top-level-business-statements" as const,
+  }
+  // 直接更新和删除读完整个数组后才有项数。入口拒绝与空数组都可能记录零项，
+  // 没有进入准入的记录无法据此判断请求里是否有某个原项。
+  const direct = target.origin.kind === "command" || target.origin.kind === "delete"
+  if (direct && trace.inputCount === undefined) {
+    if (outcome !== "rejected" || driverCallCount || protectionCheckCount || groupCount !== null ||
+      resultCount !== null || trace.resultCheck !== undefined || trace.inputPaths !== undefined ||
+      trace.branchIndex !== undefined || trace.invalidInputIndex !== undefined) return gap("input-count-unrecorded")
+    return { ...summary, inputCount: null, statements: [],
+      ...(inputPath && { item: gap("input-count-unrecorded") }) }
+  }
+  const inputCount = count(trace.inputCount)
+  const processedOnly = direct && !inputCount && outcome === "rejected" &&
+    (!check.verificationStatus || check.verificationStatus === "notReached")
   if ("save" in target) {
     if (trace.inputPaths !== undefined || trace.branchIndex !== undefined || trace.invalidInputIndex !== undefined) {
       return gap("unexpected-input-paths")
@@ -250,11 +267,9 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     if ("kind" in saved) return saved
     const item = inputPath && writeItem(inputPath, inputCount, undefined, saved.stages, outcome, target.uses)
     return {
-      kind: "execution" as const, traceId: text(trace.traceId), outcome, inputCount,
-      ...check, ...(protectionFailure && { protectionFailure }), driverCallCount, protectionCheckCount, groupCount,
-      resultCount, responseBytes, ...evidence, ...(item && { item }),
+      ...summary, inputCount, ...evidence, ...(item && { item }),
       ...(saved.failure && { declaredError: saved.declaredError, failure: saved.failure }),
-      sqlCount, sqlScope: "top-level-business-statements", statements: saved.stages,
+      statements: saved.stages,
     }
   }
   if (statements.some(value => {
@@ -431,7 +446,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const evidence = query ? undefined : commandEvidence(trace.resultCheck, outcome, expected, matches,
     { resultCount, responseBytes, protectionCheckCount })
   if (typeof evidence === "string") return gap(evidence)
-  const item = inputPath && (target.variant && !branch ? gap("branch-unrecorded")
+  const item = inputPath && (processedOnly ? gap("input-count-unrecorded")
+    : target.variant && !branch ? gap("branch-unrecorded")
     : create && !originals ? gap("input-paths-unrecorded")
     : writeItem(inputPath, inputCount, originals, linked, outcome, target.uses, preRead, locked))
   // 更新按真实主键排序，脱敏记录没有键值，不能由输入或语句顺序推算结果行号。
@@ -439,16 +455,13 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     evidence?.resultCheck === "passed" && evidence.resultDelivery === "responseRecorded"
     ? { name: target.result.name, index: create ? item.inputIndex : null } : undefined
   return {
-    kind: "execution" as const, traceId: text(trace.traceId), outcome, inputCount,
-    ...check, ...(protectionFailure && { protectionFailure }), driverCallCount, protectionCheckCount, groupCount,
-    resultCount, responseBytes, ...evidence,
+    ...summary, inputCount, ...(processedOnly && { inputCountScope: "processed" as const }), ...evidence,
     ...(declaredError !== undefined && { declaredError }),
     ...(target.variant && { branchIndex: branch?.index ?? null }),
     ...(target.variant && branch && invalidInputIndex !== undefined && {
       invalidInputIndex, invalidInputPath: `${target.variant.source}.${branch.batch.items}[${invalidInputIndex}]`,
     }),
     ...(originals && { inputPaths: originals }), ...(item && { item: row ? { ...item, result: row } : item }),
-    sqlCount, sqlScope: "top-level-business-statements",
     statements: locked ? [...locked.stages, ...linked]
       : preRead ? [{ ...preRead.statement, ...preReadConditions }, ...linked] : linked,
   }
