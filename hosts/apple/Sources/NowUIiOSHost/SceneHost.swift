@@ -17,6 +17,7 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     private var generation = NSObject()
     private var busy = false
     private var content: UIScrollView?
+    private weak var input: InputRoot?
 
     public init?(window: UIWindow, root: UIViewController,
                  installation: @escaping @MainActor () -> TextInstallation?,
@@ -39,28 +40,53 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     }
 
     public func mountTexts(manifest: [UInt8], page: [UInt8]) throws {
-        guard !busy, picker == nil, let controller = root, let view = controller.viewIfLoaded
+        _ = try mount { approved, current in
+            let labels = try TextReader.read(manifest, page, approved, current)
+            let stack = UIStackView()
+            for item in labels {
+                let label = UILabel()
+                label.text = item.value
+                label.numberOfLines = 0
+                label.accessibilityIdentifier = String(item.reference)
+                stack.addArrangedSubview(label)
+            }
+            return stack
+        }
+    }
+
+    /// 已有输入或正在编辑时不换页。明确结束展示或撤权时同步调用本次停止动作。
+    public func mountInput(manifest: [UInt8], page: [UInt8]) throws -> @MainActor () -> Void {
+        let editor = try mount { approved, _ in
+            InputRoot.make(try SceneInput(manifest, page, approved))
+        }
+        return { [weak self, weak editor] in
+            guard let self, let editor, input === editor else { return }
+            unmount()
+        }
+    }
+
+    private func mount<Body: UIStackView>(
+        _ make: (TextInstallation, @MainActor () -> TextInstallation?) throws -> Body
+    ) throws -> Body {
+        guard !busy, picker == nil, input?.canReplace != false,
+              let controller = root, let view = controller.viewIfLoaded
         else { throw TextFailure.unavailable }
         busy = true
         defer { busy = false }
         let stamp = generation
+        let previous = content
         func current() -> TextInstallation? {
             let record = installation()
-            return active(stamp, controller) && controller.viewIfLoaded === view ? record : nil
+            guard active(stamp, controller), controller.viewIfLoaded === view,
+                  content === previous, input?.canReplace != false else { return nil }
+            return record
         }
         guard let approved = current() else { throw TextFailure.unavailable }
-        let labels = try TextReader.read(manifest, page, approved, current)
-        let stack = UIStackView()
+        let stack = try make(approved, current)
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false
-        for item in labels {
-            let label = UILabel()
-            label.text = item.value
-            label.numberOfLines = 0
-            label.accessibilityIdentifier = String(item.reference)
-            stack.addArrangedSubview(label)
-        }
         let scroll = UIScrollView()
+        scroll.isHidden = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
         let area = scroll.contentLayoutGuide
@@ -74,7 +100,7 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         guard current() == approved else { throw TextFailure.unavailable }
         let safe = view.safeAreaLayoutGuide
         view.addSubview(scroll)
-        guard active(stamp, controller), scroll.superview === view, controller.viewIfLoaded === view else {
+        guard active(stamp, controller), controller.viewIfLoaded === view, scroll.superview === view else {
             scroll.removeFromSuperview()
             throw TextFailure.unavailable
         }
@@ -84,9 +110,40 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
             scroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
         ])
-        let previous = content
+        guard current() == approved, scroll.superview === view, stack.superview === scroll else {
+            scroll.removeFromSuperview()
+            throw TextFailure.unavailable
+        }
+        let attached: @MainActor () -> Bool = { [weak self, weak controller, weak view, weak scroll, weak stack] in
+            guard let self, let controller, let view, let scroll, let stack,
+                  installation() == approved, active(stamp, controller), controller.viewIfLoaded === view,
+                  content === scroll, !view.isHidden, scroll.superview === view, stack.superview === scroll,
+                  stack.window === window else { return false }
+            return true
+        }
         content = scroll
+        input = stack as? InputRoot
         previous?.removeFromSuperview()
+        guard attached() else {
+            if content === scroll { unmount() }
+            throw TextFailure.unavailable
+        }
+        scroll.isHidden = false
+        guard attached(), !scroll.isHidden, !stack.isHidden else {
+            if content === scroll { unmount() }
+            throw TextFailure.unavailable
+        }
+        input?.start(attached)
+        return stack
+    }
+
+    private func unmount() {
+        let old = content
+        let editor = input
+        content = nil
+        input = nil
+        editor?.stop()
+        old?.removeFromSuperview()
     }
 
     private let selection = Selection<NSItemProvider>()
@@ -182,8 +239,7 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     public func invalidate() {
         generation = NSObject()
         if let ticket = selection.pending { cancelPhoto(ticket) }
-        content?.removeFromSuperview()
-        content = nil
+        unmount()
     }
 
     public func disconnect(_ closing: UIWindowScene) {
@@ -195,8 +251,7 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         clearPicker()
         selection.close()
         owned?.dismiss(animated: false)
-        content?.removeFromSuperview()
-        content = nil
+        unmount()
     }
 }
 #endif
