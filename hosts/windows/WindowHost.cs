@@ -179,8 +179,7 @@ public sealed partial class WindowHost : IDisposable
         }
         catch (Exception error)
         {
-            gate.Resolve(request);
-            CloseError = error;
+            if (gate.Resolve(request)) CloseError = error;
         }
     }
 
