@@ -12,6 +12,7 @@ import { checkClientCalls, importsValues, original } from "./pages.js"
 import { checkResources, type ImageInput } from "./resources.js"
 import { checkEvaluation } from "./evaluation.js"
 import { checkEvents, checkStates } from "./state.js"
+import { checkTimeArguments } from "./time.js"
 import { checkLists } from "./lists.js"
 import { checkIndexLists } from "./index-lists.js"
 import { checkTables } from "./tables.js"
@@ -235,6 +236,8 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const installation: ClientInstallation | undefined = apiImport
     ? { api, target, projectId: application.id, requests: requestCalls } : undefined
   const sources = installation && await readFacts(root, project, revision, [], files, installation)
+  if (bindings.timeArguments.length && installation?.declaration)
+    await checkTimeArguments(project, installation.declaration, bindings.timeArguments)
   let requests: readonly RequestSite[] = []
   if (calls.size || requestCalls.size || setters.size) {
     const rows: ts.Node[] = []

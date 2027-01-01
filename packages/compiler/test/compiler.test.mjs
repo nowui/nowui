@@ -17,6 +17,7 @@ import { lowerIndexList } from "../dist/lower-index-list.js"
 import { lowerTable } from "../dist/lower-table.js"
 import { lowerTree } from "../dist/lower-tree.js"
 import { checkTables } from "../dist/tables.js"
+import { checkTimeArguments } from "../dist/time.js"
 import { checkTrees } from "../dist/trees.js"
 import { createProject, projectPaths } from "../dist/project.js"
 
@@ -342,6 +343,58 @@ test("固定树按所选数组定位直接父项，跨层判重并拒绝改写�
   assert.notDeepEqual(nodes[0].textSpan, nodes[1].textSpan)
   assert.equal(source.slice(access.expressionSpan.start, access.expressionSpan.end), "r.name")
   assert.ok(!JSON.stringify(nodes).includes("hidden"))
+})
+
+test("时间比较核两侧原值，保留同域收窄并排除同名本地方法", async t => {
+  const { config, root, entry } = projectPaths(tsconfig, "main.ts")
+  const core = root + "/node_modules/@nowui/core"
+  const source = `
+    import type { Instant as Stamp, DateOnly } from "@nowui/core"
+    function compare<T extends Stamp>(m: Stamp, typed: T, other: DateOnly, maybe: Stamp | null) {
+      const x = maybe as Stamp | null
+      if (x) x.compare(x as Stamp)
+      x?.compare(m)
+      if (maybe) m.compare(maybe as Stamp)
+      m.compare(typed as Stamp)
+      m.compare(typed as Stamp)
+      const local = { compare(value: Stamp) { return value } }
+      local.compare("local" as unknown as Stamp)
+      const bad = other as unknown as Stamp
+      m.compare(bad as Stamp)
+      ;(m.toString() as unknown as Stamp).compare(m)
+      m["compare"]("text" as unknown as Stamp)
+      const forced = "other" as unknown as Stamp | null
+      if (forced) m.compare(forced)
+    }
+  `
+  const layer = createFileSystemLayer([[entry, source],
+    [core + "/package.json", JSON.stringify({ name: "@nowui/core", version: "0.0.1", types: "./dist/index.d.ts" })],
+    [core + "/dist/index.d.ts", 'export { Instant, DateOnly } from "./time.js"'],
+    [core + "/dist/time.d.ts", `
+      export declare class Instant { #v; compare(x: Instant): number }
+      export declare class DateOnly { #v; compare(x: DateOnly): number }
+    `]])
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const { snapshot, id } = await createProject(api, config, entry, layer)
+  const project = snapshot.getProject(id)
+  const file = await project.program.getSourceFile(entry)
+  paths.set(file, "main.ts")
+  const { timeArguments } = await checkClientCalls(project, "", [file])
+  const calls = t.mock.method(project.checker, "isTypeAssignableTo")
+  const start = source.indexOf("const bad")
+  await checkTimeArguments(project, file, timeArguments.filter(arg => arg.assertion.getStart() < start))
+  assert.equal(calls.mock.callCount(), 1)
+  const invalid = timeArguments.filter(arg => arg.assertion.getStart() >= start)
+  assert.deepEqual(invalid.map(arg => arg.source.getText()), ["other", "m.toString()", '"text"', '"other"'])
+  for (const arg of invalid) {
+    await assert.rejects(checkTimeArguments(project, file, [arg]), error => {
+      const { code, span, related } = error.diagnostic
+      assert.equal(code, "NUI1001")
+      assert.equal(source.slice(span.start, span.end), arg.assertion.getText())
+      assert.equal(related[0].span.end, span.start + arg.source.getText().length)
+      return true
+    })
+  }
 })
 
 test("计数步进和数组长度按实际绑定判定，括号不改变遍历来源", async () => {

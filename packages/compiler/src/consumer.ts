@@ -20,6 +20,7 @@ export type ClientInstallation = {
   requests: Map<ts.CallExpression, SourceSpan>
   verify?: () => Promise<boolean>
   // 仅在本次前端核对。既不进入 SourceFacts，也不能用作独立批准。
+  declaration?: ts.SourceFile
   projection?: { map: Mapping, operations: readonly InstalledOperation[] }
 }
 type Mapping = {
@@ -239,6 +240,7 @@ export async function readConsumer(root: string, { program }: Project, files: It
   const declaration = await program.getSourceFile(path)
   const api = declaration && await installed(root, declaration, client).catch(() => undefined)
   if (client && declaration && api?.installation.files) {
+    client.declaration = declaration
     // 交付前只复核来源、文件清单与摘要，不再解析安装的脚本。
     client.verify = async () => isDeepStrictEqual(api, await installed(root, declaration).catch(() => undefined))
   }
