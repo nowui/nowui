@@ -271,6 +271,50 @@ test("记录缺失、版本错配、次数不符和同一追踪号冲突都不�
   assert.equal(execution(target, "build", traces.get("attempt")).reason, "conflicting-trace")
 })
 
+test("更新和删除早拒时保留超限项数，零项或缺少计数不能证明请求里没有原项", () => {
+  for (const kind of ["command", "delete"]) {
+    const operation = { origin: { id: "op", kind }, batch: { minItems: 1, maxItems: 100 }, uses: [] }
+    const trace = {
+      buildId: "build", operationId: "op", traceId: "t", outcome: "rejected", verificationStatus: "notReached",
+      sqlCount: 0, driverCallCount: 0, protectionCheckCount: 0, statements: [],
+    }
+    const read = changes => execution(operation, "build", { ...trace, ...changes }, [100])
+    const oversized = read({ inputCount: 101 })
+    assert.equal(oversized.inputCount, 101)
+    assert.deepEqual(oversized.item, { kind: "not-executed", inputIndex: 100 })
+    const zero = read({ inputCount: 0 })
+    assert.equal(zero.inputCount, 0)
+    assert.equal(zero.inputCountScope, "processed")
+    assert.equal(zero.item.reason, "input-count-unrecorded")
+    const missing = read({})
+    assert.equal(missing.inputCount, null)
+    assert.equal(missing.outcome, "rejected")
+    assert.equal(missing.sqlCount, 0)
+    assert.equal(missing.item.reason, "input-count-unrecorded")
+    assert.equal(read({ outcome: "committed" }).reason, "input-count-unrecorded")
+  }
+})
+
+test("业务连接的等待和占用只取本次记录，连接去向不能代替提交结果", () => {
+  const check = (connection, changes) => execution(target, "build", { ...rollback, connection, ...changes })
+  assert.equal(check().connection, null)
+  const usage = { waitMicros: 0, heldMicros: 31, disposition: "returned" }
+  const result = check({ ...usage, extra: "private" }, { driverCallCount: 2, protectionCheckCount: 0 })
+  assert.deepEqual(result.connection, usage)
+  assert.equal(result.outcome, "rolledBack")
+  assert.equal(result.driverCallCount, 2)
+  assert.equal(result.protectionCheckCount, 0)
+  const lost = check({ ...usage, disposition: "discarded" }, { outcome: "unknown" })
+  assert.equal(lost.outcome, "unknown")
+  assert.equal(lost.connection.disposition, "discarded")
+  for (const invalid of [{ heldMicros: -1 }, { heldMicros: 0.5 }, { waitMicros: undefined },
+    { waitMicros: Number.MAX_SAFE_INTEGER + 1 }, { disposition: "unknown" }]) {
+    assert.equal(check({ ...usage, ...invalid }).reason, "invalid-connection")
+  }
+  assert.equal(check(usage, { outcome: "rejected", verificationStatus: "notReached",
+    sqlCount: 0, statements: [] }).reason, "verification-conflict")
+})
+
 test("参数槽、数组元素、返回行和交付量各用各的记录，未观测时不补零", () => {
   const incomplete = execution(target, "build", rollback)
   assert.equal(incomplete.driverCallCount, null)
