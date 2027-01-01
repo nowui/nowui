@@ -9,6 +9,7 @@ import { createFileSystemLayer } from "typescript/fs"
 import { paths } from "../dist/api/source.js"
 import { checkEvaluation } from "../dist/evaluation.js"
 import { checkClientCalls } from "../dist/pages.js"
+import { checkTables } from "../dist/tables.js"
 import { createProject, projectPaths } from "../dist/project.js"
 
 const tsconfig = fileURLToPath(new URL("../fixtures/tsconfig.json", import.meta.url))
@@ -159,6 +160,35 @@ test("无法核实 SDK 绑定时不回显类型字面量，移除导入后恢复
     assert.equal(type.related[0].span.start, text.indexOf("field"))
     assert.equal(JSON.stringify(diagnostics).includes(marker), revision === "ordinary")
   }
+})
+
+test("表格同标题按行字段定位，重复列回指初次选用", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "table.tsx")
+  const source = `
+    const rows = [{ k: "1", a: "", b: "" }, { b: "", k: "2", a: "" }]
+    const table = <Table items={rows} rowKey="k" columns={[
+      { colKey: "b", title: "X" }, { colKey: "a", title: "X" }
+    ]} />
+    const other = <Table items={rows} rowKey="k" columns={[
+      { colKey: "a", title: "X" }, { colKey: "a", title: "Y" }
+    ]} />
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const { snapshot, id } = await createProject(api, config, entry, createFileSystemLayer([[entry, source]]))
+  const project = snapshot.getProject(id)
+  const file = await project.program.getSourceFile(entry)
+  paths.set(file, "table.tsx")
+  const [first, second] = file.statements.slice(1).map(s => s.declarationList.declarations[0].initializer)
+  const [table] = await checkTables(project, "web", [first], new Set())
+  const offsets = key => [...source.matchAll(new RegExp(key + ":", "g"))].map(m => m.index)
+  assert.deepEqual(table.declarations.map(s => s.start), offsets("k"))
+  assert.deepEqual(table.columns.map(c => [c.colKey, c.declarations.map(s => s.start)]),
+    [["b", offsets("b")], ["a", offsets("a")]])
+  await assert.rejects(checkTables(project, "web", [second], new Set()), ({ diagnostic }) => {
+    assert.equal(diagnostic.span.start, source.lastIndexOf('"a"'))
+    assert.equal(diagnostic.related[0].span.start, source.indexOf('"a"', source.indexOf("const other")))
+    return true
+  })
 })
 
 test("计数步进和数组长度按实际绑定判定，括号不改变遍历来源", async () => {
