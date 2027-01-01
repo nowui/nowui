@@ -28,6 +28,7 @@
 | Swift | `UTCInstant(utf8:)` | `utf8` |
 | Windows | `UTCInstant.FromUtf8` | `Utf8` |
 | Android | `UTCInstant.fromUtf8` | `utf8` |
+| HarmonyOS | `readInstant` | 返回的不可变字符串 |
 
 通过后可以按原字节比较先后。展示到毫秒时仍保留六位微秒的原文，恢复和回传都使用原文。消息里的 `micros` 记录事件时间，单独传递。
 
