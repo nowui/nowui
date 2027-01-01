@@ -7,12 +7,18 @@ use std::collections::BTreeMap;
 pub enum Layout {
     Tasks,
     Scheduled,
+    Messages(Route),
 }
 
 impl Layout {
     fn ddl(self) -> &'static str {
         match self {
             Self::Tasks => include_str!("tables.sql"),
+            Self::Messages(_) => concat!(
+                include_str!("tables.sql"),
+                "\n",
+                include_str!("messages.sql")
+            ),
             Self::Scheduled => concat!(
                 include_str!("tables.sql"),
                 "\n",
@@ -32,6 +38,9 @@ impl<A: Authority> Worker<A> {
     ) -> Result<Self> {
         if scope.is_nil() || installation.len() != 64 {
             return Err(Error::Plan);
+        }
+        if let Layout::Messages(route) = layout {
+            route.validate()?
         }
         let (pool, target) = database.background_pool()?;
         Ok(Self {
@@ -57,6 +66,9 @@ impl<A: Authority> Worker<A> {
         }
         Deadline::run(async |deadline| {
             let _permit = capacity::admit(&capacity::process().background, 0)?;
+            if let Layout::Messages(route) = layout {
+                route.validate()?
+            }
             let (pool, target) = database.background_pool()?;
             let conn = Lease::acquire(&pool).await?;
             target.verify(conn.shared()).await?;
@@ -84,6 +96,12 @@ impl<A: Authority> Worker<A> {
             tx.batch_execute("LOCK TABLE __nowui_schedule, __nowui_trigger IN ACCESS SHARE MODE")
                 .await?;
         }
+        if matches!(self.layout, Layout::Messages(_)) {
+            tx.batch_execute(
+                "LOCK TABLE __nowui_message, __nowui_message_effect IN ACCESS SHARE MODE",
+            )
+            .await?;
+        }
         self.target.verify(tx.client()).await?;
         if fingerprint(tx, &self.target, self.scope, self.layout).await? != self.installation {
             return Err(Error::Protection);
@@ -101,6 +119,9 @@ async fn fingerprint(
     let mut tables = vec!["__nowui_task", "__nowui_task_record", "__nowui_task_audit"];
     if layout == Layout::Scheduled {
         tables.extend(["__nowui_schedule", "__nowui_trigger"]);
+    }
+    if matches!(layout, Layout::Messages(_)) {
+        tables.extend(["__nowui_message", "__nowui_message_effect"]);
     }
     let mut facts = BTreeMap::new();
     for r in tx
@@ -129,6 +150,12 @@ async fn fingerprint(
     if facts.len() != tables.len() {
         return Err(Error::Protection);
     }
-    nowui_ir::digest(&(target.observed()?, scope.as_bytes(), layout.ddl(), facts))
-        .map_err(|_| Error::Protection)
+    let original = (target.observed()?, scope.as_bytes(), layout.ddl(), facts);
+    match layout {
+        Layout::Messages(route) => {
+            nowui_ir::digest(&(original, route.ids().map(|id| id.to_string())))
+        }
+        _ => nowui_ir::digest(&original),
+    }
+    .map_err(|_| Error::Protection)
 }

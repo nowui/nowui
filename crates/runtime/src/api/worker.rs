@@ -2,6 +2,8 @@
 //! 一次安装绑定一个不可复用的范围。持久身份和修订均由宿主核准。
 mod install;
 mod lease;
+mod message;
+pub use message::Route;
 mod segment;
 pub use install::Layout;
 pub use lease::{Claim, Ticket};
@@ -61,6 +63,8 @@ pub enum Request<'a> {
     Cancel(Identity),
     Commit(&'a Ticket, &'a [Decision]),
     Inspect(Identity),
+    /// 与 Commit 同时核准，只为成功项派生固定路径。
+    Emit(Route, &'a Ticket, &'a [Decision]),
     Define(&'a super::schedule::Plan),
     Dispatch(&'a super::schedule::Plan),
     ReadSchedule(&'a super::schedule::Plan),
@@ -151,6 +155,14 @@ impl<A: Authority> Worker<A> {
             return Err(Error::Protection);
         }
         if !self.authority.allows(self.scope, request) {
+            return Err(Error::Forbidden);
+        }
+        if let (Layout::Messages(route), Request::Commit(ticket, results)) = (self.layout, request)
+            && results.iter().any(|r| r.rejection.is_none())
+            && !self
+                .authority
+                .allows(self.scope, Request::Emit(route, ticket, results))
+        {
             return Err(Error::Forbidden);
         }
         self.check_stop(request)

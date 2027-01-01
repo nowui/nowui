@@ -102,6 +102,9 @@ impl<A: Authority> Worker<A> {
                     return Err(Error::Conflict);
                 }
                 self.authorize(request)?;
+                if let Layout::Messages(route) = self.layout {
+                    route.emit(tx, t, results, audit).await?;
+                }
                 let next = tx
                     .query_opt(include_str!("advance.sql"), params)
                     .await?
