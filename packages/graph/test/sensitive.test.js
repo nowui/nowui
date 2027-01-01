@@ -480,21 +480,44 @@ test("认证拒绝错列、异常位置、额外输入及普通命令的提交�
   assert.equal(answer.results[0].execution.reason, "not-selected")
 })
 
-test("访问例外属于根操作，声明不证明授权，也不能替代认证意图", () => {
-  function ordinary(access) {
-    const data = plan()
-    const op = data.operations[0]
-    for (const field of data.models[0].fields) delete field.sensitive
-    for (const projection of op.action.projection) {
-      delete projection.masked
-      projection.span.end = projection.field.span.end
-    }
-    op.span = span(76)
-    data.assembly.groups[0].members[0].declaration = op.span
-    if (access !== undefined) op.access = access
-    data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
-    return data
+function ordinary(access) {
+  const data = plan()
+  const op = data.operations[0]
+  for (const field of data.models[0].fields) delete field.sensitive
+  for (const projection of op.action.projection) {
+    delete projection.masked
+    projection.span.end = projection.field.span.end
   }
+  op.span = span(76)
+  data.assembly.groups[0].members[0].declaration = op.span
+  if (access !== undefined) op.access = access
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  return data
+}
+
+test("按主键身份和条件位置反查同一筛选，不推断已执行", () => {
+  const data = ordinary()
+  const { id: operationId, action } = data.operations[0]
+  const { id: modelId, fields } = data.models[0]
+  const key = { field: fields[0].name, input: "id", span: span(98, 104), inputSpan: span(101, 104) }
+  Object.assign(action, { bound: { kind: "one", key }, orderBy: [], result: "row", resultMaxItems: null })
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  const [root, column, source, other] = new ApiGraph(data).query({
+    revision: data.revision, buildId: data.buildId, roots: [
+      { operationId }, { modelId, fieldId: fields[0].id }, { span: key.inputSpan }, { modelId, fieldId: fields[1].id },
+    ],
+  }).results
+  const filter = root.uses.find(use => use.role === "filter")
+  assert.equal(filter.conditionIndex, 0)
+  assert.equal(column.inputSites.length, 1)
+  assert.equal(column.inputSites[0].operation.id, operationId)
+  assert.deepEqual(column.inputSites[0].use, filter)
+  assert.deepEqual(source.sites, column.inputSites)
+  assert.equal(other.inputSites, undefined)
+  assert.equal(root.execution.reason, "no-trace-requested")
+})
+
+test("访问例外属于根操作，声明不证明授权，也不能替代认证意图", () => {
   for (const mode of [undefined, "public", "authenticated"]) {
     const access = mode && { mode, span: span(80, 82 + mode.length) }
     const data = ordinary(access)
