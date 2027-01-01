@@ -1817,6 +1817,31 @@ test("首显只返回位置和用途，查询、安装及回填任一处失效�
   assert.ok(graph.query({ revision, roots: [{ span: call.span }] }).results[0].bindings.some(b => b.kind === "clientCall"))
 })
 
+test("查询列表不能借用空页面的原生映射或单行首显来源", () => {
+  const { graph, api, files, basis, hash, encode } = showFixture()
+  const input = JSON.parse(files.input), plan = JSON.parse(files.plan)
+  const { page, body } = plan.document
+  body.showList = {}
+  input.page.root = body
+  const changed = encode(input)
+  plan.origin.revision = hash(changed)
+  const buildId = hash(encode({ ...plan, buildId: "" }))
+  const current = { ...basis, buildId }
+  const data = { input: changed, plan: encode({ ...plan, buildId }) }
+  assert.equal(showSources(graph, api, data, () => current)(), undefined)
+
+  delete body.show
+  plan.origin.revision = hash(encode(input))
+  const id = hash(encode({ ...plan, buildId: "" }))
+  const rows = [{ kind: "page", span: page.declaration }, { kind: "content", span: body.tagSpan }]
+  const manifest = encode({ version: 1, entry: 1, target: "linux", buildId: id, sdkAbi: plan.origin.sdk.abi,
+    theme: plan.origin.theme.digest, pages: [{ route: "/", references: [1, 2] }] })
+  const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages: [rows] })
+  const snapshot = { ...basis, target: "linux", buildId: id, manifestSha256, sourceMapSha256: hash(sourceMap) }
+  assert.throws(() => locateNativeFailure(graph, snapshot, { plan: encode({ ...plan, buildId: id }), manifest, sourceMap },
+    { page: 0, reference: 2, reason: "Instruction" }), /客户端产物/)
+})
+
 test("首显生成位置只认同一宿主、安装和模板，普通入口不得复用", () => {
   const { graph, api, files, basis, call, projection, show, hash, encode } = showFixture()
   const host = { target: "browser", signal: basis.signal, clientBuild: basis.buildId, operationId: call.operationId,
@@ -1891,6 +1916,12 @@ test("生成位置按同版文件字节反查，同文保留各自来源，模�
   assert.deepEqual(query({ span: sites[0].span }), [{ path, ...sites[0] }])
   assert.deepEqual(query({ path, offset: 4 }), [])
   assert.deepEqual(query({ path: "package.json", offset: 0 }), [])
+  for (const extra of [{ document: { body: { texts, showList: {} } } }, { destination: { body: { showList: null } } }]) {
+    const mixed = { ...ir, ...extra }
+    const id = hash(encode(mixed)), sourceMap = encode({ target, buildId: id, files })
+    assert.throws(() => locateGenerated(graph, { target, revision, buildId: id, sources, sourceMapSha256: hash(sourceMap) },
+      { plan: encode({ ...mixed, buildId: id }), sourceMap, generated }, root), /客户端产物/)
+  }
   for (const patch of [{ target: "wechat" }, { sourceMapSha256: hash(plan) }, { buildId: hash(plan) }, { sources: [] }]) {
     assert.throws(() => query(root, patch))
   }
