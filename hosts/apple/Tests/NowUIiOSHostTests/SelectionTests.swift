@@ -146,3 +146,50 @@ func cancellationDuringDismissal() throws {
     gate.settle(ticket, Reference()) { origin }
     #expect(cleanups == 1 && gate.pending == nil)
 }
+
+@Test @MainActor
+func deferredPhotoPresentation() throws {
+    let origin = try #require(PhotoOrigin(installation: 1, display: 1, instance: 1, mount: 1, action: 1))
+    let gate = Selection<Reference>()
+    var replies: [PhotoTicket] = []
+    func start() throws -> PhotoTicket {
+        try #require(gate.begin(origin) { ticket, value in
+            #expect(value == nil)
+            replies.append(ticket)
+        })
+    }
+
+    let failed = try start()
+    do {
+        let dropped = PhotoPresentation { appeared in
+            #expect(!appeared)
+            gate.settle(failed, nil) { nil }
+        }
+        withExtendedLifetime(dropped) { #expect(replies.isEmpty) }
+    }
+    #expect(replies.count == 1 && replies.last === failed)
+
+    let cancelled = try start()
+    var completions = 0
+    do {
+        let delayed = PhotoPresentation { appeared in
+            completions += 1
+            #expect(appeared && gate.presented(cancelled))
+        }
+        #expect(!gate.cancel(cancelled))
+        #expect(!gate.awaitingResult && !gate.dismissing && gate.pending === cancelled)
+        delayed.appeared()
+        delayed.appeared()
+    }
+    #expect(completions == 1 && gate.dismissing && replies.count == 1)
+    gate.settle(cancelled, Reference()) { origin }
+    #expect(replies.count == 2 && replies.last === cancelled)
+
+    let closed = try start()
+    let late = PhotoPresentation { appeared in
+        #expect(appeared && !gate.presented(closed))
+    }
+    gate.close()
+    late.appeared()
+    #expect(replies.count == 3 && replies.last === closed && gate.pending == nil)
+}
