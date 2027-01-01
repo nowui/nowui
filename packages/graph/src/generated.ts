@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
-import { clientArtifact, hash, type SourceBasis } from "./artifact.js"
+import { clientArtifact, hash, visitLayout, type SourceBasis } from "./artifact.js"
 import { moduleFile } from "./assembly.js"
 import { count, list, location, only, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
@@ -23,8 +23,16 @@ function sources({ plan, bindings }: ReturnType<typeof clientArtifact>, web: boo
   function component(kind: string, source: unknown, node: Record<string, unknown>, name: string) {
     const span = location(source)
     check(bindings(span).some(b => b.kind === "clientComponent" && b.component.origin.kind === "sdk" &&
-      b.component.name === name && spanKey(b.component.tagSpan) === spanKey(location(node.tagSpan))))
+      b.component.name === name && spanKey(b.component.tagSpan) === spanKey(location(node.tagSpan)) &&
+      (!body.layout || spanKey(b.component.origin.importSpan) === spanKey(location(node.importSpan)) &&
+        spanKey(b.component.span) === spanKey(location(node.span)))))
     result.push({ kind, span })
+  }
+  if (body.layout) {
+    check(!list(body.texts).length && !body.button)
+    visitLayout(body.layout, (kind, source, node) => {
+      component(kind, source, node, kind[0]!.toUpperCase() + kind.slice(1))
+    })
   }
   for (const raw of list(body.texts)) {
     const node = record(raw)
@@ -49,7 +57,7 @@ function sources({ plan, bindings }: ReturnType<typeof clientArtifact>, web: boo
     result.push({ kind: "read", span, ...(!direct && { field }) })
   }
   check(result.length)
-  return result
+  return { sites: result, layout: !!body.layout }
 }
 
 /** 宿主传入已独立核验的映射摘要和本次完整生成文件。只定位生成源码，不证明打包或运行。 */
@@ -61,9 +69,11 @@ export function locateGenerated(graph: SourceGraph, basis: Basis,
   const { map } = artifact
   only(map, ["buildId", "target", "files"])
   check((web || basis.target === "wechat") && map.target === basis.target && map.buildId === basis.buildId)
-  const sites = sources(artifact, web)
+  const { sites, layout } = sources(artifact, web)
   const known = new Map(sites.map(site => [site.kind + ":" + spanKey(site.span), site]))
   const texts = sites.filter(site => site.kind === "text")
+  // 布局视图保留整个前序序列。微信另有一份按同一顺序写入的正文数据。
+  const sequences = layout ? new Set(web ? [sites] : [sites, texts]) : undefined
   const seen = new Set<Site>(), paths = new Set<string>()
   const hits: (Position & Site)[] = []
   const source = "span" in query && spanKey(query.span)
@@ -76,6 +86,11 @@ export function locateGenerated(graph: SourceGraph, basis: Basis,
     paths.add(path)
     const entries = list(file.sites)
     if (templates.has(path)) check(web && !entries.length)
+    let sequence: Site[] | undefined
+    if (sequences && entries.length) {
+      sequence = record(entries[0]).kind === "text" ? texts : sites
+      check(sequences.delete(sequence) && entries.length === sequence.length)
+    }
     let end = 0, index = 0
     for (const entry of entries) {
       const item = record(entry)
@@ -83,7 +98,8 @@ export function locateGenerated(graph: SourceGraph, basis: Basis,
       only(record(item.span), ["file", "start", "end"])
       const site = known.get(text(item.kind) + ":" + spanKey(location(item.span)))
       check(site && site.kind === item.kind)
-      if (site.kind === "text") check(site === texts[index++])
+      if (sequence) check(site === sequence[index++])
+      else if (site.kind === "text") check(site === texts[index++])
       const start = count(item.start)
       check(end <= start)
       end = count(item.end)
@@ -94,9 +110,9 @@ export function locateGenerated(graph: SourceGraph, basis: Basis,
       if ("path" in query ? path === query.path && start <= query.offset && query.offset < end
         : spanKey(site.span) === source) hits.push({ ...site, path, start, end })
     }
-    check(!index || index === texts.length)
+    check(sequence || !index || index === texts.length)
   }
-  check(paths.size === files.generated.size && seen.size === sites.length)
+  check(!sequences?.size && paths.size === files.generated.size && seen.size === sites.length)
   if (web) for (const path of templates) check(paths.has(path))
   if ("path" in query) check(paths.has(query.path) && count(query.offset) <= files.generated.get(query.path)!.length)
   return hits

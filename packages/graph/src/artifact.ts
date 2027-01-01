@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
-import { count, exactNumber, location, record } from "./evidence.js"
+import { count, exactNumber, list, location, record } from "./evidence.js"
 import { spanKey } from "./locations.js"
 
 export type SourceBasis = {
@@ -51,4 +51,13 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis, web: bool
     b.target === (web ? "web" : "app") && b.applicationId === record(origin.application).id &&
     b.sdk.abi === record(origin.sdk).abi && b.theme.digest === record(origin.theme).digest))
   return { plan, origin, map: read(files.sourceMap), bindings, checkSpan }
+}
+
+// 两类产物沿同一棵已核布局树按前序定位。容器指标签，文本指原正文。
+export function visitLayout(raw: unknown, add: (kind: string, source: unknown, node: Record<string, unknown>) => void) {
+  const node = record(raw)
+  if (node.kind === "text") return add("text", node.valueSpan, node)
+  check(node.kind === "row" || node.kind === "column" || node.kind === "expanded")
+  add(node.kind, node.tagSpan, node)
+  for (const child of list(node.children)) visitLayout(child, add)
 }
