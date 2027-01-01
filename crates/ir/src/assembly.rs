@@ -102,3 +102,52 @@ pub struct GroupMember {
     pub span: SourceSpan,
     pub declaration: SourceSpan,
 }
+
+impl Assembly {
+    /// 选用顺序由应用中的实际引用决定，不能按模块或集合的声明顺序推断。
+    pub fn invalid_group_span(&self) -> Option<&SourceSpan> {
+        let app = &self.application.span;
+        if app.file != "src/main.ts" || app.start >= app.end {
+            return Some(app);
+        }
+        let mut ranges = Vec::new();
+        for group in &self.groups {
+            if let Some(site) = &group.selected_at {
+                if site.file != app.file
+                    || site.start <= app.start
+                    || site.start >= site.end
+                    || site.end >= app.end
+                {
+                    return Some(site);
+                }
+                ranges.push((site, site.end));
+            }
+            let declaration = &group.span;
+            if declaration.file.is_empty()
+                || declaration.file == app.file
+                || declaration.start >= declaration.end
+            {
+                return Some(declaration);
+            }
+            // 集合成员必须在该集合的数组里。原操作本身可以声明在其他文件。
+            let mut end = declaration.end;
+            for member in &group.members {
+                let site = &member.span;
+                if site.file != declaration.file || site.start < end || site.start >= site.end {
+                    return Some(site);
+                }
+                end = site.end;
+            }
+            ranges.push((declaration, end));
+        }
+        ranges.sort_unstable_by_key(|(site, _)| (&site.file, site.start));
+        for pair in ranges.windows(2) {
+            let (previous, end) = pair[0];
+            let (next, _) = pair[1];
+            if previous.file == next.file && end > next.start {
+                return Some(next);
+            }
+        }
+        None
+    }
+}
