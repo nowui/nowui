@@ -15,6 +15,8 @@ mod db;
 mod decimal;
 mod delete_lock;
 mod explain;
+#[cfg(unix)]
+pub mod file;
 mod filter;
 mod grouped;
 mod input;
