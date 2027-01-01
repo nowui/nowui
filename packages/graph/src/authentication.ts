@@ -1,5 +1,5 @@
 import type { SourceSpan } from "@nowui/compiler"
-import { moduleFile } from "./assembly.js"
+import { moduleFile, type Membership } from "./assembly.js"
 import { requestInput, type InputConstraint } from "./constraints.js"
 import { location, record, text } from "./evidence.js"
 import { ordered, spanKey } from "./locations.js"
@@ -113,3 +113,35 @@ export function authentication(data: Record<string, unknown>, fields: ReadonlyMa
 
 export type Authentication = ReturnType<typeof authentication>
 export type AuthenticationSite = { role: "authentication"; operation: Authentication["origin"]; use: AuthenticationUse }
+
+// 选用顺序和每项声明已由 checkSelection 逐项核实。集合按实际绑定分开，允许先选分页。
+export function checkAuthenticationGroups(selected: readonly Membership[],
+  authentications: ReadonlyMap<string, Authentication>, fields: Iterable<FieldOrigin>) {
+  const methods = new Set<string>()
+  let login: Membership["group"] | undefined
+  let pages: Membership["group"] | undefined
+  const sources = new Set<string>()
+  let phoneId: string | undefined
+  for (const { member, group } of selected) {
+    const auth = authentications.get(member.id)
+    if (!auth) {
+      pages ??= group
+      if (pages !== group) throw new Error("认证只能与一个独立普通分页集合同时选用")
+      continue
+    }
+    login ??= group
+    if (login !== group) throw new Error("三项认证须在同一集合内")
+    methods.add(auth.origin.intent)
+    for (const use of auth.uses) {
+      if (use.field) sources.add(use.field.modelId)
+      if (use.role === "phone") phoneId = use.field?.id
+    }
+  }
+  if (authentications.size !== 3 || methods.size !== 3 || !pages || login === pages) {
+    throw new Error("三项认证须各出现一次，认证与普通分页须分属两个选用集合")
+  }
+  if (sources.size !== 1) throw new Error("登录与发码须来自同一认证模型")
+  for (const field of fields) {
+    if (field.sensitive && field.id !== phoneId) throw new Error("独立普通分页装配含认证来源之外的受保护列")
+  }
+}

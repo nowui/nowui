@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { createHash, randomUUID } from "node:crypto"
 import { test } from "node:test"
 import { ApiGraph } from "../dist/index.js"
+import { checkAuthenticationGroups } from "../dist/authentication.js"
 
 const span = (start, end = start + 1) => ({ file: "module/schema.ts", start, end })
 function plan() {
@@ -351,6 +352,27 @@ test("认证意图只按同版根声明和实际来源反查，发码输出与�
       if (use.role === "verificationId") assert.equal(use.direction, kind === "sendLoginCode" ? "output" : "input")
     }
   }
+})
+
+test("认证与分页按真实选用集合分开，登录和发码核同一模型，其他模型不能夹带保护列", () => {
+  const login = {}, pages = {}
+  const methods = ["loginWithPassword", "sendLoginCode", "loginWithSms"]
+  const phone = { id: randomUUID(), modelId: randomUUID(), sensitive: {} }
+  const sources = [
+    [{ role: "userAccount", field: { modelId: phone.modelId } }], [{ role: "phone", field: phone }], [],
+  ]
+  const auth = new Map(methods.map((intent, i) => [i, { origin: { intent }, uses: sources[i] }]))
+  const selected = [login, login, login, pages, pages].map((group, id) => ({ member: { id }, group }))
+  const check = (members = selected, fields = [phone]) => checkAuthenticationGroups(members, auth, fields)
+  check()
+  check([...selected.slice(3), ...selected.slice(0, 3)])
+  for (const [i, group] of [[0, {}], [3, {}], [3, login]]) {
+    assert.throws(() => check(selected.with(i, { ...selected[i], group })), /集合/)
+  }
+  assert.throws(() => check(selected.slice(1)), /各出现一次/)
+  assert.throws(() => check(selected, [phone, { ...phone, id: randomUUID() }]), /保护列/)
+  sources[0][0].field.modelId = randomUUID()
+  assert.throws(() => check(), /同一认证模型/)
 })
 
 test("认证拒绝错列、异常位置、额外输入及普通命令的提交证据", () => {

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, moduleFile, rootAccess, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
-import { authentication, type Authentication } from "./authentication.js"
+import { authentication, checkAuthenticationGroups, type Authentication } from "./authentication.js"
 import { original, receiptReader, type ReceiptAuthority, type ReceiptInstallation } from "./receipt-candidate.js"
 import { candidateIndex, projectCandidate, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { checkCollectionCapacities } from "./collection.js"
@@ -224,7 +224,12 @@ export class ApiGraph {
       .sort((a, b) => a.group.selectedAt!.start - b.group.selectedAt!.start)
     const operations = list(data.operations).map(record)
     // 短信登录没有模型列，也必须排除普通轨迹、候选和迁移证据。
-    if (operations.some(op => record(op.action).kind === "authentication")) this.#sensitive = true
+    const hasAuthentication = operations.some(op => record(op.action).kind === "authentication")
+    if (hasAuthentication) this.#sensitive = true
+    const mixed = hasAuthentication && operations.some(op => {
+      const action = record(op.action)
+      return action.kind === "query" && !("protectedInputs" in action)
+    })
     for (const [index, data] of operations.entries()) {
       if (record(data.action).kind === "authentication") {
         const module = required(this.#assembly.modules.get(text(data.moduleId)))
@@ -276,6 +281,11 @@ export class ApiGraph {
       }
       this.#operations.set(op.id, entry)
       const base = required(models.get(op.model.name))
+      if (mixed && (op.kind !== "query" || op.access || calls.length ||
+        !entry.uses.some(use => use.role === "filter") || entry.uses.some(use => use.protectedInput) ||
+        [...base.fields.values()].some(field => field.sensitive))) {
+        throw new Error("认证集合只能同时选用独立普通分页，须直接筛选本模块未受保护的模型且无访问例外")
+      }
       if (this.#sensitive && op.kind === "command" && entry.batch) {
         if (calls.length || entry.batch.recovery !== null || entry.result || entry.uses.some(isPrecondition)) {
           throw new Error("受保护更新仅支持无回执、无结果、无额外守卫的直接根命令")
@@ -285,7 +295,7 @@ export class ApiGraph {
         const bound = entry.bounded?.bound
         const order = entry.uses.filter(use => use.role === "order")
         const limited = bound?.kind === "limit" && bound.limit >= 1 && bound.limit <= 100
-        const exactPage = op.kind === "query" && entry.uses.some(use => use.protectedInput) &&
+        const exactPage = op.kind === "query" && (mixed || entry.uses.some(use => use.protectedInput)) &&
           entry.uses.every(use => !use.join && !use.exists)
         if (calls.length || !(limited || exactPage) ||
           order.length !== 1 || order[0]?.field !== base.key) {
@@ -535,6 +545,7 @@ export class ApiGraph {
       }
     }
     if (selected.length !== operations.length) throw new Error("已选用的操作缺少执行计划")
+    if (mixed) checkAuthenticationGroups(selected, this.#authentication, this.#fields.values())
     const serviceNames = new Set<string>()
     for (const [id, sites] of this.#assembly.callers) {
       register(id)
