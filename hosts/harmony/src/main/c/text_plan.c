@@ -5,8 +5,11 @@
 
 static bool bytes(napi_env env, napi_value value, void **data, size_t *size) {
     napi_typedarray_type type;
-    return napi_get_typedarray_info(env, value, &type, size, data, NULL, NULL) == napi_ok &&
-        type == napi_uint8_array && *data && *size && *size <= NOWUI_MAX_BYTES;
+    napi_value buffer;
+    bool ordinary;
+    return napi_get_typedarray_info(env, value, &type, size, data, &buffer, NULL) == napi_ok &&
+        type == napi_uint8_array && *data && *size && *size <= NOWUI_MAX_BYTES &&
+        napi_is_arraybuffer(env, buffer, &ordinary) == napi_ok && ordinary;
 }
 
 static bool identifier(napi_env env, napi_value value, uint8_t out[64]) {
@@ -46,9 +49,9 @@ static bool append(napi_env env, napi_value array, Output *out, uint32_t i) {
         napi_set_element(env, array, i, object) == napi_ok;
 }
 
-static napi_value read_texts(napi_env env, napi_callback_info info) {
-    napi_value args[7], array;
-    size_t argc = 7, d, m, p;
+static napi_value read_page(napi_env env, napi_callback_info info, bool input) {
+    napi_value args[8], array;
+    size_t argc = 8, d, m, p;
     bool exact;
     void *digest, *manifest, *page;
     NowuiInstallation record = {
@@ -62,6 +65,25 @@ static napi_value read_texts(napi_env env, napi_callback_info info) {
         !bytes(env, args[5], &manifest, &m) || !bytes(env, args[6], &page, &p)) goto fail;
 
     memcpy(record.manifest_sha256, digest, d);
+    if (input) {
+        NowuiInputIndex index;
+        if (m > 16384 || p > 65536 ||
+            nowui_scene_input_index(&record, record.size, manifest, (uint32_t)m, page, (uint32_t)p,
+                                    &index, sizeof index) != NOWUI_OK ||
+            index.initial.length || !index.label.length || index.label.offset >= p ||
+            index.label.length > p - index.label.offset) goto fail;
+        napi_value value, field, echo, label;
+        if (napi_create_object(env, &value) != napi_ok ||
+            napi_create_uint32(env, index.input, &field) != napi_ok ||
+            napi_create_uint32(env, index.echo, &echo) != napi_ok ||
+            napi_create_string_utf8(env, (const char *)page + index.label.offset,
+                                     index.label.length, &label) != napi_ok ||
+            napi_set_named_property(env, value, "input", field) != napi_ok ||
+            napi_set_named_property(env, value, "echo", echo) != napi_ok ||
+            napi_set_named_property(env, value, "label", label) != napi_ok ||
+            napi_object_freeze(env, value) != napi_ok) goto fail;
+        return value;
+    }
     NowuiTexts *texts = NULL;
     if (nowui_admit_texts(&record, record.size, manifest, (uint32_t)m, page, (uint32_t)p,
                           &texts) != NOWUI_OK) goto fail;
@@ -76,8 +98,16 @@ static napi_value read_texts(napi_env env, napi_callback_info info) {
     free(out);
     if (ok) return array;
 fail:
-    napi_throw_error(env, NULL, "Static text admission failed");
+    napi_throw_error(env, NULL, input ? "Input admission failed" : "Static text admission failed");
     return NULL;
+}
+
+static napi_value read_texts(napi_env env, napi_callback_info info) {
+    return read_page(env, info, false);
+}
+
+static napi_value read_input(napi_env env, napi_callback_info info) {
+    return read_page(env, info, true);
 }
 
 static napi_value read_instant(napi_env env, napi_callback_info info) {
@@ -104,6 +134,7 @@ static napi_value read_instant(napi_env env, napi_callback_info info) {
 static napi_value init(napi_env env, napi_value exports) {
     const napi_property_descriptor methods[] = {
         {.utf8name = "readTexts", .method = read_texts, .attributes = napi_default},
+        {.utf8name = "readInput", .method = read_input, .attributes = napi_default},
         {.utf8name = "readInstant", .method = read_instant, .attributes = napi_default}
     };
     return napi_define_properties(env, exports, sizeof methods / sizeof methods[0], methods) == napi_ok

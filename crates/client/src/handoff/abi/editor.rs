@@ -59,7 +59,7 @@ unsafe extern "C" fn nowui_input_index(
 
 // 移动宿主在主线程直接持有原窗口，没有跨线程队列。
 // 只返回本端静态绑定，SceneHost 或 Activity 在接收和使用时逐次核对原挂载。
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn nowui_scene_input_index(
     record: *const Record,
@@ -82,6 +82,8 @@ unsafe extern "C" fn nowui_scene_input_index(
         let target = native::Target::Ios;
         #[cfg(target_os = "android")]
         let target = native::Target::Android;
+        #[cfg(target_env = "ohos")]
+        let target = native::Target::HarmonyOs;
         let index = unsafe { read_index(target, record, size, manifest, page)? };
         unsafe { out.write(index) };
         Ok(())
