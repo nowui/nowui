@@ -27,6 +27,29 @@ pub struct ReceiptCreate<'a, A> {
     history: History,
 }
 
+/// 仅持有已复核的有向构建对。不向查询方提供创建、补发或切换原构建的入口。
+pub struct ArchivedCreation<'a, A> {
+    current: ReceiptCreate<'a, A>,
+    original: Root,
+}
+
+impl<A: ReceiptAuthority> ArchivedCreation<'_, A> {
+    pub async fn refresh(&self) -> Result<Report> {
+        self.current.refresh().await
+    }
+
+    pub async fn lookup(
+        &self,
+        request: A::Request,
+        key: Uuid,
+        trace: &mut Trace,
+    ) -> Result<(Status, Option<Vec<u8>>)> {
+        self.current
+            .lookup_for(request, key, trace, Some(self.original))
+            .await
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stored {
@@ -127,6 +150,39 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
         admission.confirm(&mut trace).await?;
         let parent = model(&self.api.plan, &self.spec.parent.model)?;
         Ok(&crate::api::primary_key(parent)?.id)
+    }
+
+    /// 仅由受信安装宿主调用。两版完整计划、安装标识及父键均取自各自的批准原件。
+    pub async fn into_archive(
+        self,
+        archive: &mut ApiPlan,
+        original: Root,
+        owner: &Database,
+        installation_id: &str,
+        parent_key_id: &str,
+    ) -> Result<ArchivedCreation<'a, A>> {
+        if original.scope != self.root.scope
+            || original.operation != self.root.operation
+            || original.build_id != archive.build_id.as_bytes()
+        {
+            return Err(Error::Plan);
+        }
+        archive.verify_build_id().map_err(|_| Error::Plan)?;
+        crate::api::setup::validate(archive, None)?;
+        archive
+            .check_create_archive(
+                &self.api.plan,
+                &original.scope.application.to_string(),
+                &self.op.id,
+            )
+            .map_err(|_| Error::Plan)?;
+        if self.check_installation(owner, installation_id).await? != parent_key_id {
+            return Err(Error::Protection);
+        }
+        Ok(ArchivedCreation {
+            current: self,
+            original,
+        })
     }
 
     fn target(&self) -> Result<()> {
@@ -345,6 +401,16 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
         key: Uuid,
         trace: &mut Trace,
     ) -> Result<(Status, Option<Vec<u8>>)> {
+        self.lookup_for(request, key, trace, None).await
+    }
+
+    async fn lookup_for(
+        &self,
+        request: A::Request,
+        key: Uuid,
+        trace: &mut Trace,
+        archive: Option<Root>,
+    ) -> Result<(Status, Option<Vec<u8>>)> {
         self.check_trace(trace)?;
         trace.receipt_lookup = true;
         tokio::time::timeout(Duration::from_secs(8), async {
@@ -353,6 +419,16 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
             let proof = source.1.verify(request).ok_or(Error::Forbidden)?;
             let original = locate(proof.context, key)?;
             self.authorize(&source.1, &proof, None, &[], None)?;
+            let check_archive = |authority: &A| {
+                if let Some(old) = archive
+                    && authority.archived_recovery(proof.context, old).as_ref()
+                        != Some(&self.history)
+                {
+                    return Err(Error::Forbidden);
+                }
+                Ok(())
+            };
+            check_archive(&source.1)?;
             drop(source);
             let admission = self.api.authorize(self.op, trace).await?;
             self.target()?;
@@ -367,7 +443,9 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
             .await?;
             conn.release();
             let source = self.source.current(Some(generation)).await?;
-            let result = self.recover(&source.1, &proof, row)?;
+            let expected = archive.unwrap_or(self.root);
+            let result = self.recover(&source.1, &proof, row, expected)?;
+            check_archive(&source.1)?;
             admission.check(trace)?;
             trace.outcome = Outcome::Read;
             trace.receipt_status = Some(result.0);
@@ -377,7 +455,13 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
         .map_err(|_| Error::Busy)?
     }
 
-    fn recover(&self, a: &A, proof: &Verified, row: Value) -> Result<(Status, Option<Vec<u8>>)> {
+    fn recover(
+        &self,
+        a: &A,
+        proof: &Verified,
+        row: Value,
+        expected: Root,
+    ) -> Result<(Status, Option<Vec<u8>>)> {
         if row == "unknown" {
             self.authorize(a, proof, None, &[], None)?;
             return Ok((Status::Unknown, None));
@@ -392,7 +476,7 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
         let stored: Stored =
             serde_json::from_value(scope.clone()).map_err(|_| Error::Protection)?;
         if stored.kind != "create"
-            || stored.build != self.api.plan.build_id
+            || stored.build.as_bytes() != expected.build_id
             || stored.normalization != 1
             || stored.appointment != appointment.map(|id| id.to_string())
         {

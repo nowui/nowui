@@ -7,7 +7,7 @@ use super::{
 };
 use crate::api::{Api, Database, Outcome, Report};
 pub use archive::ArchivedLookup;
-pub use creation::ReceiptCreate;
+pub use creation::{ArchivedCreation, ReceiptCreate};
 use nowui_ir::ApiPlan;
 use serde_json::{Value, json};
 use std::{
