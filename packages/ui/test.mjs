@@ -1,4 +1,5 @@
 import { test } from "node:test"
+import "./theme.test.mjs"
 import { execFileSync } from "node:child_process"
 import { copyFileSync, cpSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
