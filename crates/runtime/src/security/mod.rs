@@ -3,6 +3,7 @@
 
 pub mod fields;
 mod keys;
+pub mod lookup;
 mod provider;
 pub mod redaction;
 pub mod transport;
@@ -35,6 +36,7 @@ impl From<openssl::error::ErrorStack> for Error {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Purpose {
     Field,
+    Lookup,
     Signing,
 }
 
@@ -57,6 +59,9 @@ pub struct Resource {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Usage {
+    Index(lookup::Binding),
+    Lookup(lookup::Request),
+    Recheck(lookup::Request),
     Encrypt,
     Decrypt,
     ProtectInput {
@@ -81,6 +86,16 @@ pub trait Authority {
         resource: &Resource,
         generation: Uuid,
     ) -> Result<()>;
+
+    /// 在任何候选行之前核准本次精确查询。空集合也不能绕过用途授权。
+    fn authorize_lookup(
+        &self,
+        _subject: Uuid,
+        _request: &lookup::Request,
+        _generation: Uuid,
+    ) -> Result<()> {
+        Err(Error::Rejected)
+    }
 
     /// 仅在已核清存量、恢复点和回退依赖后允许移除旧代次。
     fn authorize_retirement(&self, _scope: Scope, _generation: Uuid) -> Result<()> {

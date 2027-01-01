@@ -21,6 +21,7 @@ pub(crate) struct OpenSslProvider {
     _provider: Provider,
 }
 
+pub(super) struct LookupKey(PKey<Private>);
 pub(crate) struct ProtectionKey(Box<Zeroizing<[u8; 16]>>);
 pub(crate) struct SigningKey(PKey<Private>);
 pub(crate) struct VerificationKey(PKey<Public>);
@@ -87,6 +88,28 @@ impl OpenSslProvider {
         let mut key = ProtectionKey(Box::new(Zeroizing::new([0; 16])));
         rand_priv_bytes(&mut key.0[..])?;
         Ok(key)
+    }
+
+    pub(super) fn generate_lookup_key(&self) -> Result<LookupKey> {
+        let mut secret = Zeroizing::new([0; 32]);
+        rand_priv_bytes(&mut secret[..])?;
+        Ok(LookupKey(PKey::hmac(&secret[..])?))
+    }
+
+    pub(super) fn lookup(
+        &self,
+        key: &LookupKey,
+        context: &[u8],
+        encoded: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>> {
+        check(context, encoded)?;
+        let mut mac = Signer::new(MessageDigest::sm3(), &key.0)?;
+        signed_parts(context, encoded, |part| mac.update(part))?;
+        let mut tag = Zeroizing::new([0; 32]);
+        if mac.sign(&mut tag[..])? != tag.len() {
+            return Err(Error::Unavailable);
+        }
+        Ok(tag)
     }
 
     pub(crate) fn generate_signing_pair(&self) -> Result<(SigningKey, VerificationKey)> {
