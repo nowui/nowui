@@ -72,6 +72,7 @@ pub struct Item<T> {
 pub struct ProtectedText(Protected);
 
 pub struct BoundField {
+    module: Uuid,
     owner: Uuid,
     field: Uuid,
     scope: Scope,
@@ -185,6 +186,7 @@ impl BoundField {
             return Err(Error::Rejected);
         }
         Ok(Self {
+            module: Uuid::parse_str(&op.module_id).map_err(|_| Error::Rejected)?,
             owner: approval.model,
             field: approval.field,
             scope: approval.scope,
@@ -263,17 +265,64 @@ impl BoundField {
             return Err(Error::Rejected);
         };
         self.batch(items, |resource, value| {
-            let bytes = keys.open(subject, self.usage, resource, &value.0)?;
-            match bytes.as_ref() {
-                [0] if self.nullable => Ok(None),
-                [1, raw @ ..] => {
-                    let text = std::str::from_utf8(raw).map_err(|_| Error::Rejected)?;
-                    check_text(text, self.max_length).map_err(|_| Error::Rejected)?;
-                    rule.display(text).map(Some)
-                }
-                _ => Err(Error::Rejected),
-            }
+            self.display_value(keys, subject, rule, resource, &value.0)
         })
+    }
+
+    pub(super) fn check_lookup(&self, binding: super::lookup::Binding) -> Result<()> {
+        let Usage::Mask {
+            build_id,
+            operation,
+            ..
+        } = self.usage
+        else {
+            return Err(Error::Rejected);
+        };
+        if build_id != binding.build_id
+            || operation != binding.operation
+            || self.module != binding.module
+            || self.owner != binding.model
+            || self.field != binding.field
+            || self.scope.environment != binding.scope.environment
+            || self.scope.domain != binding.scope.domain
+        {
+            return Err(Error::Rejected);
+        }
+        Ok(())
+    }
+
+    pub(super) fn display_verified<A: Authority>(
+        &self,
+        keys: &EphemeralKeys<A>,
+        subject: Uuid,
+        items: &[Item<&Protected>],
+    ) -> Result<Vec<Item<Option<String>>>> {
+        let Usage::Mask { rule, .. } = self.usage else {
+            return Err(Error::Rejected);
+        };
+        self.batch(items, |resource, value| {
+            self.display_value(keys, subject, rule, resource, value)
+        })
+    }
+
+    fn display_value<A: Authority>(
+        &self,
+        keys: &EphemeralKeys<A>,
+        subject: Uuid,
+        rule: PhoneRule,
+        resource: &Resource,
+        value: &Protected,
+    ) -> Result<Option<String>> {
+        let bytes = keys.open(subject, self.usage, resource, value)?;
+        match bytes.as_ref() {
+            [0] if self.nullable => Ok(None),
+            [1, raw @ ..] => {
+                let text = std::str::from_utf8(raw).map_err(|_| Error::Rejected)?;
+                check_text(text, self.max_length).map_err(|_| Error::Rejected)?;
+                rule.display(text).map(Some)
+            }
+            _ => Err(Error::Rejected),
+        }
     }
 }
 
@@ -304,6 +353,29 @@ pub(super) fn encode_text(
         }
     }
     Ok(encoded)
+}
+
+#[cfg(test)]
+impl BoundField {
+    pub(super) fn for_lookup(binding: super::lookup::Binding, rule: PhoneRule) -> Self {
+        Self {
+            module: binding.module,
+            owner: binding.model,
+            field: binding.field,
+            scope: Scope {
+                purpose: Purpose::Field,
+                ..binding.scope
+            },
+            usage: Usage::Mask {
+                build_id: binding.build_id,
+                operation: binding.operation,
+                rule,
+            },
+            nullable: true,
+            max_length: 16,
+            limit: 100,
+        }
+    }
 }
 
 #[cfg(test)]
