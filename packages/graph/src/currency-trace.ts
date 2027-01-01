@@ -11,6 +11,11 @@ export interface CurrencyCheck {
   state: "retained" | "same" | "changed" | "incomplete"
 }
 
+// 预读由本组实际赋值决定，未提供的可选金额不会让普通列更新也需要预读。
+export function requiresCurrencyCheck(uses: ApiUse[], paths: string[]) {
+  return uses.some(use => use.currencyRead && paths.includes(use.path))
+}
+
 function ordered(indexes: number[], total: number) {
   return indexes.every((index, i) => index < total && (!i || index > indexes[i - 1]!))
 }

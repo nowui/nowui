@@ -65,6 +65,21 @@ test("原币种预读只计一次，核对列与随后按原项定位的更新�
   assert.equal(inspect(1).item.currencyCheck.currencyChecks, null)
 })
 
+test("实际赋值涉及金额或绑定的币种时，缺整条预读不能归因提交", () => {
+  const { trace } = example()
+  const target = { ...command, uses: [...uses, {
+    role: "write", path: "action.set[3]", field: { name: "extra", kind: "text" },
+  }] }
+  const check = columns => execution(target, "build", {
+    ...trace, inputCount: 1, groupCount: 1, sqlCount: 1, driverCallCount: 1,
+    statements: [{ kind: "update", columns, inputIndexes: [0], matchedIndexes: [0], rowCount: 1 }],
+  }, [0])
+  for (const columns of [["a"], ["code"], ["a", "b", "code"]]) {
+    assert.equal(check(columns).reason, "currency-check-unrecorded")
+  }
+  assert.equal(check(["extra"]).item.effect, "committed")
+})
+
 test("换币缺项和旧版本未命中均可在更新前回滚，缺证不补判断", () => {
   const { trace, read, currencyChecks, inspect } = example()
   Object.assign(trace, { sqlCount: 1, driverCallCount: 1, statements: [read], outcome: "rolledBack" })
