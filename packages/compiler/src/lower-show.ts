@@ -3,42 +3,12 @@ import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
 import { ApiError, check, location } from "./api/source.js"
 import { rowRead } from "./lower-list.js"
+import type { ShowProjection } from "./show.js"
 import type { ClientSource } from "./client.js"
 import { apiPackage, type ClientInstallation } from "./consumer.js"
 import type { ConsumerFacts, StateSite } from "./facts.js"
 import { children, imported } from "./lower-navigation.js"
 import { stateBinding, stateBindings } from "./lower-state.js"
-
-// 受信调用方从独立核准的同一投影和原生成件取得。安装目录不能自证，编译也不发调用票据。
-export interface ShowProjection {
-  readonly providerApplicationId: string
-  readonly target: ClientSource["target"]
-  readonly buildId: string
-  readonly candidateId: string
-  readonly installation: NonNullable<ConsumerFacts["installation"]>
-  // 仅由提供方核对本次操作的直接主键投影与升序后给出，不能从安装的 UUID 类型推断。
-  readonly orderedKey?: string
-  readonly operation: {
-    readonly operationId: string
-    readonly name: string
-    readonly kind: "query"
-    readonly input: { readonly kind: "page", readonly minPageIndex: number, readonly defaultPageIndex: number,
-      readonly maxPageIndex: number, readonly minPageSize: number, readonly defaultPageSize: number,
-      readonly maxPageSize: number, readonly maxOffset: number, readonly fields: readonly unknown[] }
-    readonly output: { readonly kind: "page", readonly name: string, readonly maxItems: number,
-      readonly fields: readonly { readonly name: string, readonly kind: string, readonly nullable: boolean }[] }
-  } | {
-    readonly operationId: string
-    readonly name: string
-    readonly kind: "query"
-    readonly input: { readonly kind: "uuid", readonly name: string }
-    readonly output: {
-      readonly kind: "nullableObject"
-      readonly name: string
-      readonly fields: readonly { readonly name: string, readonly kind: string, readonly nullable: boolean }[]
-    }
-  }
-}
 
 export function showSource(client: ClientSource, installation: ClientInstallation | undefined,
   consumer: ConsumerFacts | undefined, approved: ShowProjection | undefined) {
