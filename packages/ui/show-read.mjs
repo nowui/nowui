@@ -52,7 +52,7 @@ export function showRead(window, instance, query, host) {
         frame = view
         signal.addEventListener("abort", clear, { once: true })
         try {
-          if (apply(value ?? "", token) === true && current() && frame === view) {
+          if (apply(value ?? "", token, current, clear) === true && current() && frame === view) {
             view.kind = value === null ? "empty" : "value"
           }
         } finally {
