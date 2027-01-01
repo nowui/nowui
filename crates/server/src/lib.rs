@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod http;
 mod observation;
+pub mod realtime;
 pub use http::serve;
 pub use observation::{Metrics, Observations};
 
