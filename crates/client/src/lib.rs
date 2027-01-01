@@ -1,0 +1,2 @@
+//! Web 与 App 共用的确定性计算。平台负责测量和实际放置。
+pub mod layout;

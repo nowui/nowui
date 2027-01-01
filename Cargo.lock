@@ -523,6 +523,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nowui-client"
+version = "0.0.1"
+
+[[package]]
 name = "nowui-compiler"
 version = "0.0.1"
 dependencies = [

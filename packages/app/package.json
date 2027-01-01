@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "license": "Apache-2.0",
   "type": "module",
-  "files": ["dist/index.d.ts", "dist/jsx-runtime.d.ts", "dist/theme.json"],
+  "files": ["dist/index.d.ts", "dist/jsx-runtime.d.ts", "dist/theme.json", "dist/field-slots.txt"],
   "exports": {
     ".": { "types": "./dist/index.d.ts" },
     "./jsx-runtime": { "types": "./dist/jsx-runtime.d.ts" }

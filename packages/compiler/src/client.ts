@@ -216,10 +216,10 @@ async function validate(project: Project, root: string, entry: string, files: Fi
   const { color, ...entryFacts } = await checkRoot(project, main, sdkFile, pages)
   checkCycles(graph)
   const abi = await sdkAbi(project, main, sdk, sdkFile, declaration, jsxDeclaration)
-  const { checkBrand } = await import("./brand.js")
-  const brand = await checkBrand(target, (await program.getSourceFile(sdkFile))!, entryFacts.entry, color)
+  const { checkClientSdk } = await import("./client-sdk.js")
+  const checkedSdk = await checkClientSdk(target, (await program.getSourceFile(sdkFile))!, entryFacts.entry, color)
   const client = {
-    ...entryFacts, theme: brand.theme, pages: pageSites,
+    ...entryFacts, theme: checkedSdk.theme, pages: pageSites,
     ...(navigations.length && { navigations }),
     ...(states.length && { states }),
     ...(lists.length && { lists }),
@@ -232,7 +232,7 @@ async function validate(project: Project, root: string, entry: string, files: Fi
       jsxImportSource: sdk, jsxRuntime: sdk + "/jsx-runtime", jsxDeclaration, jsxFiles,
     },
   } as const
-  const verify = async () => await messages.verify() ?? await display?.verify() ?? await brand.verify()
+  const verify = async () => await messages.verify() ?? await display?.verify() ?? await checkedSdk.verify()
   return { client, verify }
 }
 
