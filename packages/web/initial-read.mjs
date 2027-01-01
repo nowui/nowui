@@ -42,6 +42,8 @@ export function initialRead(current) {
       return false
     }
     tickets.add(ticket)
+    // 领取前失败或已放弃时也要处理拒绝。领取者仍从原 Promise 取得结果或错误。
+    void result.catch(() => {})
     const signal = AbortSignal.any([lifetime.signal, scope.signal, grant.signal, stop.signal])
     if (signal.aborted) {
       stop.abort()

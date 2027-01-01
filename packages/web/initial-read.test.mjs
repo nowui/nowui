@@ -11,13 +11,30 @@ function sample() {
   const access = new AbortController(), origin = new AbortController(), view = new AbortController()
   const scope = Object.freeze({ ...ticket, signal: origin.signal })
   const grant = Object.freeze({ ticket, signal: access.signal, current: () => true })
-  const { promise: result, resolve } = Promise.withResolvers()
+  const { promise: result, resolve, reject } = Promise.withResolvers()
   const task = Object.freeze({ query, scope, grant, body: query.body, result, stop: new AbortController() })
   const host = { current: () => task }
   const slot = initialRead(() => host.current())
-  return { query, scope, task, host, origin, access, view, slot, resolve,
+  return { query, scope, task, host, origin, access, view, slot, resolve, reject,
     claim: () => slot.claim(query, scope, query.body, view) }
 }
+
+test("领取前失败或放弃不产生未处理拒绝，获准领取者仍收到原任务的原错误", async () => {
+  const waiting = sample(), dropped = sample()
+  const failure = new Error("读取失败")
+  assert(waiting.slot.keep(waiting.task))
+  assert(!waiting.slot.keep(waiting.task))
+  assert(dropped.slot.keep(dropped.task))
+  dropped.slot.discard()
+  dropped.reject(new Error("已放弃"))
+  waiting.reject(failure)
+  await turn()
+  assert.equal(dropped.claim(), undefined)
+  const read = waiting.claim()
+  assert.equal(read.result, waiting.task.result)
+  await assert.rejects(read.result, error => error === failure)
+  assert.equal(waiting.claim(), undefined)
+})
 
 test("原查询、编码、冻结资格、作用域和任务均须匹配，错领不能再领", () => {
   for (const change of ["query", "scope", "body", "task", "throw", "discard"]) {
