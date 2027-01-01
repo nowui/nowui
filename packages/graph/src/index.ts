@@ -288,6 +288,7 @@ export class SourceGraph {
 }
 
 export { ApiGraph, type ApiQuery } from "./api.js"
+export type { CurrentShow, ShowFiles } from "./show.js"
 export type { AuthorizeView, ConsumerEvidence, ViewPurpose } from "./consumer.js"
 export type { ApiUse } from "./operation.js"
 export type { MigrationEvidence, SwitchEvidence } from "./migration.js"

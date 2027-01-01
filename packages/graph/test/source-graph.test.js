@@ -7,7 +7,7 @@ import { iconGenerated, imageGenerated } from "../dist/image-generated.js"
 import { listGenerated } from "../dist/list-generated.js"
 import { locateGenerated } from "../dist/generated.js"
 import { showGenerated, showListSources, showSources } from "../dist/show.js"
-import { SourceGraph } from "@nowui/graph"
+import { ApiGraph, SourceGraph } from "@nowui/graph"
 
 const field = { id: "field", name: "id", span: { file: "model.ts", start: 6, end: 8 } }
 const local = { id: "local", name: "id", span: { file: "view.ts", start: 8, end: 10 } }
@@ -1974,11 +1974,21 @@ test("首显列表只映射正文与实际生成位置，逐字核列约束，�
   assert.equal(showGenerated(graph, provider, { ...data, sourceMap }, () => switched)(root), undefined)
 })
 
+test("包根首显反查缺候选与安装时不取宿主原件", () => {
+  const project = { id: "00000000-0000-4000-8000-000000000001", name: "root", version: "1", manifest: "package.json" }
+  const application = { id: "00000000-0000-4000-8000-000000000002", span: { file: "src/main.ts", start: 0, end: 1 } }
+  const api = new ApiGraph({ revision: "r", buildId: "b", maxRequestBytes: 1, operations: [], models: [],
+    assembly: { project, application, sdkVersion: "1", sdkAbi: "1", imports: [], modules: [], groups: [] } })
+  let calls = 0
+  assert.equal(api.bindShowGenerated(undefined, undefined, () => { calls++ }), undefined)
+  assert.equal(calls, 0)
+})
+
 test("首显生成位置只认同一宿主、安装和模板，普通入口不得复用", () => {
   const { graph, api, files, basis, call, projection, show, hash, encode } = showFixture()
   const host = { target: "browser", signal: basis.signal, clientBuild: basis.buildId, operationId: call.operationId,
     frontend: files.input, candidate: encode(projection), show: encode(show) }
-  const { sites, path, current, data } = generatedShow(files, basis, host, hash, encode, [
+  const { sites, path, current, data } = generatedShow(files, { ...basis, operationId: call.operationId }, host, hash, encode, [
     ["state", show.span], ["initial", show.initialSpan], ["update", show.update.setterSpan],
     ["show", show.hookSpan], ["operation", call.operationSpan], ["query", call.span], ["read", show.text.expressionSpan],
   ])
@@ -1989,6 +1999,10 @@ test("首显生成位置只认同一宿主、安装和模板，普通入口不�
     assert.deepEqual(read({ path, offset: site.start }), [{ path, ...site }])
   }
   const root = { span: call.span }
+  const { operationId, ...unbound } = current
+  for (const ticket of [unbound, { ...current, operationId: "other" }]) {
+    assert.equal(showGenerated(graph, api, data, () => ticket)(root), undefined)
+  }
   assert.throws(() => locateGenerated(graph, { ...current, target: host.target }, data, root))
   for (const change of [{ columns: encode({}) }, { signal: new AbortController().signal },
     { candidate: encode({ ...projection, operations: [] }) },
@@ -2002,9 +2016,18 @@ test("首显生成位置只认同一宿主、安装和模板，普通入口不�
   const added = { ...data, sourceMap: encode(extra), generated: new Map(generated).set("extra.js", Buffer.alloc(0)) }
   const changed = { ...current, sourceMapSha256: hash(added.sourceMap) }
   assert.equal(showGenerated(graph, api, added, () => changed)(root), undefined)
-  let checks = 0
-  const late = showGenerated(graph, api, data, () => ++checks === 3 ? undefined : current)
+  let active = current
+  const late = showGenerated(graph, api, data, () => active)
+  assert.equal(late({ get span() { active = undefined; return call.span } }), undefined)
+  active = current
   assert.equal(late(root), undefined)
+  const stop = new AbortController()
+  let reads = 0
+  const revoked = { ...host, signal: stop.signal, get target() { stop.abort(); return host.target } }
+  const guarded = { ...data, host: revoked, get sourceMap() { reads++; return sourceMap } }
+  const ticket = { ...current, signal: stop.signal }
+  assert.equal(showGenerated(graph, api, guarded, () => ticket)(root), undefined)
+  assert.equal(reads, 0)
   generated.get("app/base.css")[0]++
   assert.equal(read(root), undefined)
   generated.get("app/base.css")[0]--

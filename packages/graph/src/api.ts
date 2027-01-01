@@ -4,7 +4,8 @@ import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, moduleFile, rootAccess, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { auditReader, type AuditScope, type BindAuditObservation } from "./audit-observation.js"
 import { authentication, checkAuthenticationGroups, type Authentication } from "./authentication.js"
-import { completeReceiptGroups, original, receiptReader, type ReceiptAuthority, type ReceiptInstallation } from "./receipt-candidate.js"
+import { completeReceiptGroups as completeCandidateGroups, original, receiptReader,
+  type ReceiptAuthority, type ReceiptInstallation } from "./receipt-candidate.js"
 import { cacheReader, type BindCacheObservation, type CacheScope } from "./cache-observation.js"
 import { candidateIndex, projectCandidate, type CandidateProjection, type CandidateRoot } from "./candidate.js"
 import { checkCollectionCapacities } from "./collection.js"
@@ -17,6 +18,7 @@ import { deleteLockScope } from "./delete-lock.js"
 import { count, list, location, only, permanentId, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
+import type { SourceGraph } from "./index.js"
 import { groupSet, type KeyGroup } from "./keys.js"
 import { digest, maxRoots, ordered, page, readerKey, spanKey, type Page } from "./locations.js"
 import { loginSessionReader, type BindLoginSession, type LoginSessionScope } from "./login-session.js"
@@ -31,6 +33,7 @@ import { passwordBatchReader, type BindPasswordBatch } from "./password-batch.js
 import { passwordReader, type BindPasswordAttempt, type PasswordScope } from "./password-attempt.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
 import { checkProjectionEnd, checkSensitiveSites } from "./sensitive.js"
+import { showGenerated, type CurrentShow, type ShowFiles } from "./show.js"
 import { systemWrites, type SystemWrite } from "./system-fields.js"
 import { collectRecords, execution } from "./trace.js"
 import { selectedWrites, type WriteSite } from "./write-sites.js"
@@ -627,7 +630,7 @@ export class ApiGraph {
       const action = record(op.action)
       return action.recovery === "receipt" || action.kind === "boundedQuery" && record(action.bound).kind === "keySet"
     })
-    this.#verifiedBuild = (checkBuild || observable) &&
+    this.#verifiedBuild = (checkBuild || observable || consumer !== undefined) &&
       createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex") === this.#buildId
     if (checkBuild && !this.#verifiedBuild) {
       throw new Error(this.#sensitive ? "受保护计划与原构建标识不符" : "访问例外与原构建标识不符")
@@ -741,7 +744,7 @@ export class ApiGraph {
       if (graph.#sensitive || graph.#hasAccessExceptions) return
       const projected = projectCandidate(data, approval, contract, graph.#assembly.context.application.id,
         graph.#operations, graph.#models, true)
-      if (!completeReceiptGroups(graph.#assembly.members, projected)) return
+      if (!completeCandidateGroups(graph.#assembly.members, projected)) return
       return receiptReader(projected, graph.#buildId, graph.#operations, authority, installation, consumer => {
         const result = checkInstallation(consumer, graph.#buildId, projected, graph.#operations)
         return result.kind === "installation" && result.checked.kind === "matched"
@@ -750,6 +753,13 @@ export class ApiGraph {
       // 不向调用方转交宿主异常或原件内容。
       return
     }
+  }
+
+  /** 受信宿主独立核准当前安装和操作。仅交付首显生成位置与源码位置，不证明运行或显示。 */
+  bindShowGenerated(graph: SourceGraph, files: ShowFiles, current: CurrentShow) {
+    if (!this.#verifiedBuild || !this.#candidate || !this.#consumer ||
+      !completeCandidateGroups(this.#assembly.members, this.#candidate)) return
+    return showGenerated(graph, this, files, current)
   }
 
   /** 仅由受信宿主绑定。工具只接收本次读取函数，不能自行提供授权或取得工程索引。 */
