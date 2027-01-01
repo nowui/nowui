@@ -176,6 +176,8 @@ test("表格同标题按行字段定位，重复列回指初次选用", async ()
     const duplicate = <Table items={[{ k: "A", x: "" }, { k: "\\u0041", x: "" }]}
       rowKey="k" columns={[{ colKey: "x", title: "X" }]} />
     const empty = <List items={[{ k: "" }]} rowKey="k">{row => null}</List>
+    const one = rows, visible = one
+    const alias = <Table items={visible} rowKey="k" columns={[{ colKey: "b", title: "X" }]} />
   `
   await using api = new API({ cwd: root, runExternalCode: false })
   const { snapshot, id } = await createProject(api, config, entry, createFileSystemLayer([[entry, source]]))
@@ -200,6 +202,12 @@ test("表格同标题按行字段定位，重复列回指初次选用", async ()
   })
   await assert.rejects(checkLists(project, [empty], new Set()),
     ({ diagnostic }) => diagnostic.span.start === source.lastIndexOf('""'))
+  const alias = file.statements.at(-1).declarationList.declarations[0].initializer
+  const [indirect] = await checkTables(project, "web", [alias], new Set())
+  const original = span => source.slice(span.start, span.end)
+  assert.deepEqual(indirect.sourceSpan, table.sourceSpan)
+  assert.deepEqual(indirect.aliases.map(a => [original(a.declaration), original(a.initializer)]),
+    [["visible", "one"], ["one", "rows"]])
 })
 
 test("计数步进和数组长度按实际绑定判定，括号不改变遍历来源", async () => {
