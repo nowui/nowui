@@ -69,18 +69,89 @@ impl ApiPlan {
             {
                 return Err((span, "回执须定位到根操作声明与写入链之间的独立字符串字面量"));
             }
+            match &op.action {
+                Action::Command(command) => {
+                    if let Some(site) = command.invalid_update_span(span, &op.execute) {
+                        return Err((site, "回执更新的原项、赋值和守卫须位于本次写入链内"));
+                    }
+                }
+                Action::Create(create) => {
+                    if let Some(site) = create.invalid_sites(&op.execute) {
+                        return Err((
+                            site,
+                            "创建须按原父项写入、展开子项、子项写入和返回结果的顺序定位",
+                        ));
+                    }
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
 }
 
-fn invalid_input_span(item: &Assignment) -> Option<&SourceSpan> {
-    let input = &item.input_span;
-    (input.file != item.span.file
-        || input.start <= item.span.start
+// 原项属性访问位于赋值或严格等值的右侧，末端与外层表达式一致。
+fn invalid_rhs<'a>(outer: &SourceSpan, input: &'a SourceSpan) -> Option<&'a SourceSpan> {
+    (input.file != outer.file
+        || input.start <= outer.start
         || input.start >= input.end
-        || input.end != item.span.end)
+        || input.end != outer.end)
         .then_some(input)
+}
+
+fn invalid_input_span(item: &Assignment) -> Option<&SourceSpan> {
+    invalid_rhs(&item.span, &item.input_span)
+}
+
+impl Create {
+    fn invalid_sites<'a>(&'a self, execute: &'a SourceSpan) -> Option<&'a SourceSpan> {
+        if execute != &self.parent.execute {
+            return Some(&self.parent.execute);
+        }
+        let sites = [
+            &self.parent.span,
+            execute,
+            &self.sites.flatten,
+            &self.child.span,
+            &self.sites.parent_key,
+            &self.sites.child_guard,
+            &self.child.execute,
+            &self.result.return_span,
+        ];
+        invalid_sequence(sites)
+            .or_else(|| invalid_rhs(&self.path.span, &self.path.key_span))
+            .or_else(|| {
+                self.parent
+                    .invalid_values(&self.parent.span, &self.path.span)
+            })
+            .or_else(|| {
+                self.child
+                    .invalid_values(&self.sites.child_guard, &self.foreign_key.span)
+            })
+    }
+}
+
+impl Insert {
+    fn invalid_values<'a>(
+        &'a self,
+        start: &'a SourceSpan,
+        generated: &'a SourceSpan,
+    ) -> Option<&'a SourceSpan> {
+        // 生成列可与普通赋值换序，但不能占用同一位置。
+        let sites = std::iter::once(start)
+            .chain(self.values.iter().map(|value| &value.span))
+            .chain([&self.execute]);
+        invalid_sequence([start, generated, &self.execute])
+            .or_else(|| invalid_sequence(sites))
+            .or_else(|| {
+                self.values.iter().find_map(|value| {
+                    if super::bounded::overlaps(&value.span, generated) {
+                        return Some(&value.span);
+                    }
+                    invalid_rhs(&value.span, &value.input_span)
+                })
+            })
+    }
 }
 
 impl Command {
