@@ -1,13 +1,14 @@
 import type { DateOnly, Decimal, Instant, LocalDateTime, TimeOnly } from "@nowui/core"
-import { checkPublicCommand, type Acceptance, type LoginRequest, type PhoneRequest } from "./authentication.js"
+import { checkAuthentication, type Acceptance, type LoginRequest, type PhoneRequest } from "./authentication.js"
 import type { Contract } from "./contracts.js"
 import { type commandErrors, isDeclaredError } from "./error-codes.js"
-import type { Rule } from "./fields.js"
+import { isAuthenticationField, type Rule } from "./fields.js"
 import { branchArrays, decodeOutput, encodeInput, type Input, type Output } from "./input.js"
 import { checkLocks, type LockedExecute, type LockSelectors } from "./locks.js"
-import type { queryErrors } from "./wire.js"
+import { data, type queryErrors } from "./wire.js"
 
 type Kind = "query" | "command"
+type Access = "public" | "authenticated"
 type Recovery = "receipt" | undefined
 type Errors = readonly string[]
 type ExactValue = DateOnly | Decimal | Instant | LocalDateTime | TimeOnly
@@ -32,19 +33,34 @@ export class Operation<K extends Kind = Kind, I = unknown, O = unknown,
   readonly #input: Input | undefined
   readonly #branchArrays: readonly Rule[]
   readonly #output: Output | Acceptance | undefined
-  declare readonly access?: "public"
+  readonly #authentication: boolean
+  declare readonly access?: Access
 
-  constructor(kind: K, input: Input | undefined, output: Output | Acceptance | undefined, errors: E, recovery: R, access?: "public") {
-    if (input && !["request", "pageRequest", "cursorRequest"].includes(input.role)) throw new TypeError("需要请求合同")
-    if (access) this.access = access
-    if (output && output.role !== "response" && !(access && output.role === "codeResponse")) throw new TypeError("需要响应合同")
+  constructor(kind: K, input: Input | LoginRequest | undefined, output: Output | Acceptance | undefined,
+      errors: E, recovery: R, access?: Access) {
+    if (access !== undefined) this.access = access
+    this.#authentication = input?.role === "loginRequest" || output?.role === "codeResponse"
+    if (this.#authentication) {
+      if (kind !== "command" || access !== "public" || recovery !== undefined || errors.length) {
+        throw new TypeError("认证合同只能用于公开认证命令")
+      }
+      checkAuthentication(input, output)
+    } else {
+      if (input && !["request", "pageRequest", "cursorRequest"].includes(input.role)) throw new TypeError("需要请求合同")
+      if (output && output.role !== "response") throw new TypeError("需要响应合同")
+      for (const contract of [input, output]) {
+        if (contract && Object.values(contract.fields).some(field => isAuthenticationField(field.kind))) {
+          throw new TypeError("普通操作不能复用认证字段")
+        }
+      }
+    }
     if (!Array.isArray(errors) || new Set(errors).size !== errors.length) {
       throw new TypeError("操作错误码必须是无重复项的数组")
     }
     for (const code of errors) checkCode(code)
     this.kind = kind
-    this.#input = input
-    this.#branchArrays = kind === "command" && input && !output && !recovery ? branchArrays(input) : []
+    this.#input = input?.role === "loginRequest" ? undefined : input
+    this.#branchArrays = kind === "command" && this.#input && !output && !recovery ? branchArrays(this.#input) : []
     this.#output = output
     this.errors = Object.freeze(errors)
     this.recovery = recovery
@@ -52,7 +68,7 @@ export class Operation<K extends Kind = Kind, I = unknown, O = unknown,
   }
 
   encodeInput(input: I): string {
-    if (this.access) throw new TypeError("认证命令不能使用普通输入编码")
+    if (this.#authentication) throw new TypeError("认证命令不能使用普通输入编码")
     return encodeInput(this.kind, this.#input, input, this.#branchArrays)
   }
 
@@ -61,8 +77,16 @@ export class Operation<K extends Kind = Kind, I = unknown, O = unknown,
   }
 }
 
+// 缺省保留登录和操作授权。只有声明自身给出的两种例外被记录。
+function accessOf(definition: object): Access | undefined {
+  if (!("access" in definition)) return undefined
+  const access = data(definition, "access", "access")
+  if (access !== "public" && access !== "authenticated") throw new TypeError("不支持的访问级别")
+  return access
+}
+
 type Declaration<Req, E, R = undefined> = {
-  access?: never
+  access?: Access
   request?: Req
   errors?: E
   recovery?: R
@@ -76,11 +100,11 @@ function query<Res extends Output, Req extends Input | undefined = undefined, co
   }
 ): Operation<"query", Public<Submitted<Req>>, Public<InstanceType<Res>>, E, undefined>
 function query(definition: Declaration<Input, Errors> & { response: Output, execute: unknown }): Operation {
-  if ("access" in definition) throw new TypeError("查询不能声明认证入口")
+  const access = accessOf(definition)
   if ("locks" in definition) throw new TypeError("查询不能声明锁")
-  if (!definition.response) throw new TypeError("查询必须声明响应")
-  const { errors = [] } = definition
-  return new Operation("query", definition.request, definition.response, errors, undefined)
+  const { request, response, errors = [] } = definition
+  if (!response) throw new TypeError("查询必须声明响应")
+  return new Operation("query", request, response, errors, undefined, access)
 }
 
 type AuthenticationCommand<Req> = {
@@ -130,29 +154,24 @@ function command<Req extends Contract<"request">, Name extends string, Key exten
   } & (Parameters<Run>["length"] extends 2 ? unknown : never)
 ): Operation<"command", Public<Submitted<Req>>, void, E, undefined>
 function command(definition: {
-  access?: "public", request?: Input | LoginRequest, response?: Output | Acceptance,
+  access?: Access, request?: Input | LoginRequest, response?: Output | Acceptance,
   errors?: Errors, recovery?: Recovery, locks?: unknown, execute: unknown
 }): Operation {
+  const access = accessOf(definition)
   const { request, response } = definition
-  if ("access" in definition) {
-    if (definition.access !== "public" || "locks" in definition || "recovery" in definition || "errors" in definition) {
+  if (request?.role === "loginRequest" || response?.role === "codeResponse") {
+    if ("locks" in definition || "recovery" in definition || "errors" in definition) {
       throw new TypeError("认证命令不支持普通锁、回执或附加错误")
     }
-    checkPublicCommand(request, response)
-    // 仅保留声明，具名调用及实际来源由编译器核对。秘密不进入通用编码器。
-    return new Operation("command", undefined, response, [], undefined, "public")
-  }
-  if (request?.role === "loginRequest" || response?.role === "codeResponse") {
-    throw new TypeError("认证合同只能用于公开认证命令")
   }
   if ("locks" in definition) {
-    if (definition.request?.role !== "request" || "response" in definition || "recovery" in definition) {
+    if (access || request?.role !== "request" || "response" in definition || "recovery" in definition) {
       throw new TypeError("参数锁仅支持有输入、无结果、无回执的命令")
     }
     checkLocks(definition)
   }
   const { errors = [] } = definition
-  return new Operation("command", request, response, errors, definition.recovery)
+  return new Operation("command", request, response, errors, definition.recovery, access)
 }
 
 function checkCode(code: string) {

@@ -25,6 +25,7 @@ test("认证命令只声明合同，普通编码在取值前停止", () => {
     assert.equal(operation.recovery, undefined)
     assert.throws(() => operation.encodeInput(input), /普通输入编码/)
     assert.throws(() => api.command({ ...definition, execute: unexpected }), /认证合同/)
+    assert.throws(() => api.command({ ...definition, access: "authenticated", execute: unexpected }), /认证合同/)
     for (const extra of [{ recovery: "receipt" }, { locks: {} }, { errors: [] }]) {
       assert.throws(() => api.command({ access: "public", ...definition, ...extra, execute: unexpected }), TypeError)
     }
@@ -53,7 +54,12 @@ test("认证专用字段不能派生、嵌套或借普通声明使用", () => {
   const command = (request, response) => api.command({ access: "public", request, response, execute: unexpected })
   assert.throws(() => command(passwordRequest, acceptance), TypeError)
   assert.throws(() => command(Request({ phone }), acceptance), TypeError)
-  assert.throws(() => command(sendRequest, Response({ verificationId: Field.primaryKey() })), TypeError)
+  const ordinary = Response({ verificationId: Field.primaryKey() })
+  assert.throws(() => command(smsRequest, ordinary), TypeError)
+  // 普通字段同名不产生认证意图，实际具名调用由编译器核验。
+  assert.throws(() => command(sendRequest, ordinary).encodeInput({}), /缺少必填字段/)
+  const disguised = { ...smsRequest, role: "request" }
+  assert.throws(() => command(disguised, ordinary), /认证字段/)
 })
 
 test("发码响应只有共享的申请标识，按小写 UUID 校验", () => {
