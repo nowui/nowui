@@ -669,6 +669,7 @@ test("受信分页分开核对语句、完整范围、空值与交付，不从�
   const signal = new AbortController()
   let facts
   const bind = ticket => {
+    assert.equal(Object.hasOwn(ticket, "access"), false)
     assert.equal(ticket.modelId, model.id)
     assert.deepEqual(ticket.filter, model.fields.slice(1, 3).map(f => f.id))
     assert.deepEqual(ticket.read, ticket.order)
@@ -836,6 +837,16 @@ test("与认证共同选用的单表分页可独立声明访问例外，原单�
     const scope = { applicationId: data.assembly.application.id, environment: randomUUID(), domain: randomUUID(),
       targetDigest: randomUUID(), buildId: data.buildId, operationId: op.id }
     assert.equal(graph.bindPageObservation(scope, () => assert.fail()), undefined)
+    const other = mode === "public" ? "authenticated" : "public"
+    assert.equal(graph.bindPageObservation({ ...scope, access: other }, () => assert.fail()), undefined)
+    const read = graph.bindPageObservation({ ...scope, access: mode }, ticket => {
+      assert.equal(ticket.access, mode)
+      return { ticket, signal: new AbortController().signal, current: () => true,
+        observe: request => ({ ticket: request, trace: JSON.stringify({ buildId: data.buildId, operationId: op.id,
+          traceId: randomUUID(), outcome: "rejected", inputCount: 1, verificationStatus: "notReached",
+          driverCallCount: 0, sqlCount: 0, statements: [] }) }) }
+    })
+    assert.equal(read().authorization, "unknown")
     const { results } = graph.query({ revision: data.revision, buildId: data.buildId,
       roots: [{ span: op.access.span }, { operationId: op.id, traceId: "unverified" }] })
     assert.equal(results[0].sites[0].operation.id, op.id)

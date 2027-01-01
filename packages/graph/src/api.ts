@@ -624,7 +624,7 @@ export class ApiGraph {
   bindPageObservation(scope: PageScope, bind: BindPageObservation) {
     if (!this.#hasAuthenticationPages || this.#operations.size !== 1) return
     const page = this.#operations.get(scope.operationId)
-    if (!page || page.origin.access || page.uses.some(use => use.join)) return
+    if (!page || page.uses.some(use => use.join)) return
     return pageReader(scope, this.#assembly.context.application.id, this.#buildId, page,
       required(this.#dependencies.get(scope.operationId)), [...this.#authentication.keys()], {}, bind)
   }

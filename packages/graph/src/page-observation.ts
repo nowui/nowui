@@ -11,6 +11,8 @@ export interface PageScope {
   buildId: string
   operationId: string
   targetDigest: string
+  /** 须与独立批准及原根声明同时存在并一致，缺省不填。 */
+  access?: "public" | "authenticated"
 }
 type Ticket = Readonly<PageScope & {
   moduleId: string
@@ -154,12 +156,14 @@ export function pageReader<R extends object>(scope: PageScope, applicationId: st
   models: readonly Model[], authIds: readonly string[], relation: R,
   bind: Bind<Ticket & R, R extends Relation ? PairedScope : DirectScope>) {
   const { operationId, domain, environment, targetDigest } = scope
-  const { model } = page.origin
+  const { model, access } = page.origin
+  if (Object.hasOwn(scope, "access") !== !!access || scope.access !== access?.mode) return
   if (scope.applicationId !== applicationId || scope.buildId !== buildId || operationId !== page.origin.id ||
     ![domain, environment, targetDigest].every(s => typeof s === "string" && s.trim())) return
   const ids = (role: "read" | "filter" | "order") => Object.freeze(page.uses.filter(u => u.role === role).map(u => u.field.id))
-  const ticket = Object.freeze({ ...relation, applicationId, environment, domain, buildId, operationId, targetDigest,
-    moduleId: model.moduleId, modelId: model.id, read: ids("read"), filter: ids("filter"), order: ids("order") })
+  const base: Ticket = { ...(access && { access: access.mode }), applicationId, environment, domain, buildId, operationId, targetDigest,
+    moduleId: model.moduleId, modelId: model.id, read: ids("read"), filter: ids("filter"), order: ids("order") }
+  const ticket: Ticket & R = Object.freeze({ ...base, ...relation })
   if (ticket.read.length > 32 || ticket.filter.length > 62) return
   try {
     const host = bind(ticket)
@@ -177,7 +181,7 @@ export function pageReader<R extends object>(scope: PageScope, applicationId: st
     return () => {
       try {
         if (!current()) return
-        const request = Object.freeze({ ...ticket })
+        const request: Ticket & R = Object.freeze({ ...ticket })
         const observation = host.observe(request)
         if (!observation || observation.ticket !== request || !current()) return
         const copy = Object.freeze({ ticket: request, trace: observation.trace })
