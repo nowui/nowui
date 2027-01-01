@@ -2,11 +2,12 @@ import { isDeepStrictEqual as same } from "node:util"
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
 import { ApiError, check, location } from "./api/source.js"
+import { rowRead } from "./lower-list.js"
 import type { ClientSource } from "./client.js"
 import { apiPackage, type ClientInstallation } from "./consumer.js"
 import type { ConsumerFacts, StateSite } from "./facts.js"
 import { children, imported } from "./lower-navigation.js"
-import { stateBinding } from "./lower-state.js"
+import { stateBinding, stateBindings } from "./lower-state.js"
 
 // 受信调用方从独立核准的同一投影和原生成件取得。安装目录不能自证，编译也不发调用票据。
 export interface ShowProjection {
@@ -15,7 +16,18 @@ export interface ShowProjection {
   readonly buildId: string
   readonly candidateId: string
   readonly installation: NonNullable<ConsumerFacts["installation"]>
+  // 仅由提供方核对本次操作的直接主键投影与升序后给出，不能从安装的 UUID 类型推断。
+  readonly orderedKey?: string
   readonly operation: {
+    readonly operationId: string
+    readonly name: string
+    readonly kind: "query"
+    readonly input: { readonly kind: "page", readonly minPageIndex: number, readonly defaultPageIndex: number,
+      readonly maxPageIndex: number, readonly minPageSize: number, readonly defaultPageSize: number,
+      readonly maxPageSize: number, readonly maxOffset: number, readonly fields: readonly unknown[] }
+    readonly output: { readonly kind: "page", readonly name: string, readonly maxItems: number,
+      readonly fields: readonly { readonly name: string, readonly kind: string, readonly nullable: boolean }[] }
+  } | {
     readonly operationId: string
     readonly name: string
     readonly kind: "query"
@@ -43,14 +55,37 @@ export function showSource(client: ClientSource, installation: ClientInstallatio
   const index = map.operations.findIndex(o => o.operationId === call?.operationId)
   const mapped = map.operations[index]
   const contract = operations[index]
-  if (!call || !mapped || !contract || !operation || map.providerApplicationId !== providerApplicationId ||
+  if (!call || !mapped || !contract || !operation?.input || map.providerApplicationId !== providerApplicationId ||
     map.buildId !== buildId || map.candidateId !== candidateId ||
     operation.operationId !== call.operationId || operation.name !== call.name || mapped.name !== call.name ||
     mapped.kind !== undefined || operation.kind !== "query" || contract.kind !== "query" ||
-    operation.output?.kind !== "nullableObject" || !same(operation.input, { kind: "uuid", name: contract.input?.name }) ||
-    !same(contract.input, { ...operation.input, optional: false, nullable: false }) ||
-    !same(contract.output, operation.output) || !Array.isArray(contract.output.fields) ||
-    contract.output.fields.some(f => !f || typeof f.name !== "string") ||
+    !same(contract.output, operation.output) || !Array.isArray(contract.output?.fields) ||
+    contract.output.fields.some(f => !f || typeof f.name !== "string")) {
+    throw new ApiError(at, "展示查询与同版原操作、原输出或安装不符")
+  }
+  const { input, output } = operation
+  let list: { key: string; text: string } | undefined
+  if (input.kind === "page" && output.kind === "page") {
+    const key = approved.orderedKey
+    const id = output.fields.find(f => f.name === key)
+    const text = output.fields.find(f => f.kind === "text")
+    const numeric = (name: string, min: number, max: number, value: number) =>
+      ({ name, kind: "integer", optional: true, nullable: false, min, max, default: value })
+    if (client.target !== "web" || !key || !id || id.nullable !== false || id.kind !== "uuid" ||
+      output.name !== "list" || output.fields.length !== 2 || !text || text.nullable !== false || text.name === key ||
+      !same(input.fields, []) || input.defaultPageIndex !== 1 || input.defaultPageSize < 1 ||
+      input.maxPageSize > 100 || input.defaultPageSize > input.maxPageSize || output.maxItems !== input.maxPageSize ||
+      !same(contract.input, { kind: "page", fields: [
+        numeric("pageIndex", input.minPageIndex, input.maxPageIndex, input.defaultPageIndex),
+        numeric("pageSize", input.minPageSize, input.maxPageSize, input.defaultPageSize)
+      ], maxOffset: input.maxOffset }) || !same(mapped.input, ["pageIndex", "pageSize"]) ||
+      !same(mapped.output, [...output.fields.map(f => "list." + f.name), "total"])) {
+      throw new ApiError(at, "需要受信提供方核实的主键升序、非空正文和无筛选的默认分页")
+    }
+    list = { key, text: text.name }
+  } else if (output.kind !== "nullableObject" || approved.orderedKey !== undefined ||
+    !same(input, { kind: "uuid", name: contract.input?.name }) ||
+    !same(contract.input, { ...input, optional: false, nullable: false }) ||
     !same(mapped.input, [contract.input.name]) ||
     !same(mapped.output, contract.output.fields.map(f => contract.output.name + "." + f.name))) {
     throw new ApiError(at, "展示查询需要获准的原操作、单个 UUID 输入及可空对象输出")
@@ -65,7 +100,7 @@ export function showSource(client: ClientSource, installation: ClientInstallatio
     origin?.kind !== "lifecycle" || origin.via.length || !same(origin.span, hook.span)) {
     throw new ApiError(origin?.span ?? call.span, "查询须由初始页面的 onShow 直接发起一次")
   }
-  return { call, hook, contract, requests: installation.requests, providerApplicationId, buildId, candidateId }
+  return { call, hook, contract, list, requests: installation.requests, providerApplicationId, buildId, candidateId }
 }
 
 async function binding(project: Project, node: ts.Identifier, name: string) {
@@ -79,11 +114,8 @@ async function binding(project: Project, node: ts.Identifier, name: string) {
   return { importSpan: location(statement.moduleSpecifier), bindingSpan: location(spec) }
 }
 
-export async function lowerShow(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
-  state: StateSite, sdk: string, method: ts.ObjectLiteralElementLike, source: ReturnType<typeof showSource>) {
-  const { call, hook, contract, requests, providerApplicationId, buildId, candidateId } = source
-  const init = stateBinding(root, prefix, state)
-  check(!init.call.questionDotToken, init.call, "展示状态须直接绑定初值和更新函数")
+async function directQuery(project: Project, method: ts.ObjectLiteralElementLike, source: ReturnType<typeof showSource>) {
+  const { call, hook, requests, providerApplicationId, buildId, candidateId } = source
   check(ts.isMethodDeclaration(method) && same(location(method), hook.span) && method.body &&
     !method.asteriskToken && !method.parameters.length && method.modifiers?.length === 1 &&
     method.modifiers[0]?.kind === ts.SyntaxKind.AsyncKeyword, method, "需要无参 async onShow 方法")
@@ -99,6 +131,28 @@ export async function lowerShow(project: Project, root: ts.JsxElement, prefix: r
   const [operation, input] = request.arguments
   check(operation && ts.isIdentifier(operation) && input && ts.isObjectLiteralExpression(input),
     input ?? request, "请直接传入操作和输入对象")
+  check(!extra, extra ?? method, "展示查询不能跳过其他动作")
+  check(second && ts.isExpressionStatement(second) && ts.isCallExpression(second.expression),
+    second ?? method, "请直接更新展示状态")
+  const set = second.expression
+  const expr = set.arguments[0]
+  return { input, result, set, expr,
+    query: {
+      providerApplicationId, buildId, candidateId, operationId: call.operationId, name: call.name,
+      span: call.span, requestSpan: call.requestSpan, operationSpan: call.operationSpan,
+      requestImport: await binding(project, request.expression, "request"),
+      operationImport: await binding(project, operation, call.name),
+      awaitSpan: location(result.initializer), resultSpan: location(result.name),
+    }
+  }
+}
+
+export async function lowerShow(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
+  state: StateSite, sdk: string, method: ts.ObjectLiteralElementLike, source: ReturnType<typeof showSource>) {
+  const { call, hook, contract } = source
+  const init = stateBinding(root, prefix, state)
+  check(!init.call.questionDotToken, init.call, "展示状态须直接绑定初值和更新函数")
+  const { input, result, set, expr, query } = await directQuery(project, method, source)
   const [arg, other] = input.properties
   check(!other && arg && ts.isPropertyAssignment(arg) && ts.isIdentifier(arg.name) && arg.name.text === contract.input.name,
     other ?? arg ?? input, "请只提供原查询的 UUID 输入")
@@ -106,11 +160,6 @@ export async function lowerShow(project: Project, root: ts.JsxElement, prefix: r
   const literal = arg.initializer
   check(ts.isStringLiteral(literal) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(literal.text),
     literal, "展示查询只支持小写 UUID 字符串字面量")
-  check(!extra, extra ?? method, "展示查询不能跳过其他动作")
-  check(second && ts.isExpressionStatement(second) && ts.isCallExpression(second.expression),
-    second ?? method, "请直接更新展示状态")
-  const set = second.expression
-  const expr = set.arguments[0]
   check(ts.isIdentifier(set.expression) && !set.questionDotToken && set.arguments.length === 1 &&
     expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
     ts.isStringLiteral(expr.right) && expr.right.text === "", set, "可空结果须显式回退为空字符串")
@@ -138,12 +187,7 @@ export async function lowerShow(project: Project, root: ts.JsxElement, prefix: r
     span: state.span, importSpan: await imported(project, init.id, sdk),
     initial: init.initial.text, initialSpan: state.initialSpan, bindingSpan: state.bindings[0]!, setterSpan: state.bindings[1]!,
     text, expressionSpan: location(child.expression), hookSpan: hook.span,
-    query: {
-      providerApplicationId, buildId, candidateId, operationId: call.operationId, name: call.name,
-      span: call.span, requestSpan: call.requestSpan, operationSpan: call.operationSpan,
-      requestImport: await binding(project, request.expression, "request"),
-      operationImport: await binding(project, operation, call.name),
-      awaitSpan: location(result.initializer), resultSpan: location(result.name),
+    query: { ...query,
       input: { name: arg.name.text, span: call.inputSpan, nameSpan: location(arg.name),
         value: literal.text, valueSpan: location(literal) },
     },
@@ -153,5 +197,55 @@ export async function lowerShow(project: Project, root: ts.JsxElement, prefix: r
       field: field.name.text, fieldSpan: location(field.name), kind: column.kind,
       fallback: expr.right.text, fallbackSpan: location(expr.right),
     },
+  }
+}
+
+export async function lowerShowList(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[], state: StateSite,
+  client: ClientSource, method: ts.ObjectLiteralElementLike, source: ReturnType<typeof showSource>, type?: ts.TypeAliasDeclaration) {
+  const site = client.lists?.[0]
+  const init = stateBindings(root, prefix, state)
+  const initial = init.initial
+  const [rowType] = init.call.typeArguments ?? []
+  check(initial && ts.isArrayLiteralExpression(initial) && !initial.elements.length &&
+    !init.call.questionDotToken && init.call.typeArguments?.length === 1 && rowType && ts.isTypeOperatorNode(rowType) &&
+    rowType.operator === ts.SyntaxKind.ReadonlyKeyword && ts.isArrayTypeNode(rowType.type) &&
+    ts.isTypeReferenceNode(rowType.type.elementType) && !rowType.type.elementType.typeArguments,
+    initial ?? init.call, "请用显式只读行数组及空数组初值")
+  check(site && source.list && same(site.sourceSpan, state.bindings[0]) && !site.aliases &&
+    same(location(initial), state.initialSpan), root, "列表应直接取本次状态首绑定")
+  const name = rowType.type.elementType.typeName
+  const symbol = await project.checker.getSymbolAtLocation(name)
+  check(type && !type.modifiers?.length && !type.typeParameters && ts.isTypeLiteralNode(type.type) &&
+    ts.isIdentifier(name) && symbol?.declarations.length === 1 && (await symbol.declarations[0]!.resolve()) === type,
+    name, "行类型必须取本页原声明")
+  const columns = new Set([source.list.key, source.list.text])
+  for (const prop of type.type.members) {
+    check(ts.isPropertySignatureDeclaration(prop) && ts.isIdentifier(prop.name) && columns.delete(prop.name.text) &&
+      !prop.postfixToken && prop.modifiers?.length === 1 && prop.modifiers[0]?.kind === ts.SyntaxKind.ReadonlyKeyword &&
+      prop.type?.kind === ts.SyntaxKind.StringKeyword, prop, "行成员须为本次投影的原键与正文")
+  }
+  check(!columns.size, type, "行成员不完整")
+  const { input, set, expr, query } = await directQuery(project, method, source)
+  check(!input.properties.length, input.properties[0] ?? input, "查询列表只支持原默认分页的空对象")
+  check(ts.isIdentifier(set.expression) && !set.questionDotToken && set.arguments.length === 1 && expr &&
+    ts.isPropertyAccessExpression(expr) && !expr.questionDotToken && ts.isIdentifier(expr.expression) &&
+    expr.name.text === "list", expr ?? set, "请直接传入本次查询的原列表")
+  const update = client.listUpdates?.[0]
+  check(update && !client.listUpdates?.[1] && same(update.stateSpan, state.span) && same(update.querySpan, query.span) &&
+    same(update.resultSpan, query.resultSpan) && same(update.callSpan, location(set)) &&
+    same(update.setterSpan, location(set.expression)) && same(update.argumentSpan, location(expr)) &&
+    same(update.receiverSpan, location(expr.expression)) && same(update.memberSpan, location(expr.name)),
+    expr, "回填必须来自同次查询的原结果和当前列表的更新函数")
+  if (site.rowKey !== source.list.key) throw new ApiError(site.keySpan, "行键须为本次原模型升序主键")
+  const { list, text, textField, access } = await rowRead(project, root, site)
+  check(same(location(list), site.span), list, "列表来源不符")
+  if (textField !== source.list.text) throw new ApiError(access.fieldSpan, "请直接读取本行已核准的非空正文")
+  const { itemsSpan, sourceSpan, rowKey, keySpan, callbackSpan, rowSpan } = site
+  const { callSpan, setterSpan, argumentSpan, receiverSpan, memberSpan } = update
+  return {
+    list, text, access, data: { itemsSpan, sourceSpan, arraySpan: state.initialSpan, rowKey, keySpan, callbackSpan, rowSpan, textField },
+    span: state.span, importSpan: await imported(project, init.id, client.sdk.name), setterSpan: state.bindings[1]!,
+    hookSpan: source.hook.span, query: { ...query, input: { span: location(input) } },
+    update: { span: callSpan, setterSpan, argumentSpan, receiverSpan, memberSpan },
   }
 }

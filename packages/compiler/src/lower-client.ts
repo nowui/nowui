@@ -13,7 +13,7 @@ import { safeTypeDiagnostics } from "./api/diagnostic-context.js"
 import { readDiagnostics } from "./diagnostics.js"
 import { checkClient, type ClientSource } from "./client.js"
 import { apiPackage } from "./consumer.js"
-import { lowerShow, showSource, type ShowProjection } from "./lower-show.js"
+import { lowerShow, lowerShowList, showSource, type ShowProjection } from "./lower-show.js"
 import type { SourceSpan } from "./facts.js"
 import { projectFiles } from "./symbols.js"
 
@@ -139,12 +139,13 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   const [nav, extraNav] = client.navigations ?? []
   if (extraNav) throw new ApiError(extraNav.span, "仅支持一个导航动作")
   const [state, secondState] = client.states ?? []
-  if (secondState) throw new ApiError(secondState.span, "仅支持一个字符串状态")
+  if (secondState) throw new ApiError(secondState.span, show?.list ? "仅支持一个列表状态" : "仅支持一个字符串状态")
   if (state && (nav || !same(state.owner, declaration))) throw new ApiError(state.span, "只支持初始单页 setup 的状态")
   const dest = nav && client.pages.find(p => same(p.declaration, nav.target))
   if (nav && (!nav.source || !same(nav.source, declaration) || !dest?.route || dest === page ||
     dest.route.params.length !== 1)) throw new ApiError(nav.span, "需要独立目标页和单个字符串参数")
   let call: ts.CallExpression | undefined
+  let rowType: ts.TypeAliasDeclaration | undefined
   let targetCall: ts.CallExpression | undefined
   for (const { source, file } of files.values()) {
     check(client.packages.length === 1 && (file === declaration.file || file === entry.file ||
@@ -172,6 +173,10 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
         foundEntry = true
         continue
       }
+      if (show?.list && file === declaration.file && ts.isTypeAliasDeclaration(statement) && !rowType) {
+        rowType = statement
+        continue
+      }
       check(ts.isVariableStatement(statement), statement, "静态页不能跳过其他顶层语句")
       const [variable, extra] = statement.declarationList.declarations
       check(!extra, extra ?? statement, "静态页不支持附加声明")
@@ -190,7 +195,7 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   sources.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0)
   const [listSite, extraList] = client.lists ?? []
   if (extraList) throw new ApiError(extraList.span, "只支持一个固定列表")
-  if (listSite && (nav || state || show)) throw new ApiError(listSite.span, "列表只支持独立的只读页面")
+  if (listSite && !show?.list && (nav || state || show)) throw new ApiError(listSite.span, "列表只支持独立的只读页面")
   const prefix: ts.Statement[] = []
   const { root, hook, path, renderSpan } = renderPage(call, false, nav || state || listSite ? prefix : undefined, !!show)
   const tags = new Map(client.components.map(site => [site.span.file + ":" + site.span.start, site]))
@@ -228,6 +233,13 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     }
     return { ...result, imageSource: { ...image.source, binding },
       page: { ...home, root: { ...container, texts: [], [kind]: body } } }
+  }
+  if (show?.list) {
+    check(state && hook && listSite && !nav && path === "/" && !client.forms && !client.resources &&
+      !client.localization, root, "查询列表仅支持独立初始页")
+    const { list, text, access, data, ...read } = await lowerShowList(project, root, prefix, state, client, hook, show, rowType)
+    const body = { ...tag(list, "List"), ...data, text: { ...tag(text, "Text"), ...access } }
+    return { ...result, page: { ...home, root: { ...container, texts: [], showList: { ...read, list: body } } } }
   }
   if (listSite) {
     const { list, text, access, ...data } = await lowerList(project, root, prefix, listSite)
