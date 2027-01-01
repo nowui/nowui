@@ -11,6 +11,7 @@ import { componentSites } from "../dist/components.js"
 import { checkEvaluation } from "../dist/evaluation.js"
 import { checkIndexLists } from "../dist/index-lists.js"
 import { checkClientCalls } from "../dist/pages.js"
+import { checkEvents } from "../dist/state.js"
 import { checkLists } from "../dist/lists.js"
 import { lowerIndexList } from "../dist/lower-index-list.js"
 import { lowerTable } from "../dist/lower-table.js"
@@ -450,6 +451,63 @@ test("仅同步求值到本端状态更新时报告原调用，事件注册、�
     cut(diagnostic.span) === "commit(true)" && cut(diagnostic.related[0].span) === "invoke((set))")
   await assert.rejects(inspect({ setup: [each] }), ({ diagnostic }) => cut(diagnostic.span) === "[false].forEach(set)")
   assert.deepEqual(await inspect({ render: [register, replaced, deferred], event: [pass, each] }), [])
+})
+
+test("弹窗按本端真实绑定分别保留确认和取消的事件来源，只拦同一决定的重复入口", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const types = `
+    export declare function Dialog(props: any): any
+    export declare function Button(props: any): any
+    export declare function useState<T>(v: T): readonly [T, (next: T) => void]
+  `
+  const source = `
+    import { Dialog as Prompt, Button, useState } from "./source.js"
+    function Screen() {
+      const [open, show] = useState(true)
+      const [, update] = useState(0)
+      function accept() { update(1); show(false) }
+      function close() { show(false) }
+      return <Prompt open={open} title="X" onCancel={close} onConfirm={accept}>
+        <Button onClick={close}>X</Button>
+      </Prompt>
+    }
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  async function inspect(text) {
+    const current = await createProject(api, config, entry, createFileSystemLayer([[entry, text], [sdk, types]]))
+    await using snapshot = current.snapshot
+    const project = snapshot.getProject(current.id)
+    const file = await project.program.getSourceFile(entry)
+    paths.set(file, "view.tsx")
+    const { setters, iterations, callbacks, escaped, stateCalls } = await checkClientCalls(project, sdk, [file])
+    const sites = await componentSites(project, sdk, [file], escaped)
+    const event = await checkEvents(project, sites, setters, new Set(stateCalls))
+    const [, , accept, close] = file.statements[1].body.statements
+    const calls = new Map([accept, close].map(fn => {
+      const call = fn.body.statements[0].expression
+      return [call, { file: "view.tsx", start: call.getStart(), end: call.end }]
+    }))
+    const origins = await checkEvaluation(project, new Set(), iterations, callbacks, calls,
+      { setup: [], render: [], row: [], lifecycle: [], event })
+    return origins.map(site => site.origins.map(o => [o.kind, o.span.start]))
+  }
+  assert.deepEqual(await inspect(source), [
+    [["event", source.indexOf("accept}")]],
+    [["event", source.indexOf("close}")], ["event", source.lastIndexOf("close}")]],
+  ])
+  await inspect(source.replace("onConfirm={accept}", "onConfirm={close}"))
+  await inspect(source.replace("function accept()", "async function accept()").replace("update(1)", "await Promise.resolve()"))
+  for (const [before, after] of [["onClick={close}", "onClick={()=>accept()}"], ["onCancel={close}", "onCancel={accept}"]]) {
+    const text = source.replace(before, after)
+    await assert.rejects(inspect(text), ({ diagnostic }) =>
+      diagnostic.span.start === text.indexOf(after) + after.indexOf("{") + 1 &&
+      diagnostic.related[0].span.start === text.indexOf("accept}", text.indexOf("onConfirm")) &&
+      diagnostic.related[1].span.start === text.indexOf("update(1)"))
+  }
+  await assert.rejects(inspect(source.replace("open={open}", "open={true}")), /始终开启/)
+  await assert.rejects(inspect(source.replace('title="X"', 'title="  "')), /非空白/)
+  await assert.rejects(inspect(source.replace("onCancel={close} onConfirm={accept}", "onCancel={() => {}}")), /空动作/)
 })
 
 test("同一函数逐项调用不同的实参，区分注册、改绑和实际调用", async () => {

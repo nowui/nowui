@@ -15,7 +15,7 @@ export function isChoice(name: string) {
 export function isControl(name: string) {
   return name === "Form" || name === "FormItem" || name === "Input" || name === "Switch" ||
     name === "List" || name === "Table" || name === "Tree" ||
-    name === "IndexList" || name === "IndexSection" || isChoice(name)
+    name === "IndexList" || name === "IndexSection" || name === "Dialog" || isChoice(name)
 }
 
 // Unicode 空白及 ECMAScript 的空白字符 BOM 均不能单独作为名称。
@@ -226,6 +226,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
   const components: ComponentSite[] = []
   const functions = new Map<ts.Node, SourceSpan>()
   const controls = new Map<Element, ComponentSite>()
+  const dialogs = new Map<Element, { site: ComponentSite, buttons: ComponentSite[] }>()
   const lists: Element[] = []
   const indexes = new Map<Element, "IndexList" | "IndexSection">()
   const tables: Element[] = []
@@ -255,13 +256,25 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
     const site = { span: location(element), tagSpan: location(open.tagName),
       ...binding, ...properties(open, objects, display || binding.origin.kind === "sdk" && isControl(binding.name) ? values : undefined), children }
     components.push(site)
+    // 仅跟随本层正文。另一弹窗的按钮、属性表达式和回调里的 JSX 不归属外层决定。
+    if (display && binding.name === "Button" && dialogs.size) {
+      for (let node = element.parent; ts.isJsxElement(node) || ts.isJsxFragment(node) || ts.isJsxExpression(node); node = node.parent) {
+        if (!ts.isJsxElement(node)) continue
+        const dialog = dialogs.get(node)
+        if (dialog) {
+          dialog.buttons.push(site)
+          break
+        }
+      }
+    }
     if (binding.origin.kind === "sdk" && isControl(binding.name)) {
       if (binding.name === "List") lists.push(element)
+      else if (binding.name === "Dialog") dialogs.set(element, { site, buttons: [] })
       else if (binding.name === "IndexList" || binding.name === "IndexSection") indexes.set(element, binding.name)
       else if (binding.name === "Table") tables.push(element)
       else if (binding.name === "Tree") trees.push(element)
       else if (!isChoice(binding.name)) controls.set(element, site)
     }
   }
-  return { components, values, controls, lists, indexes, tables, trees, functions }
+  return { components, values, controls, dialogs, lists, indexes, tables, trees, functions }
 }

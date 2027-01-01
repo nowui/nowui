@@ -213,11 +213,11 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const bindings = await checkClientCalls(project, sdkFile, selectedSources)
   const { pages, pageSites, navigations, calls, setters, iterations, callbacks, renders, lifecycle, stateCalls, owners,
     translations, escaped, indirect } = bindings
-  const { components, values, controls, functions, indexes, lists: listElements, tables: tableElements, trees: treeElements } =
-    await componentSites(project, sdkFile, selectedSources, escaped)
+  const sites = await componentSites(project, sdkFile, selectedSources, escaped)
+  const { components, values, controls, functions, indexes, lists: listElements, tables: tableElements, trees: treeElements } = sites
   const states = checkStates(stateCalls, owners, functions)
-  const events = await checkEvents(project, components, values)
   const stateSet = new Set(stateCalls)
+  const events = await checkEvents(project, sites, setters, stateSet)
   const { lists, bindings: listBindings } = await checkLists(project, listElements, stateSet)
   const indexLists = checkIndexLists(target, indexes, listElements)
   const tables = await checkTables(project, target, tableElements, stateSet)
