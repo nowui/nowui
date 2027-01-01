@@ -1,10 +1,12 @@
 //! 保护要求是静态声明。通过形状核对不代表已取得存储、读取或展示权限。
 mod authentication;
 mod page;
+mod pair;
 pub use authentication::{
     Access, Authentication, AuthenticationField, AuthenticationIntent, AuthenticationSite,
 };
 pub use page::DirectPage;
+pub use pair::{ProtectedColumn, ProtectedPair};
 
 use super::service_lock::source as module_source;
 use super::{
