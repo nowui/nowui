@@ -9,7 +9,7 @@ import { initialReads, checkCycles, type Edge } from "./initialization.js"
 import type { ClientFacts, RequestSite, SourceFacts, SourceSpan } from "./facts.js"
 import { checkLocalization, type CatalogEdits } from "./localization.js"
 import { checkClientCalls, importsValues, original } from "./pages.js"
-import { checkResources } from "./resources.js"
+import { checkResources, type ImageInput } from "./resources.js"
 import { checkEvaluation } from "./evaluation.js"
 import { checkEvents, checkStates } from "./state.js"
 import { checkLists } from "./lists.js"
@@ -266,7 +266,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     }
     return changed
   }
-  return { client, verify, sources, palette: checkedSdk.palette, installation }
+  return { client, verify, sources, palette: checkedSdk.palette, installation, imageInput: display?.imageInput }
 }
 
 // 在当前快照的 TypeScript 诊断通过后使用。只核入口与可达依赖，不生成 API 计划。
@@ -275,6 +275,7 @@ type ClientCheck = {
   installation: ClientInstallation | undefined
   sources: SourceFacts | undefined
   client: ClientSource
+  imageInput: (() => ImageInput) | undefined
   palette: string
   verify: () => Promise<Diagnostic | undefined>
   diagnostics: []

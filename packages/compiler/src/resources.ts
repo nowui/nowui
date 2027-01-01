@@ -183,12 +183,15 @@ export async function checkResources(project: Project, root: string, target: "we
     selected.set(item.entry.name, item.entry)
     uses.push({ name: item.entry.name, span: location(node), attributeSpan })
   }
+  const originals = new Map<string, { file: string, byteLength: number }>()
   async function verifyFiles() {
     for (const entry of selected.values()) {
-      const data = await bytes(root, entries.get(entry.name)!.file, entry.span)
+      const file = entries.get(entry.name)!.file
+      const data = await bytes(root, file, entry.span)
       if (createHash("sha256").update(data).digest("hex") !== entry.sha256) {
         throw new ApiError(entry.span, "资源原件与声明摘要不一致")
       }
+      originals.set(entry.name, { file, byteLength: data.length })
     }
   }
   await verifyFiles()
@@ -205,5 +208,20 @@ export async function checkResources(project: Project, root: string, target: "we
       throw error
     }
   }
-  return { resources, verify }
+  // 仅正式降级时借用本次目录与已核原件。编辑事实不复制清单或图像内容。
+  function imageInput(): ImageInput {
+    return {
+      resources, originals,
+      source: { catalog: raw, declaration: expected },
+      catalog: { file: catalog, sha256: createHash("sha256").update(raw).digest("hex"), length: raw.length },
+    }
+  }
+  return { resources, verify, imageInput }
+}
+
+export interface ImageInput {
+  readonly resources: ResourceFacts
+  readonly originals: ReadonlyMap<string, { file: string, byteLength: number }>
+  readonly source: { catalog: string, declaration: string }
+  readonly catalog: { file: string, sha256: string, length: number }
 }

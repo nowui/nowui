@@ -158,6 +158,12 @@ fn render<'a>(
             });
         }
     };
+    if let Some(image) = &content.image {
+        return Err(Error {
+            span: &image.tag_span,
+            reason: "当前目标尚不支持静态图片",
+        });
+    }
     if let Some(list) = &content.list
         && matches!(target, Target::WeChat)
         && !matches!(binding, Some(Binding::Rows { .. }))

@@ -1,6 +1,8 @@
 //! Web 文档和 App 导航有各自的入口。共用来源、主题和静态正文，不含平台句柄。
+mod image;
 mod show;
 use crate::{Package, SourceSpan};
+pub use image::*;
 use serde::{Deserialize, Serialize};
 pub use show::*;
 
@@ -185,6 +187,12 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub show: Option<Box<Show>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub image: Option<Box<StaticImage>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub button: Option<Box<Button>>,
     #[serde(skip_serializing_if = "Option::is_none")]

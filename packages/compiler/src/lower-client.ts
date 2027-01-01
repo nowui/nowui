@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto"
+import { readFile, realpath } from "node:fs/promises"
+import { normalize } from "node:path"
 import * as ts from "typescript/ast"
 import type { API, Project } from "typescript/async"
+import { lowerImage } from "./lower-image.js"
+import { index, type ImageInput } from "./resources.js"
 import { lowerList } from "./lower-list.js"
 import { lowerState } from "./lower-state.js"
 import { children, lowerClick, lowerReference } from "./lower-navigation.js"
@@ -81,8 +85,9 @@ function literal(child: ts.JsxElement) {
 }
 
 // 仅在生成端产物时使用。沿同一 Project 的已核绑定读取原表达式，不执行页面代码。
-export async function lowerClient(project: Project, client: ClientSource, files: Awaited<ReturnType<typeof projectFiles>>) {
-  return lowerPage(project, client, files)
+export async function lowerClient(project: Project, client: ClientSource, files: Awaited<ReturnType<typeof projectFiles>>,
+  image?: ImageInput) {
+  return lowerPage(project, client, files, undefined, image)
 }
 
 // 单独核对同一 Project 的展示读取。调用方不能传入上一修订的调用列表或已降低的结果。
@@ -120,7 +125,7 @@ export async function extractShow(api: API, project: Project, root: string, entr
 }
 
 async function lowerPage(project: Project, client: ClientSource, files: Awaited<ReturnType<typeof projectFiles>>,
-  show?: ReturnType<typeof showSource>) {
+  show?: ReturnType<typeof showSource>, image?: ImageInput) {
   const { target, application, entry, sdk, theme } = client
   const [initialRoute, other] = client.routes
   if (other || initialRoute?.name !== "initialRoute") {
@@ -142,15 +147,24 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   let call: ts.CallExpression | undefined
   let targetCall: ts.CallExpression | undefined
   for (const { source, file } of files.values()) {
-    check(client.packages.length === 1 && (file === declaration.file || file === entry.file || file === dest?.declaration.file),
+    check(client.packages.length === 1 && (file === declaration.file || file === entry.file ||
+      file === dest?.declaration.file || image && file === index),
       source, "静态页仅支持入口与本地页面文件")
     sources.push({ file, sha256: createHash("sha256").update(source.text).digest("hex"), length: source.text.length })
+    if (image && file === index) {
+      check(source.isDeclarationFile && source.text === image.source.declaration, source, "资源须来自同版派生声明")
+      continue
+    }
     for (const statement of source.statements) {
       if (ts.isImportDeclaration(statement)) {
         const path = statement.moduleSpecifier
         check(statement.importClause && !statement.attributes && ts.isStringLiteral(path) &&
           (path.text === sdk.name || (show && file === declaration.file && path.text === apiPackage) ||
-            ((file === entry.file || nav && file === declaration.file) && path.text.startsWith("."))),
+            (image && file === declaration.file && client.imports.some(i =>
+              !i.reexport && i.consumerId === application.id && i.providerId === application.id &&
+              i.target === index && same(i.span, location(path)))) ||
+            ((file === entry.file || nav && file === declaration.file) && path.text.startsWith(".") &&
+              (!image || client.imports.some(i => i.target === declaration.file && same(i.span, location(path)))))),
           statement, "静态页只支持本端 SDK 和本地页面导入")
         continue
       }
@@ -196,6 +210,25 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   const container = tag(root, "Page")
   const result = { kind: "client", sources, target, application: { ...application }, entry, sdk, theme, initialRoute } as const
   const home = { declaration, span, setupSpan, renderSpan, path, pathSpan }
+  if (image) {
+    check(sources.some(s => s.file === index) && path === "/" && !nav && !state && !listSite && !show &&
+      !client.requests && !client.forms && !client.localization && client.pages.length === 1, root, "图片只支持独立静态根页")
+    const body = lowerImage(client, root, image)
+    // 同值的尺寸或同内容的成员仍有不同使用位置。绑定本次 TS 展示事实和实际选用文件。
+    const binding = createHash("sha256").update(JSON.stringify([application.id, sdk.abi, sources, body])).digest("hex")
+    // 仅 CLI 降级使用磁盘文件，不能拿编辑草稿或已经换掉的页面配现有目录。
+    for (const { file, source } of files.values()) {
+      if (file === index) continue
+      const path = normalize(source.fileName)
+      const current = await realpath(path).catch(() => undefined)
+      const bytes = current === path && await readFile(path).catch(() => undefined)
+      if (!bytes || !bytes.equals(Buffer.from(source.text))) {
+        throw new ApiError({ file, start: 0, end: source.text.length }, "图片页源码已变化，请重新编译")
+      }
+    }
+    return { ...result, imageSource: { ...image.source, binding },
+      page: { ...home, root: { ...container, texts: [], image: body } } }
+  }
   if (listSite) {
     const { list, text, access, ...data } = await lowerList(project, root, prefix, listSite)
     check(same(location(list), listSite.span), list, "未能定位原列表")

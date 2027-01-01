@@ -92,6 +92,14 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                     Plan::WebDocument { document, .. } => &document.body,
                     Plan::AppNavigation { root, .. } => &root.content,
                 };
+                if let Some(image) = &content.image
+                    && error.reason == nowui_client::native::Reason::Capability
+                {
+                    return Failure::from(static_page::Error {
+                        span: &image.tag_span,
+                        reason: "原生目标尚不支持静态图片",
+                    });
+                }
                 if let Some(list) = &content.list
                     && error.reason == nowui_client::native::Reason::Capability
                 {
