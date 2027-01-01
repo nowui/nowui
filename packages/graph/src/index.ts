@@ -251,7 +251,7 @@ export type { ReceiptAuthority, ReceiptInstallation } from "./receipt-candidate.
 export type { CacheScope, BindCacheObservation } from "./cache-observation.js"
 export type { AuditScope, BindAuditObservation } from "./audit-observation.js"
 export type { BindLoginSession, LoginSessionScope } from "./login-session.js"
-export type { BindSmsAttempt, SmsScope } from "./sms-attempt.js"
+export type { BindSmsAttempt, BindSmsDelivery, SmsDeliveryScope, SmsScope } from "./sms-attempt.js"
 export type { BindPasswordBatch } from "./password-batch.js"
 export type { BindPasswordAttempt, PasswordScope } from "./password-attempt.js"
 export type { BindStoreObservation } from "./store-observation.js"
