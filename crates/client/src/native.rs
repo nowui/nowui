@@ -42,6 +42,8 @@ pub struct Capabilities {
     pub expanded: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub state: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub list: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -50,9 +52,10 @@ pub struct Page {
     pub body: Body,
 }
 
-/// 只在打开指定页面时生成。正文借用已核原件，重复文本共享同一段字节。
+/// 只在打开指定页面时生成。正文借用已核原件，固定列表的键与正文按行借用。
 pub enum View<'a> {
     Texts(Vec<Label<'a>>),
+    List(List<&'a str>),
     State(State<Label<'a>>),
     Layout(Layout<Label<'a>>),
     Button {
@@ -79,6 +82,7 @@ pub struct Label<'a> {
 #[derive(Debug)]
 pub enum Body {
     Texts(Vec<Text>),
+    List(List<String>),
     State(State),
     Layout(Layout),
     Button(Button),
@@ -88,6 +92,21 @@ pub enum Body {
         name: String,
     },
 }
+/// 固定只读列表。按原序交给受信宿主，控件只显示正文。
+#[derive(Debug)]
+pub struct List<S = String> {
+    pub reference: u32,
+    pub rows: Vec<ListRow<S>>,
+}
+
+/// 引用定位该行的原键和正文。键只在本列表中比较，不代表实体或安装代次。
+#[derive(Debug)]
+pub struct ListRow<S = String> {
+    pub reference: u32,
+    pub key: S,
+    pub text: S,
+}
+
 /// 单个页内状态的静态绑定。只描述一处读取和一次点击赋常量，不持有实例值。
 #[derive(Debug)]
 pub struct State<T = Text> {

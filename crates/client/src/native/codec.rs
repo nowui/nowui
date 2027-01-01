@@ -1,4 +1,5 @@
 use super::*;
+mod list;
 mod state;
 mod tree;
 use Reason as E;
@@ -99,6 +100,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
     w.op(PAGE, page.page)?;
     w.op(CONTENT, page.content)?;
     match &page.body {
+        Body::List(list) => {
+            w.count(1)?;
+            w.list(list)?;
+        }
         Body::State(state) => {
             w.count(1)?;
             w.state(state)?;
@@ -211,20 +216,22 @@ impl<'a> Reader<'a> {
         self.strings
             .try_reserve_exact(n)
             .map_err(|_| self.fail(E::Budget))?;
-        let mut total = 0;
+        let mut remaining = b.text_bytes.min(MAX.text_bytes);
         for _ in 0..n {
-            let len = self.count()?;
-            total += len;
-            if total > b.text_bytes.min(MAX.text_bytes) {
-                return Err(self.fail(E::Budget));
-            }
-            let text = std::str::from_utf8(self.take(len)?).map_err(|_| self.fail(E::Encoding))?;
+            let text = self.utf8(&mut remaining)?;
             if self.strings.contains(&text) {
                 return Err(self.fail(E::Encoding));
             }
             self.strings.push(text);
         }
         Ok(scratch)
+    }
+    fn utf8(&mut self, remaining: &mut usize) -> Result<&'a str> {
+        let len = self.count()?;
+        *remaining = remaining
+            .checked_sub(len)
+            .ok_or_else(|| self.fail(E::Budget))?;
+        std::str::from_utf8(self.take(len)?).map_err(|_| self.fail(E::Encoding))
     }
     fn string(&mut self, empty: bool) -> Result<&'a str> {
         let index = self.count()?;
@@ -273,10 +280,11 @@ impl<'a> Reader<'a> {
         host: &Host,
         next: Option<u32>,
         parameter: Option<&str>,
-        required: &mut Capabilities,
+        stats: &mut Verified,
         view: Option<&mut Option<View<'a>>>,
     ) -> Result<(Option<&'a str>, usize)> {
         let cap = host.capabilities;
+        let required = &mut stats.required;
         self.expect(PAGE)?;
         self.expect(CONTENT)?;
         self.require(&mut required.content, cap.content)?;
@@ -285,6 +293,11 @@ impl<'a> Reader<'a> {
             return Err(self.fail(E::Instruction));
         }
         let (name, depth) = match self.op()? {
+            list::LIST if n == 1 && next.is_none() && parameter.is_none() => {
+                let scratch = self.list(host, required, view)?;
+                stats.scratch_bytes = stats.scratch_bytes.max(scratch);
+                (None, 3)
+            }
             state::STATE if n == 1 && next.is_none() && parameter.is_none() => {
                 let state = self.state(host, required)?;
                 if let Some(out) = view {
@@ -408,7 +421,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// 入口为单页正文、布局、状态，或按钮和唯一目标两页。首屏通过仍不得提前激活。
+/// 入口为单页正文、列表、布局、状态，或按钮和唯一目标两页。首屏通过仍不得提前激活。
 pub fn verify(host: &Host, target: Target, blocks: &[Block<'_>]) -> Result<Verified> {
     inspect(host, target, blocks, None).map(|(stats, _)| stats)
 }
@@ -483,7 +496,7 @@ pub(super) fn inspect<'a>(
             host,
             next,
             parameter,
-            &mut stats.required,
+            &mut stats,
             (open == Some(i)).then_some(&mut view),
         )?;
         parameter = arg;
