@@ -45,15 +45,21 @@ pub struct Observations {
     every: NonZeroU32,
     counters: Counters,
     sender: mpsc::Sender<Entry>,
+    finished: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 impl Observations {
     pub fn new(every: NonZeroU32, writer: impl Write + Send + 'static) -> io::Result<Self> {
-        let (observations, receiver) = Self::channel(every);
+        let (mut observations, receiver) = Self::channel(every);
+        let (done, finished) = tokio::sync::oneshot::channel();
+        observations.finished = Some(finished);
         let counters = observations.counters.clone();
         std::thread::Builder::new()
             .name("nowui-trace".into())
-            .spawn(move || export(receiver, writer, &counters))?;
+            .spawn(move || {
+                export(receiver, writer, &counters);
+                let _ = done.send(());
+            })?;
         Ok(observations)
     }
 
@@ -64,9 +70,26 @@ impl Observations {
                 every,
                 counters: Counters::default(),
                 sender,
+                finished: None,
             },
             receiver,
         )
+    }
+
+    pub(super) async fn finish(self) -> Result<Metrics, &'static str> {
+        let Self {
+            sender,
+            finished,
+            counters,
+            ..
+        } = self;
+        drop(sender);
+        let finished = finished.ok_or("缺少追踪写出线程")?;
+        tokio::time::timeout(Duration::from_secs(2), finished)
+            .await
+            .map_err(|_| "追踪尾项未在期限内确认")?
+            .map_err(|_| "追踪写出线程中断")?;
+        Ok(*counters.lock().expect("指标锁异常"))
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -166,6 +189,16 @@ fn export(mut receiver: mpsc::Receiver<Entry>, mut writer: impl Write, counters:
 mod tests {
     use super::*;
     use std::num::NonZero;
+
+    #[tokio::test]
+    async fn finish_includes_results_still_in_the_queue() {
+        let host = Observations::new(NonZeroU32::MIN, std::io::sink()).unwrap();
+        for _ in 0..8 {
+            host.record(Trace::start("build", "root"));
+        }
+        let stats = host.finish().await.unwrap();
+        assert_eq!((stats.trace_offered, stats.written), (8, 8));
+    }
 
     #[test]
     fn sampled_traces_and_http_results_are_counted_independently() {

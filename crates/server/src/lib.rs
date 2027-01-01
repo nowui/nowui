@@ -23,6 +23,7 @@ pub struct Server {
     api: Api,
     users: HashMap<[u8; 32], Vec<Grant>>,
     observations: Observations,
+    stopping: tokio::sync::watch::Sender<bool>,
 }
 
 impl Server {
@@ -37,7 +38,25 @@ impl Server {
             api,
             users,
             observations,
+            stopping: tokio::sync::watch::Sender::new(false),
         })
+    }
+
+    /// 不可恢复地停止接收新连接与新请求。已进入处理器的请求仍按原授权核对。
+    pub fn stop(&self) {
+        self.stopping.send_replace(true);
+    }
+
+    async fn stopping(&self) {
+        let mut signal = self.stopping.subscribe();
+        let _ = signal.wait_for(|stop| *stop).await;
+    }
+
+    /// 宿主先结束监听、所有连接和刷新任务，取得实例独占所有权后才可收尾。
+    pub async fn finish(self) -> Result<Metrics, &'static str> {
+        self.stop();
+        drop(self.api);
+        self.observations.finish().await
     }
 
     pub fn metrics(&self) -> Metrics {

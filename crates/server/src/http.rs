@@ -14,7 +14,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use nowui_runtime::api::{Error, MAX_REQUEST_BYTES, Trace};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
+use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 
 type Reply = Response<Full<Bytes>>;
 
@@ -151,7 +151,17 @@ pub(super) async fn connection<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    if *server.stopping.borrow() {
+        return Ok(());
+    }
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let entered = AtomicBool::new(false);
     let service = service_fn(|request| async {
+        // 已建立连接上可能还有缓冲的后续请求，单独关闭监听无法挡住它们。
+        if *server.stopping.borrow() {
+            return Ok(failure(Error::Busy));
+        }
+        entered.store(true, Ordering::Relaxed);
         let observation = server.observations.begin();
         let response = handle(server, request, &current).await?;
         observation.finish(response.status());
@@ -162,15 +172,30 @@ where
         .header_read_timeout(Duration::from_secs(5))
         .max_headers(32)
         .max_buf_size(16 * 1024);
-    // 到期关闭停滞连接。客户端断开时丢弃 future，未完成清理的数据库连接不回池。
-    let connection = http.serve_connection(TokioIo::new(socket), service);
-    timeout(Duration::from_secs(60), connection)
+    let open = http.serve_connection(TokioIo::new(socket), service);
+    tokio::pin!(open);
+    tokio::select! {
+        biased;
+        _ = server.stopping() => {
+            // 首次请求的头尚未读完时，没有需要排空的响应。
+            if !entered.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+        }
+        _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+        result = &mut open => return result.map_err(|_| "HTTP 连接中断"),
+    }
+    // 继续轮询直到响应写完。到期仍无法确认时丢弃连接，不能推断业务回滚。
+    open.as_mut().graceful_shutdown();
+    timeout(DRAIN, open)
         .await
-        .map_err(|_| "HTTP 连接超时")?
+        .map_err(|_| "HTTP 连接排空超时")?
         .map_err(|_| "HTTP 连接中断")
 }
 
-/// 明文入口仅用于回环联调。
+pub(super) const DRAIN: Duration = Duration::from_secs(10);
+
+/// 明文入口仅用于回环联调。所有连接都归当前监听任务管理。
 pub async fn serve(listener: TcpListener, server: Arc<Server>) -> Result<(), &'static str> {
     if !listener
         .local_addr()
@@ -178,18 +203,40 @@ pub async fn serve(listener: TcpListener, server: Arc<Server>) -> Result<(), &'s
     {
         return Err("本机联调只允许回环监听");
     }
-    let capacity = Arc::new(Semaphore::new(64));
-    loop {
-        let permit = capacity
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| "服务已关闭")?;
-        let (socket, _) = listener.accept().await.map_err(|_| "无法接受本机连接")?;
-        let server = server.clone();
-        tokio::spawn(async move {
-            let _permit = permit;
-            let _ = connection(socket, &server, || true).await;
-        });
+    let mut connections = JoinSet::new();
+    let result = loop {
+        tokio::select! {
+            biased;
+            _ = server.stopping() => break Ok(()),
+            Some(finished) = connections.join_next(), if !connections.is_empty() => {
+                if finished.is_err() {
+                    break Err("HTTP 连接任务异常");
+                }
+            }
+            incoming = listener.accept(), if connections.len() < 64 => {
+                let Ok((socket, _)) = incoming else { break Err("无法接受本机连接") };
+                let active = server.clone();
+                connections.spawn(async move {
+                    connection(socket, &active, || true).await
+                });
+            }
+        }
+    };
+    server.stop();
+    drop(listener);
+    let remaining = async {
+        let mut complete = true;
+        while let Some(task) = connections.join_next().await {
+            complete &= matches!(task, Ok(Ok(())));
+        }
+        complete
+    };
+    match timeout(DRAIN, remaining).await {
+        Ok(true) => result,
+        Ok(false) => Err("停机期间有连接中断"),
+        Err(_) => {
+            connections.shutdown().await;
+            Err("HTTP 未在期限内排空，未确认的提交须按原意图核对")
+        }
     }
 }

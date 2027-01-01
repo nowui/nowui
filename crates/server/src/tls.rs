@@ -31,6 +31,15 @@ impl TlsServer {
         })
     }
 
+    /// 宿主先停止接入新字节流，同时等待所有 serve_connection 返回。
+    pub fn stop(&self) {
+        self.server.stop();
+    }
+
+    pub async fn finish(self) -> Result<super::Metrics, &'static str> {
+        self.server.finish().await
+    }
+
     pub fn api(&self) -> &nowui_runtime::api::Api {
         self.server.api()
     }
@@ -44,11 +53,15 @@ impl TlsServer {
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let _permit = self.capacity.try_acquire().map_err(|_| "API 连接已满")?;
-        let channel = timeout(
+        let handshake = timeout(
             Duration::from_secs(5),
             self.endpoint.handshake(self.scope, stream),
-        )
-        .await
+        );
+        let channel = tokio::select! {
+            biased;
+            _ = self.server.stopping() => return Err("API 已停止接收"),
+            result = handshake => result,
+        }
         .map_err(|_| "API 握手超时")?
         .map_err(|_| "API 握手失败")?;
         let secure = channel.bind(self.scope).map_err(|_| "API 传输资格失效")?;

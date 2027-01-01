@@ -11,7 +11,7 @@ security-openssl = ["nowui-runtime/security-openssl"]
 [dependencies]
 nowui-runtime = { path = "../runtime" }
 nowui-ir = { path = "../ir" }
-tokio = { version = "=1.55.1", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }
+tokio = { version = "=1.55.1", features = ["macros", "rt-multi-thread", "net", "time", "sync", "signal"] }
 hyper = { version = "=1.13.1", features = ["server", "http1"] }
 hyper-util = { version = "=0.1.23", features = ["tokio"] }
 http-body-util = "=0.1.5"

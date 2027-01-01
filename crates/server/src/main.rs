@@ -10,7 +10,10 @@ use std::sync::Arc;
 use nowui_ir::ApiPlan;
 use nowui_runtime::api::{Api, CollectionVersion, Database, DeleteLockApproval};
 use serde::Deserialize;
-use tokio::net::TcpListener;
+use tokio::{
+    net::TcpListener,
+    signal::unix::{SignalKind, signal},
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -182,6 +185,8 @@ async fn main() -> Result<(), &'static str> {
                 );
                 return Err("所有操作均缺少必要保护，禁止启动");
             }
+            let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "无法监听中断信号")?;
+            let mut terminate = signal(SignalKind::terminate()).map_err(|_| "无法监听退出信号")?;
             let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, settings.port))
                 .await
                 .map_err(|_| "本机端口不可用")?;
@@ -193,37 +198,66 @@ async fn main() -> Result<(), &'static str> {
                 "{}",
                 serde_json::to_string(&report).map_err(|_| "核对结果无效")?
             );
-            let active = server.clone();
-            tokio::spawn(async move {
-                let mut losses = (0, 0, 0, 0, 0);
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    let stats = active.metrics();
-                    let current = (
-                        stats.sampled_out,
-                        stats.queue_full,
-                        stats.closed,
-                        stats.expired,
-                        stats.write_failed,
-                    );
-                    if current != losses {
-                        eprintln!(
-                            "追踪累计 未采样 {} 满载 {} 关闭 {} 过期 {} 写失败 {}",
-                            current.0, current.1, current.2, current.3, current.4
-                        );
-                        losses = current;
+            // 保持唯一的保护刷新任务，直到监听和所有连接都已结束。
+            let result = {
+                let serving = serve(listener, server.clone());
+                tokio::pin!(serving);
+                let stop = async {
+                    tokio::select! {
+                        _ = interrupt.recv() => {}
+                        _ = terminate.recv() => {}
                     }
-                    match active.api().refresh().await {
-                        Ok(report) => eprintln!(
-                            "{}",
-                            serde_json::to_string(&report).expect("核对结果可序列化")
-                        ),
-                        Err(error) => eprintln!("数据库保护中断，暂停执行 {error:?}"),
-                    }
+                    server.stop();
+                };
+                let refreshing = refresh(&server);
+                tokio::pin!(refreshing);
+                tokio::select! {
+                    biased;
+                    _ = stop => tokio::select! {
+                        result = &mut serving => result,
+                        never = &mut refreshing => match never {},
+                    },
+                    result = &mut serving => result,
+                    never = &mut refreshing => match never {},
                 }
-            });
-            serve(listener, server).await
+            };
+            let server = Arc::try_unwrap(server).map_err(|_| "服务仍被占用")?;
+            let metrics = server.finish().await?;
+            eprintln!(
+                "停机 已处理 {} 取消 {} 追踪写出 {} 写失败 {}",
+                metrics.started, metrics.cancelled, metrics.written, metrics.write_failed
+            );
+            result
         }
         _ => Err("未知的运行方式"),
+    }
+}
+
+async fn refresh(active: &Server) -> std::convert::Infallible {
+    let mut losses = (0, 0, 0, 0, 0);
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let stats = active.metrics();
+        let current = (
+            stats.sampled_out,
+            stats.queue_full,
+            stats.closed,
+            stats.expired,
+            stats.write_failed,
+        );
+        if current != losses {
+            eprintln!(
+                "追踪累计 未采样 {} 满载 {} 关闭 {} 过期 {} 写失败 {}",
+                current.0, current.1, current.2, current.3, current.4
+            );
+            losses = current;
+        }
+        match active.api().refresh().await {
+            Ok(report) => eprintln!(
+                "{}",
+                serde_json::to_string(&report).expect("核对结果可序列化")
+            ),
+            Err(error) => eprintln!("数据库保护中断，暂停执行 {error:?}"),
+        }
     }
 }
