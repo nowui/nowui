@@ -87,6 +87,17 @@ final class ImageRoot: NSView {
 
     var ready: Bool { picture.ready }
 
+    override var userInterfaceLayoutDirection: NSUserInterfaceLayoutDirection {
+        didSet {
+            if let colors = picture.monochrome, colors.direction != userInterfaceLayoutDirection { stop() }
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if window != nil, let colors = picture.monochrome, colors.appearance != effectiveAppearance.name { stop() }
+    }
+
     func directionChanged() {
         if picture.monochrome != nil { stop() }
     }
@@ -118,6 +129,38 @@ private final class Picture: NSView {
     private var bitmap: Frame?
     private var approval: ImageInstallation?
     private var checking = false
+    private var appearanceObservation: NSKeyValueObservation?
+    private var displayObserver: NSObjectProtocol?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window, window === host?.controller.window else { stop(); return }
+        guard let colors = monochrome, appearanceObservation == nil else { return }
+        // 根视图可以固定自己的外观，仍须独立核对原窗，不能等下一次 draw。
+        let center = NSWorkspace.shared.notificationCenter
+        displayObserver = center.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if !colors.currentContrast { self?.stop() }
+            }
+        }
+        appearanceObservation = window.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, change in
+            if change.newValue?.name != colors.appearance {
+                MainActor.assumeIsolated { self?.stop() }
+            }
+        }
+    }
+
+    private func stopObserving() {
+        appearanceObservation?.invalidate()
+        appearanceObservation = nil
+        if let displayObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(displayObserver)
+            self.displayObserver = nil
+        }
+    }
+
+    isolated deinit { stopObserving() }
 
     init(host: WindowHost, approval: ImageInstallation, current: @escaping @MainActor () -> Bool,
          release: @escaping @MainActor () -> Void) throws {
@@ -135,6 +178,17 @@ private final class Picture: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    override var userInterfaceLayoutDirection: NSUserInterfaceLayoutDirection {
+        didSet {
+            if let colors = monochrome, colors.direction != userInterfaceLayoutDirection { stop() }
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if window != nil, let colors = monochrome, colors.appearance != effectiveAppearance.name { stop() }
+    }
 
     var monochrome: ImageInstallation.MonochromeBoundary? { approval?.monochrome }
 
@@ -158,6 +212,7 @@ private final class Picture: NSView {
 
     func stop() {
         guard let approval else { return }
+        stopObserving()
         current = nil
         self.approval = nil
         if approval.monochrome != nil { (superview as? ImageRoot)?.isHidden = true }

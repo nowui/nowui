@@ -152,7 +152,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
                 guard let self, !self.closed, self.installation() == approved,
                       current() === image, self.installation() == approved, !self.closed else { return false }
                 guard let colors = image.monochrome else { return true }
-                return colors.direction == self.layoutDirection
+                return colors.currentContrast && colors.direction == self.layoutDirection
                     && colors.appearance == self.controller.window?.effectiveAppearance.name
             }
             // Rust 已经核过两项之和不超过本次 Int 范围内的峰值额度。
