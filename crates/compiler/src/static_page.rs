@@ -18,7 +18,7 @@ use nowui_ir::{
 };
 use serde::Deserialize;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Browser,
     WeChat,
@@ -281,6 +281,12 @@ export default function Root({children}){return <html><body>{children}</body></h
                 css.push_str(".root>.leaf{display:block}");
             }
             files.push(File::new("app.wxss", css));
+            if let (Some(image), Some(Binding::Image { source, fallback })) =
+                (&content.image, &binding)
+            {
+                picture::wechat(image, source, *fallback, &mut files)?;
+                return Ok(Project::new(plan, files));
+            }
             if let (Some(list), Some(Binding::Rows { build, budget })) = (&content.list, &binding) {
                 list::wechat(list, build, *budget, &mut files)?;
                 return Ok(Project::new(plan, files));

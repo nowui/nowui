@@ -1,5 +1,5 @@
-//! 只接收受信侧已按每个用途核准、可直接公开打开、离线自足且无执行能力的静态 SVG 原件。
-use super::{Error, File, digest_bytes, quoted};
+//! 仅接收按目标与用途核准、离线自足且无执行能力的静态 SVG。浏览器还要求允许直接公开打开。
+use super::{Error, File, Target, digest_bytes, quoted};
 use nowui_ir::client::{ImageUse, StaticImage};
 
 fn asset<'a>(image: &'a StaticImage, site: &'a ImageUse, svg: &str) -> Result<String, Error<'a>> {
@@ -16,17 +16,25 @@ fn asset<'a>(image: &'a StaticImage, site: &'a ImageUse, svg: &str) -> Result<St
     Ok(format!("/images/{}.svg", entry.sha256))
 }
 
-pub(super) fn browser<'a>(
+struct Assets<'a, 'b> {
+    primary: String,
+    backup: Option<(&'a ImageUse, &'b str, String)>,
+}
+
+fn assets<'a, 'b>(
     image: &'a StaticImage,
     source: &str,
-    fallback: Option<&str>,
-    files: &mut Vec<File>,
-) -> Result<(), Error<'a>> {
+    fallback: Option<&'b str>,
+    target: Target,
+) -> Result<Assets<'a, 'b>, Error<'a>> {
     for size in [&image.width, &image.height] {
         if !(1..=4096).contains(&size.value) {
             return Err(Error {
                 span: &size.value_span,
-                reason: "浏览器静态图片的展示宽高须在 1 至 4096 之间",
+                reason: match target {
+                    Target::Browser => "浏览器静态图片的展示宽高须在 1 至 4096 之间",
+                    Target::WeChat => "微信静态图片的展示宽高须在 1 至 4096 之间",
+                },
             });
         }
     }
@@ -41,6 +49,16 @@ pub(super) fn browser<'a>(
             });
         }
     };
+    Ok(Assets { primary, backup })
+}
+
+pub(super) fn browser<'a>(
+    image: &'a StaticImage,
+    source: &str,
+    fallback: Option<&str>,
+    files: &mut Vec<File>,
+) -> Result<(), Error<'a>> {
+    let Assets { primary, backup } = assets(image, source, fallback, Target::Browser)?;
     let (kind, span, alt) = match (&image.decorative, &image.accessibility_label) {
         (Some(site), None) => ("decorative", site, ""),
         (None, Some(label)) if !label.value.contains(['\0', '\r']) => (
@@ -134,3 +152,134 @@ export default function Home() {
     files.push(js);
     Ok(())
 }
+
+pub(super) fn wechat<'a>(
+    image: &'a StaticImage,
+    source: &str,
+    fallback: Option<&str>,
+    files: &mut Vec<File>,
+) -> Result<(), Error<'a>> {
+    let Assets { primary, backup } = assets(image, source, fallback, Target::WeChat)?;
+    let mut wxml = File::new(
+        "pages/home/index.wxml",
+        r#"<view class="root"><view class="frame" "#,
+    );
+    let mut js = File::new(
+        "pages/home/index.js",
+        if backup.is_some() {
+            CONTROLLER
+        } else {
+            "Page({ data: { "
+        },
+    );
+    if let Some(label) = &image.accessibility_label {
+        if label.value.contains('\0') {
+            return Err(Error {
+                span: &label.value_span,
+                reason: "图片名称包含空字符",
+            });
+        }
+        wxml.contents
+            .push_str(r#"aria-role="img" aria-label="{{label}}""#);
+        js.contents.push_str("label: ");
+        js.mark(
+            "accessibilityLabel",
+            &label.value_span,
+            &quoted(&label.value),
+        );
+    } else if let Some(span) = &image.decorative {
+        wxml.mark("decorative", span, r#"aria-hidden="true""#);
+    } else {
+        return Err(Error {
+            span: &image.tag_span,
+            reason: "缺少图片用途",
+        });
+    }
+    let mut css = File::new("pages/home/index.wxss", ".frame{width:");
+    css.mark(
+        "width",
+        &image.width.value_span,
+        &image.width.value.to_string(),
+    );
+    css.contents.push_str("px;height:");
+    css.mark(
+        "height",
+        &image.height.value_span,
+        &image.height.value.to_string(),
+    );
+    css.contents
+        .push_str("px}.picture{display:block;width:100%;height:100%}");
+    wxml.contents.push_str("><");
+    wxml.mark("image", &image.tag_span, "image");
+    if backup.is_some() {
+        wxml.contents.push_str(r#" wx:if="{{!backup}}" id="primary" binderror="primaryFailed" bindload="primaryReady""#);
+    }
+    const ATTR: &str = r#" class="picture" aria-hidden="true" mode="aspectFit" src=""#;
+    wxml.contents.push_str(ATTR);
+    wxml.mark("source", &image.source.span, &primary);
+    wxml.contents.push_str("\"/>");
+    files.push(File::new(&primary[1..], source));
+    if let Some((site, svg, path)) = backup {
+        if path != primary {
+            files.push(File::new(&path[1..], svg));
+        }
+        wxml.contents.push_str("<image wx:else");
+        wxml.contents.push_str(ATTR);
+        wxml.mark("fallback", &site.span, &path);
+        wxml.contents.push_str("\"/>");
+        js.contents.push_str(" }\n})");
+    } else {
+        js.contents.push_str(" } })");
+    }
+    wxml.contents.push_str("</view></view>");
+    files.extend([
+        File::new("app.json", r#"{"pages":["pages/home/index"]}"#),
+        File::new("pages/home/index.json", "{}"),
+        wxml,
+        css,
+        js,
+    ]);
+    Ok(())
+}
+
+// 每个物理页只有一个主图。隐藏时只记失败，卸载后拒绝迟到的通知和确认。
+// 写入异常不能证明宿主没有接收，不重复提交。
+const CONTROLLER: &str = r#"const pages = new WeakMap()
+
+function display(page, state) {
+  if (!state.visible || state.phase !== "failed") return
+  state.phase = "pending"
+  try {
+    page.setData({ backup: true }, () => {
+      if (pages.get(page) === state && state.phase === "pending") state.phase = "confirmed"
+    })
+  } catch {
+    if (pages.get(page) === state && state.phase === "pending") state.phase = "unknown"
+  }
+}
+
+function primary(page, event, phase) {
+  const state = pages.get(page)
+  if (!state || state.phase !== "loading" || event.currentTarget.id !== "primary") return
+  state.phase = phase
+  if (phase === "failed") display(page, state)
+}
+
+Page({
+  onLoad() {
+    if (!pages.has(this)) pages.set(this, { visible: false, phase: "loading" })
+  },
+  onShow() {
+    const state = pages.get(this)
+    if (!state) return
+    state.visible = true
+    display(this, state)
+  },
+  onHide() {
+    const state = pages.get(this)
+    if (state) state.visible = false
+  },
+  onUnload() { pages.set(this, null) },
+  primaryReady(event) { primary(this, event, "loaded") },
+  primaryFailed(event) { primary(this, event, "failed") },
+  data: { backup: false, "#;
