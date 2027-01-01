@@ -1,6 +1,6 @@
 //! 原计划的展示事实。原文件仅参与精确比对，不是读取路径或安装批准。
 
-use super::{Failure, Installation, Reason, Target, update::Refusal};
+use super::{Failure, Installation, Reason, Target, View, update::Refusal};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::num::NonZeroU64;
@@ -61,7 +61,17 @@ pub enum Slot {
     Fallback,
 }
 
-/// 本次安装为两槽中成本较高的一次解码预留的真实像素与字节。
+/// 受信安装独立批准的用途。普通图像不授权掩码或图标方向变换。
+#[derive(Debug, PartialEq, Eq)]
+pub enum Usage<'a> {
+    Image(Image<&'a str>),
+    /// 只允许独立单色图标以本主题 boundary.base 在不透明 Page.surface 上绘制。
+    /// 宿主仍需逐窗核实当前主题、实际承载面、对比度和方向。缺证时不得改画原色。
+    MonochromeBoundary(Icon<&'a str>),
+}
+
+/// 目标布局与采样已核实的一次解码预留，含回退时取较高成本。
+/// 图标的展示框须由宿主独立确认，不得从目录固有尺寸推定。
 /// 换图须先归还，实际窗口若同时借用，仍须向宿主另取总量许可。
 #[derive(Debug, PartialEq, Eq)]
 pub struct Decode {
@@ -87,7 +97,7 @@ pub struct Approval<'a> {
     pub manifest_sha256: [u8; 32],
     pub installation: NonZeroU64,
     pub pin: Pin,
-    pub image: Image<&'a str>,
+    pub usage: Usage<'a>,
     pub decode: Decode,
     pub budget: Budget,
 }
@@ -103,11 +113,11 @@ pub trait Images {
 }
 
 impl Approval<'_> {
-    fn fits(&self) -> bool {
+    fn fits(&self, source: &ImageMember<&str>, fallback: Option<&ImageMember<&str>>) -> bool {
         let b = &self.budget;
         let mut bytes = b.original_bytes;
         let mut pixels = b.source_pixels;
-        for m in std::iter::once(&self.image.source).chain(&self.image.fallback) {
+        for m in std::iter::once(source).chain(fallback) {
             if u64::from(m.byte_length) > bytes || m.width > pixels / m.height {
                 return false;
             }
@@ -130,8 +140,8 @@ impl Approval<'_> {
     }
 }
 
-impl Image<&str> {
-    pub(super) fn check(
+impl View<'_> {
+    pub(super) fn check_image(
         &self,
         current: &Installation<'_>,
         pinned: Option<Pin>,
@@ -150,7 +160,18 @@ impl Image<&str> {
                 },
             )
         };
-        let denied = |issue| refused(self.reference, issue);
+        let (reference, source, fallback) = match self {
+            Self::Image(i) => (i.reference, &i.source, i.fallback.as_ref()),
+            Self::Icon(i) => (i.reference, &i.source, None),
+            _ => {
+                return Err(Failure {
+                    reason: Reason::Installation,
+                    page: 0,
+                    reference: None,
+                });
+            }
+        };
+        let denied = |issue| refused(reference, issue);
         let images = current.images.ok_or_else(|| denied(Refusal::Ineligible))?;
         let expected = images.current().map_err(denied)?;
         if expected.target != current.host.target
@@ -161,20 +182,24 @@ impl Image<&str> {
         {
             return Err(denied(Refusal::Ineligible));
         }
-        if expected.image != *self {
-            let site = if expected.image.source != self.source {
-                self.source.reference
-            } else if expected.image.fallback != self.fallback {
-                self.fallback
-                    .as_ref()
-                    .map_or(self.reference, |m| m.reference)
+        // 只有批准的用途和原引用全部匹配后才能取件。相同原件不能跨用途借用。
+        let (approved_source, approved_fallback, exact) = match (self, &expected.usage) {
+            (Self::Image(i), Usage::Image(a)) => (&a.source, a.fallback.as_ref(), i.as_ref() == a),
+            (Self::Icon(i), Usage::MonochromeBoundary(a)) => (&a.source, None, i.as_ref() == a),
+            _ => return Err(denied(Refusal::Ineligible)),
+        };
+        if !exact {
+            let site = if source != approved_source {
+                source.reference
+            } else if fallback != approved_fallback {
+                fallback.map_or(reference, |m| m.reference)
             } else {
-                self.reference
+                reference
             };
             return Err(fail(site, Reason::Installation));
         }
-        if !expected.fits() {
-            return Err(fail(self.reference, Reason::Budget));
+        if !expected.fits(source, fallback) {
+            return Err(fail(reference, Reason::Budget));
         }
         let check = || {
             if images.archive_sha256().map_err(denied)? != expected.pin.archive_sha256
@@ -196,8 +221,8 @@ impl Image<&str> {
             }
             check()
         };
-        read(Slot::Source, &self.source)?;
-        if let Some(member) = &self.fallback {
+        read(Slot::Source, source)?;
+        if let Some(member) = fallback {
             read(Slot::Fallback, member)?;
         }
         Ok(expected.pin)

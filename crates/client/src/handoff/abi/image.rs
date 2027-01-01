@@ -3,7 +3,7 @@ use super::texts::{Record, installed};
 use super::{Status, boundary, input, required};
 use crate::native::{
     self, Capabilities, Host, Image, ImageAccess, ImageMember, ImageSize, Installation, Target,
-    image::{Approval, Budget, Decode, Images, Pin, Slot},
+    image::{Approval, Budget, Decode, Images, Pin, Slot, Usage},
     update::Refusal,
 };
 
@@ -133,7 +133,7 @@ impl Images for Snapshot<'_> {
                 archive_sha256: p.archive_sha256,
                 approval: p.approval.try_into().map_err(|_| Refusal::Ineligible)?,
             },
-            image,
+            usage: Usage::Image(image),
             decode: Decode {
                 pixel_width: p.pixel_width,
                 pixel_height: p.pixel_height,
