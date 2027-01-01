@@ -88,9 +88,8 @@ interface Targets {
 }
 
 export async function readFacts(root: string, project: Project, revision: string,
-  diagnostics: readonly Diagnostic[]): Promise<SourceFacts> {
+  diagnostics: readonly Diagnostic[], files: Awaited<ReturnType<typeof projectFiles>>): Promise<SourceFacts> {
   const { checker } = project
-  const files = await projectFiles(root, project)
   const consumer = await readConsumer(root, project, files.values())
   const declarations = new Map<string, Declaration>()
   const references: Reference[] = []

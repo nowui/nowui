@@ -6,7 +6,8 @@ import { checkApplication } from "./api/check.js"
 import { readDiagnostics, type Diagnostic } from "./diagnostics.js"
 import type { SourceFacts } from "./facts.js"
 import { createProject, projectPaths, sourcePath } from "./project.js"
-import { readFacts } from "./symbols.js"
+import { checkClient, type ClientSource } from "./client.js"
+import { projectFiles, readFacts } from "./symbols.js"
 
 export interface CompilerOptions {
   readonly tsconfig: string
@@ -43,7 +44,7 @@ async function editLayer(root: string, edits: AnalysisInput["edits"], previous?:
     // 已删除的文件不在当前程序里。只允许恢复本会话实际加载并删除的原路径。
     const candidate = resolve(root, file)
     const restore = file.startsWith("../") && removedExternal.has(candidate)
-    const external = !restore && previous && file.startsWith("../") && file.endsWith(".ts") &&
+    const external = !restore && previous && file.startsWith("../") && /\.tsx?$/.test(file) &&
       !file.endsWith(".d.ts") && !candidate.includes("/node_modules/") &&
       await previous.snapshot.getProject(previous.id)?.program.getSourceFileMetadata(candidate)
     const allowed = restore || (external && external.isFromExternalLibrary && external.packageJsonDirectory)
@@ -102,10 +103,19 @@ export class Compiler {
         if (!project) throw new Error("TypeScript 快照缺少入口工程")
         const diagnostics = await readDiagnostics(this.#root, project.program)
         const safe = await safeTypeDiagnostics(project, this.#root, this.#entry, diagnostics)
+        const files = await projectFiles(this.#root, project)
+        let client: ClientSource | undefined
         if (!safe.some(item => item.severity === "error")) {
-          safe.push(...await checkApplication(project, this.#root, this.#entry))
+          if (this.#entry === resolve(this.#root, "src/main.tsx")) {
+            const checked = await checkClient(project, this.#root, this.#entry, files)
+            safe.push(...checked.diagnostics)
+            client = checked.client
+          } else {
+            safe.push(...await checkApplication(project, this.#root, this.#entry))
+          }
         }
-        const facts = await readFacts(this.#root, project, revision, safe)
+        const sources = await readFacts(this.#root, project, revision, safe, files)
+        const facts = client ? { ...sources, client: { revision, ...client } } : sources
         this.#current = next
         this.#published.add(revision)
         return { facts, diagnostics: safe }

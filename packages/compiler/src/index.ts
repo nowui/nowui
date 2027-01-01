@@ -1,3 +1,3 @@
-export type { ConsumerCall, ConsumerFacts, Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "./facts.js"
+export type { ClientFacts, ConsumerCall, ConsumerFacts, Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "./facts.js"
 export { Compiler, type Analysis, type AnalysisInput, type CompilerOptions } from "./compiler.js"
 export type { Diagnostic } from "./diagnostics.js"
