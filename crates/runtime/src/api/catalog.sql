@@ -106,7 +106,7 @@ SELECT s.relname::text, jsonb_build_object(
         SELECT FROM pg_catalog.pg_inherits WHERE inhrelid=s.oid OR inhparent=s.oid),
     'policies', s.relrowsecurity OR s.relforcerowsecurity OR s.relhasrules,
     'permissions', jsonb_build_array(
-        s.relowner, has_table_privilege(s.oid,'SELECT'), has_table_privilege(s.oid,'UPDATE'),
+        s.relowner, has_table_privilege($2::name,s.oid,'SELECT'), has_table_privilege($2::name,s.oid,'UPDATE'),
         coalesce(s.relacl, acldefault('r',s.relowner))),
     'columns', a.facts, 'constraints', r.facts, 'validated', r.validated,
     'triggerRevisions', (SELECT jsonb_agg(revision ORDER BY oid)

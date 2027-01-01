@@ -192,6 +192,9 @@ impl Api {
             .map(|m| quote_identifier(&m.table))
             .collect();
         tables.push("__nowui_build".into());
+        if self.collection_version.is_some() {
+            tables.push(super::collection::TABLE.into());
+        }
         tables.sort();
         let lock = format!(
             "BEGIN; LOCK TABLE {} IN SHARE UPDATE EXCLUSIVE MODE;

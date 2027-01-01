@@ -4,6 +4,7 @@ mod admission;
 mod aggregate;
 mod bounded;
 mod calendar;
+mod collection;
 mod command_result;
 mod create;
 mod cursor;
@@ -24,6 +25,7 @@ mod trace;
 mod write;
 
 pub use access::Grant;
+pub use collection::CollectionVersion;
 pub use db::Database;
 pub use delete_lock::DeleteLockApproval;
 pub use protection::Report;
@@ -56,6 +58,7 @@ type Result<T> = std::result::Result<T, Error>;
 impl From<tokio_postgres::Error> for Error {
     fn from(error: tokio_postgres::Error) -> Self {
         match error.code().map(|code| code.code()) {
+            Some("NU001") => Error::Protection,
             Some("40P01" | "40001" | "23503" | "23505") => Error::Conflict,
             Some("55P03" | "57014") => Error::Busy,
             _ => Error::Database,
@@ -89,6 +92,7 @@ fn primary_key(model: &Model) -> Result<&Field> {
 pub struct Api {
     plan: ApiPlan,
     delete_locks: Vec<DeleteLockApproval>,
+    collection_version: Option<collection::Scope>,
     pool: Pool,
     target: Arc<db::Target>,
     admission: RwLock<admission::State>,
@@ -100,9 +104,11 @@ impl Api {
         plan: ApiPlan,
         database: Database,
         delete_locks: Vec<DeleteLockApproval>,
+        collection_version: Option<CollectionVersion>,
     ) -> Result<Self> {
         setup::validate(&plan)?;
         delete_lock::validate(&plan, &delete_locks)?;
+        let collection_version = collection_version.map(|s| s.validate(&plan)).transpose()?;
         let max_bytes = (plan.max_request_bytes as usize).min(MAX_REQUEST_BYTES);
         let budget = BatchExecutor::new(BatchLimits {
             max_items: input::MAX_ITEMS,
@@ -115,6 +121,7 @@ impl Api {
         Ok(Self {
             plan,
             delete_locks,
+            collection_version,
             pool,
             target,
             admission: RwLock::new(admission::State::default()),

@@ -7,7 +7,7 @@ use serde_json::Value;
 use tokio_postgres::Client;
 
 use super::{
-    Api, Error, Result,
+    Api, Error, Result, collection,
     db::{Lease, TRANSACTION_TIME},
     keys::Keys,
     model, primary_key,
@@ -29,6 +29,8 @@ pub struct Report {
     // 仅指本构建、目标库和已装配写入口的批准范围，实际获锁由执行记录证明。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     delete_locks: Vec<super::DeleteLockApproval>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    collection_version: Option<collection::Evidence>,
     models: Vec<Protection>,
 }
 
@@ -171,11 +173,24 @@ impl Api {
     }
 
     async fn catalog(&self, client: &Client) -> Result<Catalog> {
-        let names: Vec<_> = self.plan.models.iter().map(|m| m.table.as_str()).collect();
-        let rows = client.query(include_str!("catalog.sql"), &[&names]).await?;
+        let mut names: Vec<_> = self.plan.models.iter().map(|m| m.table.as_str()).collect();
+        if self.collection_version.is_some() {
+            names.extend([collection::TABLE, "__nowui_build"]);
+        }
+        let rows = client
+            .query(include_str!("catalog.sql"), &[&names, &self.target.user])
+            .await?;
         let mut catalog = Catalog::new();
         for row in rows {
             catalog.insert(row.try_get(0)?, row.try_get(1)?);
+        }
+        if let Some(scope) = &self.collection_version {
+            let deployment = catalog.remove("__nowui_build").ok_or(Error::Protection)?;
+            if let Some(version) = catalog.get_mut(collection::TABLE) {
+                version["deployment"] = deployment;
+                version["maintenance"] =
+                    scope.catalog(client, &self.plan, &self.target.user).await?;
+            }
         }
         Ok(catalog)
     }
@@ -185,9 +200,21 @@ impl Api {
         &self,
         tx: &tokio_postgres::Transaction<'_>,
     ) -> Result<()> {
-        let target = self.target.verify(tx.client()).await?;
+        let target = if self.collection_version.is_some() {
+            self.target.observed()?.to_owned()
+        } else {
+            self.target.verify(tx.client()).await?
+        };
         let catalog = self.catalog(tx.client()).await?;
-        if catalog.len() != self.plan.models.len()
+        if let Some(scope) = &self.collection_version {
+            let version = catalog.get(collection::TABLE).ok_or(Error::Protection)?;
+            if !scope.evidence(version, version, true).new_writes_protected
+                || !scope.complete(tx.client(), &self.plan).await?
+            {
+                return Err(Error::Protection);
+            }
+        }
+        if catalog.len() != self.plan.models.len() + usize::from(self.collection_version.is_some())
             || self.plan.models.iter().any(|model| {
                 let Some(t) = catalog.get(&model.table) else {
                     return true;
@@ -200,7 +227,7 @@ impl Api {
                     || t["partition"] != false
                     || t["policies"] != false
                     || t["permissions"][1] != true
-                    || t["permissions"][2] != true
+                    || self.collection_version.is_none() && t["permissions"][2] != true
             })
         {
             return Err(Error::Protection);
@@ -279,6 +306,11 @@ impl Api {
             return Err(Error::Protection);
         }
         let expected: Value = row.try_get(2)?;
+        if self.collection_version.is_none()
+            && expected[collection::TABLE]["maintenance"].is_object()
+        {
+            return Err(Error::Protection);
+        }
         let actual = self.catalog(client).await?;
         let mut models = Vec::new();
         let mut trigger_revisions = BTreeMap::new();
@@ -310,7 +342,7 @@ impl Api {
             }
         }
         // 一个操作依赖根模型与实际引用的关联模型。写入也依赖引用方的外键保护。
-        let blocked_operations = self
+        let mut blocked_operations: BTreeSet<_> = self
             .plan
             .operations
             .iter()
@@ -345,6 +377,30 @@ impl Api {
             })
             .map(|o| o.id.clone())
             .collect();
+        let mut collection_version = None;
+        if let Some(scope) = &self.collection_version {
+            let mut evidence = scope.evidence(
+                &expected[collection::TABLE],
+                actual.get(collection::TABLE).unwrap_or(&Value::Null),
+                blocked.is_empty(),
+            );
+            if evidence.new_writes_protected {
+                let continuous = previous
+                    .and_then(|r| r.collection_version.as_ref())
+                    .is_some_and(|v| v.existing_scopes_validated);
+                evidence.existing_scopes_validated =
+                    continuous || scope.complete(client, &self.plan).await?;
+                if !evidence.existing_scopes_validated {
+                    evidence
+                        .differences
+                        .push("父项与有效集合版本未逐一对应".into());
+                }
+            }
+            if !evidence.existing_scopes_validated {
+                blocked_operations.extend(scope.operation_ids.iter().cloned());
+            }
+            collection_version = Some(evidence);
+        }
         Ok(Report {
             verification_id: uuid::Uuid::new_v4().to_string(),
             build_id: self.plan.build_id.clone(),
@@ -354,6 +410,7 @@ impl Api {
             trigger_revisions,
             blocked_operations,
             delete_locks: self.delete_locks.clone(),
+            collection_version,
             models,
         })
     }
