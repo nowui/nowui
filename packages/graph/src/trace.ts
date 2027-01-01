@@ -111,14 +111,23 @@ export function statement(raw: Record<string, unknown>) {
   }
 }
 
+function controlledUpdate(target: ReturnType<typeof operation>) {
+  if (target.origin.kind !== "command" || "serviceCalls" in target || target.result ||
+    target.uses.some(use => use.role === "write" && (use.field.kind === "currency" || use.field.decimal?.currency))) {
+    return false
+  }
+  return target.batch?.recovery === null || target.batch?.recovery === "receipt" &&
+    !!target.batch.recoverySpan && !target.uses.some(isPrecondition)
+}
+
+function receiptStatus(value: unknown) {
+  return value === "unknown" || value === "accepted" || value === "started" ||
+    value === "committed" || value === "terminated" ? value : undefined
+}
+
 // 受控更新只锁定当前批次。返回的键按原下标核对，不代表授权仍有效或后续写入已命中。
 function checkUpdateLock(target: ReturnType<typeof operation>, raw: Record<string, unknown>, size: number, followed: boolean) {
-  const receipt = target.batch?.recovery === "receipt" && target.batch.recoverySpan && !target.uses.some(isPrecondition)
-  if (target.origin.kind !== "command" || target.batch?.recovery !== null && !receipt ||
-    "serviceCalls" in target || target.result || raw.currencyChecks !== undefined ||
-    target.uses.some(use => use.role === "write" && (use.field.kind === "currency" || use.field.decimal?.currency))) {
-    return gap("unexpected-update-lock")
-  }
+  if (!controlledUpdate(target) || raw.currencyChecks !== undefined) return gap("unexpected-update-lock")
   const guards = target.uses.filter(use => use.role === "key" || use.role === "version" || isPrecondition(use))
   const step = statement(raw)
   const { columns, parameterCount, bindingElementCount, inputIndexes, matchedIndexes, rowCount } = step
@@ -272,14 +281,34 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   }
   if (query && trace.resultCheck !== undefined) return gap("unexpected-result-check")
   if (inputPath && query) return gap("not-a-write")
-  const outcomes = query ? ["read", "rejected", "failed"] : ["committed", "rolledBack", "unknown", "rejected", "failed"]
-  if (!outcomes.includes(outcome)) return gap("outcome-mismatch")
-  if (outcome === "rejected" && sqlCount !== 0) return gap("unexpected-sql")
   const summary = {
     kind: "execution" as const, traceId: text(trace.traceId), outcome, ...check,
     ...(protectionFailure && { protectionFailure }), driverCallCount, protectionCheckCount, groupCount,
     resultCount, responseBytes, connection, sqlCount, sqlScope: "top-level-business-statements" as const,
   }
+  // 只读核对有独立的入口记录。状态来自核对返回值，零业务语句不能证明已核对或没有数据库读取。
+  if ("receiptLookup" in trace || "receiptStatus" in trace) {
+    if (trace.receiptLookup !== true || hasAccessExceptions || target.batch?.recovery !== "receipt" ||
+      !controlledUpdate(target)) return gap("unexpected-receipt-lookup")
+    if (inputPath) return gap("not-a-write")
+    if (sqlCount || driverCallCount !== 0 || protectionCheckCount !== 0 || trace.inputCount !== 0 ||
+      trace.groupCount !== undefined || trace.resultCount !== undefined || trace.resultCheck !== undefined ||
+      trace.inputPaths !== undefined || trace.invalidInputIndex !== undefined || trace.branchIndex !== undefined) {
+      return gap("receipt-lookup-conflict")
+    }
+    const lookup = { ...summary, receiptLookup: true as const, inputCount: 0, statements: [] }
+    if (outcome === "rejected" && !("receiptStatus" in trace)) return lookup
+    if (outcome !== "read" || check.verificationStatus !== "checked" || !check.verificationAllowed || protectionFailure) {
+      return gap("receipt-lookup-conflict")
+    }
+    const status = receiptStatus(trace.receiptStatus)
+    if (!status) return gap("receipt-status-unverified")
+    return { ...lookup, receiptStatus: status }
+  }
+  if (outcome === "read" && target.batch?.recovery === "receipt") return gap("receipt-lookup-unrecorded")
+  const outcomes = query ? ["read", "rejected", "failed"] : ["committed", "rolledBack", "unknown", "rejected", "failed"]
+  if (!outcomes.includes(outcome)) return gap("outcome-mismatch")
+  if (outcome === "rejected" && sqlCount !== 0) return gap("unexpected-sql")
   // 直接更新和删除读完整个数组后才有项数。入口拒绝与空数组都可能记录零项，
   // 没有进入准入的记录无法据此判断请求里是否有某个原项。
   const direct = target.origin.kind === "command" || target.origin.kind === "delete"
