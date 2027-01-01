@@ -270,6 +270,20 @@ test("重启核对等待时撤权或接管确认期间失去原证明，均不�
   }), "reauthenticate")
 })
 
+test("装配在读取批准前拒绝空白标识，非空代次按原文核对", () => {
+  const { host, calls } = setup({}, { generation: " one " })
+  let reads = 0
+  for (const field of ["generation", "domain", "environment", "assembly", "approvalRevision"]) {
+    assert.throws(() => authenticationCalls(selection, {
+      ...host, [field]: " \u0085\u3000", get approved() { reads++; return host.approved }
+    }))
+  }
+  assert.equal(reads, 0)
+  assert.equal(typeof calls(roots[0]), "function")
+  host.generation = "one"
+  assert.throws(() => calls(roots[0]))
+})
+
 test("装配按选用顺序绑定三根，按永久身份核批准和来源", () => {
   const reordered = { ...selection, roots: [roots[2], roots[0], roots[1]] }
   assert.deepEqual(setup({}, {}, reordered).bound, reordered.roots.map(root => root.operationId))
