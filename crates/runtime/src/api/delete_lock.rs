@@ -2,10 +2,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use nowui_ir::{Action, ApiPlan, Delete, DeleteLock, Field, FieldKind, LockMode, Model, Operation};
+use nowui_ir::{Action, ApiPlan, Delete, DeleteLock, LockMode, Operation, Relation};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{Error, Result, field, input, model, primary_key, setup::valid_name};
+use super::{Error, Result, input, model, setup::valid_name};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -57,38 +57,6 @@ impl DeleteLockApproval {
             }
             _ => false,
         }
-    }
-}
-
-pub(super) struct Relation<'a> {
-    pub foreign: &'a Field,
-    pub parent: &'a Model,
-    pub key: &'a Field,
-}
-
-impl<'a> Relation<'a> {
-    pub fn resolve(plan: &'a ApiPlan, child: &'a Model, lock: &DeleteLock) -> Result<Self> {
-        let foreign = field(child, &lock.foreign_key.field)?;
-        let parent = model(plan, &lock.key.model)?;
-        let key = primary_key(parent)?;
-        if lock.foreign_key.model != child.name
-            || lock.foreign_key.via.is_some()
-            || foreign.kind != FieldKind::Reference
-            || foreign.nullable
-            || foreign.references.as_ref() != Some(&parent.name)
-            || child.module_id != parent.module_id
-            || lock.key.via.is_some()
-            || lock.key.field != key.name
-            || key.nullable
-            || lock.input != foreign.name
-        {
-            return Err(Error::Plan);
-        }
-        Ok(Self {
-            foreign,
-            parent,
-            key,
-        })
     }
 }
 
@@ -178,7 +146,7 @@ pub(super) fn validate(plan: &ApiPlan, approvals: &[DeleteLockApproval]) -> Resu
             return Err(Error::Plan);
         }
 
-        let relation = Relation::resolve(plan, table, lock)?;
+        let relation = Relation::resolve(plan, table, lock).ok_or(Error::Plan)?;
         if approval.lock_id != lock.id
             || approval.mode != lock.mode
             || approval.model_id != table.id
