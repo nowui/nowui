@@ -193,6 +193,14 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 核验报告中的 `collectionVersion` 说明哪些关系和写入口受保护。`newWritesProtected` 与 `existingScopesValidated` 分别表示新写入的保护和现有父项的版本覆盖情况。具体版本值、两次写入之间的变化及其他应用的覆盖情况都需要独立证据。
 
+### 区分整组保存的原成员和提交项
+
+从 `save.relation` 核对范围外键与父主键，从 `save.requirements.onInsert` 查看新增目标所需的行范围和关联权限。计划里的两个写入点分别对应删除与新增，实际执行了哪些语句要按追踪号查。
+
+沿 `execution.statements` 查看父行锁、版本锁、原组读取和实际增删。删除的 `currentIndexes` 和 `matchedCurrentIndexes` 指向按成员外键升序排列的原组。新增的 `inputIndexes` 和 `matchedIndexes` 指向本次提交的数组。两边的下标都从零开始，不能按相同下标配对。
+
+核对声明错误时同时查看实际终止点和事务结果。锁查询返回一行只能证明取到了记录。确认成员和版本如何变化还需要提交前后的状态。
+
 ### 从删除项查共同锁
 
 按 `lockId` 查锁声明及使用它的操作，按外键身份查哪些原项提供了候选键。同一目标主键可以对应多个外键角色。核对 `action.lock` 时，要同时确认源外键和目标主键。声明只说明计划保护什么，批准范围须沿同版核验报告的 `deleteLocks` 独立确认。
