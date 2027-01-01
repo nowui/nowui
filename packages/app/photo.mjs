@@ -1,5 +1,8 @@
 import { taskSlot } from "../ui/tasks.mjs"
 
+// 同一引用只移交一次。旧票和其他窗口的回调也不能代原持有者归还。
+const transferred = new WeakSet()
+
 // 原件和释放线程留在宿主。结束出借后仍须逐份归还，取消等待不能代替归还。
 function readers(reference, signal, authorized, release) {
   let closed = false, count = 0
@@ -52,7 +55,6 @@ async function request(ticket, host, adopt) {
   }
   if (!authorized()) return false
   const terminal = Promise.withResolvers()
-  const seen = new WeakSet()
   let pending
   function drop() {
     const held = pending
@@ -60,21 +62,19 @@ async function request(ticket, host, adopt) {
     if (held) release(held)
   }
   function finish(reply, outcome, reference) {
-    const supplied = reference !== null && typeof reference === "object"
-    if (supplied) {
-      if (seen.has(reference)) return false
-      seen.add(reference)
-    }
+    const fresh = reference !== null && typeof reference === "object" && !transferred.has(reference)
+    if (fresh) transferred.add(reference)
     if (reply !== ticket || settled || !["selected", "cancelled", "denied", "failed"].includes(outcome)) {
-      if (supplied) release(reference)
+      if (fresh) release(reference)
       return false
     }
+    // 原票终态仍可排空本次等待，重复引用没有新的使用权。
     settled = true
-    const selected = outcome === "selected" && supplied && Object.isFrozen(reference) &&
+    const selected = outcome === "selected" && fresh && Object.isFrozen(reference) &&
       Object.getPrototypeOf(reference) === Object.prototype && !Reflect.ownKeys(reference).length &&
       authorized(reference)
     if (selected) pending = reference
-    else if (supplied) release(reference)
+    else if (fresh) release(reference)
     terminal.resolve()
     return true
   }

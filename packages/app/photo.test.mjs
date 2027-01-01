@@ -203,6 +203,34 @@ test("只交受信空标识，任务结束后仍等独立读者归还", async ()
   assert.equal(releases[1], value)
 })
 
+test("旧窗口迟到或另一任务重复交接同一引用，只有原读者能归还", async () => {
+  const old = setup(), owner = setup()
+  const prior = old.select(library, assert.fail)
+  const { ticket, finish } = old.requests[0]
+  prior.cancel()
+  assert(finish(ticket, "cancelled"))
+  await prior.drained
+
+  const value = ref()
+  let reader
+  const task = owner.select(library, borrow => { reader = borrow() })
+  const active = owner.requests[0]
+  assert(active.finish(active.ticket, "selected", value))
+  await task.drained
+  assert(!finish(ticket, "selected", value))
+  assert.equal(old.releases.length, 0)
+  const next = old.select(library, () => assert.fail("已交接的引用不能再次出借"))
+  const repeated = old.requests[1]
+  assert(repeated.finish(repeated.ticket, "selected", value))
+  await next.done
+  await next.drained
+  assert.equal(old.releases.length, 0)
+  assert.equal(owner.releases.length, 0)
+  assert(reader.release())
+  assert.equal(owner.releases.length, 1)
+  assert.equal(owner.releases[0], value)
+})
+
 test("读者在核权中归还，外层取用不再交付", async () => {
   const { select, host, requests, releases } = setup()
   const task = select(library, borrow => {
