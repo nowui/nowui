@@ -170,7 +170,20 @@ export interface FormSite {
   }[]
 }
 
+export interface ListSite {
+  readonly span: SourceSpan
+  readonly itemsSpan: SourceSpan
+  readonly sourceSpan: SourceSpan
+  readonly rowKey: string
+  readonly keySpan: SourceSpan
+  // 显式行类型取原字段声明，推导的对象数组保留每项声明。
+  readonly declarations: readonly SourceSpan[]
+  readonly callbackSpan: SourceSpan
+  readonly rowSpan: SourceSpan
+}
+
 export interface ClientFacts {
+  readonly lists?: readonly ListSite[]
   readonly forms?: readonly FormSite[]
   readonly theme: {
     readonly algorithm: string

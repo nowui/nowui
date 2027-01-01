@@ -10,6 +10,7 @@ import type { ClientFacts } from "./facts.js"
 import { checkLocalization, type CatalogEdits } from "./localization.js"
 import { checkClientCalls, importsValues, original } from "./pages.js"
 import { checkResources } from "./resources.js"
+import { checkLists } from "./lists.js"
 import { checkForms } from "./forms.js"
 import { componentSites } from "./components.js"
 import { projectFiles } from "./symbols.js"
@@ -192,7 +193,8 @@ async function validate(project: Project, root: string, entry: string, files: Fi
   }
   const sources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
   const { pages, translations, escaped, indirect } = await checkClientCalls(project, sdkFile, sources)
-  const { components, values, controls } = await componentSites(project, sdkFile, sources, escaped)
+  const { components, values, controls, lists: listElements } = await componentSites(project, sdkFile, sources, escaped)
+  const lists = await checkLists(project, listElements)
   const forms = await checkForms(project, controls, indirect)
   const display = await checkResources(project, root, target, components, values, edits)
   const messages = await checkLocalization(project, root, target, translations, edits)
@@ -203,6 +205,7 @@ async function validate(project: Project, root: string, entry: string, files: Fi
   const brand = await checkBrand(target, (await program.getSourceFile(sdkFile))!, entryFacts.entry, color)
   const client = {
     ...entryFacts, theme: brand.theme,
+    ...(lists.length && { lists }),
     ...(forms.length && { forms }),
     ...(messages.localization && { localization: messages.localization }),
     ...(display && { resources: display.resources }),

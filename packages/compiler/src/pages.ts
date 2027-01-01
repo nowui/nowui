@@ -2,7 +2,7 @@ import * as ts from "typescript/ast"
 import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { ApiError, check, location } from "./api/source.js"
 import { object } from "./api/syntax.js"
-import { checkControlUse, isControl } from "./forms.js"
+import { checkControlUse, isControl } from "./components.js"
 import { batches } from "./symbols.js"
 
 // 类型导入参与类型检查，但不会把另一份页面声明注册到当前应用。
@@ -149,7 +149,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   // 别名可能在另一文件中先被引用。按绑定查所有用处，不能经别名绕过 JSX 的父子核对。
   for (const alias of aliases) {
     const symbol = await project.checker.getSymbolAtLocation(alias)
-    check(symbol, alias, "无法确认表单组件别名")
+    check(symbol, alias, "无法确认组件别名")
     for (const use of references.get(symbol) ?? []) {
       const next = checkControlUse(use)
       if (next) aliases.add(next)
