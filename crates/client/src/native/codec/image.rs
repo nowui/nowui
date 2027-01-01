@@ -8,6 +8,7 @@ const WIDTH: u8 = 25;
 const HEIGHT: u8 = 26;
 const DECORATIVE: u8 = 27;
 const LABEL: u8 = 28;
+pub(super) const ICON: u8 = 29;
 
 fn dimension(n: u64) -> bool {
     (1..=(1_u64 << 53) - 1).contains(&n)
@@ -50,11 +51,22 @@ impl<'a> Writer<'a> {
             }
             self.code.extend(size.value.to_le_bytes());
         }
-        match &image.access {
+        self.access(&image.access, &mut remaining)
+    }
+
+    pub(super) fn icon(&mut self, icon: &'a Icon) -> Result<()> {
+        let mut remaining = MAX.text_bytes;
+        self.op(ICON, icon.reference)?;
+        self.member(SOURCE, &icon.source, &mut remaining)?;
+        self.access(&icon.access, &mut remaining)
+    }
+
+    fn access(&mut self, access: &'a ImageAccess, remaining: &mut usize) -> Result<()> {
+        match access {
             ImageAccess::Decorative { reference } => self.op(DECORATIVE, *reference),
             ImageAccess::Label { reference, value } => {
                 self.op(LABEL, *reference)?;
-                charge(&mut remaining, value).map_err(|e| self.fail(e))?;
+                charge(remaining, value).map_err(|e| self.fail(e))?;
                 self.string(value, false)
             }
         }
@@ -96,16 +108,7 @@ impl<'a> Reader<'a> {
         };
         let width = self.image_size(WIDTH)?;
         let height = self.image_size(HEIGHT)?;
-        let access = match self.op()? {
-            DECORATIVE => ImageAccess::Decorative {
-                reference: self.reference,
-            },
-            LABEL => ImageAccess::Label {
-                reference: self.reference,
-                value: self.image_string(&mut remaining)?,
-            },
-            _ => return Err(self.fail(E::Instruction)),
-        };
+        let access = self.access(&mut remaining)?;
         Ok(Image {
             reference,
             source,
@@ -113,6 +116,32 @@ impl<'a> Reader<'a> {
             width,
             height,
             access,
+        })
+    }
+
+    pub(super) fn icon(&mut self, limits: Limits) -> Result<Icon<&'a str>> {
+        let reference = self.reference;
+        let mut remaining = limits.text_bytes.min(MAX.text_bytes);
+        self.expect(SOURCE)?;
+        let source = self.member(&mut remaining)?;
+        let access = self.access(&mut remaining)?;
+        Ok(Icon {
+            reference,
+            source,
+            access,
+        })
+    }
+
+    fn access(&mut self, remaining: &mut usize) -> Result<ImageAccess<&'a str>> {
+        Ok(match self.op()? {
+            DECORATIVE => ImageAccess::Decorative {
+                reference: self.reference,
+            },
+            LABEL => ImageAccess::Label {
+                reference: self.reference,
+                value: self.image_string(remaining)?,
+            },
+            _ => return Err(self.fail(E::Instruction)),
         })
     }
 

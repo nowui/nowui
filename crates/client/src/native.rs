@@ -3,7 +3,7 @@
 pub mod channel;
 mod codec;
 pub mod image;
-pub use image::{Image, ImageAccess, ImageMember, ImageSize};
+pub use image::{Icon, Image, ImageAccess, ImageMember, ImageSize};
 pub mod instance;
 mod manifest;
 pub mod update;
@@ -48,6 +48,8 @@ pub struct Capabilities {
     pub list: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub image: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub icon: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -61,6 +63,7 @@ pub enum View<'a> {
     Texts(Vec<Label<'a>>),
     List(List<&'a str>),
     Image(Box<Image<&'a str>>),
+    Icon(Box<Icon<&'a str>>),
     State(State<Label<'a>>),
     Layout(Layout<Label<'a>>),
     Button {
@@ -89,6 +92,7 @@ pub enum Body {
     Texts(Vec<Text>),
     List(List<String>),
     Image(Box<Image>),
+    Icon(Box<Icon>),
     State(State),
     Layout(Layout),
     Button(Button),

@@ -191,14 +191,14 @@ pub fn admit<'a>(
         current.host,
         manifest.target,
         &blocks,
-        manifest.required.image.then_some(0),
+        (manifest.required.image || manifest.required.icon).then_some(0),
     )?;
     if stats.required != manifest.required {
         return Err(error(Reason::Capability));
     }
     let image_pin = match view {
         Some(View::Image(image)) => Some(image.check(current, None)?),
-        None if !stats.required.image => None,
+        None if !stats.required.image && !stats.required.icon => None,
         _ => return Err(error(Reason::Installation)),
     };
     Ok(Admitted {

@@ -501,6 +501,7 @@ impl Bundle<'_> {
                 state: true,
                 list: true,
                 image: true,
+                icon: true,
             },
             limits: codec::MAX,
         };
