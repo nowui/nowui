@@ -28,27 +28,42 @@ export interface Analysis {
 interface State {
   snapshot: Snapshot
   id: SyntheticProjectId
+  removedExternal: ReadonlySet<string>
 }
 
 async function editLayer(root: string, edits: AnalysisInput["edits"], previous?: State) {
-  if (!edits?.length) return undefined
+  const removedExternal = previous?.removedExternal ?? new Set<string>()
+  if (!edits?.length) return { fileSystem: undefined, removedExternal }
+  let changed: Set<string> | undefined
   const files: [string, string][] = []
   const removedPaths: string[] = []
   const seen = new Set<string>()
   for (const { file, text } of edits) {
-    // 只接受上一版实际加载过的跨包源码，不能借相对路径覆盖任意文件。
+    // 已删除的文件不在当前程序里。只允许恢复本会话实际加载并删除的原路径。
     const candidate = resolve(root, file)
-    const external = previous && file.startsWith("../") && file.endsWith(".ts") &&
+    const restore = file.startsWith("../") && removedExternal.has(candidate)
+    const external = !restore && previous && file.startsWith("../") && file.endsWith(".ts") &&
       !file.endsWith(".d.ts") && !candidate.includes("/node_modules/") &&
       await previous.snapshot.getProject(previous.id)?.program.getSourceFileMetadata(candidate)
-    const path = external && external.isFromExternalLibrary && external.packageJsonDirectory
-      ? candidate : sourcePath(root, file)
+    const allowed = restore || (external && external.isFromExternalLibrary && external.packageJsonDirectory)
+    const path = allowed ? candidate : sourcePath(root, file)
     if (seen.has(path)) throw new Error(`同一轮不能重复编辑：${file}`)
     seen.add(path)
-    if (text === null) removedPaths.push(path)
-    else files.push([path, text])
+    if (text === null) {
+      removedPaths.push(path)
+      if (allowed && !restore) {
+        changed ??= new Set(removedExternal)
+        changed.add(path)
+      }
+    } else {
+      files.push([path, text])
+      if (restore) {
+        changed ??= new Set(removedExternal)
+        changed.delete(path)
+      }
+    }
   }
-  return createFileSystemLayer(files, { removedPaths })
+  return { fileSystem: createFileSystemLayer(files, { removedPaths }), removedExternal: changed ?? removedExternal }
 }
 
 // 一个会话固定一个工程、入口和类型环境。仅向调用方交付纯数据。
@@ -103,13 +118,14 @@ export class Compiler {
   }
 
   async #update(edits: AnalysisInput["edits"]): Promise<State> {
-    const fileSystem = await editLayer(this.#root, edits, this.#current)
+    const { fileSystem, removedExternal } = await editLayer(this.#root, edits, this.#current)
     if (this.#current) {
       const { snapshot, id } = this.#current
-      return { snapshot: await snapshot.update({ fileSystem, ensurePrograms: true }), id }
+      return { snapshot: await snapshot.update({ fileSystem, ensurePrograms: true }), id, removedExternal }
     }
 
-    return createProject(this.#api, this.#config, this.#entry, fileSystem)
+    const project = await createProject(this.#api, this.#config, this.#entry, fileSystem)
+    return { ...project, removedExternal }
   }
 
   async close(): Promise<void> {
