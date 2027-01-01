@@ -284,11 +284,12 @@ export class ApiGraph {
       }
       this.#operations.set(op.id, entry)
       const base = required(models.get(op.model.name))
+      const relation = this.#hasAuthenticationPages ? entry.uses.find(use => use.role === "read" && use.join)?.join : undefined
       if (this.#hasAuthenticationPages) {
         if (op.kind !== "query" || op.access || calls.length ||
-          !entry.uses.some(use => use.role === "filter") || entry.uses.some(use => use.protectedInput) ||
+          (!relation && !entry.uses.some(use => use.role === "filter")) || entry.uses.some(use => use.protectedInput) ||
           [...base.fields.values()].some(field => field.sensitive)) {
-          throw new Error("认证集合只能同时选用独立普通分页，须直接筛选本模块未受保护的模型且无访问例外")
+          throw new Error("认证集合只能同时选用独立普通分页，须使用本模块未受保护的模型且无访问例外")
         }
       }
       if (this.#sensitive && op.kind === "command" && entry.batch) {
@@ -296,6 +297,20 @@ export class ApiGraph {
           throw new Error("受保护更新仅支持无回执、无结果、无额外守卫的直接根命令")
         }
         checkBatchSites(op.span, op.execute, entry.batch, entry.uses)
+      } else if (relation) {
+        // 两端只标明同一条路径的用途。分别可见的行范围不能拼成一次授权。
+        const parent = required(this.#models.get(relation.to.modelId))
+        const order = entry.uses.filter(use => use.role === "order")
+        const group = required(selected[index]).group
+        if (selected.some(site => site.group === group && site.member.id !== op.id)) {
+          throw new Error("关联分页集合仅支持一个根操作")
+        }
+        if (parent.origin.id === base.origin.id || [...parent.fields.values()].some(field => field.sensitive) ||
+          entry.uses.some(use => use.exists || use.field.kind === "decimal" || use.field.kind === "currency" ||
+            use.join && (use.join.from !== relation.from || use.join.to !== relation.to)) ||
+          order.length > 2 || order.length === 2 && !order[0]?.join) {
+          throw new Error("关联分页须沿同一外键角色访问独立普通目标，可先按目标列排序，再按本表主键收尾")
+        }
       } else if (this.#sensitive) {
         const bound = entry.bounded?.bound
         const order = entry.uses.filter(use => use.role === "order")
@@ -478,7 +493,7 @@ export class ApiGraph {
         if (use.field.kind === "reference" && use.field.nullable) {
           throw new Error("可空外键当前只支持通过 Field.via 关联展示")
         }
-        if ((op.kind === "query" || op.kind === "boundedQuery") && !use.join &&
+        if ((op.kind === "query" || op.kind === "boundedQuery") && (!use.join || relation) &&
           (use.role === "read" || use.role === "masked")) checkProjectionEnd(use)
         const result = use.resultName ? entry.result : undefined
         if (use.role === "filter" && !result) use.conditionIndex = conditionIndex++
@@ -486,7 +501,7 @@ export class ApiGraph {
         const branch = use.branchIndex === undefined ? undefined : entry.variant?.branches[use.branchIndex]
         const pageInput = op.kind === "query" && use.role === "filter" && use.input !== undefined
         const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery" || totals)
-        const via = use.join?.projection ? use.join : undefined
+        const via = (relation || use.join?.projection) ? use.join : undefined
         const aggregated = totals && use.role === "aggregate"
         const protectedUpdate = this.#sensitive && op.kind === "command"
         const pageRead = this.#hasAuthenticationPages && use.role === "read"
@@ -600,7 +615,7 @@ export class ApiGraph {
   bindPageObservation(scope: PageScope, bind: BindPageObservation) {
     if (!this.#hasAuthenticationPages || this.#operations.size !== 1) return
     const page = this.#operations.get(scope.operationId)
-    if (!page) return
+    if (!page || page.uses.some(use => use.join)) return
     return pageReader(scope, this.#assembly.context.application.id, this.#buildId, page,
       required(this.#dependencies.get(scope.operationId)), [...this.#authentication.keys()], bind)
   }

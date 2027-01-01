@@ -730,3 +730,57 @@ test("受信分页分开核对语句、完整范围、空值与交付，不从�
   signal.abort()
   assert.equal(read(), undefined)
 })
+
+test("认证集合与关联分页按同一外键角色反查，单表执行证据不能沿用", () => {
+  const data = mixedPlan()
+  const base = data.models[0]
+  const parent = structuredClone(base)
+  Object.assign(parent, { id: randomUUID(), name: "Parent", table: "parent" })
+  parent.span.file = "module/parent.ts"
+  for (const field of parent.fields) {
+    field.id = field.id.includes("/") ? parent.id + "/" + field.kind : randomUUID()
+    field.span.file = parent.span.file
+  }
+  data.models.push(parent)
+  const [, from, other] = base.fields
+  for (const field of [from, other]) {
+    Object.assign(field, { kind: "reference", references: parent.name, nullable: false })
+    delete field.maxLength
+  }
+  const [op] = data.operations
+  const action = op.action
+  const [key, text] = parent.fields
+  const ref = { model: parent.name, field: text.name, via: from.name }
+  action.projection.push({ name: "label", field: { ...ref, span: span(60) }, span: span(60) })
+  const input = action.filters[1]
+  input.field = { ...ref, span: span(196) }
+  input.operator = "includes"
+  action.filters = [input]
+  action.orderBy.unshift({ field: { ...ref, span: span(212) }, span: span(202, 209), direction: "desc" })
+  function load() {
+    data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+    return new ApiGraph(data)
+  }
+  const graph = load()
+  const roots = [[base, from], [parent, key], [parent, text]].map(([model, field]) =>
+    ({ modelId: model.id, fieldId: field.id }))
+  const query = g => g.query({ roots, revision: data.revision, buildId: data.buildId }).results
+  for (const result of query(graph)) {
+    assert.equal(result.projectionSites[0].use.output, "label")
+    assert.equal(result.inputSites[0].use.conditionIndex, 0)
+    assert.equal(result.orderSites[0].use.join.from.id, from.id)
+  }
+  assert.equal(graph.bindPageObservation({ operationId: op.id }, () => assert.fail()), undefined)
+  input.field.via = other.name
+  assert.throws(load, /同一外键角色/)
+  action.filters = []
+  from.nullable = true
+  assert.throws(load, /关联排序/)
+  action.orderBy.shift()
+  const { projection } = query(load())[0].projectionSites[0].use.join
+  assert.equal(projection.nullable, true)
+  assert.deepEqual(projection.nullCheck, { fieldId: from.id, permission: "read" })
+  from.references = base.name
+  action.projection[1].field = { model: base.name, field: other.name, via: from.name, span: span(60) }
+  assert.throws(load, /独立普通目标/)
+})

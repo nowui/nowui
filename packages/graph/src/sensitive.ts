@@ -38,7 +38,9 @@ export function maskedProjection(raw: unknown, property: SourceSpan, reference: 
 // 即便去掉所有保护标记，调用内部的原列也不能变成普通投影。
 export function checkProjectionEnd(use: ApiUse) {
   const source = use.reference
-  if (!source || !inside(use.span, source) || source.end - source.start < use.field.name.length ||
+  // 关联投影可能只记录末端列名，属性位置与原列位置相同。
+  const terminal = use.join && source && spanKey(source) === spanKey(use.span)
+  if (!source || (!terminal && !inside(use.span, source)) || source.end - source.start < use.field.name.length ||
     !use.masked && source.end !== use.span.end) {
     throw new Error("查询须定位完整原列，直接投影须在原列处结束")
   }
@@ -47,11 +49,11 @@ export function checkProjectionEnd(use: ApiUse) {
 function checkFilter(use: ApiUse) {
   const input = use.input
   const column = use.reference
-  if (!input || !column || use.operator !== "equal") throw new Error("受保护分页只支持本表严格等值筛选")
+  if (!input || !column || (!use.join && use.operator !== "equal")) throw new Error("受保护分页只支持本表严格等值筛选")
   const method = input.optional ? "wherePresent" : "where"
   // 属性访问至少包含一个接收者和点号。短别名只核对其原始输入。
   const original = use.inputAlias?.sourceSpan ?? input.span
-  if (column.end - column.start < use.field.name.length + 2 ||
+  if (column.end - column.start < use.field.name.length + (use.join ? 0 : 2) ||
     original.end - original.start < input.name.length + 2 || use.span.end - use.span.start < method.length) {
     throw new Error("受保护筛选须定位完整方法、原输入和行字段")
   }
