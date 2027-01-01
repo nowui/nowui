@@ -544,6 +544,14 @@ pub(super) fn validate_structure(
 }
 
 #[cfg(feature = "security-openssl")]
+pub(super) fn validate_protected_pair(plan: &ApiPlan) -> Result<nowui_ir::ProtectedPair<'_>> {
+    let pair = plan.protected_pair().map_err(|_| Error::Plan)?;
+    // 配对只证明原列用途。创建物理表前还须核对列名、系统列、输入和写入约束。
+    validate_members(plan, None, false)?;
+    Ok(pair)
+}
+
+#[cfg(feature = "security-openssl")]
 pub(super) fn validate_page(plan: &ApiPlan) -> Result<()> {
     plan.check_access().map_err(|_| Error::Plan)?;
     if plan.has_access_exceptions() {

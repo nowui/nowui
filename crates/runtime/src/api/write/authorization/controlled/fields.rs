@@ -179,7 +179,7 @@ impl<'a, A: Authority, K: security::Authority> Store<'a, A, K> {
         seed: (Uuid, &[Seed<'_>]),
     ) -> Result<Self> {
         plan.verify_build_id().map_err(|_| Error::Plan)?;
-        let pair = plan.protected_pair().map_err(|_| Error::Plan)?;
+        let pair = crate::api::setup::validate_protected_pair(plan)?;
         let read = approval.read;
         let write = approval.write;
         if read.scope != write.scope

@@ -81,6 +81,35 @@ fn candidate(row: &Item<Entry>) -> Item<&Entry> {
 }
 
 #[test]
+fn stored_content_is_bound_to_its_object_and_field_revision() -> Result<()> {
+    let grants = Grants::default();
+    let subject = Uuid::new_v4();
+    let mut keys = EphemeralKeys::new(&grants)?;
+    let field = column();
+    let scope = field.binding.scope;
+    let generation = keys.activate(scope, None)?;
+    keys.activate(
+        Scope {
+            purpose: Purpose::Field,
+            ..scope
+        },
+        None,
+    )?;
+    let row = field.index(&keys, subject, item(1, None))?;
+    let (bytes, _) = row.value.stored(generation)?;
+    let condition = field.condition(&keys, subject, Input::Null)?.unwrap();
+    let restored = field.restore(row.object, row.version, &bytes)?;
+    assert!(condition.matches(&keys, subject, &restored)?);
+
+    let other = field.restore(Uuid::new_v4(), row.version, &bytes)?;
+    let newer = field.restore(row.object, NonZeroU64::new(2).unwrap(), &bytes)?;
+    for mismatch in [other, newer] {
+        assert!(condition.matches(&keys, subject, &mismatch).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn missing_null_and_empty_require_distinct_decisions() -> Result<()> {
     let grants = Grants::default();
     let subject = Uuid::new_v4();

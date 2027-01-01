@@ -1,4 +1,4 @@
-use super::super::{Bindings, BoundSql, Commit, Outcome, Statement, Target, Trace, Type, lock};
+use super::super::{Bindings, BoundSql, Outcome, Statement, Target, Trace, Type, lock};
 use super::*;
 use crate::{
     api::write::{Change, Write},
@@ -181,11 +181,7 @@ impl<A: FieldAuthority, K: security::Authority> Store<'_, A, K> {
             }
         };
         trace.outcome = Outcome::Unknown;
-        let pending = Commit {
-            uncertain: &self.source.uncertain,
-            confirmed: false,
-        };
-        pending.confirm(tx.commit()).await?;
+        self.source.commit(tx).await?;
         drop(guard);
         conn.release();
         trace.result_count = Some(0);
