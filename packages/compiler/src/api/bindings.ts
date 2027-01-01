@@ -20,6 +20,7 @@ export class Bindings {
   readonly #sdk = new Map<string, string>()
   readonly #local = new Map<string, ts.Identifier>()
   readonly #aliases = new Map<Binding, Promise<Binding>>()
+  readonly #builtinSets = new Set<string>()
   readonly #builtinMaps = new Set<string>()
   readonly usedFunctions = new Set<ts.FunctionDeclaration>()
   readonly workspace: Workspace
@@ -44,6 +45,10 @@ export class Bindings {
     const field = await checker.getPropertyOfType(args[0]!, member.name)
     check(field?.declarations.length === 1, access, "无法确认条件中字段的原始声明")
     return key(field)
+  }
+
+  isBuiltinSet(node: ts.Node) {
+    return ts.isIdentifier(node) && this.#builtinSets.has(this.symbol(node))
   }
 
   isBuiltinMap(node: ts.Node) {
@@ -99,10 +104,11 @@ export class Bindings {
         if (!symbol) return
         const original = await this.#original(symbol)
         this.#nodes.set(node, original)
-        if (original.name === "Map" && original.valueDeclaration) {
+        if ((original.name === "Map" || original.name === "Set") && original.valueDeclaration) {
           const declaration = await original.valueDeclaration.resolve()
           if (declaration && await this.project.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
-            this.#builtinMaps.add(key(original))
+            const symbols = original.name === "Map" ? this.#builtinMaps : this.#builtinSets
+            symbols.add(key(original))
           }
         }
       }))

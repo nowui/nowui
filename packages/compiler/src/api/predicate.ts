@@ -1,7 +1,7 @@
 import * as ts from "typescript/ast"
 import { field, typedFunction } from "./group-syntax.js"
 import { check, location } from "./source.js"
-import { literal, type method, type Reader } from "./syntax.js"
+import { arrow, literal, type method, type Reader } from "./syntax.js"
 
 export function* conjuncts(body: ts.Expression) {
   const pending = [body]
@@ -13,6 +13,36 @@ export function* conjuncts(body: ts.Expression) {
       yield expression
     }
   }
+}
+
+export function writeConditions(reader: Reader, callback: ts.Node, model?: string) {
+  const guard = arrow(callback, 2)
+  const condition = guard.body
+  check(ts.isBinaryExpression(condition) && condition.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken,
+    condition, "集合写入必须同时核对行键和旧版本")
+  const guards = []
+  let precondition
+  for (const match of conjuncts(condition)) {
+    check(ts.isBinaryExpression(match) && match.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken,
+      match, "匹配条件需要严格相等")
+    const field = reader.member(match.left, guard.params[1]!)
+    if (match.right.kind === ts.SyntaxKind.TrueKeyword || match.right.kind === ts.SyntaxKind.FalseKeyword) {
+      check(model, match, "删除只支持行键与旧版本匹配")
+      check(!precondition, match, "集合更新最多支持一项原行布尔前置状态")
+      precondition = {
+        field: { model, field, span: location(match.left) },
+        comparison: "equal", value: match.right.kind === ts.SyntaxKind.TrueKeyword, span: location(match),
+      }
+      continue
+    }
+    check(guards.length < 2, match, "行键和旧版本之外只支持一项原行字段与 true 或 false 的严格等值")
+    guards.push({
+      field, input: reader.member(match.right, guard.params[0]!),
+      inputSpan: location(match.right), span: location(match),
+    })
+  }
+  check(guards.length === 2, condition, "前置状态不能替代行键或旧版本")
+  return { guards, precondition }
 }
 
 function conditions(reader: Reader, predicate: ReturnType<typeof typedFunction>) {

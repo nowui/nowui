@@ -684,6 +684,39 @@ fn index(plan: &ApiPlan) -> Index {
                     ("resultMaxItems", json!(query.result_max_items)),
                 ]);
             }
+            Action::CollectionSave(s) => {
+                let child = &s.version.field.model;
+                let lock = &s.lock;
+                let input = json!({
+                    "key": s.parent.input, "version": s.version_input.name,
+                    "items": s.items.name, "target": s.target.name, "clear": s.clear.name,
+                });
+                let collection = json!({
+                    "moduleId": operation.module_id,
+                    "parentKey": usage.reference(op, &s.key.field.model, &s.key.field),
+                    "foreignKey": usage.reference(op, child, &s.version.field),
+                    "member": usage.reference(op, child, &s.member.field),
+                });
+                let protection = json!({
+                    "id": lock.id, "mode": lock.mode, "slot": lock.slot, "keyName": lock.key_name,
+                });
+                let guard = [&s.current_key, &s.current_version]
+                    .map(|p| usage.reference(op, child, &p.field));
+                let errors = [&s.invalid, &s.stale, &s.unchanged].map(|e| &e.code);
+                entry.properties.extend([
+                    ("kind", json!("collectionSave")),
+                    ("input", input),
+                    ("limits", json!([0, s.max_items])),
+                    ("collection", collection),
+                    ("lock", protection),
+                    ("guard", json!(guard)),
+                    (
+                        "order",
+                        usage.order(op, child, std::slice::from_ref(&s.order_by)),
+                    ),
+                    ("error", json!(errors)),
+                ]);
+            }
             Action::CollectionQuery(query) => {
                 let parent = &query.key.field.model;
                 let child = &query.version.field.model;

@@ -62,6 +62,9 @@ fn compile_module(
             input::Action::BoundedQuery(q) => {
                 Action::BoundedQuery(Box::new(bounded::compile(catalog, op, q)?))
             }
+            input::Action::CollectionSave(q) => {
+                Action::CollectionSave(Box::new(crate::collection::save(catalog, op, q)?))
+            }
             input::Action::CollectionQuery(q) => {
                 Action::CollectionQuery(Box::new(crate::collection::compile(catalog, op, q)?))
             }
@@ -117,6 +120,9 @@ fn compile_module(
                         required.extend(q.exists.iter().map(|e| e.foreign_key.model.clone()));
                     }
                     Action::BoundedQuery(q) => required.push(q.model.clone()),
+                    Action::CollectionSave(q) => {
+                        required.extend([q.key.field.model.clone(), q.version.field.model.clone()])
+                    }
                     Action::CollectionQuery(q) => {
                         required.extend([q.key.field.model.clone(), q.version.field.model.clone()])
                     }
@@ -235,6 +241,10 @@ pub fn validate(input: &input::Input) -> Result<ApiPlan> {
     }
     plan.operations.sort_by_key(|op| selected[&op.id]);
     for op in &plan.operations {
+        if matches!(op.action, Action::CollectionSave(_)) {
+            plan.collection_save_relation(op)
+                .map_err(|(span, reason)| error(span, reason))?;
+        }
         if matches!(op.action, Action::CollectionQuery(_)) {
             plan.collection_relation(op)
                 .map_err(|(span, reason)| error(span, reason))?;

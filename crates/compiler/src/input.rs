@@ -196,6 +196,7 @@ pub enum Action {
     Query(Query),
     BoundedQuery(Box<BoundedQuery>),
     CollectionQuery(Box<CollectionQuery>),
+    CollectionSave(Box<CollectionSave>),
     AggregateQuery(Box<AggregateQuery>),
     TotalQuery(Box<TotalQuery>),
     GroupedQuery(Box<GroupedQuery>),
@@ -503,4 +504,47 @@ pub struct KeyPrefix {
     pub prefix: String,
     pub key_span: SourceSpan,
     pub span: SourceSpan,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CollectionSave {
+    pub version_input: String,
+    pub items: String,
+    pub clear: String,
+    pub target: String,
+    pub lock: SaveLock,
+    pub wanted: SourceSpan,
+    pub invalid: nowui_ir::SaveError,
+    pub parent_model: String,
+    pub scope_row: String,
+    pub parent: UniqueInput,
+    pub one: SourceSpan,
+    pub version_name: String,
+    pub stale: nowui_ir::SaveError,
+    pub child_model: String,
+    pub current_row: String,
+    pub member: String,
+    pub filter: UniqueInput,
+    pub order_by: OrderBy,
+    pub list: SourceSpan,
+    pub existing: SourceSpan,
+    pub remove: SourceSpan,
+    pub add: SourceSpan,
+    pub unchanged: nowui_ir::SaveError,
+    pub delete: nowui_ir::SaveDelete,
+    pub insert: nowui_ir::SaveInsert,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveLock {
+    pub id: String,
+    pub slot: String,
+    pub mode: nowui_ir::LockMode,
+    pub key_name: String,
+    pub input: String,
+    pub call_span: SourceSpan,
+    pub input_span: SourceSpan,
+    pub locked_span: SourceSpan,
 }

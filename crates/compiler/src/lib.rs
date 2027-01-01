@@ -203,6 +203,9 @@ fn parse_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
             nowui_ir::Action::BoundedQuery(query) => {
                 bounded::check_plan(&plan, op, query).map_err(|diagnostic| diagnostic.message)?;
             }
+            nowui_ir::Action::CollectionSave(_) => {
+                plan.collection_save_relation(op).map_err(|(_, msg)| msg)?;
+            }
             nowui_ir::Action::CollectionQuery(_) => {
                 plan.collection_relation(op)
                     .map_err(|(_, message)| message)?;

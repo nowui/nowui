@@ -5,11 +5,12 @@ import { readBack } from "./read-back.js"
 import { Statements } from "./group-syntax.js"
 import { bounded } from "./bounded.js"
 import { grouped } from "./grouped.js"
-import { conjuncts, existence } from "./predicate.js"
+import { writeConditions, existence } from "./predicate.js"
 import { pageOptions } from "./declarations.js"
 import { PageInputs } from "./page-inputs.js"
 import { checkReadOnly } from "./effects.js"
 import { service } from "./service.js"
+import { saveCollection } from "./collection-save.js"
 import { deleteLock } from "./locks.js"
 import { arrow, call, identity, literal, method, object, parameters, type Reader } from "./syntax.js"
 
@@ -85,36 +86,6 @@ function query(reader: Reader, input: ts.Identifier, body: ts.Block, response: t
       selected: reader.bindings.local(selected[0]!), response: reader.bindings.local(result[0]!),
     },
   }
-}
-
-function writeConditions(reader: Reader, callback: ts.Node, model?: string) {
-  const guard = arrow(callback, 2)
-  const condition = guard.body
-  check(ts.isBinaryExpression(condition) && condition.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken,
-    condition, "集合写入必须同时核对行键和旧版本")
-  const guards = []
-  let precondition
-  for (const match of conjuncts(condition)) {
-    check(ts.isBinaryExpression(match) && match.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken,
-      match, "匹配条件需要严格相等")
-    const field = reader.member(match.left, guard.params[1]!)
-    if (match.right.kind === ts.SyntaxKind.TrueKeyword || match.right.kind === ts.SyntaxKind.FalseKeyword) {
-      check(model, match, "删除只支持行键与旧版本匹配")
-      check(!precondition, match, "集合更新最多支持一项原行布尔前置状态")
-      precondition = {
-        field: { model, field, span: location(match.left) },
-        comparison: "equal", value: match.right.kind === ts.SyntaxKind.TrueKeyword, span: location(match),
-      }
-      continue
-    }
-    check(guards.length < 2, match, "行键和旧版本之外只支持一项原行字段与 true 或 false 的严格等值")
-    guards.push({
-      field, input: reader.member(match.right, guard.params[0]!),
-      inputSpan: location(match.right), span: location(match),
-    })
-  }
-  check(guards.length === 2, condition, "前置状态不能替代行键或旧版本")
-  return { guards, precondition }
 }
 
 function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: ts.Node | undefined, source?: string) {
@@ -222,9 +193,13 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   const declaration = { id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name) }
   const locks = config.get("locks")?.value
   if (locks) {
-    check(!isQuery && request && ts.isIdentifier(request) && !response && !recovery && !errors,
-      locks, "参数锁仅支持无回执、无结果的根删除命令")
+    check(!isQuery && request && ts.isIdentifier(request) && !response && !recovery,
+      locks, "参数锁仅支持无回执、无结果的根删除或整组保存命令")
     const [input, locked] = parameters(execute, 2)
+    if (errors) return {
+      ...declaration, request: reader.bindings.local(request),
+      ...saveCollection(reader, input!, locked!, locks, errors, execute.body),
+    }
     const binding = deleteLock(reader, locks, locked!)
     const forwarded = service(reader, execute.body, input!, request, undefined, binding)
     if (!forwarded) reader.bindings.local(binding.reference)

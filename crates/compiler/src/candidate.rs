@@ -191,7 +191,10 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
         }
         let command = matches!(
             op.action,
-            Action::Command(_) | Action::Delete(_) | Action::VariantCommand(_)
+            Action::Command(_)
+                | Action::Delete(_)
+                | Action::VariantCommand(_)
+                | Action::CollectionSave(_)
         );
         if command && selection.kind != SelectionKind::Command {
             return Err("命令须在本次批准中显式指定 kind 为 command".into());
@@ -201,6 +204,7 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
         }
         let operation = match &op.action {
             Action::BoundedQuery(q) => contract::bounded(plan, op, q, selection)?,
+            Action::CollectionSave(_) => return Err("当前候选不支持整组保存".into()),
             Action::CollectionQuery(_) => return Err("当前候选不支持整组读取".into()),
             Action::Query(q) if op.service_calls.is_empty() => {
                 contract::page(plan, op, q, selection)?

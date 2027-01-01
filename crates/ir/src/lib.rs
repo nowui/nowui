@@ -5,6 +5,7 @@ mod aggregate;
 mod assembly;
 mod bounded;
 mod collection;
+mod collection_save;
 mod digest;
 mod grouped;
 mod relation;
@@ -20,6 +21,9 @@ pub use assembly::{
 };
 pub use bounded::{BoundedQuery, OnMissing, ReadBound, UniqueMatch};
 pub use collection::CollectionQuery;
+pub use collection_save::{
+    CollectionLock, CollectionSave, SaveDelete, SaveError, SaveInput, SaveInsert,
+};
 pub use digest::digest;
 pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
@@ -283,6 +287,7 @@ pub enum Action {
     Query(Query),
     BoundedQuery(Box<BoundedQuery>),
     CollectionQuery(Box<CollectionQuery>),
+    CollectionSave(Box<CollectionSave>),
     AggregateQuery(Box<AggregateQuery>),
     TotalQuery(Box<TotalQuery>),
     GroupedQuery(Box<GroupedQuery>),
