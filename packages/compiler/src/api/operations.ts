@@ -126,7 +126,8 @@ function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: 
     execute: execute.span,
     action: {
       kind: "command", model, items, set: assignments, ...writeConditions(reader, where.args[0]!, model),
-      recovery: recovery ? "receipt" : null, span: location(update[1]!),
+      recovery: recovery ? "receipt" : null, recoverySpan: recovery && location(recovery),
+      span: location(update[1]!),
     },
   }
 }

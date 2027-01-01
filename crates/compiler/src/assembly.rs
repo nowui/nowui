@@ -332,6 +332,8 @@ pub fn validate(input: &input::Input) -> Result<ApiPlan> {
     }
     plan.check_access()
         .map_err(|(span, reason)| error(span, reason))?;
+    plan.check_recovery()
+        .map_err(|(span, reason)| error(span, reason))?;
     plan.check_protection()
         .map_err(|(span, reason)| error(span, reason))?;
     crate::delete_lock::check_coverage(&plan)?;

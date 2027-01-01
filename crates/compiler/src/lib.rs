@@ -231,6 +231,8 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, Failure> {
     let invalid = |d: Box<Diagnostic>| Failure::invalid_plan(&plan, *d);
     plan.check_access()
         .map_err(|(span, reason)| invalid(error(span, reason)))?;
+    plan.check_recovery()
+        .map_err(|(span, reason)| invalid(error(span, reason)))?;
     plan.check_protection()
         .map_err(|(span, reason)| invalid(error(span, reason)))?;
     constraint::check_plan(&plan).map_err(invalid)?;

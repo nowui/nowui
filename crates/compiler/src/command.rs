@@ -339,6 +339,7 @@ pub fn update(
         version,
         precondition: command.precondition.clone(),
         recovery: command.recovery,
+        recovery_span: command.recovery_span.clone(),
         result: None,
         span: command.span.clone(),
     };
