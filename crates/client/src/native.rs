@@ -38,6 +38,8 @@ pub struct Capabilities {
     pub column: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expanded: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub state: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -49,6 +51,7 @@ pub struct Page {
 /// 只在打开指定页面时生成。正文借用已核原件，重复文本共享同一段字节。
 pub enum View<'a> {
     Texts(Vec<Label<'a>>),
+    State(State<Label<'a>>),
     Layout(Layout<Label<'a>>),
     Button {
         label: Label<'a>,
@@ -74,6 +77,7 @@ pub struct Label<'a> {
 #[derive(Debug)]
 pub enum Body {
     Texts(Vec<Text>),
+    State(State),
     Layout(Layout),
     Button(Button),
     Parameter {
@@ -82,6 +86,19 @@ pub enum Body {
         name: String,
     },
 }
+/// 单个页内状态的静态绑定。只描述一处读取和一次点击赋常量，不持有实例值。
+#[derive(Debug)]
+pub struct State<T = Text> {
+    pub state: u32,
+    pub initial: T,
+    pub read: u32,
+    pub button: u32,
+    pub label: T,
+    pub event: u32,
+    pub update: u32,
+    pub value: T,
+}
+
 /// 编译时持有正文，打开时借用局部字符串表。两处共用同一种树结构。
 #[derive(Debug)]
 pub enum Layout<T = Text> {

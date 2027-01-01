@@ -442,3 +442,132 @@ fn layout_preserves_structure_and_charges_each_text_occurrence() {
         }
     );
 }
+
+const STATE_REFS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+fn state_page(initial: &str, label: &str, value: &str) -> Page {
+    let text = |reference, value: &str| Text {
+        reference,
+        value: value.into(),
+    };
+    Page {
+        page: 1,
+        content: 2,
+        body: Body::State(State {
+            state: 3,
+            initial: text(4, initial),
+            read: 5,
+            button: 6,
+            label: text(7, label),
+            event: 8,
+            update: 9,
+            value: text(10, value),
+        }),
+    }
+}
+
+fn state_block(bytes: &[u8]) -> Block<'_> {
+    Block {
+        bytes,
+        references: STATE_REFS,
+    }
+}
+
+#[test]
+fn state_has_distinct_sites_and_requires_each_capability() {
+    let bytes = encode(&state_page("", "界", " \n")).unwrap();
+    let mut h = host();
+    h.capabilities.state = true;
+    let (stats, view) = codec::inspect(&h, h.target, &[state_block(&bytes)], Some(0)).unwrap();
+    assert_eq!((stats.nodes, stats.depth, stats.pages), (10, 4, 1));
+    assert_eq!(
+        stats.required,
+        Capabilities {
+            content: true,
+            state: true,
+            text: true,
+            button: true,
+            ..Default::default()
+        }
+    );
+    let Some(View::State(s)) = view else { panic!() };
+    assert_eq!(
+        [
+            s.state,
+            s.initial.reference,
+            s.read,
+            s.button,
+            s.label.reference,
+            s.event,
+            s.update,
+            s.value.reference
+        ],
+        STATE_REFS[2..]
+    );
+    assert_eq!(
+        (s.initial.value, s.label.value, s.value.value),
+        ("", "界", " \n")
+    );
+    for (i, reference) in [3, 5, 6].into_iter().enumerate() {
+        let mut h = host();
+        let c = &mut h.capabilities;
+        c.state = true;
+        *[&mut c.state, &mut c.text, &mut c.button][i] = false;
+        assert_eq!(
+            verify(&h, h.target, &[state_block(&bytes)]).unwrap_err(),
+            Failure {
+                reason: Reason::Capability,
+                page: 0,
+                reference: Some(reference)
+            }
+        );
+    }
+}
+
+#[test]
+fn state_checks_each_literal_and_rejects_mixed_instructions() {
+    let mut h = host();
+    h.capabilities.state = true;
+    let mut bytes = encode(&state_page("界", "界", "界")).unwrap();
+    let check = |h: &Host, b: &[u8]| verify(h, h.target, &[state_block(b)]);
+    h.limits.text_bytes = 9;
+    assert!(check(&h, &bytes).is_ok());
+    h.limits.text_bytes = 8;
+    assert_eq!(
+        check(&h, &bytes).unwrap_err(),
+        Failure {
+            reason: Reason::Budget,
+            page: 0,
+            reference: Some(10)
+        }
+    );
+    let long = "x".repeat(MAX.text_bytes / 2);
+    assert_eq!(
+        encode(&state_page(&long, "x", &long)).unwrap_err().reason,
+        Reason::Budget
+    );
+    assert_eq!(
+        encode(&state_page("", " ", "")).unwrap_err().reason,
+        Reason::Encoding
+    );
+    assert_eq!(
+        encode(&state_page("", "x", "\0")).unwrap_err().reference,
+        Some(10)
+    );
+    h.limits = MAX;
+    for cut in 0..bytes.len() {
+        assert!(check(&h, &bytes[..cut]).is_err());
+    }
+    // 从字符串表之后核标签，逐个替换为导航指令。
+    let mut pos = 4 + 2 + "界".len();
+    for (i, tag) in [1, 2, 14, 15, 16, 4, 3, 17, 18, 19].into_iter().enumerate() {
+        assert_eq!(bytes[pos], tag);
+        bytes[pos] = 7;
+        let failure = check(&h, &bytes).unwrap_err();
+        assert_eq!(failure.reason, Reason::Instruction);
+        assert_eq!(failure.reference, Some(STATE_REFS[i]));
+        bytes[pos] = tag;
+        pos += if matches!(tag, 2 | 15 | 3 | 19) { 7 } else { 5 };
+    }
+    assert_eq!(pos, bytes.len());
+}
