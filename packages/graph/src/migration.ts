@@ -23,7 +23,7 @@ function ledger(raw: unknown) {
   }
 }
 
-function executionRecord(raw: NonNullable<MigrationEvidence["execution"]>) {
+function readRecord(raw: NonNullable<MigrationEvidence["execution"]>) {
   if (!(raw instanceof Uint8Array)) return record(raw)
   const source = new TextDecoder("utf-8", { fatal: true }).decode(raw)
   let result: Record<string, unknown>
@@ -33,6 +33,29 @@ function executionRecord(raw: NonNullable<MigrationEvidence["execution"]>) {
     throw new Error("执行证据缺少完整的 JSON 对象")
   }
   checkReportKeys(source)
+  return result
+}
+
+// 同一事务号、摘要或提交状态不足以区分建成、发布与回填。按证据用途核对原始字段。
+const releaseFields = ["ledger", "previousReleaseId", "transactionId", "verificationId", "checkedAt", "snapshot", "outcome"]
+const recordFields = {
+  release: releaseFields,
+  extension: [...releaseFields, "copy"],
+  switch: [...releaseFields, "switch"],
+  index: [...releaseFields, "index", "indexOid", "attemptTransactionId"],
+  attempt: ["releaseId", "migrationDigest", "name", "transactionId", "outcome"],
+  batch: ["releaseId", "migrationDigest", "targetDigest", "buildId", "structureDigest", "applicationId", "moduleId", "modelId",
+    "sourceFieldId", "targetFieldId", "batchSize", "transactionId", "snapshot", "outcome", "keys", "versions", "matchedIndexes"],
+}
+
+function executionRecord(raw: NonNullable<MigrationEvidence["execution"]>, kind: keyof typeof recordFields) {
+  const result = readRecord(raw)
+  if (Object.keys(result).some(key => !recordFields[kind].includes(key))) {
+    if ("copy" in result && (kind === "switch" || kind === "release")) {
+      throw new Error("回填复制关系与执行步骤不符")
+    }
+    throw new Error("执行证据混入其他步骤的字段")
+  }
   return result
 }
 
@@ -53,7 +76,7 @@ interface MigrationSite {
 
 function backfill(raw: NonNullable<MigrationEvidence["batch"]>, copy: unknown, site: MigrationSite,
   release: ReturnType<typeof ledger>, releaseTransaction: string) {
-  const batch = executionRecord(raw)
+  const batch = executionRecord(raw, "batch")
   const binding = record(copy)
   const batchSize = count(binding.batchSize)
   if (batchSize < 1 || batchSize > 100 || batch.batchSize !== batchSize) {
@@ -79,6 +102,9 @@ function backfill(raw: NonNullable<MigrationEvidence["batch"]>, copy: unknown, s
   }
   for (const key of ["releaseId", "migrationDigest", "targetDigest", "buildId"] as const) {
     if (batch[key] !== release[key]) throw new Error("回填批次与提交账本不符")
+  }
+  if ("structureDigest" in batch && batch.structureDigest !== release.structureDigest) {
+    throw new Error("回填批次与提交账本的结构摘要不符")
   }
   const transactionId = text(batch.transactionId)
   text(batch.snapshot)
@@ -148,32 +174,27 @@ function releaseEvidence(report: Record<string, unknown>, source: ReturnType<typ
   } as const
 }
 
-function hasIndexRecord(result: Record<string, unknown>) {
-  return "index" in result || "indexOid" in result || "attemptTransactionId" in result
-}
-
 function indexEvidence(report: Record<string, unknown>, site: MigrationSite, evidence?: MigrationEvidence) {
   const index = site.index
   const unknown = { index, execution: "unknown", verification: "unknown", indexAttempt: "unknown" } as const
   if (!evidence?.diffBytes || (!evidence.indexAttempt && !evidence.execution)) return unknown
   if (!index || evidence.batch) throw new Error("执行证据未对应单列普通索引追加")
   const basis = releaseBasis(report, evidence.diffBytes)
-  const attempt = evidence.indexAttempt && executionRecord(evidence.indexAttempt)
+  const attempt = evidence.indexAttempt && executionRecord(evidence.indexAttempt, "attempt")
   const name = "__nowui_i_" + basis.migrationDigest.slice(0, 48)
-  if (attempt && (Object.keys(attempt).length !== 5 || attempt.outcome !== "created" || attempt.migrationDigest !== basis.migrationDigest ||
+  if (attempt && (attempt.outcome !== "created" || attempt.migrationDigest !== basis.migrationDigest ||
     attempt.name !== name || text(attempt.releaseId) === basis.previous.releaseId)) {
     throw new Error("建索引尝试与迁移原件不符")
   }
   const indexAttempt = attempt && { outcome: "created" as const, name, migrationDigest: basis.migrationDigest, releaseId: text(attempt.releaseId),
     transactionId: text(attempt.transactionId) }
-  const result = evidence.execution && executionRecord(evidence.execution)
+  const result = evidence.execution && executionRecord(evidence.execution, "index")
   if (!result || result.outcome == null) return indexAttempt ? { ...unknown, indexAttempt } : unknown
   const observed = releaseEvidence(report, basis, result)
   const { ledger, transactionId } = observed.execution
   const oid = result.indexOid
   const registration = result.attemptTransactionId
-  if ("switch" in result || "copy" in result ||
-    ("index" in result && !isDeepStrictEqual(result.index, index.binding)) ||
+  if (("index" in result && !isDeepStrictEqual(result.index, index.binding)) ||
     ("indexOid" in result && (typeof oid !== "string" || !/^[1-9][0-9]{0,9}$/.test(oid) || Number(oid) > 4294967295)) ||
     ("attemptTransactionId" in result && text(registration) === transactionId) ||
     (indexAttempt && (indexAttempt.releaseId !== ledger.releaseId ||
@@ -190,10 +211,8 @@ export function migrationEvidence(report: Record<string, unknown>, site: Migrati
   if (evidence?.indexAttempt) throw new Error("本次迁移未提议普通索引")
   const unknown = { verification: "unknown", execution: "unknown", ...(evidence?.batch && { batch: "unknown" as const }) } as const
   if (!evidence?.diffBytes || !evidence.execution) return unknown
-  const result = executionRecord(evidence.execution)
+  const result = executionRecord(evidence.execution, site.target ? "extension" : "release")
   if (result.outcome == null) return unknown
-  if (hasIndexRecord(result)) throw new Error("索引交接不能用于其他迁移")
-  if ("switch" in result) throw new Error("切换记录不能用作结构迁移提交")
   const observed = releaseEvidence(report, releaseBasis(report, evidence.diffBytes), result)
   const { ledger, transactionId } = observed.execution
   return {
@@ -210,13 +229,14 @@ export function switchEvidence(report: Record<string, unknown>, applicationId: s
   source: FieldOrigin, target: FieldOrigin, evidence?: SwitchEvidence) {
   const unknown = { verification: "unknown", execution: "unknown" } as const
   if (!evidence?.diffBytes || !evidence.execution || !evidence.previousExecution) return unknown
-  const result = executionRecord(evidence.execution)
-  const extension = executionRecord(evidence.previousExecution)
+  if ("indexAttempt" in evidence || "batch" in evidence) throw new Error("切换不能使用建索引尝试或回填批次")
+  const result = executionRecord(evidence.execution, "switch")
+  const extension = executionRecord(evidence.previousExecution, "extension")
   const observed = releaseEvidence(report, releaseBasis(report, evidence.diffBytes), result)
   const basis = record(record(report.migration).basis)
   const copy = record(extension.copy)
   const batchSize = count(copy.batchSize)
-  if (hasIndexRecord(result) || hasIndexRecord(extension) || extension.outcome !== "committed" || "switch" in extension || result.copy != null ||
+  if (extension.outcome !== "committed" ||
     text(extension.transactionId) === observed.execution.transactionId ||
     !isDeepStrictEqual(ledger(extension.ledger), ledger(basis.ledger)) ||
     !isDeepStrictEqual(copy, result.switch) || batchSize < 1 || batchSize > 100 ||
