@@ -25,6 +25,7 @@ export function commandResult(raw: unknown, base: ReturnType<typeof model>, kind
   const outputs = new Set<string>()
   for (const [index, raw] of projection.entries()) {
     const item = record(raw)
+    if ("masked" in item) throw new Error("脱敏投影只支持限量根查询")
     const source = direct(item)
     const output = publicName(item.name, "命令结果")
     if (!expected.delete(source.field.kind) || outputs.has(output) || !update && output !== base.key.name) {

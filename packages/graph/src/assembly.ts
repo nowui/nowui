@@ -15,7 +15,7 @@ function ordinaryPath(path: string) {
 }
 
 // 包清单本身可位于工程上级。只检查从包根到声明处的路径，不按机器工作目录解析。
-function moduleFile(manifest: string, file: string) {
+export function moduleFile(manifest: string, file: string) {
   const prefix = manifest.slice(0, manifest.lastIndexOf("/") + 1)
   const local = file.slice(prefix.length)
   if (manifest !== prefix + "package.json" || !ordinaryPath(manifest.replace(/^(\.\.\/)+/, "")) ||

@@ -227,6 +227,7 @@ export function grouped(action: Record<string, unknown>, parent: Model, child: M
   function project(source: Record<string, unknown>, owner: Model, path: string, stage: "parentPage" | "groupPreview") {
     list(source.projection).forEach((raw, i) => {
       const item = record(raw)
+      if ("masked" in item) throw new Error("脱敏投影只支持限量根查询")
       const use = direct(item.field, owner, `${path}.projection[${i}]`, "read", [stage])
       use.span = location(item.span)
       use.output = text(item.name)
