@@ -191,3 +191,6 @@ pub fn preview<'a>(
     create::draft(plan, c, &request.rows, &mut trace).map_err(Issue::Batch)?;
     Ok(Preview { body, cells })
 }
+
+mod controlled;
+pub use controlled::{PreviewApproval, ReadState, controlled_preview};
