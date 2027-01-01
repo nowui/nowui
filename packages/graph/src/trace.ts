@@ -120,6 +120,38 @@ function controlledUpdate(target: ReturnType<typeof operation>) {
     !!target.batch.recoverySpan && !target.uses.some(isPrecondition)
 }
 
+// 本地容量决定与数据库保护准入独立。未记录时不从结果或连接成本倒推。
+function capacityDecision(trace: Record<string, unknown>, target: ReturnType<typeof operation>, hasAccessExceptions: boolean) {
+  if (!Object.hasOwn(trace, "capacity")) return null
+  const raw = trace.capacity
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) ||
+    Reflect.ownKeys(raw).length !== 2 || !Object.hasOwn(raw, "role") || !Object.hasOwn(raw, "decision")) {
+    return gap("invalid-capacity")
+  }
+  const { role, decision } = record(raw)
+  if (role !== "online" && role !== "recovery" || decision !== "admitted" && decision !== "full" &&
+    decision !== "hot" && decision !== "duplicate" && decision !== "conflict") return gap("invalid-capacity")
+  if ((role === "recovery") !== (trace.receiptLookup === true)) return gap("capacity-role-mismatch")
+  if (decision !== "admitted") {
+    if (trace.outcome !== (decision === "duplicate" ? "unknown" : "rejected") ||
+      trace.verificationStatus !== "notReached" || trace.connection !== undefined ||
+      trace.sqlCount !== 0 || trace.driverCallCount !== 0 || trace.protectionCheckCount !== 0 ||
+      trace.groupCount !== undefined || trace.resultCount !== undefined || trace.resultCheck !== undefined ||
+      trace.declaredError !== undefined || trace.receiptStatus !== undefined) return gap("capacity-stage-mismatch")
+    // 占行和同意图检查发生在解析整批之后，尚未取得数据库行锁。
+    if (decision !== "full") {
+      const { batch } = target
+      const n = trace.inputCount
+      if (role !== "online" || hasAccessExceptions || !controlledUpdate(target) || !batch ||
+        decision !== "hot" && batch.recovery !== "receipt" ||
+        typeof n !== "number" || !Number.isSafeInteger(n) || n < batch.minItems || n > batch.maxItems) {
+        return gap("capacity-update-mismatch")
+      }
+    }
+  }
+  return { role, decision } as const
+}
+
 // 只接受直接创建根。结果合同已验证为原父项顺序、单列非空主键，读取用途独立于生成键。
 function receiptCreate(target: ReturnType<typeof operation>) {
   if (target.origin.kind !== "create" || "serviceCalls" in target || !("creation" in target) ||
@@ -245,7 +277,7 @@ function commandEvidence(check: unknown, outcome: string, expected: number | und
 
 // 对照运行时 Trace 的顶层字段。认证观察不经过普通 API 或回执的证据入口。
 const traceFields = new Set([
-  "buildId", "operationId", "traceId", "outcome", "receiptLookup", "receiptStatus", "declaredError",
+  "buildId", "operationId", "traceId", "outcome", "capacity", "receiptLookup", "receiptStatus", "declaredError",
   "verificationStatus", "verificationId", "verificationAllowed", "protectionFailure", "inputCount",
   "branchIndex", "invalidInputIndex", "inputPaths", "sqlCount", "driverCallCount", "connection",
   "protectionCheckCount", "groupCount", "resultCheck", "resultCount", "responseBytes", "statements",
@@ -270,6 +302,8 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const groupCount = measured(trace.groupCount)
   const resultCount = measured(trace.resultCount)
   const responseBytes = measured(trace.responseBytes)
+  const capacity = capacityDecision(trace, target, hasAccessExceptions)
+  if (capacity && "kind" in capacity) return capacity
   const connection = connectionUsage(trace.connection)
   if (connection && "kind" in connection) return connection
   const check = verification(trace, connection !== null || outcome === "read" || sqlCount > 0 ||
@@ -302,7 +336,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const summary = {
     kind: "execution" as const, traceId: text(trace.traceId), outcome, ...check,
     ...(protectionFailure && { protectionFailure }), driverCallCount, protectionCheckCount, groupCount,
-    resultCount, responseBytes, connection, sqlCount, sqlScope: "top-level-business-statements" as const,
+    resultCount, responseBytes, capacity, connection, sqlCount, sqlScope: "top-level-business-statements" as const,
   }
   // 只读核对有独立的入口记录。状态来自核对返回值，零业务语句不能证明已核对或没有数据库读取。
   if ("receiptLookup" in trace || "receiptStatus" in trace) {

@@ -850,3 +850,63 @@ test("创建回执独立核对父键读取和本次响应，不借原提交的�
     { verificationAllowed: false }, { receiptLookup: false }, { buildId: "other" }]) assert.equal(inspect(patch).kind, "gap")
   assert.equal(execution(plan, "build", trace, [0]).reason, "not-a-write")
 })
+
+test("容量按在线与回执核对分开，未记录和已放行均不能证明数据库准入", () => {
+  const receipt = { ...target, batch: { ...target.batch, recovery: "receipt",
+    recoverySpan: { file: "root.ts", start: 10, end: 19 } } }
+  const early = { buildId: "build", operationId: "op", traceId: "t", outcome: "rejected",
+    verificationStatus: "notReached", inputCount: 0, sqlCount: 0, driverCallCount: 0,
+    protectionCheckCount: 0, statements: [] }
+  const inspect = patch => execution(receipt, "build", { ...early, ...patch })
+  assert.equal(inspect({}).capacity, null)
+  for (const role of ["online", "recovery"]) {
+    const source = role === "recovery" ? { receiptLookup: true } : {}
+    for (const decision of ["admitted", "full"]) {
+      const capacity = { role, decision }
+      const result = inspect({ ...source, capacity })
+      assert.deepEqual(result.capacity, capacity)
+      assert.equal(result.verificationStatus, "notReached")
+      assert.equal(result.connection, null)
+      assert.equal(inspect({ capacity, receiptLookup: role !== "recovery" }).kind, "gap")
+    }
+  }
+  const capacity = { role: "recovery", decision: "admitted" }
+  const connection = { waitMicros: 0, heldMicros: 1, disposition: "returned" }
+  const lookup = inspect({ receiptLookup: true, capacity, connection, verificationStatus: "checked",
+    verificationAllowed: true, verificationId: "check", outcome: "read", receiptStatus: "committed" })
+  assert.deepEqual(lookup.capacity, capacity)
+  assert.equal(lookup.sqlCount, 0)
+  assert.deepEqual(lookup.connection, connection)
+  const full = { role: "online", decision: "full" }
+  for (const invalid of [null, {}, { ...full, detail: "extra" }, { ...full, role: "other" }, { ...full, decision: "other" }]) {
+    assert.equal(inspect({ capacity: invalid }).reason, "invalid-capacity")
+  }
+  for (const patch of [{ connection }, { verificationStatus: "checked", verificationAllowed: true, verificationId: "check" },
+    { driverCallCount: 1 }, { protectionCheckCount: 1 }, { groupCount: 1 }, { resultCount: 0 },
+    { outcome: "unknown" }, { sqlCount: 1, statements: [rollback.statements[0]] }]) {
+    assert.equal(inspect({ capacity: full, ...patch }).reason, "capacity-stage-mismatch")
+  }
+})
+
+test("本地占行仅适用直接更新，同意图重复和冲突必须有回执承诺", () => {
+  const direct = { ...target, batch: { ...target.batch, recovery: null } }
+  const receipt = { ...target, batch: { ...target.batch, recovery: "receipt",
+    recoverySpan: { file: "root.ts", start: 10, end: 19 } } }
+  for (const decision of ["hot", "duplicate", "conflict"]) {
+    const capacity = { role: "online", decision }
+    const outcome = decision === "duplicate" ? "unknown" : "rejected"
+    const inspect = (root, patch) => execution(root, "build", { buildId: "build", operationId: "op", traceId: "t",
+      verificationStatus: "notReached", inputCount: 1, sqlCount: 0, driverCallCount: 0, protectionCheckCount: 0,
+      statements: [], capacity, outcome, ...patch }, [0])
+    const result = inspect(receipt)
+    assert.deepEqual(result.capacity, capacity)
+    assert.equal(result.item.kind, "not-executed")
+    assert.equal(result.outcome, outcome)
+    assert.equal(inspect(direct).kind, decision === "hot" ? "execution" : "gap")
+    assert.equal(inspect(receipt, { outcome: outcome === "unknown" ? "rejected" : "unknown" }).kind, "gap")
+    assert.equal(inspect(receipt, { inputCount: 0 }).kind, "gap")
+    assert.equal(inspect(receipt, { capacity: { role: "recovery", decision }, receiptLookup: true }).kind, "gap")
+    for (const other of [{ ...receipt, serviceCalls: [{}] }, { ...receipt, result: {} },
+      { ...receipt, origin: { ...receipt.origin, kind: "create" } }]) assert.equal(inspect(other).kind, "gap")
+  }
+})
