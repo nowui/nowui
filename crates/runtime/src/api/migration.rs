@@ -58,7 +58,7 @@ impl Api {
         if self.plan.models.iter().any(|m| {
             matches!(
                 m.table.as_str(),
-                "__nowui_build" | "__nowui_migrations" | collection::TABLE
+                "__nowui_build" | "__nowui_migrations" | "__nowui_backfill" | collection::TABLE
             )
         }) {
             return Err(Error::Plan);
