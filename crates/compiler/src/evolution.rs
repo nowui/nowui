@@ -3,12 +3,14 @@
 mod assembly;
 mod evidence;
 mod extension;
+mod index_extension;
 mod migration;
 mod projection;
 
 pub use assembly::check_migration_assembly;
 pub use evidence::{DataState, Evidence, Ledger};
 pub use extension::{TextExtension, check_text_extension, check_text_switch};
+pub use index_extension::{IndexExtension, check_index_extension};
 pub use migration::{Location, Migration, Proposal};
 pub use projection::{Delivery, compare_candidates};
 
