@@ -54,3 +54,41 @@ test("缺独立许可不读草稿，读取期间换代或撤权不交付", async
     assert.equal(await waiting, undefined)
   }
 })
+
+test("瞬时只从原安装按六位 UTC 恢复，缺类或换代时整份不交", async () => {
+  const raw = "2028-02-29T00:00:00.000001Z"
+  // 只检验宿主接线。即使解析成功，也须与原型给出的规范文本逐字一致。
+  const owner = new AbortController()
+  let revoke = false
+  class Value {
+    static parse(text) {
+      return { ok: true, value: new Value() }
+    }
+    toString() {
+      if (revoke) owner.abort()
+      return raw
+    }
+    compare(other) { return other instanceof Value ? 0 : undefined }
+  }
+  const approval = Object.freeze({ ...manifest, fields: Object.freeze({ ...fields, at: "ordinaryInstant" }) })
+  const source = {
+    ...host, manifest: approval, Instant: Value, current: value => value === approval,
+    read: () => ({ ...saved, values: { ...saved.values, at: raw } })
+  }
+  const result = await restoreDraft(source)
+  assert(result.at instanceof Value)
+  assert.equal(result.at.compare(new Value()), 0)
+  assert.equal(result.enabled, false)
+  for (const Instant of [undefined, Date]) {
+    assert.equal(await restoreDraft({ ...source, Instant, read: assert.fail }), undefined)
+  }
+  for (const at of [null, new Value(), raw.replace("1Z", "2Z"), raw.replace("Z", "+00:00"), raw.replace("000001", "001")]) {
+    assert.equal(await restoreDraft({ ...source, read: () => ({ ...saved, values: { ...saved.values, at } }) }), undefined)
+  }
+  const waiting = restoreDraft(source)
+  source.Instant = class extends Value {}
+  assert.equal(await waiting, undefined)
+  revoke = true
+  assert.equal(await restoreDraft({ ...source, Instant: Value, signal: owner.signal }), undefined)
+  assert(owner.signal.aborted)
+})
