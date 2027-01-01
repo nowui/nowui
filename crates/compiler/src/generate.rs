@@ -108,10 +108,12 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                         reason,
                     });
                 }
-                if let Some(index) = &content.index_list {
+                if let Some(index) = &content.index_list
+                    && t != Target::Ios
+                {
                     return Failure::from(static_page::Error {
                         span: &index.tag_span,
-                        reason: "原生目标尚不支持固定索引列表",
+                        reason: "固定索引列表当前只支持 iOS 原生目标",
                     });
                 }
                 if let Some(tree) = &content.tree {
