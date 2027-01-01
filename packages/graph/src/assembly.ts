@@ -1,9 +1,8 @@
 import type { Declaration, SourceSpan } from "@nowui/compiler"
 import { posix } from "node:path"
-import type { deleteLock } from "./command.js"
 import { flag, list, location, only, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
-import type { OperationOrigin } from "./operation.js"
+import type { Lock, OperationOrigin } from "./operation.js"
 
 function owner(raw: unknown) {
   const data = record(raw)
@@ -166,7 +165,7 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
     }
   }
 
-  function checkLockProvider(op: OperationOrigin, lock: ReturnType<typeof deleteLock>, service?: ServiceCall) {
+  function checkLockProvider(op: OperationOrigin, lock: Lock, service?: ServiceCall) {
     const provider = lookup(lock.moduleId).owner
     const directory = posix.dirname(provider.manifest)
     if (lock.declarationSpan.file !== posix.join(directory, "locks.ts")) {

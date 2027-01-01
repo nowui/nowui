@@ -1,6 +1,8 @@
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
+import { checkCollectionCapacities } from "./collection.js"
+import { saveConsumers } from "./collection-save.js"
 import { isPrecondition, type VariantBranch } from "./command.js"
 import { consumerIndex, type ConsumerEvidence, type ConsumerPage } from "./consumer.js"
 import { currencyProjections, currencyUpdates, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
@@ -69,6 +71,7 @@ type Site =
   | { role: "groupStep"; operation: OperationOrigin; step: string; declaredError?: string }
   | { role: "onMissing"; operation: OperationOrigin; step: typeof missingSites[number]; declaredError: string }
   | { role: "createStep"; operation: OperationOrigin; step: string }
+  | { role: "saveStep"; operation: OperationOrigin; step: string; declaredError?: string }
   | { role: "branch"; operation: OperationOrigin; source: string; tag: string; branch: VariantBranch }
 
 type Verification = (ReturnType<typeof protection> & { invalidation?: Invalidation }) | { kind: "notReached" | "unavailable" }
@@ -97,7 +100,8 @@ type ApiResult =
       writeSites?: WriteSite[]
       writeCoverage?: { scope: "selected-operations"; siteCount: number; otherWriters: "unverified" }
       enumValues?: EnumValue[]; currencyBindings?: CurrencyBinding[]; systemSites?: FieldSite[]
-      inputSites?: FieldSite[]; orderSites?: FieldSite[]; projectionSites?: FieldSite[]; aggregateSites?: FieldSite[]
+      inputSites?: FieldSite[]; localSites?: FieldSite[]; orderSites?: FieldSite[]
+      projectionSites?: FieldSite[]; aggregateSites?: FieldSite[]
       preconditionSites?: FieldSite[]; lockSites?: LockSite[]; resultSites?: FieldSite[]; protection: Verification })
   | (Page & Operation & {
       kind: "operation"
@@ -242,8 +246,10 @@ export class ApiGraph {
           required(owner.details.get(field.id)).items.push(site)
         }
         this.#bind(site, op.span, lock.declarationSpan, lock.key.span, lock.key.field.span,
-          lock.foreignKey.span, lock.foreignKey.field.span, lock.callSpan, lock.itemsSpan,
-          lock.input.span, lock.lockedSpan, entry.batch.span, op.execute,
+          lock.foreignKey.span, lock.foreignKey.field.span, lock.callSpan, "itemsSpan" in lock ? lock.itemsSpan : undefined,
+          lock.input.span, "sourceSpan" in lock.input ? lock.input.sourceSpan : undefined,
+          lock.lockedSpan, entry.batch?.span, op.execute,
+          "save" in entry ? entry.save.delete.execute : undefined,
           service?.call, service?.argument, service?.declaration, service?.parameter,
           service?.lock?.argument, service?.lock?.parameter, service?.lock?.typeSpan)
       }
@@ -264,6 +270,28 @@ export class ApiGraph {
         this.#bind({ role: "result", operation: op }, bounded.resultSpan)
       }
       const collection = "collection" in entry ? entry.collection : undefined
+      const save = "save" in entry ? entry.save : undefined
+      if (save) {
+        entry.systemWrites = systemWrites(base.system, "insert", op.execute)
+        this.#bind({ role: "source", operation: op }, required(this.#models.get(save.relation.parentModelId)).origin.span)
+        this.#bind({ role: "execute", operation: op }, save.one, save.list, save.delete.execute)
+        this.#bind({ role: "bound", operation: op }, save.group.span)
+        for (const step of ["versionInput", "items", "target", "clear"] as const) {
+          this.#bind({ role: "saveStep", operation: op, step }, save[step].span)
+        }
+        for (const step of ["wanted", "existing", "remove", "add"] as const) {
+          this.#bind({ role: "saveStep", operation: op, step }, save[step])
+        }
+        for (const step of ["invalid", "stale", "unchanged"] as const) {
+          const error = save[step]
+          this.#bind({ role: "saveStep", operation: op, step, declaredError: error.code },
+            error.declarationSpan, error.testSpan, error.failSpan)
+        }
+        for (const step of ["delete", "insert"] as const) {
+          const write = save[step]
+          this.#bind({ role: "saveStep", operation: op, step }, write.testSpan, write.span, write.execute)
+        }
+      }
       if (collection) {
         this.#bind({ role: "execute", operation: op }, collection.one)
         this.#bind({ role: "bound", operation: op }, collection.group.span)
@@ -347,7 +375,7 @@ export class ApiGraph {
         const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery" || totals)
         const via = use.join?.projection ? use.join : undefined
         const aggregated = totals && use.role === "aggregate"
-        if (collection || via || aggregated || use.field.system || pageInput || sorted || isPrecondition(use) || use.inputConstraint ||
+        if (collection || save || via || aggregated || use.field.system || pageInput || sorted || isPrecondition(use) || use.inputConstraint ||
           use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
           if (aggregated) use.permission = "aggregate"
@@ -364,13 +392,14 @@ export class ApiGraph {
         const predicate = proof?.group.kind === "partialUnique" && use.operator === "isNull" ? proof.group.predicate : undefined
         // 版本属于父对象的投影，依据却是子表的范围外键。成员从另一条读取链返回。
         const scope = collection && (use.role === "collectionVersion" || use.field.modelId === collection.relation.parentModelId)
-        const groupColumn = collection?.group.fields.find(column => column.field === use.field)
+        const pair = collection?.group ?? save?.group
+        const groupColumn = pair?.fields.find(column => column.field === use.field)
         this.#bind(site, use.span, use.field.span,
           use.reference, use.input?.span, use.input?.sourceSpan, use.inputAlias?.span, use.inputAlias?.sourceSpan,
           use.inputConstraint?.sourceSpan, use.inputConstraint?.span,
           proof?.whereSpan, proof?.group.span, member?.span, proof?.kind === "uniqueSet" ? proof.itemsSpan : undefined,
           predicate?.span, predicate?.fieldSpan,
-          groupColumn?.span, groupColumn && collection?.group.span,
+          groupColumn?.span, groupColumn && pair?.span,
           scope ? collection.one : collection && op.execute,
           scope ? collection.scopeSpan : collection?.resultSpan,
           scope ? collection.onMissing.responseSpan : collection?.itemsSpan,
@@ -384,7 +413,8 @@ export class ApiGraph {
           bounded?.bound.kind === "limit" && use.role === "order" ? bounded.bound.span : undefined,
           ...(use.input ? inputs : []),
           use.insert === "insertParent" ? create?.parent.execute : use.insert === "insertChild" ? create?.child.execute : undefined,
-          ...(group ? consumers(group, use) : []), ...(totals ? aggregateConsumers(totals, use) : []))
+          ...(group ? consumers(group, use) : []), ...(totals ? aggregateConsumers(totals, use) : []),
+          ...(save ? saveConsumers(save, use) : []))
       }
       if (op.kind === "command") {
         for (const update of currencyUpdates(base.currencyBindings, entry.uses)) {
@@ -427,6 +457,7 @@ export class ApiGraph {
       if (lockNames.has(qualified)) throw new Error("同一模块的同名锁不能指向不同身份")
       lockNames.add(qualified)
     }
+    checkCollectionCapacities(this.#operations.values())
     const writes = selectedWrites(this.#operations.values())
     this.#deleteLocks = deleteLockScope(writes)
     for (const site of writes) {
@@ -529,7 +560,8 @@ export class ApiGraph {
         const system = root.fieldId && entry.byId.get(root.fieldId)?.system
         const uses = sites.filter(site => site.role === "use")
         const resultSites = uses.filter(site => site.use.resultName)
-        const ordinary = system ? [] : uses.filter(site => !site.use.resultName)
+        const localSites = uses.filter(site => site.use.localName || site.use.localSource)
+        const ordinary = system ? [] : uses.filter(({ use }) => !use.resultName && !use.localName && !use.localSource)
         const orderSites = ordinary.filter(site => site.use.role === "order")
         const projectionSites = uses.filter(site => site.use.join?.projection)
         const aggregateSites = ordinary.filter(site => site.use.role === "aggregate")
@@ -548,6 +580,7 @@ export class ApiGraph {
           ...(bindings.length && { currencyBindings: bindings }),
           ...(system && sites.length && { systemSites: sites }),
           ...(inputSites.length && { inputSites }),
+          ...(localSites.length && { localSites }),
           ...(orderSites.length && { orderSites }),
           ...(aggregateSites.length && { aggregateSites }),
           ...(preconditionSites.length && { preconditionSites }),
