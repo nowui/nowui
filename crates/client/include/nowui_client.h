@@ -59,7 +59,7 @@ uint32_t nowui_close(const NowuiProducer *);
 uint32_t nowui_reclaim(const NowuiProducer *, NowuiReturn *items, uint32_t capacity,
                        uint32_t *count, uint32_t *remaining);
 
-/* 首次 take 绑定消费线程。capacity 至少为 config.bytes。
+/* 首次通过参数校验的 take 绑定消费线程。capacity 至少为 config.bytes。
  * 复制完成即结算原件，USED 仅证明取走。采用前仍须核验展示期与挂载。
  * 关窗、取消或丢弃后不得使用输出。消费线程 detach 后端点失效。
  * 未开始消费时，接手该端点的线程可直接 detach。 */
