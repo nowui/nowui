@@ -12,7 +12,7 @@ type TextOptions = { maxLength: number } & (
   | (Options<string> & { sensitive?: never })
   | { sensitive: true, nullable?: boolean, default?: never }
 )
-type SensitiveText<T> = Column<T, "text", false, false> & {
+type SensitiveText<T> = Column<T, "text", false, false, "sensitive"> & {
   readonly rule: { readonly kind: "text", readonly sensitive: true }
 }
 
@@ -32,7 +32,7 @@ type Variant<Tag extends string, B extends Branches> = {
   [K in keyof B]: Readonly<Record<Tag, K>> & InstanceType<B[K]>
 }[keyof B]
 
-type Element = Nested | Column<unknown, ValueKind>
+type Element = Nested | Column<unknown, Scalar["kind"]>
 type ElementValue<E extends Element> = E extends Nested ? InstanceType<E> : E extends Column<infer T> ? T : never
 
 export type Rule = Scalar
@@ -48,19 +48,26 @@ export type Rule = Scalar
 
 type Numeric = Column<number | bigint | Decimal | null, "integer" | "int64" | "decimal">
 export type SortKey = string | number | bigint | Decimal | DateOnly | Instant | TimeOnly | LocalDateTime | null
-type Comparable = Column<SortKey, Scalar["kind"]>
+type PlainColumn<T> = Column<T, Scalar["kind"], false, boolean, "plain">
+type Comparable = PlainColumn<SortKey>
 type Total<T> = T extends number ? bigint : T extends bigint | Decimal ? Decimal : null
 type Kind = Rule["kind"]
 export type ValueKind = Exclude<Kind, "collectionVersion" | "masked">
 type Tighten<K> = { nullable?: false } & (K extends "text" ? { maxLength?: number } :
   K extends "integer" ? Bounds : {})
+// 相同的值类型可以来自不同用途。派生字段保留来源，不能靠值是否为空判断方向。
+type Origin<K> = K extends "object" | "array" ? "request" | "response" | "plain" :
+  K extends "variant" ? "request" : K extends "text" ? "sensitive" | "plain" : "plain"
+declare const origin: unique symbol
 declare const value: unique symbol
 
 export function isScalar(rule: Rule): rule is Scalar {
   return !["array", "object", "variant", "via", "masked", "collectionVersion", "sum", "count", "min", "max"].includes(rule.kind)
 }
 
-export class Column<T, K extends Kind = Kind, Optional extends boolean = false, Default extends boolean = boolean> {
+export class Column<T, K extends Kind = Kind, Optional extends boolean = false,
+    Default extends boolean = boolean, Source extends Origin<Kind> = Origin<K>> {
+  declare readonly [origin]: Source
   declare readonly [value]: T
   readonly rule: Readonly<Rule>
   readonly kind: K
@@ -75,10 +82,10 @@ export class Column<T, K extends Kind = Kind, Optional extends boolean = false, 
     Object.freeze(this)
   }
 
-  optional(this: Column<T, Exclude<K, "collectionVersion" | "masked">, false, Default>) {
+  optional(this: Column<T, Exclude<K, "collectionVersion" | "masked">, false, Default, Source>) {
     if (this.rule.kind === "collectionVersion") throw new TypeError("集合版本不可省略")
     if (this.rule.kind === "masked") throw new TypeError("脱敏投影不可省略")
-    return new Column<T, K, true, Default>(this.#derivedRule() as Rule & { kind: K }, true)
+    return new Column<T, K, true, Default, Source>(this.#derivedRule() as Rule & { kind: K }, true)
   }
 
   #derivedRule(): Rule {
@@ -87,7 +94,9 @@ export class Column<T, K extends Kind = Kind, Optional extends boolean = false, 
     return { ...rule, source: this as Column<T, "text", Optional, Default> }
   }
 
-  with<const Settings extends Tighten<K>>(this: Column<T, Exclude<K, "masked">, Optional, Default>, settings: Settings & { sensitive?: never }) {
+  with<const Settings extends Tighten<K>>(
+    this: Column<T, Exclude<K, "masked">, Optional, Default, Source>, settings: Settings & { sensitive?: never }
+  ) {
     const original = this.#derivedRule()
     if (!isScalar(original)) throw new TypeError("只能收紧标量字段")
     for (const key of Object.keys(settings)) {
@@ -104,7 +113,7 @@ export class Column<T, K extends Kind = Kind, Optional extends boolean = false, 
     }
     if (base.kind === "integer" && next.kind === "integer") checkBounds(next, base)
     type Result = Settings extends { nullable: false } ? NonNullable<T> : T
-    return new Column<Result, K, Optional, false>(next as Rule & { kind: K }, this.isOptional)
+    return new Column<Result, K, Optional, false, Source>(next as Rule & { kind: K }, this.isOptional)
   }
 }
 
@@ -145,6 +154,7 @@ function extremum<K extends "min" | "max">(kind: K) {
   return <Source extends Comparable, const O extends { nullable?: true } = {}>(source: Source, options?: O) => {
     const rule = source.rule
     if (!isScalar(rule) || rule.kind === "boolean") throw new TypeError("极值需要可比较字段")
+    if (rule.kind === "text" && rule.sensitive) throw new TypeError("敏感文本不能用于极值")
     const nullable = Boolean(rule.nullable || options?.nullable)
     return new Column<Nullable<Source[typeof value], O>, K>({ kind, source, nullable }, false)
   }
@@ -161,7 +171,8 @@ function text<const O extends TextOptions>(options: O & Record<Exclude<keyof O, 
     throw new TypeError("敏感文本仅支持显式标记且不可设置默认值")
   }
   const field = scalar<string, "text", O>({ ...options, kind: "text" })
-  return field as O extends { sensitive: true } ? SensitiveText<Nullable<string, O>> : typeof field
+  return field as O extends { sensitive: true } ? SensitiveText<Nullable<string, O>> :
+    Column<Nullable<string, O>, "text", false, Defaults<O>, "plain">
 }
 
 export const Field = Object.freeze({
@@ -249,24 +260,28 @@ export const Field = Object.freeze({
   },
 
   object<Item extends Nested, const O extends { nullable?: boolean } = {}>(item: Item, options?: O) {
-    return new Column<Nullable<InstanceType<Item>, O>, "object">({ ...options, kind: "object", item }, false)
+    if (item.role !== "request" && item.role !== "response") throw new TypeError("对象需要请求或响应合同")
+    return new Column<Nullable<InstanceType<Item>, O>, "object", false, false, Item["role"]>(
+      { ...options, kind: "object", item }, false
+    )
   },
 
   array<Item extends Element>(
     item: Item, { minItems = 0, maxItems = maxBatchItems }: { minItems?: number, maxItems?: number } = {}
   ) {
-    if ("rule" in item && item.rule.kind === "masked") throw new TypeError("脱敏投影不能用作数组项")
-    if ("rule" in item && item.rule.kind === "collectionVersion") throw new TypeError("集合版本不能用作数组项")
+    if ("rule" in item && !isScalar(item.rule)) throw new TypeError("数组项只能是标量或同方向合同")
     if (!Number.isSafeInteger(minItems) || !Number.isSafeInteger(maxItems) ||
         minItems < 0 || minItems > maxItems || maxItems > maxBatchItems) {
       throw new RangeError("数组项数范围超出公共输入合同")
     }
-    return new Column<readonly ElementValue<Item>[], "array">(
+    type Role = Item extends Nested ? Item["role"] : "plain"
+    return new Column<readonly ElementValue<Item>[], "array", false, false, Role>(
       { kind: "array", item, minItems, maxItems }, false
     )
   },
 
   variant<const Tag extends string, B extends Branches>(tag: Tag, branches: B) {
+    if (Object.values(branches).some(branch => branch.role !== "request")) throw new TypeError("互斥分支需要请求合同")
     if (!tag || !Object.keys(branches).length || Object.values(branches).some(b => Object.hasOwn(b.fields, tag))) {
       throw new TypeError("互斥分支不能为空，判别字段不能重名")
     }
@@ -291,9 +306,10 @@ export const Field = Object.freeze({
     )
   },
 
-  via<Key extends string | null, T>(reference: Column<Key, "reference">, target: Column<T, ValueKind>) {
-    if (target.rule.kind === "masked") throw new TypeError("脱敏投影不能经关联投影")
-    if (target.rule.kind === "collectionVersion") throw new TypeError("集合版本不能经关联投影")
+  via<Key extends string | null, T>(reference: Column<Key, "reference">, target: PlainColumn<T>) {
+    if (reference.kind !== "reference" || !isScalar(target.rule) || (target.rule.kind === "text" && target.rule.sensitive)) {
+      throw new TypeError("关联投影需要非敏感原列")
+    }
     return new Column<T | Extract<Key, null>, "via">({ kind: "via", reference, target }, false)
   }
 })
