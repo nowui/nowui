@@ -19,6 +19,7 @@ const NAVIGATE: u8 = 7;
 const ARGUMENT: u8 = 8;
 const READ: u8 = 9;
 const PARAMETER: u8 = 10;
+const LABEL: u8 = 28;
 
 fn charge(remaining: &mut usize, value: &str) -> std::result::Result<(), E> {
     *remaining = remaining.checked_sub(value.len()).ok_or(E::Budget)?;
@@ -124,6 +125,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
         Body::State(state) => {
             w.count(1)?;
             w.state(state)?;
+        }
+        Body::Input(input) => {
+            w.count(1)?;
+            w.input(input)?;
         }
         Body::Layout(root) => {
             w.count(1)?;
@@ -278,11 +283,11 @@ impl<'a> Reader<'a> {
         self.refs = tail;
         Ok(tag)
     }
-    fn expect(&mut self, tag: u8) -> Result<()> {
+    fn expect(&mut self, tag: u8) -> Result<u32> {
         if self.op()? != tag {
             return Err(self.fail(E::Instruction));
         }
-        Ok(())
+        Ok(self.reference)
     }
     fn require(&self, used: &mut bool, available: bool) -> Result<()> {
         *used = true;
@@ -334,7 +339,7 @@ impl<'a> Reader<'a> {
             state::STATE if n == 1 && next.is_none() && parameter.is_none() => {
                 let state = self.state(host, required)?;
                 if let Some(out) = view {
-                    *out = Some(View::State(state));
+                    *out = Some(state);
                 }
                 (None, 4)
             }

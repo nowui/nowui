@@ -7,7 +7,6 @@ const FALLBACK: u8 = 24;
 const WIDTH: u8 = 25;
 const HEIGHT: u8 = 26;
 const DECORATIVE: u8 = 27;
-const LABEL: u8 = 28;
 pub(super) const ICON: u8 = 29;
 
 fn dimension(n: u64) -> bool {

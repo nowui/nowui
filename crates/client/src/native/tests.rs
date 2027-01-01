@@ -574,5 +574,6 @@ fn state_checks_each_literal_and_rejects_mixed_instructions() {
 }
 
 mod image;
+mod input;
 mod instance;
 mod list;
