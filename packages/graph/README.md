@@ -81,7 +81,7 @@ node packages/graph/dist/cli.js graph --plan plan.json \
 
 集合更新用根操作的追踪号和 `inputPath: [i]` 查原项。静态 `uses[].permission` 说明主键与旧版本需要 filter，用于赋值的字段需要 write。实际写入列看该项所在语句的 `paths`。缺省列不参与赋值。行范围、实际缺少哪项权限及冲突原因仍须独立证据。
 
-`batch.recovery` 为 null 表示普通集合更新，receipt 表示声明了回执要求，缺少此字段的计划会被拒绝。两者都按根事务的 `outcome` 核对结果。声明不能证明已收到回执或具备恢复能力，提交未知时不得重发。
+`batch.recovery` 为 `null` 表示普通集合更新，`receipt` 表示声明了回执要求。按 `batch.recoverySpan` 或 `creation.recoverySpan` 查找原字面量，也可用该处源码位置反查 `role` 为 `recovery` 的根操作。计划中缺少必要声明或错用执行点时拒绝核对。按根事务的 `outcome` 核对实际结果。声明不能证明已收到回执或具备恢复能力，提交未知时不得重发。
 
 ## 从消费工程反查客户端候选
 
