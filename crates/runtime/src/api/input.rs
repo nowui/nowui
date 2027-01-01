@@ -102,7 +102,7 @@ fn variant<'a, 'p>(
     }
     let cmd = &branch.command;
     let items = Items::parse(fields.get(&cmd.items).ok_or(Error::Input)?)?;
-    trace.input_count = items.count;
+    trace.input_count = Some(items.count);
     Ok(Request {
         rows: items.checked(cmd.min_items, cmd.max_items)?,
         update: Some(cmd),
@@ -119,44 +119,46 @@ pub(super) fn split<'a, 'p>(
         Action::VariantCommand(spec) => return variant(spec, body, trace),
         Action::Command(c) => {
             update = Some(c);
-            direct(body, &c.items, c.min_items, c.max_items)?
+            batch(body, &c.items, c.min_items, c.max_items, trace)?
         }
-        Action::Create(c) => direct(
-            body,
-            &c.parent.items,
-            c.parent.min_items,
-            c.parent.max_items,
-        )?,
-        Action::Delete(c) => direct(body, &c.items, c.min_items, c.max_items)?,
+        Action::Delete(c) => batch(body, &c.items, c.min_items, c.max_items, trace)?,
+        // 创建、整组保存和有界读取各自在实际展开时计数。
+        Action::Create(c) => {
+            direct(body, &c.parent.items)?.checked(c.parent.min_items, c.parent.max_items)?
+        }
+        Action::CollectionSave(_) | Action::BoundedQuery(_) => vec![body],
         Action::Query(_)
         | Action::CollectionQuery(_)
-        | Action::CollectionSave(_)
         | Action::GroupedQuery(_)
-        | Action::BoundedQuery(_)
         | Action::TotalQuery(_)
-        | Action::AggregateQuery(_) => vec![body],
+        | Action::AggregateQuery(_) => {
+            trace.input_count = Some(1);
+            vec![body]
+        }
     };
-    // 含嵌套数组的操作在展开原始输入时计数，不能把外层对象当作一项。
-    if !matches!(
-        action,
-        Action::Create(_) | Action::BoundedQuery(_) | Action::CollectionSave(_)
-    ) {
-        trace.input_count = rows.len();
-    }
     Ok(Request { rows, update })
 }
 
-fn direct<'a>(body: &'a str, name: &str, min: u32, max: u32) -> Result<Vec<&'a str>> {
+fn batch<'a>(
+    body: &'a str,
+    name: &str,
+    min: u32,
+    max: u32,
+    trace: &mut Trace,
+) -> Result<Vec<&'a str>> {
+    let items = direct(body, name);
+    // 确定读完整个数组后才有项数。超限保留原总数，未读完不能记为空数组。
+    trace.input_count = items.as_ref().ok().map(|items| items.count);
+    items?.checked(min, max)
+}
+
+fn direct<'a>(body: &'a str, name: &str) -> Result<Items<'a>> {
     let Object(fields) = object(body)?;
     let raw = fields
         .get(name)
         .filter(|_| fields.len() == 1)
         .ok_or(Error::Input)?;
-    let rows = items(raw, min, max)?;
-    if rows.is_empty() {
-        return Err(Error::Input);
-    }
-    Ok(rows)
+    Items::parse(raw)
 }
 
 pub fn items(raw: &RawValue, min: u32, max: u32) -> Result<Vec<&str>> {
@@ -345,6 +347,45 @@ pub(super) fn request_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_batches_report_the_complete_length_before_rejection() {
+        for (count, max, expected) in [
+            (0, 100, Some(Error::Input)),
+            (99, 98, Some(Error::Input)),
+            (100, 100, None),
+            (101, 100, Some(Error::Limit)),
+        ] {
+            let body = serde_json::json!({"items": vec![0; count]}).to_string();
+            let mut trace = Trace::start("build", "operation");
+            let result = batch(&body, "items", 1, max, &mut trace);
+            assert_eq!(result.err(), expected);
+            assert_eq!(serde_json::to_value(&trace).unwrap()["inputCount"], count);
+            assert_eq!(trace.sql_count, 0);
+            assert_eq!(trace.driver_call_count, 0);
+        }
+    }
+
+    #[test]
+    fn unknown_batch_length_is_distinct_from_an_empty_array() {
+        let mut trace = Trace::start("build", "operation");
+        assert_eq!(serde_json::to_value(&trace).unwrap()["inputCount"], 0);
+        for body in [
+            r#"{}"#,
+            r#"{"items":{}}"#,
+            r#"{"items":[1,2"#,
+            r#"{"items":[],"items":[]}"#,
+        ] {
+            assert_eq!(batch(body, "items", 1, 100, &mut trace), Err(Error::Input));
+            assert!(
+                serde_json::to_value(&trace)
+                    .unwrap()
+                    .get("inputCount")
+                    .is_none()
+            );
+        }
+    }
+
     #[test]
     fn signed_int64_and_positive_version_have_distinct_ranges() {
         for n in [i64::MIN, -1, 0, 1, i64::MAX] {

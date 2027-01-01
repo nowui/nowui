@@ -91,7 +91,7 @@ impl<'a> Read<'a> {
         let mut requested_tuples = None;
         let (kind, requested_primary_keys, max_rows) = match &q.bound {
             ReadBound::One { key } => {
-                trace.input_count = 1;
+                trace.input_count = Some(1);
                 let id = parse_key(input.remove(&key.input).ok_or(Error::Input)?.get())?;
                 allow(&grant.filter, table, pk)?;
                 let value = args.push(id, Type::UUID);
@@ -104,7 +104,7 @@ impl<'a> Read<'a> {
                 predicate: condition,
                 ..
             } => {
-                trace.input_count = 1;
+                trace.input_count = Some(1);
                 for (index, key) in matches.iter().enumerate() {
                     let field = keys::by_id(table, &key.field_id)?;
                     let id = parse_key(input.remove(&key.input).ok_or(Error::Input)?.get())?;
@@ -129,7 +129,7 @@ impl<'a> Read<'a> {
             } => {
                 let raw = input.remove(&key.input).ok_or(Error::Input)?;
                 let keys = input::Items::parse(raw)?;
-                trace.input_count = keys.count;
+                trace.input_count = Some(keys.count);
                 let ids = keys
                     .checked(*min_items, *max_items)?
                     .into_iter()
@@ -151,7 +151,7 @@ impl<'a> Read<'a> {
             } => {
                 let raw = input.remove(items).ok_or(Error::Input)?;
                 let rows = input::Items::parse(raw)?;
-                trace.input_count = rows.count;
+                trace.input_count = Some(rows.count);
                 let tuples = parse_tuples(rows.checked(*min_items, *max_items)?, matches)?;
                 let mut columns = Vec::new();
                 let mut arrays = Vec::new();
@@ -175,7 +175,7 @@ impl<'a> Read<'a> {
                 ("uniqueSet", None, count)
             }
             ReadBound::Limit { limit, .. } => {
-                trace.input_count = 1;
+                trace.input_count = Some(1);
                 let n = args.push(i64::from(*limit), Type::INT8);
                 limit_sql = format!(" LIMIT {n}");
                 ("limit", None, *limit as usize)
