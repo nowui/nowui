@@ -1,7 +1,7 @@
 //! 只从同次已核的双端计划生成页块。原位映射借用该计划，宿主能力另核。
 mod image;
 use crate::client::CheckedPlan;
-pub use image::prepare_image;
+pub use image::{MonochromeBoundary, prepare_icon, prepare_image};
 use nowui_client::native::{self as codec, Failure, Reason, Target};
 use nowui_ir::{SourceSpan, client::*};
 
@@ -71,6 +71,7 @@ pub enum Source<'a> {
     Page(&'a PageSite),
     Content(&'a Content),
     Image(&'a StaticImage),
+    Icon(&'a StaticIcon),
     ImageSource(&'a ImageUse),
     ImageFallback(&'a ImageUse),
     ImageWidth(&'a ImageAttribute<u64>),
@@ -105,6 +106,7 @@ impl<'a> Source<'a> {
             Self::Page(_) => "page",
             Self::Content(_) => "content",
             Self::Image(_) => "image",
+            Self::Icon(_) => "icon",
             Self::ImageSource(_) => "source",
             Self::ImageFallback(_) => "fallback",
             Self::ImageWidth(_) => "width",
@@ -143,6 +145,7 @@ impl<'a> Source<'a> {
             Self::Page(p) => &p.declaration,
             Self::Content(c) => &c.tag_span,
             Self::Image(image) => &image.tag_span,
+            Self::Icon(icon) => &icon.tag_span,
             Self::ImageSource(site) | Self::ImageFallback(site) => &site.span,
             Self::ImageWidth(size) | Self::ImageHeight(size) => &size.value_span,
             Self::Decorative(span) => span,
