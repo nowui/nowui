@@ -11,7 +11,7 @@ import { deleteLockScope } from "./delete-lock.js"
 import { count, list, location, permanentId, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
-import type { KeyGroup } from "./keys.js"
+import { groupSet, type KeyGroup } from "./keys.js"
 import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
 import { switchSites } from "./switch.js"
 import { migrationEvidence, switchEvidence, type MigrationEvidence, type SwitchEvidence } from "./migration.js"
@@ -560,12 +560,20 @@ export class ApiGraph {
     const expansion = proposal.kind === "newInTarget" && entity === "field" && change.aspect === "presence" &&
       !before.declaration && before.reason === "not-in-selected-plan" && after.declaration && before.applicationId === after.applicationId &&
       before.projectId === after.projectId
+    const indexChange = proposal.kind === "indexesChanged"
+    const index = indexChange && entity === "model" && change.aspect === "indexes" &&
+      before.applicationId === after.applicationId && before.projectId === after.projectId &&
+      before.declaration && after.declaration && isDeepStrictEqual(proposal.before, proposal.after) &&
+      proposal.requiresRule === false && proposal.conflictingId === null &&
+      list(report.changes).length === 1 && list(migration.proposals).length === 1
+      ? this.#indexAddition(previous, id, change) : undefined
     const observed = migrationEvidence(report, {
+      indexChange, index,
       applicationId: after.applicationId, previousFields: previous.#fields, fields: this.#fields,
       ...(expansion && { target: this.#fields.get(id)! }),
     }, evidence)
     const basisKey: unknown[] = ["migration", report, changeIndex, observed]
-    if (observed.batch && observed.batch !== "unknown") basisKey.push(digest(evidence?.batch))
+    if ("batch" in observed && observed.batch && observed.batch !== "unknown") basisKey.push(digest(evidence?.batch))
     const part = page(ids, offset, basisKey)
     if (!part) return { kind: "gap", reason: "stale-offset" } as const
     const operations = part.items.map(operationId => ({
@@ -578,6 +586,34 @@ export class ApiGraph {
       before, after, operations, ...part.next,
       ...(basis.verificationId != null && { referencedVerificationId: text(basis.verificationId) }),
       ...observed, recoveryPoint: "unknown" as const,
+    }
+  }
+
+  #indexAddition(previous: ApiGraph, id: string, change: Record<string, unknown>) {
+    const old = required(previous.#models.get(id))
+    const model = required(this.#models.get(id))
+    const group = model.keyGroups.at(-1)
+    if (group?.kind !== "index" || group.fields.length !== 1 ||
+      !isDeepStrictEqual(old.keyGroups, model.keyGroups.slice(0, -1)) ||
+      !isDeepStrictEqual(old.origin, model.origin) || !isDeepStrictEqual(previous.#fields, this.#fields)) return
+    const member = group.fields[0]!
+    const field = member.field
+    const span = group.span
+    if (field.kind !== "reference" || field.nullable || span.file !== model.origin.span.file ||
+      member.span.file !== span.file || member.span.start <= span.start || member.span.end >= span.end ||
+      [...model.fields.values()].some(f => f.span.end > span.start) ||
+      old.keyGroups.some(g => g.kind !== "partialUnique" && g.fields[0]?.field.id === field.id ||
+        (g.kind === "index" ? g.span.end > span.start : g.span.start < span.end && span.start < g.span.end))) return
+    // 组间无序，组内按实际列序。只关联原列表末尾新增的单列普通索引。
+    const matches = (entry: ModelEntry, raw: unknown) => {
+      const groups = entry.keyGroups.filter(g => g.kind === "index").map(g => g.fields.map(m => m.field.id))
+      return groups.length ? isDeepStrictEqual(groupSet("indexes", groups), groupSet("indexes", raw)) : raw === null
+    }
+    if (!matches(old, change.before) || !matches(model, change.after)) throw new Error("索引差异与两版键序不符")
+    return {
+      binding: { applicationId: this.#assembly.context.application.id, moduleId: field.moduleId,
+        modelId: id, fieldId: field.id },
+      column: field.column, fieldSpan: field.span, groupSpan: span, memberSpan: member.span,
     }
   }
 

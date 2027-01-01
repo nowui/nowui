@@ -10,7 +10,7 @@ function identity(name) {
 }
 
 const span = start => ({ file: "schema.ts", start, end: start + 1 })
-function graph(buildId, modelId, position, selected = [], table = modelId, columns = [], constraints = {}) {
+function graph(buildId, modelId, position, selected = [], table = modelId, columns = [], constraints = {}, indexes = []) {
   const project = { id: identity("project"), name: "project", version: "1", manifest: "package.json" }
   const field = (id, name, kind, column, site) => ({
     id, name, kind, column, span: site, references: null, nullable: false, default: null,
@@ -28,7 +28,7 @@ function graph(buildId, modelId, position, selected = [], table = modelId, colum
       sdkVersion: "1", sdkAbi: "1", modules: [], imports: [],
       groups: members.length ? [{ moduleId: project.id, name: "ops", span: span(7),
         selectedAt: { ...span(8), file: "src/main.ts" }, members }] : [] },
-    models: [{ id: identity(modelId), moduleId: project.id, name: modelId, table, span: span(2),
+    models: [{ id: identity(modelId), moduleId: project.id, name: modelId, table, span: span(2), indexes,
       fields: [
         field(identity("key"), "key", "primaryKey", "key", span(position)),
         ...columns.map((name, i) => ({
@@ -210,4 +210,54 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
 test("字段和操作不能冒用其他声明的永久身份", () => {
   assert.throws(() => graph("before", "a", 3, [["key", 10]]), /不同声明不能共用永久身份/)
   assert.throws(() => graph("after", "a", 3, [], "a", ["application"]), /不同声明不能共用永久身份/)
+})
+
+test("普通索引按原列和两次事务核实，单次建成不能证明发布", () => {
+  const previousBuildId = "a".repeat(64)
+  const buildId = "b".repeat(64)
+  const binding = { applicationId: identity("application"), moduleId: identity("project"),
+    modelId: identity("a"), fieldId: identity("ref") }
+  const group = { fields: [{ fieldId: binding.fieldId, span: span(61) }], span: { ...span(60), end: 63 } }
+  const model = (id, indexes) => graph(id, "a", 3, [], "a", ["ref"],
+    { kind: "reference", references: "a", nullable: false, default: null, maxLength: null }, indexes)
+  const previous = model(previousBuildId, [])
+  const current = model(buildId, [group])
+  const targetDigest = "c".repeat(64)
+  const previousStructureDigest = "d".repeat(64)
+  const targetStructureDigest = "e".repeat(64)
+  const location = { table: "a", column: null }
+  const report = { previousBuildId, buildId,
+    changes: [{ entity: "model", id: binding.modelId, aspect: "indexes", before: null,
+      after: [[binding.fieldId]], beforeSpan: span(2), afterSpan: span(2), operationIds: [] }],
+    migration: { status: "reviewRequired", previousStructureDigest, targetStructureDigest, blockers: [],
+      basis: { targetDigest, verificationId: "before", ledger: { releaseId: "old", targetDigest,
+        buildId: previousBuildId, structureDigest: previousStructureDigest, migrationDigest: "f".repeat(64) } },
+      proposals: [{ changeIndex: 0, kind: "indexesChanged", before: location, after: location,
+        requiresRule: false, conflictingId: null }] } }
+  const diffBytes = Buffer.from(JSON.stringify(report))
+  const migrationDigest = createHash("sha256").update(diffBytes).digest("hex")
+  const indexAttempt = { releaseId: "new", migrationDigest, transactionId: "41", outcome: "created",
+    name: "__nowui_i_" + migrationDigest.slice(0, 48) }
+  const execution = { outcome: "committed", previousReleaseId: "old", transactionId: "42",
+    verificationId: "after", checkedAt: "time", snapshot: "snapshot",
+    ledger: { releaseId: "new", buildId, targetDigest, structureDigest: targetStructureDigest, migrationDigest },
+    index: binding, indexOid: "123", attemptTransactionId: "41" }
+  const trace = evidence => current.traceMigration(previous, report, 0, undefined, { diffBytes, ...evidence })
+  const created = trace({ indexAttempt })
+  assert.equal(created.indexAttempt.outcome, "created")
+  assert.equal(created.execution, "unknown")
+  assert.equal(trace({ execution }).execution, "unknown")
+  const { indexOid, ...incomplete } = execution
+  assert.equal(trace({ indexAttempt, execution: incomplete }).execution, "unknown")
+  const observed = trace({ indexAttempt: Buffer.from(JSON.stringify(indexAttempt)), execution })
+  assert.deepEqual(observed.index.binding, binding)
+  assert.deepEqual(observed.index.memberSpan, span(61))
+  assert.equal(observed.indexOid, "123")
+  assert.equal(observed.execution.outcome, "committed")
+  assert.equal(observed.recoveryPoint, "unknown")
+  for (const patch of [{ index: { ...binding, fieldId: identity("key") } }, { indexOid: "01" },
+    { indexOid: "4294967296" }, { transactionId: "41" }, { attemptTransactionId: "43" }]) {
+    assert.throws(() => trace({ indexAttempt, execution: { ...execution, ...patch } }), /索引交接/)
+  }
+  assert.throws(() => trace({ indexAttempt: { ...indexAttempt, name: "other" } }), /建索引尝试/)
 })
