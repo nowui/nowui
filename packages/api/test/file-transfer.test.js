@@ -166,3 +166,30 @@ test("旧调用撤销后宿主未结束，不提前释放在途额度", async ()
   assert.deepEqual(await client.read(), bytes)
   assert.equal(calls, 2)
 })
+
+test("等待读取结束时撤权，底层取消完成后才可复用槽位", async () => {
+  const stop = new AbortController()
+  const cleanup = Promise.withResolvers()
+  let reads = 0, cancels = 0
+  const client = fileReader(context, file, "preview", { ...limits, slots: 1, inFlightBytes: 10 }, {
+    authorizeFile: ticket => authority(reads ? undefined : stop)(ticket),
+    async read(ticket) {
+      const body = ++reads === 1 ? new ReadableStream({
+        start(controller) { controller.enqueue(bytes) },
+        cancel() { cancels++; return cleanup.promise }
+      }) : bytes
+      return { ticket, actual: file, response: new Response(body) }
+    }
+  })
+  const first = client.read()
+  await new Promise(resolve => setImmediate(resolve))
+  stop.abort()
+  await assert.rejects(first)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(cancels, 1)
+  await assert.rejects(client.read(), /超限/)
+  assert.equal(reads, 1)
+  cleanup.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(await client.read(), bytes)
+})

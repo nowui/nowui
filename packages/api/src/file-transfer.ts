@@ -115,7 +115,9 @@ export function fileReader(context: Context, file: FileVersion, purpose: Read["p
       const { response } = proof
       const reader = response.body?.getReader()
       requireValue(!!reader)
-      const abort = () => { void reader.cancel().catch(() => {}) }
+      // 取消会立即结束挂起的 read，底层清理可能更晚完成。始终等待第一次取消。
+      let cleanup: Promise<void> | undefined
+      const abort = () => { cleanup ??= reader.cancel().catch(() => {}) }
       signal.addEventListener("abort", abort, { once: true })
       try {
         check()
@@ -143,6 +145,7 @@ export function fileReader(context: Context, file: FileVersion, purpose: Read["p
         throw error
       } finally {
         signal.removeEventListener("abort", abort)
+        if (cleanup) await cleanup
         reader.releaseLock()
       }
     })
