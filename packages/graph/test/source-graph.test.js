@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createHash } from "node:crypto"
 import { clientArtifact, clientInput, clientPlan } from "../dist/artifact.js"
-import { locateNativeFailure } from "../dist/native.js"
+import { locateNativeFailure, nativeListFailure } from "../dist/native.js"
 import { imageGenerated } from "../dist/image-generated.js"
 import { listGenerated } from "../dist/list-generated.js"
 import { locateGenerated } from "../dist/generated.js"
@@ -940,6 +940,52 @@ function listFixture(target = "wechat") {
   const files = { ...(!web && { host }), plan: encode(plan), input, sourceMap: map(), generated }
   return { graph, facts, files, basis, sites, rows, js, view, map, hash, query: { span: label.expressionSpan } }
 }
+
+test("原生只读列表按清单逐行定位，同文不共用原项，改绑与撤权使旧定位失效", () => {
+  const encode = value => Buffer.from(JSON.stringify(value))
+  for (const target of ["macOS", "iOS"]) {
+    const { graph, facts, files, basis, hash, rows } = listFixture(target === "macOS" ? "browser" : "wechat")
+    const plan = JSON.parse(files.plan), root = plan.document ?? plan.root, body = root.body ?? root.content
+    const required = { content: true, text: true, button: false, disabled: false, loading: false,
+      navigate: false, parameter: false, list: true }
+    const sites = [{ kind: "page", span: root.page.declaration }, { kind: "content", span: body.tagSpan },
+      { kind: "list", span: body.list.tagSpan }, ...rows.map(({ span }) => ({ kind: "listRow", span }))]
+    const page = { route: "/", references: [1, 2, 3, 4, 5], bytes: 49, sha256: "a".repeat(64) }
+    const failure = { page: 0, reason: "Encoding", reference: 4 }
+    function open() {
+      const manifest = encode({ version: 1, target, buildId: basis.buildId, sdkAbi: plan.origin.sdk.abi,
+        theme: plan.origin.theme.digest, entry: 1, required, pages: [page] })
+      const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages: [sites] })
+      const approved = { ...basis, target, manifestSha256, sourceMapSha256: hash(sourceMap) }
+      const data = { ...files, manifest, sourceMap }
+      return { approved, data, lookup: nativeListFailure(graph, data, () => approved) }
+    }
+    const { approved, data, lookup } = open()
+    assert.throws(() => locateNativeFailure(graph, approved, data, failure))
+    assert.equal(nativeListFailure(graph, data, () => undefined), undefined)
+    assert.deepEqual(lookup({ ...failure, reference: null }), { scope: "unknown", reason: "Encoding" })
+    assert.equal(lookup({ ...failure, reference: 3 }).direct, true)
+    for (const [i, { key, text, ...locations }] of rows.entries()) {
+      assert.deepEqual(lookup({ ...failure, reference: 4 + i }), {
+        scope: "site", reason: "Encoding", kind: "listRow", direct: false, ...locations,
+        rowKeySpan: body.list.keySpan, readSpan: body.list.text.expressionSpan,
+      })
+    }
+    sites.splice(3, 2, sites[4], sites[3])
+    assert.equal(open().lookup(failure), undefined)
+    sites.splice(3, 2, sites[4], sites[3])
+    required.list = false
+    assert.equal(open().lookup(failure), undefined)
+    required.list = true
+    const other = { ...approved }
+    let calls = 0
+    assert.equal(nativeListFailure(graph, data, () => ++calls < 3 ? approved : other)(failure), undefined)
+    const refs = facts.references.slice(1, -1)
+    assert(graph.update(facts.revision, { revision: facts.revision, declarations: [], references: refs,
+      coverage: [{ ...facts.coverage[1], replaces: 1, version: 2, referenceCount: refs.length }] }))
+    assert.equal(lookup(failure), undefined)
+  }
+})
 
 test("浏览器列表逐行展开同一读取，核全套模板和当前批准，不能借用行窗口", () => {
   const { graph, files, basis, sites, rows, view, map, hash, query, facts } = listFixture("browser")
