@@ -286,10 +286,23 @@ export class ApiGraph {
       const base = required(models.get(op.model.name))
       const relation = this.#hasAuthenticationPages ? entry.uses.find(use => use.role === "read" && use.join)?.join : undefined
       if (this.#hasAuthenticationPages) {
-        if (op.kind !== "query" || op.access || calls.length ||
+        if (op.kind !== "query" || calls.length ||
           (!relation && !entry.uses.some(use => use.role === "filter")) || entry.uses.some(use => use.protectedInput) ||
           [...base.fields.values()].some(field => field.sensitive)) {
-          throw new Error("认证集合只能同时选用独立普通分页，须使用本模块未受保护的模型且无访问例外")
+          throw new Error("认证集合只能同时选用独立普通分页，须使用本模块未受保护的模型")
+        }
+        if (op.access || relation) {
+          const group = required(selected[index]).group
+          if (selected.some(site => site.group === group && site.member.id !== op.id)) {
+            throw new Error("关联分页或声明访问例外时，分页集合仅支持一个根操作")
+          }
+        }
+        if (op.access) {
+          const end = op.access.span.end
+          if (relation || entry.uses.some(use => use.role === "filter" &&
+            (end >= use.span.start || use.inputAlias && end >= use.inputAlias.span.start))) {
+            throw new Error("访问例外仅支持本表分页，须在输入别名和筛选之前声明")
+          }
         }
       }
       if (this.#sensitive && op.kind === "command" && entry.batch) {
@@ -301,10 +314,6 @@ export class ApiGraph {
         // 两端只标明同一条路径的用途。分别可见的行范围不能拼成一次授权。
         const parent = required(this.#models.get(relation.to.modelId))
         const order = entry.uses.filter(use => use.role === "order")
-        const group = required(selected[index]).group
-        if (selected.some(site => site.group === group && site.member.id !== op.id)) {
-          throw new Error("关联分页集合仅支持一个根操作")
-        }
         if (parent.origin.id === base.origin.id || [...parent.fields.values()].some(field => field.sensitive) ||
           entry.uses.some(use => use.exists || use.field.kind === "decimal" || use.field.kind === "currency" ||
             use.join && (use.join.from !== relation.from || use.join.to !== relation.to)) ||
@@ -615,7 +624,7 @@ export class ApiGraph {
   bindPageObservation(scope: PageScope, bind: BindPageObservation) {
     if (!this.#hasAuthenticationPages || this.#operations.size !== 1) return
     const page = this.#operations.get(scope.operationId)
-    if (!page || page.uses.some(use => use.join)) return
+    if (!page || page.origin.access || page.uses.some(use => use.join)) return
     return pageReader(scope, this.#assembly.context.application.id, this.#buildId, page,
       required(this.#dependencies.get(scope.operationId)), [...this.#authentication.keys()], {}, bind)
   }

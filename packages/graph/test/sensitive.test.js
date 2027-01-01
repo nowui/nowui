@@ -819,3 +819,29 @@ test("认证集合与关联分页按同一外键角色反查，单表执行证�
   action.projection[1].field = { model: base.name, field: other.name, via: from.name, span: span(60) }
   assert.throws(load, /独立普通目标/)
 })
+
+test("与认证共同选用的单表分页可独立声明访问例外，原单表观察资格不扩大", () => {
+  const data = mixedPlan()
+  const [op] = data.operations
+  const load = () => {
+    data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+    return new ApiGraph(data)
+  }
+  for (const mode of ["authenticated", "public"]) {
+    op.access = { mode, span: span(98, 100 + mode.length) }
+    const alias = op.action.filters[1].inputAlias
+    alias.span = span(116)
+    alias.sourceSpan = span(120, 123)
+    const graph = load()
+    const scope = { applicationId: data.assembly.application.id, environment: randomUUID(), domain: randomUUID(),
+      targetDigest: randomUUID(), buildId: data.buildId, operationId: op.id }
+    assert.equal(graph.bindPageObservation(scope, () => assert.fail()), undefined)
+    const { results } = graph.query({ revision: data.revision, buildId: data.buildId,
+      roots: [{ span: op.access.span }, { operationId: op.id, traceId: "unverified" }] })
+    assert.equal(results[0].sites[0].operation.id, op.id)
+    assert.deepEqual(results[1].origin.access, op.access)
+    assert.equal(results[1].execution.reason, "sensitive-static-only")
+    op.access.span.end = alias.span.start
+    assert.throws(load, /输入别名和筛选之前/)
+  }
+})
