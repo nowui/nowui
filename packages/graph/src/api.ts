@@ -11,7 +11,7 @@ import { count, list, location, permanentId, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import type { KeyGroup } from "./keys.js"
-import { maxRoots, page, spanKey, type Page } from "./locations.js"
+import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
 import { migrationEvidence, type MigrationEvidence } from "./migration.js"
 import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type FieldSite,
   type OperationOrigin } from "./operation.js"
@@ -520,8 +520,16 @@ export class ApiGraph {
       throw new Error("受影响操作在两版装配中均不存在")
     }
     const basis = record(migration.basis)
-    const observed = migrationEvidence(report, evidence)
-    const part = page(ids, offset, ["migration", report, changeIndex, observed])
+    const expansion = proposal.kind === "newInTarget" && entity === "field" && change.aspect === "presence" &&
+      !before.declaration && before.reason === "not-in-selected-plan" && after.declaration && before.applicationId === after.applicationId &&
+      before.projectId === after.projectId
+    const observed = migrationEvidence(report, {
+      applicationId: after.applicationId, previousFields: previous.#fields, fields: this.#fields,
+      ...(expansion && { target: this.#fields.get(id)! }),
+    }, evidence)
+    const basisKey: unknown[] = ["migration", report, changeIndex, observed]
+    if (observed.batch && observed.batch !== "unknown") basisKey.push(digest(evidence?.batch))
+    const part = page(ids, offset, basisKey)
     if (!part) return { kind: "gap", reason: "stale-offset" } as const
     const operations = part.items.map(operationId => ({
       operationId, before: previous.#selectedOperation(operationId), after: this.#selectedOperation(operationId),

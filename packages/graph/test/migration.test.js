@@ -4,7 +4,7 @@ import { test } from "node:test"
 import { ApiGraph } from "../dist/index.js"
 
 const span = start => ({ file: "schema.ts", start, end: start + 1 })
-function graph(buildId, modelId, position, selected = [], table = modelId) {
+function graph(buildId, modelId, position, selected = [], table = modelId, columns = []) {
   const project = { id: "project", name: "project", version: "1", manifest: "package.json" }
   const field = (id, name, kind, column, site) => ({
     id, name, kind, column, span: site, references: null, nullable: false, default: null,
@@ -24,6 +24,9 @@ function graph(buildId, modelId, position, selected = [], table = modelId) {
     models: [{ id: modelId, moduleId: project.id, name: modelId, table, span: span(2),
       fields: [
         field("key", "key", "primaryKey", "key", span(position)),
+        ...columns.map((name, i) => ({
+          ...field(name, name, "text", name, span(50 + i)), nullable: true, maxLength: 32, default: "null",
+        })),
         ...["version", "createdAt", "updatedAt"].map((kind, i) =>
           field(modelId + "/" + kind, kind, kind, ["version", "created_at", "updated_at"][i], span(2))),
       ] }],
@@ -117,4 +120,55 @@ test("迁移提交绑定原字节、两份账本和事务内复验，不能代�
   report.migration.blockers.push("manualResolutionRequired")
   assert.throws(() => trace({ diffBytes, execution }), /原件/)
   assert.throws(() => trace({ diffBytes: bytes(report), execution }), /阻断/)
+})
+
+test("单批回填核对复制关系和原项，命中后回滚不算提交，不交付原键与版本", () => {
+  const previousBuildId = "1".repeat(64)
+  const buildId = "2".repeat(64)
+  const previous = graph(previousBuildId, "a", 3, [], "a", ["source"])
+  const current = graph(buildId, "a", 3, [], "a", ["source", "target"])
+  const targetDigest = "3".repeat(64)
+  const previousStructureDigest = "4".repeat(64)
+  const targetStructureDigest = "5".repeat(64)
+  const ledger = { releaseId: "old", targetDigest, buildId: previousBuildId,
+    structureDigest: previousStructureDigest, migrationDigest: "6".repeat(64) }
+  const report = { previousBuildId, buildId,
+    changes: [{ entity: "field", id: "target", aspect: "presence", beforeSpan: null, afterSpan: span(51), operationIds: [] }],
+    migration: { status: "reviewRequired", previousStructureDigest, targetStructureDigest,
+      basis: { targetDigest, ledger, verificationId: "before" }, blockers: [],
+      proposals: [{ changeIndex: 0, kind: "newInTarget", before: null, after: { table: "a", column: "target" }, conflictingId: null }] } }
+  const diffBytes = Buffer.from(JSON.stringify(report))
+  const copy = { applicationId: "application", moduleId: "project", modelId: "a",
+    sourceFieldId: "source", targetFieldId: "target" }
+  const release = { releaseId: "new", buildId, targetDigest, migrationDigest: createHash("sha256").update(diffBytes).digest("hex") }
+  const execution = { outcome: "committed", previousReleaseId: "old", transactionId: "10",
+    verificationId: "after", checkedAt: "time", snapshot: "snapshot", copy,
+    ledger: { ...release, structureDigest: targetStructureDigest } }
+  const keys = [1, 2].map(n => "00000000-0000-0000-0000-00000000000" + n)
+  const batch = { ...release, ...copy, transactionId: "11", snapshot: "batch", outcome: "committed",
+    keys, versions: ["1", "9223372036854775807"], matchedIndexes: [1, 0] }
+  const trace = (patch = {}, submit = execution, offset) =>
+    current.traceMigration(previous, report, 0, offset, { diffBytes, execution: submit, batch: { ...batch, ...patch } })
+  const answer = trace()
+  assert.deepEqual(answer.batch.source.span, span(50))
+  assert.deepEqual(answer.batch.target.span, span(51))
+  assert.deepEqual(answer.batch.items.map(row => row.committed), [true, true])
+  assert.equal(answer.recoveryPoint, "unknown")
+  for (const secret of [...keys, batch.versions[1]]) assert.ok(!JSON.stringify(answer).includes(secret))
+  const conflict = { outcome: "rolledBack", matchedIndexes: [1] }
+  assert.deepEqual(trace(conflict).batch.items, [
+    { index: 0, matched: false, committed: false }, { index: 1, matched: true, committed: false },
+  ])
+  assert.equal(trace(conflict, execution, answer.offset).reason, "stale-offset")
+  assert.equal(trace({ keys: keys.toReversed() }, execution, answer.offset).reason, "stale-offset")
+  assert.equal(trace({ versions: ["2", "3"] }, execution, answer.offset).reason, "stale-offset")
+  assert.equal(current.traceMigration(previous, report, 0, undefined, { batch }).batch, "unknown")
+  assert.throws(() => trace({}, { ...execution, copy: undefined }))
+  assert.throws(() => trace({ sourceFieldId: "target" }, { ...execution, copy: { ...copy, sourceFieldId: "target" } }))
+  for (const patch of [{ releaseId: "other" }, { targetDigest: "other" }, { sourceFieldId: "key" },
+    { matchedIndexes: [1] }, { matchedIndexes: [1, 1] }, { matchedIndexes: [0, 2] },
+    { keys: [keys[0], keys[0]] }, { keys: ["invalid", keys[1]] }, { versions: ["1"] },
+    { versions: ["0", "1"] }, { versions: ["01", "1"] }, { versions: ["1", "9223372036854775808"] }]) {
+    assert.throws(() => trace(patch), /回填/)
+  }
 })

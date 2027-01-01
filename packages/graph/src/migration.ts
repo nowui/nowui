@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto"
-import { checkReportKeys, list, record, text } from "./evidence.js"
+import type { FieldOrigin } from "./operation.js"
+import { checkReportKeys, count, list, record, text } from "./evidence.js"
 
 /** 宿主提供受信的本地原件。执行器输出可直接传原字节，避免解析时丢失重复键。 */
 export interface MigrationEvidence {
   diffBytes?: Uint8Array
   execution?: Uint8Array | Record<string, unknown>
+  batch?: Uint8Array | Record<string, unknown>
 }
 
 function ledger(raw: unknown) {
@@ -22,13 +24,76 @@ function ledger(raw: unknown) {
 function executionRecord(raw: NonNullable<MigrationEvidence["execution"]>) {
   if (!(raw instanceof Uint8Array)) return record(raw)
   const source = new TextDecoder("utf-8", { fatal: true }).decode(raw)
-  const result = record(JSON.parse(source))
+  let result: Record<string, unknown>
+  try {
+    result = record(JSON.parse(source))
+  } catch {
+    throw new Error("执行证据缺少完整的 JSON 对象")
+  }
   checkReportKeys(source)
   return result
 }
 
-export function migrationEvidence(report: Record<string, unknown>, evidence?: MigrationEvidence) {
-  const unknown = { verification: "unknown", execution: "unknown" } as const
+interface CopySite {
+  applicationId: string
+  previousFields: ReadonlyMap<string, FieldOrigin>
+  fields: ReadonlyMap<string, FieldOrigin>
+  target?: FieldOrigin
+}
+
+function backfill(raw: NonNullable<MigrationEvidence["batch"]>, copy: unknown, site: CopySite,
+  release: ReturnType<typeof ledger>, releaseTransaction: string) {
+  const batch = executionRecord(raw)
+  const binding = record(copy)
+  const target = site.target
+  const sourceId = text(binding.sourceFieldId)
+  const source = site.fields.get(sourceId)
+  const previous = site.previousFields.get(sourceId)
+  if (!target || !source || !previous || source.id === target.id || site.previousFields.has(target.id) ||
+    previous.kind !== source.kind || previous.nullable !== source.nullable || previous.maxLength !== source.maxLength ||
+    previous.moduleId !== source.moduleId || previous.modelId !== source.modelId || previous.column !== source.column ||
+    source.moduleId !== target.moduleId || source.modelId !== target.modelId || source.column === target.column ||
+    source.kind !== target.kind || source.nullable !== target.nullable || source.maxLength !== target.maxLength ||
+    binding.applicationId !== site.applicationId || binding.moduleId !== target.moduleId ||
+    binding.modelId !== target.modelId || binding.targetFieldId !== target.id) {
+    throw new Error("回填复制关系与两版字段声明不符")
+  }
+  for (const key of ["applicationId", "moduleId", "modelId", "sourceFieldId", "targetFieldId"]) {
+    if (batch[key] !== binding[key]) throw new Error("回填批次与发布的复制关系不符")
+  }
+  for (const key of ["releaseId", "migrationDigest", "targetDigest", "buildId"] as const) {
+    if (batch[key] !== release[key]) throw new Error("回填批次与提交账本不符")
+  }
+  const transactionId = text(batch.transactionId)
+  text(batch.snapshot)
+  if (transactionId === releaseTransaction) throw new Error("回填不能借用扩展事务")
+  const keys = list(batch.keys)
+  const versions = list(batch.versions)
+  const matches = list(batch.matchedIndexes)
+  if (!keys.length || keys.length > 100 || keys.length !== versions.length || matches.length > keys.length ||
+    new Set(keys).size !== keys.length ||
+    keys.some(key => typeof key !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(key)) ||
+    versions.some(v => typeof v !== "string" || !/^[1-9][0-9]{0,18}$/.test(v) || BigInt(v) > 9223372036854775807n)) {
+    throw new Error("回填原项、主键或版本无效")
+  }
+  const matched = new Set(matches.map(count))
+  if (matched.size !== matches.length || [...matched].some(index => index >= keys.length)) {
+    throw new Error("回填命中下标重复或越界")
+  }
+  const outcome = batch.outcome
+  if (outcome !== "committed" && outcome !== "rolledBack" || outcome === "committed" && matched.size !== keys.length) {
+    throw new Error("回填批次终态与原项命中不符")
+  }
+  // 不交付原始主键、版本或列值。回滚批次中的命中也没有产生已提交效果。
+  return {
+    outcome, source: { id: source.id, span: source.span },
+    target: { id: target.id, span: target.span },
+    items: keys.map((_, index) => ({ index, matched: matched.has(index), committed: outcome === "committed" })),
+  }
+}
+
+export function migrationEvidence(report: Record<string, unknown>, site: CopySite, evidence?: MigrationEvidence) {
+  const unknown = { verification: "unknown", execution: "unknown", ...(evidence?.batch && { batch: "unknown" as const }) } as const
   if (!evidence?.diffBytes || !evidence.execution) return unknown
   const result = executionRecord(evidence.execution)
   if (result.outcome == null) return unknown
@@ -56,9 +121,11 @@ export function migrationEvidence(report: Record<string, unknown>, evidence?: Mi
   }
   const verificationId = text(result.verificationId)
   if (verificationId === text(basis.verificationId)) throw new Error("不能复用变更前的核验编号")
+  const transactionId = text(result.transactionId)
   return {
+    ...(evidence.batch && { batch: backfill(evidence.batch, result.copy, site, current, transactionId) }),
     execution: { outcome: "committed", ledger: current, previousReleaseId: previous.releaseId,
-      transactionId: text(result.transactionId) },
+      transactionId },
     verification: { phase: "in-transaction", verificationId, checkedAt: text(result.checkedAt),
       snapshot: text(result.snapshot) },
   } as const
