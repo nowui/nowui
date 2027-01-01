@@ -141,7 +141,7 @@ export class ApiGraph {
   readonly #models = new Map<string, ModelEntry>()
   readonly #dependencies = new Map<string, ReturnType<typeof model>[]>()
   readonly #authentication = new Map<string, Authentication>()
-  readonly #authenticationPage?: string
+  readonly #hasAuthenticationPages: boolean
   readonly #hasAccessExceptions: boolean
   readonly #operations = new Map<string, Operation>()
   readonly #locks = new Map<string, LockSite[]>()
@@ -227,7 +227,7 @@ export class ApiGraph {
     // 短信登录没有模型列，也必须排除普通轨迹、候选和迁移证据。
     const hasAuthentication = operations.some(op => record(op.action).kind === "authentication")
     if (hasAuthentication) this.#sensitive = true
-    const mixed = hasAuthentication && operations.some(op => {
+    this.#hasAuthenticationPages = hasAuthentication && operations.some(op => {
       const action = record(op.action)
       return action.kind === "query" && !("protectedInputs" in action)
     })
@@ -282,14 +282,12 @@ export class ApiGraph {
       }
       this.#operations.set(op.id, entry)
       const base = required(models.get(op.model.name))
-      if (mixed) {
-        if (this.#authenticationPage) throw new Error("认证应用的独立分页视图只支持一个普通分页根")
+      if (this.#hasAuthenticationPages) {
         if (op.kind !== "query" || op.access || calls.length ||
           !entry.uses.some(use => use.role === "filter") || entry.uses.some(use => use.protectedInput) ||
           [...base.fields.values()].some(field => field.sensitive)) {
           throw new Error("认证集合只能同时选用独立普通分页，须直接筛选本模块未受保护的模型且无访问例外")
         }
-        this.#authenticationPage = op.id
       }
       if (this.#sensitive && op.kind === "command" && entry.batch) {
         if (calls.length || entry.batch.recovery !== null || entry.result || entry.uses.some(isPrecondition)) {
@@ -300,7 +298,7 @@ export class ApiGraph {
         const bound = entry.bounded?.bound
         const order = entry.uses.filter(use => use.role === "order")
         const limited = bound?.kind === "limit" && bound.limit >= 1 && bound.limit <= 100
-        const exactPage = op.kind === "query" && (mixed || entry.uses.some(use => use.protectedInput)) &&
+        const exactPage = op.kind === "query" && (this.#hasAuthenticationPages || entry.uses.some(use => use.protectedInput)) &&
           entry.uses.every(use => !use.join && !use.exists)
         if (calls.length || !(limited || exactPage) ||
           order.length !== 1 || order[0]?.field !== base.key) {
@@ -489,7 +487,7 @@ export class ApiGraph {
         const via = use.join?.projection ? use.join : undefined
         const aggregated = totals && use.role === "aggregate"
         const protectedUpdate = this.#sensitive && op.kind === "command"
-        const pageRead = op.id === this.#authenticationPage && use.role === "read"
+        const pageRead = this.#hasAuthenticationPages && use.role === "read"
         if (pageRead || protectedUpdate || use.masked || collection || save || via || aggregated || use.field.system ||
           pageInput || sorted || isPrecondition(use) || use.inputConstraint || use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
@@ -551,7 +549,7 @@ export class ApiGraph {
       }
     }
     if (selected.length !== operations.length) throw new Error("已选用的操作缺少执行计划")
-    if (mixed) checkAuthenticationGroups(selected, this.#authentication, this.#fields.values())
+    if (this.#hasAuthenticationPages) checkAuthenticationGroups(selected, this.#authentication, this.#fields.values())
     const serviceNames = new Set<string>()
     for (const [id, sites] of this.#assembly.callers) {
       register(id)
@@ -876,7 +874,7 @@ export class ApiGraph {
         const orderSites = ordinary.filter(site => site.use.role === "order")
         // 同一直接列可同时投影、筛选和排序。按用途归类，投影别名不计入请求字段。
         const projection = ({ operation, use }: typeof uses[number]) => use.masked || use.join?.projection ||
-          operation.id === this.#authenticationPage && use.role === "read"
+          this.#hasAuthenticationPages && operation.kind === "query" && use.role === "read"
         const projectionSites = uses.filter(projection)
         const aggregateSites = ordinary.filter(site => site.use.role === "aggregate")
         const preconditionSites = ordinary.filter(site => isPrecondition(site.use))

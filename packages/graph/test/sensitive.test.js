@@ -427,11 +427,24 @@ test("独立分页反查分列直接投影、同列排序和可选筛选，不�
   assert.equal(filter.inputSites[0].use.input.optional, true)
   assert.equal(filter.inputSites[0].use.input.whenNull, "isNull")
 
-  const extra = { ...page, id: randomUUID(), name: "second" }
+  // 第二个分页根共用响应行，独立定位筛选与排序；单根运行视图的限制不影响静态反查。
+  const extra = JSON.parse(JSON.stringify(page, (key, value) =>
+    key === "start" || key === "end" ? value + 1600 : value))
+  extra.id = randomUUID()
+  extra.name = "second"
+  extra.action.projection = page.action.projection
   data.operations.splice(1, 0, extra)
   group.members.push({ id: extra.id, name: extra.name, span: span(8), declaration: extra.span })
   data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
-  assert.throws(() => new ApiGraph(data), /一个普通分页根/)
+  const multi = new ApiGraph(data)
+  const [column, second] = multi.query({ revision, buildId: data.buildId, roots: [
+    { modelId: model.id, fieldId: model.fields[0].id }, { span: extra.action.filters[0].span },
+  ] }).results
+  for (const sites of [column.projectionSites, column.orderSites]) {
+    assert.deepEqual(sites.map(s => s.operation.id), [page.id, extra.id])
+  }
+  assert.deepEqual(second.sites.map(s => s.operation.id), [extra.id])
+  assert.throws(() => new ApiGraph(data, {}), /受保护计划/)
 })
 
 test("认证拒绝错列、异常位置、额外输入及普通命令的提交证据", () => {
