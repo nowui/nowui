@@ -262,11 +262,17 @@ export class ApiGraph {
             bound.kind === "uniqueSet" ? bound.itemsSpan : undefined)
         } else this.#bind({ role: "bound", operation: op }, bound.span)
         this.#bind({ role: "result", operation: op }, bounded.resultSpan)
-        if (bounded.onMissing) {
-          for (const step of missingSites) {
-            this.#bind({ role: "onMissing", operation: op, step, declaredError: bounded.onMissing.code },
-              bounded.onMissing[step])
-          }
+      }
+      const collection = "collection" in entry ? entry.collection : undefined
+      if (collection) {
+        this.#bind({ role: "execute", operation: op }, collection.one)
+        this.#bind({ role: "bound", operation: op }, collection.group.span)
+        this.#bind({ role: "result", operation: op }, collection.scopeSpan, collection.resultSpan)
+      }
+      const missing = bounded?.onMissing ?? collection?.onMissing
+      if (missing) {
+        for (const step of missingSites) {
+          this.#bind({ role: "onMissing", operation: op, step, declaredError: missing.code }, missing[step])
         }
       }
       const create = "creation" in entry ? entry.creation : undefined
@@ -341,7 +347,7 @@ export class ApiGraph {
         const sorted = use.role === "order" && (op.kind === "query" || op.kind === "boundedQuery" || totals)
         const via = use.join?.projection ? use.join : undefined
         const aggregated = totals && use.role === "aggregate"
-        if (via || aggregated || use.field.system || pageInput || sorted || isPrecondition(use) || use.inputConstraint ||
+        if (collection || via || aggregated || use.field.system || pageInput || sorted || isPrecondition(use) || use.inputConstraint ||
           use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
           if (aggregated) use.permission = "aggregate"
@@ -356,11 +362,19 @@ export class ApiGraph {
         const proof = use.role === "filter" ? unique : undefined
         const member = use.conditionIndex === undefined ? undefined : proof?.group.fields[use.conditionIndex]
         const predicate = proof?.group.kind === "partialUnique" && use.operator === "isNull" ? proof.group.predicate : undefined
+        // 版本属于父对象的投影，依据却是子表的范围外键。成员从另一条读取链返回。
+        const scope = collection && (use.role === "collectionVersion" || use.field.modelId === collection.relation.parentModelId)
+        const groupColumn = collection?.group.fields.find(column => column.field === use.field)
         this.#bind(site, use.span, use.field.span,
           use.reference, use.input?.span, use.input?.sourceSpan, use.inputAlias?.span, use.inputAlias?.sourceSpan,
           use.inputConstraint?.sourceSpan, use.inputConstraint?.span,
           proof?.whereSpan, proof?.group.span, member?.span, proof?.kind === "uniqueSet" ? proof.itemsSpan : undefined,
           predicate?.span, predicate?.fieldSpan,
+          groupColumn?.span, groupColumn && collection?.group.span,
+          scope ? collection.one : collection && op.execute,
+          scope ? collection.scopeSpan : collection?.resultSpan,
+          scope ? collection.onMissing.responseSpan : collection?.itemsSpan,
+          scope ? collection.onMissing.bindingSpan : collection?.itemsBindingSpan,
           use.join?.from.span, use.join?.to.span, use.keySource?.span,
           use.exists?.span, use.exists && use.role === "join" ? models.get(use.field.model)?.origin.span : undefined,
           op.kind === "query" ? entry.paging?.span : undefined,

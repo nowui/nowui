@@ -4,6 +4,15 @@ import { createHash } from "node:crypto"
 export const maxRoots = 32
 const pageSize = 32
 
+export function ordered(first: SourceSpan, ...rest: SourceSpan[]) {
+  let end = 0
+  for (const span of [first, ...rest]) {
+    if (span.file !== first.file || span.start < end || span.start >= span.end) return false
+    end = span.end
+  }
+  return true
+}
+
 export function spanKey({ file, start, end }: SourceSpan): string {
   if (typeof file !== "string" || !file || !Number.isSafeInteger(start) ||
     !Number.isSafeInteger(end) || start < 0 || end <= start) {

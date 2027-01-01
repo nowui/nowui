@@ -96,18 +96,18 @@ function keyIds(raw: unknown, fields: Fields): string[] | undefined {
   return raw
 }
 
-function inside(raw: unknown, parent: SourceSpan) {
+export function inside(raw: unknown, parent: SourceSpan) {
   const span = location(raw)
   if (span.file !== parent.file || span.start < parent.start || span.end > parent.end || span.start >= span.end) {
-    throw new Error("唯一读取的条件位置不在所属表达式内")
+    throw new Error("读取位置不在所属表达式内")
   }
   return span
 }
 
 // 声明键序与源码先后无关。只比较同一层的区间，字段访问本就位于等值表达式内。
-function addDistinctSpan(seen: SourceSpan[], span: SourceSpan) {
+export function addDistinctSpan(seen: SourceSpan[], span: SourceSpan) {
   if (seen.some(other => other.file === span.file && span.start < other.end && other.start < span.end)) {
-    throw new Error("唯一读取的不同条件或声明不能共用或重叠源码位置")
+    throw new Error("读取的不同条件或声明不能共用或重叠源码位置")
   }
   seen.push(span)
 }
