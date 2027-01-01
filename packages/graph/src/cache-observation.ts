@@ -3,9 +3,7 @@ import { count, list, only, record } from "./evidence.js"
 import { observeBound, type Observation, type Observer } from "./observation.js"
 import type { operation } from "./operation.js"
 import { original } from "./receipt-candidate.js"
-import { cachedExecution } from "./trace.js"
-
-const maxAllowedKeys = 4096
+import { cachedExecution, maxAllowedKeys } from "./trace.js"
 
 export type CacheScope = AttemptScope & { traceId: string; targetDigest: string }
 type Ticket = Readonly<CacheScope & {

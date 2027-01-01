@@ -576,6 +576,22 @@ test("键集按原始键数核对，空集零语句，实际语句须与读取�
   assert.equal(read({ statements: [{ ...statement, rowCount: 0 }] }).reason, "result-count-mismatch")
   assert.equal(read({ resultCount: undefined, statements: [{ ...statement, rowCount: 1 }] }).resultCount, null)
   assert.equal(read({ outcome: "failed", resultCount: undefined }).resultCount, null)
+  const cost = (change, sql) => read({ driverCallCount: 1, protectionCheckCount: 0,
+    statements: [{ ...statement, parameterCount: 3, bindingElementCount: 3, ...sql }], ...change })
+  // 三个原项可去重为一个键，单列投影加一个授权键共三个元素。授权空集仍占一个槽。
+  assert.equal(cost().statements[0].bindingElementCount, 3)
+  assert.equal(cost({ resultCount: 0 }, { bindingElementCount: 2, rowCount: 0 }).resultCount, 0)
+  assert.equal(cost({ driverCallCount: 0 }).reason, "driver-count-mismatch")
+  assert.equal(cost({ ...empty, driverCallCount: 1 }).reason, "driver-count-mismatch")
+  assert.equal(cost({ protectionCheckCount: 1 }).reason, "protection-count-mismatch")
+  assert.equal(cost({ groupCount: 1 }).reason, "group-count-mismatch")
+  assert.equal(cost({ resultCount: undefined }, { rowCount: 4 }).reason, "row-count-mismatch")
+  for (const sql of [{ parameterCount: 1 }, { bindingElementCount: 0 }, { bindingElementCount: 2 },
+    { bindingElementCount: 1 + 3 + 4097 }]) assert.equal(cost({}, sql).reason, "bounded-binding-mismatch")
+  const unknown = read({})
+  assert.equal(unknown.driverCallCount, null)
+  assert.equal(unknown.protectionCheckCount, null)
+  for (const key of ["rowCount", "parameterCount", "bindingElementCount"]) assert.equal(unknown.statements[0][key], null)
   assert.equal(read({}).statements[0].conditions.applied[0].path, "action.bound.key")
   assert.equal(read({ statements: [{ ...statement, conditionIndexes: [] }] }).statements[0].conditions.missingRequired, true)
   assert.equal(read({ statements: [{ ...statement, kind: "page" }] }).reason, "read-stage-mismatch")
@@ -604,6 +620,10 @@ test("复合键集合保留原项数与实际绑定成本，空集和筛选缺�
   const [sql] = observed.statements
   assert.deepEqual([observed.inputCount, observed.resultCount, sql.parameterCount, sql.bindingElementCount], [3, 1, 6, 11])
   assert.deepEqual(sql.conditions.applied.map(c => c.index), [0, 1])
+  // 每个实返元组至少占两个请求元素和一个范围元素。只观测到语句行数时同样成立。
+  assert.equal(read({ resultCount: undefined }, { rowCount: 2, bindingElementCount: 8 }).reason, "bounded-binding-mismatch")
+  assert.equal(read({ resultCount: 2 }, { rowCount: 2, bindingElementCount: 9 }).resultCount, 2)
+  assert.equal(read({}, { parameterCount: 5 }).reason, "bounded-binding-mismatch")
   assert.equal(read({}, { conditionIndexes: [0] }).statements[0].conditions.missingRequired, true)
   assert.equal(read({}, { conditionIndexes: undefined }).statements[0].conditions.reason, "conditions-unrecorded")
   assert.equal(read({}, { kind: "keySet" }).reason, "read-stage-mismatch")
@@ -625,11 +645,14 @@ test("唯一读取逐项核对必需条件，缺证时不补条件或交付数�
       { role: "filter", operator: "isNull", path: "predicate" },
     ],
   }
-  const read = (conditionIndexes, rowCount, resultCount) => execution(target, "build", {
+  const read = (conditionIndexes, rowCount, resultCount, cost) => execution(target, "build", {
     buildId: "build", operationId: "op", traceId: "read", outcome: "read", inputCount: 1, resultCount,
     sqlCount: 1, statements: [{ kind: "uniqueOne", columns: ["id"], inputIndexes: [], matchedIndexes: [],
-      conditionIndexes, rowCount }],
+      conditionIndexes, rowCount, ...cost }],
   })
+  // 判空有条件位置，但不增加参数。
+  assert.equal(read([0, 1], 1, 1, { parameterCount: 3, bindingElementCount: 3 }).resultCount, 1)
+  assert.equal(read([0, 1], 1, 1, { parameterCount: 4 }).reason, "bounded-binding-mismatch")
   const full = read([0, 1], 0, 0)
   assert.equal(full.resultCount, 0)
   assert.deepEqual(full.statements[0].conditions.applied.map(c => c.path), ["key", "predicate"])
@@ -640,6 +663,22 @@ test("唯一读取逐项核对必需条件，缺证时不补条件或交付数�
   assert.equal(read(undefined, 0).statements[0].conditions.reason, "conditions-unrecorded")
   assert.equal(read([0, 1], 1).resultCount, null)
   assert.equal(read([0, 1], 2).reason, "row-count-mismatch")
+})
+
+test("限量读取按 limit 核行数，授权数组与限量各占一个槽", () => {
+  const query = {
+    origin: { id: "op", kind: "boundedQuery" },
+    bounded: { bound: { kind: "limit", limit: 3 }, resultMaxItems: 3 },
+    uses: [{ role: "read", field: { name: "title" }, path: "action.projection[0]" }],
+  }
+  const read = (rowCount, bindingElementCount) => execution(query, "build", {
+    buildId: "build", operationId: "op", traceId: "read", outcome: "read", inputCount: 1,
+    sqlCount: 1, statements: [{ kind: "limit", columns: ["title"], inputIndexes: [], matchedIndexes: [],
+      parameterCount: 3, bindingElementCount, rowCount, conditionIndexes: [] }],
+  })
+  assert.equal(read(3, 5).statements[0].rowCount, 3)
+  assert.equal(read(3, 4).reason, "bounded-binding-mismatch")
+  assert.equal(read(4, 6).reason, "row-count-mismatch")
 })
 
 test("合计按实际来源列和交付组数核对，不用别名替代原列或从交付量计算中间分组数", () => {
