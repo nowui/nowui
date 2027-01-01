@@ -1,7 +1,12 @@
 import { relative, sep } from "node:path"
 import {
   getNameOfDeclaration,
+  isAssignmentOperator,
+  isBinaryExpression,
+  isCallExpression,
   isElementAccessExpression,
+  isIfStatement,
+  isPrefixUnaryExpression,
   isExportDeclaration,
   isExportSpecifier,
   isIdentifier,
@@ -11,7 +16,9 @@ import {
   isPrivateIdentifier,
   isPropertyAccessExpression,
   isShorthandPropertyAssignment,
+  isReturnStatement,
   isStringLiteral,
+  isVariableDeclaration,
   SyntaxKind,
   type Expression,
   type Node,
@@ -29,6 +36,17 @@ const arrayCallbacks = new Set(["map", "flatMap", "forEach", "filter", "some", "
 export function ungroup(expression: Expression) {
   while (isParenthesizedExpression(expression)) expression = expression.expression
   return expression
+}
+
+// 只确认原变量没有被改写的用法。解构目标、未知位置不能作为只读依据。
+export function readOnly(node: Node) {
+  while (isParenthesizedExpression(node.parent)) node = node.parent
+  const parent = node.parent
+  if (isBinaryExpression(parent)) return parent.left !== node || !isAssignmentOperator(parent.operatorToken.kind)
+  if (isPrefixUnaryExpression(parent))
+    return parent.operator !== SyntaxKind.PlusPlusToken && parent.operator !== SyntaxKind.MinusMinusToken
+  return isVariableDeclaration(parent) || isCallExpression(parent) || isElementAccessExpression(parent) ||
+    isPropertyAccessExpression(parent) || isIfStatement(parent) || isReturnStatement(parent)
 }
 
 export function memberName(node: Node) {

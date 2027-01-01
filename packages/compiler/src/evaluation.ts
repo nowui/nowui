@@ -6,8 +6,10 @@ import { original } from "./pages.js"
 import { ungroup } from "./symbols.js"
 
 type Origin = RequestSite["origins"][number]
-type Step = { call: ts.CallExpression, row?: ts.Node }
+type Step = { call: ts.CallExpression, target: ts.Expression, row?: ts.Node }
+type Callbacks = ReadonlyMap<ts.Node, ts.ParameterDeclaration>
 type Edge = { call: ts.CallExpression, from?: Edge }
+type Work = { node: ts.Node, from?: Edge, row?: ts.Node }
 
 // 定义函数和传递引用都不会运行函数体。只追实际调用、直接返回的 render 及其可定位的绑定。
 async function body(project: Project, node: ts.Node) {
@@ -41,7 +43,12 @@ function steps(block: ts.Node, iterations: Set<ts.Node>) {
   const calls: Step[] = []
   function visit(node: ts.Node, row?: ts.Node) {
     if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return
-    if (ts.isCallExpression(node)) calls.push({ call: node, ...(row && { row }) })
+    if (ts.isCallExpression(node)) {
+      const method = ungroup(node.expression)
+      const callback = iterations.has(method) && node.arguments[0]
+      if (callback) calls.push({ call: node, target: callback, row: method })
+      else calls.push({ call: node, target: node.expression, ...(row && { row }) })
+    }
     const iteration = ts.isForOfStatement(node) || ts.isForInStatement(node) ||
       ((ts.isForStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) && iterations.has(node))
     for (const child of node.childrenIter()) {
@@ -53,30 +60,94 @@ function steps(block: ts.Node, iterations: Set<ts.Node>) {
   return calls
 }
 
+// 数组方法触发的是行回调，不把 map 自己的参数错当成行实参。
+function* argumentPairs(call: ts.CallExpression, block: ts.Node, callbacks: Callbacks) {
+  const owner = block.parent
+  if (!ts.isFunctionLikeDeclaration(owner)) return
+  const first = owner.parameters[0]?.name
+  const offset = first && ts.isIdentifier(first) && first.text === "this" ? 1 : 0
+  for (const [index, argument] of call.arguments.entries()) {
+    if (ts.isSpreadElement(argument)) break
+    const parameter = owner.parameters[index + offset]
+    if (parameter && callbacks.has(parameter.name)) yield { parameter, argument: ungroup(argument) }
+  }
+}
+
 export async function checkEvaluation(project: Project, navigations: Set<ts.Node>, iterations: Set<ts.Node>,
-  requests: Map<ts.CallExpression, SourceSpan>, roots: Record<Origin["kind"], Iterable<ts.Node>>) {
+  callbacks: Callbacks, requests: Map<ts.CallExpression, SourceSpan>, roots: Record<Origin["kind"], Iterable<ts.Node>>) {
   const sites = new Map([...requests].map(([call, span]) => [call, { span, origins: [] as Origin[] }]))
   const bodies = new Map<ts.Node, ts.Node | undefined>()
   const graph = new Map<ts.Node, Step[]>()
   const eager = new Set<ts.Node>()
   const repeated = new Set<ts.Node>()
 
+  async function resolve(node: ts.Node) {
+    if (!bodies.has(node)) bodies.set(node, await body(project, node))
+    return bodies.get(node)
+  }
+
+  function calls(block: ts.Node) {
+    let edges = graph.get(block)
+    if (!edges) {
+      edges = steps(block, iterations)
+      graph.set(block, edges)
+    }
+    return edges
+  }
+
+  // 一次只跟随一个实际回调。闭包沿词法归属，转交沿同一实参位置。
+  // 每个形参在同一函数体内只区分普通和逐项两条路径，递归互传不会展开所有调用链。
+  async function forward(pending: Work[], block: ts.Node, parameter: ts.ParameterDeclaration,
+    value: ts.Expression, from: Edge, row?: ts.Node) {
+    const queue = [{ block, parameter, from, row }]
+    const ordinary = new Map<ts.ParameterDeclaration, Set<ts.Node>>()
+    const perRow = new Map<ts.ParameterDeclaration, Set<ts.Node>>()
+    for (const item of queue) {
+      const reached = item.row ? perRow : ordinary
+      const seen = reached.get(item.parameter) ?? new Set<ts.Node>()
+      if (seen.has(item.block)) continue
+      seen.add(item.block)
+      reached.set(item.parameter, seen)
+      for (const step of calls(item.block)) {
+        const owner = item.parameter.parent
+        const target = ungroup(step.target)
+        const edge = { call: step.call, from: item.from }
+        const loop = item.row ?? step.row
+        if (callbacks.get(target) === item.parameter) {
+          pending.push({ node: value, from: edge, ...(loop && { row: loop }) })
+          continue
+        }
+        const inner = await resolve(step.target)
+        if (!inner) continue
+        if (owner !== inner.parent && owner.getSourceFile() === inner.getSourceFile() &&
+          owner.pos < inner.pos && inner.end <= owner.end)
+          queue.push({ block: inner, parameter: item.parameter, from: edge, row: loop })
+        if (step.target !== step.call.expression) continue
+        for (const pair of argumentPairs(step.call, inner, callbacks)) {
+          if (callbacks.get(pair.argument) === item.parameter)
+            queue.push({ block: inner, parameter: pair.parameter, from: edge, row: loop })
+        }
+      }
+    }
+  }
+
   async function walk(kind: Origin["kind"], root: ts.Node) {
     const evaluating = kind !== "event" && kind !== "lifecycle"
     const visited = evaluating ? eager : new Set<ts.Node>()
-    const pending: { node: ts.Node, from?: Edge, row?: ts.Node }[] = [{ node: root }]
+    const pending: Work[] = [{ node: root }]
     for (const { node, from, row } of pending) {
-      if (!bodies.has(node)) bodies.set(node, await body(project, node))
-      const block = bodies.get(node)
+      const block = await resolve(node)
+      if (!block) continue
       const seen = row ? repeated : visited
-      if (!block || seen.has(block)) continue
-      seen.add(block)
-      let calls = graph.get(block)
-      if (!calls) {
-        calls = steps(block, iterations)
-        graph.set(block, calls)
+      if (from && from.call.expression === node && !seen.has(node)) {
+        seen.add(node)
+        for (const { parameter, argument } of argumentPairs(from.call, block, callbacks)) {
+          if (!callbacks.has(argument) && await resolve(argument)) await forward(pending, block, parameter, argument, from, row)
+        }
       }
-      for (const step of calls) {
+      if (seen.has(block)) continue
+      seen.add(block)
+      for (const step of calls(block)) {
         const call = step.call
         const loop = row ?? step.row
         const site = sites.get(call)
@@ -96,12 +167,7 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
           continue
         }
         const edge = { call, ...(from && { from }) }
-        const method = ungroup(call.expression)
-        if (iterations.has(method) && call.arguments[0]) {
-          pending.push({ node: call.arguments[0], from: edge, row: method })
-        } else {
-          pending.push({ node: call.expression, from: edge, ...(loop && { row: loop }) })
-        }
+        pending.push({ node: step.target, from: edge, ...(loop && { row: loop }) })
       }
     }
   }

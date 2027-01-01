@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import type { Project, Symbol as Binding } from "typescript/async"
-import { isArrayMember, memberName, ungroup } from "./symbols.js"
+import { isArrayMember, memberName, readOnly, ungroup } from "./symbols.js"
 
 const K = ts.SyntaxKind
 type Bindings = ReadonlyMap<ts.Node, Binding>
@@ -31,7 +31,7 @@ function unitStep(node: ts.Identifier) {
 }
 
 // 只追溯具名常量和末项下标，不能从字段名或可变的数字猜测数组来源。
-async function arrayBound(project: Project, names: Bindings, value: ts.Expression) {
+async function boundOf(project: Project, names: Bindings, value: ts.Expression): Promise<number | "array" | undefined> {
   let bound = ungroup(value)
   const seen = new Set<ts.Node>()
   let last = false
@@ -40,19 +40,20 @@ async function arrayBound(project: Project, names: Bindings, value: ts.Expressio
     if (ts.isIdentifier(bound)) {
       const variable = await names.get(bound)?.valueDeclaration?.resolve()
       if (!variable || !ts.isVariableDeclaration(variable) || !variable.initializer ||
-        !ts.isVariableDeclarationList(variable.parent) || !(variable.parent.flags & ts.NodeFlags.Const)) return false
+        !ts.isVariableDeclarationList(variable.parent) || !(variable.parent.flags & ts.NodeFlags.Const)) return
       bound = ungroup(variable.initializer)
     } else if (!last && ts.isBinaryExpression(bound) && bound.operatorToken.kind === K.MinusToken && numeric(bound.right) === 1) {
       last = true
       bound = ungroup(bound.left)
     } else {
+      const n = numeric(bound)
+      if (n !== undefined && Number.isSafeInteger(n)) return last ? n - 1 : n
       const name = memberName(bound)
-      if (name?.text !== "length") return false
-      const length = names.get(name)
-      return !!length && isArrayMember(project, length)
+      const length = name?.text === "length" && names.get(name)
+      if (length && await isArrayMember(project, length)) return "array"
+      return
     }
   }
-  return false
 }
 
 function enclosingLoop(step: ts.Node) {
@@ -83,7 +84,8 @@ function* conditions(condition: ts.Expression): Generator<ts.BinaryExpression> {
   } else yield test
 }
 
-async function traverses(project: Project, names: Bindings, loop: Loop, node: ts.Identifier, counter: Binding, down: boolean) {
+async function traverses(project: Project, names: Bindings, loop: Loop, node: ts.Identifier,
+  counter: Binding, down: boolean, singleStep: boolean) {
   const condition = ts.isForStatement(loop) ? loop.condition : loop.expression
   if (!condition) return false
   let bounded = false
@@ -94,8 +96,11 @@ async function traverses(project: Project, names: Bindings, loop: Loop, node: ts
     if (reversed && !matches(right)) continue
     const other = reversed ? left : right
     const op = test.operatorToken.kind
-    const limit = numeric(other)
-    if ((op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken) && limit !== undefined) return false
+    const limit = await boundOf(project, names, other)
+    if (limit === undefined) continue
+    // 缓存的长度/末项是固定数字，循环中直接读取的数组长度仍可能改变。
+    if (singleStep && (op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken) &&
+      (typeof limit === "number" || ts.isIdentifier(other))) return false
     const less = op === K.LessThanToken || op === K.LessThanEqualsToken
     const greater = op === K.GreaterThanToken || op === K.GreaterThanEqualsToken
     const lowerBound = reversed ? less : greater
@@ -105,26 +110,31 @@ async function traverses(project: Project, names: Bindings, loop: Loop, node: ts
       continue
     }
     if (!upperBound) continue
-    if (limit !== undefined) {
-      // 同时受固定数字限制时，只有允许至少两项才算逐行。
+    if (limit === "array") bounded = true
+    else if (singleStep) {
       const initial = await initialValue(loop, counter)
-      const start = initial && numeric(initial)
+      const start = initial && await boundOf(project, names, initial)
       const strict = op === K.LessThanToken || op === K.GreaterThanToken
-      if (start !== undefined && (strict ? start + 1 >= limit : start + 1 > limit)) return false
-    } else if (await arrayBound(project, names, other)) bounded = true
+      if (typeof start === "number" && (strict ? start + 1 >= limit : start + 1 > limit)) return false
+    }
   }
   if (!bounded || !down) return bounded
   const initial = await initialValue(loop, counter)
-  return !!initial && arrayBound(project, names, initial)
+  return !!initial && await boundOf(project, names, initial) === "array"
 }
 
 export async function collectCountedLoops(project: Project, names: Bindings, iterations: Set<ts.Node>) {
+  const writes = new Map<Binding, ts.Node | undefined>()
+  for (const [node, symbol] of names) {
+    if (!readOnly(node)) writes.set(symbol, writes.has(symbol) ? undefined : node)
+  }
   for (const [node, symbol] of names) {
     if (!ts.isIdentifier(node)) continue
     const step = unitStep(node)
     if (!step || names.get(step.read) !== symbol) continue
     const loop = enclosingLoop(node.parent)
-    if (loop && !iterations.has(loop) && await traverses(project, names, loop, node, symbol, step.down))
-      iterations.add(loop)
+    if (!loop || iterations.has(loop)) continue
+    const singleStep = writes.get(symbol) === node && !ts.isDoStatement(loop)
+    if (await traverses(project, names, loop, node, symbol, step.down, singleStep)) iterations.add(loop)
   }
 }

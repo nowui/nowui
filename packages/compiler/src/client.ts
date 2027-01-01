@@ -207,7 +207,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     for (const dependency of dependencies.get(file) ?? []) selected.add(dependency)
   }
   const selectedSources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
-  const { pages, pageSites, navigations, calls, iterations, renders, lifecycle, stateCalls, owners, translations, escaped, indirect } =
+  const { pages, pageSites, navigations, calls, iterations, callbacks, renders, lifecycle, stateCalls, owners, translations, escaped, indirect } =
     await checkClientCalls(project, sdkFile, selectedSources)
   const { components, values, controls, functions, lists: listElements } = await componentSites(project, sdkFile, selectedSources, escaped)
   const states = checkStates(stateCalls, owners, functions)
@@ -238,7 +238,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
       const child = onlyChild(element)
       if (ts.isJsxExpression(child) && child.expression) renders.push(child.expression)
     }
-    requests = await checkEvaluation(project, calls, iterations, requestCalls, {
+    requests = await checkEvaluation(project, calls, iterations, callbacks, requestCalls, {
       setup: owners.keys(), render: [...renders, ...functions.keys()], row: rows, event: events, lifecycle,
     })
   }
