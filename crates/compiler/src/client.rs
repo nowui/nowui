@@ -7,6 +7,7 @@ mod navigation;
 mod show;
 mod state;
 mod table;
+mod tree;
 
 pub use show::ShowProjection;
 
@@ -60,6 +61,10 @@ fn inside(outer: &SourceSpan, inner: &SourceSpan) -> bool {
         && outer.start <= inner.start
         && inner.start < inner.end
         && inner.end <= outer.end
+}
+
+fn has_label(value: &str) -> bool {
+    value.chars().any(|c| !c.is_whitespace() && c != '\u{feff}')
 }
 
 fn local(file: &str) -> bool {
@@ -157,6 +162,7 @@ impl Input {
                 || root.button.is_some()
                 || root.list.is_some()
                 || root.table.is_some()
+                || root.tree.is_some()
                 || self.image_source.is_some()
                 || root.image.is_some()
                 || root.icon.is_some()
@@ -182,12 +188,13 @@ impl Input {
                 && root.texts.is_empty()
                 && root.list.is_none()
                 && root.table.is_none()
+                && root.tree.is_none()
                 && root.state.is_none()
                 && root.layout.is_none()
                 && root.button.is_none()
                 && self.valid_image();
         }
-        if let Some(table) = &root.table {
+        if root.table.is_some() || root.tree.is_some() {
             return matches!(self.target, Target::Web)
                 && p.destination.is_none()
                 && root.texts.is_empty()
@@ -195,7 +202,11 @@ impl Input {
                 && root.state.is_none()
                 && root.layout.is_none()
                 && root.button.is_none()
-                && self.valid_table(table);
+                && match (&root.table, &root.tree) {
+                    (Some(table), None) => self.valid_table(table),
+                    (None, Some(tree)) => self.valid_tree(tree),
+                    _ => false,
+                };
         }
         if let Some(list) = &root.list {
             return p.destination.is_none()
@@ -209,6 +220,7 @@ impl Input {
             return root.state.is_none()
                 && target.root.list.is_none()
                 && target.root.table.is_none()
+                && target.root.tree.is_none()
                 && target.root.image.is_none()
                 && target.root.icon.is_none()
                 && target.root.state.is_none()

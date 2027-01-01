@@ -42,10 +42,7 @@ impl Input {
                 || col.col_key.is_empty()
                 || col.col_key == "__proto__"
                 || !names.insert(&col.col_key)
-                || !col
-                    .title
-                    .chars()
-                    .any(|c| !c.is_whitespace() && c != '\u{feff}')
+                || !super::has_label(&col.title)
                 || !inside(cols, &col.span)
                 || col.span.start <= end
                 || col.span.end >= cols.end

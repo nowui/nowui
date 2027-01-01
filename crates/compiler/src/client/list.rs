@@ -1,6 +1,9 @@
 //! 核对同一次固定集合、直接行参数和逐项原值。展示只读取正文。
 use super::{Input, inside, state::quoted};
-use nowui_ir::{SourceSpan, client::StaticList};
+use nowui_ir::{
+    SourceSpan,
+    client::{StaticList, TextReference},
+};
 use std::collections::HashSet;
 
 fn width(span: &SourceSpan, name: &str) -> bool {
@@ -63,20 +66,35 @@ impl Input {
     }
 
     pub(super) fn valid_list_read(&self, list: &StaticList) -> bool {
-        let text = &list.text;
-        let Some(receiver) = &text.receiver_span else {
-            return false;
-        };
-        let callback = &list.callback_span;
         self.valid_collection(
             (&list.span, &list.tag_span, &list.import_span),
             (&list.items_span, &list.source_span, &list.array_span),
             (&list.key_span, &list.row_key),
-        ) && list.items_span.end.max(list.key_span.end) < callback.start
-            && inside(&list.span, callback)
-            && callback.end < list.span.end
-            && inside(callback, &list.row_span)
-            && list.row_span.end < text.span.start
+        ) && list.items_span.end.max(list.key_span.end) < list.callback_span.start
+            && self.valid_row_read(
+                &list.span,
+                &list.callback_span,
+                &list.row_span,
+                &list.text,
+                &list.text_field,
+            )
+    }
+
+    pub(super) fn valid_row_read(
+        &self,
+        collection: &SourceSpan,
+        callback: &SourceSpan,
+        row: &SourceSpan,
+        text: &TextReference,
+        field: &str,
+    ) -> bool {
+        let Some(receiver) = &text.receiver_span else {
+            return false;
+        };
+        inside(collection, callback)
+            && callback.end < collection.end
+            && inside(callback, row)
+            && row.end < text.span.start
             && self.collection_tag(callback, &text.span, &text.tag_span, &text.import_span)
             && text.span.end == callback.end
             && inside(&text.span, &text.expression_span)
@@ -87,7 +105,7 @@ impl Input {
             && receiver.end < text.field_span.start
             && inside(&text.expression_span, &text.field_span)
             && text.expression_span.end == text.field_span.end
-            && width(&text.field_span, &list.text_field)
+            && width(&text.field_span, field)
     }
 }
 
@@ -98,13 +116,21 @@ pub(super) fn row_field(
     value: &str,
     span: &SourceSpan,
 ) -> bool {
+    row_property(row, name, field, span) && quoted(span, value)
+}
+
+pub(super) fn row_property(
+    row: &SourceSpan,
+    name: &str,
+    field: &SourceSpan,
+    span: &SourceSpan,
+) -> bool {
     inside(row, field)
         && row.start < field.start
         && width(field, name)
         && field.end < span.start
         && inside(row, span)
         && span.end < row.end
-        && quoted(span, value)
 }
 
 fn valid_rows(list: &StaticList) -> bool {

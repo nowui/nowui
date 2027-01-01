@@ -87,10 +87,7 @@ impl Input {
             && self.imported(&input.span, &input.import_span)
             && attribute(label)
             && input.tag_span.end < label_start
-            && input
-                .label
-                .chars()
-                .any(|c| !c.is_whitespace() && c != '\u{feff}')
+            && super::has_label(&input.label)
             && quoted(label, &input.label)
             && prop(&input.value_span, &input.read_span)
             && prop(&input.change_span, &input.handler_span)

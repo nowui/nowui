@@ -7,6 +7,7 @@ import { lowerImage } from "./lower-image.js"
 import { index, type ImageInput } from "./resources.js"
 import { lowerList } from "./lower-list.js"
 import { lowerTable } from "./lower-table.js"
+import { lowerTree } from "./lower-tree.js"
 import { lowerState } from "./lower-state.js"
 import { children, lowerClick, lowerReference } from "./lower-navigation.js"
 import { ApiError, check, location } from "./api/source.js"
@@ -203,8 +204,13 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   if (tableSite && (target !== "web" || nav || state || show || image || listSite)) {
     throw new ApiError(tableSite.span, "表格只支持独立的 Web 只读页面")
   }
+  const [treeSite, extraTree] = client.trees ?? []
+  if (extraTree) throw new ApiError(extraTree.span, "只支持一棵固定树")
+  if (treeSite && (target !== "web" || nav || state || show || image || listSite || tableSite)) {
+    throw new ApiError(treeSite.span, "树只支持独立的 Web 只读页面")
+  }
   const prefix: ts.Statement[] = []
-  const { root, hook, path, renderSpan } = renderPage(call, false, nav || state || listSite || tableSite ? prefix : undefined, !!show)
+  const { root, hook, path, renderSpan } = renderPage(call, false, nav || state || listSite || tableSite || treeSite ? prefix : undefined, !!show)
   const tags = new Map(client.components.map(site => [site.span.file + ":" + site.span.start, site]))
   function component(element: ts.JsxElement | ts.JsxSelfClosingElement) {
     const at = location(element)
@@ -217,13 +223,19 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     check(site?.name === name && site.origin.kind === "sdk" && same(site.span, at),
       opening, "静态页须使用本端 " + name)
     const attribute = opening.attributes.properties[0]
-    check(name === "Button" || name === "List" || name === "Table" || name === "Input" || !attribute,
+    check(name === "Button" || name === "List" || name === "Table" || name === "Tree" || name === "Input" || !attribute,
       attribute ?? element, "静态页暂不支持标签属性")
     return { span: at, tagSpan: site.tagSpan, importSpan: site.origin.importSpan }
   }
   const container = tag(root, "Page")
   const result = { kind: "client", sources, target, application: { ...application }, entry, sdk, theme, initialRoute } as const
   const home = { declaration, span, setupSpan, renderSpan, path, pathSpan }
+  if (treeSite) {
+    const { tree, text, access, ...data } = await lowerTree(project, root, prefix, treeSite)
+    check(same(location(tree), treeSite.span), tree, "未能定位原树")
+    const body = { ...tag(tree, "Tree"), ...data, text: { ...tag(text, "Text"), ...access } }
+    return { ...result, page: { ...home, root: { ...container, texts: [], tree: body } } }
+  }
   if (tableSite) {
     const { table, ...data } = await lowerTable(project, root, prefix, tableSite)
     check(same(location(table), tableSite.span), table, "未能定位原表格")
