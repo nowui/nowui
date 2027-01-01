@@ -6,8 +6,8 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace NowUI.Windows;
 
-/// <summary>每个已加载的 WinUI 窗口独立创建。应用保留编辑区，正文挂载到专用容器。</summary>
-public sealed class WindowHost : IDisposable
+/// <summary>每个已加载的 WinUI 窗口独立创建。专用容器每次只承载一页。</summary>
+public sealed partial class WindowHost : IDisposable
 {
     private readonly Window window;
     private readonly AppWindow appWindow;
@@ -17,6 +17,7 @@ public sealed class WindowHost : IDisposable
     private readonly Action<CloseRequest> confirm;
     private readonly CloseGate gate = new();
     private ScrollViewer? content;
+    private InputView? input;
     private bool mounting;
     private bool withdrawn;
     private bool disposed;
@@ -48,12 +49,14 @@ public sealed class WindowHost : IDisposable
         if (!Dispatcher.HasThreadAccess) throw new InvalidOperationException("需要所属窗口的 UI 线程");
     }
 
+    private bool OwnsWindow => !disposed && window.Content?.XamlRoot == root &&
+        surface.XamlRoot == root && ReferenceEquals(surface.Content, content);
+
     private void RequireWindow()
     {
         RequireThread();
         ObjectDisposedException.ThrowIf(disposed, this);
-        if (window.Content?.XamlRoot != root || surface.XamlRoot != root ||
-            !ReferenceEquals(surface.Content, content))
+        if (!OwnsWindow)
             throw new InvalidOperationException("窗口或正文容器已更换");
     }
 
@@ -65,14 +68,21 @@ public sealed class WindowHost : IDisposable
 
     private void OnChanged(XamlRoot sender, XamlRootChangedEventArgs args)
     {
-        if (!disposed && sender == root && surface.XamlRoot == root && window.Content?.XamlRoot == root)
-            GeometryChanged?.Invoke();
+        if (disposed || sender != root) return;
+        if (!OwnsWindow) { Detach(); return; }
+        GeometryChanged?.Invoke();
     }
 
-    public void MountTexts(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> page)
+    public void MountTexts(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> page) =>
+        Mount(manifest, page, false);
+
+    public void MountInput(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> page) =>
+        Mount(manifest, page, true);
+
+    private void Mount(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> page, bool editable)
     {
         RequireWindow();
-        if (mounting) throw new InvalidOperationException("正文正在挂载");
+        if (mounting || input != null) throw new InvalidOperationException("当前展示尚未结束");
         mounting = true;
         withdrawn = false;
         try
@@ -84,18 +94,37 @@ public sealed class WindowHost : IDisposable
                 return withdrawn || gate.Dirty ? null : current;
             }
             var approved = Current() ?? throw new InvalidOperationException("当前不能切换正文");
-            var labels = TextReader.Read(manifest, page, approved, Current);
             var column = new StackPanel();
-            foreach (var label in labels)
+            InputView? editor = null;
+            if (editable)
             {
-                var view = new TextBlock { Text = label.Text, TextWrapping = TextWrapping.Wrap };
-                AutomationProperties.SetAutomationId(view, label.Reference.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                column.Children.Add(view);
+                var binding = TextReader.ReadInput(manifest, page, approved);
+                editor = new InputView(this, column, approved, binding);
+            }
+            else
+            {
+                foreach (var label in TextReader.Read(manifest, page, approved, Current))
+                {
+                    var view = new TextBlock { Text = label.Text, TextWrapping = TextWrapping.Wrap };
+                    AutomationProperties.SetAutomationId(view, label.Reference.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    column.Children.Add(view);
+                }
             }
             var next = new ScrollViewer { Content = column };
             if (Current() != approved) throw new InvalidOperationException("原安装已失效");
+            input = editor;
             content = next;
-            surface.Content = next;
+            try
+            {
+                editor?.Start();
+                surface.Content = next;
+                if (Current() != approved || content != next) throw new InvalidOperationException("挂载失效");
+            }
+            catch
+            {
+                Detach();
+                throw;
+            }
         }
         finally
         {
@@ -105,10 +134,22 @@ public sealed class WindowHost : IDisposable
 
     public void WithdrawTexts()
     {
-        RequireWindow();
+        RequireThread();
+        Detach();
+    }
+
+    private void Detach()
+    {
         withdrawn = true;
+        var previous = content;
         content = null;
-        surface.Content = null;
+        if (input is { } editor)
+        {
+            input = null;
+            gate.InputChanged(false);
+            editor.Stop();
+        }
+        if (previous != null && ReferenceEquals(surface.Content, previous)) surface.Content = null;
     }
 
     public Edit Changed()
@@ -138,8 +179,7 @@ public sealed class WindowHost : IDisposable
         }
         catch (Exception error)
         {
-            gate.Resolve(request);
-            CloseError = error;
+            if (gate.Resolve(request)) CloseError = error;
         }
     }
 
@@ -165,7 +205,6 @@ public sealed class WindowHost : IDisposable
         appWindow.Closing -= OnClosing;
         root.Changed -= OnChanged;
         GeometryChanged = null;
-        if (content != null && ReferenceEquals(surface.Content, content)) surface.Content = null;
-        content = null;
+        Detach();
     }
 }
