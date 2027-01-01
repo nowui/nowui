@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { operation } from "../dist/operation.js"
+import { execution } from "../dist/trace.js"
 
 const span = (start, end = start + 1) => ({ file: "source.ts", start, end })
 const ref = (model, field, start) => ({ model, field, via: null, span: span(start) })
@@ -12,11 +13,11 @@ const match = (fieldId, start) => ({
 
 // 只核装入的声明与使用点。成员声明在范围声明之前，二者不能按先后猜测。
 function fixture() {
-  const owner = { id: "pk", kind: "primaryKey", modelId: "owner", nullable: false }
-  const foreign = id => ({ id, kind: "reference", modelId: "edge", nullable: false,
+  const owner = { id: "pk", name: "id", kind: "primaryKey", modelId: "owner", nullable: false }
+  const foreign = (id, name) => ({ id, name, kind: "reference", modelId: "edge", nullable: false,
     targetKey: { modelId: owner.modelId, fieldId: owner.id } })
-  const from = foreign("a")
-  const to = foreign("b")
+  const from = foreign("a", "from")
+  const to = foreign("b", "to")
   const group = { kind: "unique", span: span(4, 12), fields: [{ field: from, span: span(5) }, { field: to, span: span(9) }] }
   const origin = name => ({ id: name, name, moduleId: "provider", span: span(1) })
   const models = new Map([
@@ -74,4 +75,41 @@ test("整组读取拒绝借用成员位置、换输入、换角色、错序与�
     change(action, group)
     assert.throws(inspect, /整组|唯一组|父行/)
   }
+})
+
+test("整组读取的一次语句对应两处条件，父行不存在、空组和超过上限分别核对", () => {
+  const target = fixture().inspect()
+  const statement = {
+    kind: "collection", columns: ["id", "from", "to"], conditionIndexes: [0, 1],
+    inputIndexes: [], matchedIndexes: [], parameterCount: 4, bindingElementCount: 4,
+  }
+  const observe = (rowCount, resultCount, change = {}, extra = {}) => execution(target, "build", {
+    buildId: "build", traceId: "trace", operationId: "read", verificationStatus: "checked",
+    verificationId: "check", verificationAllowed: true, inputCount: 1, outcome: resultCount === undefined ? "failed" : "read",
+    sqlCount: 1, driverCallCount: 1, statements: [{ ...statement, rowCount, ...change }], resultCount, ...extra,
+  })
+  const empty = observe(1, 0)
+  assert.equal(empty.resultCount, 0)
+  const [sql] = empty.statements
+  assert.deepEqual(sql.paths, ["action.key", "action.version", "action.member"])
+  assert.deepEqual([sql.one, sql.execute], [target.collection.one, target.origin.execute])
+  assert.deepEqual(sql.conditions.applied.map(c => c.path), ["action.parent", "action.filter"])
+  assert.equal(observe(3, 3).outcome, "read")
+  assert.equal(observe(4).outcome, "failed")
+  assert.equal(observe(4, 3).reason, "row-count-mismatch")
+  assert.equal(observe(0, 0).reason, "row-count-mismatch")
+  assert.equal(observe(1, 2).reason, "result-count-mismatch")
+  assert.equal(observe(1, 0, { columns: ["id", "to", "from"] }).reason, "projection-mismatch")
+  assert.equal(observe(1, 0, { conditionIndexes: [0] }).reason, "collection-condition-mismatch")
+  assert.equal(observe(1, 0, { conditionIndexes: undefined }).statements[0].conditions.reason, "conditions-unrecorded")
+  assert.equal(observe(1, 0, { bindingElementCount: 3 }).reason, "collection-binding-mismatch")
+  assert.equal(observe(0).declaredError, undefined)
+  const missing = { declaredError: "MISSING" }
+  assert.equal(observe(0, undefined, {}, missing).declaredError, "MISSING")
+  assert.equal(observe(1, undefined, {}, missing).reason, "declared-error-mismatch")
+  assert.equal(observe(undefined, undefined, {}, missing).reason, "declared-error-unverified")
+  assert.equal(observe(0, undefined, { conditionIndexes: undefined }, missing).reason, "declared-error-unverified")
+  const denied = observe(undefined, undefined, {}, { outcome: "rejected", statements: [], driverCallCount: 0, sqlCount: 0 })
+  assert.equal(denied.outcome, "rejected")
+  assert.equal(denied.declaredError, undefined)
 })

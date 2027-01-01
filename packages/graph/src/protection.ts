@@ -1,4 +1,5 @@
 import { lockApprovalGap, type LockScope } from "./delete-lock.js"
+import type { collectionQuery } from "./collection.js"
 import { count, flag, list, record, text } from "./evidence.js"
 import { keyEvidence, partialEvidence } from "./keys.js"
 import type { model } from "./operation.js"
@@ -49,6 +50,7 @@ interface Request {
   operationId: string
   sqlCount: number
   verificationAllowed?: boolean | undefined
+  collection?: ReturnType<typeof collectionQuery>["collection"]["relation"]
 }
 
 function gap(reason: string) {
@@ -57,10 +59,10 @@ function gap(reason: string) {
 
 /** 只核对本次装配的写入口和装载快照。报告不包含一次请求前后的集合版本。 */
 function collectionEvidence(raw: unknown, locks: readonly LockScope[], declared: ReadonlyMap<string, LockScope>,
-  models: ReadonlyMap<string, Model>) {
-  if (raw === undefined) return
+  models: ReadonlyMap<string, Model>, read?: Request["collection"]) {
+  if (raw === undefined) return read ? gap("collection-evidence-missing") : undefined
   if (!declared.size) return gap("collection-role-mismatch")
-  if (!locks.length) return
+  if (!read && !locks.length) return
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return gap("invalid-collection-evidence")
   const data = record(raw)
   const fields = ["moduleId", "modelId", "foreignKeyId", "parentModelId", "parentKeyId",
@@ -70,7 +72,10 @@ function collectionEvidence(raw: unknown, locks: readonly LockScope[], declared:
   const writers = [...declared.values()].filter(lock => lock.modelId === data.modelId)
   const role = writers[0]
   if (!role) return gap("collection-role-mismatch")
-  if (!locks.some(lock => lock.modelId === role.modelId)) return
+  // 整组读取使用同一关系，但本身不是写入口，不能借用删除根的锁或批准。
+  if (read) {
+    if (Object.entries(read).some(([key, value]) => data[key] !== value)) return gap("collection-role-mismatch")
+  } else if (!locks.some(lock => lock.modelId === role.modelId)) return
   const { modelId, foreignKeyId, parentModelId, parentKeyId } = role
   const moduleId = models.get(modelId)?.origin.moduleId
   if (!moduleId || modelId === parentModelId || data.moduleId !== moduleId ||
@@ -120,7 +125,9 @@ export function protection(
       deleteLocks.push(lock)
     }
   }
-  const collection = lockGap ? undefined : collectionEvidence(report.collectionVersion, deleteLocks, declaredLocks, pending)
+  const read = request && "collection" in request ? request : undefined
+  const collection = lockGap ? undefined
+    : collectionEvidence(report.collectionVersion, deleteLocks, declaredLocks, pending, read?.collection)
   const models = []
   const seen = new Set<string>()
   let missingUnique = false
@@ -185,7 +192,9 @@ export function protection(
     if (!collection.existingScopesValidated) {
       if (!Array.isArray(report.blockedOperations)) return { ...snapshot, ...gap("invalid-collection-evidence") }
       const blocked = new Set(report.blockedOperations)
-      if (collection.operationIds.some(id => !blocked.has(id))) return { ...snapshot, ...gap("collection-admission-conflict") }
+      if (collection.operationIds.some(id => !blocked.has(id)) || read && !blocked.has(read.operationId)) {
+        return { ...snapshot, ...gap("collection-admission-conflict") }
+      }
     }
   }
   if (!request || "root" in request) return { ...snapshot, admission: "snapshot-only" as const }
