@@ -1,5 +1,5 @@
 import type { ClientFacts, Declaration, ResourceFacts, SourceSpan } from "@nowui/compiler"
-import { spanKey } from "./locations.js"
+import { ordered, spanKey } from "./locations.js"
 
 type Entry = ResourceFacts["entries"][number]
 export type ResourceBinding = { digest: string; declaration: SourceSpan; resource: Entry } & (
@@ -14,33 +14,52 @@ function check(ok: unknown): asserts ok {
 // 编译器已读原件。只沿本端 SDK 的实际属性核对来源，不推断加载、回退或交付。
 export function resourceSites(client: ClientFacts, selected: ReadonlySet<string>,
   resolve: (span: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
-  link: (key: string, binding: ResourceBinding) => void) {
+  uniqueReference: (span: SourceSpan) => boolean, link: (key: string, binding: ResourceBinding) => void) {
   const facts = client.resources
   const file = "src/resources/index.d.ts"
-  const copy = ({ file, start, end }: SourceSpan) => Object.freeze({ file, start, end })
-  const entries = new Map<string, { resource: Entry; refs: Map<string, SourceSpan> }>()
+  function copy(span: SourceSpan) {
+    check(span)
+    return Object.freeze({ file: span.file, start: span.start, end: span.end })
+  }
+  const entries = new Map<string, Entry>()
+  const refs = new Map<string, { resource: Entry; span: SourceSpan } | null>()
+  const sites = (entry: Entry) => [entry.span, entry.widthSpan, entry.heightSpan, entry.directionalSpan, entry.declaration]
   if (facts !== undefined) {
     check(facts && facts.declaration.file === file && selected.has(file) && facts.declaration.start === 0 &&
       typeof facts.digest === "string" && /^[a-f0-9]{64}$/.test(facts.digest) && facts.entries.length)
-    const seen = new Set<string>()
     for (const entry of facts.entries) {
-      const { name, kind, sha256 } = entry
+      const { name, kind, sha256, width, height, directional } = entry
       const declaration = copy(entry.declaration)
       const span = copy(entry.span)
       const symbol = resolve(declaration)
       check(symbol && symbol.name === name && /^[A-Za-z][A-Za-z0-9]*$/.test(name) &&
         declaration.file === file && declaration.start > 0 &&
         declaration.end < facts.declaration.end && span.file === "src/resources/catalog.json" &&
-        !seen.has(spanKey(span)) && !entries.has(name) && (kind === "icon" || kind === "image") &&
-        typeof sha256 === "string" && /^[a-f0-9]{64}$/.test(sha256))
-      seen.add(spanKey(span))
-      const refs = new Map<string, SourceSpan>()
-      for (const ref of uses(symbol.id)) refs.set(ref.file + ":" + ref.end, ref)
-      const resource = Object.freeze({ name, kind, declaration, span, sha256 })
-      entries.set(name, { resource, refs })
+        !entries.has(name) && (kind === "icon" || kind === "image") &&
+        typeof sha256 === "string" && /^[a-f0-9]{64}$/.test(sha256) &&
+        Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0 &&
+        typeof directional === "boolean")
+      const widthSpan = copy(entry.widthSpan), heightSpan = copy(entry.heightSpan)
+      const directionalSpan = copy(entry.directionalSpan)
+      check(directionalSpan.end - directionalSpan.start === (directional ? 4 : 5))
+      const resource = Object.freeze({ name, kind, declaration, span, sha256, width, height, directional,
+        widthSpan, heightSpan, directionalSpan })
+      entries.set(name, resource)
+      // 属性访问与末端成员共用终点。保留歧义，不能用后一个引用覆盖前一个。
+      for (const ref of uses(symbol.id)) {
+        const key = ref.file + ":" + ref.end
+        refs.set(key, refs.has(key) ? null : { resource, span: ref })
+      }
       const record = Object.freeze({ kind: "clientResource" as const, digest: facts.digest,
         declaration: copy(facts.declaration), resource })
-      for (const site of [facts.declaration, span, declaration]) link(spanKey(site), record)
+      for (const site of [facts.declaration, ...sites(resource)]) link(spanKey(site), record)
+    }
+    // 实际选用次序与清单次序可以不同。三个原值须在本项键之后，不能跨到下一项。
+    let end = 0
+    for (const entry of [...entries.values()].sort((a, b) => a.span.start - b.span.start)) {
+      const values = [entry.widthSpan, entry.heightSpan, entry.directionalSpan].sort((a, b) => a.start - b.start)
+      check(entry.span.start > end && ordered(entry.span, ...values))
+      end = values[2]!.end
     }
   }
   let index = 0
@@ -54,17 +73,17 @@ export function resourceSites(client: ClientFacts, selected: ReadonlySet<string>
         if (!slots.includes(slot)) continue
         const raw = facts?.uses[index++]
         check(facts && raw && !field.uncertain && spanKey(raw.attributeSpan) === spanKey(field.span))
-        const entry = entries.get(raw.name)
         const span = copy(raw.span)
-        const ref = entry?.refs.get(span.file + ":" + span.end)
-        check(entry && entry.resource.kind === (name === "Image" ? "image" : "icon") &&
-          ref && span.start < ref.start && span.file === field.valueSpan.file &&
+        const match = refs.get(span.file + ":" + span.end)
+        check(match && match.resource.name === raw.name && uniqueReference(match.span) &&
+          match.resource.kind === (name === "Image" ? "image" : "icon") &&
+          span.start < match.span.start && span.file === field.valueSpan.file &&
           field.valueSpan.start <= span.start && span.end <= field.valueSpan.end)
         used.add(raw.name)
         const use = Object.freeze({ name: raw.name, span, attributeSpan: copy(field.span) })
         const record = Object.freeze({ kind: "clientResourceUse" as const, digest: facts.digest,
-          declaration: copy(facts.declaration), resource: entry.resource, tagSpan: copy(tagSpan), attribute: slot, use })
-        const positions = [entry.resource.span, entry.resource.declaration, span, ref,
+          declaration: copy(facts.declaration), resource: match.resource, tagSpan: copy(tagSpan), attribute: slot, use })
+        const positions = [...sites(match.resource), span, match.span,
           field.span, field.nameSpan, field.valueSpan, tagSpan]
         for (const key of new Set(positions.map(spanKey))) link(key, record)
       }
