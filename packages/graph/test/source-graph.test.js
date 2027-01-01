@@ -761,6 +761,58 @@ function requestFacts() {
   return facts
 }
 
+test("同版更正完成后重核入口与跨文件请求，拒绝旧游标、迟到及夹带的消费事实", () => {
+  const facts = requestFacts()
+  const { revision, client, references } = facts
+  const graph = new SourceGraph(facts)
+  const query = (span, offset) => graph.query({ revision, roots: [{ span, offset }] }).results[0]
+  const call = facts.consumer.calls[0].span
+  const hook = client.requests[0].origins[0].span
+  const entry = query(client.entry), origin = query(hook), request = query(call)
+  const other = client.routes[0].declaration
+  const patch = (version, status, refs) => ({ revision, declarations: [], references: refs,
+    coverage: [{ ...facts.coverage[0], version, replaces: version - 1, status, referenceCount: refs.length }] })
+  const pending = patch(2, "pending", [])
+  assert.ok(graph.update(revision, pending))
+  assert.equal(query(call).reason, "coverage-pending")
+  assert.equal(query(other).bindings[0].kind, "declaration")
+  assert.equal(query(hook).kind, "gap")
+  const checked = patch(3, "checked", references)
+  // 外部改写原对象和替换报告都不能篡改本次编译保留的入口和消费依据。
+  client.requests[0].origins = []
+  facts.consumer.status = "incomplete"
+  assert.equal(graph.update(revision, { ...checked, consumer: facts.consumer }), false)
+  assert.ok(graph.update(revision, checked))
+  assert.equal(graph.update(revision, pending), false)
+  for (const [span, before] of [[client.entry, entry], [hook, origin], [call, request]]) {
+    assert.deepEqual(query(span).bindings, before.bindings)
+    assert.equal(query(span, before.offset).reason, "stale-offset")
+  }
+  assert.ok(graph.update(revision, patch(4, "checked", [])))
+  assert.equal(query(client.entry).kind, "gap")
+  assert.equal(query(call).kind, "gap")
+  assert.equal(query(other).bindings[0].kind, "declaration")
+  assert.ok(graph.update(revision, patch(5, "incomplete", references)))
+  assert.equal(query(call).kind, "gap")
+  assert.deepEqual(query(client.entry).bindings, entry.bindings)
+  assert.ok(graph.update(revision, patch(6, "checked", references)))
+  assert.deepEqual(query(hook).bindings, origin.bindings)
+})
+
+test("同版重建状态关联跟随更正后的引用位置", () => {
+  const facts = stateFacts()
+  const { revision, references } = facts
+  const graph = new SourceGraph(facts)
+  const old = references[1].span
+  const moved = { ...old, start: old.start + 1, end: old.end + 1 }
+  const corrected = [{ ...references[1], span: moved }, references[2]]
+  assert.ok(graph.update(revision, { revision, declarations: [], references: corrected,
+    coverage: [{ ...facts.coverage[1], version: 2, replaces: 1 }] }))
+  const [removed, actual] = graph.query({ revision, roots: [{ span: old }, { span: moved }] }).results
+  assert.equal(removed.reason, "span-not-found")
+  assert.deepEqual(actual.bindings.map(b => b.kind), ["reference", "clientState"])
+})
+
 test("跨文件请求按同次调用区分生命周期和事件路径，保留实际转调顺序", () => {
   const facts = requestFacts()
   const [call] = facts.consumer.calls
