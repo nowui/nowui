@@ -17,6 +17,7 @@ import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import { groupSet, type KeyGroup } from "./keys.js"
 import { digest, maxRoots, ordered, page, spanKey, type Page } from "./locations.js"
+import { storeReader, type BindStoreObservation } from "./store-observation.js"
 import { switchSites } from "./switch.js"
 import { migrationEvidence, switchEvidence, type MigrationEvidence, type SwitchEvidence } from "./migration.js"
 import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type FieldSite,
@@ -624,7 +625,7 @@ export class ApiGraph {
   bindPageObservation(scope: PageScope, bind: BindPageObservation) {
     if (!this.#hasAuthenticationPages || this.#operations.size !== 1) return
     const page = this.#operations.get(scope.operationId)
-    if (!page || page.origin.access || page.uses.some(use => use.join)) return
+    if (!page || page.uses.some(use => use.join)) return
     return pageReader(scope, this.#assembly.context.application.id, this.#buildId, page,
       required(this.#dependencies.get(scope.operationId)), [...this.#authentication.keys()], {}, bind)
   }
@@ -639,6 +640,17 @@ export class ApiGraph {
       parentKeyId: join.to.id, nullable: join.from.nullable }
     return pageReader(scope, this.#assembly.context.application.id, this.#buildId, page,
       required(this.#dependencies.get(scope.operationId)), [...this.#authentication.keys()], relation, bind)
+  }
+
+  /** 受控存储单独核对同组双根。普通执行、准入和候选均不借用这份观察。 */
+  bindStoreObservation(scope: Omit<PageScope, "access">, bind: BindStoreObservation) {
+    if (!this.#sensitive || this.#hasAccessExceptions || this.#authentication.size ||
+      this.#models.size !== 1 || this.#operations.size !== 2) return
+    const roots = [...this.#operations.values()]
+    const groups = new Set(roots.map(r => this.#assembly.members.get(r.origin.id)?.group))
+    if (groups.size !== 1) return
+    return storeReader(scope, this.#assembly.context.application.id, this.#buildId,
+      required(this.#models.values().next().value), roots, bind)
   }
 
   /** 仅供独立获准的认证宿主使用。普通查询、回执和工具没有尝试核对资格。 */

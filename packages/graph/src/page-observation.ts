@@ -1,3 +1,4 @@
+import { observeBound, type Observation, type Observer } from "./observation.js"
 import { count, list, only, record, text } from "./evidence.js"
 import type { model, operation } from "./operation.js"
 import { protection } from "./protection.js"
@@ -11,6 +12,8 @@ export interface PageScope {
   buildId: string
   operationId: string
   targetDigest: string
+  /** 须与独立批准及原根声明同时存在并一致，缺省不填。 */
+  access?: "public" | "authenticated"
 }
 type Ticket = Readonly<PageScope & {
   moduleId: string
@@ -20,7 +23,6 @@ type Ticket = Readonly<PageScope & {
   order: readonly string[]
 }>
 type Relation = Readonly<{ foreignKeyId: string; parentModelId: string; parentKeyId: string; nullable: boolean }>
-type Observation<T extends Ticket> = Readonly<{ ticket: T; trace: string }>
 type DirectScope = { pathCount: number; allowedKeyCount: number }
 // 由宿主逐条核对完整用途和同一路径的两端范围。只给出路径数及去重后的主行范围大小。
 type PairedScope = { pairedPathCount: number; allowedKeyCount: number }
@@ -40,11 +42,7 @@ type Evidence<T extends Ticket, A> = {
 }
 
 /** 受信宿主须按独立批准核对整个票据并绑定一次调用。每次重新核准观察资格，撤销即中止。 */
-type Bind<T extends Ticket, A> = (ticket: T) => {
-  ticket: T
-  signal: AbortSignal
-  current(): boolean
-  observe(ticket: T): Observation<T> | undefined
+type Bind<T extends Ticket, A> = (ticket: T) => Observer<T> & {
   /** 只接受与原轨迹同次的独立证据。离线预判、相同计数或事后快照均不足以证明当时范围。 */
   confirm?(observation: Observation<T>): Evidence<T, A> | undefined
 } | undefined
@@ -54,7 +52,6 @@ export type BindRelatedPageObservation = Bind<Ticket & Relation, PairedScope>
 
 type Page = ReturnType<typeof operation>
 type Model = ReturnType<typeof model>
-const bound = new WeakSet<object>()
 
 function inspect<T extends Ticket>(page: Page, models: readonly Model[], authIds: readonly string[],
   observation: Observation<T>, proof?: Evidence<T, DirectScope | PairedScope>) {
@@ -154,40 +151,14 @@ export function pageReader<R extends object>(scope: PageScope, applicationId: st
   models: readonly Model[], authIds: readonly string[], relation: R,
   bind: Bind<Ticket & R, R extends Relation ? PairedScope : DirectScope>) {
   const { operationId, domain, environment, targetDigest } = scope
-  const { model } = page.origin
+  const { model, access } = page.origin
+  if (Object.hasOwn(scope, "access") !== !!access || scope.access !== access?.mode) return
   if (scope.applicationId !== applicationId || scope.buildId !== buildId || operationId !== page.origin.id ||
     ![domain, environment, targetDigest].every(s => typeof s === "string" && s.trim())) return
   const ids = (role: "read" | "filter" | "order") => Object.freeze(page.uses.filter(u => u.role === role).map(u => u.field.id))
-  const ticket = Object.freeze({ ...relation, applicationId, environment, domain, buildId, operationId, targetDigest,
-    moduleId: model.moduleId, modelId: model.id, read: ids("read"), filter: ids("filter"), order: ids("order") })
+  const base: Ticket = { ...(access && { access: access.mode }), applicationId, environment, domain, buildId, operationId, targetDigest,
+    moduleId: model.moduleId, modelId: model.id, read: ids("read"), filter: ids("filter"), order: ids("order") }
+  const ticket: Ticket & R = Object.freeze({ ...base, ...relation })
   if (ticket.read.length > 32 || ticket.filter.length > 62) return
-  try {
-    const host = bind(ticket)
-    if (!host || bound.has(host) || host.ticket !== ticket) return
-    bound.add(host)
-    const { signal } = host
-    if (!(signal instanceof AbortSignal)) return
-    let valid = true
-    const sameBinding = () => host.ticket === ticket && host.signal === signal && !signal.aborted
-    const current = () => {
-      if (!valid || !sameBinding() || host.current() !== true || !sameBinding()) valid = false
-      return valid
-    }
-    if (!current()) return
-    return () => {
-      try {
-        if (!current()) return
-        const request = Object.freeze({ ...ticket })
-        const observation = host.observe(request)
-        if (!observation || observation.ticket !== request || !current()) return
-        const copy = Object.freeze({ ticket: request, trace: observation.trace })
-        const result = inspect(page, models, authIds, copy, host.confirm?.(copy))
-        if (current()) return result
-      } catch {
-        valid = false
-      }
-    }
-  } catch {
-    return
-  }
+  return observeBound(ticket, bind, (copy, host) => inspect(page, models, authIds, copy, host.confirm?.(copy)))
 }
