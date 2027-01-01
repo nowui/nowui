@@ -200,10 +200,10 @@ test("多个根可复用同一服务声明，公开导入仍须分别属于各�
 
 test("集合版本按提供方、外键角色与全部已选写入口核对，执行记录不能补齐装载证据", () => {
   const locks = deleteLockScope(selectedWrites([command, operation(serviceDeletion(), models)]))
-  const scope = {
+  const collection = {
     moduleId: "module", modelId: "link", foreignKeyId: "link/left", parentModelId: "parent", parentKeyId: "parent/id",
-    operationIds: ["op", "caller"], newWritesProtected: true, existingScopesValidated: true, differences: [],
   }
+  const scope = { ...collection, operationIds: ["op", "caller"], newWritesProtected: true, existingScopesValidated: true, differences: [] }
   const request = { operationId: "caller", sqlCount: 3 }
   const inspect = (change, root = request, extra) =>
     inspectReport(locks, root, { collectionVersion: { ...scope, ...change }, ...extra })
@@ -244,6 +244,21 @@ test("集合版本按提供方、外键角色与全部已选写入口核对，�
   assert.equal(denied.admission, "blocked")
   assert.equal(denied.collectionVersion.existingScopesValidated, false)
   assert.equal(denied.models.every(model => model.existingRowsValidated), true)
+
+  // 整组读依赖相同的集合版本，但不能列入写入口或取得任一删除操作的锁批准。
+  const { operationIds } = scope
+  const read = { operationId: "list", sqlCount: 1, collection }
+  const result = inspect({}, read)
+  assert.deepEqual(result.collectionVersion.operationIds, operationIds)
+  assert.equal(result.deleteLocks, undefined)
+  assert.equal(inspectReport(locks, read).reason, "collection-evidence-missing")
+  const reverse = { ...read, collection: { ...collection, foreignKeyId: "link/right" } }
+  assert.equal(inspect({}, reverse).reason, "collection-role-mismatch")
+  assert.equal(inspect({ operationIds: [...operationIds, "list"] }, read).reason, "collection-writers-mismatch")
+  assert.equal(inspect(unsafe, read, blocked).reason, "collection-admission-conflict")
+  const suspended = { blockedOperations: [...operationIds, "list"] }
+  assert.equal(inspect(unsafe, read, suspended).reason, "admission-conflict")
+  assert.equal(inspect(unsafe, { ...read, sqlCount: 0 }, suspended).admission, "blocked")
 })
 
 test("锁批准按根操作和两端原列双向核对，不能覆盖未保护的同模型写入", () => {

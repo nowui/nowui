@@ -615,11 +615,13 @@ export class ApiGraph {
         if (verificationStatus === "notReached" || verificationStatus === "unavailable") {
           return { kind: verificationStatus }
         }
-        if (!verificationId || entry.lock && verificationStatus !== "checked") {
+        const collection = "collection" in entry ? entry.collection : undefined
+        if (!verificationId || (entry.lock || collection) && verificationStatus !== "checked") {
           return { kind: "gap" as const, reason: "verification-unrecorded" }
         }
         return protection(buildId, targetDigest, verificationId, checks.get(verificationId),
-          required(this.#dependencies.get(entry.origin.id)), { operationId: entry.origin.id, sqlCount, verificationAllowed },
+          required(this.#dependencies.get(entry.origin.id)),
+          { operationId: entry.origin.id, sqlCount, verificationAllowed, ...(collection && { collection: collection.relation }) },
           this.#deleteLocks)
       }
       // 只固定该起点所依赖的观察。追加其他追踪号不会使此前的结果过期。

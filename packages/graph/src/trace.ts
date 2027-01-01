@@ -103,15 +103,18 @@ export function statement(raw: Record<string, unknown>) {
 export function readSource(target: ReturnType<typeof operation>, index: number,
   observed: ReturnType<typeof statement>, indexes: unknown) {
   const grouped = "grouped" in target ? target.grouped : undefined
+  const collection = "collection" in target ? target.collection : undefined
   const stage = grouped ? (["parentPage", "groupTotals", "groupPreview"] as const)[index] : undefined
   const single = target.origin.kind === "aggregateQuery" ? "aggregate"
-    : target.origin.kind === "totalQuery" ? "total" : target.bounded?.bound.kind ?? "page"
+    : target.origin.kind === "totalQuery" ? "total" : collection ? "collection" : target.bounded?.bound.kind ?? "page"
   const expected = grouped ? stage : single
   if (observed.kind !== expected || observed.inputIndexes.length || observed.matchedIndexes.length) {
     return gap("read-stage-mismatch")
   }
   const role = stage === "groupTotals" || expected === "aggregate" || expected === "total" ? "aggregate" : "read"
-  const selected = target.uses.filter(use => use.role === role && (!stage || use.stages?.includes(stage)))
+  // 集合版本在记录中用范围外键标识来源，不能把该外键列为对外交付的值。
+  const selected = target.uses.filter(use => collection && use.role === "collectionVersion" ||
+    use.role === role && (!stage || use.stages?.includes(stage)))
   const { columns } = observed
   if (columns.length !== selected.length || columns.some((name, i) => name !== selected[i]?.field.name)) {
     return gap("projection-mismatch")
@@ -119,7 +122,24 @@ export function readSource(target: ReturnType<typeof operation>, index: number,
   const execute = grouped && stage === "groupTotals" ? grouped.aggregate.span
     : grouped && stage === "groupPreview" ? grouped.preview.span : target.origin.execute
   const filters = target.uses.filter(use => use.role === "filter")
-  return { paths: selected.map(use => use.path), execute, conditions: conditions(filters, indexes) }
+  return { paths: selected.map(use => use.path), execute, ...(collection && { one: collection.one }),
+    conditions: conditions(filters, indexes) }
+}
+
+// 父键、子模型、外键角色和探测上限共四个标量。空集合由左连接返回一行，交付成员数为零。
+function checkCollection(max: number, outcome: string, observed: ReturnType<typeof statement>,
+  resultCount: number | null, evidence: ReturnType<typeof conditions>) {
+  const { parameterCount, bindingElementCount, rowCount } = observed
+  if (parameterCount !== null && parameterCount !== 4 || bindingElementCount !== null && bindingElementCount !== 4) {
+    return gap("collection-binding-mismatch")
+  }
+  if (evidence.kind === "gap" && evidence.reason !== "conditions-unrecorded") return evidence
+  if (evidence.kind === "observed" && evidence.missingRequired) return gap("collection-condition-mismatch")
+  // 多取的一行只能用于发现超限，不能截断为成功结果。
+  if (rowCount !== null && rowCount > max + 1) return gap("row-count-mismatch")
+  if (outcome !== "read" || rowCount === null) return
+  if (!rowCount || rowCount > max) return gap("row-count-mismatch")
+  if (resultCount !== null && rowCount !== Math.max(1, resultCount)) return gap("result-count-mismatch")
 }
 
 // 键集按原始键数计输入，缺失和重复都可能减少交付行数。不能据此反推哪些键命中。
@@ -171,7 +191,6 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (trace === null) return gap("conflicting-trace")
   if (trace.kind === "explain" || trace.sampleId !== undefined ||
     trace.buildId !== buildId || trace.operationId !== target.origin.id) return gap("trace-mismatch")
-  if (target.origin.kind === "collectionQuery") return gap("collection-execution-unverified")
   const outcome = text(trace.outcome)
   const inputCount = count(trace.inputCount)
   const sqlCount = count(trace.sqlCount)
@@ -190,15 +209,18 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
     check.verificationStatus !== "unavailable" && !check.verificationAllowed)) return gap("protection-failure-conflict")
 
   const bounded = target.bounded
+  const collection = "collection" in target ? target.collection : undefined
   const aggregate = "aggregate" in target ? target.aggregate : undefined
   const total = target.origin.kind === "totalQuery"
-  const query = target.origin.kind === "query" || target.origin.kind === "groupedQuery" || !!bounded || !!aggregate || total
+  const query = target.origin.kind === "query" || target.origin.kind === "groupedQuery" ||
+    !!bounded || !!aggregate || total || !!collection
   const grouped = "grouped" in target ? target.grouped : undefined
   const create = "creation" in target ? target.creation : undefined
   const declaredError = trace.declaredError
   if (declaredError !== undefined) {
     const single = bounded?.bound.kind === "one" || bounded?.bound.kind === "uniqueOne"
-    if (!single || typeof declaredError !== "string" || declaredError !== bounded.onMissing?.code ||
+    const missing = single ? bounded.onMissing : collection?.onMissing
+    if (typeof declaredError !== "string" || declaredError !== missing?.code ||
       outcome !== "failed" || sqlCount !== 1 || trace.resultCount !== undefined || protectionFailure) {
       return gap("declared-error-mismatch")
     }
@@ -264,6 +286,12 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   if (!query && groupCount !== null && (groupCount < writes || groupCount > inputCount ||
     outcome === "committed" && groupCount !== writes)) return gap("group-count-mismatch")
   if (query && sqlCount > (grouped ? 3 : 1)) return { ...gap("unexpected-read-count"), sqlCount }
+  if (collection) {
+    if (sqlCount && inputCount !== 1 || inputCount > 1) return gap("input-count-mismatch")
+    if (driverCallCount !== null && driverCallCount !== sqlCount) return gap("driver-count-mismatch")
+    if (protectionCheckCount || groupCount !== null) return gap("collection-count-mismatch")
+    if (resultCount !== null && (outcome !== "read" || resultCount > collection.maxItems)) return gap("result-count-mismatch")
+  }
   if (aggregate && resultCount !== null && (outcome !== "read" || resultCount > aggregate.limit)) {
     return gap("result-count-mismatch")
   }
@@ -313,6 +341,10 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
       }
       if (bounded?.onMissing && outcome === "read" && (observed.rowCount === 0 || resultCount === 0)) {
         return gap("result-count-mismatch")
+      }
+      if (collection) {
+        const error = checkCollection(collection.maxItems, outcome, observed, resultCount, source.conditions)
+        if (error) return error
       }
       // 总计没有贡献行也返回一行。语句行数不能当作该行中计数的值。
       if (total && outcome === "read" && observed.rowCount !== null && observed.rowCount !== 1) {
