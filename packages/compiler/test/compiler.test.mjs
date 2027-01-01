@@ -9,6 +9,7 @@ import { createFileSystemLayer } from "typescript/fs"
 import { paths } from "../dist/api/source.js"
 import { checkEvaluation } from "../dist/evaluation.js"
 import { checkClientCalls } from "../dist/pages.js"
+import { checkLists } from "../dist/lists.js"
 import { checkTables } from "../dist/tables.js"
 import { createProject, projectPaths } from "../dist/project.js"
 
@@ -172,15 +173,18 @@ test("表格同标题按行字段定位，重复列回指初次选用", async ()
     const other = <Table items={rows} rowKey="k" columns={[
       { colKey: "a", title: "X" }, { colKey: "a", title: "Y" }
     ]} />
+    const duplicate = <Table items={[{ k: "A", x: "" }, { k: "\\u0041", x: "" }]}
+      rowKey="k" columns={[{ colKey: "x", title: "X" }]} />
+    const empty = <List items={[{ k: "" }]} rowKey="k">{row => null}</List>
   `
   await using api = new API({ cwd: root, runExternalCode: false })
   const { snapshot, id } = await createProject(api, config, entry, createFileSystemLayer([[entry, source]]))
   const project = snapshot.getProject(id)
   const file = await project.program.getSourceFile(entry)
   paths.set(file, "table.tsx")
-  const [first, second] = file.statements.slice(1).map(s => s.declarationList.declarations[0].initializer)
+  const [first, second, duplicate, empty] = file.statements.slice(1).map(s => s.declarationList.declarations[0].initializer)
   const [table] = await checkTables(project, "web", [first], new Set())
-  const offsets = key => [...source.matchAll(new RegExp(key + ":", "g"))].map(m => m.index)
+  const offsets = key => [...source.slice(0, source.indexOf("const table")).matchAll(new RegExp(key + ":", "g"))].map(m => m.index)
   assert.deepEqual(table.declarations.map(s => s.start), offsets("k"))
   assert.deepEqual(table.columns.map(c => [c.colKey, c.declarations.map(s => s.start)]),
     [["b", offsets("b")], ["a", offsets("a")]])
@@ -189,6 +193,13 @@ test("表格同标题按行字段定位，重复列回指初次选用", async ()
     assert.equal(diagnostic.related[0].span.start, source.indexOf('"a"', source.indexOf("const other")))
     return true
   })
+  await assert.rejects(checkTables(project, "web", [duplicate], new Set()), ({ diagnostic }) => {
+    assert.equal(diagnostic.span.start, source.indexOf('"\\u0041"'))
+    assert.equal(diagnostic.related[0].span.start, source.indexOf('"A"'))
+    return true
+  })
+  await assert.rejects(checkLists(project, [empty], new Set()),
+    ({ diagnostic }) => diagnostic.span.start === source.lastIndexOf('""'))
 })
 
 test("计数步进和数组长度按实际绑定判定，括号不改变遍历来源", async () => {

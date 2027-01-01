@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import { IndexKind, SymbolFlags, TypeFlags, type Project } from "typescript/async"
-import { check, location, paths } from "./api/source.js"
+import { ApiError, check, location, paths } from "./api/source.js"
 import { onlyChild, type Element } from "./components.js"
 import type { ListSite, SourceSpan } from "./facts.js"
 import { original } from "./pages.js"
@@ -71,8 +71,9 @@ async function collection(project: Project, items: ts.Expression, states: Readon
   return { source: input, array: input }
 }
 
-async function checkFieldValue(project: Project, value: ts.Expression, isKey: boolean) {
+async function checkFieldValue(project: Project, value: ts.Expression, keys?: Map<string, SourceSpan>) {
   const seen = new Set<ts.Node>()
+  let direct = true
   while (!seen.has(value)) {
     seen.add(value)
     if (ts.isParenthesizedExpression(value) || ts.isSatisfiesExpression(value)) {
@@ -80,10 +81,19 @@ async function checkFieldValue(project: Project, value: ts.Expression, isKey: bo
       continue
     }
     check(!ts.isAssertionExpression(value) && !ts.isNonNullExpression(value),
-      value, isKey ? "不能用断言替代行键的原字符串类型" : "不能用断言替代列的原字符串类型")
+      value, keys ? "不能用断言替代行键的原字符串类型" : "不能用断言替代列的原字符串类型")
+    // 只比较行内直接给出的字符串，按解码值判重。变量的初值不能证明读取时的键值。
+    if (keys && direct && (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value))) {
+      check(value.text.length, value, "行键不能为空")
+      const prior = keys.get(value.text)
+      if (prior) throw new ApiError(location(value), "行键重复", "请为每项提供不同的行键",
+        [new ApiError(prior, "首次声明于此").diagnostic])
+      keys.set(value.text, location(value))
+    }
     if (!ts.isIdentifier(value)) return
     const decl = await original(project, value)
     if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer) return
+    direct = false
     value = decl.initializer
   }
 }
@@ -91,6 +101,7 @@ async function checkFieldValue(project: Project, value: ts.Expression, isKey: bo
 // TS 推导的同形行可能只指向第一项。只扫描一次对象数组，保留每项实际字段的原位置。
 async function fieldSites(project: Project, array: ts.ArrayLiteralExpression, key: string,
   sites: Map<string, SourceSpan[]>) {
+  const keys = new Map<string, SourceSpan>()
   for (const [index, item] of array.elements.entries()) {
     check(ts.isObjectLiteralExpression(item), item, "请直接声明列表项")
     for (const prop of item.properties) {
@@ -100,7 +111,8 @@ async function fieldSites(project: Project, array: ts.ArrayLiteralExpression, ke
       if (!field) continue
       check(ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop), prop,
         prop.name.text === key ? "请直接声明行键属性" : "请直接声明集合字段")
-      await checkFieldValue(project, ts.isPropertyAssignment(prop) ? prop.initializer : prop.name, prop.name.text === key)
+      await checkFieldValue(project, ts.isPropertyAssignment(prop) ? prop.initializer : prop.name,
+        prop.name.text === key ? keys : undefined)
       field.push(location(prop.name))
     }
     for (const [name, spans] of sites) {
