@@ -196,3 +196,6 @@ pub fn preview<'a>(
 
 mod controlled;
 pub use controlled::{PreviewApproval, ReadState, controlled_preview};
+
+#[cfg(feature = "sheet-reader")]
+pub mod xlsx;
