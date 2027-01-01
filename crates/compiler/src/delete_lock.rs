@@ -89,18 +89,35 @@ pub fn check(model: &Model, deletion: &Delete, lock: &DeleteLock) -> Result<()> 
 pub fn check_coverage(plan: &ApiPlan) -> Result<()> {
     plan.check_service_locks()
         .map_err(|(span, message)| error(span, message))?;
+    if let Some((read, save)) = plan.collection_capacity_conflict()
+        && let (Action::CollectionQuery(query), Action::CollectionSave(command)) =
+            (&read.action, &save.action)
+    {
+        let mut diagnostic = error(
+            &command.items.span,
+            format!(
+                "整组保存容量 {} 与读取容量 {} 不一致",
+                command.max_items, query.max_items
+            ),
+        )
+        .suggest("请为同一范围的读取与保存声明相同的数组上限，确保整组可以一次往返。");
+        let mut origin = error(&query.items_span, "对应的读取数组在此声明");
+        origin.severity = "message".into();
+        diagnostic.related.push(*origin);
+        return Err(diagnostic);
+    }
     let Some((writer, owner)) = plan.delete_lock_conflict() else {
         return Ok(());
     };
     let mut diagnostic = error(
         &writer.span,
         format!(
-            "写入口 {} 与同表带锁删除 {} 的参数锁保护不一致",
+            "写入口 {} 与同表写入口 {} 的参数锁保护不一致",
             writer.name, owner.name
         ),
     )
-    .suggest("请核对该表的所有已选写入口。当前仅支持共用同一参数锁和同一外键的删除。");
-    let mut origin = error(&owner.span, format!("{} 在此声明带锁删除", owner.name));
+    .suggest("请确保该表的所有已选写入口共用同一参数锁和同一范围外键。");
+    let mut origin = error(&owner.span, format!("{} 在此声明写入保护", owner.name));
     origin.severity = "message".into();
     diagnostic.related.push(*origin);
     if let Action::Delete(delete) = &owner.action
@@ -116,6 +133,17 @@ pub fn check_coverage(plan: &ApiPlan) -> Result<()> {
         definition.severity = "message".into();
         diagnostic.related.push(*definition);
     }
+    if let Action::CollectionSave(save) = &owner.action {
+        let mut definition = error(
+            &save.lock.declaration_span,
+            format!(
+                "参数锁 {} 保护 {}.{}",
+                save.lock.name, save.version.field.model, save.version.field.field
+            ),
+        );
+        definition.severity = "message".into();
+        diagnostic.related.push(*definition);
+    }
     Err(diagnostic)
 }
 
@@ -124,9 +152,31 @@ pub fn check_plan(plan: &ApiPlan, mut ids: HashSet<String>) -> Result<()> {
     let mut locks = plan
         .operations
         .iter()
-        .filter_map(|op| match &op.action {
-            Action::Delete(delete) => Some((op, delete, delete.lock.as_deref()?)),
-            _ => None,
+        .filter_map(|op| {
+            let definition = match &op.action {
+                Action::Delete(delete) => {
+                    let lock = delete.lock.as_deref()?;
+                    (
+                        &lock.id,
+                        &lock.name,
+                        &lock.key_name,
+                        &lock.key,
+                        &lock.declaration_span,
+                    )
+                }
+                Action::CollectionSave(save) => {
+                    let lock = &save.lock;
+                    (
+                        &lock.id,
+                        &lock.name,
+                        &lock.key_name,
+                        &lock.key,
+                        &lock.declaration_span,
+                    )
+                }
+                _ => return None,
+            };
+            Some((op, definition))
         })
         .peekable();
     if locks.peek().is_none() {
@@ -141,9 +191,9 @@ pub fn check_plan(plan: &ApiPlan, mut ids: HashSet<String>) -> Result<()> {
     }
     let mut declarations = HashMap::new();
     let mut names = HashSet::new();
-    for (op, delete, lock) in locks {
+    for (op, (id, name, key_name, key, span)) in locks {
         if assembly::selected_group(&plan.assembly, op).is_none() {
-            return Err(error(&op.span, "带锁删除须来自已选根操作"));
+            return Err(error(&op.span, "带锁写入须来自已选根操作"));
         }
         let module = plan
             .assembly
@@ -154,39 +204,27 @@ pub fn check_plan(plan: &ApiPlan, mut ids: HashSet<String>) -> Result<()> {
             .ok_or_else(|| error(&op.span, "找不到锁声明所属的执行模块"))?;
         let manifest = Path::new(&module.manifest);
         if !manifest.ends_with("package.json")
-            || manifest.with_file_name("locks.ts") != Path::new(&lock.declaration_span.file)
+            || manifest.with_file_name("locks.ts") != Path::new(&span.file)
         {
-            return Err(error(
-                &lock.declaration_span,
-                "锁声明须位于本模块的 locks.ts",
-            ));
+            return Err(error(span, "锁声明须位于本模块的 locks.ts"));
         }
-        let parent = command::write_model(plan, op, &lock.key.model)?;
-        let model = command::write_model(plan, op, &delete.model)?;
-        check_key(parent, &lock.key)?;
-        check(model, delete, lock)?;
-
-        let definition = (
-            op.provider_id(),
-            &lock.name,
-            &lock.key_name,
-            &lock.key,
-            &lock.declaration_span,
-        );
-        if let Some(previous) = declarations.insert(&lock.id, definition) {
-            if previous != definition {
-                return Err(error(
-                    &lock.declaration_span,
-                    "同一参数锁身份对应了不同的声明",
-                ));
-            }
-        } else if model::register(&mut ids, &lock.id, &lock.declaration_span)? != lock.id
-            || !names.insert((op.provider_id(), &lock.name))
+        let parent = command::write_model(plan, op, &key.model)?;
+        check_key(parent, key)?;
+        if let Action::Delete(delete) = &op.action
+            && let Some(lock) = &delete.lock
         {
-            return Err(error(
-                &lock.declaration_span,
-                "参数锁身份或模块内的名称不一致",
-            ));
+            let model = command::write_model(plan, op, &delete.model)?;
+            check(model, delete, lock)?;
+        }
+        let definition = (op.provider_id(), name, key_name, key, span);
+        if let Some(previous) = declarations.insert(id, definition) {
+            if previous != definition {
+                return Err(error(span, "同一参数锁身份对应了不同的声明"));
+            }
+        } else if model::register(&mut ids, id, span)? != *id
+            || !names.insert((op.provider_id(), name))
+        {
+            return Err(error(span, "参数锁身份或模块内的名称不一致"));
         }
     }
     Ok(())

@@ -249,7 +249,11 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
       call(value, 0)
       return { ...field, computed: { kind: factory.slice("Field.".length) } }
     }
-    return fail(value, "请求字段只支持声明的模型字段或有界数组")
+    if (factory === "Field.int64" || factory === "Field.boolean") {
+      call(value, 0)
+      return { ...field, computed: { kind: factory.slice("Field.".length) } }
+    }
+    return fail(value, "请求字段须直接复用原字段，或声明受支持的标量或数组")
   }
   const source = ts.isIdentifier(value) ? reader.linked(value) : reader.direct(value)
   return { ...field, source, optional: false }

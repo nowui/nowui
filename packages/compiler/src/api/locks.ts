@@ -20,7 +20,7 @@ export function readLock(reader: Reader, statement: ts.VariableStatement, name: 
   return { id: identity(statement), name: name.text, declarationSpan: location(name), keyName: key.name, key: reader.direct(key.value) }
 }
 
-export function deleteLock(reader: Reader, locks: ts.Node, locked: ts.Identifier) {
+function exclusiveLock(reader: Reader, locks: ts.Node, locked: ts.Identifier) {
   const slot = single(locks)
   const selector = arrow(slot.value, 1)
   const exclusive = method(selector.body, "exclusive", 1)
@@ -32,15 +32,31 @@ export function deleteLock(reader: Reader, locks: ts.Node, locked: ts.Identifier
     ts.isCallExpression(variable.initializer) && reader.bindings.sdkExport(variable.initializer.expression) === "lock",
     exclusive.receiver, "须直接引用 SDK 定义的具名参数锁")
   const id = identity(variable.parent.parent)
+  const lock = { id, slot: slot.name, mode: "exclusive", callSpan: location(selector.body), lockedSpan: location(locked) }
+  return { selector, exclusive, declaration, lock }
+}
+
+export function collectionLock(reader: Reader, locks: ts.Node, locked: ts.Identifier) {
+  const { selector, exclusive, lock } = exclusiveLock(reader, locks, locked)
+  reader.bindings.local(exclusive.receiver)
+  const keys = exclusive.args[0]!
+  check(ts.isArrayLiteralExpression(keys) && keys.elements.length === 1, keys, "整组保存只锁定本次输入的单个父键")
+  const key = single(keys.elements[0]!)
+  return { ...lock, keyName: key.name, input: reader.member(key.value, selector.params[0]!), inputSpan: location(key.value) }
+}
+
+export function deleteLock(reader: Reader, locks: ts.Node, locked: ts.Identifier) {
+  const { selector, exclusive, declaration, lock: base } = exclusiveLock(reader, locks, locked)
+  check(ts.isIdentifier(exclusive.receiver), exclusive.receiver, "请直接引用具名参数锁")
   const map = method(exclusive.args[0]!, "map", 1)
   const items = reader.member(map.receiver, selector.params[0]!)
   const mapping = arrow(map.args[0]!, 1)
   const key = single(mapping.body)
   const input = reader.member(key.value, mapping.params[0]!)
   const lock = {
-    id, slot: slot.name, mode: "exclusive", keyName: key.name, items, input,
-    callSpan: location(selector.body), itemsSpan: location(map.receiver),
-    inputSpan: location(key.value), lockedSpan: location(locked),
+    ...base, keyName: key.name, items, input,
+    itemsSpan: location(map.receiver),
+    inputSpan: location(key.value),
   }
   return { lock, locked, declaration, reference: exclusive.receiver }
 }
