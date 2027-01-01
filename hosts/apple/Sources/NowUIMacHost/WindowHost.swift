@@ -172,14 +172,22 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         previous?.close()
     }
 
+    // 隐藏父窗的 attachedSheet 可能为空，仍须核对本窗已呈现的提示。
+    private var editorWindow: NSWindow? {
+        guard !closed, decision?.presented != true, let window = controller.window,
+              window.attachedSheet == nil, editor?.window === window else { return nil }
+        return window
+    }
+
     @discardableResult
     public func focus() -> Bool {
-        guard !closed, let window = controller.window, let editor, editor.window === window else { return false }
-        return window.makeFirstResponder(editor) && window.firstResponder === editor
+        guard let window = editorWindow, let editor else { return false }
+        return window.makeFirstResponder(editor) && editorWindow === window
+            && self.editor === editor && window.firstResponder === editor
     }
 
     @objc private func selectEditor(_ item: NSMenuItem) {
-        guard !closed, item.menu === menu, let editor, controller.window?.firstResponder === editor else { return }
+        guard item.menu === menu, let editor, editorWindow?.firstResponder === editor else { return }
         editor.selectAll(item)
     }
 

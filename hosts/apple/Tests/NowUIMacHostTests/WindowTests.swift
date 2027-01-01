@@ -76,6 +76,54 @@ func hiddenWindows() async throws {
     #expect(!app.isActive && app.keyWindow == nil)
 }
 
+@Test @MainActor
+func closeSheetBlocksOnlyItsEditor() async throws {
+    let app = NSApplication.shared
+    try #require(app.activationPolicy() == .prohibited && !app.isActive && app.keyWindow == nil)
+    let frame = NSRect(x: -12000, y: -12000, width: 320, height: 200)
+    let a = try WindowHost(windowID: 3, generation: 1, frame: frame, slots: 1, bytes: 1)
+    let b = try WindowHost(windowID: 4, generation: 1, frame: frame, slots: 1, bytes: 1)
+    defer { a.controller.window?.close(); b.controller.window?.close() }
+    for host in [a, b] {
+        let window = try #require(host.controller.window)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        try #require(!window.isVisible && host.focus())
+    }
+    let window = try #require(a.controller.window)
+    let editor = try #require(a.editor)
+    editor.insertText("a", replacementRange: NSRange(location: 0, length: 0))
+    a.requestClose()
+    let request = try #require(a.decision)
+    let panel = request.alert.window
+    panel.alphaValue = 0
+    panel.ignoresMouseEvents = true
+    a.present(request)
+    try #require(panel.sheetParent === window && !window.isVisible && panel.alphaValue == 0)
+    let caret = editor.selectedRange()
+    try #require(caret.length == 0)
+    a.menu.performActionForItem(at: 0)
+    #expect(editor.selectedRange() == caret)
+    try #require(window.makeFirstResponder(nil))
+    #expect(!a.focus() && window.firstResponder !== editor)
+    try #require(b.focus())
+    b.editor?.insertText("b", replacementRange: NSRange(location: 0, length: 0))
+    b.menu.performActionForItem(at: 0)
+    #expect(b.editor?.selectedRange().length == 1 && b.dirty)
+
+    request.alert.buttons[0].performClick(nil)
+    let deadline = ContinuousClock.now + .seconds(3)
+    while (a.decision != nil || panel.sheetParent != nil) && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(a.decision == nil && panel.sheetParent == nil && a.dirty && a.focus())
+    a.menu.performActionForItem(at: 0)
+    #expect(editor.selectedRange().length == 1)
+    a.requestClose()
+    #expect(!a.resolve(request, discard: true) && !a.closed && a.dirty && editor.string == "a")
+    #expect(!app.isActive && app.keyWindow == nil && !window.isVisible && !panel.isVisible)
+}
+
 @Test
 func installationFields() {
     let id = String(repeating: "a", count: 64)
