@@ -4,7 +4,7 @@ import { open } from "node:fs/promises"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { ApiGraph, SourceGraph } from "./index.js"
-import { count, flag, list, record, text } from "./evidence.js"
+import { checkReportKeys, count, flag, list, record, text } from "./evidence.js"
 import { digest } from "./locations.js"
 
 const usage = [
@@ -204,7 +204,7 @@ async function graph(args: string[]) {
     const logs = values.traces ? await readArtifact(values.traces) : ""
     const reports = values.reports ? await readArtifact(values.reports) : ""
     const samples = values.samples ? await readArtifact(values.samples) : ""
-    return index.query(query, records(logs, true), records(reports), records(samples))
+    return index.query(query, records(logs, "trace"), records(reports, "report"), records(samples, "sample"))
   }
   if (values.traces || values.reports || values.samples || values["candidate-check"] !== undefined) {
     throw new Error("查询候选、执行记录、独立采样或核对报告需要 --plan")
@@ -213,8 +213,12 @@ async function graph(args: string[]) {
   return new SourceGraph(facts).query(query)
 }
 
-function* records(logs: string, exact = false) {
-  for (const line of logs.matchAll(/[^\r\n]+/g)) yield parseJson(line[0], exact)
+function* records(logs: string, kind: "trace" | "report" | "sample") {
+  for (const [line] of logs.matchAll(/[^\r\n]+/g)) {
+    const data = parseJson(line, kind === "trace")
+    if (kind === "report") checkReportKeys(line)
+    yield data
+  }
 }
 
 async function main() {

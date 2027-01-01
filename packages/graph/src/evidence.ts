@@ -2,6 +2,29 @@ import type { SourceSpan } from "@nowui/compiler"
 
 export const permanentId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 
+// 调用方已用 JSON.parse 核对语法。原文仍须逐个对象检查，避免最后一列覆盖同身份的另一列。
+export function checkReportKeys(line: string) {
+  const objects: Set<string>[] = []
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "{") objects.push(new Set())
+    else if (line[i] === "}") objects.pop()
+    else if (line[i] === '"') {
+      const start = i++
+      while (i < line.length && line[i] !== '"') {
+        if (line[i] === "\\") i++
+        i++
+      }
+      let next = i + 1
+      while (line[next] === " " || line[next] === "\t") next++
+      if (line[next] !== ":") continue
+      const key: string = JSON.parse(line.slice(start, i + 1))
+      const keys = objects.at(-1)!
+      if (keys.has(key)) throw new Error("核验报告同一对象内有重复键，无法确认唯一映射")
+      keys.add(key)
+    }
+  }
+}
+
 // 只读已交付 JSON 中需要展示的字段。计划结构的唯一来源是 nowui-ir。
 export function record(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
