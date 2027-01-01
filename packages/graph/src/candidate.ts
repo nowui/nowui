@@ -195,7 +195,7 @@ function link(entry: ReturnType<typeof operation>, approved: Record<string, unkn
     projection(group.fields, "list.", "parentPage")
     projection(group.previewFields, group.previewPath + ".", "groupPreview")
   } else if (write) {
-    for (const batch of write.branches ?? [write]) checkFields(batch.fields, batch.inputs, batch.prefix)
+    for (const batch of write.batches) checkFields(batch.fields, batch.inputs, batch.prefix)
   } else if (entry.paging) {
     // 每次 whereExists 的外键和条件仅在 uses 中追溯，不能随公开分页合同交付。
     only(input, ["kind", "minPageIndex", "defaultPageIndex", "maxPageIndex", "minPageSize",
@@ -320,7 +320,7 @@ export function projectCandidate(plan: Record<string, unknown>, scope: Record<st
     if (entry.origin.kind === "collectionQuery") throw new Error("整组读取暂不支持客户端候选")
     if (entry.origin.kind === "collectionSave") throw new Error("整组保存暂不支持客户端候选")
     if (!entry.variant && "branches" in selection) throw new Error("只有互斥命令可按分支批准")
-    if (["command", "delete", "variantCommand"].includes(entry.origin.kind)) {
+    if (["command", "delete", "variantCommand", "create"].includes(entry.origin.kind)) {
       if (selection.kind !== "command" || contract.kind !== "command") throw new Error("根命令须有明确的写入批准")
     } else if ("kind" in selection || contract.kind !== "query" || "recovery" in contract ||
       !["boundedQuery", "query", "groupedQuery", "aggregateQuery"].includes(entry.origin.kind)) {

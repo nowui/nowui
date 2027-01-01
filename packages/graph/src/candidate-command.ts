@@ -14,14 +14,19 @@ function batchInputs(entry: Operation, batch: Batch, input: Record<string, unkno
     throw new Error("命令候选的集合名称或项数与根操作不符")
   }
   const prefix = (entry.variant ? entry.variant.source + "." : "") + batch.items + "."
-  const inputs = new Map<string, ApiUse>()
   const fields = list(input.fields)
   const assignments = entry.uses.filter(use => use.branchIndex === branchIndex &&
     (use.role === "key" || use.role === "version" || use.role === "write"))
   const writeCount = assignments.length - 2
-  if (assignments.length !== fields.length || (deleting ? writeCount !== 0 : writeCount < 1 || writeCount > 32)) {
+  if (deleting ? writeCount !== 0 : writeCount < 1 || writeCount > 32) {
     throw new Error("命令候选的输入与守卫、赋值数量不符")
   }
+  return inputFields(fields, assignments, prefix)
+}
+
+function inputFields(fields: unknown[], assignments: ApiUse[], prefix: string) {
+  const inputs = new Map<string, ApiUse>()
+  if (fields.length !== assignments.length) throw new Error("候选须保留各层实际输入字段")
   for (const [i, use] of assignments.entries()) {
     const item = record(fields[i])
     only(item, ["name", "kind", "nullable", "optional", "maxLength", "min", "max", "values", "precision", "scale", "currency"])
@@ -29,9 +34,44 @@ function batchInputs(entry: Operation, batch: Batch, input: Record<string, unkno
       use.role !== "write" && (use.field.nullable || use.operator !== "equal")) {
       throw new Error("命令候选须按顺序保留主键、旧版本、赋值及其必填性")
     }
+    if (inputs.has(prefix + use.input.name)) throw new Error("命令候选输入路径重复")
     inputs.set(prefix + use.input.name, use)
   }
   return { inputs, fields, prefix }
+}
+
+// 请求只包含原项直接赋值。生成键、派生外键与未提供的默认列均不占用公开路径。
+function creationInputs(entry: Operation, input: Record<string, unknown>, output: Record<string, unknown>) {
+  if (!("creation" in entry) || entry.creation.recovery !== "receipt" || !entry.creation.recoverySpan ||
+    "serviceCalls" in entry || entry.result?.order !== "parentInput") throw new Error("创建候选须有同根回执及原序结果")
+  const { parent, child, maxTotalItems } = entry.creation
+  const nested = record(input.child)
+  only(input, ["kind", "name", "minItems", "maxItems", "maxTotalItems", "fields", "child"])
+  only(nested, ["name", "minItems", "maxItems", "fields"])
+  only(output, ["kind", "name", "maxItems", "fields"])
+  function safe(name: unknown) {
+    return typeof name === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(name) && name !== "prototype" && name !== "constructor"
+  }
+  if (input.kind !== "batchCreate" || input.maxTotalItems !== maxTotalItems || maxTotalItems !== 100 ||
+    !safe(output.name) || !safe(record(list(output.fields)[0]).name) ||
+    output.kind !== "list" || output.name !== entry.result.name || output.maxItems !== parent.maxItems ||
+    list(output.fields).length !== 1) throw new Error("创建候选的总容量或父键结果不符")
+  function part(raw: Record<string, unknown>, spec: typeof parent, insert: "insertParent" | "insertChild", prefix: string) {
+    if (spec.model.moduleId !== entry.origin.moduleId || !safe(spec.items) || raw.name !== spec.items ||
+      raw.minItems !== spec.minItems || raw.maxItems !== spec.maxItems) {
+      throw new Error("创建候选的所属模块、数组名或项数不符")
+    }
+    const uses = entry.uses.filter(use => use.insert === insert && use.role === "write" && use.input)
+    if (!uses.length || uses.some(use => !safe(use.input?.name) || !["text", "integer", "boolean"].includes(use.field.kind))) {
+      throw new Error("创建候选只支持有明确名称的文本、整数或布尔输入")
+    }
+    return inputFields(list(raw.fields), uses, prefix + spec.items + ".")
+  }
+  const first = part(input, parent, "insertParent", "")
+  const second = part(nested, child, "insertChild", first.prefix)
+  const inputs = new Map([...first.inputs, ...second.inputs])
+  if (inputs.size !== first.inputs.size + second.inputs.size) throw new Error("创建候选父子路径不能重叠")
+  return { inputs, batches: [first, second], branches: undefined }
 }
 
 // 候选和批准清单均按声明键匹配。两个分支可含相同路径，不能在根操作下合并。
@@ -55,6 +95,10 @@ export function commandInputs(entry: Operation, contract: Record<string, unknown
   if (entry.lock) throw new Error("带锁删除暂不支持客户端候选")
   if (entry.uses.some(isPrecondition)) throw new Error("带前置条件的更新暂不支持客户端候选")
   only(contract, ["operationId", "name", "kind", "recovery", "input", "output", "errors"])
+  if (entry.origin.kind === "create") {
+    if (!receipt || contract.recovery !== "receipt") throw new Error("创建只支持受信回执候选")
+    return creationInputs(entry, record(contract.input), record(contract.output))
+  }
   if (receipt) {
     if (entry.origin.kind !== "command" || batch?.recovery !== "receipt" || result || "serviceCalls" in entry ||
       entry.origin.moduleId !== entry.origin.model.moduleId ||
@@ -79,7 +123,8 @@ export function commandInputs(entry: Operation, contract: Record<string, unknown
   }
   if (!variant) {
     if (!batch) throw new Error("命令候选缺少集合来源")
-    return { ...batchInputs(entry, batch, input), branches: undefined }
+    const row = batchInputs(entry, batch, input)
+    return { inputs: row.inputs, batches: [row], branches: undefined }
   }
 
   only(input, ["kind", "name", "tag", "branches"])
@@ -95,5 +140,5 @@ export function commandInputs(entry: Operation, contract: Record<string, unknown
     return { name, approved: approval.input, ...batchInputs(entry, batch, record(branch.input), index) }
   })
   const tag = { path: "action.tag", span: variant.tagSpan }
-  return { inputs: new Map([[variant.source + "." + variant.tag, tag]]), branches }
+  return { inputs: new Map([[variant.source + "." + variant.tag, tag]]), batches: branches, branches }
 }
