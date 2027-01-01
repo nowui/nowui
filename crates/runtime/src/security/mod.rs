@@ -4,6 +4,7 @@
 pub mod fields;
 mod keys;
 mod provider;
+pub mod redaction;
 pub mod transport;
 
 pub use keys::{EphemeralKeys, Protected, Signature};
