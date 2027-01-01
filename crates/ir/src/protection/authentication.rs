@@ -58,6 +58,14 @@ pub struct AuthenticationSite {
 }
 
 impl AuthenticationIntent {
+    pub fn method(&self) -> &'static str {
+        match self {
+            Self::LoginWithPassword { .. } => "loginWithPassword",
+            Self::SendLoginCode { .. } => "sendLoginCode",
+            Self::LoginWithSms { .. } => "loginWithSms",
+        }
+    }
+
     pub fn source(&self) -> Option<&AuthenticationField> {
         match self {
             Self::LoginWithPassword { user_account, .. } => Some(user_account),
@@ -67,11 +75,17 @@ impl AuthenticationIntent {
     }
 }
 
-fn contract<'a>(module: &Package, site: &'a AuthenticationSite) -> Result<(), Error<'a>> {
+fn contract<'a>(
+    module: &Package,
+    site: &'a AuthenticationSite,
+    member: &str,
+) -> Result<(), Error<'a>> {
     module_source(module, &site.span)?;
     if !contains(&site.span, &site.source_span)
         || site.span.start >= site.source_span.start
         || site.source_span.end != site.span.end
+        // 导出符号可以改名，仍须容纳接收者、点和完整的 SDK 成员。
+        || site.source_span.end - site.source_span.start < 2 + member.len() as u32
     {
         return Err((&site.span, "认证合同须直接使用对应的 SDK 字段"));
     }
@@ -100,7 +114,10 @@ pub(super) fn check<'a>(
         }
         end = span.end;
     }
-    if auth.access_span.end - auth.access_span.start < 8 {
+    if op.execute.end - op.execute.start < auth.intent.method().len() as u32 {
+        return Err((&op.execute, "认证能力调用位置不完整"));
+    }
+    if auth.access_span.end - auth.access_span.start < r#""public""#.len() as u32 {
         return Err((&auth.access_span, "公开访问声明位置不完整"));
     }
     if auth.input_span.end - auth.input_span.start
@@ -128,6 +145,7 @@ pub(super) fn check<'a>(
             || field.sensitive.is_some() != phone
             || !contains(&input.span, &source.span)
             || input.span.start >= source.span.start
+            || source.span.end - source.span.start < source.field.encode_utf16().count() as u32
         {
             return Err((
                 &source.span,
@@ -143,7 +161,7 @@ pub(super) fn check<'a>(
             if user_account.field.span.end != user_account.span.end {
                 return Err((&user_account.span, "账号须直接引用原列"));
             }
-            contract(module, password)?;
+            contract(module, password, "password()")?;
             (&user_account.span, Some(&password.span))
         }
         AuthenticationIntent::SendLoginCode {
@@ -163,7 +181,7 @@ pub(super) fn check<'a>(
             {
                 return Err((&rule.span, "发码输入只能在原列上排除空值"));
             }
-            contract(module, verification_id)?;
+            contract(module, verification_id, "verificationId")?;
             sites.push(Site {
                 first: &verification_id.span,
                 end: verification_id.span.end,
@@ -175,8 +193,8 @@ pub(super) fn check<'a>(
             verification_id,
             code,
         } => {
-            contract(module, verification_id)?;
-            contract(module, code)?;
+            contract(module, verification_id, "verificationId")?;
+            contract(module, code, "verificationCode()")?;
             (&verification_id.span, Some(&code.span))
         }
     };
