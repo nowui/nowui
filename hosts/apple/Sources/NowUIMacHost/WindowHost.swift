@@ -86,26 +86,54 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         controller.showWindow(nil)
     }
 
-    /// 只接受原生准入核过的单页静态正文。失败保留原内容和未提交编辑。
+    /// 只接受原生准入核过的单页静态正文。未提交的编辑阻止换页。
     public func mountTexts(manifest: [UInt8], page: [UInt8]) throws {
+        _ = try mountStatic { approved, current, lifetime in
+            try StaticRoot.read(manifest, page, approved, current, lifetime)
+        }
+    }
+
+    /// 只读列表。宿主在资格失效时同步调用返回的停止动作，只撤下这次挂载。
+    public func mountList(manifest: [UInt8], page: [UInt8]) throws -> @MainActor () -> Void {
+        let root = try mountStatic { approved, _, lifetime in
+            try ListRoot.read(manifest, page, approved, lifetime)
+        }
+        return { [weak root] in root?.stop() }
+    }
+
+    private func mountStatic<Root: NSView>(
+        _ make: (TextInstallation, @MainActor () -> TextInstallation?, ControlLifetime) throws -> Root
+    ) throws -> Root {
         guard launchInstallation == nil, !mounting, !closed, !dirty, state == nil, let lifetime,
               let window = controller.window, editor?.hasMarkedText() != true else { throw TextFailure.unavailable }
         mounting = true
         defer { mounting = false }
         let original = window.contentView
-        func current() -> TextInstallation? {
+        func current(_ expected: NSView?) -> TextInstallation? {
             let record = installation()
-            guard !closed, !dirty, controller.window === window, window.contentView === original,
+            guard !closed, !dirty, controller.window === window, window.contentView === expected,
                   editor?.hasMarkedText() != true else { return nil }
             return record
         }
-        guard let approved = current() else { throw TextFailure.unavailable }
-        let root = try StaticRoot.read(manifest, page, approved, current, lifetime)
-        guard current() == approved else { throw TextFailure.unavailable }
+        guard let approved = current(original) else { throw TextFailure.unavailable }
+        let root = try make(approved, { current(original) }, lifetime)
+        guard current(original) == approved else { throw TextFailure.unavailable }
+        // 换根会触发窗口回调。新内容在最后一次核准前保持隐藏。
+        root.isHidden = true
+        window.contentView = root
+        guard current(root) == approved, root.window === window else {
+            (root as? ListRoot)?.stop()
+            if !closed, window.contentView === root {
+                // 安装资格已经不明，不能重新展示此前安装的页面。
+                window.contentView = original === editor ? original : nil
+            }
+            throw TextFailure.unavailable
+        }
         editor?.delegate = nil
         editor = nil
         menu.removeAllItems()
-        window.contentView = root
+        root.isHidden = false
+        return root
     }
 
     /// 每个展示期重新挂载。宿主核准当前展示与测量环境，失效时立即调用 endState。

@@ -18,6 +18,14 @@ int main(void) {
     assert(nowui_state_open(&frame, sizeof(frame), bytes, sizeof(bytes), NULL, 0, &state) == NOWUI_UNVERIFIED);
     assert(!state);
 
+    NowuiListRow row = {0};
+    uint32_t rows = 42;
+    assert(nowui_list_index(&frame.installation, sizeof(frame.installation), bytes, sizeof(bytes),
+                            NULL, 0, &row, sizeof(row) - 1, 1, &rows) == NOWUI_SIZE_ERROR);
+    assert(nowui_list_index(&frame.installation, sizeof(frame.installation), bytes, sizeof(bytes),
+                            NULL, 0, &row, sizeof(row), 1, &rows) == NOWUI_UNVERIFIED);
+    assert(rows == 42 && row.reference == 0);
+
     uint32_t anchor, focus;
     assert(nowui_selection(NOWUI_VERSION, bytes, 5, 3, 1, &anchor, &focus) == NOWUI_OK);
     assert(anchor == 5 && focus == 1);
