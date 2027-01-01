@@ -6,6 +6,7 @@ import { checkControlUse, isControl } from "./components.js"
 import type { PageSite } from "./facts.js"
 import { checkNavigations } from "./navigation.js"
 import { collectCountedLoops } from "./iterations.js"
+import { collectTimeArguments, type TimeArgument } from "./time.js"
 import { batches, isArrayCallback, memberName, readOnly, ungroup, wrapped } from "./symbols.js"
 
 // 类型导入参与类型检查，但不会把另一份页面声明注册到当前应用。
@@ -223,6 +224,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const pageSites: PageSite[] = []
   const owners = new Map<ts.Node, PageSite | undefined>()
   const stateCalls: ts.CallExpression[] = []
+  const timeArguments: TimeArgument[] = []
   const setters = new Set<ts.Node>()
   const navigation = new Set<ts.Node>()
   const paths = new Map<string, ts.StringLiteral>()
@@ -230,6 +232,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     // 收齐本文件的分批绑定再核对计数和回调，不为每处调用重查符号。
     const firstState = stateCalls.length
     const bindings = new Map<ts.Node, Binding>()
+    const comparisons = new Map<ts.Expression, Binding>()
     for (const nodes of batches(source)) {
       const uses = nodes.filter(node => (ts.isIdentifier(node) || ts.isStringLiteral(node)) && !ts.isImportSpecifier(node.parent) &&
         !ts.isExportSpecifier(node.parent) && !ts.isTypeNode(node.parent))
@@ -240,6 +243,15 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
           ? await project.checker.getShorthandAssignmentValueSymbol(node.parent) : symbols[index]
         if (!symbol) continue
         if (memberName(node.parent) === node && await isArrayCallback(project, symbol)) iterations.add(node.parent)
+        if (symbol.name === "compare" && (ts.isPropertyAccessExpression(node.parent) ||
+          ts.isElementAccessExpression(node.parent)) && memberName(node.parent) === node) {
+          const target = outer(node.parent)
+          const call = target.parent
+          if (ts.isCallExpression(call) && call.expression === target && call.arguments.length === 1) {
+            comparisons.set(node.parent.expression, symbol)
+            comparisons.set(call.arguments[0]!, symbol)
+          }
+        }
         if (symbol.name === "length" || (symbol.flags & (SymbolFlags.BlockScopedVariable | SymbolFlags.FunctionScopedVariable)))
           bindings.set(node, symbol)
         if (!ts.isIdentifier(node)) continue
@@ -303,6 +315,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
       }
     }
     await collectCountedLoops(project, bindings, iterations)
+    if (comparisons.size) collectTimeArguments(comparisons, bindings, timeArguments)
     collectCallbacks(bindings, callbacks)
     if (firstState < stateCalls.length) collectSetters(stateCalls.slice(firstState), bindings, references, setters)
   }
@@ -316,5 +329,5 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     }
   }
   const { navigations, calls } = await checkNavigations(project, navigation, references, owners, pages)
-  return { pages, pageSites, navigations, calls, setters, iterations, callbacks, renders, lifecycle, stateCalls, owners, translations, escaped, indirect, references }
+  return { pages, pageSites, navigations, calls, setters, iterations, callbacks, renders, lifecycle, stateCalls, timeArguments, owners, translations, escaped, indirect, references }
 }
