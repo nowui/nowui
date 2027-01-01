@@ -235,13 +235,23 @@ function commandEvidence(check: unknown, outcome: string, expected: number | und
   return { resultCheck, resultDelivery } as const
 }
 
+// 对照运行时 Trace 的顶层字段。认证观察不经过普通 API 或回执的证据入口。
+const traceFields = new Set([
+  "buildId", "operationId", "traceId", "outcome", "receiptLookup", "receiptStatus", "declaredError",
+  "verificationStatus", "verificationId", "verificationAllowed", "protectionFailure", "inputCount",
+  "branchIndex", "invalidInputIndex", "inputPaths", "sqlCount", "driverCallCount", "connection",
+  "protectionCheckCount", "groupCount", "resultCheck", "resultCount", "responseBytes", "statements",
+])
+
 /** SQL 次数仅取自运行时记录。命中项按原下标关联，事务终态单独返回。 */
 export function execution(target: ReturnType<typeof operation>, buildId: string,
   trace: Record<string, unknown> | null | undefined, inputPath?: readonly number[],
   hasAccessExceptions = !!target.origin.access) {
   if (trace === undefined) return gap("trace-not-found")
   if (trace === null) return gap("conflicting-trace")
-  if (trace.kind === "explain" || trace.sampleId !== undefined ||
+  const prototype = Object.getPrototypeOf(trace)
+  if (prototype !== null && prototype !== Object.prototype ||
+    Reflect.ownKeys(trace).some(key => typeof key !== "string" || !traceFields.has(key)) ||
     trace.buildId !== buildId || trace.operationId !== target.origin.id) return gap("trace-mismatch")
   const outcome = text(trace.outcome)
   const sqlCount = count(trace.sqlCount)

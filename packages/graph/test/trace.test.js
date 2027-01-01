@@ -791,6 +791,10 @@ test("只读核对仅交付本次明确记录的回执状态，不归为再次�
     verificationId: undefined, verificationAllowed: undefined }
   assert.equal(inspect(rejected).receiptLookup, true)
   assert.ok(!("receiptStatus" in inspect(rejected)))
+  for (const extra of [{ kind: "authentication" }, { decision: "committed" }, { intent: "loginWithPassword" }]) {
+    assert.equal(inspect({ ...read, ...extra }).reason, "trace-mismatch")
+    assert.equal(execution(target, "build", { ...rollback, ...extra }).reason, "trace-mismatch")
+  }
   assert.equal(inspect(trace).reason, "receipt-lookup-unrecorded")
   assert.equal(inspect(lookup).reason, "receipt-status-unverified")
   assert.equal(execution(receipt, "build", read, [0]).reason, "not-a-write")

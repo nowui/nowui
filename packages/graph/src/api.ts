@@ -21,6 +21,7 @@ import { switchSites } from "./switch.js"
 import { migrationEvidence, switchEvidence, type MigrationEvidence, type SwitchEvidence } from "./migration.js"
 import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type FieldSite,
   type OperationOrigin } from "./operation.js"
+import { passwordReader, type BindPasswordAttempt, type PasswordScope } from "./password-attempt.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
 import { checkProjectionEnd, checkSensitiveSites } from "./sensitive.js"
 import { systemWrites, type SystemWrite } from "./system-fields.js"
@@ -592,6 +593,12 @@ export class ApiGraph {
       if (!this.#candidate) throw new Error("关联消费源码需要同版候选核对记录")
       this.#consumer = consumerIndex(consumer, this.#buildId, this.#candidate, this.#operations, this.#views)
     }
+  }
+
+  /** 仅供独立获准的认证宿主使用。普通查询、回执和工具没有尝试核对资格。 */
+  bindPasswordAttempt(scope: PasswordScope, bind: BindPasswordAttempt) {
+    return passwordReader(scope, this.#assembly.context.application.id, this.#buildId,
+      this.#authentication.get(scope.operationId), bind)
   }
 
   /** 受信宿主核对原件与可选的安装材料，仅用于逐项反查，不能用于调用或工具授权。 */

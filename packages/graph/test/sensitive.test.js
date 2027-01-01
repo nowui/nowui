@@ -554,3 +554,94 @@ test("回执只按根声明独立定位，不凭承诺确认实际提交", () =>
   op.action.recovery = null
   assert.throws(() => new ApiGraph(data), /回执/)
 })
+
+test("口令核对只接受本次宿主绑定，单独确认持久裁决，送达和接管各自取证", () => {
+  const data = authPlan("loginWithPassword")
+  const graph = new ApiGraph(data)
+  const scope = { applicationId: data.assembly.application.id, operationId: data.operations[0].id,
+    buildId: data.buildId, domain: "test", environment: "isolated" }
+  let approved = true
+  let facts = { admission: "accepted", decision: "committed" }
+  let confirmed = false
+  const bind = ticket => ({
+    ticket, signal: new AbortController().signal, current: () => approved,
+    observe: current => ({ ticket: current, ...facts }),
+    confirmDecision: proof => confirmed ? proof : undefined,
+  })
+  const read = graph.bindPasswordAttempt(scope, bind)
+  const unknown = { admission: "accepted", decision: "unknown", delivery: "unknown", inspection: "unknown",
+    adoption: "unknown", takeover: "unknown", renewal: "unknown", logout: "unknown" }
+  assert.deepEqual(read(), unknown)
+  facts.decision = "pending"
+  assert.deepEqual(read(), { ...unknown, decision: "pending" })
+  facts = { admission: "accepted", decision: "committed", delivery: "stale", inspection: "checked", adoption: "granted" }
+  confirmed = true
+  assert.deepEqual(read(), { ...unknown, ...facts })
+  facts.takeover = "failed"
+  assert.deepEqual(read(), { ...unknown, ...facts })
+  facts = { admission: "accepted", decision: "committed", delivery: "received", adoption: "granted",
+    takeover: "confirmed", renewal: "renewed", logout: "revoked" }
+  assert.deepEqual(graph.bindPasswordAttempt(scope, bind)(), { ...unknown, ...facts })
+  approved = false
+  assert.equal(read(), undefined)
+  approved = true
+  assert.equal(read(), undefined)
+  facts = { admission: "denied" }
+  assert.deepEqual(graph.bindPasswordAttempt(scope, bind)(), { ...unknown, admission: "denied" })
+  facts = { admission: "accepted", decision: "rejected" }
+  assert.deepEqual(graph.bindPasswordAttempt(scope, bind)(), { ...unknown, decision: "rejected" })
+  const reject = graph.bindPasswordAttempt(scope, bind)
+  assert.equal(reject().decision, "rejected")
+  facts.decision = "committed"
+  assert.equal(reject(), undefined)
+  assert.equal(reject(), undefined)
+})
+
+test("口令观察拒绝其他意图、过期票据、混入的回执和原文，读取期间撤销立即生效", () => {
+  const data = authPlan("loginWithPassword")
+  const graph = new ApiGraph(data)
+  const scope = { applicationId: data.assembly.application.id, operationId: data.operations[0].id,
+    buildId: data.buildId, domain: "test", environment: "isolated" }
+  const controller = new AbortController()
+  const bind = ticket => ({ ticket, signal: controller.signal, current: () => true, observe: ticket => ({ ticket }) })
+  const trusted = ticket => ticket.domain === scope.domain && ticket.environment === scope.environment &&
+    ticket.intent === "loginWithPassword" ? bind(ticket) : undefined
+  for (const key of Object.keys(scope)) {
+    assert.equal(graph.bindPasswordAttempt({ ...scope, [key]: "different" }, trusted), undefined)
+  }
+  const unconfirmed = graph.bindPasswordAttempt(scope, t => ({ ...bind(t),
+    observe: ticket => ({ ticket, decision: "committed", delivery: "received" }),
+    confirmDecision: proof => ({ ...proof }),
+  }))
+  assert.equal(unconfirmed().decision, "unknown")
+  assert.equal(unconfirmed().delivery, "received")
+  for (const key of Object.keys(scope)) {
+    assert.equal(graph.bindPasswordAttempt({ ...scope, [key]: "" }, bind), undefined)
+  }
+  for (const kind of ["loginWithSms", "sendLoginCode"]) {
+    const p = authPlan(kind)
+    assert.equal(new ApiGraph(p).bindPasswordAttempt({ ...scope, applicationId: p.assembly.application.id,
+      operationId: p.operations[0].id, buildId: p.buildId }, bind), undefined)
+  }
+  assert.equal(graph.bindPasswordAttempt(scope, ticket => bind({ ...ticket })), undefined)
+  const host = bind(null)
+  const reuse = ticket => { host.ticket = ticket; return host }
+  const first = graph.bindPasswordAttempt(scope, reuse)
+  assert.equal(typeof first, "function")
+  assert.equal(graph.bindPasswordAttempt(scope, reuse), undefined)
+  assert.equal(first(), undefined)
+  let earlier
+  const replay = graph.bindPasswordAttempt(scope, t => ({ ...bind(t), observe: ticket => earlier ??= { ticket } }))
+  assert.equal(replay().decision, "unknown")
+  assert.equal(replay(), undefined)
+  for (const extra of [{ receiptLookup: true }, { receiptStatus: "committed" }, { attemptId: "extra" },
+    { input: "extra" }, { decision: "invalid" }, { decision: "rejected", takeover: "confirmed" }]) {
+    const read = graph.bindPasswordAttempt(scope, t => ({ ...bind(t), observe: ticket => ({ ticket, ...extra }) }))
+    assert.equal(read(), undefined)
+  }
+  const revoked = graph.bindPasswordAttempt(scope, t => ({ ...bind(t),
+    observe: ticket => ({ ticket, decision: "committed" }),
+    confirmDecision: proof => { controller.abort(); return proof },
+  }))
+  assert.equal(revoked(), undefined)
+})
