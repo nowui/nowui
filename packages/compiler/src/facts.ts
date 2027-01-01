@@ -111,7 +111,36 @@ export interface ComponentSite {
   }[]
 }
 
+interface NamedSite {
+  readonly name: string
+  readonly span: SourceSpan
+}
+
+export interface LocalizationFacts {
+  // 在 client.revision 下按相对路径排序，对 [路径, 文件文本] 的 JSON 字节依次计算 SHA-256。
+  readonly digest: string
+  readonly manifest: SourceSpan
+  readonly locales: readonly NamedSite[]
+  readonly fallback: readonly NamedSite[]
+  readonly messages: readonly {
+    readonly name: string
+    readonly declaration: SourceSpan
+    readonly translations: readonly {
+      readonly locale: string
+      readonly span: SourceSpan
+      readonly branches: readonly NamedSite[]
+    }[]
+  }[]
+  readonly calls: readonly (NamedSite & {
+    readonly calleeSpan: SourceSpan
+    readonly keySpan: SourceSpan
+    readonly argumentSpan?: SourceSpan
+    readonly countSpan?: SourceSpan
+  })[]
+}
+
 export interface ClientFacts {
+  readonly localization?: LocalizationFacts
   readonly components: readonly ComponentSite[]
   readonly revision: string
   readonly target: "web" | "app"

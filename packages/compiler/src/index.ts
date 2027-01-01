@@ -1,5 +1,5 @@
 export type {
-  ClientFacts, ComponentProperty, ComponentSite, ComponentSpread,
+  ClientFacts, ComponentProperty, ComponentSite, ComponentSpread, LocalizationFacts,
   ConsumerCall, ConsumerFacts, Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan,
 } from "./facts.js"
 export { Compiler, type Analysis, type AnalysisInput, type CompilerOptions } from "./compiler.js"
