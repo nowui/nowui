@@ -36,7 +36,7 @@ pub struct Installation<'a> {
     pub sdk_abi: &'a str,
     pub theme: &'a str,
     pub host: &'a Host,
-    /// 独立受信安装来源。无此来源时即使具备指令能力，也不能打开图片。
+    /// 独立受信安装来源。无此来源时即使具备指令能力，也不能打开图片或图标。
     pub images: Option<&'a dyn image::Images>,
 }
 
@@ -197,7 +197,7 @@ pub fn admit<'a>(
         return Err(error(Reason::Capability));
     }
     let image_pin = match view {
-        Some(View::Image(image)) => Some(image.check(current, None)?),
+        Some(view) => Some(view.check_image(current, None)?),
         None if !stats.required.image && !stats.required.icon => None,
         _ => return Err(error(Reason::Installation)),
     };
@@ -257,9 +257,9 @@ impl Admitted<'_> {
             .collect::<Vec<_>>();
         let (_, view) = codec::inspect(current.host, self.manifest.target, &blocks, Some(index))?;
         let view = view.ok_or_else(|| error(Reason::Instruction))?;
-        if let View::Image(image) = &view {
+        if matches!(view, View::Image(_) | View::Icon(_)) {
             let pin = self.image_pin.ok_or_else(|| error(Reason::Installation))?;
-            image.check(current, Some(pin))?;
+            view.check_image(current, Some(pin))?;
         }
         Ok(view)
     }

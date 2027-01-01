@@ -1,5 +1,5 @@
 use super::*;
-use crate::native::image::{Approval, Budget, Decode, Images, Pin, Slot};
+use crate::native::image::{Approval, Budget, Decode, Images, Pin, Slot, Usage};
 use crate::native::update::{
     Authority, Check, Error, Fault, Phase, Refusal, Release, Scope, Signal, State,
 };
@@ -27,7 +27,22 @@ impl Package {
     fn new(n: u64) -> Self {
         let host = setup();
         let bytes = encode_image(image()).unwrap();
-        let mut m: Manifest = serde_json::from_slice(&manifest(&host, &bytes)).unwrap();
+        Self::from_page(n, host, bytes)
+    }
+    fn icon(n: u64) -> Self {
+        Self::from_page(
+            n,
+            icon::icon_host(),
+            icon::encode_icon(icon::icon()).unwrap(),
+        )
+    }
+    fn from_page(n: u64, host: Host, bytes: Vec<u8>) -> Self {
+        let entry = if host.capabilities.icon {
+            icon::entry(&bytes)
+        } else {
+            block(&bytes)
+        };
+        let mut m: Manifest = serde_json::from_slice(&manifest_for(&host, entry)).unwrap();
         m.pages[0].route = format!("/{n}");
         let raw = m.encode().unwrap();
         let release = Release {
@@ -79,7 +94,11 @@ impl Images for Package {
                 archive_sha256: [1; 32],
                 approval: self.permission.get(),
             },
-            image: image(),
+            usage: if self.host.capabilities.icon {
+                Usage::MonochromeBoundary(icon::icon())
+            } else {
+                Usage::Image(image())
+            },
             decode: Decode {
                 pixel_width: 4,
                 pixel_height: 5,
@@ -116,16 +135,23 @@ impl Images for Package {
 #[test]
 fn full_permission_and_separate_budgets_precede_reads() {
     let p = Package::new(1);
+    fn picture<'a, 'b>(a: &'b mut Approval<'a>) -> &'b mut Image<&'a str> {
+        let Usage::Image(i) = &mut a.usage else {
+            panic!()
+        };
+        i
+    }
     let changes: &[fn(&mut Approval<'_>)] = &[
+        |a| a.usage = Usage::MonochromeBoundary(icon::icon()),
         |a| a.target = Target::Android,
         |a| a.installation = id(2),
         |a| a.build_id = "",
         |a| a.manifest_sha256[0] ^= 1,
         |a| a.pin.archive_sha256[0] ^= 1,
-        |a| a.image.source.name = "b",
-        |a| a.image.fallback.as_mut().unwrap().directional = false,
-        |a| a.image.height.value += 1,
-        |a| a.image.access = ImageAccess::Decorative { reference: 8 },
+        |a| picture(a).source.name = "b",
+        |a| picture(a).fallback.as_mut().unwrap().directional = false,
+        |a| picture(a).height.value += 1,
+        |a| picture(a).access = ImageAccess::Decorative { reference: 8 },
         |a| a.budget.original_bytes -= 1,
         |a| a.budget.source_pixels -= 1,
         |a| a.budget.decoded_bytes -= 1,
@@ -148,6 +174,58 @@ fn full_permission_and_separate_budgets_precede_reads() {
     ));
     p.permission.set(id(2));
     assert!(plan.open(&p.installation(), 1).is_err());
+    assert_eq!(p.reads.get(), 4);
+}
+
+#[test]
+fn icon_requires_its_own_mask_permission_and_one_exact_original() {
+    let p = Package::icon(1);
+    let changes: &[fn(&mut Approval<'_>)] = &[
+        |a| {
+            let mut ordinary = image();
+            ordinary.source = icon::icon().source;
+            a.usage = Usage::Image(ordinary);
+        },
+        |a| {
+            let Usage::MonochromeBoundary(i) = &mut a.usage else {
+                panic!()
+            };
+            i.source.directional = false;
+        },
+        |a| {
+            let Usage::MonochromeBoundary(i) = &mut a.usage else {
+                panic!()
+            };
+            i.access = ImageAccess::Decorative { reference: 5 };
+        },
+        |a| a.budget.source_pixels = 5,
+        |a| a.budget.original_bytes = 0,
+        |a| a.budget.peak_bytes -= 1,
+        |a| a.pin.archive_sha256[0] ^= 1,
+        |a| a.manifest_sha256[0] ^= 1,
+    ];
+    for change in changes {
+        p.change.set(*change);
+        assert!(p.load().is_err());
+    }
+    assert_eq!(p.reads.get(), 0);
+    p.change.set(|a| {
+        a.budget.original_bytes = 1;
+        a.budget.source_pixels = 6;
+    });
+    let admitted = p.load().unwrap();
+    let Ok(View::Icon(i)) = admitted.open(&p.installation(), 1) else {
+        panic!()
+    };
+    assert_eq!(*i, icon::icon());
+    assert_eq!(p.reads.get(), 2);
+    p.permission.set(id(2));
+    assert!(admitted.open(&p.installation(), 1).is_err());
+    assert_eq!(p.reads.get(), 2);
+    let fresh = p.load().unwrap();
+    p.revoke.set(Some(Slot::Source));
+    let failure = fresh.open(&p.installation(), 1).err().unwrap();
+    assert_eq!(Refusal::from(failure), Refusal::Unknown);
     assert_eq!(p.reads.get(), 4);
 }
 
@@ -206,8 +284,23 @@ fn healthy(mut s: State, a: &Store) -> State {
 
 #[test]
 fn stored_approval_survives_reopen_and_unknown_stops_recovery() {
+    check_lifecycle(
+        [Package::new(1), Package::new(2), Package::new(3)],
+        Slot::Fallback,
+    );
+}
+
+#[test]
+fn icon_pin_and_original_are_rechecked_across_switches() {
+    check_lifecycle(
+        [Package::icon(1), Package::icon(2), Package::icon(3)],
+        Slot::Source,
+    );
+}
+
+fn check_lifecycle(releases: [Package; 3], missing: Slot) {
     let a = Store {
-        releases: [Package::new(1), Package::new(2), Package::new(3)],
+        releases,
         revoke_ready: Cell::new(false),
         revoke_recovery: Cell::new(false),
     };
@@ -225,7 +318,7 @@ fn stored_approval_survives_reopen_and_unknown_stops_recovery() {
     second.permission.set(first.permission.get());
     assert!(accepted.stage(second.release, &a).is_err());
     second.permission.set(id(2));
-    second.fail.set(Some(Slot::Fallback));
+    second.fail.set(Some(missing));
     assert!(accepted.stage(second.release, &a).is_err());
     second.fail.set(None);
     let stage = accepted.stage(second.release, &a).unwrap();
