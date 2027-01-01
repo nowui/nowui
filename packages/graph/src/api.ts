@@ -723,7 +723,7 @@ export class ApiGraph {
   }
 
   /** 仅由受信宿主绑定。工具只接收本次读取函数，不能自行提供授权或取得工程索引。 */
-  bindVisibleOperation(name: string, purpose: ViewPurpose, authorize: AuthorizeView) {
+  bindVisibleOperation<P extends ViewPurpose>(name: string, purpose: P, authorize: AuthorizeView) {
     return bindView(this.#views.get(name), this.#candidate, this.#buildId, purpose, authorize)
   }
 
