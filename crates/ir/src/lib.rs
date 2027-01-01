@@ -35,7 +35,8 @@ pub use grouped::{
 };
 pub use protection::{
     Access, Authentication, AuthenticationField, AuthenticationIntent, AuthenticationSite,
-    DirectPage, Mask, Masked, ProtectedColumn, ProtectedInput, ProtectedPair, Sensitive,
+    DirectPage, Mask, Masked, ProtectedColumn, ProtectedInput, ProtectedPair, RelatedPage,
+    Sensitive,
 };
 pub use relation::Relation;
 use serde::{Deserialize, Serialize};

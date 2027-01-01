@@ -21,10 +21,12 @@ impl ApiPlan {
     /// 从已重读的计划取出与认证集合一同选用的唯一普通直接分页根。
     /// 沿用保护校验对选用、来源、严格等值、直接投影及主键排序的检查。
     pub fn authentication_page(&self) -> Result<DirectPage<'_>, Error<'_>> {
-        let group = self.checked_page_group()?.ok_or((
-            &self.assembly.application.span,
-            "需要与认证集合一同选用的独立普通分页集合",
-        ))?;
+        let Some(super::PageGroup::Direct(group)) = self.checked_page_group()? else {
+            return Err((
+                &self.assembly.application.span,
+                "需要与认证集合一同选用的独立普通直接分页集合",
+            ));
+        };
         let [member] = group.members.as_slice() else {
             return Err((&group.span, "只支持一个普通分页根"));
         };
@@ -51,16 +53,7 @@ impl ApiPlan {
             return Err((&operation.execute, "分页模型、终点或字段数量不符"));
         }
 
-        let mut ids = HashSet::new();
-        let mut fields = HashMap::new();
-        for field in &model.fields {
-            if field.id.is_empty()
-                || !ids.insert(&field.id)
-                || fields.insert(&field.name, field).is_some()
-            {
-                return Err((&field.span, "分页原列身份或名称不明确"));
-            }
-        }
+        let fields = fields(model, &mut HashSet::new())?;
         let resolve = |source: &FieldRef| fields.get(&source.field).copied();
         let mut outputs = HashSet::new();
         let mut read = Vec::new();
@@ -101,4 +94,20 @@ impl ApiPlan {
             order,
         })
     }
+}
+
+pub(super) fn fields<'a>(
+    model: &'a Model,
+    ids: &mut HashSet<&'a String>,
+) -> Result<HashMap<&'a String, &'a Field>, Error<'a>> {
+    let mut fields = HashMap::new();
+    for field in &model.fields {
+        if field.id.is_empty()
+            || !ids.insert(&field.id)
+            || fields.insert(&field.name, field).is_some()
+        {
+            return Err((&field.span, "分页原列身份或名称不明确"));
+        }
+    }
+    Ok(fields)
 }

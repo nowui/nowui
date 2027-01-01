@@ -2,11 +2,13 @@
 mod authentication;
 mod page;
 mod pair;
+mod related;
 pub use authentication::{
     Access, Authentication, AuthenticationField, AuthenticationIntent, AuthenticationSite,
 };
 pub use page::DirectPage;
 pub use pair::{ProtectedColumn, ProtectedPair};
+pub use related::RelatedPage;
 
 use super::service_lock::source as module_source;
 use super::{
@@ -216,19 +218,7 @@ fn fits_access(span: &SourceSpan, name: &str) -> bool {
     span.end.saturating_sub(span.start) as usize >= 2 + name.encode_utf16().count()
 }
 
-fn check_filters<'a>(
-    op: &'a Operation,
-    query: &'a Query,
-    model: &Model,
-    module: &Package,
-    sites: &mut Vec<Site<'a>>,
-) -> Result<(), Error<'a>> {
-    if !query.exists.is_empty() || query.filters.is_empty() {
-        return Err((
-            &op.execute,
-            "受保护分页须有本表精确筛选，不支持关联存在条件",
-        ));
-    }
+fn check_filter_sites<'a>(op: &'a Operation, query: &'a Query) -> Result<(), Error<'a>> {
     if let Some(span) = query.invalid_filter_span(&op.span) {
         return Err((span, "受保护筛选的调用、参数和原列位置不符"));
     }
@@ -243,11 +233,30 @@ fn check_filters<'a>(
             .as_ref()
             .map_or(&filter.input_span, |a| &a.source_span);
         if filter.span.end.saturating_sub(filter.span.start) < method.len() as u32
-            || !fits_access(&filter.field.span, &filter.field.field)
+            || (filter.field.via.is_none() && !fits_access(&filter.field.span, &filter.field.field))
             || !fits_access(source, &filter.input)
         {
             return Err((&filter.span, "实际筛选位置不足以容纳方法、原列或请求属性"));
         }
+    }
+    Ok(())
+}
+
+fn check_filters<'a>(
+    op: &'a Operation,
+    query: &'a Query,
+    model: &Model,
+    module: &Package,
+    sites: &mut Vec<Site<'a>>,
+) -> Result<(), Error<'a>> {
+    if !query.exists.is_empty() || query.filters.is_empty() {
+        return Err((
+            &op.execute,
+            "受保护分页须有本表精确筛选，不支持关联存在条件",
+        ));
+    }
+    check_filter_sites(op, query)?;
+    for filter in &query.filters {
         if filter.field.model != model.name
             || filter.field.via.is_some()
             || filter.operator != Operator::Equal
@@ -409,6 +418,11 @@ fn model_site(model: &Model) -> Result<Site<'_>, Error<'_>> {
     })
 }
 
+enum PageGroup<'a> {
+    Direct(&'a crate::OperationGroup),
+    Related(RelatedPage<'a>),
+}
+
 impl ApiPlan {
     /// 受保护装配目前只用于静态核对，不能进入普通执行、候选或迁移。
     pub fn requires_protection(&self) -> bool {
@@ -426,7 +440,7 @@ impl ApiPlan {
     }
 
     // 同一次核对保留与认证集合共存的普通分页集合，不能从任一分页操作反推。
-    fn checked_page_group(&self) -> Result<Option<&crate::OperationGroup>, Error<'_>> {
+    fn checked_page_group(&self) -> Result<Option<PageGroup<'_>>, Error<'_>> {
         if !self.requires_protection() {
             // 即使两个标记都被删去，调用内部的列也不能充当直接投影末端。
             for op in &self.operations {
@@ -466,6 +480,7 @@ impl ApiPlan {
         } else {
             None
         };
+        let mut selected = pages.map(PageGroup::Direct);
         let mut sites = Vec::new();
         for model in &self.models {
             let module = self
@@ -517,6 +532,18 @@ impl ApiPlan {
                 }
                 Action::Query(q) => {
                     let model = resolve(&q.model)?;
+                    if let Some(group) = pages
+                        && let Some(link) = q.projection.iter().find(|p| p.field.via.is_some())
+                    {
+                        if group.members.len() != 1 {
+                            return Err((&group.span, "关联分页集合仅支持一个根操作"));
+                        }
+                        selected = Some(PageGroup::Related(related::resolve(
+                            self, op, q, model, link,
+                        )?));
+                        sites.push(response_site(module, &q.projection, &op.span)?);
+                        continue;
+                    }
                     check_filters(op, q, model, module, &mut sites)?;
                     if pages.is_none() && q.protected_inputs.is_empty() {
                         return Err((&op.execute, "受保护分页须声明受保护原列的精确筛选"));
@@ -545,6 +572,6 @@ impl ApiPlan {
             sites.push(response_site(module, projection, &op.span)?);
         }
         check_sites(sites)?;
-        Ok(pages)
+        Ok(selected)
     }
 }
