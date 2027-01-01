@@ -420,6 +420,38 @@ test("跨版核对仅沿已批准方向读取原登记，等待后重核两端�
   assert.deepEqual(events, ["digest", "register", "submit"])
 })
 
+test("跨版核对在任一安装复核点撤销原票，之后不得读原键或交付", async () => {
+  const { reader, send } = fixture()
+  await send(input)
+  const next = Object.freeze({ ...context, buildId: "next", candidateId: "next" })
+  async function run(revokeAt) {
+    const prior = new AbortController(), signal = new AbortController().signal
+    let calls = 0, readAfterAbort = false
+    const check = archivedReceiptCheck(installed, { ...installed, context: next }, {
+      ...reader, context: next, generation: "current", signal,
+      current() {
+        if (++calls === revokeAt) prior.abort()
+        return true
+      },
+      approveArchive: pair => pair,
+      authorizeCheck: (_, ticket) => ({
+        ticket, signal: ticket.context === context ? prior.signal : signal, current: () => true
+      }),
+      lookupArchived(pair, current, original, record) {
+        readAfterAbort = prior.signal.aborted
+        return reader.lookup(original, record)
+      }
+    })
+    const outcome = await check()
+    assert.equal(readAfterAbort, false)
+    assert.equal(outcome, revokeAt ? "denied" : "committed")
+    return calls
+  }
+  // 按正常路径实际经过的检查点重放，不把宿主回调次数写入合同。
+  const count = await run()
+  for (let at = 1; at <= count; at++) await run(at)
+})
+
 test("同构建、异端、合同或服务历史不连续及借用更新资格的创建不得装入跨版核对", () => {
   const next = Object.freeze({ ...context, buildId: "next", candidateId: "second" })
   const current = { ...installed, context: next }
