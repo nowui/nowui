@@ -4,8 +4,8 @@ import { check, location } from "./api/source.js"
 import { children, imported, inlineAction } from "./lower-navigation.js"
 import type { StateSite } from "./facts.js"
 
-// 只承接同一页面实例的一个字符串状态。读写均按当前 Project 的声明核对。
-export function stateBinding(root: ts.JsxElement, prefix: readonly ts.Statement[], state: StateSite) {
+// 只承接同一页面实例的一个状态，初值由各自的展示形状核对。
+export function stateBindings(root: ts.JsxElement, prefix: readonly ts.Statement[], state: StateSite) {
   const [first, more] = prefix
   check(first && ts.isVariableStatement(first) && first.declarationList.flags & ts.NodeFlags.Const,
     first ?? root, "需要单个 const 状态绑定")
@@ -24,8 +24,14 @@ export function stateBinding(root: ts.JsxElement, prefix: readonly ts.Statement[
     setter && ts.isBindingElement(setter) && setter.name && ts.isIdentifier(setter.name),
     decl.name, "需要状态值和更新函数两个绑定")
   const initial = call.arguments[0]
-  check(initial && ts.isStringLiteral(initial) && initial.text.isWellFormed(), initial ?? call, "状态初值仅支持字符串字面量")
   return { value: value.name, setter: setter.name, initial, call, id: call.expression }
+}
+
+export function stateBinding(root: ts.JsxElement, prefix: readonly ts.Statement[], state: StateSite) {
+  const binding = stateBindings(root, prefix, state)
+  const { initial, call } = binding
+  check(initial && ts.isStringLiteral(initial) && initial.text.isWellFormed(), initial ?? call, "状态初值仅支持字符串字面量")
+  return { ...binding, initial }
 }
 
 export async function lowerState(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
