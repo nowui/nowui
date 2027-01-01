@@ -101,6 +101,9 @@ impl ApiPlan {
         }
         for op in &self.operations {
             reserved.insert(&op.id);
+            if let Action::CollectionSave(save) = &op.action {
+                reserved.insert(&save.lock.id);
+            }
             if let Action::Delete(delete) = &op.action
                 && let Some(lock) = &delete.lock
             {
