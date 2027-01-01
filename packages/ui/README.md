@@ -51,14 +51,14 @@ const folders = [
 ]
 return {
   render: () => <Page>
-    <Tree items={folders} rowKey="id" childrenKey="parts">
+    <Tree items={folders} rowKey="id" childrenKey="parts" accessibilityLabel="目录">
       {folder => <Text>{folder.title}</Text>}
     </Tree>
   </Page>
 }
 ```
 
-当前编写检查支持直接声明的固定数组。每一层都要给出子数组。`[]` 表示本次输入明确给出零个子项。分支尚未加载时，不能用空数组推断原记录已删除。
+`accessibilityLabel` 命名整棵树，`folder.title` 是当前项的文字。当前编写检查支持直接声明的固定数组。每一层都要给出子数组。`[]` 表示本次输入明确给出零个子项。分支尚未加载时，不能用空数组推断原记录已删除。
 
 ### 首次展示时如何接管查询
 
