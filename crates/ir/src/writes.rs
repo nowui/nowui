@@ -227,7 +227,68 @@ pub struct DeleteLock {
     pub locked_span: SourceSpan,
 }
 
+/// 已选根操作内可能执行的一处写入。保留原声明，便于核对实际列、分支和锁。
+#[derive(Clone, Copy, Debug)]
+pub enum ModelWrite<'a> {
+    CreateParent(&'a Insert),
+    CreateChild(&'a Insert),
+    Update(&'a Command),
+    Variant(&'a VariantBranch),
+    Delete(&'a Delete),
+}
+
+impl ModelWrite<'_> {
+    fn model_name(&self) -> &str {
+        match self {
+            Self::CreateParent(insert) | Self::CreateChild(insert) => &insert.model,
+            Self::Update(update) => &update.model,
+            Self::Variant(branch) => &branch.command.model,
+            Self::Delete(delete) => &delete.model,
+        }
+    }
+}
+
 impl ApiPlan {
+    /// 按装配顺序枚举潜在写入。互斥分支分别列出，不能由此推断本次执行了哪一支。
+    fn writes(&self) -> impl Iterator<Item = (&Operation, ModelWrite<'_>)> {
+        self.operations.iter().flat_map(|op| {
+            let sites = match &op.action {
+                Action::Create(create) => [
+                    Some(ModelWrite::CreateParent(&create.parent)),
+                    Some(ModelWrite::CreateChild(&create.child)),
+                ],
+                Action::Command(update) => [Some(ModelWrite::Update(update)), None],
+                Action::VariantCommand(variant) => variant
+                    .branches
+                    .each_ref()
+                    .map(|branch| Some(ModelWrite::Variant(branch))),
+                Action::Delete(delete) => [Some(ModelWrite::Delete(delete)), None],
+                Action::Query(_)
+                | Action::BoundedQuery(_)
+                | Action::AggregateQuery(_)
+                | Action::TotalQuery(_)
+                | Action::GroupedQuery(_) => [None, None],
+            };
+            sites.into_iter().flatten().map(move |site| (op, site))
+        })
+    }
+
+    /// 在已校验的计划中按提供方和模型永久身份查找写入口，无需先声明锁。
+    /// 未找到模型返回 None。空迭代只表示本次装配没有选中该模型的写入口。
+    pub fn model_writes(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Option<impl Iterator<Item = (&Operation, ModelWrite<'_>)>> {
+        let model = self
+            .models
+            .iter()
+            .find(|m| m.module_id == provider_id && m.id == model_id)?;
+        Some(self.writes().filter(move |(op, site)| {
+            op.provider_id() == model.module_id && site.model_name() == model.name
+        }))
+    }
+
     /// 仅核对本次选中的写入口。先收齐保护范围，再按选用顺序返回冲突入口及带锁删除。
     pub fn delete_lock_conflict(&self) -> Option<(&Operation, &Operation)> {
         let mut protected = HashMap::new();
@@ -236,40 +297,26 @@ impl ApiPlan {
                 && let Some(lock) = delete.lock.as_deref()
             {
                 protected
-                    .entry((op.provider_id(), &delete.model))
+                    .entry((op.provider_id(), delete.model.as_str()))
                     .or_insert((op, lock));
             }
         }
         if protected.is_empty() {
             return None;
         }
-        for op in &self.operations {
-            let provider = op.provider_id();
-            let lookup = |model: &String| protected.get(&(provider, model)).copied();
-            let conflict = match &op.action {
-                Action::Delete(delete) => lookup(&delete.model).filter(|(_, expected)| {
-                    delete.lock.as_deref().is_none_or(|lock| {
-                        lock.id != expected.id
-                            || lock.foreign_key.field != expected.foreign_key.field
-                    })
-                }),
-                Action::Command(update) => lookup(&update.model),
-                Action::Create(create) => {
-                    lookup(&create.parent.model).or_else(|| lookup(&create.child.model))
-                }
-                Action::VariantCommand(variant) => variant
-                    .branches
-                    .iter()
-                    .find_map(|branch| lookup(&branch.command.model)),
-                Action::Query(_)
-                | Action::BoundedQuery(_)
-                | Action::AggregateQuery(_)
-                | Action::TotalQuery(_)
-                | Action::GroupedQuery(_) => None,
+        for (op, site) in self.writes() {
+            let Some(&(owner, expected)) = protected.get(&(op.provider_id(), site.model_name()))
+            else {
+                continue;
             };
-            if let Some((owner, _)) = conflict {
-                return Some((op, owner));
+            if let ModelWrite::Delete(delete) = site
+                && let Some(lock) = &delete.lock
+                && lock.id == expected.id
+                && lock.foreign_key.field == expected.foreign_key.field
+            {
+                continue;
             }
+            return Some((op, owner));
         }
         None
     }
