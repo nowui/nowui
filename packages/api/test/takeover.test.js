@@ -191,3 +191,66 @@ test("原尝试查证后独立核对权失效，已提交也不能继续接管",
   await assert.rejects(work, { code: "EXECUTION_FAILED", outcome: "committed" })
   assert.deepEqual(s.checked, s.attempts)
 })
+
+function restart() {
+  const root = Object.freeze({ operationId: "root", intent: "loginWithSms" })
+  const record = Object.freeze({ ...context, ...root, ...action, attemptId: locator })
+  const calls = authenticationCalls(context, () => { throw new Error() })
+  const generation = new AbortController()
+  let lookups = 0
+  const host = {
+    context, root, action,
+    current: () => true, hasProof: () => true,
+    authorizeCheck: (_, ticket) => ({ ticket, signal: generation.signal, current: () => true }),
+    async lookup(ticket, attempt) {
+      lookups++
+      assert.equal(ticket.operationId, root.operationId)
+      return reply(attempt)
+    },
+    verified: (attempt, result) => result.attempt === attempt,
+    applies: attempt => attempt === record
+  }
+  return {
+    check: (overrides, attempt = record) => calls.check({ ...host, ...overrides }, attempt),
+    record, lookups: () => lookups, generation
+  }
+}
+
+test("重启核对只接受原登记、原证明与本次核对资格", async () => {
+  const { check, record, lookups } = restart()
+  assert.equal(await check({ hasProof: () => false }), "reauthenticate")
+  assert.equal(await check({ current: () => false }), "stale")
+  assert.equal(await check({ context: { ...context } }), "denied")
+  assert.equal(await check({ authorizeCheck: (_, ticket) => ({
+    ticket: { ...ticket }, signal: new AbortController().signal, current: () => true
+  }) }), "denied")
+  for (const name of Object.keys(record)) {
+    assert.equal(await check({}, Object.freeze({ ...record, [name]: "other" })), "denied")
+  }
+  assert.equal(await check({}, Object.freeze({ ...record, extra: true })), "denied")
+  assert.equal(lookups(), 0)
+})
+
+test("重启核对分别保留受理、拒绝、已提交与本机已生效的事实", async () => {
+  const { check, record } = restart()
+  for (const state of ["accepted", "rejected", "unknown"]) {
+    assert.equal(await check({ lookup: async () => ({ attempt: record, state }) }), state)
+  }
+  assert.equal(await check({ lookup: async () => reply({ ...record }) }), "unknown")
+  assert.equal(await check({ verified: () => false }), "unknown")
+  assert.equal(await check({ applies: () => false }), "committed")
+  assert.equal(await check({ applies: () => { throw new Error() } }), "committed")
+  assert.equal(await check({}), "adopted")
+})
+
+test("重启核对等待时撤权或接管确认期间失去原证明，均不交付成功", async () => {
+  const { check, generation } = restart()
+  const pending = check({ lookup: () => new Promise(() => {}) })
+  generation.abort()
+  assert.equal(await pending, "denied")
+  let proof = true
+  const next = restart()
+  assert.equal(await next.check({
+    hasProof: () => proof, applies: () => { proof = false; return true }
+  }), "reauthenticate")
+})
