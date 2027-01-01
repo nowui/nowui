@@ -1129,6 +1129,71 @@ test("Web 表格按展示列回查每行原字段和键，字段书写顺序不�
   assert.deepEqual(from(columnsSpan).map(b => b.column), columns)
 })
 
+test("Web 树按子数组和直接父键反查，常量转交改绑只撤下该树", () => {
+  const facts = clientFacts(), { client, revision } = facts
+  const file = client.entry.file
+  const at = (start, end) => ({ file, start, end })
+  function field(name, start) {
+    const span = at(start, start + 1)
+    facts.declarations.push({ id: String(start), name, span })
+    return span
+  }
+  function node(start, end, parent) {
+    return { span: at(start, end), keyFieldSpan: field("k", start + 1), keySpan: at(start + 3, start + 6),
+      childrenFieldSpan: field("c", start + 7), childrenSpan: at(start + 9, end - 1),
+      ...(parent && { parentKeySpan: parent.keySpan }) }
+  }
+  const a = node(175, 204), b = node(205, 234)
+  const nodes = [a, node(185, 197, a), b, node(215, 227, b)]
+  const span = at(250, 350), itemsSpan = at(263, 264), keySpan = at(273, 276), childrenKeySpan = at(289, 292)
+  const tree = { span, itemsSpan, sourceSpan: field("s", 170), arraySpan: at(174, 235),
+    aliases: [{ declaration: field("a", 240), initializer: at(242, 243) }],
+    rowKey: "k", keySpan, declarations: [a.keyFieldSpan, b.keyFieldSpan],
+    childrenKey: "c", childrenKeySpan, callbackSpan: at(320, 340), rowSpan: field("r", 320) }
+  client.trees = [{ ...tree, nodes }]
+  client.components.push({ name: "Tree", origin: { kind: "sdk", importSpan: client.sdk.references[0].span },
+    span, tagSpan: at(251, 255), children: [{ kind: "expression", span: at(319, 341) }], attributes: [
+      { name: "items", span: at(256, 265), nameSpan: at(256, 261), valueSpan: itemsSpan },
+      { name: "rowKey", span: at(266, 276), nameSpan: at(266, 272), valueSpan: keySpan },
+      { name: "childrenKey", span: at(277, 292), nameSpan: at(277, 288), valueSpan: childrenKeySpan },
+      { name: "accessibilityLabel", span: at(293, 316), nameSpan: at(293, 311), valueSpan: at(312, 316) },
+    ].map(p => ({ ...p, kind: "property", value: "dynamic" })) })
+  const use = at(330, 331)
+  facts.references.push({ span: itemsSpan, target: "240" }, { span: tree.aliases[0].initializer, target: "170" },
+    { span: use, target: String(tree.rowSpan.start) })
+  facts.coverage[0].referenceCount += 3
+  const graph = new SourceGraph(facts)
+  const bindings = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+  const from = span => bindings(span).filter(b => b.kind === "clientTreeNode").map(b => b.node)
+  assert.deepEqual(bindings(use).find(b => b.kind === "clientTree").tree, tree)
+  assert(bindings(at(312, 316)).some(b => b.kind === "clientComponent" && b.component.name === "Tree"))
+  assert.deepEqual(from(span), nodes)
+  assert.deepEqual(from(tree.arraySpan), [a, b])
+  assert.deepEqual(from(a.childrenSpan), nodes.slice(0, 2))
+  assert.deepEqual(from(nodes[3].keySpan), [nodes[3]])
+  assert.deepEqual(from(nodes[3].childrenSpan), [nodes[3]])
+  for (const change of [t => t.nodes[3].parentKeySpan = a.keySpan, t => delete t.nodes[1].parentKeySpan,
+    t => t.nodes[1].childrenSpan = b.childrenSpan, t => t.nodes.reverse(),
+    t => t.nodes[0].childrenFieldSpan = a.keyFieldSpan, t => t.childrenKeySpan = keySpan,
+    t => t.declarations.pop()]) {
+    const copy = structuredClone(facts)
+    change(copy.client.trees[0])
+    assert.throws(() => new SourceGraph(copy), /树/)
+  }
+  function replace(references, version) {
+    assert(graph.update(revision, { revision, declarations: [], references,
+      coverage: [{ ...facts.coverage[0], referenceCount: references.length, version, replaces: version - 1 }] }))
+  }
+  replace(facts.references.with(-2, { span: tree.aliases[0].initializer, target: "240" }), 2)
+  assert.deepEqual(from(span), [])
+  assert(bindings(span).some(b => b.kind === "clientComponent"))
+  replace(facts.references, 3)
+  assert.deepEqual(from(span), nodes)
+  replace([...facts.references, { span: use, target: "170" }], 4)
+  assert(!bindings(use).some(b => b.kind === "clientTree"))
+  assert.deepEqual(from(span), nodes)
+})
+
 test("列表逐项回查原行键和本层回调，引用未查全时保留已知位置", () => {
   const facts = clientFacts()
   const { client, revision } = facts

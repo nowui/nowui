@@ -1,14 +1,17 @@
-import type { ClientFacts, ComponentSite, Declaration, ListSite, SourceSpan, TableSite } from "@nowui/compiler"
+import type { ClientFacts, ComponentSite, Declaration, ListSite, SourceSpan, TableSite, TreeSite } from "@nowui/compiler"
 import { ordered, spanKey } from "./locations.js"
 
 type Table = Omit<TableSite, "columns">
+type TreeNode = TreeSite["nodes"][number]
 export type CollectionBinding =
   | { kind: "clientList"; list: ListSite }
+  | { kind: "clientTree"; tree: Omit<TreeSite, "nodes"> }
+  | { kind: "clientTreeNode"; treeSpan: SourceSpan; node: TreeNode }
   | { kind: "clientTable"; table: Table }
   | { kind: "clientTableColumn"; table: Table; column: TableSite["columns"][number] }
 
 function check(ok: unknown): asserts ok {
-  if (!ok) throw new Error("列表或表格与本端集合、原字段或本次使用位置不符")
+  if (!ok) throw new Error("列表、树或表格与本端集合、原字段或本次使用位置不符")
 }
 
 function inside(outer: SourceSpan, inner: SourceSpan) {
@@ -19,10 +22,12 @@ export function collectionSites(client: ClientFacts, selected: ReadonlySet<strin
   resolve: (s: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
   uniqueReference: (span: SourceSpan, target: string) => boolean, link: (key: string, binding: CollectionBinding) => void) {
   const lists = client.components.filter(c => c.origin.kind === "sdk" && c.name === "List")
+  const trees = client.components.filter(c => c.origin.kind === "sdk" && c.name === "Tree")
   const tables = client.components.filter(c => c.origin.kind === "sdk" && c.name === "Table")
   check(lists.length ? client.lists?.length === lists.length : client.lists === undefined)
+  check(trees.length ? client.target === "web" && client.trees?.length === trees.length : client.trees === undefined)
   check(tables.length ? client.target === "web" && client.tables?.length === tables.length : client.tables === undefined)
-  if (!lists.length && !tables.length) return
+  if (!lists.length && !tables.length && !trees.length) return
   const stateBindings = new Map(client.states?.flatMap(s => s.bindings.map((binding, index) =>
     [spanKey(binding), index] as const)))
   function copy({ file, start, end }: SourceSpan) {
@@ -32,7 +37,7 @@ export function collectionSites(client: ClientFacts, selected: ReadonlySet<strin
   function add(binding: CollectionBinding, positions: SourceSpan[]) {
     for (const key of new Set(positions.map(spanKey))) link(key, binding)
   }
-  function collection(component: ComponentSite, raw: ListSite | TableSite) {
+  function collection(component: ComponentSite, raw: ListSite | TableSite | TreeSite) {
     const { span, itemsSpan, keySpan, rowKey, sourceSpan } = raw
     check(spanKey(component.span) === spanKey(span) && typeof rowKey === "string" && rowKey.length &&
       component.attributes.every(a => a.kind === "property"))
@@ -44,6 +49,7 @@ export function collectionSites(client: ClientFacts, selected: ReadonlySet<strin
     }
     attribute("items", itemsSpan)
     attribute("rowKey", keySpan)
+    if ("childrenKeySpan" in raw) attribute("childrenKey", raw.childrenKeySpan)
     if ("columnsSpan" in raw) attribute("columns", raw.columnsSpan)
     const inline = spanKey(sourceSpan) === spanKey(itemsSpan)
     const source = resolve(sourceSpan)
@@ -90,10 +96,9 @@ export function collectionSites(client: ClientFacts, selected: ReadonlySet<strin
     return { common, positions, fields }
   }
 
-  for (const [index, raw] of (client.lists ?? []).entries()) {
-    const component = lists[index]!
+  function rowSites(component: ComponentSite, raw: ListSite) {
     const site = collection(component, raw)
-    if (!site) continue
+    if (!site) return
     const { span, callbackSpan, rowSpan } = raw
     const row = resolve(rowSpan)
     check(row && rowSpan.file === span.file && callbackSpan.file === span.file &&
@@ -101,10 +106,60 @@ export function collectionSites(client: ClientFacts, selected: ReadonlySet<strin
       component.children.some(c => c.kind === "expression" && inside(c.span, callbackSpan)))
     for (const ref of uses(row.id)) {
       check(ref.file === span.file && rowSpan.end <= ref.start && ref.end <= callbackSpan.end)
-      site.positions.push(ref)
+      if (uniqueReference(ref, row.id)) site.positions.push(ref)
     }
-    const list = Object.freeze({ ...site.common, callbackSpan: copy(callbackSpan), rowSpan: copy(rowSpan) })
-    add({ kind: "clientList", list }, [...site.positions, callbackSpan, rowSpan, ...list.declarations])
+    return {
+      common: { ...site.common, callbackSpan: copy(callbackSpan), rowSpan: copy(rowSpan) },
+      positions: [...site.positions, callbackSpan, rowSpan, ...site.common.declarations],
+    }
+  }
+
+  for (const [index, raw] of (client.lists ?? []).entries()) {
+    const site = rowSites(lists[index]!, raw)
+    if (site) add({ kind: "clientList", list: Object.freeze(site.common) }, site.positions)
+  }
+
+  for (const [index, raw] of (client.trees ?? []).entries()) {
+    const site = rowSites(trees[index]!, raw)
+    if (!site) continue
+    const { childrenKey, childrenKeySpan, arraySpan, rowKey, sourceSpan, declarations } = raw
+    check(typeof childrenKey === "string" && childrenKey && childrenKey !== rowKey &&
+      childrenKey !== "__proto__" && rowKey !== "__proto__" && !stateBindings.has(spanKey(sourceSpan)))
+    check(spanKey(sourceSpan) === spanKey(raw.itemsSpan)
+      ? spanKey(sourceSpan) === spanKey(arraySpan) : ordered(sourceSpan, arraySpan))
+    const tree = Object.freeze({ ...site.common, childrenKey, childrenKeySpan: copy(childrenKeySpan), arraySpan: copy(arraySpan) })
+    add({ kind: "clientTree", tree }, [...site.positions, arraySpan])
+
+    // 只沿前序中仍包住本项的子数组回溯。每个节点只记直接父键，不复制整条路径。
+    const stack: TreeNode[] = []
+    // 显式类型只有一处外部声明。推导数组按根节点逐个对齐，不把子项混进根声明。
+    const typed = declarations.length === 1 && !inside(arraySpan, declarations[0]!)
+    let roots = 0
+    for (const item of raw.nodes) {
+      const { span, keyFieldSpan, keySpan, childrenFieldSpan, childrenSpan, parentKeySpan } = item
+      check(inside(arraySpan, span) && inside(span, keyFieldSpan) && inside(span, keySpan) &&
+        inside(span, childrenFieldSpan) && inside(span, childrenSpan) &&
+        (ordered(keyFieldSpan, keySpan, childrenFieldSpan, childrenSpan) ||
+          ordered(childrenFieldSpan, childrenSpan, keyFieldSpan, keySpan)))
+      const key = resolve(keyFieldSpan), children = resolve(childrenFieldSpan)
+      check((!key || key.name === rowKey) && (!children || children.name === childrenKey))
+      while (stack.length && ordered(stack.at(-1)!.span, span)) stack.pop()
+      const parent = stack.at(-1)
+      if (parent) {
+        check(inside(parent.childrenSpan, span) && parentKeySpan && spanKey(parentKeySpan) === spanKey(parent.keySpan))
+      } else {
+        check(parentKeySpan === undefined)
+        if (!typed) check(roots < declarations.length && spanKey(declarations[roots]!) === spanKey(keyFieldSpan))
+        roots++
+      }
+      const node = Object.freeze({ span: copy(span), keyFieldSpan: copy(keyFieldSpan), keySpan: copy(keySpan),
+        childrenFieldSpan: copy(childrenFieldSpan), childrenSpan: copy(childrenSpan),
+        ...(parent && { parentKeySpan: parent.keySpan }) })
+      add({ kind: "clientTreeNode", treeSpan: tree.span, node }, [tree.span, span, keyFieldSpan, keySpan,
+        childrenFieldSpan, childrenSpan, parent?.childrenSpan ?? arraySpan])
+      stack.push(node)
+    }
+    check(typed || roots === declarations.length)
   }
 
   for (const [index, raw] of (client.tables ?? []).entries()) {
