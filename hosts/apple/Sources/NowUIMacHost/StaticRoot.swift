@@ -3,6 +3,7 @@ import AppKit
 import NowUITexts
 
 public typealias TextInstallation = NowUITexts.TextInstallation
+public typealias UTCInstant = NowUITexts.UTCInstant
 typealias TextFailure = NowUITexts.TextFailure
 
 private final class StaticLabel: NSTextField {

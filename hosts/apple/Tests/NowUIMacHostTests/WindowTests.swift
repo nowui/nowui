@@ -4,6 +4,17 @@ import CNowUI
 import Testing
 @testable import NowUIMacHost
 
+@Test
+func instantRetainsOriginalBytes() throws {
+    var bytes = Array("2024-02-29T23:59:59.000001Z".utf8)
+    let first = try #require(UTCInstant(utf8: bytes))
+    bytes[25] += 1
+    let second = try #require(UTCInstant(utf8: bytes))
+    #expect(first < second)
+    #expect(String(decoding: first.utf8, as: UTF8.self) == "2024-02-29T23:59:59.000001Z")
+    #expect(UTCInstant(utf8: Array("2024-02-29T23:59:59.000Z".utf8)) == nil)
+}
+
 @Test @MainActor
 func hiddenWindows() async throws {
     let app = NSApplication.shared

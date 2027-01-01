@@ -4,6 +4,7 @@ import PhotosUI
 import NowUITexts
 
 public typealias TextInstallation = NowUITexts.TextInstallation
+public typealias UTCInstant = NowUITexts.UTCInstant
 
 /// 由所属 Scene 持有，每个根窗口一个。断开时调用 disconnect，重连须新建宿主。
 @MainActor
