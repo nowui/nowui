@@ -2,6 +2,7 @@ import { isPrecondition } from "./command.js"
 import { count, list, record, text } from "./evidence.js"
 import type { ApiUse, operation } from "./operation.js"
 import type { statement } from "./trace.js"
+import type { RecordedBranch } from "./write-trace.js"
 
 export interface CurrencyCheck {
   inputIndex: number
@@ -39,15 +40,18 @@ function checkColumns(raw: unknown, uses: ApiUse[], amounts: number): CurrencyCh
 
 /** 一次集合预读单独按原下标核对。行键和旧版本命中、币种判断、后续更新各有自己的证据。 */
 export function currencyCheck(target: ReturnType<typeof operation>, observed: ReturnType<typeof statement>,
-  rawChecks: unknown, inputCount: number, stage: "estimate" | "beforeUpdate" | "checkOnly") {
+  rawChecks: unknown, inputCount: number, stage: "estimate" | "beforeUpdate" | "checkOnly", branch?: RecordedBranch) {
   const { columns, inputIndexes, matchedIndexes, rowCount, parameterCount, bindingElementCount } = observed
-  const guards = target.uses.filter(use => use.role === "key" || use.role === "version")
-  if (target.origin.kind !== "command" || guards.length !== 2 || guards.some((u, i) => u.field.name !== columns[i])) return
+  // 分支的唯一赋值为必填列。若要预读，必须核到该支全部原项，包括只做预读就回滚的情况。
+  if (branch ? inputIndexes.length !== inputCount : target.origin.kind !== "command") return
+  const uses = branch?.uses ?? target.uses
+  const guards = uses.filter(use => use.role === "key" || use.role === "version")
+  if (guards.length !== 2 || guards.some((u, i) => u.field.name !== columns[i])) return
   if (guards[0]?.field.kind !== "primaryKey" || guards[1]?.field.kind !== "version") return
   if (!inputIndexes.length || !ordered(inputIndexes, inputCount) || !ordered(matchedIndexes, inputCount)) return
   const requested = new Set(inputIndexes)
   if (matchedIndexes.some(index => !requested.has(index))) return
-  const state = target.uses.some(isPrecondition) ? 1 : 0
+  const state = uses.some(isPrecondition) ? 1 : 0
   if (parameterCount !== null && parameterCount !== 2 + state ||
     bindingElementCount !== null && bindingElementCount !== inputIndexes.length * 2 + state) return
   if (rowCount !== null && (rowCount < matchedIndexes.length || rowCount > inputIndexes.length)) return
@@ -56,7 +60,7 @@ export function currencyCheck(target: ReturnType<typeof operation>, observed: Re
 
   const reads = new Map<string, NonNullable<ApiUse["currencyRead"]>>()
   for (const name of columns.slice(2)) {
-    const read = target.uses.find(use => use.currencyRead?.field.name === name)?.currencyRead
+    const read = uses.find(use => use.currencyRead?.field.name === name)?.currencyRead
     if (!read || reads.has(read.field.id)) return
     reads.set(read.field.id, read)
   }
@@ -69,7 +73,7 @@ export function currencyCheck(target: ReturnType<typeof operation>, observed: Re
     for (const raw of rawChecks) {
       const read = reads.get(text(record(raw).currencyFieldId))
       if (!read) return
-      const check = checkColumns(raw, target.uses, read.amountCount)
+      const check = checkColumns(raw, uses, read.amountCount)
       if (!check || !matched.has(check.inputIndex) || stage === "beforeUpdate" && check.state === "incomplete") return
       const checks = byInput.get(check.inputIndex) ?? new Map<string, CurrencyCheck>()
       if (checks.has(check.currencyFieldId)) return
@@ -80,11 +84,11 @@ export function currencyCheck(target: ReturnType<typeof operation>, observed: Re
   }
   return {
     statement: { ...observed, paths: guards.map(use => use.path), reads: [...reads.values()],
-      ...(stage !== "estimate" && { currencyChecks }), execute: target.origin.execute },
+      ...(stage !== "estimate" && { currencyChecks }), execute: branch?.execute ?? target.origin.execute },
     agrees(index: number, paths: string[]) {
       const checks = byInput.get(index)
       let requiresRead = false
-      for (const use of target.uses) {
+      for (const use of uses) {
         if (!use.currencyRead) continue
         const id = use.currencyRead.field.id
         const written = paths.includes(use.path)

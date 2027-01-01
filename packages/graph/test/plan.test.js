@@ -6,7 +6,7 @@ import { childScope } from "../dist/grouped.js"
 const span = (start, end = start + 1, file = "api.ts") => ({ file, start, end })
 const assignment = (field, start) => ({ field, input: field, span: span(start, start + 3), inputSpan: span(start + 2) })
 const fields = new Map(["primaryKey", "version", "integer", "boolean"].map(kind => [kind, { id: kind, kind }]))
-const owner = { origin: { name: "Row" }, fields }
+const owner = { origin: { name: "Row" }, fields, currencyBindings: [] }
 const models = new Map([["Row", owner]])
 const inspect = (action, calls = []) => operation({
   id: "action", name: "action", moduleId: "root", span: span(1), execute: span(80), action,

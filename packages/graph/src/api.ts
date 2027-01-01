@@ -13,7 +13,7 @@ import { saveConsumers } from "./collection-save.js"
 import { checkBatchSites, isPrecondition, type VariantBranch } from "./command.js"
 import { bindView, checkInstallation, consumerIndex, type AuthorizeView, type ConsumerEvidence, type ConsumerPage,
   type VerifiedViews, type ViewPurpose } from "./consumer.js"
-import { currencyProjections, currencyUpdates, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
+import { currencyProjections, type CurrencyBinding, type CurrencyUpdate } from "./decimal.js"
 import { deleteLockScope } from "./delete-lock.js"
 import { count, list, location, only, permanentId, record, text } from "./evidence.js"
 import { explain } from "./explain.js"
@@ -275,7 +275,8 @@ export class ApiGraph {
       // 授权和执行记录仍属于根操作，模型由实际读写它的包提供。
       const modelModuleId = calls.at(-1)?.moduleId ?? text(data.moduleId)
       const models = required(byModule.get(modelModuleId))
-      const entry: Operation = operation(data, models, calls)
+      const updates: CurrencyUpdate[] = []
+      const entry: Operation = operation(data, models, calls, updates)
       const op = entry.origin
       checkSelection(selected[index], op)
       if ("access" in data) {
@@ -566,12 +567,14 @@ export class ApiGraph {
           ...(group ? consumers(group, use) : []), ...(totals ? aggregateConsumers(totals, use) : []),
           ...(save ? saveConsumers(save, use) : []))
       }
-      if (op.kind === "command") {
-        for (const update of currencyUpdates(base.currencyBindings, entry.uses)) {
+      if (op.kind === "command" || entry.variant) {
+        for (const update of updates) {
           const { binding, amountWrite, currencyWrite } = update
+          const index = amountWrite?.branchIndex ?? currencyWrite?.branchIndex
+          const branch = index === undefined ? undefined : entry.variant?.branches[index]
           this.#bind({ role: "currencyUpdate", operation: op, ...update }, binding.span,
             binding.amount.span, binding.currency.span, amountWrite?.span, amountWrite?.input?.span,
-            currencyWrite?.span, currencyWrite?.input?.span, entry.batch?.span, op.execute)
+            currencyWrite?.span, currencyWrite?.input?.span, branch?.batch.span ?? entry.batch?.span, branch?.execute ?? op.execute)
         }
         continue
       }
