@@ -153,14 +153,14 @@ pub enum ReadBound {
     Limit { limit: u32, span: SourceSpan },
 }
 
-fn contains(outer: &SourceSpan, inner: &SourceSpan) -> bool {
+pub(super) fn contains(outer: &SourceSpan, inner: &SourceSpan) -> bool {
     outer.file == inner.file
         && outer.start <= inner.start
         && inner.start < inner.end
         && inner.end <= outer.end
 }
 
-fn overlaps(left: &SourceSpan, right: &SourceSpan) -> bool {
+pub(super) fn overlaps(left: &SourceSpan, right: &SourceSpan) -> bool {
     left.file == right.file && left.start < right.end && right.start < left.end
 }
 

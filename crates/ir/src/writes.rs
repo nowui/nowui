@@ -6,7 +6,9 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-fn invalid_sequence<'a>(sites: impl IntoIterator<Item = &'a SourceSpan>) -> Option<&'a SourceSpan> {
+pub(super) fn invalid_sequence<'a>(
+    sites: impl IntoIterator<Item = &'a SourceSpan>,
+) -> Option<&'a SourceSpan> {
     let mut sites = sites.into_iter();
     let first = sites.next()?;
     let mut end = 0;
