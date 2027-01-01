@@ -5,8 +5,16 @@ declare class PageDefinition { private readonly page: void }
 declare class Route<P> { private readonly params: (input: P) => P }
 
 export type Element = LocalElement
+type Lifecycle = () => void | Promise<void>
 type Setup<P> = (params: Readonly<P>) => {
-  onShow?: () => void | Promise<void>
+  /** 实例首次展示时先调用，不等待异步结束。 */
+  onLoad?: Lifecycle
+  /** 每个展示期开始时调用一次。 */
+  onShow?: Lifecycle
+  /** 真正结束展示期时调用。 */
+  onHide?: Lifecycle
+  /** 正常销毁的最后一次清理。 */
+  onDispose?: Lifecycle
   render(): Element
 }
 
