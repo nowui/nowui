@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { algorithm } from "./theme.mjs"
 
 const { name } = JSON.parse(readFileSync("package.json", "utf8"))
@@ -11,6 +11,9 @@ function digest(path) {
 function buildSdk() {
   for (const file of ["index.d.ts", "jsx-runtime.d.ts"]) {
     copyFileSync(new URL(`./types/${file}`, import.meta.url), `dist/${file}`)
+  }
+  if (name === "@nowui/web") {
+    appendFileSync("dist/index.d.ts", "\n" + readFileSync("table.d.ts", "utf8"))
   }
   const theme = {
     target: name.slice("@nowui/".length),
