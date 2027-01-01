@@ -1,15 +1,12 @@
-import { authorizeCall, waitForHost, type Authorize, type Context, type Ticket } from "./authorization.js"
+import { authorizeCall, waitForHost, type Authorize, type Ticket } from "./authorization.js"
 import type { Call } from "./client.js"
 import { authentication } from "./authentication.js"
 import { Response } from "./contracts.js"
 import { decodeOutput } from "./input.js"
 import { data, key, plain } from "./wire.js"
+import { installation, type Installation, type Root, type Scope, type Selection } from "./authentication-installation.js"
 
-type Scope = Omit<Context, "candidateId">
 type Permit = Ticket<Scope>
-type Root = Readonly<{
-  operationId: string, intent: "loginWithPassword" | "loginWithSms" | "sendLoginCode"
-}>
 type Action = Readonly<{
   domain: string, environment: string, assembly: string, approvalRevision: string,
   actionId: string, deviceGeneration: string
@@ -17,7 +14,7 @@ type Action = Readonly<{
 type Attempt = Readonly<Scope & Action & Root & { attemptId: string }>
 type Decision = Readonly<{ attempt: Attempt, state: "accepted" | "committed" | "rejected" | "unknown" }>
 type Common = {
-  context: Scope, root: Root, authorize: Authorize<Scope>
+  context: Scope, root: Root, generation: string, authorize: Authorize<Scope>
   // 当前动作由宿主核实来源、页面、用途和代次。申请还须绑定号码修订。
   action: (ticket: Permit) => Action
   current: (attempt: Attempt) => boolean
@@ -32,10 +29,7 @@ type Login = Common & {
   verified: (attempt: Attempt, decision: Decision) => boolean
   adopt: (attempt: Attempt, decision: Decision) => Promise<boolean>
   applies: (attempt: Attempt) => boolean
-}
-// 重启只恢复登记。证明留在宿主，核对方没有登记、发送或写入设备的能力。
-type Reader = Pick<Login, "context" | "root" | "current" | "authorizeCheck" | "lookup" | "verified" | "applies"> & {
-  action: Action
+  retained: (attempt: Attempt) => Action
   hasProof: (attempt: Attempt) => boolean
 }
 type Application = Common & {
@@ -54,37 +48,70 @@ function identity(context: Scope, root: Root, action: Action) {
 
 const acceptance = Response({ verificationId: authentication.verificationId })
 
-function permission(context: Scope, host: Pick<Login, "authorizeCheck">, attempt: Attempt) {
-  return authorizeCall(context, attempt.operationId, ticket => host.authorizeCheck(attempt, ticket))
-}
-
 function verifiedState(host: Pick<Login, "verified">, attempt: Attempt, decision: Decision) {
   if (data(decision, "attempt", "decision") !== attempt || host.verified(attempt, decision) !== true) return
   return data(decision, "state", "decision")
 }
 
 // 一个受信实例共享登录次序。业务只接触原操作句柄，设备接管和核对均无业务入口。
-export function authenticationCalls(context: Scope, bind: (context: Scope, root: Root) => Application | Login) {
+type Host = Installation & { bind: (context: Scope, root: Root) => Application | Login }
+
+export function authenticationCalls(selected: Selection, host: Host) {
+  const { context } = selected
+  const installed = installation(selected, host)
+  const hosts = new Map<string, Application | Login>()
+  for (const root of installed.roots) {
+    const { operationId, intent } = root
+    if (!installed.live()) throw new TypeError("认证装配已失效")
+    const bound = Object.freeze({ ...host.bind(context, root) })
+    const required = "apply" in bound ? [bound.apply] : [
+      bound.register, bound.send, bound.authorizeCheck, bound.lookup, bound.verified,
+      bound.adopt, bound.applies, bound.retained, bound.hasProof
+    ]
+    if ([bound.authorize, bound.action, bound.current, ...required].some(fn => typeof fn !== "function") ||
+        bound.context !== context || bound.root !== root || bound.generation !== installed.generation ||
+        ("apply" in bound) !== (intent === "sendLoginCode")) throw new TypeError("认证宿主与声明不符")
+    hosts.set(operationId, bound)
+  }
+  if (!installed.live()) throw new TypeError("认证装配已失效")
+
+  function fields(root: Root, action: Action) {
+    const values = identity(context, root, action)
+    if (values.domain !== installed.domain || values.environment !== installed.environment ||
+        values.assembly !== installed.assembly || values.approvalRevision !== installed.approvalRevision) throw new Error()
+    return values
+  }
+
+  function permission(host: Login, attempt: Attempt) {
+    if (!installed.live() || host.hasProof(attempt) !== true) return
+    const authorize = installed.authorize(ticket => host.authorizeCheck(attempt, ticket))
+    return authorizeCall(context, attempt.operationId, authorize)
+  }
+
   let login: Attempt | undefined
   let application: Attempt | undefined
   // 只交给受信装配。当前代次、原证明与裁决分别核实，已提交仍须确认本机实际生效。
-  async function check(host: Reader, attempt: Attempt) {
+  async function check(attempt: Attempt) {
     try {
-      if (!Object.isFrozen(context) || host.context !== context || !Object.isFrozen(host.root) ||
-          !["loginWithPassword", "loginWithSms"].includes(host.root.intent)) return "denied"
+      if (!installed.live()) return "denied"
       plain(attempt, "attempt")
       if (!Object.isFrozen(attempt)) return "denied"
-      const fields = identity(context, host.root, host.action)
+      const rootId = key(data(attempt, "operationId", "attempt"), "operationId")
+      const bound = hosts.get(rootId)
+      if (!bound || "apply" in bound) return "denied"
+      const host = bound
       key(data(attempt, "attemptId", "attempt"), "attemptId")
-      if (Reflect.ownKeys(attempt).length !== Object.keys(fields).length + 1 ||
-          Object.entries(fields).some(([name, value]) => data(attempt, name, "attempt") !== value)) return "denied"
+      const expected = fields(host.root, host.retained(attempt))
+      if (Reflect.ownKeys(attempt).length !== Object.keys(expected).length + 1 ||
+          Object.entries(expected).some(([name, value]) => data(attempt, name, "attempt") !== value)) return "denied"
       function blocked() {
+        if (!installed.live()) return "denied"
         if (login || host.current(attempt) !== true) return "stale"
         if (host.hasProof(attempt) !== true) return "reauthenticate"
       }
       const reason = blocked()
       if (reason) return reason
-      const access = permission(context, host, attempt)
+      const access = permission(host, attempt)
       if (!access) return "denied"
       const invalid = () => blocked() ?? (access.active() ? undefined : "denied")
       const beforeLookup = invalid()
@@ -115,24 +142,17 @@ export function authenticationCalls(context: Scope, bind: (context: Scope, root:
   }
 
   function call({ operationId, intent }: Root): Call {
-    if (!Object.isFrozen(context) || !operationId ||
-        !["loginWithPassword", "loginWithSms", "sendLoginCode"].includes(intent)) throw new TypeError("认证声明无效")
-    const root = Object.freeze({ operationId, intent })
-    const host = bind(context, root)
-    const required = "apply" in host ? [host.apply] : [
-      host.register, host.send, host.authorizeCheck, host.lookup, host.verified, host.adopt, host.applies
-    ]
-    if ([host.authorize, host.action, host.current, ...required].some(fn => typeof fn !== "function") ||
-        host.context !== context || host.root !== root || ("apply" in host) !== (intent === "sendLoginCode")) {
-      throw new TypeError("认证宿主与声明不符")
-    }
+    const host = hosts.get(operationId)
+    if (!host || host.root.intent !== intent || !installed.live()) throw new TypeError("认证声明无效")
+    const root = host.root
+    const authorize = installed.authorize(host.authorize)
     return async (input, failure) => {
-      const access = authorizeCall(context, operationId, host.authorize)
+      const access = authorizeCall(context, operationId, authorize)
       if (!access) throw failure("FORBIDDEN")
       const { ticket, signal } = access
       let attempt
       try {
-        attempt = Object.freeze({ ...identity(context, root, host.action(ticket)), attemptId: crypto.randomUUID() })
+        attempt = Object.freeze({ ...fields(root, host.action(ticket)), attemptId: crypto.randomUUID() })
       } catch {
         throw failure("EXECUTION_FAILED")
       }
@@ -181,7 +201,7 @@ export function authenticationCalls(context: Scope, bind: (context: Scope, root:
       let proofAccess: typeof access | undefined
       try {
         if (active() && (decision?.attempt !== attempt || decision.state === "unknown")) {
-          proofAccess = permission(context, host, attempt)
+          proofAccess = permission(host, attempt)
           if (!proofAccess || !active()) throw new Error()
           const valid = AbortSignal.any([signal, proofAccess.signal])
           decision = await waitForHost(host.lookup(proofAccess.ticket, attempt), valid)
