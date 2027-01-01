@@ -236,13 +236,19 @@ impl<A: LoginAuthority> PasswordLogin<A> {
                 ],
             )
             .await?)?;
-        self.check_current(&proof, &b, version)?;
-        if !accepted.live() {
-            return Err(Error::Forbidden);
-        }
+        let current = || {
+            self.check_current(&proof, &b, version)?;
+            if !accepted.live() || self.target.changed() {
+                return Err(Error::Forbidden);
+            }
+            Ok(())
+        };
+        current()?;
         deadline.dispatch()?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         lease.release();
+        // 已受理的尝试仍占原额度。确认期间失效时不移交验证材料。
+        current()?;
         Ok(Work {
             accepted,
             work: session::Work::accepted(owner, self.auth.approval.scope, row),

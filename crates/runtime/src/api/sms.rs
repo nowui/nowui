@@ -209,16 +209,23 @@ impl<A: delivery::Routing> Sms<A> {
             &[&id, &issue.request, &b.target, &b.subject, &b.revision, &issue.material, &end,
               &route.provider, &route.binding, &route.template],
         ).await?;
-        if !self.auth.authority.current_binding(b)
-            || self.destination(b)? != route
-            || end <= SystemTime::now()
-        {
-            return Err(Error::Forbidden);
-        }
-        self.validate(Intent::SendLoginCode, &proof)?;
+        let current = || {
+            self.validate(Intent::SendLoginCode, &proof)?;
+            if !self.auth.authority.current_binding(b)
+                || self.destination(b)? != route
+                || end <= SystemTime::now()
+                || self.target.changed()
+            {
+                return Err(Error::Forbidden);
+            }
+            Ok(())
+        };
+        current()?;
         deadline.dispatch()?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         lease.release();
+        // 确认后拒交定位不撤销已登记的申请，不能据此重发。
+        current()?;
         Ok(id)
     }
 }

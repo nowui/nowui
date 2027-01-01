@@ -82,7 +82,9 @@ pub enum Request<'a> {
 
 /// 必须核实际范围、操作、源版本和映射，并在失效或无法核实时拒绝。
 /// Register 只可批准完整原输入和明确允许分段的合同；Claim 必须有该范围整批领取资格。
-/// 同步回调须非阻塞；Commit 还要核准本段的每个原项及其结论。
+/// 同步回调须非阻塞，Commit 还要核准本段的每个原项及其结论。
+/// 交接任务、开始许可、消息、续租、后续段或调度进度前会再核本次资格。
+/// 提交确认后拒交不表示事务已回滚，须核对原进度，不可据此补发。
 pub trait Authority: Send + Sync {
     fn allows(&self, scope: Uuid, request: Request<'_>) -> bool;
 }
@@ -264,6 +266,18 @@ impl<A: Authority> Worker<A> {
             deadline.dispatch()?;
             tx.commit().await.map_err(|_| Error::CommitUnknown)?;
             conn.release();
+            // 等待确认时可能停收或撤权。只对会交付处理权、原项或调度位置的操作复核。
+            if matches!(
+                request,
+                Request::Claim(_)
+                    | Request::Start(_)
+                    | Request::ClaimMessages(..)
+                    | Request::Renew(..)
+                    | Request::Commit(..)
+                    | Request::Dispatch(_)
+            ) {
+                self.authorize(request)?;
+            }
             Ok(result)
         })
         .await
