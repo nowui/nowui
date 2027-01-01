@@ -31,6 +31,7 @@ cmake --build target/android/arm64-v8a --target nowui_android
 
 ```proguard
 -keep class nowui.android.TextReader { native <methods>; }
+-keep class nowui.android.ListReader { native <methods>; }
 -keep class nowui.android.InstantReader { native <methods>; }
 ```
 
@@ -39,3 +40,9 @@ cmake --build target/android/arm64-v8a --target nowui_android
 每个窗口继承 `TextActivity`，从独立批准的安装记录提供 `currentInstallation()`。该方法同步读取当前记录，失效返回 `null`。在主线程调用 `mountTexts` 并传入完整清单和唯一页块。调用前由宿主完成文件读取，调用期间不得修改字节。核验失败会抛出异常，原页保持原状。不得直接从候选清单推导批准。
 
 切换安装或撤销时，在主线程同步调用 `withdrawTexts()`，即使应用处于后台也要撤下原页。重新创建 Activity 后重新核准并挂载。返回手势或按键须在同一页的同一回调上先收到开始事件。取消复原位移，单独到达的抬起或确认不关窗。确认前再次核对当前安装，已失效则撤下原页。此入口只处理直接正文，不接导航、编辑或列表任务。
+
+## 固定列表只读模型
+
+宿主内部的 `FixedRows.read` 接受完整清单、单个列表页和同步读取当前安装的函数。该函数须核对原窗口、展示和安装代次，失效时返回 `null`。清单上限 16384 字节，页块上限 65536 字节，行数为 1 至 509。Rust 同步核准整页并返回字节位置，宿主保留自己的页副本。按需取原键和正文，允许空正文。原键仅用于精确匹配，禁止归一化或显示为控件标识、文案和辅助名称。
+
+创建、读取、重绑和停止均在同一线程。每个复用位置独占一个 `FixedRows.Slot`。回调须用 `bind` 返回的原行对象调用 `current`，回收时调用 `clear`。换页、撤权或销毁时同步调用旧模型的 `stop` 并清空各位置，重新获得资格须重读整页。`TextActivity` 仍拒绝挂载列表。

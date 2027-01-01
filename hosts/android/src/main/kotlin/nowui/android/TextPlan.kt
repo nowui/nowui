@@ -16,6 +16,9 @@ data class TextInstallation(
     }
 }
 
+internal fun TextInstallation.digestBytes() =
+    ByteArray(32) { i -> manifestSha256.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+
 internal data class Label(val reference: Int, val text: String)
 
 private object TextReader {
@@ -31,11 +34,10 @@ private object TextReader {
 
 /** JNI 在同一调用中释放页句柄。读取结果只有在原安装仍有效时才能挂载。 */
 internal fun TextInstallation.read(manifest: ByteArray, page: ByteArray): List<Label> {
-    val digest = ByteArray(32) { i -> manifestSha256.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
     val labels = IntArray(512 * 3)
     val bytes = ByteArray(49152)
     val count = TextReader.read(
-        generation, digest, buildId.encodeToByteArray(), sdkAbi.encodeToByteArray(),
+        generation, digestBytes(), buildId.encodeToByteArray(), sdkAbi.encodeToByteArray(),
         theme.encodeToByteArray(), manifest, page, labels, bytes,
     )
     check(count in 1..labels.size / 3) { "静态正文读取失败，状态码 ${-count}" }

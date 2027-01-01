@@ -34,7 +34,7 @@ unsafe extern "C" fn nowui_list_index(
         let manifest = unsafe { input(manifest, manifest_length)? };
         let page = unsafe { input(page, page_length)? };
         let read = |now: &Installation<'_>| {
-            if now.host.target != Target::MacOs {
+            if !matches!(now.host.target, Target::MacOs | Target::Android) {
                 return Err(Status::Unverified);
             }
             let host = Host {

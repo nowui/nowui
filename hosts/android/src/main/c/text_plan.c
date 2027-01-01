@@ -8,25 +8,31 @@ static int copy(JNIEnv *env, jbyteArray src, uint8_t *out, jsize length) {
     return !(*env)->ExceptionCheck(env);
 }
 
+static int installed(JNIEnv *env, NowuiInstallation *record, jlong generation,
+        jbyteArray digest, jbyteArray build, jbyteArray abi, jbyteArray theme) {
+    if (generation <= 0) return 0;
+    *record = (NowuiInstallation){
+        .version = NOWUI_VERSION, .size = sizeof(*record),
+        .target = NOWUI_ANDROID, .generation = (uint64_t)generation
+    };
+    return copy(env, digest, record->manifest_sha256, sizeof(record->manifest_sha256)) &&
+           copy(env, build, record->build_id, sizeof(record->build_id)) &&
+           copy(env, abi, record->sdk_abi, sizeof(record->sdk_abi)) &&
+           copy(env, theme, record->theme, sizeof(record->theme));
+}
+
 /* 成功返回条数，失败返回负的 C 状态码。避免用 JNI 修改版 UTF-8 传正文。 */
 JNIEXPORT jint JNICALL Java_nowui_android_TextReader_read(
     JNIEnv *env, jobject self, jlong generation, jbyteArray digest, jbyteArray build,
     jbyteArray abi, jbyteArray theme, jbyteArray manifest, jbyteArray page,
     jintArray labels, jbyteArray bytes) {
     (void)self;
-    if (generation <= 0 || !manifest || !page || !labels || !bytes) return -NOWUI_ARGUMENT;
+    if (!manifest || !page || !labels || !bytes) return -NOWUI_ARGUMENT;
     if ((*env)->GetArrayLength(env, labels) != 3 * NOWUI_MAX_LABELS ||
         (*env)->GetArrayLength(env, bytes) != NOWUI_MAX_TEXT_BYTES) return -NOWUI_SIZE_ERROR;
 
-    NowuiInstallation record = {
-        .version = NOWUI_VERSION, .size = sizeof(record),
-        .target = NOWUI_ANDROID, .generation = (uint64_t)generation
-    };
-    if (!copy(env, digest, record.manifest_sha256, sizeof(record.manifest_sha256)) ||
-        !copy(env, build, record.build_id, sizeof(record.build_id)) ||
-        !copy(env, abi, record.sdk_abi, sizeof(record.sdk_abi)) ||
-        !copy(env, theme, record.theme, sizeof(record.theme))) return -NOWUI_ARGUMENT;
-
+    NowuiInstallation record;
+    if (!installed(env, &record, generation, digest, build, abi, theme)) return -NOWUI_ARGUMENT;
     uint32_t m = (*env)->GetArrayLength(env, manifest);
     uint32_t p = (*env)->GetArrayLength(env, page);
     if (!m || !p || m > NOWUI_MAX_BYTES || p > NOWUI_MAX_BYTES) return -NOWUI_LIMIT;
@@ -72,4 +78,41 @@ JNIEXPORT jboolean JNICALL Java_nowui_android_InstantReader_check(
     uint8_t bytes[27];
     return copy(env, source, bytes, sizeof bytes) && nowui_check_instant(bytes, sizeof bytes) == NOWUI_OK
         ? JNI_TRUE : JNI_FALSE;
+}
+
+/* 每个位置指向本次调用保留的页快照。没有原生跨帧指针。 */
+JNIEXPORT jint JNICALL Java_nowui_android_ListReader_index(
+    JNIEnv *env, jobject self, jlong generation, jbyteArray digest, jbyteArray build,
+    jbyteArray abi, jbyteArray theme, jbyteArray manifest, jbyteArray page, jintArray index) {
+    (void)self;
+    NowuiInstallation record;
+    if (!manifest || !page || !index ||
+        !installed(env, &record, generation, digest, build, abi, theme)) return -NOWUI_ARGUMENT;
+    const jsize m = (*env)->GetArrayLength(env, manifest), p = (*env)->GetArrayLength(env, page);
+    const jsize n = (*env)->GetArrayLength(env, index);
+    if (m <= 0 || m > 16384 || p <= 0 || p > 65536) return -NOWUI_LIMIT;
+    enum { MAX_ROWS = 509, STRIDE = 5 };
+    if (n <= 0 || n > MAX_ROWS * STRIDE || n % STRIDE != 0) return -NOWUI_SIZE_ERROR;
+    uint8_t *input = malloc(m + p);
+    if (!input) return -NOWUI_INTERNAL;
+    NowuiListRow rows[MAX_ROWS];
+    uint32_t count = 0, status = NOWUI_ARGUMENT;
+    if (copy(env, manifest, input, m) && copy(env, page, input + m, p)) {
+        status = nowui_list_index(&record, record.size, input, m, input + m, p, rows,
+                                  sizeof(*rows), n / STRIDE, &count);
+    }
+    free(input);
+    if (status != NOWUI_OK) return -(jint)status;
+    if (!count || count > (uint32_t)n / STRIDE) return -NOWUI_SIZE_ERROR;
+    jint *result = (*env)->GetIntArrayElements(env, index, NULL);
+    if (!result) return -NOWUI_INTERNAL;
+    for (uint32_t i = 0; i < count; ++i) {
+        result[STRIDE * i] = rows[i].reference;
+        result[STRIDE * i + 1] = rows[i].key_offset;
+        result[STRIDE * i + 2] = rows[i].key_length;
+        result[STRIDE * i + 3] = rows[i].text_offset;
+        result[STRIDE * i + 4] = rows[i].text_length;
+    }
+    (*env)->ReleaseIntArrayElements(env, index, result, 0);
+    return (jint)count;
 }

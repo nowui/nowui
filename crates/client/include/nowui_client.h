@@ -150,7 +150,7 @@ uint32_t nowui_check_monochrome_icon(const NowuiInstallation *, uint32_t size,
     const uint8_t *page, uint32_t page_length,
     const NowuiImageApproval *, uint32_t approval_size, uint32_t member_size);
 
-/* macOS 单页静态列表。任意线程同步只读，无回调，不持有指针。
+/* macOS、Android 的单页静态列表索引。只读成功不代表平台已支持挂载。任意线程同步只读，无回调，不持有指针。
  * size 与 row_size 分别传入 NowuiInstallation、NowuiListRow 的 sizeof。
  * 输出为本次 page 内的 UTF-8 字节区间。调用方保留该页原件，不得换页复用索引。
  * 键只按原字节比较，禁止展示为正文、控件标识或辅助名称。挂载前再核当前安装。
