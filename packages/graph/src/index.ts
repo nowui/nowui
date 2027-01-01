@@ -91,12 +91,13 @@ function partition(file: string, refs: readonly Reference[], byId: Map<string, S
     bindings.set(key, sites)
   }
   if (report?.status === "pending" && refs.length) throw new Error("待核范围不能继续交付存疑的引用")
+  const consistent = resolved && refs.length === report?.referenceCount
   const scope: Coverage = report ? {
     file, producer: report.producer, version: report.version,
     status: report.status !== "checked" ? report.status
-      : resolved && refs.length === report.referenceCount ? "checked" : "incomplete",
+      : consistent ? "checked" : "incomplete",
   } : { file, status: "unrecorded" }
-  return { targets, published: { bindings, report, scope: Object.freeze(scope), targets: new Set(targets.keys()) } }
+  return { targets, published: { bindings, report, consistent, scope: Object.freeze(scope), targets: new Set(targets.keys()) } }
 }
 
 type Partition = ReturnType<typeof partition>["published"]
@@ -160,7 +161,11 @@ function buildIndex(facts: SourceFacts) {
   }
   for (const entry of byId.values()) arrange(entry, files)
   const client = facts.client && clientSites(facts.client, revision,
-    file => files.get(file)?.scope.status === "checked",
+    file => {
+      // 引用未查全仍可使用当次已解析的位置。缺记录、待核、数量不符或悬空目标仍拒绝。
+      const part = files.get(file)
+      return !!part?.consistent && (part.scope.status === "checked" || part.scope.status === "incomplete")
+    },
     span => {
       const site = declarations.get(spanKey(span))?.[0]
       return site?.kind === "declaration" ? site.declaration : undefined

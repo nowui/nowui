@@ -538,3 +538,43 @@ test("同一主编辑器不可再接收独立值，变更稿不沿用旧表单�
   assert(graph.update(next.revision, { revision: "failed", declarations: [], references: [] }))
   assert.equal(query("failed").reason, "span-not-found")
 })
+
+test("列表逐项回查原行键和本层回调，引用未查全时保留已知位置", () => {
+  const facts = clientFacts()
+  const { client, revision } = facts
+  const file = client.entry.file
+  const pos = (start, end) => ({ file, start, end })
+  const span = pos(210, 320), itemsSpan = pos(224, 228), sourceSpan = pos(170, 174)
+  const keySpan = pos(237, 241), rowSpan = pos(244, 247), use = pos(250, 253)
+  const declarations = [pos(180, 182), pos(192, 194)]
+  const list = { span, itemsSpan, sourceSpan, rowKey: "id", keySpan, declarations, callbackSpan: pos(244, 300), rowSpan }
+  client.lists = [list]
+  client.components.push({ name: "List", origin: { kind: "sdk", importSpan: client.sdk.references[0].span },
+    span, tagSpan: pos(211, 215), attributes: [
+      { kind: "property", name: "items", span: pos(217, 229), nameSpan: pos(217, 222), valueSpan: itemsSpan, value: "dynamic" },
+      { kind: "property", name: "rowKey", span: pos(230, 241), nameSpan: pos(230, 236), valueSpan: keySpan, value: "dynamic" },
+    ], children: [{ kind: "expression", span: pos(243, 301) }] })
+  facts.declarations.push({ id: "rows", name: "rows", span: sourceSpan }, { id: "row", name: "row", span: rowSpan },
+    ...declarations.map((span, i) => ({ id: "key" + i, name: "id", span })))
+  facts.references.push({ target: "rows", span: itemsSpan }, { target: "row", span: use })
+  facts.coverage[0].referenceCount += 2
+  const graph = new SourceGraph(facts)
+  const roots = [span, itemsSpan, sourceSpan, keySpan, ...declarations, list.callbackSpan, rowSpan, use].map(span => ({ span }))
+  for (const result of graph.query({ revision, roots }).results) {
+    assert.deepEqual(result.bindings.filter(b => b.kind === "clientList").map(b => b.list), [list])
+  }
+  for (const change of [{ rowKey: "other" }, { keySpan: itemsSpan }, { rowSpan: sourceSpan },
+    { declarations: declarations.toReversed() }]) {
+    client.lists = [{ ...list, ...change }]
+    assert.throws(() => new SourceGraph(facts), /列表/)
+  }
+  client.lists = [list]
+  facts.coverage[0].status = "incomplete"
+  facts.references.pop()
+  assert.throws(() => new SourceGraph(facts))
+  facts.coverage[0].referenceCount--
+  const [row, key] = new SourceGraph(facts).query({ revision, roots: [{ id: "row", file }, { span: keySpan }] }).results
+  assert.equal(row.scope.status, "incomplete")
+  assert.equal(row.verifiedZero, false)
+  assert.ok(key.bindings.some(b => b.kind === "clientList"))
+})
