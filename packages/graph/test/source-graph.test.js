@@ -2057,6 +2057,37 @@ test("首显批查固定读者与原引用，只核一次原件，交付前逐�
   assert.deepEqual(open()({ roots: [reverse, source] }).results, [{ kind: "gap" }, denied])
 })
 
+test("首显单项和批查在末次复核中重入失权，外层与后续读取都停止", () => {
+  const { graph, api, call, current: snapshot, data } = generatedShowFixture()
+  const ref = {}, query = { span: call.span }
+  const scope = new Map([[ref, { query, signal: snapshot.signal }]])
+  const session = { reader: {}, purpose: "showGenerated", snapshot, scope }
+  for (const batch of [false, true]) {
+    const request = batch ? { roots: [ref] } : query
+    let checks = 0, last = 0, nested = false, inner
+    function current() {
+      if (nested) return
+      if (++checks === last) {
+        nested = true
+        inner = read(request)
+        nested = false
+      }
+      return batch ? session : snapshot
+    }
+    const read = batch ? bindShowQuery(current, live => showBatch(graph, api, data, live))
+      : showGenerated(graph, api, data, current)
+    const initial = checks
+    assert.ok(read(request))
+    assert.equal(checks - initial, batch ? 5 : 3)
+    last = checks + (checks - initial)
+    assert.equal(read(request), undefined)
+    assert.equal(checks, last)
+    assert.equal(inner, undefined)
+    assert.equal(read(request), undefined)
+    assert.equal(checks, last)
+  }
+})
+
 test("首显批查交付时只读静态授权字段，最后一次宿主复核仍须核同构建", () => {
   const { graph, api, call, path, sites, current: snapshot, data } = generatedShowFixture()
   const first = {}, second = {}, ticket = new AbortController()

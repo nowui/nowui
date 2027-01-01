@@ -45,11 +45,11 @@ export function bindShowQuery(current: CurrentShowQuery, bind: (current: Current
       try {
         if (!valid) return false
         AbortSignal.prototype.throwIfAborted.call(signal)
-        valid = current() === session && artifactData(session) && session.reader === reader &&
-          session.purpose === "showGenerated" && session.scope === scope &&
-          session.snapshot === snapshot && artifactData(snapshot) && snapshot.signal === signal
+        if (current() !== session || !valid || !artifactData(session) || session.reader !== reader ||
+          session.purpose !== "showGenerated" || session.scope !== scope ||
+          session.snapshot !== snapshot || !artifactData(snapshot) || snapshot.signal !== signal) valid = false
         // 最后一次宿主回调也可能原地切换构建或安装。
-        if (valid && deliver) valid = isDeepStrictEqual(artifactBasis(snapshot).basis, basis)
+        if (valid && deliver && !isDeepStrictEqual(artifactBasis(snapshot).basis, basis)) valid = false
         AbortSignal.prototype.throwIfAborted.call(signal)
       } catch {
         valid = false

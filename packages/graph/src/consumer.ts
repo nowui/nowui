@@ -356,7 +356,7 @@ export function bindView(view: VerifiedView | undefined, candidate: Candidate | 
     let valid = true
     function active() {
       try {
-        valid = valid && !signal.aborted && current() === true && !signal.aborted
+        if (!valid || signal.aborted || current() !== true || signal.aborted) valid = false
       } catch {
         valid = false
       }
