@@ -9,6 +9,23 @@ use nowui_ir::{
 
 pub const MAX_ROWS: u32 = 100;
 
+fn check_key_set(input: &str, min: u32, max: u32, span: &SourceSpan) -> Result<()> {
+    if !crate::valid_name(input) {
+        return Err(error(span, "主键数组须有合法的输入名"));
+    }
+    if !(1..=MAX_ROWS).contains(&max) || min > max {
+        return Err(error(
+            span,
+            "主键数组上限须在 1 至 100 之间，且不得小于下限",
+        ));
+    }
+    Ok(())
+}
+
+fn covers_list(required: u32, capacity: u32) -> bool {
+    (required..=MAX_ROWS).contains(&capacity)
+}
+
 fn request_key<'a>(request: &'a input::Contract, key: &Assignment) -> Result<&'a input::Parameter> {
     crate::constraint::check_key(key)?;
     let parameter = request.parameter(&key.input, &key.input_span)?;
@@ -67,12 +84,7 @@ fn check_bound(
                 ));
             }
             let max_items = keys.max_items.unwrap_or(MAX_ROWS);
-            if max_items == 0 || max_items > MAX_ROWS || keys.min_items > max_items {
-                return Err(error(
-                    &input.span,
-                    "主键数组上限须在 1 至 100 之间，且不得小于下限",
-                ));
-            }
+            check_key_set(&key.input, keys.min_items, max_items, &input.span)?;
             Ok(ReadBound::KeySet {
                 key: key.clone(),
                 min_items: keys.min_items,
@@ -183,7 +195,7 @@ pub fn list_capacity(result: &input::Parameter, selected: &str, required: u32) -
         .as_ref()
         .ok_or_else(|| error(&result.span, "list 必须返回所选行类型的数组"))?;
     let capacity = array.max_items.unwrap_or(MAX_ROWS);
-    if array.row != selected || array.min_items != 0 || !(required..=MAX_ROWS).contains(&capacity) {
+    if array.row != selected || array.min_items != 0 || !covers_list(required, capacity) {
         return Err(error(
             &result.span,
             "列表必须与投影同源，允许空集并能容纳声明上限内的全部结果",
@@ -290,6 +302,23 @@ pub fn check_plan(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
     }
     // 先核对完整键和适用条件，避免把漏掉的条件误报为源码位置错误。
     check_positions(query, &op.span, &op.execute, &op.service_calls)?;
+    if let ReadBound::KeySet {
+        key,
+        min_items,
+        max_items,
+    } = &query.bound
+    {
+        check_key_set(&key.input, *min_items, *max_items, &key.input_span)?;
+        if !query
+            .result_max_items
+            .is_some_and(|n| covers_list(*max_items, n))
+        {
+            return Err(error(
+                &query.result_span,
+                "主键集合结果容量须覆盖全部请求项且不能超过 100",
+            ));
+        }
+    }
     if let ReadBound::One { key } = &query.bound
         && (!crate::valid_name(&key.input) || query.result_max_items.is_some())
     {
