@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto"
 import { dirname, relative, resolve, sep } from "node:path"
 import * as ts from "typescript/ast"
-import { JsxEmit, ModuleKind, ModuleResolutionKind, type Project } from "typescript/async"
+import { type API, JsxEmit, ModuleKind, ModuleResolutionKind, type Project } from "typescript/async"
 import { ApiError, check, ConfigurationError, location, paths } from "./api/source.js"
 import { Workspace } from "./api/workspace.js"
 import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
 import { initialReads, checkCycles, type Edge } from "./initialization.js"
-import type { ClientFacts } from "./facts.js"
+import type { ClientFacts, SourceFacts } from "./facts.js"
 import { checkLocalization, type CatalogEdits } from "./localization.js"
 import { checkClientCalls, importsValues, original } from "./pages.js"
 import { checkResources } from "./resources.js"
@@ -15,7 +15,8 @@ import { checkEvents, checkStates } from "./state.js"
 import { checkLists } from "./lists.js"
 import { checkForms } from "./forms.js"
 import { componentSites, onlyChild } from "./components.js"
-import { projectFiles } from "./symbols.js"
+import { apiPackage } from "./consumer.js"
+import { projectFiles, readFacts } from "./symbols.js"
 
 const sdkVersion = "0.0.1"
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -93,7 +94,8 @@ async function sdkAbi(project: Project, entry: ts.SourceFile, sdk: string, file:
   return hash.digest("hex")
 }
 
-async function validate(project: Project, root: string, entry: string, files: Files, edits?: CatalogEdits) {
+async function validate(api: API, revision: string, project: Project, root: string, entry: string,
+  files: Files, edits?: CatalogEdits) {
   const { program } = project
   const config = program.getCompilerOptions()
   const sdk = config.jsxImportSource
@@ -133,6 +135,7 @@ async function validate(project: Project, root: string, entry: string, files: Fi
   const jsxFiles = []
   let declaration: string | undefined
   let jsxDeclaration: string | undefined
+  let apiImport: ts.StringLiteral | undefined
   let sdkFile: string | undefined
   for (const { source } of files.values()) {
     const owner = workspace.owner(source)
@@ -150,6 +153,12 @@ async function validate(project: Project, root: string, entry: string, files: Fi
       const resolved = await program.getResolvedModuleFromModuleSpecifier(at)
       check(resolved, at, "模块解析失败")
       const file = resolved.resolvedFileName
+      if (at.text === apiPackage) {
+        check(owner.directory === root && !shared && directSdk(owner.metadata.dependencies?.[apiPackage]) &&
+          ts.isImportDeclaration(statement), at, "请在本端应用中直接依赖并具名导入 API 根入口")
+        apiImport ??= at
+        continue
+      }
       if (at.text === sdk) {
         const dep = owner.metadata.dependencies?.[sdk]
         check(!shared && resolved.isExternalLibraryImport && resolved.packageId?.name === sdk &&
@@ -193,10 +202,10 @@ async function validate(project: Project, root: string, entry: string, files: Fi
   for (const file of selected) {
     for (const dependency of dependencies.get(file) ?? []) selected.add(dependency)
   }
-  const sources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
+  const selectedSources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
   const { pages, pageSites, navigations, calls, renders, stateCalls, owners, translations, escaped, indirect } =
-    await checkClientCalls(project, sdkFile, sources)
-  const { components, values, controls, functions, lists: listElements } = await componentSites(project, sdkFile, sources, escaped)
+    await checkClientCalls(project, sdkFile, selectedSources)
+  const { components, values, controls, functions, lists: listElements } = await componentSites(project, sdkFile, selectedSources, escaped)
   const states = checkStates(stateCalls, owners, functions)
   await checkEvents(project, components, values)
   const lists = await checkLists(project, listElements)
@@ -232,18 +241,28 @@ async function validate(project: Project, root: string, entry: string, files: Fi
       jsxImportSource: sdk, jsxRuntime: sdk + "/jsx-runtime", jsxDeclaration, jsxFiles,
     },
   } as const
-  const verify = async () => await messages.verify() ?? await display?.verify() ?? await checkedSdk.verify()
-  return { client, verify }
+  // 联编与普通引用共用一次符号分析，客户端不得借其他工程的安装补齐来源。
+  const sources = apiImport
+    ? await readFacts(root, project, revision, [], files, { api, target, projectId: application.id })
+    : undefined
+  const verify = async () => {
+    if (apiImport && (!sources?.consumer?.installation?.files || sources.consumer.status !== "checked")) {
+      return new ApiError(location(apiImport), "无法核实本端 API 的实际安装、消费工程或调用来源").diagnostic
+    }
+    return await messages.verify() ?? await display?.verify() ?? await checkedSdk.verify()
+  }
+  return { client, verify, sources }
 }
 
 // 在当前快照的 TypeScript 诊断通过后使用。只核入口与可达依赖，不生成 API 计划。
 export type ClientSource = Omit<ClientFacts, "revision">
-type ClientCheck = { client: ClientSource, verify: () => Promise<Diagnostic | undefined>, diagnostics: [] } |
-  { client?: never, verify?: never, diagnostics: [Diagnostic] }
+type ClientCheck = { sources: SourceFacts | undefined, client: ClientSource, verify: () => Promise<Diagnostic | undefined>, diagnostics: [] } |
+  { sources?: never, client?: never, verify?: never, diagnostics: [Diagnostic] }
 
-export async function checkClient(project: Project, root: string, entry: string, files?: Files, edits?: CatalogEdits): Promise<ClientCheck> {
+export async function checkClient(api: API, revision: string, project: Project, root: string, entry: string,
+  files?: Files, edits?: CatalogEdits): Promise<ClientCheck> {
   try {
-    return { ...await validate(project, root, entry, files ?? await projectFiles(root, project), edits), diagnostics: [] }
+    return { ...await validate(api, revision, project, root, entry, files ?? await projectFiles(root, project), edits), diagnostics: [] }
   } catch (error) {
     if (error instanceof ConfigurationError) return { diagnostics: [{
       code: "NUI9002", severity: "error", span: null, message: error.message,

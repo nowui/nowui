@@ -15,7 +15,7 @@ import {
 } from "typescript/ast"
 import { SymbolFlags, type Program, type Project, type Symbol as TypeScriptSymbol } from "typescript/async"
 import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
-import { readConsumer } from "./consumer.js"
+import { readConsumer, type ClientInstallation } from "./consumer.js"
 import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "./facts.js"
 
 const batchSize = 128
@@ -88,9 +88,10 @@ interface Targets {
 }
 
 export async function readFacts(root: string, project: Project, revision: string,
-  diagnostics: readonly Diagnostic[], files: Awaited<ReturnType<typeof projectFiles>>): Promise<SourceFacts> {
+  diagnostics: readonly Diagnostic[], files: Awaited<ReturnType<typeof projectFiles>>,
+  client?: ClientInstallation): Promise<SourceFacts> {
   const { checker } = project
-  const consumer = await readConsumer(root, project, files.values())
+  const consumer = await readConsumer(root, project, files.values(), client)
   const declarations = new Map<string, Declaration>()
   const references: Reference[] = []
   const coverage: ReferenceCoverage[] = []
