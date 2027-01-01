@@ -2,11 +2,13 @@
 //! 上版缺失不能证明首次创建，本版缺失不能证明可以删除物理数据。
 mod assembly;
 mod evidence;
+mod extension;
 mod migration;
 mod projection;
 
 pub use assembly::check_migration_assembly;
 pub use evidence::{DataState, Evidence, Ledger};
+pub use extension::{TextExtension, check_text_extension};
 pub use migration::{Location, Migration, Proposal};
 pub use projection::{Delivery, compare_candidates};
 
