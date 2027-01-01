@@ -366,6 +366,12 @@ test("认证与分页按真实选用集合分开，登录和发码核同一模�
   const check = (members = selected, fields = [phone]) => checkAuthenticationGroups(members, auth, fields)
   check()
   check([...selected.slice(3), ...selected.slice(0, 3)])
+  const password = new Map([[0, auth.get(0)]])
+  const sms = new Map([[1, auth.get(1)], [2, auth.get(2)]])
+  checkAuthenticationGroups(selected.slice(1), sms, [phone])
+  const onlyPassword = [selected[0], ...selected.slice(3)]
+  checkAuthenticationGroups(onlyPassword, password, [])
+  assert.throws(() => checkAuthenticationGroups(onlyPassword, password, [phone]), /保护列/)
   for (const [i, group] of [[0, {}], [3, {}], [3, login]]) {
     assert.throws(() => check(selected.with(i, { ...selected[i], group })), /集合/)
   }
@@ -413,6 +419,47 @@ function mixedPlan() {
   data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
   return data
 }
+
+test("认证观察只核本组选用的方式，口令可独立使用，短信缺一项时只保留声明", () => {
+  const data = mixedPlan()
+  const [, password, issue, login] = data.operations
+  const [, group] = data.assembly.groups
+  const [, account, phone] = data.models[1].fields
+  const bind = ticket => ({ ticket, signal: new AbortController().signal, current: () => true,
+    observe: ticket => ({ ticket }) })
+  function selected(...ops) {
+    const plan = { ...data, buildId: "", models: data.models.slice(1), operations: ops,
+      assembly: { ...data.assembly, groups: [{ ...group, members: group.members.filter(m => ops.some(o => o.id === m.id)) }] } }
+    plan.buildId = createHash("sha256").update(JSON.stringify(plan)).digest("hex")
+    const graph = new ApiGraph(plan)
+    const scope = { applicationId: plan.assembly.application.id, environment: "test", domain: "test", buildId: plan.buildId }
+    const field = ({ id }) => graph.query({ revision: plan.revision, buildId: plan.buildId,
+      roots: [{ modelId: plan.models[0].id, fieldId: id }] }).results[0].inputSites?.map(s => s.use.role) ?? []
+    return { graph, field, ticket: (op, purpose) => ({ ...scope, operationId: op.id, purpose }) }
+  }
+  const pass = selected(password)
+  assert.deepEqual(pass.field(account), ["userAccount"])
+  assert.deepEqual(pass.field(phone), [])
+  assert.equal(pass.graph.bindLoginSession(pass.ticket(password, "adopt"), bind)().device, "unknown")
+  const sms = selected(issue, login)
+  assert.deepEqual(sms.field(account), [])
+  assert.deepEqual(sms.field(phone), ["phone"])
+  assert.equal(sms.graph.bindSmsAttempt(sms.ticket(issue, "issue"), bind)().issue, "unknown")
+  assert.equal(sms.graph.bindSmsDelivery(sms.ticket(issue, "dispatch"), bind)().status, "unknown")
+  assert.equal(sms.graph.bindSmsAttempt(sms.ticket(login, "confirm"), bind)().decision, "unknown")
+  assert.equal(sms.graph.bindLoginSession(sms.ticket(login, "adopt"), bind)().device, "unknown")
+  const deny = () => assert.fail("未选、错版或不完整的方式不能进入宿主核验")
+  assert.equal(sms.graph.bindPasswordAttempt(sms.ticket(password), deny), undefined)
+  assert.equal(pass.graph.bindSmsAttempt(pass.ticket(issue, "issue"), deny), undefined)
+  assert.equal(sms.graph.bindLoginSession(pass.ticket(login, "adopt"), deny), undefined)
+  for (const op of [issue, login]) {
+    const partial = selected(password, op)
+    assert.equal(partial.graph.bindPasswordAttempt(partial.ticket(password), deny), undefined)
+    assert.equal(partial.graph.bindPasswordBatch(partial.ticket(password), deny), undefined)
+    assert.equal(partial.graph.bindLoginSession(partial.ticket(password, "adopt"), deny), undefined)
+    assert.equal(partial.graph.bindSmsAttempt(partial.ticket(op, op === issue ? "issue" : "confirm"), deny), undefined)
+  }
+})
 
 test("独立分页反查分列直接投影、同列排序和可选筛选，不从普通轨迹推断条件采用", () => {
   const data = mixedPlan()
