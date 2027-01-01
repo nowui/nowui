@@ -1234,6 +1234,55 @@ test("列表逐项回查原行键和本层回调，引用未查全时保留已�
   assert.ok(key.bindings.some(b => b.kind === "clientList"))
 })
 
+test("App 索引段只关联直属列表，集合改绑时保留另一段和原组件", () => {
+  const facts = clientFacts("app"), { client, revision } = facts
+  const file = client.entry.file, origin = { kind: "sdk", importSpan: client.sdk.references[0].span }
+  const at = (start, end) => ({ file, start, end })
+  const child = span => ({ kind: "element", span })
+  const attr = (name, valueSpan) => ({ kind: "property", name, valueSpan, value: "dynamic",
+    span: at(valueSpan.start - 9, valueSpan.end), nameSpan: at(valueSpan.start - 9, valueSpan.start - 3) })
+  const owner = at(200, 492), sections = []
+  client.indexLists = [{ span: owner, sections }]
+  client.lists = []
+  for (const [i, start] of [[220, 170], [350, 180]]) {
+    const span = at(i, i + 129), valueSpan = at(i + 24, i + 27), labelSpan = at(i + 37, i + 40)
+    const listSpan = at(i + 41, i + 111), itemsSpan = at(i + 56, i + 57), keySpan = at(i + 68, i + 71)
+    const sourceSpan = at(start, start + 1), rowSpan = at(i + 74, i + 75)
+    sections.push({ span, valueSpan, labelSpan, listSpan })
+    client.components.push({ name: "IndexSection", origin, span, tagSpan: at(i + 1, i + 13),
+      attributes: [attr("value", valueSpan), attr("label", labelSpan)], children: [child(listSpan)] },
+      { name: "List", origin, span: listSpan, tagSpan: at(i + 42, i + 46),
+        attributes: [attr("items", itemsSpan), attr("rowKey", keySpan)],
+        children: [{ kind: "expression", span: at(i + 73, i + 103) }] })
+    client.lists.push({ span: listSpan, itemsSpan, sourceSpan, keySpan, rowKey: "id", declarations: [at(40, 42)],
+      rowSpan, callbackSpan: at(i + 74, i + 102) })
+    facts.declarations.push({ id: "s" + i, name: "s" + i, span: sourceSpan }, { id: "r" + i, name: "r", span: rowSpan })
+    facts.references.push({ target: "s" + i, span: itemsSpan })
+  }
+  client.components.unshift({ name: "IndexList", origin, span: owner, tagSpan: at(201, 210),
+    attributes: [], children: sections.map(s => child(s.span)) })
+  facts.coverage[0].referenceCount += 2
+  const graph = new SourceGraph(facts)
+  const from = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings
+  const indexed = span => from(span).filter(b => b.kind === "clientIndexSection").map(b => b.section)
+  const [first, next] = sections
+  assert.deepEqual(indexed(owner), sections)
+  for (const span of Object.values(first)) assert.deepEqual(indexed(span), [first])
+  assert.deepEqual(from(first.listSpan).find(b => b.kind === "clientList").list, client.lists[0])
+  for (const key of ["valueSpan", "labelSpan", "listSpan"]) {
+    const copy = structuredClone(facts)
+    copy.client.indexLists[0].sections[0][key] = next[key]
+    assert.throws(() => new SourceGraph(copy), /列表/)
+  }
+  const references = facts.references.slice()
+  references[1] = { ...references[1], target: facts.references[2].target }
+  assert(graph.update(revision, { revision, declarations: [], references,
+    coverage: [{ ...facts.coverage[0], replaces: 1, version: 2, referenceCount: references.length }] }))
+  assert.deepEqual(indexed(owner), [next])
+  assert.deepEqual(indexed(first.valueSpan), [])
+  assert(from(first.valueSpan).some(b => b.kind === "clientComponent"))
+})
+
 function listFixture(target = "wechat") {
   const web = target === "browser"
   const facts = clientFacts(web ? "web" : "app"), { client } = facts

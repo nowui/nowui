@@ -1,11 +1,13 @@
-import type { ClientFacts, ComponentSite, Declaration, ListSite, SourceSpan, TableSite, TreeSite } from "@nowui/compiler"
+import type { ClientFacts, ComponentSite, Declaration, IndexListSite, ListSite, SourceSpan, TableSite, TreeSite } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
 import { ordered, spanKey } from "./locations.js"
 
 type Table = Omit<TableSite, "columns">
 type TreeNode = TreeSite["nodes"][number]
+type IndexSection = IndexListSite["sections"][number]
 export type CollectionBinding =
   | { kind: "clientList"; list: ListSite }
+  | { kind: "clientIndexSection"; indexSpan: SourceSpan; section: IndexSection }
   | { kind: "clientTree"; tree: Omit<TreeSite, "nodes"> }
   | { kind: "clientTreeNode"; treeSpan: SourceSpan; node: TreeNode }
   | { kind: "clientTable"; table: Table }
@@ -18,6 +20,12 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw new Error("列表、树或表格与本端集合、原字段或本次使用位置不符")
 }
 
+function property(site: ComponentSite, name: string, value: SourceSpan) {
+  const attr = site.attributes.find(a => a.kind === "property" && a.name === name)
+  check(attr?.kind === "property" && !attr.overriddenBy && !attr.uncertain && spanKey(attr.valueSpan) === spanKey(value))
+  return attr
+}
+
 function inside(outer: SourceSpan, inner: SourceSpan) {
   return outer.file === inner.file && outer.start < inner.start && inner.end < outer.end
 }
@@ -25,10 +33,20 @@ function inside(outer: SourceSpan, inner: SourceSpan) {
 export function collectionSites(client: ClientFacts, selected: ReadonlySet<string>,
   resolve: (s: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
   uniqueReference: (span: SourceSpan, target: string) => boolean, link: (key: string, binding: CollectionBinding) => void) {
-  const lists = client.components.filter(c => c.origin.kind === "sdk" && c.name === "List")
-  const trees = client.components.filter(c => c.origin.kind === "sdk" && c.name === "Tree")
-  const tables = client.components.filter(c => c.origin.kind === "sdk" && c.name === "Table")
+  const lists: ComponentSite[] = [], trees: ComponentSite[] = [], tables: ComponentSite[] = []
+  const indexes: ComponentSite[] = []
+  const sections = new Map<string, ComponentSite>()
+  for (const site of client.components) {
+    if (site.origin.kind !== "sdk") continue
+    if (site.name === "List") lists.push(site)
+    if (site.name === "Tree") trees.push(site)
+    if (site.name === "Table") tables.push(site)
+    if (site.name === "IndexList") indexes.push(site)
+    if (site.name === "IndexSection") sections.set(spanKey(site.span), site)
+  }
   check(lists.length ? client.lists?.length === lists.length : client.lists === undefined)
+  check(indexes.length ? client.target === "app" && lists.length && client.indexLists?.length === indexes.length
+    : client.indexLists === undefined && !sections.size)
   check(trees.length ? client.target === "web" && client.trees?.length === trees.length : client.trees === undefined)
   check(tables.length ? client.target === "web" && client.tables?.length === tables.length : client.tables === undefined)
   if (!lists.length && !tables.length && !trees.length) return
@@ -47,8 +65,7 @@ export function collectionSites(client: ClientFacts, selected: ReadonlySet<strin
       component.attributes.every(a => a.kind === "property"))
     const positions = [span, component.tagSpan, sourceSpan]
     function attribute(name: string, value: SourceSpan) {
-      const attr = component.attributes.find(a => a.kind === "property" && a.name === name)
-      check(attr?.kind === "property" && spanKey(attr.valueSpan) === spanKey(value))
+      const attr = property(component, name, value)
       positions.push(attr.span, attr.nameSpan, value)
     }
     attribute("items", itemsSpan)
@@ -118,10 +135,38 @@ export function collectionSites(client: ClientFacts, selected: ReadonlySet<strin
     }
   }
 
+  const linkedLists = new Map<string, boolean>()
   for (const [index, raw] of (client.lists ?? []).entries()) {
     const site = rowSites(lists[index]!, raw)
+    if (indexes.length) linkedLists.set(spanKey(raw.span), !!site)
     if (site) add({ kind: "clientList", list: Object.freeze(site.common) }, site.positions)
   }
+
+  // 同名标题、相同行键可以属于不同列表。只沿直属组件连接，集合改绑只撤下对应段。
+  for (const [i, raw] of (client.indexLists ?? []).entries()) {
+    const owner = indexes[i]!
+    const children = owner.children.filter(c => c.kind === "element")
+    check(spanKey(owner.span) === spanKey(raw.span) && children.length && children.length === raw.sections.length)
+    const indexSpan = copy(raw.span)
+    for (const [j, { span, valueSpan, labelSpan, listSpan }] of raw.sections.entries()) {
+      const key = spanKey(span), list = spanKey(listSpan)
+      const component = sections.get(key)
+      check(component && key === spanKey(children[j]!.span))
+      const items = component.children.filter(c => c.kind === "element")
+      const linked = linkedLists.get(list)
+      check(items.length === 1 && spanKey(items[0]!.span) === list && linked !== undefined)
+      linkedLists.delete(list)
+      check(component.attributes.every(a => a.kind === "property"))
+      property(component, "value", valueSpan)
+      property(component, "label", labelSpan)
+      sections.delete(key)
+      if (!linked) continue
+      const section = Object.freeze({ span: copy(span), valueSpan: copy(valueSpan), labelSpan: copy(labelSpan),
+        listSpan: copy(listSpan) })
+      add({ kind: "clientIndexSection", indexSpan, section }, [indexSpan, span, valueSpan, labelSpan, listSpan])
+    }
+  }
+  check(!sections.size)
 
   for (const [index, raw] of (client.trees ?? []).entries()) {
     const site = rowSites(trees[index]!, raw)
