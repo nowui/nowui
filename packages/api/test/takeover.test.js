@@ -289,6 +289,75 @@ test("装配按选用顺序绑定三根，按永久身份核批准和来源", ()
   }
 })
 
+const passwordOnly = { context, source: { moduleId: id(3), modelId: id(4), accountFieldId: id(5) }, roots: [roots[0]] }
+const smsOnly = { context, source: { moduleId: id(3), modelId: id(4), phoneFieldId: id(6) }, roots: roots.slice(1) }
+
+test("单选仅绑定本次方式，未选根不能提交或核对，撤销后原安装不复活", async () => {
+  for (const selected of [passwordOnly, smsOnly]) {
+    const approved = structuredClone(selected)
+    approved.roots.reverse()
+    const s = setup({}, { approved }, selected)
+    assert.deepEqual(s.bound, selected.roots.map(root => root.operationId))
+    for (const root of roots) {
+      if (selected.roots.includes(root)) assert.equal(typeof s.calls(root), "function")
+      else {
+        assert.throws(() => s.calls(root))
+        assert.equal(await s.calls.check(Object.freeze({ ...context, ...root, ...action, attemptId: locator })), "denied")
+      }
+    }
+    const extra = selected === passwordOnly ? "phoneFieldId" : "accountFieldId"
+    approved.source[extra] = undefined
+    assert.throws(() => s.calls(selected.roots[0]))
+    delete approved.source[extra]
+    assert.throws(() => s.calls(selected.roots[0]))
+    assert.equal(s.sent.length + s.attempts.length + s.checked.length, 0)
+  }
+})
+
+test("当前性复核期间选用或批准被改写，不能交出旧绑定", () => {
+  for (const side of ["selected", "approved"]) {
+    const selected = { ...smsOnly, source: { ...smsOnly.source } }
+    const approved = structuredClone(selected)
+    let edit = false
+    const s = setup({}, { approved, current() {
+      if (edit) (side === "selected" ? selected : approved).source.phoneFieldId = id(10)
+      return true
+    } }, selected)
+    edit = true
+    assert.throws(() => s.calls(roots[2]))
+    assert.equal(s.sent.length + s.attempts.length, 0)
+  }
+})
+
+test("方式、根和来源必须双向完整，未选列只能省略", () => {
+  for (const selected of [passwordOnly, smsOnly]) {
+    const unused = selected === passwordOnly ? "phoneFieldId" : "accountFieldId"
+    const used = selected === passwordOnly ? "accountFieldId" : "phoneFieldId"
+    for (const value of [undefined, null, "", source[unused]]) {
+      const extra = { ...selected, source: { ...selected.source, [unused]: value } }
+      assert.throws(() => setup({}, { approved: extra }, selected))
+      assert.throws(() => setup({}, { approved: selected }, extra))
+      assert.throws(() => setup({}, { approved: extra }, extra))
+    }
+    const absent = { ...selected, source: { ...selected.source } }
+    delete absent.source[used]
+    assert.throws(() => setup({}, { approved: absent }, absent))
+    for (const value of [undefined, null, ""]) {
+      const missing = { ...selected, source: { ...selected.source, [used]: value } }
+      assert.throws(() => setup({}, { approved: missing }, missing))
+    }
+    const wrong = { ...selected, roots: selected.roots.map(root => ({ ...root, operationId: id(20) })) }
+    assert.throws(() => setup({}, { approved: wrong }, selected))
+    assert.throws(() => setup({ authorizeCheck: undefined }, { approved: selected }, selected))
+    assert.throws(() => setup({}, {}, selected))
+  }
+  for (const list of [[], [roots[1]], [roots[2]], [roots[1], roots[1]], [roots[2], roots[2]],
+    [...roots, roots[0]], [{ ...roots[1], intent: "other" }, roots[2]]]) {
+    const broken = { ...smsOnly, roots: list }
+    assert.throws(() => setup({}, { approved: broken }, broken))
+  }
+})
+
 test("核对、退出或代次能力不全时不交付任何入口", () => {
   for (const name of ["currentSession", "session", "renew", "successor", "logout", "current", "signal", "approved"]) {
     assert.throws(() => setup({}, { [name]: undefined }))
