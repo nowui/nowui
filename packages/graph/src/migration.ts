@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import { createHash } from "node:crypto"
 import type { FieldOrigin } from "./operation.js"
 import { checkReportKeys, count, list, record, text } from "./evidence.js"
@@ -98,15 +99,11 @@ function backfill(raw: NonNullable<MigrationEvidence["batch"]>, copy: unknown, s
   }
 }
 
-export function migrationEvidence(report: Record<string, unknown>, site: CopySite, evidence?: MigrationEvidence) {
-  const unknown = { verification: "unknown", execution: "unknown", ...(evidence?.batch && { batch: "unknown" as const }) } as const
-  if (!evidence?.diffBytes || !evidence.execution) return unknown
-  const result = executionRecord(evidence.execution)
-  if (result.outcome == null) return unknown
+function releaseEvidence(report: Record<string, unknown>, bytes: Uint8Array,
+  result: Record<string, unknown>) {
   if (result.outcome !== "committed") throw new Error("迁移执行器未确认提交")
 
   // 先比对标准紧凑输出。摘要始终取原字节，不用重排或重新编码的对象替代原件。
-  const bytes = evidence.diffBytes
   if (!(bytes instanceof Uint8Array) || !Buffer.from(JSON.stringify(report)).equals(bytes)) {
     throw new Error("迁移原件与本次差异不一致")
   }
@@ -129,10 +126,48 @@ export function migrationEvidence(report: Record<string, unknown>, site: CopySit
   if (verificationId === text(basis.verificationId)) throw new Error("不能复用变更前的核验编号")
   const transactionId = text(result.transactionId)
   return {
-    ...(evidence.batch && { batch: backfill(evidence.batch, result.copy, site, current, transactionId) }),
     execution: { outcome: "committed", ledger: current, previousReleaseId: previous.releaseId,
       transactionId },
     verification: { phase: "in-transaction", verificationId, checkedAt: text(result.checkedAt),
       snapshot: text(result.snapshot) },
   } as const
+}
+
+export function migrationEvidence(report: Record<string, unknown>, site: CopySite, evidence?: MigrationEvidence) {
+  const unknown = { verification: "unknown", execution: "unknown", ...(evidence?.batch && { batch: "unknown" as const }) } as const
+  if (!evidence?.diffBytes || !evidence.execution) return unknown
+  const result = executionRecord(evidence.execution)
+  if (result.outcome == null) return unknown
+  if ("switch" in result) throw new Error("切换记录不能用作结构迁移提交")
+  const observed = releaseEvidence(report, evidence.diffBytes, result)
+  const { ledger, transactionId } = observed.execution
+  return {
+    ...observed,
+    ...(evidence.batch && { batch: backfill(evidence.batch, result.copy, site, ledger, transactionId) }),
+  }
+}
+
+export interface SwitchEvidence extends Pick<MigrationEvidence, "diffBytes" | "execution"> {
+  previousExecution?: NonNullable<MigrationEvidence["execution"]>
+}
+
+export function switchEvidence(report: Record<string, unknown>, applicationId: string,
+  source: FieldOrigin, target: FieldOrigin, evidence?: SwitchEvidence) {
+  const unknown = { verification: "unknown", execution: "unknown" } as const
+  if (!evidence?.diffBytes || !evidence.execution || !evidence.previousExecution) return unknown
+  const result = executionRecord(evidence.execution)
+  const extension = executionRecord(evidence.previousExecution)
+  const observed = releaseEvidence(report, evidence.diffBytes, result)
+  const basis = record(record(report.migration).basis)
+  const copy = record(extension.copy)
+  const batchSize = count(copy.batchSize)
+  if (extension.outcome !== "committed" || "switch" in extension || result.copy != null ||
+    text(extension.transactionId) === observed.execution.transactionId ||
+    !isDeepStrictEqual(ledger(extension.ledger), ledger(basis.ledger)) ||
+    !isDeepStrictEqual(copy, result.switch) || batchSize < 1 || batchSize > 100 ||
+    copy.applicationId !== applicationId || copy.moduleId !== source.moduleId ||
+    copy.modelId !== source.modelId || copy.sourceFieldId !== source.id || copy.targetFieldId !== target.id) {
+    throw new Error("切换与上次已提交扩列的账本或复制关系不符")
+  }
+  return observed
 }

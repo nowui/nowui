@@ -236,4 +236,4 @@ export class SourceGraph {
 export { ApiGraph, type ApiQuery } from "./api.js"
 export type { ConsumerEvidence } from "./consumer.js"
 export type { ApiUse } from "./operation.js"
-export type { MigrationEvidence } from "./migration.js"
+export type { MigrationEvidence, SwitchEvidence } from "./migration.js"

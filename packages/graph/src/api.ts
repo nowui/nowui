@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import { assembly, checkSelection, serviceCalls, type AssemblySite, type Membership } from "./assembly.js"
 import { candidateIndex, type CandidateProjection, type CandidateRoot } from "./candidate.js"
@@ -12,7 +13,8 @@ import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import type { KeyGroup } from "./keys.js"
 import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
-import { migrationEvidence, type MigrationEvidence } from "./migration.js"
+import { switchSites } from "./switch.js"
+import { migrationEvidence, switchEvidence, type MigrationEvidence, type SwitchEvidence } from "./migration.js"
 import { model, operation, required, type ApiUse, type EnumValue, type FieldOrigin, type FieldSite,
   type OperationOrigin } from "./operation.js"
 import { protection, reportsOnly, type Invalidation } from "./protection.js"
@@ -490,6 +492,36 @@ export class ApiGraph {
       const sites = this.#positions.get(key)
       if (sites) sites.push(site)
       else this.#positions.set(key, [site])
+    }
+  }
+
+  traceSwitch(previous: ApiGraph, diff: unknown, changeIndex: number, evidence?: SwitchEvidence) {
+    const report = record(diff)
+    if (report.previousBuildId !== previous.#buildId || report.buildId !== this.#buildId) {
+      return { kind: "gap", reason: "build-mismatch" } as const
+    }
+    const migration = record(report.migration)
+    const changes = list(report.changes)
+    const { project, application } = this.#assembly.context
+    if (!changes[count(changeIndex)] || migration.structureChanged !== false || list(migration.proposals).length ||
+      text(migration.previousStructureDigest) !== text(migration.targetStructureDigest) ||
+      project.id !== previous.#assembly.context.project.id || application.id !== previous.#assembly.context.application.id) {
+      return { kind: "gap", reason: "switch-not-found" } as const
+    }
+    const { sites, source, target } = switchSites(changes, previous.#operations, this.#operations)
+    const model = required(this.#models.get(source.modelId))
+    const columns = [...model.fields.values()].filter(f => !f.system)
+    if (!isDeepStrictEqual(previous.#fields, this.#fields) || columns.at(-1)?.id !== target.id ||
+      model.keyGroups.some(group => group.fields.some(({ field }) => field === target || field.id === source.id) ||
+        group.kind === "partialUnique" && [source.id, target.id].includes(group.predicate.field.id))) {
+      throw new Error("切换须保留两版字段声明，复制列不能参与键、索引或唯一条件")
+    }
+    const site = sites[changeIndex]!
+    return {
+      kind: "switch" as const, changeIndex, status: text(migration.status), blockers: list(migration.blockers).map(text),
+      aspect: site.aspect, before: { buildId: previous.#buildId, ...site.before }, after: { buildId: this.#buildId, ...site.after },
+      ...switchEvidence(report, application.id, source, target, evidence),
+      usage: "unknown" as const, retirement: "unknown" as const, recoveryPoint: "unknown" as const,
     }
   }
 
