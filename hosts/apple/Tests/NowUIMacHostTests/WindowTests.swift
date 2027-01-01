@@ -89,4 +89,103 @@ func installationFields() {
     #expect(record(1, 32, id.uppercased()) == nil)
     #expect(record(1, 32, String(id.dropFirst())) == nil)
 }
+
+@MainActor
+private final class ImageView: NSView {
+    var paint: (() throws -> Void)?
+    override func draw(_ dirtyRect: NSRect) {
+        do { try paint?() }
+        catch { Issue.record(error) }
+    }
+}
+
+@Test @MainActor
+func borrowedImage() throws {
+    let app = NSApplication.shared
+    try #require(app.activationPolicy() == .prohibited && !app.isActive && app.keyWindow == nil)
+    let frame = NSRect(x: 0, y: 0, width: 160, height: 80)
+    let host = try WindowHost(windowID: 1, generation: 3, frame: frame, slots: 1, bytes: 1)
+    defer { host.requestClose() }
+    let window = try #require(host.controller.window)
+    let view = ImageView(frame: frame)
+    window.contentView = view
+    view.userInterfaceLayoutDirection = .rightToLeft
+    let rect = NSRect(x: 0, y: 0, width: 4, height: 4)
+    let scale = window.backingScaleFactor
+    let side = try #require(Int(exactly: rect.width * scale))
+    let bytes = side * side * 4
+    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    func bitmap() throws -> CGContext {
+        try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+            bytesPerRow: side * 4, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+    }
+    let source = try bitmap()
+    source.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+    source.fill(CGRect(x: 0, y: 0, width: side / 2, height: side))
+    source.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+    source.fill(CGRect(x: side / 2, y: 0, width: side / 2, height: side))
+    let image = try #require(source.makeImage())
+    let mask = try bitmap()
+    mask.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+    mask.fill(CGRect(x: 0, y: 0, width: side, height: side))
+    let mono = try #require(mask.makeImage())
+    let buffer = try bitmap()
+    buffer.scaleBy(x: scale, y: scale)
+    func left() throws -> [UInt8] {
+        let pixels = try #require(buffer.makeImage()?.dataProvider?.data) as Data
+        return Array(pixels.prefix(4))
+    }
+    func target(_ use: WindowHost.ImageUse) throws -> WindowHost.ImageTarget {
+        try #require(WindowHost.ImageTarget(host, view: view, rect: rect, use: use, environment: 1))
+    }
+    let plain = try target(.image)
+    let fixed = try target(.icon(directional: false))
+    let arrow = try target(.icon(directional: true))
+    let green = CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
+    let tinted = try target(.monochromeIcon(directional: false, foreground: green))
+    var completed = false
+    view.paint = {
+        guard NSGraphicsContext.current?.cgContext === buffer else { return }
+        for (item, mirror) in [(plain, false), (fixed, false), (arrow, true)] {
+            var calls = 0
+            try host.drawBorrowed(image, at: item, scratchBytes: bytes) {
+                calls += 1
+                return 1
+            }
+            try #require(calls == 2)
+            let color = try left()
+            #expect(color == (mirror ? [0, 0, 255, 255] : [255, 0, 0, 255]))
+        }
+        try host.drawBorrowed(mono, at: tinted, scratchBytes: bytes) { 1 }
+        #expect(try left() == [0, 255, 0, 255])
+        buffer.clear(rect)
+        #expect(throws: TextFailure.self) {
+            try host.drawBorrowed(image, at: plain, scratchBytes: bytes - 1) { 1 }
+        }
+        var reads = 0
+        #expect(throws: TextFailure.self) {
+            try host.drawBorrowed(image, at: plain, scratchBytes: bytes) {
+                reads += 1
+                return reads == 1 ? 1 : nil
+            }
+        }
+        try #require(reads == 2)
+        #expect(try left() == [0, 0, 0, 0])
+        reads = 0
+        #expect(throws: TextFailure.self) {
+            try host.drawBorrowed(image, at: arrow, scratchBytes: bytes) {
+                reads += 1
+                if reads == 2 { view.userInterfaceLayoutDirection = .leftToRight }
+                return 1
+            }
+        }
+        try #require(reads == 2)
+        #expect(try left() == [0, 0, 0, 0])
+        completed = true
+    }
+    defer { view.paint = nil }
+    view.displayIgnoringOpacity(view.bounds, in: NSGraphicsContext(cgContext: buffer, flipped: false))
+    #expect(completed && !window.isVisible && !app.isActive && app.keyWindow == nil)
+}
 #endif
