@@ -3,14 +3,22 @@ import Foundation
 import Testing
 @testable import NowUIMacHost
 
-@Test
-func launchRecordRequiresOriginalAndCurrentApproval() throws {
+private func launchDirectory() throws -> URL {
     let files = FileManager.default
     let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try files.createDirectory(at: folder, withIntermediateDirectories: false)
-    defer { try? files.removeItem(at: folder) }
+    return folder
+}
 
-    let record = LaunchRecord(directory: folder)
+@Test
+func launchRecordRequiresOriginalAndCurrentApproval() throws {
+    let folder = try launchDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+
+    let namespace = [UInt8](repeating: 1, count: 32)
+    let record = try LaunchRecord(directory: folder, namespace: namespace)
+    let held = record.exclusive
+    #expect(held)
     let first = Data([1]), second = Data([2])
     #expect(throws: LaunchRecord.Failure.unavailable) { try record.inspect() }
     try record.replace(expected: nil, next: first) { true }
@@ -26,7 +34,43 @@ func launchRecordRequiresOriginalAndCurrentApproval() throws {
     }
     #expect(try record.inspect() == first)
     try record.replace(expected: first, next: second) { true }
-    #expect(try LaunchRecord(directory: folder).inspect() == second)
+    #expect(throws: LaunchRecord.Failure.busy) {
+        _ = try LaunchRecord(directory: folder, namespace: namespace)
+    }
+    record.end()
+    let stillHeld = record.exclusive
+    #expect(!stillHeld)
+    #expect(throws: LaunchRecord.Failure.denied) { try record.inspect() }
+    let reopened = try LaunchRecord(directory: folder, namespace: namespace)
+    #expect(try reopened.inspect() == second)
+}
+
+@Test
+func endingLaunchKeepsTheWriterUntilItUnwinds() throws {
+    let folder = try launchDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let namespace = [UInt8](repeating: 2, count: 32)
+    let record = try LaunchRecord(directory: folder, namespace: namespace)
+    let first = Data([1])
+    try record.replace(expected: nil, next: first) { true }
+    var checks = 0
+    func current() -> Bool {
+        checks += 1
+        if checks == 2 {
+            #expect(throws: LaunchRecord.Failure.busy) { try record.inspect() }
+            record.end()
+            #expect(throws: LaunchRecord.Failure.busy) {
+                _ = try LaunchRecord(directory: folder, namespace: namespace)
+            }
+        }
+        return true
+    }
+    #expect(throws: LaunchRecord.Failure.denied) {
+        try record.replace(expected: first, next: Data([2]), current: current)
+    }
+    #expect(checks == 2)
+    let reopened = try LaunchRecord(directory: folder, namespace: namespace)
+    #expect(try reopened.inspect() == first)
 }
 
 @Test
@@ -62,18 +106,31 @@ func launchApprovalIsBoundBeforeObservationAndUsedOnce() throws {
     let stamp = FirstFrame.Stamp(installation: installation, window: 5, windowGeneration: 6, display: 7,
                                  mount: 8, environment: 9, revision: 1)
     let approved = Data([1, 2])
-    func probe() -> LaunchProbe {
-        LaunchProbe(binding) { launch, frame, revision in
+    let folder = try launchDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func probe(_ namespace: [UInt8]) throws -> LaunchProbe {
+        let record = try LaunchRecord(directory: folder, namespace: namespace)
+        return try LaunchProbe(binding, record: record) { launch, frame, revision in
             launch.serial == binding.serial && frame == stamp && revision == 10 ? approved : nil
         }
     }
-    let pending = probe()
+    #expect(throws: LaunchRecord.Failure.denied) { try probe([UInt8](repeating: 4, count: 32)) }
+    let pending = try probe(binding.namespace)
+    #expect(throws: LaunchRecord.Failure.busy) { try probe(binding.namespace) }
     #expect(pending.confirms(stamp, revision: 10, original: approved))
     #expect(!pending.confirms(stamp, revision: 10, original: approved))
-    #expect(!probe().confirms(stamp, revision: 9, original: approved))
-    #expect(!probe().confirms(stamp, revision: 10, original: Data([2])))
-    let stopped = probe()
+    pending.cancel()
+    let wrongRevision = try probe(binding.namespace)
+    #expect(!wrongRevision.confirms(stamp, revision: 9, original: approved))
+    wrongRevision.cancel()
+    let wrongRecord = try probe(binding.namespace)
+    #expect(!wrongRecord.confirms(stamp, revision: 10, original: Data([2])))
+    wrongRecord.cancel()
+    let stopped = try probe(binding.namespace)
     stopped.cancel()
+    let next = try probe(binding.namespace)
+    #expect(throws: LaunchRecord.Failure.denied) { try pending.inspect() }
     #expect(!stopped.confirms(stamp, revision: 10, original: approved))
+    #expect(next.confirms(stamp, revision: 10, original: approved))
 }
 #endif

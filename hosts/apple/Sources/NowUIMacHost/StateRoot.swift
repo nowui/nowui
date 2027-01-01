@@ -97,6 +97,7 @@ final class FirstFrame {
 
     func enableButton(_ proof: borrowing LaunchProbe.Confirmation) -> Bool {
         guard proof.belongs(to: probe, stamp: stamp), next == nil, !painting, current() else { return false }
+        // 成功和失败都在本次核对结束时归还启动独占，不能等外部释放观察者。
         defer { cancel() }
         // 授权与控件更新都可能同步撤下原根。复核完之前，点击入口仍被观察票阻断。
         guard proof.authorized(), current(), let root else { return false }

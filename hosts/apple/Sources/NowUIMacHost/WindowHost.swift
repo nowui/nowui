@@ -81,14 +81,15 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     /// 仅在初次安装前由受信宿主选定。失败或结束后不得把同窗再用作另一轮启动。
-    func observeLaunch(_ expected: LaunchBinding, authority: @escaping LaunchProbe.Authority) throws {
+    func observeLaunch(_ expected: LaunchBinding, record: consuming LaunchRecord,
+                       authority: @escaping LaunchProbe.Authority) throws {
         guard !closed, !mounting, !cancelled, !dirty, state == nil, launchProbe == nil,
               expected.namespace.count == 32, expected.serial != 0, expected.display != 0,
               expected.window == channel.target.window, expected.windowGeneration == channel.target.generation,
               let window = controller.window, let editor, editor.window === window,
               window.contentView === editor else { throw TextFailure.unavailable }
+        launchProbe = try LaunchProbe(expected, record: record, authority: authority)
         launchWindow = window
-        launchProbe = LaunchProbe(expected, authority: authority)
     }
 
     /// 只解除本次状态页的探测限制，不改变业务权限。
@@ -198,7 +199,10 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard !mounting, !closed, !dirty, state == nil, let lifetime, let window = controller.window,
               editor?.hasMarkedText() != true else { throw TextFailure.unavailable }
         mounting = true
-        defer { mounting = false }
+        defer {
+            mounting = false
+            if state == nil { launchProbe?.cancel() }
+        }
         if launchProbe != nil {
             let original = launchWindow
             launchWindow = nil
