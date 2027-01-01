@@ -754,4 +754,19 @@ test("更新锁按原项核对键、旧版本和状态，不能代替更新命�
   const plainLock = { ...lock, columns: ["key", "version"], parameterCount: 2, bindingElementCount: 6,
     conditionIndexes: undefined }
   assert.equal(check([plainLock], {}, 0, plain).item.updateLock.matched, true)
+  const batch = { ...plain.batch, recovery: "receipt", recoverySpan: { file: "root.ts", start: 10, end: 19 } }
+  const receipt = { ...plain, batch }
+  assert.equal(check([lock], {}, 0, { ...operation, batch }).reason, "unexpected-update-lock")
+  assert.equal(check([plainLock], { outcome: "unknown" }, 0, plain).reason, "protection-count-mismatch")
+  const interrupted = check([plainLock], { outcome: "unknown" }, 0, receipt)
+  assert.equal(interrupted.outcome, "unknown")
+  assert.equal(interrupted.item.kind, "not-executed")
+  assert.equal(interrupted.item.updateLock.matched, true)
+  assert.equal(check([plainLock], { outcome: "unknown", protectionCheckCount: 1 }, 0, receipt).reason, "incomplete-update")
+  const applied = updates.map(({ conditionIndexes, ...row }) => ({ ...row, parameterCount: 3,
+    bindingElementCount: 3 * row.inputIndexes.length }))
+  const saved = check([plainLock, ...applied], { outcome: "committed", protectionCheckCount: 1 }, 0, receipt)
+  assert.equal(saved.item.effect, "committed")
+  assert.equal(saved.item.statementIndex, 1)
+  assert.ok(!("receipt" in saved))
 })

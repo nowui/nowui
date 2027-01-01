@@ -113,7 +113,8 @@ export function statement(raw: Record<string, unknown>) {
 
 // 受控更新只锁定当前批次。返回的键按原下标核对，不代表授权仍有效或后续写入已命中。
 function checkUpdateLock(target: ReturnType<typeof operation>, raw: Record<string, unknown>, size: number, followed: boolean) {
-  if (target.origin.kind !== "command" || target.batch?.recovery !== null ||
+  const receipt = target.batch?.recovery === "receipt" && target.batch.recoverySpan && !target.uses.some(isPrecondition)
+  if (target.origin.kind !== "command" || target.batch?.recovery !== null && !receipt ||
     "serviceCalls" in target || target.result || raw.currencyChecks !== undefined ||
     target.uses.some(use => use.role === "write" && (use.field.kind === "currency" || use.field.decimal?.currency))) {
     return gap("unexpected-update-lock")
@@ -363,11 +364,13 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const first = !query && sqlCount ? record(statements[0]) : undefined
   if (first?.kind === "updateLock" && hasAccessExceptions) return gap("unexpected-update-lock")
   const updateLock = first?.kind === "updateLock" ? checkUpdateLock(target, first, inputCount, sqlCount > 1) : undefined
+  // 回执命令在受理、开始或记录终止时也可能中断。未知不一定发生在业务提交时。
+  const commitUnknown = outcome === "unknown" && batch?.recovery !== "receipt"
   if (updateLock) {
     if (!("paths" in updateLock)) return updateLock
     if (groupCount === 0) return gap("group-count-mismatch")
     if (protectionCheckCount !== null && (protectionCheckCount > 1 ||
-      (outcome === "committed" || outcome === "unknown") && protectionCheckCount !== 1)) {
+      (outcome === "committed" || commitUnknown) && protectionCheckCount !== 1)) {
       return gap("protection-count-mismatch")
     }
   }
@@ -498,7 +501,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   }
   const incomplete = !writes || seen.size < inputCount || missed || groupCount !== null && writes < groupCount
   const matches = incomplete ? "incomplete" : matched.size === inputCount ? "complete" : "unrecorded"
-  if (updateLock && (outcome === "unknown" || protectionCheckCount) && matches !== "complete") {
+  if (updateLock && (commitUnknown || protectionCheckCount) && matches !== "complete") {
     return gap("incomplete-update")
   }
   if (outcome === "committed" && matches !== "complete") return gap("incomplete-commit")
