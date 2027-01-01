@@ -8,7 +8,7 @@
 - 请求体直接采用操作输入对象。主外键为小写带连字符的规范 UUID 字符串，`version` 与 `total` 为十进制字符串。页码从 1 开始，页长默认 20，最多 100。请求体最多 256 KiB，更新最多 100 项。未提供的列保持不变，显式 `null` 只写入可空列。
 - 普通分页成功返回 200 和 `{"list":[...],"total":"3"}`，无输出的命令提交成功返回 204。服务端以 `X-NowUI-Trace` 响应头关联执行记录。
 - 失败返回 JSON 对象，唯一字段为字符串 `code`。400 `INVALID_INPUT`，403 `FORBIDDEN`，409 `CONFLICT`、`BUILD_MISMATCH` 或操作声明的错误码，413 `LIMIT`，503 `DATABASE_UNVERIFIED`、`OVERLOADED` 或 `COMMIT_UNKNOWN`，500 `EXECUTION_FAILED`。提交未知时不得重发。
-- 执行记录从服务进程标准输出按 JSON Lines 读取。每条包含 `buildId`、`operationId`、`traceId`、`outcome`、`inputCount`、`sqlCount`、`statements`。每条语句包含 `kind`（普通分页为 `page`，更新为 `update`，分组查询见下文）、`columns`（模型字段名数组）、`inputIndexes`（原项下标，从 0 开始）、`matchedIndexes`（已按键和版本核验的原项下标）。`outcome` 为 `read`、`committed`、`rolledBack`、`rejected`、`unknown` 或 `failed`。语句命中与事务提交分开判断。统计范围是已向驱动发起的顶层业务 SQL，不含事务控制，不推断库内访问和网络往返。
+- 执行记录从服务进程标准输出按 JSON Lines 读取。每条包含 `buildId`、`operationId`、`traceId`、`outcome`、`sqlCount` 和 `statements`。能确定输入项数时还会记录 `inputCount`。每条语句包含 `kind`（普通分页为 `page`，更新为 `update`，分组查询见下文）、`columns`（模型字段名数组）、`inputIndexes`（原项下标，从 0 开始）、`matchedIndexes`（已按键和版本核验的原项下标）。`outcome` 为 `read`、`committed`、`rolledBack`、`rejected`、`unknown` 或 `failed`。语句命中与事务提交分开判断。统计范围是已向驱动发起的顶层业务 SQL，不含事务控制，不推断库内访问和网络往返。
 - 读语句另记 `conditionIndexes`。按这次构建和操作，普通页从 0 开始给 `filters` 编号，再按调用顺序展开每组 `exists[].conditions` 接着编号。省略可选筛选时不改变后续编号。每组存在条件都必须执行。分组页和按合计限量的查询对应各自的 `conditions`，下标从 0 开始。只有生成 SQL 时实际采用的条件才记下标，传入 `false` 仍会记录。空数组表示本次未使用声明条件，缺失此字段表示无法确认。不记录条件值和游标。
 - 查询和命令结果均按最终 JSON 的 UTF-8 编码限制为 256 KiB，所有数组合计最多 1024 项。页长和每组预览声明上限分别为 100。父页、汇总和预览共用一个短只读事务，先用本页各组实际条数和预览上限计算展开量，超限时停止并返回 413 `LIMIT`。按行读取结果，编码超限也会失败，绝不截断。
 
@@ -228,6 +228,8 @@ target/debug/nowui-server serve plan.json private.json grants.json
 
 | 位置 | 口径 |
 | --- | --- |
+| `inputCount` | 直接更新和删除读取完整数组后记录实际项数，超限时也保留。无法确定长度时省略。进入操作前被拒绝的请求记录已处理的零项 |
+| `connection` | 业务连接从请求到取得的时间为 `waitMicros`，从取得到释放的时间为 `heldMicros`。单位均为微秒。`disposition` 为 `returned`（归还）或 `discarded`（弃用）。未取得连接或尚未释放时省略 |
 | `driverCallCount` | 实际发起的业务查询或更新驱动调用次数。独立于顶层语句数 `sqlCount`。两者均不含连接管理、准入和事务控制 |
 | `protectionCheckCount` | 本次根操作发起的提交前保护确认次数。读请求和确认前因冲突回滚为 0，发起后即使超时也计 1。与业务语句分开统计，不含池管理、周期复核、事务控制，也不能据此推算网络往返。旧记录缺失时未知 |
 | `groupCount` | 分组查询取本页父键数，排除翻页多读的一项。更新取授权后实际形成的列组合数，中途冲突时可能有尚未执行的组。普通分页省略 |

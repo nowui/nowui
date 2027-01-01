@@ -277,6 +277,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 | 查询结果 | 核对内容 |
 | --- | --- |
+| `execution.inputCount` | 直接更新和删除按记录保留超限项数。缺失为 `null`。`inputCountScope` 为 `processed` 时只知道已处理的项数，不能据此断定原数组为空 |
+| `execution.connection` | `waitMicros` 和 `heldMicros` 分别记录等待与占用时间，单位为微秒。`disposition` 记录归还或弃用。没有观测时为 `null`，连接状态不能证明提交结果 |
 | `execution.sqlCount`、`driverCallCount` | 顶层业务语句和实际驱动调用分别计数。不能由其中一项推出另一项 |
 | `execution.protectionCheckCount` | 根操作提交前实发的保护确认次数。已发出后超时仍计一次。与业务驱动调用、后台复核分开，未记录时为 null |
 | `execution.groupCount` | 分组查询按页内父键计，更新按实际列组合计。遇到冲突时可能有尚未执行的组 |
