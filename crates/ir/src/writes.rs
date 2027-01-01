@@ -265,6 +265,7 @@ impl ApiPlan {
                 Action::Delete(delete) => [Some(ModelWrite::Delete(delete)), None],
                 Action::Query(_)
                 | Action::BoundedQuery(_)
+                | Action::CollectionQuery(_)
                 | Action::AggregateQuery(_)
                 | Action::TotalQuery(_)
                 | Action::GroupedQuery(_) => [None, None],

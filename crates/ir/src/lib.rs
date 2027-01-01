@@ -4,6 +4,7 @@
 mod aggregate;
 mod assembly;
 mod bounded;
+mod collection;
 mod digest;
 mod grouped;
 mod relation;
@@ -18,6 +19,7 @@ pub use assembly::{
     ServiceLock,
 };
 pub use bounded::{BoundedQuery, OnMissing, ReadBound, UniqueMatch};
+pub use collection::CollectionQuery;
 pub use digest::digest;
 pub use grouped::{
     Aggregate, Comparison, Condition, GroupSites, GroupedQuery, PredicateValue, Preview,
@@ -280,6 +282,7 @@ impl Operation {
 pub enum Action {
     Query(Query),
     BoundedQuery(Box<BoundedQuery>),
+    CollectionQuery(Box<CollectionQuery>),
     AggregateQuery(Box<AggregateQuery>),
     TotalQuery(Box<TotalQuery>),
     GroupedQuery(Box<GroupedQuery>),
