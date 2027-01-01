@@ -73,7 +73,7 @@ pub async fn check_owner(tx: &Transaction<'_>, table: &'static str) -> Result<()
     .await?;
     let valid: bool = tx.query_one(
         "SELECT c.relowner = n.nspowner AND c.relkind='r' AND c.relpersistence='p'
-          AND NOT (c.relispartition OR c.relhassubclass OR c.relrowsecurity OR c.relhasrules)
+          AND NOT (c.relispartition OR c.relrowsecurity OR c.relhasrules)
           AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits WHERE inhrelid=c.oid OR inhparent=c.oid)
           AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal)
           AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) a WHERE a.grantee<>c.relowner)
