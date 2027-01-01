@@ -1,4 +1,5 @@
-import type { ClientFacts, Declaration, SourceSpan } from "@nowui/compiler"
+import type { ClientFacts, ConsumerCall, ConsumerFacts, Declaration, SourceSpan } from "@nowui/compiler"
+import { consumerCalls } from "./consumer.js"
 import { componentSite, type ComponentBinding } from "./components.js"
 import { catalogSites, type CatalogBinding } from "./localization.js"
 import { resourceSites, type ResourceBinding } from "./resources.js"
@@ -17,6 +18,7 @@ type Context = {
   sdk: Omit<ClientFacts["sdk"], "references" | "jsxFiles">
 }
 export type ClientBinding = Context & (
+  | { kind: "clientCall"; call: ConsumerCall }
   | StateBinding
   | PageBinding
   | ListBinding
@@ -36,7 +38,8 @@ function check(value: unknown): asserts value {
 
 // 只有编译器掌握实际解析及声明字节。这里按同一快照核对关联，不按包名猜测类型或运行状态。
 export function clientSites(client: ClientFacts, revision: string, checked: (file: string) => boolean,
-  resolve: (span: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[]) {
+  resolve: (span: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
+  consumer?: ConsumerFacts) {
   const { target, entry, application, sdk } = client
   check(client.revision === revision && (target === "web" || target === "app") &&
     entry.file === "src/main.tsx" && application.manifest === "package.json")
@@ -179,5 +182,14 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
   formSites(client, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   listSites(client, selected, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   stateSites(client, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
+  // 仅定位本修订的直接调用。实际获准范围和文件内容仍由 ApiGraph 独立核实。
+  if (consumer?.status === "checked" && consumer.revision === revision && consumer.installation?.files?.length) {
+    check(consumer.installation.consumerProjectId === application.id)
+    for (const call of consumerCalls(consumer.calls)) {
+      check(owners.get(call.span.file) === application.id && permanentId.test(call.operationId))
+      const binding = Object.freeze({ ...context, kind: "clientCall" as const, call })
+      for (const span of [call.span, call.requestSpan, call.operationSpan, call.inputSpan]) link(spanKey(span), binding)
+    }
+  }
   return sites
 }

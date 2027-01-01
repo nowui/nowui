@@ -242,16 +242,12 @@ function artifacts(candidate: Candidate, operations: Operations, installed: unkn
 }
 
 // 只接收编译器已绑定的直接调用，保留原导出名和各个本地位置，不读取参数值。
-function indexCalls(raw: unknown, candidate: Candidate, operations: Operations) {
-  const byOperation = new Map<string, ConsumerCall[]>()
+export function* consumerCalls(raw: unknown): Generator<ConsumerCall> {
   const seen = new Set<string>()
   for (const value of list(raw)) {
     const call = record(value)
     const operationId = text(call.operationId)
     const name = text(call.name)
-    if (!candidate.links.has(operationId) || operations.get(operationId)?.origin.name !== name) {
-      throw new Error("消费调用与同版候选的操作身份或原导出名不符")
-    }
     const span = location(call.span)
     const requestSpan = location(call.requestSpan)
     const operationSpan = location(call.operationSpan)
@@ -263,8 +259,20 @@ function indexCalls(raw: unknown, candidate: Candidate, operations: Operations) 
       throw new Error("消费调用位置重复或与请求及参数位置不符")
     }
     seen.add(key)
+    yield Object.freeze({ operationId, name, span: Object.freeze(span), requestSpan: Object.freeze(requestSpan),
+      operationSpan: Object.freeze(operationSpan), inputSpan: Object.freeze(inputSpan) })
+  }
+}
+
+function indexCalls(raw: unknown, candidate: Candidate, operations: Operations) {
+  const byOperation = new Map<string, ConsumerCall[]>()
+  for (const call of consumerCalls(raw)) {
+    const { operationId, name } = call
+    if (!candidate.links.has(operationId) || operations.get(operationId)?.origin.name !== name) {
+      throw new Error("消费调用与同版候选的操作身份或原导出名不符")
+    }
     const calls = byOperation.get(operationId) ?? []
-    calls.push({ operationId, name, span, requestSpan, operationSpan, inputSpan })
+    calls.push(call)
     byOperation.set(operationId, calls)
   }
   return byOperation
