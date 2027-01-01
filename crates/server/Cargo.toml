@@ -5,6 +5,9 @@ license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+security-openssl = ["nowui-runtime/security-openssl"]
+
 [dependencies]
 nowui-runtime = { path = "../runtime" }
 nowui-ir = { path = "../ir" }

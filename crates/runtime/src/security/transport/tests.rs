@@ -241,6 +241,8 @@ async fn rotation_invalidates_old_connections_and_rejects_same_name_substitutes(
     let mut right = Policy::new(SCOPE, Role::Server, Profile::Sm4GcmSm3)?;
     let client = left.activate(pair.credentials(Role::Client))?;
     let server = right.activate(pair.credentials(Role::Server))?;
+    server.check(Role::Server, SCOPE)?;
+    assert_eq!(server.check(Role::Client, SCOPE), Err(Error::Rejected));
     let (a, b) = connect(&client, &server).await?;
     for wrong in [
         Purpose::Database,
@@ -269,6 +271,7 @@ async fn rotation_invalidates_old_connections_and_rejects_same_name_substitutes(
             Err(Error::Rejected)
         ));
         assert!(a.check(wrong).is_err());
+        assert_eq!(server.check(Role::Server, wrong), Err(Error::Rejected));
         assert_blocked(&client, wrong).await;
     }
     let mut old = b.bind(SCOPE)?;
@@ -281,6 +284,8 @@ async fn rotation_invalidates_old_connections_and_rejects_same_name_substitutes(
         false,
     )?;
     let replacement = right.activate(pair.credentials(Role::Server))?;
+    assert_eq!(server.check(Role::Server, SCOPE), Err(Error::Rejected));
+    replacement.check(Role::Server, SCOPE)?;
     assert_eq!(
         old.write(&[1]).await.unwrap_err().kind(),
         io::ErrorKind::PermissionDenied

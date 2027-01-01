@@ -60,6 +60,7 @@ async fn execute(
     server: &Server,
     request: Request<Incoming>,
     trace: &mut Trace,
+    current: &(impl Fn() -> bool + Sync),
 ) -> Result<Reply, Error> {
     let token = header(&request, "authorization")
         .and_then(|s| s.strip_prefix("Bearer "))
@@ -98,6 +99,10 @@ async fn execute(
         }
     })?
     .to_bytes();
+    // HTTP 可能已缓冲完整请求，分派前仍须核实传输资格。
+    if !current() {
+        return Err(Error::Forbidden);
+    }
     match server.api.execute(grant, &body, trace).await? {
         Some(output) => Ok(encoded_reply(StatusCode::OK, output)),
         None => {
@@ -108,7 +113,14 @@ async fn execute(
     }
 }
 
-async fn handle(server: Arc<Server>, request: Request<Incoming>) -> Result<Reply, Infallible> {
+async fn handle(
+    server: &Server,
+    request: Request<Incoming>,
+    current: &(impl Fn() -> bool + Sync),
+) -> Result<Reply, Infallible> {
+    if !current() {
+        return Ok(failure(Error::Forbidden));
+    }
     let plan = server.api.plan();
     let operation = request
         .uri()
@@ -122,7 +134,7 @@ async fn handle(server: Arc<Server>, request: Request<Incoming>) -> Result<Reply
         return Ok(failure(Error::Input));
     }
     let mut trace = Trace::start(&plan.build_id, &operation.id);
-    let mut response = execute(&server, request, &mut trace)
+    let mut response = execute(server, request, &mut trace, current)
         .await
         .unwrap_or_else(failure);
     response.headers_mut().insert(
@@ -140,7 +152,36 @@ async fn handle(server: Arc<Server>, request: Request<Incoming>) -> Result<Reply
     Ok(response)
 }
 
+pub(super) async fn connection<S>(
+    socket: S,
+    server: &Server,
+    current: impl Fn() -> bool + Sync,
+) -> Result<(), &'static str>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let service = service_fn(|request| handle(server, request, &current));
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(5))
+        .max_headers(32)
+        .max_buf_size(16 * 1024);
+    // 到期关闭停滞连接。客户端断开时丢弃 future，未完成清理的数据库连接不回池。
+    let connection = http.serve_connection(TokioIo::new(socket), service);
+    timeout(Duration::from_secs(60), connection)
+        .await
+        .map_err(|_| "HTTP 连接超时")?
+        .map_err(|_| "HTTP 连接中断")
+}
+
+/// 明文入口仅用于回环联调。
 pub async fn serve(listener: TcpListener, server: Arc<Server>) -> Result<(), &'static str> {
+    if !listener
+        .local_addr()
+        .is_ok_and(|address| address.ip().is_loopback())
+    {
+        return Err("本机联调只允许回环监听");
+    }
     let capacity = Arc::new(Semaphore::new(64));
     loop {
         let permit = capacity
@@ -152,15 +193,7 @@ pub async fn serve(listener: TcpListener, server: Arc<Server>) -> Result<(), &'s
         let server = server.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let service = service_fn(move |request| handle(server.clone(), request));
-            let mut http = http1::Builder::new();
-            http.timer(TokioTimer::new())
-                .header_read_timeout(Duration::from_secs(5))
-                .max_headers(32)
-                .max_buf_size(16 * 1024);
-            // 到期关闭停滞连接。客户端断开时丢弃 future，未完成清理的数据库连接不回池。
-            let connection = http.serve_connection(TokioIo::new(socket), service);
-            let _ = timeout(Duration::from_secs(60), connection).await;
+            let _ = connection(socket, &server, || true).await;
         });
     }
 }

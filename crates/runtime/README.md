@@ -45,6 +45,8 @@ cargo test --locked -p nowui-runtime --features security-openssl security::
 
 ## 逐段核实双向 TLS
 
+API 服务端由[可信宿主](../server/README.md#由宿主接入双向-tls)绑定。可用 `Endpoint::check` 核对角色、范围和凭据是否仍有效。握手结果与对端收到请求的证据须分别取得。
+
 1. 宿主为每个链路方向维护一份 `security::transport::policy::Policy`，分别指定环境、保护域、用途、端点角色和允许的 TLS 1.3 套件。
 2. `activate` 核对本端凭据、对端名称、信任根和指定的对端证书。当前仅接收由该根直接签发的对端证书。在异步字节流上等待 `Endpoint::handshake` 完成，通过 `Channel::negotiated` 查看实际协商结果。握手成功只表示本端已核准对端。
 3. 将连接交给上层协议前通过 `Channel::bind` 核对本次范围。成功轮换或显式调用 `revoke` 后，旧端点和已有通道均停止使用。读写前后都会复核资格。写入交给底层后如遇撤销，交付状态仍未知，禁止自动重发。

@@ -179,6 +179,15 @@ impl Endpoint {
         })
     }
 
+    /// 核实已绑定的端点角色、链路范围及当前授权。不能用于推断握手已经完成。
+    pub fn check(&self, role: Role, scope: Scope) -> Result<(), Error> {
+        if self.role != role || self.lease.scope != scope {
+            return Err(Error::Rejected);
+        }
+        drop(self.lease.check()?);
+        Ok(())
+    }
+
     /// 仅证明本端已核准对端。客户端还须由上层协议确认服务端接受了本次请求。
     pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
