@@ -226,5 +226,5 @@ export function authenticationCalls(selected: Selection, host: Host) {
       throw failure("EXECUTION_FAILED", "committed")
     }
   }
-  return Object.assign(call, { check })
+  return Object.assign(call, { check, ...installed.sessionCalls })
 }

@@ -62,7 +62,8 @@ function setup(overrides = {}, installation = {}, selected = selection) {
     domain: action.domain, environment: action.environment, assembly: action.assembly,
     approvalRevision: action.approvalRevision, approved: structuredClone(selection), generation: "one",
     signal: new AbortController().signal, current: () => true, bind,
-    async session() { return true }, async renew() {}, async logout() {},
+    currentSession: () => undefined, successor: () => false,
+    async session() { return false }, async renew() { throw Error() }, async logout() { return false },
     ...installation
   }
   const calls = authenticationCalls(selected, host)
@@ -289,7 +290,7 @@ test("装配按选用顺序绑定三根，按永久身份核批准和来源", ()
 })
 
 test("核对、退出或代次能力不全时不交付任何入口", () => {
-  for (const name of ["session", "renew", "logout", "current", "signal", "approved"]) {
+  for (const name of ["currentSession", "session", "renew", "successor", "logout", "current", "signal", "approved"]) {
     assert.throws(() => setup({}, { [name]: undefined }))
   }
   for (const name of ["lookup", "authorizeCheck", "hasProof", "retained", "applies", "adopt"]) {
@@ -351,4 +352,160 @@ test("受信核验按本次会话能力的实际引用判定，不能混用其�
     generation === "one" && approval.context.target === "web" && capabilities.logout === logout
   assert.doesNotThrow(() => setup({}, { current, logout }))
   assert.throws(() => setup({}, { current, logout: async () => {} }))
+})
+
+function device() {
+  const before = new AbortController()
+  const after = new AbortController()
+  const original = Object.freeze({ signal: before.signal })
+  const next = Object.freeze({ signal: after.signal })
+  const state = { original, next, before, after, current: original, events: [] }
+  const host = {
+    currentSession: () => state.current,
+    session: async ref => {
+      state.events.push("session")
+      return state.current === ref
+    },
+    renew: async ref => {
+      state.events.push("renew")
+      if (ref !== original || state.current !== original) throw Error()
+      before.abort()
+      state.current = next
+      return next
+    },
+    successor: (from, to) => from === original && to === next && state.current === next,
+    logout: async ref => {
+      state.events.push("logout")
+      return ref === original || ref === next
+    }
+  }
+  return { ...state, state, host }
+}
+
+test("会话核实和续期按同一原引用合并，交付前再次核实已安装的同族后继", async () => {
+  const { host, events, after } = device()
+  const { calls } = setup({}, host)
+  assert.equal(await calls.session(), true)
+  const first = calls.renew()
+  assert.equal(calls.renew(), first)
+  assert.equal(await first, "renewed")
+  assert.deepEqual(events, ["session", "renew", "session"])
+  after.abort()
+  assert.equal(await calls.session(), false)
+  assert.equal(await calls.renew(), "denied")
+})
+
+test("仅返回对象、未撤旧代、同族证明失效和失联都不能确认续期", async () => {
+  for (const reason of ["uninstalled", "previous", "family", "lost", "changed"]) {
+    const { host, state, original, next, before } = device()
+    let requests = 0
+    host.renew = async () => {
+      requests++
+      if (reason === "lost") throw Error()
+      if (reason !== "previous") before.abort()
+      if (reason !== "uninstalled") state.current = next
+      return next
+    }
+    let current = true
+    host.successor = () => reason !== "family" && current
+    host.session = async () => { current = reason !== "changed"; return true }
+    const { calls } = setup({}, host)
+    assert.equal(await calls.renew(), "unknown")
+    if (reason === "lost") {
+      assert.equal(state.current, original)
+      assert.equal(await calls.renew(), "unknown")
+    }
+    assert.equal(requests, 1)
+  }
+})
+
+test("换登录后原会话的迟到核实和续期均不能确认新登录", async () => {
+  const { host, state, before, next } = device()
+  const wait = Promise.withResolvers(), entered = Promise.withResolvers()
+  host.session = async () => { await wait.promise; return true }
+  host.renew = async () => { entered.resolve(); await wait.promise; return next }
+  const { calls } = setup({}, host)
+  const reading = calls.session(), renewing = calls.renew()
+  await entered.promise
+  state.current = Object.freeze({ signal: new AbortController().signal })
+  before.abort()
+  wait.resolve()
+  assert.equal(await reading, false)
+  assert.equal(await renewing, "unknown")
+})
+
+test("退出先终止在途登录、会话核实与续期，独立保留退出未确认且不重发", async () => {
+  const { host, original } = device()
+  const sent = Promise.withResolvers(), delayed = Promise.withResolvers(), leaving = Promise.withResolvers()
+  const renewing = Promise.withResolvers()
+  host.session = () => delayed.promise
+  host.renew = () => { renewing.resolve(); return delayed.promise }
+  let exits = 0
+  host.logout = ref => {
+    assert.equal(ref, original)
+    exits++
+    return leaving.promise
+  }
+  const s = setup({ send(_, attempt) { sent.resolve(attempt); return delayed.promise } }, host)
+  const submit = s.request("loginWithSms")
+  const login = submit(), reading = s.calls.session(), refresh = s.calls.renew()
+  const attempt = await sent.promise
+  await renewing.promise
+  const exit = s.calls.logout()
+  assert.equal(s.calls.logout(), exit)
+  assert.equal(await reading, false)
+  assert.equal(await refresh, "unknown")
+  await assert.rejects(login, { code: "COMMIT_UNKNOWN" })
+  await assert.rejects(submit(), { code: "FORBIDDEN" })
+  assert.equal(await s.calls.check(attempt), "denied")
+  assert.equal(await s.calls.renew(), "denied")
+  delayed.resolve(reply(attempt))
+  leaving.reject(Error())
+  assert.equal(await exit, "unknown")
+  assert.equal(await s.calls.logout(), "unknown")
+  assert.equal(exits, 1)
+  assert.equal(s.adopted.length, 0)
+})
+
+test("续期后退出须绑定实际后继，旧安装重授不恢复", async () => {
+  const { host, next } = device()
+  let ended
+  host.logout = async ref => { ended = ref; return true }
+  const s = setup({}, host)
+  assert.equal(await s.calls.renew(), "renewed")
+  assert.equal(await s.calls.logout(), "confirmed")
+  assert.equal(ended, next)
+  assert.equal(await s.calls.session(), false)
+  const fresh = setup({}, { ...device().host, generation: "two" })
+  assert.equal(await fresh.calls.session(), true)
+  assert.equal(await s.calls.renew(), "denied")
+})
+
+test("未取得可用原代次不能续期或确认远端退出，装配失效后不调用原宿主", async () => {
+  const { host, events } = device()
+  host.currentSession = () => undefined
+  const { calls } = setup({}, host)
+  assert.equal(await calls.session(), false)
+  assert.equal(await calls.renew(), "denied")
+  assert.equal(await calls.logout(), "unknown")
+  assert.deepEqual(events, ["logout"])
+  const fresh = device()
+  const s = setup({}, fresh.host)
+  s.host.successor = () => true
+  assert.equal(await s.calls.session(), false)
+  assert.equal(await s.calls.renew(), "denied")
+  assert.equal(await s.calls.logout(), "unknown")
+  assert.deepEqual(fresh.events, [])
+})
+
+test("退出信号同时结束原尝试核对，迟到的接管判断不能恢复旧调用", async () => {
+  const wait = Promise.withResolvers()
+  const s = setup({ lookup: () => wait.promise, applies: () => true }, device().host)
+  const attempt = Object.freeze({ ...context, ...roots[0], ...action, attemptId: locator })
+  const checking = s.calls.check(attempt)
+  const exiting = s.calls.logout()
+  assert.equal(await checking, "denied")
+  wait.resolve(reply(attempt))
+  assert.equal(await exiting, "confirmed")
+  assert.equal(await s.calls.check(attempt), "denied")
 })
