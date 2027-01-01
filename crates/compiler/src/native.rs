@@ -278,6 +278,9 @@ impl Bundle<'_> {
                 loading: true,
                 navigate: true,
                 parameter: true,
+                row: true,
+                column: true,
+                expanded: true,
             },
             limits: codec::MAX,
         };

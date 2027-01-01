@@ -12,6 +12,7 @@ fn host() -> Host {
             loading: true,
             navigate: true,
             parameter: true,
+            ..Default::default()
         },
         limits: MAX,
     }
@@ -375,4 +376,69 @@ fn only_the_approved_version_can_open_a_page() {
             ..
         })
     ));
+}
+
+#[test]
+fn layout_preserves_structure_and_charges_each_text_occurrence() {
+    let label = |reference| {
+        Layout::Text(Text {
+            reference,
+            value: "界".into(),
+        })
+    };
+    let page = Page {
+        page: 1,
+        content: 2,
+        body: Body::Layout(Layout::Row(Container {
+            reference: 3,
+            children: vec![
+                label(4),
+                Layout::Expanded(Container {
+                    reference: 5,
+                    children: vec![label(6)],
+                }),
+            ],
+        })),
+    };
+    let bytes = encode(&page).unwrap();
+    let block = Block {
+        bytes: &bytes,
+        references: &[1, 2, 3, 4, 5, 6],
+    };
+    let mut h = host();
+    h.capabilities.row = true;
+    h.capabilities.expanded = true;
+    let blocks = [block];
+    let (stats, view) = codec::inspect(&h, h.target, &blocks, Some(0)).unwrap();
+    assert_eq!((stats.nodes, stats.depth), (6, 4));
+    let Some(View::Layout(Layout::Row(row))) = view else {
+        panic!()
+    };
+    let [Layout::Text(a), Layout::Expanded(child)] = row.children.as_slice() else {
+        panic!()
+    };
+    let [Layout::Text(b)] = child.children.as_slice() else {
+        panic!()
+    };
+    assert!(std::ptr::eq(a.value, b.value));
+    assert_eq!((a.reference, b.reference), (4, 6));
+    h.limits.text_bytes = 5;
+    assert_eq!(
+        verify(&h, h.target, &blocks).unwrap_err(),
+        Failure {
+            reason: Reason::Budget,
+            page: 0,
+            reference: Some(6)
+        }
+    );
+    h.limits = MAX;
+    h.capabilities.expanded = false;
+    assert_eq!(
+        verify(&h, h.target, &blocks).unwrap_err(),
+        Failure {
+            reason: Reason::Capability,
+            page: 0,
+            reference: Some(5)
+        }
+    );
 }

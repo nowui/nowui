@@ -1,5 +1,7 @@
 use super::*;
+mod tree;
 use Reason as E;
+use tree::{COLUMN, ROW};
 type Result<T> = std::result::Result<T, Failure>;
 
 // 小端。版本、字符串数、字符串字节数、下标与重复次数为 u16，引用为 u32。
@@ -96,6 +98,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
     w.op(PAGE, page.page)?;
     w.op(CONTENT, page.content)?;
     match &page.body {
+        Body::Layout(root) => {
+            w.count(1)?;
+            w.layout(root)?;
+        }
         Body::Texts(items) => {
             if items.is_empty() {
                 return Err(w.fail(E::Instruction));
@@ -274,6 +280,10 @@ impl<'a> Reader<'a> {
             return Err(self.fail(E::Instruction));
         }
         let (name, depth) = match self.op()? {
+            tag @ (ROW | COLUMN) if n == 1 && next.is_none() && parameter.is_none() => {
+                let depth = self.layout(tag, host, required, view)?;
+                (None, depth)
+            }
             TEXT if next.is_none() && parameter.is_none() => {
                 self.require(&mut required.text, cap.text)?;
                 let mut labels = Vec::new();

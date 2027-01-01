@@ -31,6 +31,12 @@ pub struct Capabilities {
     pub loading: bool,
     pub navigate: bool,
     pub parameter: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub row: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub column: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expanded: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -42,6 +48,7 @@ pub struct Page {
 /// 只在打开指定页面时生成。正文借用已核原件，重复文本共享同一段字节。
 pub enum View<'a> {
     Texts(Vec<Label<'a>>),
+    Layout(Layout<Label<'a>>),
     Button {
         label: Label<'a>,
         disabled: bool,
@@ -66,12 +73,27 @@ pub struct Label<'a> {
 #[derive(Debug)]
 pub enum Body {
     Texts(Vec<Text>),
+    Layout(Layout),
     Button(Button),
     Parameter {
         reference: u32,
         parameter: u32,
         name: String,
     },
+}
+/// 编译时持有正文，打开时借用局部字符串表。两处共用同一种树结构。
+#[derive(Debug)]
+pub enum Layout<T = Text> {
+    Row(Container<T>),
+    Column(Container<T>),
+    Expanded(Container<T>),
+    Text(T),
+}
+
+#[derive(Debug)]
+pub struct Container<T = Text> {
+    pub reference: u32,
+    pub children: Vec<Layout<T>>,
 }
 #[derive(Debug)]
 pub struct Text {
@@ -129,7 +151,7 @@ pub const MAX: Limits = Limits {
     strings: 256,
     text_bytes: 49152,
     nodes: 512,
-    depth: 4,
+    depth: 16,
     scratch_bytes: 8192,
 };
 #[derive(Debug, PartialEq, Eq)]
