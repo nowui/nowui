@@ -13,7 +13,7 @@ export function isChoice(name: string) {
 
 export function isControl(name: string) {
   return name === "Form" || name === "FormItem" || name === "Input" || name === "Switch" ||
-    name === "List" || name === "Table" || isChoice(name)
+    name === "List" || name === "Table" || name === "Tree" || isChoice(name)
 }
 
 // Unicode 空白及 ECMAScript 的空白字符 BOM 均不能单独作为名称。
@@ -213,6 +213,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
   const controls = new Map<Element, ComponentSite>()
   const lists: Element[] = []
   const tables: Element[] = []
+  const trees: Element[] = []
   const values = new Map<ComponentProperty | ComponentSpread, ts.Node>()
   for (const element of elements) {
     const open = ts.isJsxElement(element) ? element.openingElement : element
@@ -243,8 +244,9 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
     if (binding.origin.kind === "sdk" && isControl(binding.name)) {
       if (binding.name === "List") lists.push(element)
       else if (binding.name === "Table") tables.push(element)
+      else if (binding.name === "Tree") trees.push(element)
       else if (!isChoice(binding.name)) controls.set(element, site)
     }
   }
-  return { components, values, controls, lists, tables, functions }
+  return { components, values, controls, lists, tables, trees, functions }
 }

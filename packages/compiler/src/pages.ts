@@ -246,5 +246,5 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     }
   }
   const { navigations, calls } = await checkNavigations(project, navigation, references, owners, pages)
-  return { pages, pageSites, navigations, calls, iterations, callbacks, renders, lifecycle, stateCalls, owners, translations, escaped, indirect }
+  return { pages, pageSites, navigations, calls, iterations, callbacks, renders, lifecycle, stateCalls, owners, translations, escaped, indirect, references }
 }

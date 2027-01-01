@@ -1,6 +1,6 @@
 export type {
   ClientFacts, ComponentProperty, ComponentSite, ComponentSpread, FormSite, ListSite, ListUpdateSite, NavigationSite, PageSite,
-  LocalizationFacts, RequestSite, ResourceFacts, StateSite, TableSite,
+  LocalizationFacts, RequestSite, ResourceFacts, StateSite, TableSite, TreeSite,
   ConsumerCall, ConsumerFacts, Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan,
 } from "./facts.js"
 export { Compiler, type Analysis, type AnalysisInput, type CompilerOptions } from "./compiler.js"

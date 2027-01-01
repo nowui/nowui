@@ -181,7 +181,7 @@ interface CollectionSite {
   readonly span: SourceSpan
   readonly itemsSpan: SourceSpan
   readonly sourceSpan: SourceSpan
-  // 仅状态集合经过常量别名时提供，从 items 逐跳指向状态首绑定。
+  // 从 items 逐跳指向原数组声明或状态首绑定。
   readonly aliases?: readonly { readonly declaration: SourceSpan; readonly initializer: SourceSpan }[]
   readonly rowKey: string
   readonly keySpan: SourceSpan
@@ -192,6 +192,21 @@ interface CollectionSite {
 export interface ListSite extends CollectionSite {
   readonly callbackSpan: SourceSpan
   readonly rowSpan: SourceSpan
+}
+
+export interface TreeSite extends ListSite {
+  readonly childrenKey: string
+  readonly childrenKeySpan: SourceSpan
+  readonly arraySpan: SourceSpan
+  // 仅记录本次选中分支的前序位置。根没有父键，显式空数组不表示删除。
+  readonly nodes: readonly {
+    readonly span: SourceSpan
+    readonly keyFieldSpan: SourceSpan
+    readonly keySpan: SourceSpan
+    readonly childrenFieldSpan: SourceSpan
+    readonly childrenSpan: SourceSpan
+    readonly parentKeySpan?: SourceSpan
+  }[]
 }
 
 export interface TableSite extends CollectionSite {
@@ -268,6 +283,7 @@ export interface ClientFacts {
   readonly navigations?: readonly NavigationSite[]
   readonly lists?: readonly ListSite[]
   readonly tables?: readonly TableSite[]
+  readonly trees?: readonly TreeSite[]
   readonly listUpdates?: readonly ListUpdateSite[]
   readonly forms?: readonly FormSite[]
   readonly theme: {
