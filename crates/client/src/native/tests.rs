@@ -1,0 +1,280 @@
+use super::*;
+const HOME: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
+const TARGET: &[u32] = &[9, 10, 11, 12];
+fn host() -> Host {
+    Host {
+        target: Target::Linux,
+        capabilities: Capabilities {
+            content: true,
+            text: true,
+            button: true,
+            disabled: true,
+            loading: true,
+            navigate: true,
+            parameter: true,
+        },
+        limits: MAX,
+    }
+}
+fn page() -> Page {
+    Page {
+        page: 1,
+        content: 2,
+        body: Body::Button(Button {
+            reference: 3,
+            value: "A".into(),
+            options: vec![
+                Setting {
+                    reference: 4,
+                    property: Property::Disabled,
+                    value: true,
+                },
+                Setting {
+                    reference: 5,
+                    property: Property::Loading,
+                    value: true,
+                },
+                Setting {
+                    reference: 6,
+                    property: Property::Disabled,
+                    value: false,
+                },
+            ],
+            disabled: false,
+            loading: true,
+            navigation: 7,
+            target: 9,
+            argument: 8,
+            name: "v".into(),
+            argument_value: "".into(),
+        }),
+    }
+}
+fn target(name: &str) -> Vec<u8> {
+    encode(&Page {
+        page: 9,
+        content: 10,
+        body: Body::Parameter {
+            reference: 11,
+            parameter: 12,
+            name: name.into(),
+        },
+    })
+    .unwrap()
+}
+fn check(host: &Host, first: &[u8], second: &[u8]) -> Result<Verified, Failure> {
+    verify(
+        host,
+        host.target,
+        &[
+            Block {
+                bytes: first,
+                references: HOME,
+            },
+            Block {
+                bytes: second,
+                references: TARGET,
+            },
+        ],
+    )
+}
+#[test]
+fn every_target_needs_all_used_capabilities() {
+    let (a, b) = (encode(&page()).unwrap(), target("v"));
+    let mut h = host();
+    for t in [
+        Target::Linux,
+        Target::Windows,
+        Target::MacOs,
+        Target::Ios,
+        Target::Android,
+        Target::HarmonyOs,
+    ] {
+        h.target = t;
+        let s = check(&h, &a, &b).unwrap();
+        assert_eq!(
+            (s.pages, s.nodes, s.depth, s.bytes),
+            (2, 12, 4, a.len() + b.len())
+        );
+    }
+    assert_eq!(
+        verify(&h, Target::Linux, &[]).unwrap_err().reason,
+        Reason::Target
+    );
+    for (i, r) in [2, 11, 3, 4, 5, 7, 8].into_iter().enumerate() {
+        let mut h = host();
+        let c = &mut h.capabilities;
+        *[
+            &mut c.content,
+            &mut c.text,
+            &mut c.button,
+            &mut c.disabled,
+            &mut c.loading,
+            &mut c.navigate,
+            &mut c.parameter,
+        ][i] = false;
+        assert_eq!(
+            check(&h, &a, &b).unwrap_err(),
+            Failure {
+                reason: Reason::Capability,
+                page: usize::from(r >= 9),
+                reference: Some(r)
+            }
+        );
+    }
+}
+#[test]
+fn second_page_is_checked_and_only_manifest_sites_are_reported() {
+    let (a, mut b) = (encode(&page()).unwrap(), target("v"));
+    let h = host();
+    let site = b.len() - 12;
+    b[site] = 255;
+    assert_eq!(
+        check(&h, &a, &b).unwrap_err(),
+        Failure {
+            reason: Reason::Instruction,
+            page: 1,
+            reference: Some(11)
+        }
+    );
+    b[site + 1] = 99;
+    assert_eq!(
+        check(&h, &a, &b).unwrap_err(),
+        Failure {
+            reason: Reason::Reference,
+            page: 1,
+            reference: Some(11)
+        }
+    );
+    assert_eq!(
+        check(&h, &a, &target("w")).unwrap_err().reason,
+        Reason::Navigation
+    );
+    assert_eq!(
+        verify(
+            &h,
+            h.target,
+            &[Block {
+                bytes: &a,
+                references: HOME
+            }]
+        )
+        .unwrap_err()
+        .reason,
+        Reason::Instruction
+    );
+    let mut wrong = a.clone();
+    let mut i = wrong.len() - 13;
+    wrong[i] = 1;
+    assert_eq!(
+        check(&h, &wrong, &target("v")).unwrap_err().reason,
+        Reason::Navigation
+    );
+    i -= 6;
+    wrong = a.clone();
+    wrong[i] = 0;
+    assert_eq!(
+        check(&h, &wrong, &target("v")).unwrap_err().reason,
+        Reason::Options
+    );
+}
+#[test]
+fn malformed_blocks_and_partial_reads_do_not_succeed() {
+    let (a, b) = (encode(&page()).unwrap(), target("v"));
+    let h = host();
+    for i in 0..a.len() {
+        assert!(check(&h, &a[..i], &b).is_err());
+    }
+    for i in 0..b.len() {
+        assert!(check(&h, &a, &b[..i]).is_err());
+    }
+    for (i, v) in [
+        (0, 2),
+        (2, 255),
+        (3, 255),
+        (4, 255),
+        (6, 255),
+        (b.len() - 1, 255),
+    ] {
+        let mut broken = b.clone();
+        broken[i] = v;
+        assert!(check(&h, &a, &broken).is_err());
+    }
+    let mut trailing = b.clone();
+    trailing.push(1);
+    assert!(check(&h, &a, &trailing).is_err());
+    let mut p = page();
+    let Body::Button(btn) = &mut p.body else {
+        unreachable!()
+    };
+    btn.disabled = true;
+    assert_eq!(encode(&p).unwrap_err().reason, Reason::Options);
+}
+#[test]
+fn limits_apply_before_acceptance() {
+    let (a, b) = (encode(&page()).unwrap(), target("v"));
+    let mut h = host();
+    let exact = Limits {
+        page_bytes: a.len(),
+        total_bytes: a.len() + b.len(),
+        strings: 3,
+        text_bytes: 2,
+        nodes: 12,
+        depth: 4,
+        scratch_bytes: 3 * size_of::<&str>(),
+    };
+    h.limits = exact;
+    assert!(check(&h, &a, &b).is_ok());
+    for i in 0..7 {
+        let mut l = exact;
+        *[
+            &mut l.page_bytes,
+            &mut l.total_bytes,
+            &mut l.strings,
+            &mut l.text_bytes,
+            &mut l.nodes,
+            &mut l.depth,
+            &mut l.scratch_bytes,
+        ][i] -= 1;
+        h.limits = l;
+        assert!(check(&h, &a, &b).is_err());
+    }
+}
+#[test]
+fn repeated_strings_retain_text_order_and_distinct_references() {
+    let p = Page {
+        page: 1,
+        content: 2,
+        body: Body::Texts(vec![
+            Text {
+                reference: 3,
+                value: "甲".into(),
+            },
+            Text {
+                reference: 4,
+                value: "乙".into(),
+            },
+            Text {
+                reference: 5,
+                value: "甲".into(),
+            },
+        ]),
+    };
+    let bytes = encode(&p).unwrap();
+    assert_eq!(&bytes[2..4], &[2, 0]);
+    let h = host();
+    let valid = |refs: &[u32]| {
+        verify(
+            &h,
+            h.target,
+            &[Block {
+                bytes: &bytes,
+                references: refs,
+            }],
+        )
+    };
+    assert!(valid(&[1, 2, 3, 4, 5]).is_ok());
+    for bad in [[1, 2, 3, 5, 4], [1, 2, 3, 4, 3], [1, 2, 0, 4, 5]] {
+        assert_eq!(valid(&bad).unwrap_err().reason, Reason::Reference);
+    }
+}
