@@ -70,7 +70,7 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis, web: bool
   for (const page of web ? [plan.document, plan.destination] : [plan.root, plan.pushTarget]) {
     if (page === undefined) continue
     const body = record(web ? record(page).body : record(page).content)
-    check(body.show === undefined && body.list === undefined && body.image === undefined)
+    check(body.show === undefined && body.list === undefined && body.image === undefined && body.icon === undefined)
   }
   return { ...artifact, map: read(files.sourceMap) }
 }
@@ -114,7 +114,7 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
   const artifact = { plan, origin, bindings, checkSpan, target, component }
   const root = record(web ? plan.document : plan.root)
   const body = record(web ? root.body : root.content)
-  if (body.image !== undefined) imageSites(artifact, record(root.page), body, lengths)
+  if (body.image !== undefined || body.icon !== undefined) imageSites(artifact, record(root.page), body, lengths)
   return artifact
 }
 
@@ -131,8 +131,11 @@ export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "source
   check((web || basis.target === "app") && text(compilerVersion) && hash(files.input) === revision)
   const input = read(files.input)
   let imageSource
-  if (body.image !== undefined) {
-    const image = record(body.image), resources = record(image.resources)
+  if (body.image !== undefined || body.icon !== undefined) {
+    // Icon 仅核静态原件，不能调用 Image 宿主的成员授权回调。
+    const supplied = files.originals
+    check(body.icon === undefined || typeof supplied !== "function")
+    const image = record(body.icon === undefined ? body.image : body.icon), resources = record(image.resources)
     const raw = record(input.imageSource), catalog = text(raw.catalog), declaration = text(raw.declaration)
     const manifest = record(resources.catalog)
     const indexFile = location(resources.declaration).file
@@ -142,12 +145,25 @@ export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "source
       hash(JSON.stringify([catalog, declaration])) === resources.digest)
     const binding = hash(JSON.stringify([record(origin.application).id, record(origin.sdk).abi, origin.sources, image]))
     imageSource = { catalog, declaration, binding }
-    const originals = typeof files.originals === "function" ? files.originals(image) : files.originals
+    const originals = typeof supplied === "function" ? supplied(image) : supplied
     const entries = record(JSON.parse(catalog))
     for (const entry of list(resources.entries).map(record)) {
       const file = text(entry.file), bytes = originals?.get(file)
-      check(file === "src/resources/" + text(record(entries[text(entry.name)]).file) &&
+      const member = record(entries[text(entry.name)]), at = location(entry.declaration)
+      const key = location(entry.span)
+      check(declaration.slice(at.start, at.end) === entry.name && JSON.parse(catalog.slice(key.start, key.end)) === entry.name &&
+        member.kind === entry.kind && file === "src/resources/" + text(member.file) && member.sha256 === entry.sha256 &&
         bytes && bytes.byteLength === entry.byteLength && hash(bytes) === entry.sha256)
+      // 按清单的实际属性顺序核原位，等宽高也不能互借位置。
+      const fields = Object.keys(member).filter(k => k === "width" || k === "height" || k === "directional")
+      check(fields.length === 3)
+      let end = key.end
+      for (const name of fields) {
+        const span = location(entry[name + "Span"])
+        check(end < span.start && member[name] === entry[name] &&
+          JSON.parse(catalog.slice(span.start, span.end)) === entry[name])
+        end = span.end
+      }
     }
   }
   check(isDeepStrictEqual(input, { kind: "client", target: basis.target, ...source,
