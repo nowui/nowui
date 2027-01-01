@@ -391,8 +391,8 @@ test("拒绝脱离入口的主题、冒用路由的位置与不完整摘要", ()
   }
 })
 
-function resourceFacts() {
-  const facts = clientFacts()
+function resourceFacts(target) {
+  const facts = clientFacts(target)
   const { client, revision } = facts
   const at = file => (start, end) => ({ file, start, end })
   const index = at("src/resources/index.d.ts")
@@ -452,8 +452,8 @@ test("清单、派生声明和本端属性沿原成员双向关联，主图与�
   }
 })
 
-function imageFixture(filename = "a.png", bytes = Buffer.of(1)) {
-  const facts = resourceFacts(), { client, revision } = facts
+function imageFixture(filename = "a.png", bytes = Buffer.of(1), target = "web", named = false) {
+  const facts = resourceFacts(target), { client, revision } = facts
   const { application, entry, sdk, theme, resources, routes: [initialRoute], components: [image] } = client
   const encode = x => Buffer.from(JSON.stringify(x))
   const hash = x => createHash("sha256").update(x).digest("hex")
@@ -465,17 +465,18 @@ function imageFixture(filename = "a.png", bytes = Buffer.of(1)) {
   const importSpan = image.origin.importSpan, tagSpan = at(171, 175)
   client.components.unshift({ name: "Page", origin: image.origin, span: at(170, 325), tagSpan,
     attributes: [], children: [{ kind: "element", span: image.span }] })
-  image.span.end = 310
+  image.span.end = 320
   const spec = { span: image.span, tagSpan: image.tagSpan, importSpan, resourceImportSpan: client.imports[1].span }
   for (const [i, attr] of image.attributes.entries()) {
     spec[attr.name] = { ...resources.uses[i], nameSpan: attr.nameSpan, memberSpan: facts.references[i + 1].span }
   }
-  for (const [i, name] of ["width", "height", "decorative"].entries()) {
-    const start = 250 + i * 20, span = at(start, start + 10), valueSpan = at(start + 8, start + 9)
+  for (const [i, name] of ["width", "height", named ? "accessibilityLabel" : "decorative"].entries()) {
+    const start = 250 + i * 20, label = name === "accessibilityLabel"
+    const span = at(start, start + (label ? 24 : 10)), valueSpan = label ? at(start + 19, start + 24) : at(start + 8, start + 9)
     const flag = name === "decorative"
     image.attributes.push({ kind: "property", name, span, nameSpan: at(start, start + name.length),
       valueSpan: flag ? span : valueSpan, value: flag || "dynamic" })
-    spec[name] = flag ? span : { value: 1, span, valueSpan }
+    spec[name] = flag ? span : { value: label ? "A&B" : 1, span, valueSpan }
   }
   const file = "src/resources/" + filename
   let catalog = "{", index = "export declare const resources: {"
@@ -511,12 +512,13 @@ function imageFixture(filename = "a.png", bytes = Buffer.of(1)) {
   const source = { application, entry, sdk, theme, initialRoute, sources }
   const body = { span: at(170, 325), tagSpan, importSpan, texts: [], image: spec }
   const binding = hash(encode([application.id, sdk.abi, sources, spec]))
-  const input = encode({ kind: "client", target: "web", ...source, imageSource: { catalog, declaration: index, binding },
+  const input = encode({ kind: "client", target, ...source, imageSource: { catalog, declaration: index, binding },
     page: { ...page, path: "/", root: body } })
-  const plan = { kind: "webDocument", buildId: "", origin: { ...source, compilerVersion: "test", revision: hash(input) },
-    document: { address: "/", page, body } }
+  const base = { buildId: "", origin: { ...source, compilerVersion: "test", revision: hash(input) } }
+  const plan = target === "web" ? { ...base, kind: "webDocument", document: { address: "/", page, body } }
+    : { ...base, kind: "appNavigation", root: { route: "/", page, content: body } }
   const buildId = plan.buildId = hash(encode(plan))
-  const basis = { buildId, revision, sources, target: "web" }
+  const basis = { buildId, revision, sources, target }
   const files = { input, plan: encode(plan), originals: new Map([[file, bytes]]) }
   return { files, basis, graph, facts, plan, file, encode, hash, entries, spec }
 }
@@ -550,7 +552,7 @@ test("静态图片逐用途核独立批准和生成区间，同字节不能串�
   const [source, fallback] = entries.map(({ name, sha256, width, height, directional }) =>
     ({ name, file, sha256, width, height, directional }))
   const controller = new AbortController(), signal = controller.signal
-  const approval = { generation: 1, buildId: basis.buildId, archiveSha256: "e".repeat(64), source, fallback }
+  const approval = { target: "browser", generation: 1, buildId: basis.buildId, archiveSha256: "e".repeat(64), source, fallback }
   const host = { generation: 1, archiveSha256: approval.archiveSha256, signal, source: bytes, fallback: bytes }
   const url = "/images/" + source.sha256 + ".svg", path = "app/Picture.jsx"
   let code = ""
@@ -592,7 +594,8 @@ test("静态图片逐用途核独立批准和生成区间，同字节不能串�
     assert.throws(() => locateGenerated(graph, current, { ...data, sourceMap }, reverse))
     if (rows !== sites) reject({ ...data, sourceMap })
   }
-  for (const change of [{ generation: 0 }, { archiveSha256: "d".repeat(64) }, { buildId: "a".repeat(64) },
+  for (const change of [{ target: undefined }, { target: "wechat" }, { generation: 0 },
+    { archiveSha256: "d".repeat(64) }, { buildId: "a".repeat(64) },
     { source: fallback, fallback: source }, { fallback: undefined }, { fallback: { ...fallback, directional: true } }]) {
     current = { ...ticket, approval: { ...approval, ...change } }
     reject()
@@ -614,6 +617,57 @@ test("静态图片逐用途核独立批准和生成区间，同字节不能串�
   assert.equal(locate(query), undefined)
   assert.equal(open()(query), undefined)
   assert.deepEqual(open({ ...data, host: { ...host, signal: next, generation: 2 } })(query), [{ ...sites.at(-1), path }])
+})
+
+for (const named of [false, true]) test("微信单图分文件核标签、尺寸与" + (named ? "辅助名" : "装饰用途"), () => {
+  const bytes = Buffer.from("<svg/>")
+  const { files, basis, graph, spec, file, hash, encode, entries } = imageFixture("a.svg", bytes, "app", named)
+  const [source, fallback] = entries.map(({ name, sha256, width, height, directional }) =>
+    ({ name, file, sha256, width, height, directional }))
+  const target = "wechat", signal = new AbortController().signal
+  const approval = { target, generation: Number.MAX_SAFE_INTEGER, buildId: basis.buildId,
+    archiveSha256: "f".repeat(64), source, fallback }
+  const host = { signal, generation: approval.generation, archiveSha256: approval.archiveSha256, source: bytes, fallback: bytes }
+  const url = "/images/" + source.sha256 + ".svg"
+  const generated = new Map(["app.js", "app.json", "app.wxss", "pages/home/index.json"].map(p => [p, Buffer.alloc(0)]))
+  generated.set(url.slice(1), bytes)
+  const paths = new Map()
+  function mark(path, fragments) {
+    let code = ""
+    paths.set(path, fragments.map(([kind, span, fragment]) => {
+      const start = code.length
+      code += fragment + " "
+      return { kind, span, start, end: code.length - 1 }
+    }))
+    generated.set(path, Buffer.from(code))
+  }
+  const view = "pages/home/index.wxml", style = "pages/home/index.wxss", script = "pages/home/index.js"
+  mark(view, [...(named ? [] : [["decorative", spec.decorative, 'aria-hidden="true"']]),
+    ["image", spec.tagSpan, "image"], ["source", spec.source.span, url], ["fallback", spec.fallback.span, url]])
+  mark(style, [["width", spec.width.valueSpan, "1"], ["height", spec.height.valueSpan, "1"]])
+  mark(script, named ? [["accessibilityLabel", spec.accessibilityLabel.valueSpan, '"A\\u0026B"']] : [])
+  function open(permit, generation = host.generation) {
+    const sourceMap = encode({ target, buildId: basis.buildId,
+      files: [...generated].map(([path, b]) => ({ path, sha256: hash(b), sites: paths.get(path) ?? [] })) })
+    const ticket = { ...basis, target, approval: permit, signal, sourceMapSha256: hash(sourceMap) }
+    const data = { plan: files.plan, input: files.input, generated, sourceMap, host: { ...host, generation } }
+    assert.throws(() => locateGenerated(graph, ticket, data, { span: spec.tagSpan }))
+    return imageGenerated(graph, data, () => ticket)
+  }
+  const locate = open(approval)
+  for (const [path, sites] of paths) for (const site of sites) {
+    assert.deepEqual(locate({ span: site.span }), [{ ...site, path }])
+    assert.deepEqual(locate({ path, offset: site.start }), [{ ...site, path }])
+  }
+  const q = { span: spec.source.span }
+  for (const other of ["browser", undefined]) assert.equal(open({ ...approval, target: other })(q), undefined)
+  for (const generation of [0, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, "1"]) {
+    assert.equal(open({ ...approval, generation }, generation)(q), undefined)
+  }
+  const css = paths.get(style)
+  paths.set(style, paths.get(script))
+  paths.set(script, css)
+  assert.equal(open(approval)(q), undefined)
 })
 
 test("拒绝遗漏、串用或脱离真实资源属性的证据", () => {
