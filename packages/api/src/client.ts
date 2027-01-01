@@ -1,6 +1,8 @@
+import { authorizeCall, waitForHost, type Authorize, type Context, type Ticket } from "./authorization.js"
+import { readBody } from "./body.js"
 import type { CalendarKind, calendarDecoder } from "./calendar.js"
 import type { decodeDecimal } from "./decimal.js"
-import { checkSize, readResponse } from "./json.js"
+import { checkSize, maxBytes, parseBody } from "./json.js"
 import { booleanValue, currency, data, enumValue, integer, invalid, key, plain, queryErrors, text } from "./wire.js"
 
 export type Filter = { name: string, optional: boolean } & (
@@ -55,7 +57,7 @@ export type Output = CursorResult | ({ name: string, fields: Field[] } & (
 ))
 
 type Query = { operationId: string, input: Input, output: Output, declaredError?: string }
-type Send = (operationId: string, buildId: string, body: string) => Promise<Response>
+type Send = (ticket: Ticket, body: string) => Promise<Response>
 
 const offsetLimit = Symbol()
 
@@ -228,25 +230,34 @@ export function rejected(codes: Record<string, number>, status: number, body: un
 type Failure = (code: string, outcome?: "committed") => Error
 export type Call = (input: unknown, failure: Failure) => Promise<unknown>
 
-export function queries(buildId: string, send: Send, decoders: Decoders = {}) {
-  if (typeof send !== "function") throw new TypeError("缺少可信查询宿主")
+export function queries(context: Context, { authorize, send }: { authorize: Authorize, send: Send },
+  decoders: Decoders = {}) {
+  if (typeof authorize !== "function" || typeof send !== "function") throw new TypeError("缺少可信查询宿主")
   return (query: Query): Call => async (input, failure) => {
+    const access = authorizeCall(context, query.operationId, authorize)
+    if (!access) throw failure("FORBIDDEN")
     let encoded: Encoded
     try {
       encoded = encode(query.input, input)
     } catch (error) {
+      if (!access.active()) throw failure("FORBIDDEN")
       throw failure(error === offsetLimit ? "LIMIT" : "INVALID_INPUT")
     }
-    let code: string
+    if (!access.active()) throw failure("FORBIDDEN")
+    let code, value
     try {
-      const response = await send(query.operationId, buildId, encoded.body)
-      const body = await readResponse(response)
-      if (response.status === 200) return decode(query.output, body, encoded, decoders)
-      code = rejected(queryErrors, response.status, body, query.declaredError)
+      const response = await waitForHost(send(access.ticket, encoded.body), access.signal)
+      if (access.active()) {
+        const body = await readBody(response, maxBytes, parseBody, access)
+        if (response.status === 200) value = decode(query.output, body, encoded, decoders)
+        else code = rejected(queryErrors, response.status, body, query.declaredError)
+      }
     } catch {
       code = "EXECUTION_FAILED"
     }
-    throw failure(code)
+    if (!access.active()) throw failure("FORBIDDEN")
+    if (code) throw failure(code)
+    return value
   }
 }
 
@@ -262,14 +273,14 @@ export function createClient() {
     calls.set(handle, call)
     return handle
   }
-  async function request(handle: object, input: unknown) {
+  function request(handle: object, input: unknown) {
     const failure: Failure = (code, outcome) => {
       const error = Object.freeze(Object.assign(new Error(code), outcome ? { code, outcome } : { code }))
       owners.set(error, handle)
       return error
     }
     const call = calls.get(handle)
-    if (!call) throw failure("FORBIDDEN")
+    if (!call) return Promise.reject(failure("FORBIDDEN"))
     return call(input, failure)
   }
   return { operation, request, isApiError }

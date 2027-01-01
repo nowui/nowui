@@ -66,7 +66,11 @@ nowui-generate-api candidate.json project-api
 
 按合计排序的限量查询只交付分组键、计数和合计。返回行数受查询实际限量约束。每个分组至少有一条记录，计数从 `1n` 起。合计和普通长整数列均保留有符号 64 位范围。
 
-可信宿主在装配时提供私有的 `@nowui/api-host@0.0.1`。可选 peer 只方便未装配宿主的工程做静态类型检查，防止包管理器自行获取宿主。运行时必须加载该依赖。含查询时，模块装入会调用一次 `bind(context)`。宿主应按自身获准的提供方应用、消费工程、目标、构建和候选摘要核对上下文，在同一身份下返回接收 `(operationId, buildId, body)` 的传输函数。它负责向绑定的服务发送 JSON POST，交回未经解析的 `Response`。缺少宿主或绑定被拒绝时不能调用。宿主不能从公有标识推断授权，候选摘要只用于核对内容。
+可信宿主在装配时提供私有的 `@nowui/api-host@0.0.1`。可选 peer 只方便未装配宿主的工程做静态类型检查，防止包管理器自行获取宿主。运行时必须加载该依赖。模块装入时为每个实例冻结唯一的 `context`，包含 `providerApplicationId`、`consumerProjectId`、`target`、`buildId` 和 `candidateId`。宿主须用独立获准的范围逐项核对。候选摘要只用于核对内容。含查询时 `bind(context)` 返回 `{ authorize, send }`，含命令时 `bindCommand(context)` 返回 `{ authorize, submit }`。缺少对应能力时装配失败。
+
+每次调用读取输入前，SDK 用新的冻结对象 `ticket = { context, operationId }` 调用 `authorize(ticket)`。宿主核对上下文对象、操作、当前身份与授权，拒绝时抛错，获准时同步返回 `{ ticket, signal, current }`。必须返回同一个票据对象。`current()` 仅在原身份、授权代次和有效期仍有效时同步返回 `true`。撤权、切换身份或到期时宿主须立即中止对应的 `AbortSignal`，重授时使用新代次。宿主在发送前再次核对并一次性消费票据，不能跨实例、操作或目标复用。查询调用 `send(ticket, body)` 交回原始 `Response`。
+
+SDK 在发送前、等待后及交付前复核资格，撤权时停止等待和读取。未发送或查询失去资格返回 `FORBIDDEN`。提交后证据不明保留 `COMMIT_UNKNOWN`，已确认提交再失去资格返回 `EXECUTION_FAILED` 并保留 `outcome: "committed"`。SDK 不重发命令。
 
 业务从 `@project/api` 导入获准操作、`request` 和类型 `InputOf`、`OutputOf`、`ErrorOf`。调用形如 `await request(operation, input)`，无输入时显式传 `{}`。结果只读，版本还原为 `bigint`，未声明的响应字段、错误及无效原文会被拒绝。当前只生成候选，尚未进入发布与会话管理。
 
@@ -78,6 +82,6 @@ nowui-generate-api candidate.json project-api
 
 删除只接受主键和旧版本。互斥更新在批次外层提供一个判别字段，整批使用同一分支。分支内每行都须提供本支的赋值字段，可空时可以明确传 `null`。批准清单和映射按分支名分别列出完整路径，不能合并为所有字段的并集。两类命令都只提交一次根操作，成功后取得空确认。
 
-含命令时，生成包必须从宿主导入 `bindCommand(context)`。查询传输不能代替提交。输入通过后，SDK 为本次意图生成一次随机 UUID，调用一次宿主返回的提交函数。参数为 `{ operationId, buildId, intentId, body }`，正文为规范 JSON。宿主须独立核准原操作、构建、意图与正文，返回匹配的 `{ operationId, buildId, intentId, outcome, response }`。意图键不授予权限，响应保留未解析的 `Response`。
+含命令时，生成包必须从宿主导入 `bindCommand(context)`。查询传输不能代替提交。输入通过后，SDK 为本次意图生成一次随机 UUID，调用一次 `submit(ticket, intent)`。冻结的 `intent` 为 `{ operationId, buildId, intentId, body }`，正文为规范 JSON。宿主须独立核准原操作、构建、意图与正文，返回匹配的 `{ operationId, buildId, intentId, outcome, response }`。意图键不授予权限，响应保留未解析的 `Response`。
 
 只有 `committed` 才能交付成功。无输出需要 204 空响应，带结果需要 200 和同批主键升序的实际新版本。已确认提交但无法交付结果时，错误为 `EXECUTION_FAILED` 且 `outcome` 为 `committed`。`rejected` 或 `rolledBack` 还须核对错误码与状态。缺少可信确认、意图错配、发送异常或 `unknown` 返回 `COMMIT_UNKNOWN`。SDK 不自动重试。
