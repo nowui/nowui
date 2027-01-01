@@ -11,7 +11,7 @@ fn ordinary_path(path: &str) -> bool {
 }
 
 // 计划中的包清单可以从应用目录向上定位。包内源码及公开子路径不能再向上跳。
-fn source<'a>(package: &Package, span: &'a SourceSpan) -> Result<&'a str, Error<'a>> {
+pub(super) fn source<'a>(package: &Package, span: &'a SourceSpan) -> Result<&'a str, Error<'a>> {
     let manifest = &package.manifest;
     let file = manifest
         .strip_suffix("package.json")
