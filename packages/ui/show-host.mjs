@@ -1,12 +1,13 @@
 import { pageWindow } from "./pages.mjs"
-import { showRead } from "./show-read.mjs"
+import { showList, showRead } from "./show-read.mjs"
 
 // 同一物理节点跨宿主独占。未能同步遮蔽时保留占用，不能把旧内容交给下一次挂载。
 const owners = new WeakMap()
+const emptyList = Object.freeze([])
 
 // approved 必须按实际安装、原查询与物理目标核准，含独立遮蔽和视图确认能力。
 // query 由同次受检原件独立绑定。传输宿主还须在发送前逐字核实实际编码。
-// 生成端负责在途写入及合并，回调只通知复核。
+// 列表仅绑定已核准的 Web 列表模板，不复用单值或微信的绘制许可。
 export function showHost(buildId, query, host) {
   return function attach(build, owner, paint) {
     if (!owner || typeof owner !== "object" || owners.has(owner) ||
@@ -16,12 +17,14 @@ export function showHost(buildId, query, host) {
           .some(fn => typeof fn !== "function") ||
         host.approved(owner, build, query) !== true || owners.has(owner)) return
 
+    const list = Object.hasOwn(query, "list")
+    if (list ? "project" in query : typeof query.project !== "function") return
     const { operation, body, project } = query
     if (!operation || typeof operation !== "object" || !Object.isFrozen(operation) ||
-        typeof body !== "string" || !body || typeof project !== "function") return
+        typeof body !== "string" || !body) return
     const window = pageWindow(host.report)
     const instance = window.mount({ onShow: () => reader.onShow(apply) })
-    const reader = showRead(window, instance, query, {
+    const hooks = {
       query,
       capture(origin, page) {
         const scope = host.capture(owner, origin, page, query)
@@ -31,13 +34,19 @@ export function showHost(buildId, query, host) {
           async read(signal) {
             const result = await scope.request(operation, body, signal)
             signal.throwIfAborted()
-            if (scope.current() === true && !signal.aborted) return project(result)
+            if (scope.current() === true && !signal.aborted) return list ? result : project(result)
           }
         })
       },
       confirm: (token, empty, signal) => host.confirm(owner, token, empty, signal),
       mask
-    })
+    }
+    let reader
+    try {
+      reader = (list ? showList : showRead)(window, instance, query, hooks)
+    } catch {
+      return
+    }
     let frame, blocked = false
     function release() {
       if (instance.aborted && !frame && !blocked && owners.get(owner) === instance) owners.delete(owner)
@@ -56,7 +65,7 @@ export function showHost(buildId, query, host) {
       } catch { /* 仍须尝试清空原帧 */ }
       if (writing && !(detached && masked)) {
         try {
-          if (paint("") === false) masked = false
+          if (paint(list ? emptyList : "") === false) masked = false
         } catch {
           masked = false
         }
@@ -66,7 +75,7 @@ export function showHost(buildId, query, host) {
       release()
     }
 
-    function apply(text, token, current, clear) {
+    function apply(value, token, current, clear) {
       const next = { token, writing: false }
       frame = next
       if (host.cover(owner, token) !== token || !current() || frame !== next) return false
@@ -84,7 +93,7 @@ export function showHost(buildId, query, host) {
           const kind = status()
           if (!kind) return
           try {
-            if (host.adopt(owner, token, text, kind) === token && status() === kind) return
+            if (host.adopt(owner, token, value, kind) === token && status() === kind) return
           } catch {
             clear()
             return host.report("adopt", new Error("未确认视图"))
@@ -92,8 +101,10 @@ export function showHost(buildId, query, host) {
           clear()
         })
       }
+      // 原键只留给受信采纳。确认空页也有回调，与遮蔽清空分开。
+      const content = list ? Object.freeze(value.map(row => row.text)) : value
       next.writing = true
-      return paint(text, confirmed, () => !!status()) === true
+      return paint(content, confirmed, () => !!status()) === true
     }
 
     owners.set(owner, instance)
