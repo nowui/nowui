@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 mod approval;
+mod authentication;
 mod contract;
 pub use approval::receipt::{
     ReceiptApproval, ReceiptCapability, ReceiptCheck, ReceiptHistory, project_with_receipts,
 };
 pub use approval::{Approval, project_approved};
+pub use authentication::{AuthenticationRoot, AuthenticationSource, authentication_source};
 use contract::Contract;
 
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
@@ -87,6 +89,13 @@ pub struct Candidate<'a> {
     pub(crate) max_request_bytes: u32,
     pub(crate) max_response_bytes: u32,
     pub(crate) operations: Vec<Contract<'a>>,
+}
+
+fn valid_digest(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 fn module_root(module: &Package) -> Result<&str, &'static str> {
