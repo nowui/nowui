@@ -16,13 +16,14 @@ function readers(reference, signal, authorized, release) {
 
   function borrow() {
     if (!current()) return
-    let returned = false
+    let held = reference
     count++
     return Object.freeze({
-      current: () => !returned && current() ? reference : undefined,
+      // 核权可能同步归还本次借用，返回时只取仍持有的引用。
+      current: () => held && current() ? held : undefined,
       release() {
-        if (returned) return false
-        returned = true
+        if (!held) return false
+        held = undefined
         if (--count === 0 && closed) release(reference)
         return true
       }
@@ -33,15 +34,17 @@ function readers(reference, signal, authorized, release) {
 
 // 宿主登记后才申请设备权限。展示、回前台和取消请求的回执均不结算选择。
 // 每次交接独占一个冻结的空标识，宿主另核其来源、资源变体与解码预算。
-function request(ticket, host, adopt) {
+async function request(ticket, host, adopt) {
   const { signal, installation } = ticket
-  // 换代后迟到的引用仍交还原分配方。
+  // 迟到引用也交还原分配方，由宿主转回资源所属线程释放。
   const release = host.release.bind(host)
   let valid = true, settled = false
+  const attached = () => host.installation === installation && !signal.aborted
   function authorized(reference) {
+    if (!valid) return false
     try {
-      valid = valid && !signal.aborted && host.installation === installation &&
-        host.current(ticket, reference) === true && host.installation === installation && !signal.aborted
+      // 只撤销资格，外层回调成功也不能覆盖嵌套检查的失效。
+      if (!attached() || host.current(ticket, reference) !== true || !attached()) valid = false
     } catch {
       valid = false
     }
@@ -50,6 +53,12 @@ function request(ticket, host, adopt) {
   if (!authorized()) return false
   const terminal = Promise.withResolvers()
   const seen = new WeakSet()
+  let pending
+  function drop() {
+    const held = pending
+    pending = undefined
+    if (held) release(held)
+  }
   function finish(reply, outcome, reference) {
     const supplied = reference !== null && typeof reference === "object"
     if (supplied) {
@@ -64,17 +73,34 @@ function request(ticket, host, adopt) {
     const selected = outcome === "selected" && supplied && Object.isFrozen(reference) &&
       Object.getPrototypeOf(reference) === Object.prototype && !Reflect.ownKeys(reference).length &&
       authorized(reference)
-    if (selected) adopt(readers(reference, signal, authorized, release))
+    if (selected) pending = reference
     else if (supplied) release(reference)
-    terminal.resolve(selected)
+    terminal.resolve()
     return true
   }
+
+  // 终态可同步先到。未确认为 true 时不能交付，也不能把受理当成已选中。
+  let accepted
+  signal.addEventListener("abort", drop, { once: true })
   try {
-    Promise.resolve(host.selectPhoto(ticket, finish)).catch(() => finish(ticket, "failed"))
+    const result = host.selectPhoto(ticket, finish)
+    accepted = (typeof result === "boolean" ? result : await result) === true
   } catch {
-    finish(ticket, "failed")
+    accepted = false
   }
-  return terminal.promise
+  // 受理后即使调用者取消，也等原票终态才排空。拒绝没有票，不等回调。
+  if (accepted) await terminal.promise
+  settled = true
+  signal.removeEventListener("abort", drop)
+  const reference = pending
+  if (!reference) return false
+  if (!accepted || !authorized(reference)) {
+    drop()
+    return false
+  }
+  pending = undefined
+  adopt(readers(reference, signal, authorized, release))
+  return true
 }
 
 // 每个实际来源独立绑定。旧调用未归还前不重开系统选择器。
