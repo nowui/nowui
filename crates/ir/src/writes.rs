@@ -1,6 +1,6 @@
 //! 写入计划按原项绑定输入。根操作持有授权和事务，分支没有独立入口。
 use super::{
-    Action, ApiPlan, Assignment, Command, FieldRef, InputConstraint, Operation, OrderBy,
+    Action, ApiPlan, Assignment, Command, FieldRef, InputConstraint, Model, Operation, OrderBy,
     Projection, Recovery, SourceSpan,
 };
 use serde::{Deserialize, Serialize};
@@ -389,35 +389,93 @@ impl ModelWrite<'_> {
     }
 }
 
+/// 一个原子命令的静态效果。集合边界由 root.action 声明，写点不能独立提交。
+/// 创建的父子项共用总上限，互斥分支只执行一支，整组保存的两个差集共用保护。
+#[derive(Debug)]
+pub struct AtomicCommand<'a> {
+    pub root: &'a Operation,
+    pub writes: Vec<AtomicWrite<'a>>,
+}
+
+/// 原模型和实际写入终点。是否执行和实际命中哪些原项须另核。
+#[derive(Debug)]
+pub struct AtomicWrite<'a> {
+    pub model: &'a Model,
+    pub site: ModelWrite<'a>,
+    pub execute: &'a SourceSpan,
+}
+
+impl Operation {
+    fn write_sites(&self) -> impl Iterator<Item = ModelWrite<'_>> {
+        let sites = match &self.action {
+            Action::Create(create) => [
+                Some(ModelWrite::CreateParent(&create.parent)),
+                Some(ModelWrite::CreateChild(&create.child)),
+            ],
+            Action::Command(update) => [Some(ModelWrite::Update(update)), None],
+            Action::VariantCommand(variant) => variant
+                .branches
+                .each_ref()
+                .map(|branch| Some(ModelWrite::Variant(branch))),
+            Action::Delete(delete) => [Some(ModelWrite::Delete(delete)), None],
+            Action::CollectionSave(save) => [
+                Some(ModelWrite::CollectionDelete(save)),
+                Some(ModelWrite::CollectionInsert(save)),
+            ],
+            Action::Authentication(_)
+            | Action::Query(_)
+            | Action::BoundedQuery(_)
+            | Action::CollectionQuery(_)
+            | Action::AggregateQuery(_)
+            | Action::TotalQuery(_)
+            | Action::GroupedQuery(_) => [None, None],
+        };
+        sites.into_iter().flatten()
+    }
+}
+
 impl ApiPlan {
-    /// 按装配顺序枚举潜在写入。互斥分支分别列出，不能由此推断本次执行了哪一支。
     fn writes(&self) -> impl Iterator<Item = (&Operation, ModelWrite<'_>)> {
-        self.operations.iter().flat_map(|op| {
-            let sites = match &op.action {
-                Action::Create(create) => [
-                    Some(ModelWrite::CreateParent(&create.parent)),
-                    Some(ModelWrite::CreateChild(&create.child)),
-                ],
-                Action::Command(update) => [Some(ModelWrite::Update(update)), None],
-                Action::VariantCommand(variant) => variant
-                    .branches
-                    .each_ref()
-                    .map(|branch| Some(ModelWrite::Variant(branch))),
-                Action::Delete(delete) => [Some(ModelWrite::Delete(delete)), None],
-                Action::CollectionSave(save) => [
-                    Some(ModelWrite::CollectionDelete(save)),
-                    Some(ModelWrite::CollectionInsert(save)),
-                ],
-                Action::Authentication(_)
-                | Action::Query(_)
-                | Action::BoundedQuery(_)
-                | Action::CollectionQuery(_)
-                | Action::AggregateQuery(_)
-                | Action::TotalQuery(_)
-                | Action::GroupedQuery(_) => [None, None],
+        self.operations
+            .iter()
+            .flat_map(|op| op.write_sites().map(move |site| (op, site)))
+    }
+
+    /// 仅用于已校验的计划。按提供方应用与已选根身份取回完整命令，
+    /// 不授予后台领取、分段、重试或执行资格。查询和认证没有此类命令效果。
+    pub fn atomic_command(
+        &self,
+        application_id: &str,
+        operation_id: &str,
+    ) -> Option<AtomicCommand<'_>> {
+        if self.assembly.application.id != application_id {
+            return None;
+        }
+        let root = self.operations.iter().find(|op| op.id == operation_id)?;
+        let provider = root.provider_id();
+        let mut writes = Vec::new();
+        for site in root.write_sites() {
+            let model = self
+                .models
+                .iter()
+                .find(|m| m.module_id == provider && m.name == site.model_name())?;
+            let execute = match site {
+                ModelWrite::CreateParent(insert) | ModelWrite::CreateChild(insert) => {
+                    &insert.execute
+                }
+                ModelWrite::Variant(branch) => &branch.execute,
+                ModelWrite::CollectionDelete(save) => &save.delete.execute,
+                ModelWrite::CollectionInsert(_) | ModelWrite::Update(_) | ModelWrite::Delete(_) => {
+                    &root.execute
+                }
             };
-            sites.into_iter().flatten().map(move |site| (op, site))
-        })
+            writes.push(AtomicWrite {
+                model,
+                site,
+                execute,
+            });
+        }
+        (!writes.is_empty()).then_some(AtomicCommand { root, writes })
     }
 
     /// 在已校验的计划中按提供方和模型永久身份查找写入口，无需先声明锁。
