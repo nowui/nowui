@@ -2,6 +2,7 @@ mod aggregate;
 mod assembly;
 mod bounded;
 pub mod candidate;
+mod collection;
 mod command;
 mod command_result;
 mod constraint;
@@ -201,6 +202,10 @@ fn parse_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
             }
             nowui_ir::Action::BoundedQuery(query) => {
                 bounded::check_plan(&plan, op, query).map_err(|diagnostic| diagnostic.message)?;
+            }
+            nowui_ir::Action::CollectionQuery(_) => {
+                plan.collection_relation(op)
+                    .map_err(|(_, message)| message)?;
             }
             nowui_ir::Action::AggregateQuery(query) => {
                 let source = model(&query.model).ok_or("找不到分组限量的来源模型")?;

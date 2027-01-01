@@ -99,7 +99,7 @@ impl BoundedQuery {
     }
 }
 
-/// 本模型唯一键成员与必填请求字段的严格等值。
+/// 原列与必填请求字段的严格等值。整组读取中的两次比较共用同一请求声明。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UniqueMatch {
@@ -153,14 +153,14 @@ pub enum ReadBound {
     Limit { limit: u32, span: SourceSpan },
 }
 
-fn contains(outer: &SourceSpan, inner: &SourceSpan) -> bool {
+pub(super) fn contains(outer: &SourceSpan, inner: &SourceSpan) -> bool {
     outer.file == inner.file
         && outer.start <= inner.start
         && inner.start < inner.end
         && inner.end <= outer.end
 }
 
-fn overlaps(left: &SourceSpan, right: &SourceSpan) -> bool {
+pub(super) fn overlaps(left: &SourceSpan, right: &SourceSpan) -> bool {
     left.file == right.file && left.start < right.end && right.start < left.end
 }
 

@@ -2,10 +2,23 @@
 use super::MAX_ROWS;
 use crate::{Catalog, Result, error, field, input};
 use nowui_ir::{
-    BoundedQuery, Direction, FieldKind, KeyGroup, KeyPredicate, Model, Operation, OrderBy,
+    BoundedQuery, Direction, Field, FieldKind, KeyGroup, KeyPredicate, Model, Operation, OrderBy,
     ReadBound, SourceSpan, UniqueMatch,
 };
 use std::collections::HashSet;
+
+impl input::UniqueInput {
+    pub fn bind(&self, column: &Field, source: &SourceSpan) -> UniqueMatch {
+        UniqueMatch {
+            field_id: column.id.clone(),
+            input: self.input.clone(),
+            span: self.span.clone(),
+            field_span: self.field_span.clone(),
+            input_span: self.input_span.clone(),
+            source_span: source.clone(),
+        }
+    }
+}
 
 fn null_field(predicate: Option<&KeyPredicate>) -> Option<&str> {
     predicate.map(|KeyPredicate::IsNull { field_id, .. }| field_id.as_str())
@@ -107,14 +120,7 @@ fn bind_keys(
         }
         parameter.check_source(column, &model.name, false, &source.span)?;
         used.insert(&term.input);
-        keys.push(UniqueMatch {
-            field_id: column.id.clone(),
-            input: term.input.clone(),
-            span: term.span.clone(),
-            field_span: term.field_span.clone(),
-            input_span: term.input_span.clone(),
-            source_span: source.span.clone(),
-        });
+        keys.push(term.bind(column, &source.span));
     }
     let group = match_group(model, &keys, predicate, where_span)?;
     request.check_used(&used)?;

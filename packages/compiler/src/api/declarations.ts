@@ -221,6 +221,10 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
       return { ...field, array: { row: reader.bindings.local(args[0]!), minItems, maxItems } }
     }
     if (response) {
+      if (factory === "Field.collectionVersion") {
+        const column = reader.direct(call(value, 1).arguments[0]!)
+        return { ...field, computed: { kind: "collectionVersion", column } }
+      }
       if (factory === "Field.sum") {
         const args = invocation.arguments
         check(args.length === 1 || args.length === 2, value, "合计需要原列和可选的可空性声明")

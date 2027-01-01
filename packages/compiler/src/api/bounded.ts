@@ -2,7 +2,7 @@ import * as ts from "typescript/ast"
 import { aggregate, aggregateInput } from "./aggregate.js"
 import { constant, ordered, returned, select, Statements } from "./group-syntax.js"
 import { conjuncts } from "./predicate.js"
-import { check, location } from "./source.js"
+import { ApiError, check, location } from "./source.js"
 import { arrow, declaredError, method, object, type Reader } from "./syntax.js"
 
 function invokes(node: ts.Node, name: string) {
@@ -35,7 +35,7 @@ function setBound(reader: Reader, body: ts.Expression, row: ts.Identifier, input
   const items = reader.member(some.receiver, input)
   const item = arrow(some.args[0]!, 1)
   const { keys } = equalities(reader, item.body, row, item.params[0]!, "some")
-  return { kind: "uniqueSet", items, itemsSpan: location(some.receiver), keys, whereSpan: location(body) }
+  return { kind: "uniqueSet" as const, items, itemsSpan: location(some.receiver), keys, whereSpan: location(body) }
 }
 
 function readChain(reader: Reader, expression: ts.Expression, input: ts.Identifier | undefined) {
@@ -56,7 +56,7 @@ function readChain(reader: Reader, expression: ts.Expression, input: ts.Identifi
     const { model, row } = select(reader, order.source)
     return {
       kind: "boundedQuery", model, selected: row, orderBy: order.bind(model), execute: end.span,
-      bound: { kind: "limit", limit: reader.limit(count), span: location(count) },
+      bound: { kind: "limit" as const, limit: reader.limit(count), span: location(count) },
     }
   }
 
@@ -71,7 +71,7 @@ function readChain(reader: Reader, expression: ts.Expression, input: ts.Identifi
   const { params, body } = arrow(where.args[0]!, 1)
   const query = { kind: "boundedQuery", model, selected: row, orderBy: order.bind(model), execute: end.span }
   if (one) {
-    const bound = { kind: "one", ...equalities(reader, body, params[0]!, input, "one"), whereSpan: location(body) }
+    const bound = { kind: "one" as const, ...equalities(reader, body, params[0]!, input, "one"), whereSpan: location(body) }
     return { ...query, bound }
   }
   if (invokes(body, "some")) return { ...query, bound: setBound(reader, body, params[0]!, input) }
@@ -81,7 +81,7 @@ function readChain(reader: Reader, expression: ts.Expression, input: ts.Identifi
     field: reader.member(includes.args[0]!, params[0]!), input: reader.member(includes.receiver, input),
     inputSpan: location(includes.receiver), span: location(body),
   }
-  return { ...query, bound: { kind: "keySet", key } }
+  return { ...query, bound: { kind: "keySet" as const, key } }
 }
 
 function checkBinding(reader: Reader, value: ts.Node, binding: ts.Identifier) {
@@ -107,6 +107,40 @@ function onMissing(reader: Reader, step: ts.Statement, binding: ts.Identifier, e
   }
 }
 
+// 仅在父行必须命中后读取同一输入键下的全部成员。容量来自响应，禁止用 limit 截断。
+function collection(reader: Reader, input: ts.Identifier, scope: ts.Identifier,
+  statement: ts.VariableStatement, steps: Statements) {
+  const members = constant(statement)
+  const list = method(members.value, "list", 0)
+  if (invokes(list.receiver, "limit")) {
+    const limit = method(list.receiver, "limit", 1)
+    throw new ApiError(limit.span, "整组读取不能用 limit 截断成员", "在响应数组声明上限，超限时拒绝交付整组结果。")
+  }
+  const order = ordered(reader, list.receiver)
+  check(order.terms.length === 1, list.receiver, "整组读取须按唯一组的成员列升序排列")
+  const where = method(order.source, "where", 1)
+  const { model, row } = select(reader, where.receiver)
+  const { params, body } = arrow(where.args[0]!, 1)
+  const { keys, predicate } = equalities(reader, body, params[0]!, input, "one")
+  check(!predicate && keys.length === 1, body, "成员读取只允许范围外键和本次父键输入直接等值")
+  const result = returned(steps.next())
+  steps.end()
+  const fields = [...object(result)]
+  check(fields.length === 2, result, "整组读取须依次返回父对象和完整成员数组")
+  const [scopeName, first] = fields[0]!
+  const [items, second] = fields[1]!
+  checkBinding(reader, first.value, scope)
+  checkBinding(reader, second.value, members.name)
+  return {
+    execute: list.span,
+    members: {
+      childModel: model, memberRow: row, filter: keys[0], orderBy: order.bind(model)[0],
+      scope: scopeName, scopeSpan: location(first.value), items,
+      itemsBindingSpan: location(members.name), resultSpan: location(second.value),
+    },
+  }
+}
+
 export function bounded(reader: Reader, body: ts.Block, input: ts.Identifier | undefined, response: ts.Node, errors?: ts.Node) {
   const steps = new Statements(body)
   const binding = constant(steps.next())
@@ -115,7 +149,22 @@ export function bounded(reader: Reader, body: ts.Block, input: ts.Identifier | u
   if (errors) check("bound" in query && query.bound.kind === "one", errors, "只有单行查询可以声明未命中错误")
   if (ts.isIfStatement(step)) check(errors, step.expression, "请在本操作的 errors 中声明未命中错误")
   const missing = errors && onMissing(reader, step, binding.name, errors)
-  const result = returned(missing ? steps.next() : step)
+  const after = missing ? steps.next() : step
+  if (missing && ts.isVariableStatement(after)) {
+    check(input && "bound" in query && query.bound.kind === "one" &&
+      !query.bound.predicate && query.bound.keys.length === 1 && query.orderBy?.length === 0,
+      binding.value, "整组读取须先按一个完整父主键等值读取，不能附加排序或条件")
+    const { execute: list, members } = collection(reader, input, binding.name, after, steps)
+    return {
+      execute: list,
+      action: {
+        kind: "collectionQuery", parentModel: query.model, scopeRow: query.selected,
+        parent: query.bound.keys[0], one: execute, onMissing: missing,
+        response: reader.bindings.local(response), ...members,
+      },
+    }
+  }
+  const result = returned(after)
   steps.end()
   const fields = object(result)
   check(fields.size === 1, result, "读取结果只能交付一个单行或列表字段")

@@ -6,7 +6,9 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-fn invalid_sequence<'a>(sites: impl IntoIterator<Item = &'a SourceSpan>) -> Option<&'a SourceSpan> {
+pub(super) fn invalid_sequence<'a>(
+    sites: impl IntoIterator<Item = &'a SourceSpan>,
+) -> Option<&'a SourceSpan> {
     let mut sites = sites.into_iter();
     let first = sites.next()?;
     let mut end = 0;
@@ -265,6 +267,7 @@ impl ApiPlan {
                 Action::Delete(delete) => [Some(ModelWrite::Delete(delete)), None],
                 Action::Query(_)
                 | Action::BoundedQuery(_)
+                | Action::CollectionQuery(_)
                 | Action::AggregateQuery(_)
                 | Action::TotalQuery(_)
                 | Action::GroupedQuery(_) => [None, None],

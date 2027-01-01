@@ -201,6 +201,7 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
         }
         let operation = match &op.action {
             Action::BoundedQuery(q) => contract::bounded(plan, op, q, selection)?,
+            Action::CollectionQuery(_) => return Err("当前候选不支持整组读取".into()),
             Action::Query(q) if op.service_calls.is_empty() => {
                 contract::page(plan, op, q, selection)?
             }

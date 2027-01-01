@@ -306,6 +306,19 @@ pub fn check_plan(plan: &ApiPlan, op: &Operation, query: &BoundedQuery) -> Resul
     check_order(model, query, &op.span, &op.execute, &op.service_calls)
 }
 
+impl input::OnMissing {
+    pub fn bind(&self, response: &input::Parameter) -> OnMissing {
+        OnMissing {
+            code: self.code.clone(),
+            declaration_span: self.declaration_span.clone(),
+            response_span: response.span.clone(),
+            binding_span: self.binding_span.clone(),
+            test_span: self.test_span.clone(),
+            fail_span: self.fail_span.clone(),
+        }
+    }
+}
+
 pub fn compile(
     catalog: &Catalog,
     op: &input::Operation,
@@ -328,16 +341,10 @@ pub fn compile(
         result: q.result.clone(),
         result_span: q.result_span.clone(),
         result_max_items,
-        on_missing: q.on_missing.as_ref().map(|missing| {
-            Box::new(OnMissing {
-                code: missing.code.clone(),
-                declaration_span: missing.declaration_span.clone(),
-                response_span: result.span.clone(),
-                binding_span: missing.binding_span.clone(),
-                test_span: missing.test_span.clone(),
-                fail_span: missing.fail_span.clone(),
-            })
-        }),
+        on_missing: q
+            .on_missing
+            .as_ref()
+            .map(|missing| Box::new(missing.bind(result))),
     };
     check_positions(&query, &op.span, &op.execute, &op.service_calls)?;
     check_order(model, &query, &op.span, &op.execute, &op.service_calls)?;
