@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url"
 import { Compiler } from "@nowui/compiler"
 import { API } from "typescript/async"
 import { createFileSystemLayer } from "typescript/fs"
+import { paths } from "../dist/api/source.js"
+import { checkEvaluation } from "../dist/evaluation.js"
 import { checkClientCalls } from "../dist/pages.js"
 import { createProject, projectPaths } from "../dist/project.js"
 
@@ -175,4 +177,37 @@ test("计数步进和数组长度按实际绑定判定，括号不改变遍历�
     'for (let i = 0; i < values["length"] && values.at(i); ++i) {}',
     "for (let i = 0; (i < (values.length)); i = (i + 1)) {}",
   ])
+})
+
+test("同一函数逐项调用不同的实参，区分注册、改绑和实际调用", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "main.ts")
+  const source = `
+    declare function terminal(): void
+    function read() { terminal() }
+    function each(f: () => void) { [1, 2].map(f) }
+    function once(f: () => void) { f() }
+    function register(f: () => void) { return [1, 2].map(() => () => f()) }
+    function change(f: () => void) { f = () => {}; [1, 2].map(f) }
+    function normal() { register(read); change(read); once(read) }
+    function repeat() { each(() => {}); each(read) }
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const { snapshot, id } = await createProject(api, config, entry, createFileSystemLayer([[entry, source]]))
+  const project = snapshot.getProject(id)
+  const file = await project.program.getSourceFile(entry)
+  paths.set(file, "main.ts")
+  const { iterations, callbacks } = await checkClientCalls(project, "", [file])
+  const [, read, , , , , normal, repeat] = file.statements
+  const call = read.body.statements[0].expression
+  const requests = new Map([[call, { file: "main.ts", start: call.getStart(), end: call.end }]])
+  const inspect = root => checkEvaluation(project, new Set(), iterations, callbacks, requests,
+    { setup: [], row: [], render: [], event: [], lifecycle: [root] })
+  const cut = span => source.slice(span.start, span.end)
+  const [site] = await inspect(normal)
+  assert.deepEqual(site.origins.map(o => o.via.map(cut)), [["once(read)", "f()"]])
+  await assert.rejects(inspect(repeat), error => {
+    assert.equal(cut(error.diagnostic.span), "terminal()")
+    assert.deepEqual(error.diagnostic.related.map(r => cut(r.span)), ["[1, 2].map", "each(read)", "[1, 2].map(f)"])
+    return true
+  })
 })

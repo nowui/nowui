@@ -116,6 +116,31 @@ async function checkPage(project: Project, call: ts.CallExpression, lifecycle: t
   return { declaration, route, fn, site, render }
 }
 
+// 形参可能被改写。只为同一绑定、用作直接调用或实参的参数保留调用点。
+// 传给普通函数只是传值，标准数组逐项回调才在此处触发。
+function collectCallbacks(names: ReadonlyMap<ts.Node, Binding>, iterations: Set<ts.Node>,
+  callbacks: Map<ts.CallExpression, ts.ParameterDeclaration>) {
+  const parameters = new Map<Binding, { declaration: ts.ParameterDeclaration, calls: ts.CallExpression[] }>()
+  for (const [name, symbol] of names) {
+    if (ts.isParameterDeclaration(name.parent) && name.parent.name === name && !name.parent.dotDotDotToken) {
+      parameters.set(symbol, { declaration: name.parent, calls: [] })
+      continue
+    }
+    const param = parameters.get(symbol)
+    if (!param) continue
+    let use = name
+    while (ts.isParenthesizedExpression(use.parent)) use = use.parent
+    const call = use.parent
+    if (!ts.isCallExpression(call)) parameters.delete(symbol)
+    else if (call.expression === use || (call.arguments[0] === use && iterations.has(ungroup(call.expression)))) {
+      param.calls.push(call)
+    }
+  }
+  for (const { declaration, calls } of parameters.values()) {
+    for (const call of calls) callbacks.set(call, declaration)
+  }
+}
+
 export async function checkClientCalls(project: Project, sdk: string, files: Iterable<ts.SourceFile>) {
   const escaped = new Set<Binding>()
   const indirect = new Map<Binding, ts.Node>()
@@ -124,6 +149,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const translations: ts.CallExpression[] = []
   const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
   const iterations = new Set<ts.Node>()
+  const callbacks = new Map<ts.CallExpression, ts.ParameterDeclaration>()
   const lifecycle: ts.Node[] = []
   const renders: ts.Node[] = []
   const pageSites: PageSite[] = []
@@ -132,8 +158,8 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const navigation = new Set<ts.Node>()
   const paths = new Map<string, ts.StringLiteral>()
   for (const source of files) {
-    // 复用本文件的分批绑定，跨过循环体再核对步进，不为每个计数条件查一次 TS。
-    const counters = new Map<ts.Node, Binding>()
+    // 收齐本文件的分批绑定再核对计数和回调，不为每处调用重查符号。
+    const bindings = new Map<ts.Node, Binding>()
     for (const nodes of batches(source)) {
       const uses = nodes.filter(node => (ts.isIdentifier(node) || ts.isStringLiteral(node)) && !ts.isImportSpecifier(node.parent) &&
         !ts.isExportSpecifier(node.parent) && !ts.isTypeNode(node.parent))
@@ -145,7 +171,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
         if (!symbol) continue
         if (memberName(node.parent) === node && await isArrayCallback(project, symbol)) iterations.add(node.parent)
         if (symbol.name === "length" || (symbol.flags & (SymbolFlags.BlockScopedVariable | SymbolFlags.FunctionScopedVariable)))
-          counters.set(node, symbol)
+          bindings.set(node, symbol)
         if (!ts.isIdentifier(node)) continue
         // const 对象仍可被改写。只对除了初始化和 JSX 展开外没有其他使用的绑定展开属性。
         if ((symbol.flags & SymbolFlags.BlockScopedVariable) && !ts.isJsxSpreadAttribute(node.parent) &&
@@ -206,7 +232,8 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
         pages.set(declaration, route)
       }
     }
-    await collectCountedLoops(project, counters, iterations)
+    await collectCountedLoops(project, bindings, iterations)
+    collectCallbacks(bindings, iterations, callbacks)
   }
   // 别名可能在另一文件中先被引用。按绑定查所有用处，不能经别名绕过 JSX 的父子核对。
   for (const alias of aliases) {
@@ -218,5 +245,5 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     }
   }
   const { navigations, calls } = await checkNavigations(project, navigation, references, owners, pages)
-  return { pages, pageSites, navigations, calls, iterations, renders, lifecycle, stateCalls, owners, translations, escaped, indirect }
+  return { pages, pageSites, navigations, calls, iterations, callbacks, renders, lifecycle, stateCalls, owners, translations, escaped, indirect }
 }
