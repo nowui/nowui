@@ -14,6 +14,7 @@ mod grouped;
 mod protection;
 mod relation;
 mod service_lock;
+pub mod sheet;
 mod writes;
 
 pub use access::{AccessException, AccessMode};
