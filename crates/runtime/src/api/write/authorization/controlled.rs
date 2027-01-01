@@ -4,7 +4,6 @@ pub mod fields;
 mod hot;
 use super::receipt::{Attempt, Submission};
 use super::{Authority, BoundUpdate, Error, Groups, Result, Root, Trace, Update, Verified, allow};
-use crate::Rejection;
 use crate::api::{
     Api, Database, Outcome, Report,
     db::{Bindings, BoundSql},
@@ -235,7 +234,8 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
         if self.bound.command.recovery.is_some() != submission.is_some() {
             return Err(Error::Plan);
         }
-        let work = self.api.budget.run(std::slice::from_ref(&body), |_| async {
+        let _permit = trace.online(&self.api.budget, body.len())?;
+        let work = async {
             let source = self.source.current(None).await?;
             let generation = source.0;
             let proof = source.1.verify(request).ok_or(Error::Forbidden)?;
@@ -270,10 +270,9 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
             let receipt = submission.zip(attempt);
             self.apply(generation, &proof, &targets, groups, trace, receipt)
                 .await
-        });
+        };
         match tokio::time::timeout(Duration::from_secs(8), work).await {
-            Ok(Ok(result)) => delivery(trace.outcome, result),
-            Ok(Err(Rejection::TooManyItems | Rejection::TooManyBytes)) => Err(Error::Limit),
+            Ok(result) => delivery(trace.outcome, result),
             Err(_) if trace.outcome == Outcome::Unknown => Err(Error::CommitUnknown),
             _ => Err(Error::Busy),
         }
@@ -298,11 +297,7 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
             .source
             .hot
             .reserve(self.bound.update.model, targets, binding)
-            .inspect_err(|e| {
-                if *e == Error::CommitUnknown {
-                    trace.outcome = Outcome::Unknown;
-                }
-            })?;
+            .inspect_err(|e| trace.row_rejected(e))?;
         let admission = self.api.authorize(self.bound.op, trace).await?;
         let query = self.bound.update.lock_rows(targets);
         let writes = self.bound.update.writes(groups)?;

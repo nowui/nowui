@@ -53,7 +53,7 @@ pub use trace::{Outcome, ResultCheck, Trace};
 #[cfg(feature = "security-openssl")]
 pub use write::authorization;
 
-use crate::{BatchExecutor, Rejection};
+use crate::BatchExecutor;
 use deadpool_postgres::Pool;
 use nowui_ir::{Action, ApiPlan, Field, FieldKind, Model};
 use std::time::Duration;
@@ -198,7 +198,8 @@ impl Api {
         if body.len() > self.plan.max_request_bytes as usize || body.len() > MAX_REQUEST_BYTES {
             return Err(Error::Limit);
         }
-        let work = self.budget.run(std::slice::from_ref(&body), |_| async {
+        let _permit = trace.online(&self.budget, body.len())?;
+        let work = async {
             let request = input::split(
                 &operation.action,
                 std::str::from_utf8(body).map_err(|_| Error::Input)?,
@@ -286,10 +287,9 @@ impl Api {
             });
             trace.outcome = Outcome::Read;
             Ok(Some(bytes))
-        });
+        };
         match tokio::time::timeout(Duration::from_secs(8), work).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(Rejection::TooManyItems | Rejection::TooManyBytes)) => Err(Error::Limit),
+            Ok(result) => result,
             Err(_) if trace.outcome == Outcome::Unknown => Err(Error::CommitUnknown),
             _ => Err(Error::Busy),
         }

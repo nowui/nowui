@@ -1,14 +1,11 @@
 //! 创建的原意图不含生成键。仅获受理的持有者分配一次，核对入口只读已提交结果。
 use super::super::{LocalSource, Principal, Root, Verified};
 use super::{Attempt, History, ReceiptAuthority, Status, locate, lookup_row};
-use crate::{
-    Rejection,
-    api::{
-        Api, Database, Error, Outcome, Report, Result, Trace,
-        create::{self, Uses},
-        input, model, output,
-        write::Work,
-    },
+use crate::api::{
+    Api, Database, Error, Outcome, Report, Result, Trace,
+    create::{self, Uses},
+    input, model, output,
+    write::Work,
 };
 use nowui_ir::{Action, ApiPlan, Create, Operation};
 use serde_json::{Value, json};
@@ -279,13 +276,11 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
         trace: &mut Trace,
     ) -> Result<Vec<u8>> {
         self.check_trace(trace)?;
-        let work = self.api.budget.run(std::slice::from_ref(&body), |_| {
-            self.execute_once(request, key, body, trace)
-        });
+        let _permit = trace.online(&self.api.budget, body.len())?;
+        let work = self.execute_once(request, key, body, trace);
         match tokio::time::timeout(Duration::from_secs(8), work).await {
             _ if trace.outcome == Outcome::Unknown => Err(Error::CommitUnknown),
-            Ok(Ok(r)) => r,
-            Ok(Err(Rejection::TooManyItems | Rejection::TooManyBytes)) => Err(Error::Limit),
+            Ok(r) => r,
             _ => Err(Error::Busy),
         }
     }
@@ -412,11 +407,7 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
         archive: Option<Root>,
     ) -> Result<(Status, Option<Vec<u8>>)> {
         self.check_trace(trace)?;
-        trace.receipt_lookup = true;
-        let _permit = crate::api::capacity::admit(
-            &crate::api::capacity::process().recovery,
-            key.as_bytes().len(),
-        )?;
+        let _permit = trace.lookup(key)?;
         tokio::time::timeout(Duration::from_secs(8), async {
             let source = self.source.current(None).await?;
             let generation = source.0;

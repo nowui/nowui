@@ -8,6 +8,8 @@ use serde::Serialize;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Trace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capacity: Option<Admission>,
     pub build_id: String,
     pub operation_id: String,
     pub trace_id: String,
@@ -181,13 +183,99 @@ impl Statement {
     }
 }
 
+#[derive(Serialize)]
+struct Admission {
+    role: Role,
+    decision: Decision,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Role {
+    Online,
+    #[cfg(feature = "security-openssl")]
+    Recovery,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Decision {
+    Admitted,
+    Full,
+    #[cfg(feature = "security-openssl")]
+    Hot,
+    #[cfg(feature = "security-openssl")]
+    Duplicate,
+    #[cfg(feature = "security-openssl")]
+    Conflict,
+}
+
 impl Trace {
+    pub(super) fn online<'a>(
+        &mut self,
+        budget: &'a crate::BatchExecutor,
+        bytes: usize,
+    ) -> super::Result<crate::batch::Reservation<'a>> {
+        self.reserve(Role::Online, budget, bytes)
+    }
+
+    #[cfg(feature = "security-openssl")]
+    pub(super) fn lookup(
+        &mut self,
+        key: uuid::Uuid,
+    ) -> super::Result<crate::batch::Reservation<'static>> {
+        self.receipt_lookup = true;
+        self.reserve(
+            Role::Recovery,
+            &super::capacity::process().recovery,
+            key.as_bytes().len(),
+        )
+    }
+
+    fn reserve<'a>(
+        &mut self,
+        role: Role,
+        budget: &'a crate::BatchExecutor,
+        bytes: usize,
+    ) -> super::Result<crate::batch::Reservation<'a>> {
+        if self.capacity.is_some() {
+            return Err(Error::Forbidden);
+        }
+        let result = super::capacity::admit(budget, bytes);
+        let decision = match &result {
+            Ok(_) => Decision::Admitted,
+            Err(Error::Busy) => Decision::Full,
+            Err(_) => return result,
+        };
+        self.capacity = Some(Admission { role, decision });
+        result
+    }
+
+    // 只记录取连接前的本地判断。持久化受理返回的冲突仍属于后续数据库阶段。
+    #[cfg(feature = "security-openssl")]
+    pub(super) fn row_rejected(&mut self, error: &Error) {
+        let decision = match error {
+            Error::Busy => Decision::Hot,
+            Error::CommitUnknown => {
+                self.outcome = Outcome::Unknown;
+                Decision::Duplicate
+            }
+            Error::Conflict => Decision::Conflict,
+            _ => return,
+        };
+        self.capacity = Some(Admission {
+            role: Role::Online,
+            decision,
+        });
+    }
+
     pub fn start(build_id: &str, operation_id: &str) -> Self {
         Self {
             build_id: build_id.into(),
             operation_id: operation_id.into(),
             trace_id: uuid::Uuid::new_v4().to_string(),
             outcome: Outcome::Rejected,
+            capacity: None,
             #[cfg(feature = "security-openssl")]
             receipt_lookup: false,
             #[cfg(feature = "security-openssl")]

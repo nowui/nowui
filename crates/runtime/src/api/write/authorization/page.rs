@@ -3,12 +3,8 @@ use super::{
     Authority, Error, Grant, LocalSource, Result, Root, Snapshot, Trace, Uuid, Verified, allow,
     model, setup,
 };
-use crate::{
-    Rejection,
-    api::{
-        Api, Database, Outcome, Report, access::MAX_KEYS, db::BoundSql, input, output,
-        read::PairedRows,
-    },
+use crate::api::{
+    Api, Database, Outcome, Report, access::MAX_KEYS, db::BoundSql, input, output, read::PairedRows,
 };
 use nowui_ir::{AccessMode, ApiPlan, DirectPage, FieldKind, Model, Operation, Query, RelatedPage};
 use std::{
@@ -394,7 +390,8 @@ impl<'a, A: Authority> ControlledPage<'a, A> {
         {
             return Err(Error::Forbidden);
         }
-        let work = self.api.budget.run(std::slice::from_ref(&raw), |_| async {
+        let _permit = trace.online(&self.api.budget, raw.len())?;
+        let work = async {
             let source = self.source.current(None).await?;
             let generation = source.0;
             trace.input_count = Some(1);
@@ -422,10 +419,9 @@ impl<'a, A: Authority> ControlledPage<'a, A> {
             trace.result_count = Some(page["list"].as_array().ok_or(Error::Database)?.len());
             trace.outcome = Outcome::Read;
             Ok(bytes)
-        });
+        };
         match tokio::time::timeout(Duration::from_secs(8), work).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(Rejection::TooManyItems | Rejection::TooManyBytes)) => Err(Error::Limit),
+            Ok(r) => r,
             _ => Err(Error::Busy),
         }
     }

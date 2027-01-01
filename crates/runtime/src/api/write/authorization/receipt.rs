@@ -194,11 +194,7 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
         archive: Option<Root>,
     ) -> Result<Status> {
         self.host.check_trace(trace)?;
-        trace.receipt_lookup = true;
-        let _permit = crate::api::capacity::admit(
-            &crate::api::capacity::process().recovery,
-            key.as_bytes().len(),
-        )?;
+        let _permit = trace.lookup(key)?;
         tokio::time::timeout(
             Duration::from_secs(8),
             self.lookup_once(request, key, trace, archive),
