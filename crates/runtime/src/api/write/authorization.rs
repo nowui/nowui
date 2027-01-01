@@ -1,5 +1,7 @@
 //! 受信宿主的逐项更新裁决。离线检查不签发写入凭证，受控写入单独核验资格。
 mod controlled;
+mod intent;
+pub mod receipt;
 pub use controlled::{ControlledUpdate, LocalSource};
 
 use super::{Command, Error, Grant, Groups, Result, Trace, Update, allow, decimal, input, model};
@@ -84,6 +86,15 @@ pub struct BoundUpdate<'a, A> {
 impl<'a, A> BoundUpdate<'a, A> {
     /// root 由宿主独立批准。这里只复用结构检查，不经普通 API 装载或建连。
     pub fn bind(plan: &'a mut ApiPlan, root: Root, authority: A) -> Result<Self> {
+        Self::bind_kind(plan, root, authority, None)
+    }
+
+    fn bind_kind(
+        plan: &'a mut ApiPlan,
+        root: Root,
+        authority: A,
+        recovery: Option<nowui_ir::Recovery>,
+    ) -> Result<Self> {
         plan.verify_build_id().map_err(|_| Error::Plan)?;
         plan.check_access().map_err(|_| Error::Plan)?;
         setup::validate_structure(plan, None)?;
@@ -113,7 +124,7 @@ impl<'a, A> BoundUpdate<'a, A> {
         let update = Update::new(model(plan, &command.model)?, command)?;
         if !op.service_calls.is_empty()
             || command.result.is_some()
-            || command.recovery.is_some()
+            || command.recovery != recovery
             || update
                 .columns
                 .iter()

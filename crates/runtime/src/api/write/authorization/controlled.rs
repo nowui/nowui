@@ -1,5 +1,6 @@
 //! 仅限单一进程内的权威来源。所有撤权、任职及资源变化都必须经同一来源排序。
 //! 不能用远端缓存、可独立变更的来源或同一授权的多个副本作为提交保护。
+use super::receipt::{Attempt, Submission};
 use super::{Authority, BoundUpdate, Error, Groups, Result, Root, Trace, Update, Verified, allow};
 use crate::Rejection;
 use crate::api::{
@@ -31,7 +32,10 @@ impl<A> LocalSource<A> {
         }
     }
 
-    async fn current(&self, expected: Option<Uuid>) -> Result<RwLockReadGuard<'_, (Uuid, A)>> {
+    pub(super) async fn current(
+        &self,
+        expected: Option<Uuid>,
+    ) -> Result<RwLockReadGuard<'_, (Uuid, A)>> {
         let guard = self.state.read().await;
         if self.uncertain.load(Ordering::Acquire) {
             return Err(Error::Protection);
@@ -75,17 +79,17 @@ impl Drop for Commit<'_> {
 }
 
 pub struct ControlledUpdate<'a, A> {
-    api: Api,
-    bound: BoundUpdate<'a, ()>,
-    source: &'a LocalSource<A>,
+    pub(super) api: Api,
+    pub(super) bound: BoundUpdate<'a, ()>,
+    pub(super) source: &'a LocalSource<A>,
 }
 
-struct Target {
+pub(super) struct Target {
     index: usize,
-    key: Uuid,
+    pub(super) key: Uuid,
     version: i64,
     path: Uuid,
-    mask: Vec<usize>,
+    pub(super) mask: Vec<usize>,
 }
 
 impl Update<'_> {
@@ -169,6 +173,10 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
     }
 
     pub async fn execute(&self, request: A::Request, body: &str, trace: &mut Trace) -> Result<()> {
+        self.execute_inner(request, body, trace, None).await
+    }
+
+    pub(super) fn check_trace(&self, trace: &Trace) -> Result<()> {
         if trace.build_id != self.bound.build_id
             || trace.operation_id != self.bound.op.id
             || trace.outcome != Outcome::Rejected
@@ -176,11 +184,28 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
         {
             return Err(Error::Forbidden);
         }
+        Ok(())
+    }
+
+    pub(super) async fn execute_inner(
+        &self,
+        request: A::Request,
+        body: &str,
+        trace: &mut Trace,
+        submission: Option<Submission<'_, A>>,
+    ) -> Result<()> {
+        self.check_trace(trace)?;
+        if self.bound.command.recovery.is_some() != submission.is_some() {
+            return Err(Error::Plan);
+        }
         let work = self.api.budget.run(std::slice::from_ref(&body), |_| async {
             let source = self.source.current(None).await?;
             let generation = source.0;
             let proof = source.1.verify(request).ok_or(Error::Forbidden)?;
             self.bound.check_proof(&proof)?;
+            if let Some(s) = &submission {
+                s.check(&source.1, proof.context)?;
+            }
             let snapshot = source
                 .1
                 .current(self.bound.root, proof.context.principal)
@@ -201,7 +226,12 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
                 }
             }
             targets.sort_unstable_by_key(|t| t.index);
-            self.apply(generation, &proof, &targets, groups, trace)
+            let attempt = submission
+                .as_ref()
+                .map(|s| s.prepare(&self.bound, &proof, &groups, &targets))
+                .transpose()?;
+            let receipt = submission.zip(attempt);
+            self.apply(generation, &proof, &targets, groups, trace, receipt)
                 .await
         });
         match tokio::time::timeout(Duration::from_secs(8), work).await {
@@ -219,18 +249,50 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
         targets: &[Target],
         groups: Groups,
         trace: &mut Trace,
+        receipt: Option<(Submission<'_, A>, Attempt)>,
     ) -> Result<()> {
         let admission = self.api.authorize(self.bound.op, trace).await?;
         let query = self.bound.update.lock_rows(targets);
         let writes = self.bound.update.writes(groups)?;
         trace.group_count = Some(writes.len());
         let mut conn = admission.acquire(&self.api.pool, trace).await?;
+        if let Some((s, a)) = &receipt {
+            s.check_target(&self.api)?;
+            let source = self.source.current(Some(generation)).await?;
+            s.check(&source.1, proof.context)?;
+            self.bound.recheck(&source.1, proof, targets)?;
+            trace.outcome = Outcome::Unknown;
+            if let Err(error) = a.accept(conn.client()).await {
+                if error == Error::Conflict {
+                    trace.outcome = Outcome::Rejected;
+                }
+                return Err(error);
+            }
+            // 等原键后先复核。此时尚未开始尝试，不能记为业务事务已回滚。
+            let checked = admission
+                .check(trace)
+                .and_then(|_| s.check(&source.1, proof.context))
+                .and_then(|_| self.bound.recheck(&source.1, proof, targets));
+            if let Err(error) = checked {
+                a.terminate(conn.client(), false, &error).await?;
+                conn.release();
+                trace.outcome = Outcome::Rejected;
+                return Err(error);
+            }
+            a.start(conn.client()).await?;
+        }
         let tx = conn.client().transaction().await?;
-        trace.outcome = Outcome::Failed;
+        if receipt.is_none() {
+            trace.outcome = Outcome::Failed;
+        }
         let result = async {
+            admission.check(trace)?;
             let complete = lock(&tx, query, targets, trace).await?;
             {
                 let source = self.source.current(Some(generation)).await?;
+                if let Some((s, _)) = &receipt {
+                    s.check(&source.1, proof.context)?;
+                }
                 self.bound.recheck(&source.1, proof, targets)?;
             }
             if !complete {
@@ -240,8 +302,14 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
                 admission.check(trace)?;
                 write.apply(&tx, trace, None).await?;
             }
+            if let Some((_, a)) = &receipt {
+                a.commit(&tx).await?;
+            }
             admission.confirm(trace).await?;
             let guard = self.source.current(Some(generation)).await?;
+            if let Some((s, _)) = &receipt {
+                s.check(&guard.1, proof.context)?;
+            }
             self.bound.recheck(&guard.1, proof, targets)?;
             admission.check(trace)?;
             Ok(guard)
@@ -250,7 +318,13 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
         let guard = match result {
             Ok(guard) => guard,
             Err(error) => {
+                if receipt.is_some() {
+                    trace.outcome = Outcome::Unknown;
+                }
                 tx.rollback().await?;
+                if let Some((_, a)) = &receipt {
+                    a.terminate(conn.client(), true, &error).await?;
+                }
                 conn.release();
                 trace.outcome = Outcome::RolledBack;
                 return Err(error);

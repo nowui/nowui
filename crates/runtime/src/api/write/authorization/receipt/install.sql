@@ -1,0 +1,62 @@
+-- 仅新建独立所有者的空模式。单条原键只有一个持有者和至多一次尝试。
+CREATE TABLE @schema.__nowui_receipts (
+  original uuid[] PRIMARY KEY CHECK (array_length(original,1)=6),
+  binding jsonb NOT NULL,
+  holder uuid NOT NULL,
+  attempt uuid,
+  state text NOT NULL CHECK(state IN ('accepted','started','committed','terminated')),
+  accepted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  started_at timestamptz,
+  finished_at timestamptz,
+  reason text,
+  CHECK ((attempt IS NULL) = (started_at IS NULL)),
+  CHECK ((state IN ('committed','terminated')) = (finished_at IS NOT NULL)),
+  CHECK ((state='terminated') = (reason IS NOT NULL))
+);
+CREATE TABLE @schema.__nowui_receipt_origin AS
+  SELECT '@epoch'::uuid AS epoch, c.oid AS relation, pg_relation_filenode(c.oid) AS storage
+  FROM pg_class c WHERE c.oid='@schema.__nowui_receipts'::regclass;
+REVOKE ALL ON @schema.__nowui_receipts, @schema.__nowui_receipt_origin FROM PUBLIC, @writer;
+
+CREATE FUNCTION @schema.__nowui_receipt(e uuid, op text, k uuid[], h uuid, a uuid, b jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $receipt$
+DECLARE
+  found_binding jsonb;
+  current_state text;
+BEGIN
+  IF NOT EXISTS (SELECT FROM @schema.__nowui_receipt_origin AS o
+    WHERE o.epoch=e AND o.relation='@schema.__nowui_receipts'::regclass
+    AND o.storage=pg_relation_filenode(o.relation)) THEN
+    RAISE EXCEPTION 'receipt history unavailable' USING ERRCODE='NU001';
+  END IF;
+  IF op='lookup' THEN
+    SELECT binding,state INTO found_binding,current_state FROM @schema.__nowui_receipts WHERE original=k;
+    IF NOT FOUND THEN RETURN '"unknown"'::jsonb; END IF;
+    RETURN jsonb_build_object('state',current_state,'scope',found_binding - 'digest');
+  END IF;
+  IF h IS NULL THEN RAISE EXCEPTION 'missing holder'; END IF;
+  IF op='accept' THEN
+    INSERT INTO @schema.__nowui_receipts(original,binding,holder,state)
+      VALUES(k,b,h,'accepted') ON CONFLICT (original) DO NOTHING;
+    IF FOUND THEN RETURN '"accepted"'::jsonb; END IF;
+    SELECT binding INTO STRICT found_binding FROM @schema.__nowui_receipts WHERE original=k;
+    IF found_binding=b THEN RETURN '"duplicate"'::jsonb; END IF;
+    RETURN '"conflict"'::jsonb;
+  ELSIF op='start' AND a IS NOT NULL THEN
+    UPDATE @schema.__nowui_receipts SET state='started',attempt=a,started_at=clock_timestamp()
+      WHERE original=k AND holder=h AND state='accepted' AND attempt IS NULL;
+  ELSIF op='commit' THEN
+    UPDATE @schema.__nowui_receipts SET state='committed',finished_at=clock_timestamp()
+      WHERE original=k AND holder=h AND state='started' AND attempt=a;
+  ELSIF op='stop' AND b->>'reason' IN ('conflict','rejected','failed') THEN
+    UPDATE @schema.__nowui_receipts SET state='terminated',finished_at=clock_timestamp(),reason=b->>'reason'
+      WHERE original=k AND holder=h AND
+        ((a IS NULL AND state='accepted') OR (state='started' AND attempt=a));
+  ELSE
+    RAISE EXCEPTION 'invalid receipt transition';
+  END IF;
+  IF NOT FOUND THEN RAISE EXCEPTION 'unconfirmed receipt' USING ERRCODE='NU001'; END IF;
+  RETURN '"ok"'::jsonb;
+END; $receipt$;
+REVOKE ALL ON FUNCTION @schema.__nowui_receipt(uuid,text,uuid[],uuid,uuid,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION @schema.__nowui_receipt(uuid,text,uuid[],uuid,uuid,jsonb) TO @writer;

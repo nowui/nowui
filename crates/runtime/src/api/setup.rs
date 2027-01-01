@@ -951,7 +951,16 @@ pub(super) fn writer_grants(plan: &ApiPlan, writer: &str) -> Result<String> {
 impl Api {
     /// 仅供隔离验收显式调用。一次事务内初始化空 schema，已有对象不得覆盖。
     pub async fn initialize(&self, fixtures: &str, owner: Option<Database>) -> Result<()> {
-        if self.collection_version.is_some() && owner.is_none() {
+        self.initialize_schema(fixtures, owner, None).await
+    }
+
+    pub(super) async fn initialize_schema(
+        &self,
+        fixtures: &str,
+        owner: Option<Database>,
+        receipt: Option<&str>,
+    ) -> Result<()> {
+        if (self.collection_version.is_some() || receipt.is_some()) && owner.is_none() {
             return Err(Error::Plan);
         }
         let input::Object(mut rows) = input::object(fixtures)?;
@@ -1002,6 +1011,9 @@ impl Api {
         } else if owner.is_some() {
             tx.batch_execute(&writer_grants(&self.plan, &self.target.user)?)
                 .await?;
+        }
+        if let Some(ddl) = receipt {
+            tx.batch_execute(ddl).await?;
         }
         self.record_deployment(&tx, owner.is_some()).await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
