@@ -1,13 +1,16 @@
-//! 受信宿主仅能执行独立批准的直接分页。认证模型不进入业务库。
+//! 受信宿主仅能执行独立批准的直接或单跳关联分页。认证模型不进入业务库。
 use super::{
     Authority, Error, Grant, LocalSource, Result, Root, Snapshot, Trace, Uuid, Verified, allow,
     model, setup,
 };
 use crate::{
     Rejection,
-    api::{Api, Database, Outcome, Report, access::MAX_KEYS, db::BoundSql, input, output},
+    api::{
+        Api, Database, Outcome, Report, access::MAX_KEYS, db::BoundSql, input, output,
+        read::PairedRows,
+    },
 };
-use nowui_ir::{ApiPlan, DirectPage, FieldKind, Model};
+use nowui_ir::{ApiPlan, DirectPage, FieldKind, Model, Operation, Query, RelatedPage};
 use std::{
     collections::{BTreeSet, HashSet},
     time::{Duration, SystemTime},
@@ -23,24 +26,47 @@ pub struct PageApproval {
     pub order: Vec<String>,
 }
 
+/// page 的用途按实际字段身份逐项批准，另按原外键角色确认两端，不以目标表名代替。
+pub struct RelatedApproval {
+    pub page: PageApproval,
+    pub foreign_key_id: String,
+    pub parent_model_id: String,
+    pub parent_key_id: String,
+}
+
 /// 仅用于可信宿主离线复核，不能持此结果取数。
 pub struct PageDecision {
     pub path_count: usize,
+    /// 获准主行键的并集大小，不是关联后命中或分页总数。
     pub allowed_key_count: usize,
     pub condition_indexes: Vec<usize>,
 }
 
 pub struct ControlledPage<'a, A> {
     api: Api,
-    page: DirectPage<'a>,
+    page: Bound<'a>,
     root: Root,
     source: &'a LocalSource<A>,
+}
+
+enum Bound<'a> {
+    Direct(DirectPage<'a>),
+    Related(RelatedPage<'a>),
+}
+impl<'a> Bound<'a> {
+    fn parts(&self) -> (&'a Operation, &'a Model, &'a Query) {
+        match self {
+            Self::Direct(p) => (p.operation, p.model, p.query),
+            Self::Related(p) => (p.operation, p.relation.child, p.query),
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Scope {
     pub(super) rows: BTreeSet<Uuid>,
     paths: BTreeSet<Uuid>,
+    pairs: PairedRows,
 }
 
 fn storage(plan: &ApiPlan, base: &Model) -> Result<BTreeSet<String>> {
@@ -72,6 +98,58 @@ pub(super) fn decide(
     snapshot: Snapshot,
     indexes: &[usize],
 ) -> Result<(Scope, Grant)> {
+    collect(root, proof, snapshot, page.model, None, |g| {
+        g.operation_id == page.operation.id
+            && page
+                .read
+                .iter()
+                .all(|(_, f)| allow(&g.read, page.model, f).is_ok())
+            && page
+                .order
+                .iter()
+                .all(|(_, f)| allow(&g.order, page.model, f).is_ok())
+            && indexes
+                .iter()
+                .all(|&i| allow(&g.filter, page.model, page.filter[i].1).is_ok())
+    })
+}
+
+fn related(
+    page: &RelatedPage<'_>,
+    root: Root,
+    proof: &Verified,
+    snapshot: Snapshot,
+    indexes: &[usize],
+) -> Result<(Scope, Grant)> {
+    let r = page.relation;
+    collect(root, proof, snapshot, r.child, Some(r.parent), |g| {
+        g.operation_id == page.operation.id
+            && allow(&g.join, r.child, r.foreign).is_ok()
+            && allow(&g.join, r.parent, r.key).is_ok()
+            && (!r.foreign.nullable || allow(&g.read, r.child, r.foreign).is_ok())
+            && page
+                .read
+                .iter()
+                .all(|(_, m, f)| allow(&g.read, m, f).is_ok())
+            && page
+                .order
+                .iter()
+                .all(|(_, m, f)| allow(&g.order, m, f).is_ok())
+            && indexes.iter().all(|&i| {
+                let (_, m, f) = page.filter[i];
+                allow(&g.filter, m, f).is_ok()
+            })
+    })
+}
+
+fn collect(
+    root: Root,
+    proof: &Verified,
+    snapshot: Snapshot,
+    child: &Model,
+    parent: Option<&Model>,
+    complete: impl Fn(&Grant) -> bool,
+) -> Result<(Scope, Grant)> {
     let now = SystemTime::now();
     let ctx = proof.context;
     if ctx.root != root
@@ -84,6 +162,7 @@ pub(super) fn decide(
     let mut scope = Scope {
         rows: BTreeSet::new(),
         paths: BTreeSet::new(),
+        pairs: PairedRows::default(),
     };
     let mut template = None;
     let mut seen = HashSet::new();
@@ -92,29 +171,28 @@ pub(super) fn decide(
             return Err(Error::Forbidden);
         }
         let g = p.grant;
-        if p.context != ctx
-            || !p.operation_allowed
-            || p.expires_at <= now
-            || g.operation_id != page.operation.id
-            || page
-                .read
-                .iter()
-                .any(|(_, f)| allow(&g.read, page.model, f).is_err())
-            || page
-                .order
-                .iter()
-                .any(|(_, f)| allow(&g.order, page.model, f).is_err())
-            || indexes
-                .iter()
-                .any(|&i| allow(&g.filter, page.model, page.filter[i].1).is_err())
-        {
+        if p.context != ctx || !p.operation_allowed || p.expires_at <= now || !complete(&g) {
             continue;
         }
-        let keys = match g.keys(page.model) {
+        let keys = match g.keys(child) {
             Ok(keys) => keys,
             Err(Error::Forbidden) => continue,
             Err(e) => return Err(e),
         };
+        if let Some(parent) = parent {
+            let targets = match g.keys(parent) {
+                Ok(keys) => keys,
+                Err(Error::Forbidden) => continue,
+                Err(e) => return Err(e),
+            };
+            scope.pairs.0.insert(
+                p.id,
+                (
+                    keys.iter().copied().collect(),
+                    targets.iter().copied().collect(),
+                ),
+            );
+        }
         scope.rows.extend(keys);
         if scope.rows.len() > MAX_KEYS {
             return Err(Error::Limit);
@@ -135,7 +213,59 @@ impl<'a, A: Authority> ControlledPage<'a, A> {
     ) -> Result<Self> {
         plan.verify_build_id().map_err(|_| Error::Plan)?;
         let page = plan.authentication_page().map_err(|_| Error::Plan)?;
+        if !page.read.iter().map(|(_, f)| &f.id).eq(&approval.read)
+            || !page.filter.iter().map(|(_, f)| &f.id).eq(&approval.filter)
+            || !page.order.iter().map(|(_, f)| &f.id).eq(&approval.order)
+        {
+            return Err(Error::Plan);
+        }
+        Self::configured(plan, Bound::Direct(page), approval, source, database)
+    }
+
+    pub fn bind_related(
+        plan: &'a mut ApiPlan,
+        approval: RelatedApproval,
+        source: &'a LocalSource<A>,
+        database: Database,
+    ) -> Result<Self> {
+        plan.verify_build_id().map_err(|_| Error::Plan)?;
+        let page = plan
+            .authentication_related_page()
+            .map_err(|_| Error::Plan)?;
+        let r = page.relation;
+        if r.foreign.id != approval.foreign_key_id
+            || r.parent.id != approval.parent_model_id
+            || r.key.id != approval.parent_key_id
+            || !page
+                .read
+                .iter()
+                .map(|(_, _, f)| &f.id)
+                .eq(&approval.page.read)
+            || !page
+                .filter
+                .iter()
+                .map(|(_, _, f)| &f.id)
+                .eq(&approval.page.filter)
+            || !page
+                .order
+                .iter()
+                .map(|(_, _, f)| &f.id)
+                .eq(&approval.page.order)
+        {
+            return Err(Error::Plan);
+        }
+        Self::configured(plan, Bound::Related(page), approval.page, source, database)
+    }
+
+    fn configured(
+        plan: &'a ApiPlan,
+        page: Bound<'a>,
+        approval: PageApproval,
+        source: &'a LocalSource<A>,
+        database: Database,
+    ) -> Result<Self> {
         setup::validate_page(plan)?;
+        let (op, base, query) = page.parts();
         let root = approval.root;
         if [
             root.scope.environment,
@@ -147,17 +277,14 @@ impl<'a, A: Authority> ControlledPage<'a, A> {
         .any(Uuid::is_nil)
             || plan.assembly.application.id != root.scope.application.to_string()
             || root.build_id != plan.build_id.as_bytes()
-            || page.operation.id != root.operation.to_string()
-            || page.model.module_id != approval.module_id
-            || page.model.id != approval.model_id
-            || !page.read.iter().map(|(_, f)| &f.id).eq(&approval.read)
-            || !page.filter.iter().map(|(_, f)| &f.id).eq(&approval.filter)
-            || !page.order.iter().map(|(_, f)| &f.id).eq(&approval.order)
-            || !page.query.exists.is_empty()
+            || op.id != root.operation.to_string()
+            || base.module_id != approval.module_id
+            || base.id != approval.model_id
+            || !query.exists.is_empty()
         {
             return Err(Error::Plan);
         }
-        let tables = storage(plan, page.model)?;
+        let tables = storage(plan, base)?;
         let (pool, target) = database.pool()?;
         let mut api = Api::configured(plan.clone(), vec![], None, pool, target)?;
         api.page_tables = Some(tables);
@@ -187,7 +314,10 @@ impl<'a, A: Authority> ControlledPage<'a, A> {
         let current = a
             .current(self.root, proof.context.principal)
             .ok_or(Error::Forbidden)?;
-        decide(&self.page, self.root, proof, current, indexes)
+        match &self.page {
+            Bound::Direct(p) => decide(p, self.root, proof, current, indexes),
+            Bound::Related(p) => related(p, self.root, proof, current, indexes),
+        }
     }
 
     fn prepare(
@@ -199,7 +329,8 @@ impl<'a, A: Authority> ControlledPage<'a, A> {
         let proof = a.verify(request).ok_or(Error::Forbidden)?;
         let input = input::object(raw)?;
         let mut indexes = Vec::new();
-        for (i, (filter, _)) in self.page.filter.iter().enumerate() {
+        let (_, base, query) = self.page.parts();
+        for (i, filter) in query.filters.iter().enumerate() {
             if input.0.contains_key(&filter.input) {
                 indexes.push(i)
             } else if filter.required {
@@ -207,8 +338,14 @@ impl<'a, A: Authority> ControlledPage<'a, A> {
             }
         }
         let (scope, grant) = self.resolve(a, &proof, &indexes)?;
-        let grant = grant.for_page(self.page.model, scope.rows.clone());
-        let sql = self.api.page_input(self.page.query, &grant, input)?;
+        let (grant, paired) = match &self.page {
+            Bound::Direct(_) => (grant.for_page(base, scope.rows.clone()), None),
+            Bound::Related(p) if scope.pairs.0.len() > 1 => {
+                (grant, Some((p.relation.foreign, &scope.pairs)))
+            }
+            Bound::Related(_) => (grant, None),
+        };
+        let sql = self.api.page_input(query, &grant, input, paired)?;
         if sql.statement.condition_indexes.as_deref() != Some(&indexes) {
             return Err(Error::Plan);
         }
@@ -236,8 +373,9 @@ impl<'a, A: Authority> ControlledPage<'a, A> {
         raw: &str,
         trace: &mut Trace,
     ) -> Result<Vec<u8>> {
+        let (op, _, query) = self.page.parts();
         if trace.build_id != self.api.plan.build_id
-            || trace.operation_id != self.page.operation.id
+            || trace.operation_id != op.id
             || trace.outcome != Outcome::Rejected
             || trace.receipt_lookup
             || !trace.statements.is_empty()
@@ -250,7 +388,7 @@ impl<'a, A: Authority> ControlledPage<'a, A> {
             trace.input_count = Some(1);
             let (proof, scope, sql) = self.prepare(&source.1, request, raw)?;
             drop(source);
-            let admission = self.api.authorize(self.page.operation, trace).await?;
+            let admission = self.api.authorize(op, trace).await?;
             let indexes = sql.statement.condition_indexes.clone().ok_or(Error::Plan)?;
             let recheck = |a: &A| -> Result<()> {
                 if self.resolve(a, &proof, &indexes)?.0 != scope {
@@ -260,7 +398,7 @@ impl<'a, A: Authority> ControlledPage<'a, A> {
             };
             let page = self
                 .api
-                .fetch_page(self.page.query, sql, &admission, trace, async || {
+                .fetch_page(query, sql, &admission, trace, async || {
                     let source = self.source.current(Some(generation)).await?;
                     recheck(&source.1)
                 })
@@ -290,6 +428,62 @@ mod tests {
     use super::*;
     use nowui_ir::Query;
     use serde_json::json;
+
+    #[test]
+    fn recheck_compares_both_ranges_of_each_path() {
+        let ctx = context();
+        let (child, _) = fixture(ctx, None);
+        let mut parent = child.clone();
+        parent.name = "U".into();
+        let run = |paths| {
+            collect(
+                ctx.root,
+                &verified(ctx),
+                Snapshot {
+                    current: verified(ctx),
+                    paths,
+                },
+                &child,
+                Some(&parent),
+                |g| g.join.contains("T.ref") && g.join.contains("U.id"),
+            )
+            .map(|(scope, _)| scope)
+        };
+        let pair = |id, target: Uuid| {
+            let mut p = path(ctx, id, &[]);
+            p.id = id;
+            p.grant = serde_json::from_value(json!({
+                "operationId":ctx.root.operation.to_string(),
+                "rows":{"T":[id.to_string()],"U":[target.to_string()]},
+                "join":["T.ref","U.id"]
+            }))
+            .unwrap();
+            p
+        };
+        let [a, b, x, y] = std::array::from_fn(|_| Uuid::new_v4());
+        let before = run(vec![pair(a, x), pair(b, y)]).unwrap();
+        assert!(before == run(vec![pair(b, y), pair(a, x)]).unwrap());
+        let swapped = run(vec![pair(a, y), pair(b, x)]).unwrap();
+        assert_eq!(before.rows, swapped.rows);
+        assert_eq!(before.paths, swapped.paths);
+        assert!(before != swapped);
+        let mut first = pair(a, x);
+        first.grant.join.remove("T.ref");
+        let mut second = pair(b, y);
+        second.grant.join.remove("U.id");
+        assert!(matches!(run(vec![first, second]), Err(Error::Forbidden)));
+        let mut missing = path(ctx, a, &[]);
+        missing.grant.join.extend(["T.ref".into(), "U.id".into()]);
+        assert!(matches!(run(vec![missing]), Err(Error::Forbidden)));
+        let mut empty = pair(a, x);
+        empty.grant = serde_json::from_value(json!({
+            "operationId":ctx.root.operation.to_string(),
+            "rows":{"T":[a.to_string()],"U":[]},
+            "join":["T.ref","U.id"]
+        }))
+        .unwrap();
+        assert!(run(vec![empty]).unwrap().pairs.0[&a].1.is_empty());
+    }
 
     #[test]
     fn only_complete_paths_for_current_appointment_contribute_keys() {

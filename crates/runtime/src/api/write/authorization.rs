@@ -2,7 +2,7 @@
 mod controlled;
 mod intent;
 mod page;
-pub use page::{ControlledPage, PageApproval, PageDecision};
+pub use page::{ControlledPage, PageApproval, PageDecision, RelatedApproval};
 pub mod receipt;
 pub use controlled::fields;
 pub use controlled::{ControlledUpdate, LocalSource};
