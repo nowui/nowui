@@ -43,7 +43,7 @@ async function editLayer(root: string, edits: AnalysisInput["edits"], previous?:
     // 已删除的文件不在当前程序里。只允许恢复本会话实际加载并删除的原路径。
     const candidate = resolve(root, file)
     const restore = file.startsWith("../") && removedExternal.has(candidate)
-    const external = !restore && previous && file.startsWith("../") && file.endsWith(".ts") &&
+    const external = !restore && previous && file.startsWith("../") && /\.tsx?$/.test(file) &&
       !file.endsWith(".d.ts") && !candidate.includes("/node_modules/") &&
       await previous.snapshot.getProject(previous.id)?.program.getSourceFileMetadata(candidate)
     const allowed = restore || (external && external.isFromExternalLibrary && external.packageJsonDirectory)
