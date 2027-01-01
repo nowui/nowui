@@ -1,12 +1,11 @@
 import { taskSlot } from "../ui/tasks.mjs"
 
 const encoder = new TextEncoder()
-const fields = ["text", "checked"]
 const path = (slot, field) => `rows[${slot}].${field}`
 
 // 仅发独立展示叶子。每项计入转义后的路径、冒号和值，另计大括号和项间逗号。
 // 先检查整轮能否分块，单个字段超限不能发出前半轮。
-function blocks(values, previous, dirty, budget) {
+function blocks(fields, values, previous, dirty, budget) {
   const result = []
   let patch = {}, size = 2
   for (const [index, row] of values.entries()) {
@@ -30,7 +29,9 @@ function blocks(values, previous, dirty, budget) {
 
 // 每个物理页面的固定行窗口一份。调用者只提供展示投影，行身份和修订不发往视图。
 // 变更、重排与换绑均重新调度。组字仍由原编辑器持有。
-export function viewQueue(page, current, rows, budget, host) {
+export function viewQueue(page, current, rows, budget, host, projection) {
+  const fields = projection === "text" ? ["text"] : projection === "text+checked" ? ["text", "checked"] : undefined
+  if (!fields) throw new TypeError("未指定支持的行投影")
   if (!Number.isSafeInteger(budget) || budget < 1) throw new RangeError("视图更新预算无效")
   const capacity = rows.bindings().length
   const start = taskSlot(page)
@@ -72,11 +73,19 @@ export function viewQueue(page, current, rows, budget, host) {
         }
         if (!live()) return
         const values = list.map(binding => {
-          const { text, checked } = rows.read(binding)
-          if (typeof text !== "string" || typeof checked !== "boolean") throw new TypeError("展示字段不符")
-          return { text, checked }
+          const state = rows.read(binding)
+          if (!state || typeof state !== "object" || Reflect.ownKeys(state).length !== fields.length) {
+            throw new TypeError("展示字段不符")
+          }
+          const value = {}
+          for (const field of fields) {
+            const item = Object.getOwnPropertyDescriptor(state, field)?.value
+            if (typeof item !== (field === "text" ? "string" : "boolean")) throw new TypeError("展示字段不符")
+            value[field] = item
+          }
+          return value
         })
-        const patches = blocks(values, confirmed?.values, dirty, budget)
+        const patches = blocks(fields, values, confirmed?.values, dirty, budget)
         // 等待取消后旧块仍可能落地。宿主须证明原票不再可能覆盖当前视图。
         // 即便值回到了上次确认的版本，所有已发未确认路径也须重新同步。
         if (pending && live()) {
