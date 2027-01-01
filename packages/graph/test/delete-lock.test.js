@@ -230,6 +230,14 @@ test("集合版本按提供方、外键角色与全部已选写入口核对，�
   assert.equal(inspect({ differences: ["版本保护不一致"] }).reason, "inconsistent-collection-protection")
   const unsafe = { existingScopesValidated: false, differences: ["存量范围未核实"] }
   const blocked = { blockedOperations: scope.operationIds }
+  const model = { modelId: "link" }
+  const badParent = { ...rows[0], existingRowsValidated: false, differences: ["存量约束未核实"] }
+  const badModel = { ...blocked, models: [badParent, rows[1]] }
+  assert.equal(inspect({}, model, badModel).reason, "inconsistent-collection-protection")
+  assert.equal(inspect({ newWritesProtected: false }, model, blocked).reason, "inconsistent-collection-protection")
+  const failed = inspect({ ...unsafe, newWritesProtected: false }, model, badModel)
+  assert.equal(failed.admission, "snapshot-only")
+  assert.equal(failed.collectionVersion.newWritesProtected, false)
   assert.equal(inspect(unsafe).reason, "collection-admission-conflict")
   assert.equal(inspect(unsafe, request, blocked).reason, "admission-conflict")
   const denied = inspect(unsafe, { ...request, sqlCount: 0, verificationAllowed: false }, blocked)
