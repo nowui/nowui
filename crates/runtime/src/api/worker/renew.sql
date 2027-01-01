@@ -8,4 +8,4 @@ FROM input i WHERE t.id=i.id AND t.generation=i.generation AND t.through=i.throu
     AND t.source_revision=$6 AND t.mapping_revision=$7 AND t.shard=$8
     AND t.until_at>clock_timestamp()
     AND t.until_at<clock_timestamp()+$9::integer * interval '1 millisecond'
-RETURNING i.pos,t.until_at
+RETURNING i.pos,t.until_at,t.allow_reject,t.items[t.through+1:t.through+t.segment]

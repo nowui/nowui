@@ -2,7 +2,9 @@
 //! 一次安装绑定一个不可复用的范围。持久身份和修订均由宿主核准。
 mod install;
 mod lease;
+mod segment;
 pub use lease::{Claim, Ticket};
+pub use segment::{Decision, Progress, Record};
 
 use super::{
     Database, Error, MAX_REQUEST_BYTES, Result,
@@ -39,6 +41,7 @@ pub struct Identity {
 /// 仅限明确允许分段的本地记录合同。items 是原顺序的不可变原项身份。
 pub struct Task {
     pub identity: Identity,
+    /// UTC 微秒，宿主交接前须明确精度。
     pub due: SystemTime,
     pub items: Vec<Uuid>,
     pub segment: u16,
@@ -51,9 +54,13 @@ pub enum Request<'a> {
     Claim(Claim),
     Renew(&'a [Ticket], u32),
     Cancel(Identity),
+    Commit(&'a Ticket, &'a [Decision]),
+    Inspect(Identity),
 }
 
 /// 必须核实际范围、操作、源版本和映射，并在失效或无法核实时拒绝。
+/// Register 只可批准完整原输入和明确允许分段的合同；Claim 必须有该范围整批领取资格。
+/// 同步回调须非阻塞；Commit 还要核准本段的每个原项及其结论。
 pub trait Authority: Send + Sync {
     fn allows(&self, scope: Uuid, request: Request<'_>) -> bool;
 }
@@ -74,7 +81,13 @@ pub(super) fn registration_size(tasks: &[Task]) -> Result<usize> {
     let mut bytes = 0;
     for task in tasks {
         task.identity.lane.validate()?;
-        if task.identity.id.is_nil()
+        if !task
+            .due
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(|_| Error::Input)?
+            .subsec_nanos()
+            .is_multiple_of(1000)
+            || task.identity.id.is_nil()
             || !seen.insert(task.identity.id)
             || task.items.is_empty()
             || task.segment == 0
@@ -115,6 +128,16 @@ impl<A: Authority> Worker<A> {
         request: Request<'_>,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
+        self.write_fenced(bytes, request, work, |_| None).await
+    }
+
+    async fn write_fenced<T>(
+        &self,
+        bytes: usize,
+        request: Request<'_>,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<T>,
+        expires: impl FnOnce(&T) -> Option<SystemTime>,
+    ) -> Result<T> {
         Deadline::run(async |deadline| {
             let _reservation = capacity::admit(&capacity::process().background, bytes)?;
             self.authorize(request)?;
@@ -122,8 +145,27 @@ impl<A: Authority> Worker<A> {
             let tx = conn.client().transaction().await?;
             self.check(&tx).await?;
             self.authorize(request)?;
-            let result = work(&tx).await?;
-            self.authorize(request)?;
+            let outcome = async {
+                let value = work(&tx).await?;
+                self.authorize(request)?;
+                // 持锁期间最后一次核权完成后，才向数据库取本批最早期限的有效性。
+                if let Some(end) = expires(&value) {
+                    lease::check_time(&tx, end).await?;
+                }
+                if self.target.changed() {
+                    return Err(Error::Protection);
+                }
+                Ok(value)
+            }
+            .await;
+            let result = match outcome {
+                Ok(value) => value,
+                Err(error) => {
+                    tx.rollback().await?;
+                    conn.release();
+                    return Err(error);
+                }
+            };
             deadline.dispatch()?;
             tx.commit().await.map_err(|_| Error::CommitUnknown)?;
             conn.release();
@@ -142,27 +184,106 @@ impl<A: Authority> Worker<A> {
 
     /// 调度器仅可在同一 Worker 的 write 事务中复用。任务、触发与游标必须一起提交。
     pub(super) async fn register_in(&self, tx: &Transaction<'_>, tasks: &[Task]) -> Result<()> {
+        registration_size(tasks)?;
         self.authorize(Request::Register(tasks))?;
         let rows = serde_json::Value::Array(
-            tasks.iter().map(|t| {
-            let lane=t.identity.lane;
-            serde_json::json!({"id":t.identity.id.to_string(),"source_revision":lane.source_revision.to_string(),
-                "mapping_revision":lane.mapping_revision.to_string(),"shard":lane.shard,
-                "items":t.items.iter().map(Uuid::to_string).collect::<Vec<_>>(),"segment":t.segment,"allow_reject":t.allow_reject})
-        }).collect(),
+            tasks
+                .iter()
+                .map(|task| {
+                    let lane = task.identity.lane;
+                    serde_json::json!({
+                        "id": task.identity.id.to_string(),
+                        "source_revision": lane.source_revision.to_string(),
+                        "mapping_revision": lane.mapping_revision.to_string(),
+                        "shard": lane.shard,
+                        "items": task.items.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+                        "segment": task.segment,
+                        "allow_reject": task.allow_reject
+                    })
+                })
+                .collect(),
         );
         let dates: Vec<_> = tasks.iter().map(|t| t.due).collect();
-        let n = tx.execute(
-            "INSERT INTO __nowui_task(id,source_revision,mapping_revision,shard,due,items,segment,allow_reject)
-        SELECT r.id,r.source_revision,r.mapping_revision,r.shard,($2::timestamptz[])[s.pos::int],r.items,r.segment,r.allow_reject
-        FROM jsonb_array_elements($1) WITH ORDINALITY s(obj,pos)
-        CROSS JOIN LATERAL jsonb_to_record(s.obj) r(id uuid,source_revision uuid,mapping_revision uuid,shard int,items uuid[],segment int,allow_reject boolean)
-        ORDER BY r.id",
-            &[&rows, &dates],
-        ).await?;
+        let n = tx
+            .execute(include_str!("worker/register.sql"), &[&rows, &dates])
+            .await?;
         if n != tasks.len() as u64 {
             return Err(Error::Conflict);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::UNIX_EPOCH;
+
+    fn task(id: u128, count: u128) -> Task {
+        Task {
+            identity: Identity {
+                id: Uuid::from_u128(id),
+                lane: Lane {
+                    source_revision: Uuid::from_u128(1),
+                    mapping_revision: Uuid::from_u128(2),
+                    shard: 0,
+                },
+            },
+            due: UNIX_EPOCH,
+            items: (1..=count).map(Uuid::from_u128).collect(),
+            segment: 3,
+            allow_reject: false,
+        }
+    }
+
+    #[test]
+    fn registration_bounds_apply_to_the_whole_batch() {
+        assert!(registration_size(&[task(1, 4096)]).is_ok());
+        assert_eq!(
+            registration_size(&[task(1, 4096), task(2, 4096)]),
+            Err(Error::Limit)
+        );
+        assert_eq!(
+            registration_size(&[task(1, 1), task(1, 2)]),
+            Err(Error::Input)
+        );
+        let mut input = task(1, 2);
+        input.items.swap(0, 1);
+        assert!(registration_size(std::slice::from_ref(&input)).is_ok());
+        input.items[0] = input.items[1];
+        assert_eq!(registration_size(&[input]), Err(Error::Input));
+    }
+
+    #[test]
+    fn segment_keeps_positions_and_rejects_only_when_permitted() {
+        let task = task(7, 3);
+        let mut t = Ticket {
+            identity: task.identity,
+            holder: Uuid::new_v4(),
+            generation: 1,
+            expires: UNIX_EPOCH,
+            through: 0,
+            items: task.items,
+            allow_reject: false,
+            scope: Uuid::new_v4(),
+        };
+        let mut records: Vec<_> = t
+            .items
+            .iter()
+            .map(|&item| Decision {
+                item,
+                rejection: None,
+            })
+            .collect();
+        assert!(segment::validate(&t, &records).is_ok());
+        assert_eq!(segment::validate(&t, &records[..2]), Err(Error::Input));
+        records.swap(0, 1);
+        assert_eq!(segment::validate(&t, &records), Err(Error::Input));
+        records.swap(0, 1);
+        records[2].rejection = std::num::NonZeroU16::new(1);
+        assert_eq!(segment::validate(&t, &records), Err(Error::Forbidden));
+        t.allow_reject = true;
+        assert!(segment::validate(&t, &records).is_ok());
+        assert_eq!(t.validate(Uuid::new_v4()), Err(Error::Input));
     }
 }

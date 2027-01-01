@@ -68,50 +68,55 @@ impl Ticket {
 }
 
 impl<A: Authority> Worker<A> {
+    /// 空批也可能是锁被跳过，或队首段超过本轮预算。不得据此认定队列已空。
     pub async fn claim(&self, c: Claim) -> Result<Vec<Ticket>> {
         c.validate()?;
         let lane = c.lane;
-        self.write(c.bytes as usize, Request::Claim(c), async |tx| {
-            let rows = tx
-                .query(
-                    include_str!("claim.sql"),
-                    &[
-                        &lane.source_revision,
-                        &lane.mapping_revision,
-                        &lane.shard,
-                        &i64::from(c.slots),
-                        &c.holder,
-                        &duration(c.lease_ms)?,
-                        &i64::from(c.bytes),
-                    ],
-                )
-                .await?;
-            let mut batch = Vec::with_capacity(rows.len());
-            for r in rows {
-                let ticket = Ticket {
-                    identity: Identity {
-                        id: r.try_get("id")?,
-                        lane,
-                    },
-                    holder: c.holder,
-                    generation: r.try_get("generation")?,
-                    expires: r.try_get("until_at")?,
-                    through: r.try_get("through")?,
-                    items: r.try_get("batch")?,
-                    allow_reject: r.try_get("allow_reject")?,
-                    scope: self.scope,
-                };
-                ticket.validate(self.scope)?;
-                batch.push(ticket);
-            }
-            if batch.len() > c.slots as usize
-                || batch.iter().map(Ticket::size).sum::<usize>() > c.bytes as usize
-            {
-                return Err(Error::Database);
-            }
-            check_time(tx, &batch).await?;
-            Ok(batch)
-        })
+        self.write_fenced(
+            c.bytes as usize,
+            Request::Claim(c),
+            async |tx| {
+                let rows = tx
+                    .query(
+                        include_str!("claim.sql"),
+                        &[
+                            &lane.source_revision,
+                            &lane.mapping_revision,
+                            &lane.shard,
+                            &i64::from(c.slots),
+                            &c.holder,
+                            &duration(c.lease_ms)?,
+                            &i64::from(c.bytes),
+                        ],
+                    )
+                    .await?;
+                let mut batch = Vec::with_capacity(rows.len());
+                for r in rows {
+                    let ticket = Ticket {
+                        identity: Identity {
+                            id: r.try_get("id")?,
+                            lane,
+                        },
+                        holder: c.holder,
+                        generation: r.try_get("generation")?,
+                        expires: r.try_get("until_at")?,
+                        through: r.try_get("through")?,
+                        items: r.try_get("batch")?,
+                        allow_reject: r.try_get("allow_reject")?,
+                        scope: self.scope,
+                    };
+                    ticket.validate(self.scope)?;
+                    batch.push(ticket);
+                }
+                if batch.len() > c.slots as usize
+                    || batch.iter().map(Ticket::size).sum::<usize>() > c.bytes as usize
+                {
+                    return Err(Error::Database);
+                }
+                Ok(batch)
+            },
+            |tickets| tickets.iter().map(|t| t.expires).min(),
+        )
         .await
     }
 
@@ -131,7 +136,7 @@ impl<A: Authority> Worker<A> {
             }
         }
         let request = Request::Renew(batch, lease_ms);
-        self.write(batch.iter().map(Ticket::size).sum(), request, async |tx| {
+        self.write_fenced(batch.iter().map(Ticket::size).sum(), request, async |tx| {
             let ids: Vec<_> = batch.iter().map(|t| t.identity.id).collect();
             let generations: Vec<_> = batch.iter().map(|t| t.generation).collect();
             let through: Vec<_> = batch.iter().map(|t| t.through).collect();
@@ -170,11 +175,13 @@ impl<A: Authority> Worker<A> {
             for row in updated {
                 let pos: i64 = row.try_get(0)?;
                 let t = renewed.get_mut((pos - 1) as usize).ok_or(Error::Database)?;
+                if t.allow_reject != row.try_get::<_,bool>(2)? || t.items != row.try_get::<_,Vec<Uuid>>(3)? {
+                    return Err(Error::Conflict);
+                }
                 t.expires = row.try_get(1)?;
             }
-            check_time(tx, &renewed).await?;
             Ok(renewed)
-        })
+        }, |tickets| tickets.iter().map(|t|t.expires).min())
         .await
     }
 
@@ -209,14 +216,70 @@ impl<A: Authority> Worker<A> {
 }
 
 // 已写入且仍持行锁。检查数据库返回的最早到期点，不用宿主时钟。
-pub(super) async fn check_time(tx: &Transaction<'_>, batch: &[Ticket]) -> Result<()> {
-    if let Some(end) = batch.iter().map(|t| t.expires).min()
-        && !tx
-            .query_one("SELECT clock_timestamp() < $1::timestamptz", &[&end])
-            .await?
-            .try_get::<_, bool>(0)?
+pub(super) async fn check_time(tx: &Transaction<'_>, end: SystemTime) -> Result<()> {
+    if !tx
+        .query_one("SELECT clock_timestamp() < $1::timestamptz", &[&end])
+        .await?
+        .try_get::<_, bool>(0)?
     {
         return Err(Error::Conflict);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_claim_requires_a_real_lane_holder_and_finite_term() {
+        let claim = Claim {
+            lane: Lane {
+                source_revision: Uuid::new_v4(),
+                mapping_revision: Uuid::new_v4(),
+                shard: 0,
+            },
+            holder: Uuid::new_v4(),
+            slots: 1,
+            bytes: 180,
+            lease_ms: 1000,
+        };
+        assert!(claim.validate().is_ok());
+        for invalid in [
+            Claim { slots: 0, ..claim },
+            Claim {
+                slots: 101,
+                ..claim
+            },
+            Claim {
+                bytes: 179,
+                ..claim
+            },
+            Claim {
+                bytes: MAX_REQUEST_BYTES as u32 + 1,
+                ..claim
+            },
+        ] {
+            assert_eq!(invalid.validate(), Err(Error::Limit));
+        }
+        for invalid in [
+            Claim {
+                holder: Uuid::nil(),
+                ..claim
+            },
+            Claim {
+                lease_ms: 0,
+                ..claim
+            },
+            Claim {
+                lane: Lane {
+                    shard: -1,
+                    ..claim.lane
+                },
+                ..claim
+            },
+        ] {
+            assert_eq!(invalid.validate(), Err(Error::Input));
+        }
+    }
 }
