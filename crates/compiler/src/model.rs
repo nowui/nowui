@@ -51,16 +51,19 @@ fn physical_name(name: &str, span: &SourceSpan) -> Result<String> {
 }
 
 pub fn register(ids: &mut HashSet<String>, id: &str, span: &SourceSpan) -> Result<String> {
-    let id = id.to_ascii_lowercase();
-    if !nowui_ir::uuid_v4(&id) {
+    // 源码身份已由前端统一为小写。计划引用必须与登记值逐字一致。
+    if id.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(error(span, "计划中的永久身份须为小写 UUIDv4"));
+    }
+    if !nowui_ir::uuid_v4(id) {
         return Err(error(span, "@nowuiId 必须是 UUIDv4")
             .suggest("核对原声明的身份。新增独立声明时分配未使用的 UUIDv4。"));
     }
-    if !ids.insert(id.clone()) {
+    if !ids.insert(id.to_owned()) {
         return Err(error(span, format!("@nowuiId {id} 已用于其他声明"))
             .suggest("查找重复身份。移动声明时只保留一处，复制新声明时分配新的 UUIDv4。"));
     }
-    Ok(id)
+    Ok(id.to_owned())
 }
 
 pub(crate) fn integer_bounds(field: &Field) -> Result<(i64, i64)> {

@@ -178,18 +178,19 @@ pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, Failure> {
 }
 
 pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, Failure> {
-    let plan = parse_plan(bytes).map_err(Failure::configuration)?;
+    let (plan, mut ids) = parse_plan(bytes).map_err(Failure::configuration)?;
     constraint::check_plan(&plan).map_err(|d| Failure::invalid_plan(*d))?;
     delete_lock::check_coverage(&plan).map_err(|d| Failure::invalid_plan(*d))?;
-    assembly::check_selection(&plan).map_err(|d| Failure::invalid_plan(*d))?;
+    // 模型、字段、工程、操作和锁共享身份空间，未选集合的成员也不能占用已有身份。
+    assembly::check_selection(&plan, &mut ids).map_err(|d| Failure::invalid_plan(*d))?;
+    delete_lock::check_plan(&plan, ids).map_err(|d| Failure::invalid_plan(*d))?;
     Ok(plan)
 }
 
-fn parse_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
+fn parse_plan(bytes: &[u8]) -> std::result::Result<(ApiPlan, HashSet<String>), String> {
     let mut plan: ApiPlan = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     plan.verify_build_id()?;
     let ids = model::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
-    delete_lock::check_plan(&plan, ids).map_err(|diagnostic| diagnostic.message)?;
     command_result::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     for op in &plan.operations {
         let model = |name: &str| {
@@ -234,5 +235,5 @@ fn parse_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, String> {
             _ => {}
         }
     }
-    Ok(plan)
+    Ok((plan, ids))
 }
