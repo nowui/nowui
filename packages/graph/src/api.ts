@@ -151,6 +151,7 @@ export class ApiGraph {
   readonly #dependencies = new Map<string, ReturnType<typeof model>[]>()
   readonly #authentication = new Map<string, Authentication>()
   readonly #hasAuthenticationPages: boolean
+  readonly #completeAuthentication: boolean
   readonly #hasAccessExceptions: boolean
   readonly #operations = new Map<string, Operation>()
   readonly #locks = new Map<string, LockSite[]>()
@@ -580,7 +581,16 @@ export class ApiGraph {
       }
     }
     if (selected.length !== operations.length) throw new Error("已选用的操作缺少执行计划")
-    if (this.#hasAuthenticationPages) checkAuthenticationGroups(selected, this.#authentication, this.#fields.values())
+    this.#completeAuthentication = false
+    if (hasAuthentication) {
+      try {
+        checkAuthenticationGroups(selected, this.#authentication, this.#fields.values(), this.#hasAuthenticationPages)
+        this.#completeAuthentication = true
+      } catch (error) {
+        // 单独编写的认证声明仍能定位。缺项时所有观察入口均停止，分页合选须在装入时拒绝。
+        if (this.#hasAuthenticationPages) throw error
+      }
+    }
     const serviceNames = new Set<string>()
     for (const [id, sites] of this.#assembly.callers) {
       register(id)
@@ -684,43 +694,34 @@ export class ApiGraph {
 
   /** 仅供独立获准的认证宿主使用。普通查询、回执和工具没有尝试核对资格。 */
   bindPasswordAttempt(scope: PasswordScope, bind: BindPasswordAttempt) {
+    if (!this.#completeAuthentication) return
     return passwordReader(scope, this.#assembly.context.application.id, this.#buildId,
       this.#authentication.get(scope.operationId), bind)
   }
 
   /** 同一口令根的独立汇总观察。只返回库存与采样，不能用作单次裁决。 */
   bindPasswordBatch(scope: PasswordScope, bind: BindPasswordBatch) {
+    if (!this.#completeAuthentication) return
     return passwordBatchReader(scope, this.#assembly.context.application.id, this.#buildId,
       this.#authentication.get(scope.operationId), bind)
   }
 
-  #completeAuthentication() {
-    if (this.#hasAuthenticationPages) return true
-    const selected = [...this.#assembly.members.values()].filter(m => m.group.selectedAt)
-    try {
-      checkAuthenticationGroups(selected, this.#authentication, this.#fields.values(), false)
-      return true
-    } catch {
-      return false
-    }
-  }
-
   /** 原登录只定位来源。服务提交、交付判定、设备接管各自取证。 */
   bindLoginSession(scope: LoginSessionScope, bind: BindLoginSession) {
-    if (!this.#completeAuthentication()) return
+    if (!this.#completeAuthentication) return
     return loginSessionReader(scope, this.#assembly.context.application.id, this.#buildId,
       this.#authentication.get(scope.operationId), bind)
   }
 
   /** 两个短信根只在同版选用的完整认证集合内提供匿名阶段观察。 */
   bindSmsAttempt(scope: SmsScope, bind: BindSmsAttempt) {
-    if (!this.#completeAuthentication()) return
+    if (!this.#completeAuthentication) return
     return smsReader(scope, this.#assembly.context.application.id, this.#buildId,
       this.#authentication.get(scope.operationId), bind)
   }
 
   bindSmsDelivery(scope: SmsDeliveryScope, bind: BindSmsDelivery) {
-    if (!this.#completeAuthentication()) return
+    if (!this.#completeAuthentication) return
     return deliveryReader(scope, this.#assembly.context.application.id, this.#buildId,
       this.#authentication.get(scope.operationId), bind)
   }

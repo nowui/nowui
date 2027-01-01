@@ -130,17 +130,22 @@ export function checkAuthenticationGroups(selected: readonly Membership[],
       continue
     }
     login ??= group
-    if (login !== group) throw new Error("三项认证须在同一集合内")
+    if (login !== group) throw new Error("所选认证须在同一集合内")
     methods.add(auth.origin.intent)
     for (const use of auth.uses) {
       if (use.field) sources.add(use.field.modelId)
       if (use.role === "phone") phoneId = use.field?.id
     }
   }
-  if (authentications.size !== 3 || methods.size !== 3 || !!pages !== requirePages || login === pages) {
-    throw new Error("三项认证须各出现一次，认证与普通分页须分属两个选用集合")
+  if (!login || methods.size !== authentications.size || !!pages !== requirePages || login === pages) {
+    throw new Error("所选认证须各出现一次，认证与普通分页须分属两个选用集合")
+  }
+  if (methods.has("sendLoginCode") !== methods.has("loginWithSms")) {
+    throw new Error("短信申请和登录须同时选用")
   }
   if (sources.size !== 1) throw new Error("登录与发码须来自同一认证模型")
+  // 独立认证只核本次所用的原列。与分页合选时还须排除夹带的保护列。
+  if (!pages) return
   for (const field of fields) {
     if (field.sensitive && field.id !== phoneId) throw new Error("独立普通分页装配含认证来源之外的受保护列")
   }
