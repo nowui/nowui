@@ -1,9 +1,9 @@
-//! 同端图片的成员绑定由 TypeScript 核对。原始清单与派生声明只用于本次检查。
+//! 同端图片和图标的成员绑定由 TypeScript 核对。原始清单与派生声明只用于本次检查。
 use super::{Input, inside, state::quoted};
 use crate::valid_digest;
 use nowui_ir::{
     SourceSpan,
-    client::{ImageEntry, ImageUse, StaticImage},
+    client::{ImageAttribute, ImageEntry, ImageResources, ImageUse},
     digest, digest_bytes,
 };
 use serde::{Deserialize, Deserializer};
@@ -51,18 +51,31 @@ fn valid_use(site: &ImageUse, slot: &str) -> bool {
         && (member.end - member.start) as usize >= site.name.len()
 }
 
-fn valid_attributes(image: &StaticImage) -> bool {
+struct Display<'a> {
+    span: &'a SourceSpan,
+    tag_span: &'a SourceSpan,
+    import_span: &'a SourceSpan,
+    resource_import_span: &'a SourceSpan,
+    source: &'a ImageUse,
+    fallback: Option<&'a ImageUse>,
+    sizes: Option<[&'a ImageAttribute<u64>; 2]>,
+    decorative: Option<&'a SourceSpan>,
+    accessibility_label: Option<&'a ImageAttribute<String>>,
+    resources: &'a ImageResources,
+}
+
+fn valid_attributes(image: &Display<'_>) -> bool {
     let mut attrs = vec![&image.source.attribute_span];
-    if !valid_use(&image.source, "source") {
+    if !valid_use(image.source, "source") {
         return false;
     }
-    if let Some(fallback) = &image.fallback {
+    if let Some(fallback) = image.fallback {
         if !valid_use(fallback, "fallback") || image.source.name == fallback.name {
             return false;
         }
         attrs.push(&fallback.attribute_span);
     }
-    for size in [&image.width, &image.height] {
+    for size in image.sizes.into_iter().flatten() {
         if !(1..=MAX_INTEGER).contains(&size.value)
             || !inside(&size.span, &size.value_span)
             || size.value_span.start <= size.span.start
@@ -72,7 +85,7 @@ fn valid_attributes(image: &StaticImage) -> bool {
         }
         attrs.push(&size.span);
     }
-    match (&image.decorative, &image.accessibility_label) {
+    match (image.decorative, image.accessibility_label) {
         (Some(s), None) if s.end.checked_sub(s.start) == Some("decorative".len() as u32) => {
             attrs.push(s)
         }
@@ -89,7 +102,7 @@ fn valid_attributes(image: &StaticImage) -> bool {
     attrs.sort_by_key(|s| s.start);
     let mut end = image.tag_span.end;
     attrs.into_iter().all(|s| {
-        let ok = inside(&image.span, s) && end < s.start && s.end < image.span.end;
+        let ok = inside(image.span, s) && end < s.start && s.end < image.span.end;
         end = s.end;
         ok
     })
@@ -109,8 +122,7 @@ fn valid_entry(entry: &ImageEntry, item: &Value, raw: &[u16], decl: &[u16]) -> b
     let width = &entry.width_span;
     let height = &entry.height_span;
     let direction = &entry.directional_span;
-    entry.kind == "image"
-        && item["kind"] == entry.kind
+    item["kind"] == entry.kind
         && valid_digest(&entry.sha256)
         && item["sha256"] == entry.sha256
         && (1..=MAX_BYTES).contains(&(entry.byte_length as usize))
@@ -149,20 +161,56 @@ impl Input {
     pub(super) fn valid_image(&self) -> bool {
         let page = &self.page;
         let root = &page.root;
-        let (Some(image), Some(files)) = (&root.image, &self.image_source) else {
+        let Some(files) = &self.image_source else {
             return false;
         };
-        let import = &image.resource_import_span;
+        // 两类共用实际引用与目录位置。只有 Image 声明展示尺寸和可选回退。
+        let (image, kind, binding) = match (&root.image, &root.icon) {
+            (Some(i), None) => (
+                Display {
+                    span: &i.span,
+                    tag_span: &i.tag_span,
+                    import_span: &i.import_span,
+                    resource_import_span: &i.resource_import_span,
+                    source: &i.source,
+                    fallback: i.fallback.as_ref(),
+                    sizes: Some([&i.width, &i.height]),
+                    decorative: i.decorative.as_ref(),
+                    accessibility_label: i.accessibility_label.as_ref(),
+                    resources: &i.resources,
+                },
+                "image",
+                digest(&(&self.application.id, &self.sdk.abi, &self.sources, i)),
+            ),
+            (None, Some(i)) => (
+                Display {
+                    span: &i.span,
+                    tag_span: &i.tag_span,
+                    import_span: &i.import_span,
+                    resource_import_span: &i.resource_import_span,
+                    source: &i.source,
+                    fallback: None,
+                    sizes: None,
+                    decorative: i.decorative.as_ref(),
+                    accessibility_label: i.accessibility_label.as_ref(),
+                    resources: &i.resources,
+                },
+                "icon",
+                digest(&(&self.application.id, &self.sdk.abi, &self.sources, i)),
+            ),
+            _ => return false,
+        };
+        let import = image.resource_import_span;
         if page.path != "/"
             || !page.span.file.ends_with(".tsx")
             || !separate(&self.entry, &page.span)
             || !separate(&page.setup_span, &page.path_span)
-            || !inside(&root.span, &image.span)
+            || !inside(&root.span, image.span)
             || root.tag_span.end >= image.span.start
             || image.span.end >= root.span.end
-            || !inside(&image.span, &image.tag_span)
+            || !inside(image.span, image.tag_span)
             || image.span.start >= image.tag_span.start
-            || !self.imported(&image.span, &image.import_span)
+            || !self.imported(image.span, image.import_span)
             || import.file != page.span.file
             || !self.valid_source(import)
             || !separate(import, &page.span)
@@ -172,16 +220,15 @@ impl Input {
                 .references
                 .iter()
                 .any(|r| !separate(&r.span, import) || !separate(&r.span, &page.span))
-            || !valid_attributes(image)
+            || !valid_attributes(&image)
         {
             return false;
         }
         // 与前端同序重算。仅核本次静态来源，不能用作目标授权。
-        let binding = (&self.application.id, &self.sdk.abi, &self.sources, image);
-        if digest(&binding).ok().as_ref() != Some(&files.binding) {
+        if binding.ok().as_ref() != Some(&files.binding) {
             return false;
         }
-        let r = &image.resources;
+        let r = image.resources;
         let Some(index) = self.sources.iter().find(|s| s.file == INDEX) else {
             return false;
         };
@@ -214,14 +261,16 @@ impl Input {
         {
             return false;
         }
-        let mut uses = vec![&image.source];
-        if let Some(fallback) = &image.fallback {
+        let mut uses = vec![image.source];
+        if let Some(fallback) = image.fallback {
             uses.push(fallback);
         }
         uses.sort_by_key(|u| u.span.start);
         uses.len() == r.entries.len()
             && uses.into_iter().zip(&r.entries).all(|(usage, entry)| {
-                usage.name == entry.name && valid_entry(entry, &catalog[&entry.name], &raw, &decl)
+                entry.kind == kind
+                    && usage.name == entry.name
+                    && valid_entry(entry, &catalog[&entry.name], &raw, &decl)
             })
     }
 }

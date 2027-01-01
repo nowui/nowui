@@ -33,6 +33,30 @@ pub struct StaticImage {
     pub resources: ImageResources,
 }
 
+/// 独立图标。目录尺寸仅指原件，实际布局及配色由目标另核。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StaticIcon {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub resource_import_span: SourceSpan,
+    pub source: ImageUse,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub decorative: Option<SourceSpan>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub accessibility_label: Option<ImageAttribute<String>>,
+    pub resources: ImageResources,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImageUse {

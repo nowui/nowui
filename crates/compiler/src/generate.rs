@@ -92,6 +92,14 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                     Plan::WebDocument { document, .. } => &document.body,
                     Plan::AppNavigation { root, .. } => &root.content,
                 };
+                if let Some(icon) = &content.icon
+                    && error.reason == nowui_client::native::Reason::Capability
+                {
+                    return Failure::from(static_page::Error {
+                        span: &icon.tag_span,
+                        reason: "独立图标尚未核实目标展示条件",
+                    });
+                }
                 if let Some(image) = &content.image
                     && error.reason == nowui_client::native::Reason::Capability
                 {
