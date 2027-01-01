@@ -52,6 +52,8 @@ nowui lint --api --tsconfig "$config" --entry "$entry"
 
 ## 定位双端页面
 
+本地 `nowui graph` 只查询显式提供的原件。请在选择文件时核对版本、端和读取权限。命令会拒绝 `snapshot`、`targets` 和其他未支持字段，退出码为 2。需要按快照或目标限制范围时，先由受信宿主完成核对，不能删掉限制后沿用原结论。
+
 用同版 [Compiler](../compiler/README.md#准备消息与资源声明) 的 `analyze` 取得 `facts`，再用 `new SourceGraph(facts)` 建立索引。调用 `graph.query({ revision, roots: [{ span }] })`，位置取自该修订的 `facts.client`。换稿后用 `graph.update(previousRevision, facts)` 更新，旧位置不能跨修订使用。
 
 | 查询位置 | 可以核对 |
