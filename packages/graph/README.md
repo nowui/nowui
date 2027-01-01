@@ -92,7 +92,12 @@ node packages/graph/dist/cli.js lint --plan plan.json --scope scope.json \
   --candidate candidate.json > checked.json
 ```
 
-Graph 只读计划和这份核对文件。查询时显式指定消费工程、目标、候选和根操作。沿用同一份计划的 revision 与 buildId。
+查询时显式指定消费工程、目标、候选和根操作。沿用同一份计划的 revision 与 buildId。离线候选允许逐项核对。宿主还须[核实集合完整性与当前批准](../compiler/README.md#宿主如何核对一份批准)。
+
+要反查实装文件，在查询中同时提供 `--facts` 指定的消费工程编译事实和 `--generated` 指定的受信生成目录。先核对声明和公开映射。再查看 `candidate.consumer.artifacts` 中的 `kind`。
+
+- `matched` 表示入口、示例文档、包清单、授权处理和所需编解码文件均与本次安装记录相符。清单忽略格式空白，保留键序。
+- `gap` 表示材料缺失或不一致，具体原因见 `reason`。已定位的直接调用仍可用于排查。文件相符也不能证明真实调用、宿主授权或响应送达。
 
 ```sh
 node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked.json \

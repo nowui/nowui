@@ -84,6 +84,18 @@ target/debug/nowui-compiler --diagnostics=json "$config" "$entry"
 
 ## 生成获准范围内的客户端候选
 
+### 宿主如何核对一份批准
+
+受信宿主调用 Rust 的 `nowui_compiler::candidate::project_approved`，传入计划原件、范围原件、独立取得的 `Approval` 和读取当前批准的函数。宿主负责可信时钟、批准来源和修订管理。
+
+1. 核对环境、认证域、提供方应用、消费工程、目标端、构建、修订和有效期。范围摘要取原始字节的 SHA-256，保留空白和换行。
+2. 按本次应用实际选用的集合和成员声明路径区分 Web 与 App。范围一旦包含某个集合的成员，就必须包含该集合在本端的全部成员。缺项时诊断关联原声明和选用位置。每个操作仍须核对全部公开路径。
+3. 生成前后都要重取同一份有效批准。撤销或无法确认时返回 `None`。重新授予时必须换用新修订。返回值仅为候选字节，实际切换前还须重验。
+
+### 离线检查
+
+命令行的 `candidate` 与 `diff --scopes` 通过 `project_offline` 核对所列操作。它们允许逐项检查，不能证明集合完整、批准当前有效或允许发布。
+
 构建侧从可信来源取得正式编译计划和独立批准范围。范围包括提供方应用 `providerApplicationId`、消费工程 `consumerProjectId`、目标端 `target`、完整构建标识 `buildId` 和操作清单 `operations`。每项列出永久身份 `operationId` 和公开路径 `input`、`output`。工程和应用使用规范小写 UUIDv4。禁止从待签发的计划自动批准操作。
 
 ```sh
