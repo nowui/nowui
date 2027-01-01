@@ -161,6 +161,12 @@ fn render<'a>(
             });
         }
     };
+    if let Some(icon) = &content.icon {
+        return Err(Error {
+            span: &icon.tag_span,
+            reason: "独立图标尚未核实目标展示条件",
+        });
+    }
     if let Some(image) = &content.image
         && !matches!(binding, Some(Binding::Image(_)))
     {

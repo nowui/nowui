@@ -12,10 +12,12 @@ function same(a: SourceSpan, b: SourceSpan) {
 // 成员绑定及原件摘要由同一 Project 的 checkResources 核实。用途取自实际属性，不按资源内容合并。
 export function lowerImage(client: ClientSource, root: ts.JsxElement, input: ImageInput) {
   const [element, extra] = children(root)
-  check(element && ts.isJsxSelfClosingElement(element) && !extra, extra ?? element ?? root, "只支持直接声明单个 Image")
+  check(element && ts.isJsxSelfClosingElement(element) && !extra, extra ?? element ?? root, "只支持直接声明单个 Image 或 Icon")
   const site = client.components.find(c => same(c.span, location(element)))
-  check(site?.name === "Image" && site.origin.kind === "sdk" && client.components.length === 2,
-    element.tagName, "只支持本端 Image 原声明")
+  check((site?.name === "Image" || site?.name === "Icon") && site.origin.kind === "sdk" && client.components.length === 2,
+    element.tagName, "只支持本端 Image 或 Icon 原声明")
+  const icon = site.name === "Icon"
+  const kind = icon ? "icon" : "image"
   const { resources, catalog, originals } = input
   const imports = client.imports.filter(i => i.target === resources.declaration.file)
   check(client.resources === resources && imports.length === 1 && imports[0]!.span.file === site.span.file,
@@ -24,8 +26,9 @@ export function lowerImage(client: ClientSource, root: ts.JsxElement, input: Ima
   for (const attr of element.attributes.properties) {
     check(ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name), attr, "不能从展开推断资源属性")
     const key = attr.name.text
-    check(["source", "fallback", "width", "height", "decorative", "accessibilityLabel"].includes(key) &&
-      !fields.has(key), attr, "只支持一张图片、可选回退、固定宽高和明确的辅助语义")
+    check((["source", "decorative", "accessibilityLabel"].includes(key) ||
+      !icon && ["fallback", "width", "height"].includes(key)) &&
+      !fields.has(key), attr, "请核对当前资源的直接属性和辅助语义")
     fields.set(key, attr)
   }
   function property(name: string) {
@@ -67,12 +70,13 @@ export function lowerImage(client: ClientSource, root: ts.JsxElement, input: Ima
   }
   const entries = resources.entries.map(entry => {
     const original = originals.get(entry.name)
-    check(original && entry.kind === "image" && original.file !== resources.declaration.file,
-      element, "图片须使用本次核对的图像原件")
+    check(original && entry.kind === kind && original.file !== resources.declaration.file,
+      element, "须使用本次核对的对应资源原件")
     return { ...entry, ...original }
   })
-  return { span: site.span, tagSpan: site.tagSpan, importSpan: site.origin.importSpan,
+  const body = { span: site.span, tagSpan: site.tagSpan, importSpan: site.origin.importSpan,
     resourceImportSpan: imports[0]!.span, source, ...(fallback && { fallback }),
-    width: size("width"), height: size("height"), ...meaning,
+    ...(icon ? {} : { width: size("width"), height: size("height") }), ...meaning,
     resources: { digest: resources.digest, catalog, declaration: resources.declaration, entries } }
+  return { kind, body }
 }

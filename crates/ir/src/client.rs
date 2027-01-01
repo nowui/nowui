@@ -193,6 +193,12 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub image: Option<Box<StaticImage>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub icon: Option<Box<StaticIcon>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub button: Option<Box<Button>>,
     #[serde(skip_serializing_if = "Option::is_none")]

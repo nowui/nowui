@@ -148,7 +148,7 @@ impl Input {
         if !self.valid_page(p) || p.parameter.is_some() || root.reference.is_some() {
             return false;
         }
-        if self.image_source.is_some() || root.image.is_some() {
+        if self.image_source.is_some() || root.image.is_some() || root.icon.is_some() {
             return approved.is_none()
                 && p.destination.is_none()
                 && root.texts.is_empty()
@@ -187,6 +187,7 @@ impl Input {
             return root.state.is_none()
                 && target.root.list.is_none()
                 && target.root.image.is_none()
+                && target.root.icon.is_none()
                 && target.root.state.is_none()
                 && target.root.show.is_none()
                 && root.layout.is_none()

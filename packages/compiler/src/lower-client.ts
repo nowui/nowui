@@ -212,8 +212,8 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   const home = { declaration, span, setupSpan, renderSpan, path, pathSpan }
   if (image) {
     check(sources.some(s => s.file === index) && path === "/" && !nav && !state && !listSite && !show &&
-      !client.requests && !client.forms && !client.localization && client.pages.length === 1, root, "图片只支持独立静态根页")
-    const body = lowerImage(client, root, image)
+      !client.requests && !client.forms && !client.localization && client.pages.length === 1, root, "图片或图标只支持独立静态根页")
+    const { kind, body } = lowerImage(client, root, image)
     // 同值的尺寸或同内容的成员仍有不同使用位置。绑定本次 TS 展示事实和实际选用文件。
     const binding = createHash("sha256").update(JSON.stringify([application.id, sdk.abi, sources, body])).digest("hex")
     // 仅 CLI 降级使用磁盘文件，不能拿编辑草稿或已经换掉的页面配现有目录。
@@ -227,7 +227,7 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
       }
     }
     return { ...result, imageSource: { ...image.source, binding },
-      page: { ...home, root: { ...container, texts: [], image: body } } }
+      page: { ...home, root: { ...container, texts: [], [kind]: body } } }
   }
   if (listSite) {
     const { list, text, access, ...data } = await lowerList(project, root, prefix, listSite)
