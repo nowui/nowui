@@ -24,6 +24,7 @@ import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const tsc = fileURLToPath(new URL("./bin/tsc", import.meta.resolve("typescript/package.json")))
+if (basename(process.cwd()) === "web") await import("../web/initial-read.test.mjs")
 
 test("主题元数据绑定本端交付声明和算法原件", () => {
   const digest = file => createHash("sha256").update(readFileSync(file)).digest("hex")
