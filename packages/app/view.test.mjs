@@ -31,7 +31,7 @@ async function setup(budget = limit) {
     },
     write: apply, fence: assert.fail, bind: frame => frame
   }
-  const queue = viewQueue(page, pages.current, rows, budget, host)
+  const queue = viewQueue(page, pages.current, rows, budget, host, "text+checked")
   const scope = pages.current()
   await queue.sync(scope).done
   assert.equal(queue.confirmed(), 1)
@@ -137,4 +137,30 @@ test("同键同版本重插或未知回调不能推进原修订", async () => {
   await queue.sync(scope).done
   assert.equal(queue.confirmed(), 1)
   assert(!queue.interactive(scope, [old]))
+})
+
+test("窗口明确选用纯文本，缺项、换型或混入控件字段整轮拒绝", async () => {
+  const pages = pageWindow(assert.fail)
+  const page = pages.mount({})
+  pages.show(pages.current(), page)
+  const rows = rowWindow(2), sent = []
+  rows.begin()([{ key: "a", revision: 1n }, { key: "b", revision: 1n }])
+  function edit(i, state) { assert(rows.update(rows.bindings()[i], Object.freeze(state))) }
+  const host = { send(ticket) { sent.push(ticket.patch); return ticket }, bind: frame => frame }
+  const create = projection => viewQueue(page, pages.current, rows, limit, host, projection)
+  assert.throws(() => create(), TypeError)
+  const queue = create("text")
+  edit(0, { text })
+  edit(1, { text: "" })
+  await queue.sync(pages.current()).done
+  assert.deepEqual(sent, [{ "rows[0].text": text }, { "rows[1].text": "" }])
+  sent.length = 0
+  edit(0, { text: "" })
+  for (const invalid of [{}, { text: false }, { text, checked: false }]) {
+    edit(1, invalid)
+    await assert.rejects(queue.sync(pages.current()).done, TypeError)
+  }
+  await assert.rejects(create("text+checked").sync(pages.current()).done, TypeError)
+  assert.equal(sent.length, 0)
+  assert.equal(queue.confirmed(), 1)
 })

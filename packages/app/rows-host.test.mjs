@@ -15,7 +15,7 @@ function sample() {
       ack: ticket => ticket, drained: () => undefined, bind: frame => frame,
       cover: page => page, report: kind => errors.push(kind)
     }
-    const slot = mountRows(target, rows, 30, stop.signal, host)
+    const slot = mountRows(target, rows, 30, stop.signal, host, "text+checked")
     return slot && { ...slot, host, row: rows.bindings()[0], abort: () => stop.abort() }
   }
   return { attach, writes, errors }

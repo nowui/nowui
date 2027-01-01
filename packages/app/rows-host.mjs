@@ -4,13 +4,13 @@ import { viewQueue } from "./view.mjs"
 // target 必须是所有迟到写入实际共用的物理目标，不能用每次挂载的新包装替代。
 const targets = new WeakMap()
 
-export function mountRows(target, rows, budget, signal, host) {
+export function mountRows(target, rows, budget, signal, host, projection) {
   if (!target || typeof target.setData !== "function" || !(signal instanceof AbortSignal) ||
       signal.aborted || !host || [host.ack, host.drained, host.cover, host.bind, host.report]
         .some(fn => typeof fn !== "function")) return
   const window = pageWindow(host.report)
   const page = window.mount({})
-  const queue = viewQueue(page, window.current, rows, budget, { send, bind, fence })
+  const queue = viewQueue(page, window.current, rows, budget, { send, bind, fence }, projection)
   const sink = targets.get(target) ?? {}
   if (sink.owner || sink.busy || signal.aborted) return
   targets.set(target, sink)
