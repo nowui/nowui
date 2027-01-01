@@ -7,15 +7,15 @@ function boundary(text, offset) {
 
 // 仅接收源编辑器事件。快照本身标识本次修订，回声和重排不写回原生文字或选区。
 export function sourceEditor(field, signal, selection, form) {
-  let snapshot, revision, finish
+  let snapshot, revision = field.revision, finish
 
-  function bound() {
-    return field.editor === editor && revision === field.revision && !signal.aborted
+  function bound(expected) {
+    return field.editor === expected && revision === field.revision && !signal.aborted
   }
 
   function current() {
     // 核权期间可能回填同一字段，甚至已经换了编辑器。
-    if (bound() && form.active() && bound()) return snapshot
+    if (bound(editor) && form.active() && bound(editor)) return snapshot
   }
 
   function cancel() {
@@ -24,17 +24,18 @@ export function sourceEditor(field, signal, selection, form) {
     finish = undefined
   }
 
-  function receive({ text, unit, anchor, focus, composition }, previous) {
+  function receive(expected, previous, { text, unit, anchor, focus, composition }) {
     // 读取原生事件字段时可能同步回填文字或移动选区。
-    if (previous && (snapshot !== previous || !bound())) return false
-    if (signal.aborted || unit !== "utf16" || typeof text !== "string" || !text.isWellFormed() ||
+    const unchanged = () => snapshot === previous && bound(expected)
+    if (!unchanged() || unit !== "utf16" || typeof text !== "string" || !text.isWellFormed() ||
         !boundary(text, anchor) || !boundary(text, focus) ||
         !["confirmed", "composing", "unknown"].includes(composition)) return false
 
     if (composition !== "confirmed") {
       if (!finish) {
-        finish = form.compose()
-        if (!finish) return false
+        const started = form.compose(unchanged)
+        if (!started) return false
+        finish = started
         signal.addEventListener("abort", cancel, { once: true })
       }
     } else if (finish || field.value !== text) {
@@ -52,7 +53,7 @@ export function sourceEditor(field, signal, selection, form) {
 
   const editor = Object.freeze({
     current,
-    update: (previous, next) => !!previous && current() === previous && receive(next, previous),
+    update: (previous, next) => !!previous && current() === previous && receive(editor, previous, next),
     canReparent: () => current()?.composition === "confirmed",
     // 同一次选词回车可能在确认之后才到达，必须按原按键的修订与处理结果核对。
     enter(previous, consumed) {
@@ -60,5 +61,5 @@ export function sourceEditor(field, signal, selection, form) {
       return form.submit()
     }
   })
-  if (receive({ ...selection, text: field.value })) return editor
+  if (receive(field.editor, undefined, { ...selection, text: field.value })) return editor
 }

@@ -5,6 +5,55 @@ import { pageWindow } from "./pages.mjs"
 
 const caret = { unit: "utf16", anchor: 0, focus: 0, composition: "confirmed" }
 
+test("核组字资格时选区已移动，旧事件不能占用组字或替换新快照", () => {
+  const display = new AbortController().signal
+  let check = 0
+  const draft = formDraft({ text: "1." }, {
+    signal: display, changed: assert.fail,
+    current() {
+      if (check && --check === 0) assert(input.update(start, moved))
+      return true
+    }
+  })
+  const input = draft.editor("text", display, caret)
+  const start = input.current()
+  const moved = { ...start, anchor: 2, focus: 2 }
+  const mark = { ...caret, text: "n1.", composition: "composing" }
+  check = 2
+  assert(!input.update(start, mark))
+  assert.deepEqual(input.current(), moved)
+  assert(input.canReparent())
+  assert(input.update(input.current(), mark))
+  draft.close()
+})
+
+test("核原编辑器或读取首次选区期间已重绑，旧调用不覆盖新实例", () => {
+  for (const checking of [true, false]) {
+    const old = new AbortController()
+    const display = new AbortController().signal
+    let check = 0, latest
+    const draft = formDraft({ text: "1." }, {
+      signal: display, changed: assert.fail,
+      current() {
+        if (check && --check === 0) replace()
+        return true
+      }
+    })
+    function replace() {
+      if (checking) old.abort()
+      latest = draft.editor("text", display, { ...caret, anchor: 2, focus: 2 })
+    }
+    if (checking) {
+      assert(draft.editor("text", old.signal, caret))
+      check = 2
+    }
+    const initial = checking ? caret : { ...caret, get focus() { replace(); return 0 } }
+    assert.equal(draft.editor("text", old.signal, initial), undefined)
+    assert.equal(latest.current().focus, 2)
+    draft.close()
+  }
+})
+
 function setup(confirm = () => true) {
   const window = pageWindow(assert.fail)
   const page = window.mount({})
