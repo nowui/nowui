@@ -80,6 +80,32 @@ JNIEXPORT jboolean JNICALL Java_nowui_android_InstantReader_check(
         ? JNI_TRUE : JNI_FALSE;
 }
 
+/* 只交付本页输入与回显的引用、名称区间。编辑文本和选区不跨 JNI。 */
+JNIEXPORT jint JNICALL Java_nowui_android_InputReader_index(
+    JNIEnv *env, jobject self, jlong generation, jbyteArray digest, jbyteArray build,
+    jbyteArray abi, jbyteArray theme, jbyteArray manifest, jbyteArray page, jintArray index) {
+    (void)self;
+    NowuiInstallation record;
+    if (!manifest || !page || !index ||
+        !installed(env, &record, generation, digest, build, abi, theme)) return NOWUI_ARGUMENT;
+    if ((*env)->GetArrayLength(env, index) != 4) return NOWUI_SIZE_ERROR;
+    const jsize m = (*env)->GetArrayLength(env, manifest), p = (*env)->GetArrayLength(env, page);
+    if (m <= 0 || m > 16384 || p <= 0 || p > 65536) return NOWUI_LIMIT;
+    uint8_t *input = malloc(m + p);
+    if (!input) return NOWUI_INTERNAL;
+    NowuiInputIndex row;
+    uint32_t status = NOWUI_ARGUMENT;
+    if (copy(env, manifest, input, m) && copy(env, page, input + m, p)) {
+        status = nowui_scene_input_index(&record, record.size, input, m, input + m, p, &row, sizeof(row));
+    }
+    free(input);
+    if (status != NOWUI_OK) return (jint)status;
+    if (row.initial.length != 0) return NOWUI_UNVERIFIED;
+    const jint positions[] = {row.input, row.echo, row.label.offset, row.label.length};
+    (*env)->SetIntArrayRegion(env, index, 0, 4, positions);
+    return NOWUI_OK;
+}
+
 /* 每个位置指向本次调用保留的页快照。没有原生跨帧指针。 */
 JNIEXPORT jint JNICALL Java_nowui_android_ListReader_index(
     JNIEnv *env, jobject self, jlong generation, jbyteArray digest, jbyteArray build,
