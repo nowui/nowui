@@ -1817,8 +1817,8 @@ test("首显只返回位置和用途，查询、安装及回填任一处失效�
   assert.ok(graph.query({ revision, roots: [{ span: call.span }] }).results[0].bindings.some(b => b.kind === "clientCall"))
 })
 
-test("首显列表沿原操作和回填读取直接主键及正文位置，同形操作不可互借", () => {
-  const { facts, show, call, basis, api, files, encode, hash } = showFixture()
+function listShowFixture() {
+  const { facts, show, call, basis, api, files, encode, hash, projection } = showFixture()
   const { client } = facts, { file } = client.entry
   const at = (start, end) => ({ file, start, end })
   const { query, hookSpan, importSpan, setterSpan, initialSpan, bindingSpan } = show
@@ -1868,12 +1868,19 @@ test("首显列表沿原操作和回填读取直接主键及正文位置，同�
     path: "projection." + i, span: at(i, i + 1), reference: at(i + 2, i + 3),
     field: { id: output, modelId: model.id, moduleId: model.moduleId, kind: i ? "text" : "primaryKey", nullable: false } }))
   const order = { role: "order", permission: "order", field: uses[0].field, reference: at(4, 5), direction: "asc" }
+  uses[1].field.maxLength = 64
   candidate.output = uses.map(u => ({ path: "list." + u.output, span: u.span, source: u.path }))
-  candidate.contract = { kind: "query", input: { kind: "page", fields: [], maxPageSize: 100 },
+  candidate.contract = { kind: "query", input: { kind: "page", fields: [], defaultPageSize: 20, maxPageSize: 100 },
     output: { kind: "page", name: "list", maxItems: 100, fields: [
-      { name: "id", kind: "uuid", nullable: false }, { name: "v", kind: "text", nullable: false }] } }
+      { name: "id", kind: "uuid", nullable: false }, { name: "v", kind: "text", nullable: false, maxLength: 64 }] } }
   const origin = { id: call.operationId, name: call.name, kind: "query", span: at(5, 6), model }
   const provider = { query: () => ({ results: [{ kind: "operation", origin, candidate, uses: [...uses, order] }] }) }
+  return { facts, provider, current, data, origin, order, uses, candidate, value, projection, encode, hash, show: body.showList }
+}
+
+test("首显列表沿原操作和回填读取直接主键及正文位置，同形操作不可互借", () => {
+  const { facts, provider, current, data, origin, order, uses, candidate, value } = listShowFixture()
+  const { client } = facts
   const open = () => showListSources(new SourceGraph(facts), provider, data, () => current)
   const result = open()()
   assert.deepEqual(result.provider.map(s => s.span), [origin.span, ...uses.map(u => u.reference), order.reference])
@@ -1918,20 +1925,64 @@ test("查询列表不能借用空页面的原生映射或单行首显来源", ()
     { page: 0, reference: 2, reason: "Instruction" }), /客户端产物/)
 })
 
+function generatedShow(files, basis, host, hash, encode, sequence) {
+  const path = "app/Read.jsx"
+  const generated = new Map([path, "app/page.jsx", "app/layout.jsx", "app/base.css", "package.json",
+    "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"].map(name => [name, Buffer.from(name)]))
+  const sites = sequence.map(([kind, span], start) => ({ kind, span, start, end: start + 1 }))
+  const sourceMap = encode({ buildId: basis.buildId, target: host.target, files: [...generated].map(([name, bytes]) =>
+    ({ path: name, sha256: hash(bytes), sites: name === path ? sites : [] })) })
+  const current = { ...basis, sourceMapSha256: hash(sourceMap) }
+  return { sites, path, current, data: { ...files, host, sourceMap, generated } }
+}
+
+test("首显列表只映射正文与实际生成位置，逐字核列约束，不生成行键读取", () => {
+  const { facts, provider, current: basis, data: files, projection, encode, hash, show } = listShowFixture()
+  const graph = new SourceGraph(facts), { query, list } = show
+  const columns = { key: list.rowKey, text: list.textField, defaultPageSize: 20, maxItems: 100, maxLength: 64 }
+  const host = { target: "browser", signal: basis.signal, clientBuild: basis.buildId, operationId: basis.operationId,
+    frontend: files.input, candidate: encode(projection), show: encode(show), columns: encode(columns) }
+  const { sites, path, current, data } = generatedShow(files, basis, host, hash, encode, [
+    ["state", show.span], ["initial", list.arraySpan], ["items", list.itemsSpan], ["read", list.text.expressionSpan],
+    ["update", show.update.setterSpan], ["show", show.hookSpan], ["operation", query.operationSpan],
+    ["query", query.span], ["list", list.tagSpan],
+  ])
+  const open = (owner = host, ticket = current) => showGenerated(graph, provider, { ...data, host: owner }, () => ticket)
+  const read = open()
+  for (const site of sites) {
+    assert.deepEqual(read({ span: site.span }), [{ path, ...site }])
+    assert.deepEqual(read({ path, offset: site.start }), [{ path, ...site }])
+  }
+  assert.deepEqual(read({ span: list.keySpan }), [])
+  const root = { span: query.span }
+  const { columns: bytes, ...missing } = host
+  assert.equal(open(missing)(root), undefined)
+  for (const wrong of [Buffer.concat([bytes, Buffer.from(" ")]), encode({ ...columns, key: columns.text }),
+    encode({ ...columns, maxLength: 65 }), encode({ ...columns, defaultPageSize: 1 }),
+    encode({ text: columns.text, ...columns })]) {
+    assert.equal(open({ ...host, columns: wrong })(root), undefined)
+  }
+  assert.equal(open({ ...host, operationId: "other" })(root), undefined)
+  assert.equal(open(host, { ...current, operationId: "other" })(root), undefined)
+  const { operationId, ...unbound } = current
+  assert.equal(open(host, unbound)(root), undefined)
+  assert.equal(open({ ...host, show: encode({ ...show, list: { ...list, rowKey: "other" } }) })(root), undefined)
+  const map = JSON.parse(data.sourceMap)
+  map.files[0].sites[3].span = list.text.fieldSpan
+  const sourceMap = encode(map)
+  const switched = { ...current, sourceMapSha256: hash(sourceMap) }
+  assert.equal(showGenerated(graph, provider, { ...data, sourceMap }, () => switched)(root), undefined)
+})
+
 test("首显生成位置只认同一宿主、安装和模板，普通入口不得复用", () => {
   const { graph, api, files, basis, call, projection, show, hash, encode } = showFixture()
   const host = { target: "browser", signal: basis.signal, clientBuild: basis.buildId, operationId: call.operationId,
     frontend: files.input, candidate: encode(projection), show: encode(show) }
-  const path = "app/Read.jsx"
-  const generated = new Map([path, "app/page.jsx", "app/layout.jsx", "app/base.css", "package.json",
-    "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"].map(name => [name, Buffer.from(name)]))
-  const sites = [["state", show.span], ["initial", show.initialSpan], ["update", show.update.setterSpan],
-    ["show", show.hookSpan], ["operation", call.operationSpan], ["query", call.span], ["read", show.text.expressionSpan]]
-    .map(([kind, span], start) => ({ kind, span, start, end: start + 1 }))
-  const sourceMap = encode({ buildId: basis.buildId, target: host.target, files: [...generated].map(([name, bytes]) =>
-    ({ path: name, sha256: hash(bytes), sites: name === path ? sites : [] })) })
-  const current = { ...basis, sourceMapSha256: hash(sourceMap) }
-  const data = { ...files, host, sourceMap, generated }
+  const { sites, path, current, data } = generatedShow(files, basis, host, hash, encode, [
+    ["state", show.span], ["initial", show.initialSpan], ["update", show.update.setterSpan],
+    ["show", show.hookSpan], ["operation", call.operationSpan], ["query", call.span], ["read", show.text.expressionSpan],
+  ])
+  const { sourceMap, generated } = data
   const read = showGenerated(graph, api, data, () => current)
   for (const site of sites) {
     assert.deepEqual(read({ span: site.span }), [{ path, ...site }])
@@ -1939,7 +1990,8 @@ test("首显生成位置只认同一宿主、安装和模板，普通入口不�
   }
   const root = { span: call.span }
   assert.throws(() => locateGenerated(graph, { ...current, target: host.target }, data, root))
-  for (const change of [{ signal: new AbortController().signal }, { candidate: encode({ ...projection, operations: [] }) },
+  for (const change of [{ columns: encode({}) }, { signal: new AbortController().signal },
+    { candidate: encode({ ...projection, operations: [] }) },
     { show: encode({ ...show, update: { ...show.update, field: "other" } }) }, { target: "wechat" }]) {
     assert.equal(showGenerated(graph, api, { ...data, host: { ...host, ...change } }, () => current)(root), undefined)
   }
