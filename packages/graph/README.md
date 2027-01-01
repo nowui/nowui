@@ -83,6 +83,8 @@ node packages/graph/dist/cli.js graph --plan plan.json \
 
 `batch.recovery` 为 `null` 表示普通集合更新，`receipt` 表示声明了回执要求。按 `batch.recoverySpan` 或 `creation.recoverySpan` 查找原字面量，也可用该处源码位置反查 `role` 为 `recovery` 的根操作。计划中缺少必要声明或错用执行点时拒绝核对。按根事务的 `outcome` 核对实际结果。声明不能证明已收到回执或具备恢复能力，提交未知时不得重发。
 
+直接分页可由受信宿主通过 `bindPageObservation` 核对同次轨迹、输入存在性、准入与交付。缺少同次授权范围证据时保留未知。关联分页的静态来源沿同一实际外键找到两端模型及所用列，不能用两端各自的授权总数推断哪些行允许配对。
+
 ## 从消费工程反查客户端候选
 
 构建侧使用同版正式计划、独立的批准清单和实际交付给生成器的候选。保留编译器输出的原始紧凑 JSON。先用 Lint 调用 [正式候选命令](../compiler/README.md#生成获准范围内的客户端候选) 重新投影并比对，成功后再交付核对文件。禁止从待核计划中自动批准操作。
@@ -130,9 +132,15 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
 - 计数来自 `action.aggregate` 的合格行集合，合计沿 `action.aggregate.sum` 查字段。组内后续标志追到 `action.preview`。预览长度取计数与每组上限的较小值，计数超过上限时组内仍有更多。该标志不能判断父页是否结束。
 - 计划只有执行点时，`span` 保留该执行点。候选核对不证明某次响应的计数、预览或续读结果正确。
 
+### 回执候选的受信核对
+
+`ApiGraph.bindReceiptCandidate` 按同一目标端核对完整集合、逐根核对资格和连续历史。创建还须核对存储安装与原父键，分别校验父项字段、子项字段及按原序返回的主键。实装核对包含 `receipt.js`，创建另含 `creation.js`。缺少安装证据时保留未知。
+
+`receiptLookup` 标出单次独立核对。按这次调用的 `receiptStatus` 和 `resultDelivery` 区分服务端已提交、记录了响应和未观察到结果。不能从原提交的命中行推断恢复结果已送达。
+
 ### 无回执命令的离线合同
 
-集合更新、按版本删除和互斥更新须单独批准根操作，在批准项中显式指定 `kind: "command"` 和每个输入、输出路径。候选须明确给出 `recovery: null`。读取批准不含写入权限。创建和声明回执的命令仍不能生成候选。
+集合更新、按版本删除和互斥更新须单独批准根操作，在批准项中显式指定 `kind: "command"` 和每个输入、输出路径。候选须明确给出 `recovery: null`。读取批准不含写入权限。这个离线入口拒绝创建和声明回执的命令。
 
 - 沿 `candidate.input[].source` 找到 `uses`。普通集合更新的主键和旧版本是必填的相等条件，各需 `filter`。其余项对应可选赋值，只有实际提交的列才需写入。跨包时由根操作承接授权和事务，沿 `serviceCalls` 查实际提供字段和执行点的模块。
 - 删除只批准主键和旧版本。删除计划没有回执字段，Graph 不向计划补写。模型删除权、获准行范围和两列筛选权由服务独立核对。
