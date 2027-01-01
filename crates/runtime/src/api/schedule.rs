@@ -98,26 +98,27 @@ impl Daily {
         let mut date = Offset::MIN.to_datetime(instant(start)?).date();
         let last = Offset::MAX.to_datetime(instant(upper)?).date();
         let mut points = BTreeSet::new();
-        let mut add = |at: jiff::Timestamp| {
-            let value = at.as_microsecond();
-            if (start..=upper).contains(&value) {
-                points.insert(value);
-            }
-        };
         loop {
             for &time in &times {
-                let at = zone.to_ambiguous_timestamp(date.to_datetime(time));
-                match at.offset() {
-                    AmbiguousOffset::Gap { .. } => continue,
-                    AmbiguousOffset::Unambiguous { .. } => {
-                        add(at.unambiguous().map_err(|_| Error::Plan)?)
+                let local = date.to_datetime(time);
+                let offsets = zone.to_ambiguous_timestamp(local).offset();
+                let mut add = |offset: Offset| {
+                    // 外扩的邻日可能越过时间库边界。这样的候选必在已验证窗口之外。
+                    if let Ok(at) = offset.to_timestamp(local)
+                        && (start..=upper).contains(&at.as_microsecond())
+                    {
+                        points.insert(at.as_microsecond());
                     }
-                    AmbiguousOffset::Fold { .. } => {
+                };
+                match offsets {
+                    AmbiguousOffset::Gap { .. } => continue,
+                    AmbiguousOffset::Unambiguous { offset } => add(offset),
+                    AmbiguousOffset::Fold { before, after } => {
                         if self.fold != Fold::Later {
-                            add(at.earlier().map_err(|_| Error::Plan)?);
+                            add(before);
                         }
                         if self.fold != Fold::Earlier {
-                            add(at.later().map_err(|_| Error::Plan)?);
+                            add(after);
                         }
                     }
                 }
