@@ -1,4 +1,4 @@
-import { clientArtifact, hash, read, visitLayout, type SourceBasis } from "./artifact.js"
+import { clientArtifact, hash, parameterRead, read, visitLayout, type SourceBasis } from "./artifact.js"
 import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
@@ -67,12 +67,12 @@ export function locateNativeFailure(graph: SourceGraph, basis: Snapshot,
   const index = pages.map((raw, i) => {
     const item = record(raw), entry = record(entries[i])
     const body = record(web ? item.body : item.content)
-    const rows = sites(record(item.page), body)
+    const source = record(item.page), rows = sites(source, body)
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
     const refs = list(entry.references)
     check(refs.length === rows.length && refs.every(r => r === next++))
     for (const { span } of rows) checkSpan(span)
-    return { refs, rows, body }
+    return { refs, rows, body, source }
   })
   const reason = text(failure.reason)
   check(["Manifest", "Installation", "Digest", "Version", "Target", "Size", "Budget", "Encoding",
@@ -83,11 +83,14 @@ export function locateNativeFailure(graph: SourceGraph, basis: Snapshot,
   const site = page.rows[page.refs.indexOf(count(failure.reference))]
   check(site)
   // 页级错误可携带页首引用，只给页面位置。完整读取表达式可能仅在 IR 中有整段位置。
+  if (site.kind === "read") {
+    const read = parameterRead(bindings, page.source, record(page.body.reference))
+    return { scope: "site" as const, reason, ...site, ...(read ?? { direct: false }) }
+  }
   const direct = bindings(site.span).some(b => {
     switch (site.kind) {
       case "page": case "parameter": return b.kind === "clientPage"
       case "navigation": case "argument": return b.kind === "clientNavigation"
-      case "read": return b.kind === "reference"
       default: {
         if (b.kind !== "clientComponent" || b.component.origin.kind !== "sdk") return false
         if (site.kind === "disabled" || site.kind === "loading") {
@@ -100,11 +103,5 @@ export function locateNativeFailure(graph: SourceGraph, basis: Snapshot,
     }
   })
   if (site.kind === "page") return { scope: "page" as const, reason, ...site, direct }
-  if (!direct && site.kind === "read") {
-    const field = location(record(page.body.reference).fieldSpan)
-    if (bindings(field).some(b => b.kind === "reference")) {
-      return { scope: "site" as const, reason, ...site, direct, field }
-    }
-  }
   return { scope: "site" as const, reason, ...site, direct }
 }

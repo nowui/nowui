@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
-import { clientArtifact, hash, visitLayout, type SourceBasis } from "./artifact.js"
+import { clientArtifact, hash, parameterRead, visitLayout, type SourceBasis } from "./artifact.js"
 import { moduleFile } from "./assembly.js"
 import { count, list, location, only, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
@@ -146,10 +146,9 @@ function sources(artifact: Artifact, web: boolean) {
         spanKey(b.navigation.span) === spanKey(call) && spanKey(b.navigation.target) === spanKey(declaration)))
       result.push({ kind, span })
     }
-    const span = location(reference.expressionSpan), field = location(reference.fieldSpan)
-    const direct = bindings(span).some(b => b.kind === "reference")
-    check(direct || bindings(field).some(b => b.kind === "reference"))
-    result.push({ kind: "read", span, ...(!direct && { field }) })
+    const read = parameterRead(bindings, page, reference)
+    check(read)
+    result.push({ kind: "read", span: location(reference.expressionSpan), ...(!read.direct && { field: read.field }) })
   }
   check(result.length)
   return { sites: result, layout: !!body.layout, files: undefined }
