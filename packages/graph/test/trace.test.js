@@ -772,6 +772,15 @@ test("更新锁按原项核对键、旧版本和状态，不能代替更新命�
   assert.equal(check([plainLock], { outcome: "unknown", protectionCheckCount: 1 }, 0, receipt).reason, "incomplete-update")
   const applied = updates.map(({ conditionIndexes, ...row }) => ({ ...row, parameterCount: 3,
     bindingElementCount: 3 * row.inputIndexes.length }))
+  for (const outcome of ["committed", "unknown", "rolledBack"]) {
+    assert.equal(check(applied, { outcome }, 0, receipt).reason, "update-lock-unrecorded")
+  }
+  assert.equal(check([], { outcome: "unknown" }, 0, receipt).outcome, "unknown")
+  assert.equal(check(applied, { outcome: "committed", protectionCheckCount: 1 }, 0, plain).item.effect, "committed")
+  for (const wrong of [{ parameterCount: 2 }, { bindingElementCount: 2 }]) {
+    assert.equal(check([plainLock, { ...applied[0], ...wrong }, applied[1]], {}, 0, receipt).reason,
+      "update-binding-mismatch")
+  }
   const saved = check([plainLock, ...applied], { outcome: "committed", protectionCheckCount: 1 }, 0, receipt)
   assert.equal(saved.item.effect, "committed")
   assert.equal(saved.item.statementIndex, 1)
