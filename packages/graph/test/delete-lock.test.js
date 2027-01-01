@@ -175,7 +175,7 @@ test("多个根可复用同一服务声明，公开导入仍须分别属于各�
   const [call] = op.serviceCalls
   const pkg = (id, manifest) => ({ id, name: id, manifest, version: "1" })
   const data = {
-    project: pkg("project", "app/package.json"), application: { id: "app", span: span(0, 3, "app/main.ts") },
+    project: pkg("project", "app/package.json"), application: { id: "app", span: span(0, 3, "src/main.ts") },
     sdkVersion: "1", sdkAbi: "abi", modules: [pkg("consumer", "caller/package.json"), pkg("module", "package.json")],
     groups: [], imports: ["delete", "locks"].map((name, i) => ({
       consumerId: "consumer", providerId: "module", reexport: false, specifier: "module/" + name,

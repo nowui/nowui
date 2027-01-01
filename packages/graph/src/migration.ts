@@ -45,6 +45,10 @@ function backfill(raw: NonNullable<MigrationEvidence["batch"]>, copy: unknown, s
   release: ReturnType<typeof ledger>, releaseTransaction: string) {
   const batch = executionRecord(raw)
   const binding = record(copy)
+  const batchSize = count(binding.batchSize)
+  if (batchSize < 1 || batchSize > 100 || batch.batchSize !== batchSize) {
+    throw new Error("回填批量上限须为 1 至 100 且与发布一致")
+  }
   const target = site.target
   const sourceId = text(binding.sourceFieldId)
   const source = site.fields.get(sourceId)
@@ -72,7 +76,7 @@ function backfill(raw: NonNullable<MigrationEvidence["batch"]>, copy: unknown, s
   const keys = list(batch.keys)
   const versions = list(batch.versions)
   const matches = list(batch.matchedIndexes)
-  if (!keys.length || keys.length > 100 || keys.length !== versions.length || matches.length > keys.length ||
+  if (!keys.length || keys.length > batchSize || keys.length !== versions.length || matches.length > keys.length ||
     new Set(keys).size !== keys.length ||
     keys.some(key => typeof key !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(key)) ||
     versions.some(v => typeof v !== "string" || !/^[1-9][0-9]{0,18}$/.test(v) || BigInt(v) > 9223372036854775807n)) {

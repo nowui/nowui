@@ -18,9 +18,10 @@ function graph(buildId, modelId, position, selected = [], table = modelId, colum
   const members = operations.map(({ id, name, span: declaration }, i) => ({ id, name, declaration, span: span(100 + i) }))
   return new ApiGraph({
     buildId, revision: buildId, maxRequestBytes: 1024, operations,
-    assembly: { project, application: { id: "application", span: span(1) },
+    assembly: { project, application: { id: "application", span: { file: "src/main.ts", start: 1, end: 10 } },
       sdkVersion: "1", sdkAbi: "1", modules: [], imports: [],
-      groups: [{ moduleId: project.id, name: "ops", span: span(7), selectedAt: span(8), members }] },
+      groups: members.length ? [{ moduleId: project.id, name: "ops", span: span(7),
+        selectedAt: { ...span(8), file: "src/main.ts" }, members }] : [] },
     models: [{ id: modelId, moduleId: project.id, name: modelId, table, span: span(2),
       fields: [
         field("key", "key", "primaryKey", "key", span(position)),
@@ -139,7 +140,7 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
       proposals: [{ changeIndex: 0, kind: "newInTarget", before: null, after: { table: "a", column: "target" }, conflictingId: null }] } }
   const diffBytes = Buffer.from(JSON.stringify(report))
   const copy = { applicationId: "application", moduleId: "project", modelId: "a",
-    sourceFieldId: "source", targetFieldId: "target" }
+    sourceFieldId: "source", targetFieldId: "target", batchSize: 3 }
   const release = { releaseId: "new", buildId, targetDigest, migrationDigest: createHash("sha256").update(diffBytes).digest("hex") }
   const execution = { outcome: "committed", previousReleaseId: "old", transactionId: "10",
     verificationId: "after", checkedAt: "time", snapshot: "snapshot", copy,
@@ -184,6 +185,13 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
   assert.equal(trace({ versions: ["2", "3"] }, execution, answer.offset).reason, "stale-offset")
   assert.equal(current.traceMigration(previous, report, 0, undefined, { batch }).batch, "unknown")
   assert.throws(() => trace({}, { ...execution, copy: undefined }))
+  for (const batchSize of [undefined, 0, 1, 1.5, 101]) {
+    assert.throws(() => trace({ batchSize }, { ...execution, copy: { ...copy, batchSize } }))
+  }
+  assert.throws(() => trace({ batchSize: 2 }), /批量上限/)
+  assert.throws(() => trace({ outcome: "verified" }), /终态/)
+  assert.equal(trace({ batchSize: 1, keys: keys.slice(0, 1), versions: ["1"], matchedIndexes: [0] },
+    { ...execution, copy: { ...copy, batchSize: 1 } }).batch.items.length, 1)
   assert.throws(() => trace({ sourceFieldId: "target" }, { ...execution, copy: { ...copy, sourceFieldId: "target" } }))
   for (const patch of [{ releaseId: "other" }, { targetDigest: "other" }, { sourceFieldId: "key" },
     { matchedIndexes: [1] }, { matchedIndexes: [1, 1] }, { matchedIndexes: [0, 2] },

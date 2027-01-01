@@ -87,6 +87,9 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
   const project = owner(data.project)
   const app = record(data.application)
   const application = { id: text(app.id), span: location(app.span) }
+  if (application.span.file !== "src/main.ts" || application.span.start >= application.span.end) {
+    throw new Error("应用声明须定位到源码入口")
+  }
   const context = { project, application, sdkVersion: text(data.sdkVersion), sdkAbi: text(data.sdkAbi) }
   const modules = new Map<string, { owner: Group["module"]; sites: AssemblySite[] }>()
   const members = new Map<string, Membership>()
@@ -113,6 +116,7 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
     bind(site, site.span)
   }
 
+  const ranges: SourceSpan[] = []
   for (const raw of list(data.groups)) {
     const item = record(raw)
     const entry = lookup(text(item.moduleId))
@@ -120,18 +124,43 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
       module: entry.owner, name: text(item.name), span: location(item.span),
       selectedAt: item.selectedAt === null ? null : location(item.selectedAt),
     }
+    const { selectedAt, span } = group
+    if (selectedAt) {
+      if (selectedAt.file !== application.span.file || selectedAt.start <= application.span.start ||
+        selectedAt.end >= application.span.end || selectedAt.start >= selectedAt.end) {
+        throw new Error("集合选用位置须在本次应用声明内")
+      }
+      ranges.push(selectedAt)
+    }
+    const entries = list(item.members)
+    if (span.file === application.span.file || !entries.length) throw new Error("集合须在入口外声明并包含操作")
+    let end = span.end
     const sites = group.selectedAt ? [group.span, group.selectedAt] : [group.span]
     const site = { role: "group" as const, group }
     entry.sites.push(site)
     bind(site, application.span, ...sites)
-    for (const raw of list(item.members)) {
+    for (const raw of entries) {
       const data = record(raw)
       const member = { id: text(data.id), name: text(data.name), span: location(data.span) }
+      if (member.span.file !== span.file || member.span.start < end || member.span.start >= member.span.end) {
+        throw new Error("集合成员须按原顺序位于本集合声明之后")
+      }
+      end = member.span.end
       if (members.has(member.id)) throw new Error("同一操作重复出现在集合内")
       const link: Membership = { role: "member", group, member, declaration: location(data.declaration) }
       members.set(member.id, link)
       entry.sites.push(link)
       bind(link, ...sites, member.span, link.declaration)
+    }
+    ranges.push({ ...span, end })
+  }
+  // 声明区间含最后一个成员。操作定义可以位于其他文件。
+  ranges.sort((a, b) => a.file === b.file ? a.start - b.start : a.file < b.file ? -1 : 1)
+  for (let i = 1; i < ranges.length; i++) {
+    const previous = ranges[i - 1]!
+    const current = ranges[i]!
+    if (previous.file === current.file && previous.end > current.start) {
+      throw new Error("操作集合的声明或选用位置重叠")
     }
   }
   const callers = new Map<string, ServiceSite[]>()
@@ -206,7 +235,7 @@ export function assembly(raw: unknown, bind: (site: AssemblySite, ...spans: Sour
 }
 
 export function checkSelection(membership: Membership | undefined, operation: Declaration & { moduleId: string }) {
-  if (!membership?.group.selectedAt || membership.group.module.id !== operation.moduleId ||
+  if (!membership?.group.selectedAt || membership.group.module.id !== operation.moduleId || membership.member.id !== operation.id ||
     membership.member.name !== operation.name || spanKey(membership.declaration) !== spanKey(operation.span)) {
     throw new Error("操作与应用选用的集合成员不一致")
   }
