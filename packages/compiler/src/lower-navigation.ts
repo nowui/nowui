@@ -1,0 +1,71 @@
+import * as ts from "typescript/ast"
+import type { Project } from "typescript/async"
+import { check, location } from "./api/source.js"
+import type { NavigationSite, SourceSpan } from "./facts.js"
+
+// 只忽略标签间的换行缩进，行内空格需要放在 Text 内。
+export function children(root: ts.JsxElement) {
+  return root.children.filter(node =>
+    !(ts.isJsxText(node) && /^[ \t\r\n]*$/.test(node.text) && /[\r\n]/.test(node.text)))
+}
+
+function onlyElement(root: ts.JsxElement) {
+  const [item, extra] = children(root)
+  check(item && ts.isJsxElement(item) && !extra, extra ?? item ?? root, "导航页需要一个直接子组件")
+  return item
+}
+
+async function imported(project: Project, id: ts.Identifier, sdk?: string) {
+  const symbol = await project.checker.getSymbolAtLocation(id)
+  const declaration = await symbol?.declarations[0]?.resolve()
+  check(declaration && ts.isImportSpecifier(declaration), id, "需要直接具名导入")
+  const statement = declaration.parent.parent.parent
+  check(ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier) &&
+    (sdk ? statement.moduleSpecifier.text === sdk : statement.moduleSpecifier.text.startsWith(".")),
+    id, "导航须使用本端 SDK 和本地目标页面")
+  return location(statement.moduleSpecifier)
+}
+
+export async function lowerClick(project: Project, root: ts.JsxElement, sdk: string, nav: NavigationSite, name: string) {
+  const button = onlyElement(root)
+  const [click, other] = button.openingElement.attributes.properties
+  check(click && ts.isJsxAttribute(click) && ts.isIdentifier(click.name) && click.name.text === "onClick" &&
+    click.initializer && ts.isJsxExpression(click.initializer), click ?? button, "需要直接声明 onClick")
+  check(!other, other ?? button, "导航按钮暂不支持其他属性")
+  const handler = click.initializer.expression
+  check(handler && ts.isArrowFunction(handler) && !handler.parameters.length && !handler.modifiers?.length &&
+    ts.isCallExpression(handler.body), handler ?? click, "点击处理器须直接调用导航")
+  const go = handler.body
+  const at = location(go)
+  check(at.file === nav.span.file && at.start === nav.span.start && at.end === nav.span.end,
+    go, "仅支持本次点击直接触发的导航")
+  const [route, args] = go.arguments
+  check(route && ts.isPropertyAccessExpression(route) && ts.isIdentifier(route.expression) &&
+    ts.isIdentifier(go.expression), go, "请直接调用具名导航并指定目标路由")
+  check(args && ts.isObjectLiteralExpression(args) && args.properties.length === 1,
+    args ?? go, "只支持直接声明一个导航参数")
+  const prop = args.properties[0]
+  check(prop && ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text === name &&
+    ts.isStringLiteral(prop.initializer) && prop.initializer.text.isWellFormed(),
+    prop ?? args, "请直接传入目标路由的字符串字面量")
+  const navigation = {
+    span: nav.span, routeSpan: nav.routeSpan, importSpan: await imported(project, go.expression, sdk),
+    targetImportSpan: await imported(project, route.expression),
+    parameter: { name, span: location(prop), value: prop.initializer.text, valueSpan: location(prop.initializer) },
+  }
+  return { button, clickSpan: location(click), handlerSpan: location(handler), navigation }
+}
+
+export async function lowerReference(project: Project, root: ts.JsxElement, binding: ts.ParameterDeclaration,
+  parameter: { name: string, span: SourceSpan }) {
+  const text = onlyElement(root)
+  const [expr, extra] = text.children
+  check(!extra && expr && ts.isJsxExpression(expr) && expr.expression && !expr.dotDotDotToken,
+    extra ?? expr ?? text, "目标正文只支持直接参数引用")
+  const ref = expr.expression
+  check(ts.isPropertyAccessExpression(ref) && ts.isIdentifier(ref.expression) &&
+    !ref.questionDotToken && ref.name.text === parameter.name, ref, "引用须对应目标参数")
+  const [declared, receiver] = await project.checker.getSymbolAtLocation([binding.name, ref.expression])
+  check(declared && declared === receiver, ref.expression, "引用必须来自本次 setup 的路由参数")
+  return { text, expressionSpan: location(ref), receiverSpan: location(ref.expression), fieldSpan: location(ref.name) }
+}

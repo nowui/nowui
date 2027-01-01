@@ -14,11 +14,16 @@ pub enum Plan {
         build_id: String,
         origin: Origin,
         document: Document,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        destination: Option<Box<Document>>,
     },
     AppNavigation {
         build_id: String,
         origin: Origin,
         root: Screen,
+        /// 仅声明可压入的目标。实际栈由每个窗口自己维护。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        push_target: Option<Box<Screen>>,
     },
 }
 
@@ -139,6 +144,8 @@ pub struct PageSite {
     pub setup_span: SourceSpan,
     pub render_span: SourceSpan,
     pub path_span: SourceSpan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parameter: Option<Parameter>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -148,6 +155,10 @@ pub struct Content {
     pub tag_span: SourceSpan,
     pub import_span: SourceSpan,
     pub texts: Vec<Text>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub button: Option<Box<Button>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<Box<TextReference>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -158,4 +169,55 @@ pub struct Text {
     pub import_span: SourceSpan,
     pub value: String,
     pub value_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Button {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub value: String,
+    pub value_span: SourceSpan,
+    pub click_span: SourceSpan,
+    pub handler_span: SourceSpan,
+    pub navigation: Navigation,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Navigation {
+    pub span: SourceSpan,
+    pub route_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub target_import_span: SourceSpan,
+    pub parameter: Argument,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Argument {
+    pub name: String,
+    pub span: SourceSpan,
+    pub value: String,
+    pub value_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Parameter {
+    pub name: String,
+    pub span: SourceSpan,
+    pub binding_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextReference {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub expression_span: SourceSpan,
+    pub receiver_span: SourceSpan,
+    pub field_span: SourceSpan,
 }

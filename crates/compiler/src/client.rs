@@ -1,4 +1,6 @@
 //! 只接收同版前端已经绑定的客户端源码。协议损坏属于工具故障，不能归咎于业务源码。
+mod navigation;
+
 use crate::{Failure, candidate::Target, valid_digest};
 use nowui_ir::{Package, SourceSpan, client::*, uuid_v4};
 use serde::Deserialize;
@@ -34,6 +36,8 @@ struct Page {
     path: String,
     path_span: SourceSpan,
     root: Content,
+    parameter: Option<Parameter>,
+    destination: Option<Box<Page>>,
 }
 
 fn inside(outer: &SourceSpan, inner: &SourceSpan) -> bool {
@@ -104,13 +108,12 @@ impl Input {
             && color.bytes().all(|b| b.is_ascii_hexdigit())
     }
 
-    fn valid_page(&self) -> bool {
-        let p = &self.page;
+    fn imported(&self, element: &SourceSpan, at: &SourceSpan) -> bool {
+        at.file == element.file && self.sdk.references.iter().any(|r| r.span == *at)
+    }
+
+    fn valid_page(&self, p: &Page) -> bool {
         let root = &p.root;
-        let imported = |span: &SourceSpan| {
-            span.file == p.span.file && self.sdk.references.iter().any(|r| r.span == *span)
-        };
-        let mut end = root.tag_span.end;
         self.valid_source(&p.declaration)
             && self.valid_source(&p.span)
             && p.declaration.file == p.span.file
@@ -121,39 +124,115 @@ impl Input {
             && inside(&p.setup_span, &p.render_span)
             && inside(&p.render_span, &root.span)
             && inside(&root.span, &root.tag_span)
-            && imported(&root.import_span)
-            && !root.texts.is_empty()
-            && root.texts.iter().all(|text| {
-                let ordered = text.span.start >= end;
-                end = text.span.end;
-                ordered
-                    && inside(&root.span, &text.span)
-                    && inside(&text.span, &text.tag_span)
-                    && imported(&text.import_span)
-                    && inside(&text.span, &text.value_span)
-                    && text.tag_span.end <= text.value_span.start
-                    && !text.value.trim().is_empty()
-                    && !text
-                        .value
-                        .contains(['&', '\r', '\n', '\u{2028}', '\u{2029}'])
-                    && text.value.encode_utf16().count()
-                        == (text.value_span.end - text.value_span.start) as usize
-            })
+            && self.imported(&root.span, &root.import_span)
+    }
+
+    fn valid_contents(&self) -> bool {
+        let p = &self.page;
+        let root = &p.root;
+        if !self.valid_page(p) || p.parameter.is_some() || root.reference.is_some() {
+            return false;
+        }
+        if let Some(target) = p.destination.as_deref() {
+            return self.valid_navigation(target);
+        }
+        if root.button.is_some() || root.texts.is_empty() {
+            return false;
+        }
+        let mut end = root.tag_span.end;
+        for text in &root.texts {
+            if text.span.start < end
+                || !inside(&root.span, &text.span)
+                || !inside(&text.span, &text.tag_span)
+                || !self.imported(&text.span, &text.import_span)
+                || text.tag_span.end > text.value_span.start
+                || !literal(&text.span, &text.value_span, &text.value)
+            {
+                return false;
+            }
+            end = text.span.end;
+        }
+        true
+    }
+}
+
+fn literal(tag: &SourceSpan, value_span: &SourceSpan, value: &str) -> bool {
+    inside(tag, value_span)
+        && !value.trim().is_empty()
+        && !value.contains(['&', '\r', '\n', '\u{2028}', '\u{2029}'])
+        && value.encode_utf16().count() == (value_span.end - value_span.start) as usize
+}
+
+impl Page {
+    fn parts(self) -> (String, PageSite, Content) {
+        let Self {
+            declaration,
+            span,
+            setup_span,
+            render_span,
+            path,
+            path_span,
+            root,
+            parameter,
+            ..
+        } = self;
+        let site = PageSite {
+            declaration,
+            span,
+            setup_span,
+            render_span,
+            path_span,
+            parameter,
+        };
+        (path, site, root)
+    }
+
+    fn document(self) -> Document {
+        let (address, page, body) = self.parts();
+        Document {
+            address,
+            page,
+            body,
+        }
+    }
+
+    fn screen(self) -> Screen {
+        let (route, page, content) = self.parts();
+        Screen {
+            route,
+            page,
+            content,
+        }
     }
 }
 
 pub fn compile(source: &[u8]) -> Result<Plan, Failure> {
-    let input: Input =
+    let mut input: Input =
         serde_json::from_slice(source).map_err(|_| Failure::tool("客户端前端数据无效"))?;
     let files = &input.sources;
-    if !(1..=2).contains(&files.len())
-        || files.windows(2).any(|pair| pair[0].file == pair[1].file)
-        || !files
-            .iter()
-            .all(|s| local(&s.file) && s.file.ends_with(".tsx") && valid_digest(&s.sha256))
+    if !(1..=3).contains(&files.len())
+        || files.windows(2).any(|pair| {
+            pair[0]
+                .file
+                .encode_utf16()
+                .cmp(pair[1].file.encode_utf16())
+                .is_ge()
+        })
+        || !files.iter().all(|s| {
+            local(&s.file)
+                && s.file.ends_with(".tsx")
+                && valid_digest(&s.sha256)
+                && (s.file == input.entry.file
+                    || s.file == input.page.span.file
+                    || input
+                        .page
+                        .destination
+                        .as_ref()
+                        .is_some_and(|d| d.span.file == s.file))
+        })
         || !input.valid_sdk()
         || !input.valid_entry()
-        || !input.valid_page()
+        || !input.valid_contents()
     {
         return Err(Failure::tool("客户端入口、目标或源码位置不匹配"));
     }
@@ -167,40 +246,19 @@ pub fn compile(source: &[u8]) -> Result<Plan, Failure> {
         theme: input.theme,
         initial_route: input.initial_route,
     };
-    let Page {
-        declaration,
-        span,
-        setup_span,
-        render_span,
-        path,
-        path_span,
-        root,
-    } = input.page;
-    let page = PageSite {
-        declaration,
-        span,
-        setup_span,
-        render_span,
-        path_span,
-    };
+    let target = input.page.destination.take();
     let mut plan = match input.target {
         Target::Web => Plan::WebDocument {
             build_id: String::new(),
             origin,
-            document: Document {
-                address: path,
-                page,
-                body: root,
-            },
+            document: input.page.document(),
+            destination: target.map(|p| Box::new(p.document())),
         },
         Target::App => Plan::AppNavigation {
             build_id: String::new(),
             origin,
-            root: Screen {
-                route: path,
-                page,
-                content: root,
-            },
+            root: input.page.screen(),
+            push_target: target.map(|p| Box::new(p.screen())),
         },
     };
     plan.seal().map_err(Failure::tool)?;

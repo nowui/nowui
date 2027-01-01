@@ -54,7 +54,7 @@ async function readInput(tsconfig: string, file: string) {
     const checked = await checkClient(api, "cli", project, root, entry, files)
     if (checked.client) {
       try {
-        const input = lowerClient(checked.client, files)
+        const input = await lowerClient(project, checked.client, files)
         const changed = await checked.verify()
         if (changed) return await report("source", [changed], root, project.program)
         return input

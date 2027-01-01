@@ -80,18 +80,18 @@ async function sdkAbi(project: Project, entry: ts.SourceFile, sdk: string, file:
   const directory = file.slice(0, -declaration.length)
   const names = (await program.getSourceFileNames()).filter(name => name.startsWith(directory)).sort()
   const hash = createHash("sha256")
-  const loaded = new Set<string>()
+  const loaded = new Map<string, ts.SourceFile>()
   for (const name of names) {
     const source = await program.getSourceFile(name)
     check(source?.isDeclarationFile, entry, "SDK 必须提供类型声明")
     const path = name.slice(directory.length)
     check(!loaded.has(path), entry, "SDK 声明路径重复")
-    loaded.add(path)
+    loaded.set(path, source)
     hash.update(JSON.stringify([sdk + "/" + path, source.text]))
   }
   check(declaration !== jsxDeclaration && loaded.has(declaration) && loaded.has(jsxDeclaration), entry,
     "本端 SDK 及 JSX 类型入口须实际加载")
-  return hash.digest("hex")
+  return { abi: hash.digest("hex"), loaded }
 }
 
 async function validate(api: API, revision: string, project: Project, root: string, entry: string,
@@ -137,6 +137,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
   let jsxDeclaration: string | undefined
   let apiImport: ts.StringLiteral | undefined
   let sdkFile: string | undefined
+  const sdkLinks = new Map<string, string>()
   for (const { source } of files.values()) {
     const owner = workspace.owner(source)
     const area = relative(owner.directory, source.fileName).split(sep)[0]
@@ -166,6 +167,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
           (!sdkFile || sdkFile === file), at, "须从直接依赖的同一份本端 SDK 导入，shared 不能依赖端控件")
         references.push({ consumerId: owner.identity.id, span: location(at), reexport: ts.isExportDeclaration(statement) })
         declaration = resolved.packageId.subModuleName
+        if (resolved.originalPath) sdkLinks.set(resolved.originalPath, file)
         sdkFile = file
         continue
       }
@@ -194,6 +196,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     check(jsx?.isExternalLibraryImport && jsx.packageId?.name === sdk &&
       jsx.packageId.version === sdkVersion && dirname(jsx.resolvedFileName) === dirname(sdkFile) &&
       (!jsxDeclaration || jsxDeclaration === jsx.packageId.subModuleName), source, "JSX 类型必须来自同一份本端 SDK 的公开入口")
+    if (jsx.originalPath) sdkLinks.set(jsx.originalPath, jsx.resolvedFileName)
     jsxDeclaration = jsx.packageId.subModuleName
     jsxFiles.push(file)
   }
@@ -214,9 +217,9 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const messages = await checkLocalization(project, root, target, translations, edits)
   const { color, ...entryFacts } = await checkRoot(project, main, sdkFile, pages)
   checkCycles(graph)
-  const abi = await sdkAbi(project, main, sdk, sdkFile, declaration, jsxDeclaration)
+  const { abi, loaded } = await sdkAbi(project, main, sdk, sdkFile, declaration, jsxDeclaration)
   const { checkClientSdk } = await import("./client-sdk.js")
-  const checkedSdk = await checkClientSdk(target, (await program.getSourceFile(sdkFile))!, entryFacts.entry, color)
+  const checkedSdk = await checkClientSdk(target, loaded.get(declaration)!, loaded, sdkLinks, entryFacts.entry, color)
   // 联编与普通引用共用一次符号分析，客户端不得借其他工程的安装补齐来源。
   const requestCalls = new Map<ts.CallExpression, SourceSpan>()
   const installation: ClientInstallation | undefined = apiImport
