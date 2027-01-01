@@ -350,6 +350,9 @@ impl Api {
                 Action::CollectionQuery(q) => {
                     blocked.contains(&q.key.field.model) || blocked.contains(&q.version.field.model)
                 }
+                Action::CollectionSave(s) => {
+                    blocked.contains(&s.key.field.model) || blocked.contains(&s.version.field.model)
+                }
                 Action::BoundedQuery(q) => blocked.contains(&q.model),
                 Action::AggregateQuery(q) => blocked.contains(&q.model),
                 Action::TotalQuery(q) => blocked.contains(&q.model),

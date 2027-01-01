@@ -195,6 +195,17 @@ impl Api {
                     let batch = self.delete(command, grant, rows)?;
                     return self.write(batch, &admission, trace).await;
                 }
+                Action::CollectionSave(spec) => {
+                    let result = match self.prepare_collection(spec, grant, rows[0], trace) {
+                        Ok(batch) => self.write(batch, &admission, trace).await,
+                        Err(error) => Err(error),
+                    };
+                    if let Err(Error::Declared(code)) = &result {
+                        admission.check(trace)?;
+                        trace.declared_error = Some(code.clone());
+                    }
+                    return result;
+                }
                 Action::Create(command) => {
                     let batch = create::prepare(&self.plan, command, grant, rows, trace)?;
                     return self.write(batch, &admission, trace).await;

@@ -612,8 +612,13 @@ pub fn validate(plan: &ApiPlan, collection: Option<&super::CollectionVersion>) -
             return Err(Error::Plan);
         }
         match &op.action {
-            Action::CollectionQuery(_) => {
-                let query = plan.collection_relation(op).map_err(|_| Error::Plan)?;
+            Action::CollectionQuery(_) | Action::CollectionSave(_) => {
+                let query = if matches!(op.action, Action::CollectionSave(_)) {
+                    plan.collection_save_relation(op)
+                } else {
+                    plan.collection_relation(op)
+                }
+                .map_err(|_| Error::Plan)?;
                 let protected = collection.ok_or(Error::Plan)?.relation(plan)?;
                 // 字段永久身份已在整个计划中核过唯一性，须命中同一实际关系。
                 if query.foreign.id != protected.foreign.id {
@@ -735,6 +740,9 @@ pub fn validate(plan: &ApiPlan, collection: Option<&super::CollectionVersion>) -
             Action::Command(c) => validate_update(plan, op, c)?,
             Action::VariantCommand(v) => validate_variant(plan, op, v)?,
         }
+    }
+    if plan.collection_capacity_conflict().is_some() {
+        return Err(Error::Plan);
     }
     Ok(())
 }
