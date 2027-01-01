@@ -4,7 +4,8 @@ use crate::native::{self, Capabilities, Host, Installation, MAX, Target};
 use std::{collections::BTreeMap, num::NonZeroU64, thread::ThreadId};
 
 #[repr(C)]
-struct Record {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Record {
     version: u32,
     size: u32,
     target: u32,
@@ -16,10 +17,11 @@ struct Record {
 }
 
 #[repr(C)]
-struct Label {
-    reference: u32,
-    offset: u32,
-    length: u32,
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Label {
+    pub(super) reference: u32,
+    pub(super) offset: u32,
+    pub(super) length: u32,
 }
 
 struct Texts {
@@ -27,7 +29,7 @@ struct Texts {
     pages: native::Admitted<'static>,
 }
 
-unsafe fn installed<T>(
+pub(super) unsafe fn installed<T>(
     record: *const Record,
     size: u32,
     check: impl FnOnce(&Installation<'_>) -> Result<T, Status>,

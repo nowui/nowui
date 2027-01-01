@@ -7,6 +7,17 @@
 
 int main(void) {
     const uint8_t bytes[] = {0, 0xf0, 0x9f, 0x8c, 0xbf};
+    NowuiState *state = NULL;
+    NowuiStateFrame frame = {0};
+    assert(nowui_state_open(&frame, sizeof(frame) - 1, NULL, 0, NULL, 0, &state) == NOWUI_SIZE_ERROR);
+    assert(nowui_state_open(&frame, sizeof(frame), NULL, 0, NULL, 0, &state) == NOWUI_VERSION_ERROR);
+    frame.installation.version = NOWUI_VERSION;
+    frame.installation.size = sizeof(frame.installation);
+    frame.installation.generation = 1;
+    frame.installation.target = NOWUI_MACOS;
+    assert(nowui_state_open(&frame, sizeof(frame), bytes, sizeof(bytes), NULL, 0, &state) == NOWUI_UNVERIFIED);
+    assert(!state);
+
     uint32_t anchor, focus;
     assert(nowui_selection(NOWUI_VERSION, bytes, 5, 3, 1, &anchor, &focus) == NOWUI_OK);
     assert(anchor == 5 && focus == 1);

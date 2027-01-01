@@ -38,6 +38,24 @@ fn initialized() -> Window {
 }
 
 #[test]
+fn only_the_latest_pending_frame_can_restore_a_baseline() {
+    let window = initialized();
+    let (old, ()) = window
+        .prepare(&frame(2), |p| assert_eq!(p.base, Some(1)))
+        .unwrap();
+    assert_eq!(window.affected(1), Err(Error::Resync));
+    let mut next = frame(3);
+    next.nodes[0].reads = Box::new([1]);
+    let (current, ()) = window
+        .prepare(&next, |p| assert!(p.base.is_none()))
+        .unwrap();
+    assert_eq!(window.confirm(old), Err(Error::Stale));
+    assert_eq!(window.affected(1), Err(Error::Resync));
+    window.confirm(current).unwrap();
+    assert_eq!(window.affected(1), Ok((3, vec![0])));
+}
+
+#[test]
 fn independent_properties_and_upward_measurement() {
     let w = initialized();
     let mut f = frame(2);

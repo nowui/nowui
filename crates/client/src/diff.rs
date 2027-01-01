@@ -83,6 +83,11 @@ struct State {
     revision: u64,
     nodes: Option<Box<[Node]>>,
 }
+pub(crate) struct Pending {
+    window: u64,
+    revision: u64,
+    nodes: Box<[Node]>,
+}
 pub struct Window {
     id: u64,
     state: RefCell<State>,
@@ -105,6 +110,19 @@ impl Window {
         frame: &'a Frame,
         install: impl FnOnce(Patch<'_>) -> bool,
     ) -> Result<&'a [u32], Error> {
+        let (pending, ok) = self.prepare(frame, install)?;
+        if !ok {
+            return Err(Error::Resync);
+        }
+        self.confirm(pending)?;
+        Ok(&frame.effects)
+    }
+
+    pub(crate) fn prepare<R>(
+        &self,
+        frame: &Frame,
+        send: impl FnOnce(Patch<'_>) -> R,
+    ) -> Result<(Pending, R), Error> {
         let mut state = self.state.try_borrow_mut().map_err(|_| Error::Busy)?;
         if self.id == 0
             || self.id != frame.window
@@ -124,11 +142,24 @@ impl Window {
             &[]
         };
         state.revision = frame.revision;
-        if !install(diff(base, previous, frame)) {
-            return Err(Error::Resync);
+        let result = send(diff(base, previous, frame));
+        Ok((
+            Pending {
+                window: self.id,
+                revision: frame.revision,
+                nodes: frame.nodes.clone(),
+            },
+            result,
+        ))
+    }
+    pub(crate) fn confirm(&self, pending: Pending) -> Result<(), Error> {
+        let mut state = self.state.try_borrow_mut().map_err(|_| Error::Busy)?;
+        if self.id != pending.window || state.revision != pending.revision || state.nodes.is_some()
+        {
+            return Err(Error::Stale);
         }
-        state.nodes = Some(frame.nodes.clone());
-        Ok(&frame.effects)
+        state.nodes = Some(pending.nodes);
+        Ok(())
     }
 
     /// 返回已确认修订及命中节点下标。未同步时不得把缺失的订阅解释为空。
