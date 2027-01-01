@@ -106,6 +106,9 @@ impl ApiPlan {
         {
             return Err((&op.span, "整组读取须由已选根操作直接执行"));
         }
+        if let Some(site) = invalid_sequence([&key.span, &version.span]) {
+            return Err((site, "同一父对象须依次声明父主键和集合版本"));
+        }
         for term in [parent_match, filter] {
             if !contains(&term.span, &term.field_span)
                 || !contains(&term.span, &term.input_span)

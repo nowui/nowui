@@ -229,6 +229,13 @@ impl CollectionSave {
     }
 
     fn check_sites<'a>(&'a self, op: &'a Operation) -> Result<(), Error<'a>> {
+        if let Some(site) = invalid_sequence([
+            &self.current_key.span,
+            &self.current_version.span,
+            &self.member.span,
+        ]) {
+            return Err((site, "同一原组行须依次声明主键、旧版本和成员键"));
+        }
         let lock = &self.lock;
         if let Some(site) = invalid_sequence([
             &op.span,
