@@ -72,6 +72,7 @@ export function currencyUpdates(bindings: readonly CurrencyBinding[], uses: read
     const amountWrite = writes.get(binding.amount.id)
     const currencyWrite = writes.get(currency.id)
     if (!amountWrite && !currencyWrite) continue
+    if (binding.amount.nullable) throw new Error("集合更新不支持写入可空金额或其绑定的币种")
     if (amountWrite) amountWrite.currencyRead = read
     if (currencyWrite) currencyWrite.currencyRead = read
     updates.push({ binding, ...(amountWrite && { amountWrite }), ...(currencyWrite && { currencyWrite }) })

@@ -42,7 +42,20 @@ export function constantCondition(raw: unknown, owner: Model, path: string) {
 function predicates(source: Record<string, unknown>, owner: Model, path: string) {
   const terms = list(source.conditions)
   if (!terms.length || terms.length > 64) throw new Error("筛选函数需要 1 至 64 项条件")
-  return terms.map((raw, i) => constantCondition(raw, owner, `${path}.conditions[${i}]`))
+  // 同一函数可跨文件调用，也可由两组 exists 分别调用。只在本次函数体内比较位置。
+  let previous: SourceSpan | undefined
+  return terms.map((raw, i) => {
+    const use = constantCondition(raw, owner, `${path}.conditions[${i}]`)
+    const { span, reference: column } = use
+    const bare = use.operator === "equal" && use.value === true
+    if (!column || column.file !== span.file || column.start !== span.start || column.start >= column.end ||
+      column.end > span.end || !bare && column.end === span.end ||
+      previous && (previous.file !== span.file || previous.end > span.start)) {
+      throw new Error("同一筛选函数的条件须按源码顺序定位，原列须位于每项开头且不能借用其他条件")
+    }
+    previous = span
+    return use
+  })
 }
 
 /** 普通分页的每次存在判断和分组读取都要求同一条可见子项满足一组条件。 */
@@ -167,15 +180,10 @@ export function totalQuery(action: Record<string, unknown>, owner: Model, declar
     throw new Error("总计的计数与合计须分别定位到响应属性，原列须位于合计内")
   }
   const filters = predicates(action, owner, "action")
-  let previous: SourceSpan | undefined
   for (const use of filters) {
-    const { span, reference: column } = use
-    if (!column || column.file !== span.file || column.start < span.start || column.end > span.end ||
-      previous && (previous.file !== span.file || previous.end > span.start) ||
-      overlaps(body, span) || overlaps(countSpan, span) || overlaps(sum.span, span)) {
-      throw new Error("总计的条件须按源码顺序定位到独立的筛选函数和原列")
+    if (overlaps(body, use.span) || overlaps(countSpan, use.span) || overlaps(sum.span, use.span)) {
+      throw new Error("总计的条件不能与操作或计数、合计声明重叠")
     }
-    previous = span
     use.permission = "filter"
   }
   const total = {
@@ -204,6 +212,9 @@ export function aggregateConsumers(group: Summary, use: ApiUse) {
 
 /** 条件只声明一次，分别参与父页入选、页内汇总和预览。按实际投影保留顺序与别名。 */
 export function grouped(action: Record<string, unknown>, parent: Model, child: Model, declaration: SourceSpan) {
+  const preview = record(action.preview)
+  const limit = count(preview.limit)
+  if (limit < 1 || limit > 100) throw new Error("每组预览上限须在 1 至 100 内")
   const uses: ApiUse[] = []
   function direct(raw: unknown, owner: Model, path: string, role: ApiUse["role"],
     stages: NonNullable<ApiUse["stages"]>) {
@@ -246,7 +257,6 @@ export function grouped(action: Record<string, unknown>, parent: Model, child: M
   }
 
   const aggregate = record(action.aggregate)
-  const preview = record(action.preview)
   const groupKey = direct(aggregate.key, child, "action.aggregate.key", "aggregate", ["groupTotals"])
   const sum = direct(aggregate.sum, child, "action.aggregate.sum", "aggregate", ["groupTotals"])
   if (sum.field.kind !== "integer" || sum.field.nullable) throw new Error("组内预览的合计只支持非空普通整数")
@@ -262,7 +272,7 @@ export function grouped(action: Record<string, unknown>, parent: Model, child: M
     child: child.origin, missingError: declaredError(action.missingError),
     aggregate: { countName: text(aggregate.countName), sumName: sum.output, span: location(aggregate.span) },
     preview: {
-      limit: count(preview.limit), itemsName: text(preview.itemsName),
+      limit, itemsName: text(preview.itemsName),
       hasMoreName: text(preview.hasMoreName), span: location(preview.span),
     },
     sites: {
