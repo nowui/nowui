@@ -16,6 +16,15 @@ pub fn check_packages(assembly: &Assembly, ids: &mut HashSet<String>) -> Result<
             "操作集合的选用或成员位置与声明范围、原文件或顺序不符",
         ));
     }
+    for group in assembly
+        .groups
+        .iter()
+        .filter(|group| group.selected_at.is_some())
+    {
+        assembly
+            .check_group_source(group)
+            .map_err(|(span, reason)| error(span, reason))?;
+    }
     model::register(ids, &assembly.application.id, &assembly.application.span)?;
     let mut names = HashSet::new();
     for package in std::iter::once(&assembly.project).chain(&assembly.modules) {

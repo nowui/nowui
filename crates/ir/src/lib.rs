@@ -8,6 +8,7 @@ mod bounded;
 mod collection;
 mod collection_save;
 mod digest;
+mod group_source;
 mod grouped;
 mod protection;
 mod relation;

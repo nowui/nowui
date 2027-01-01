@@ -1,6 +1,6 @@
 //! 从同一份正式计划裁取候选。批准范围由构建侧提供，不能作为运行时授权。
 use crate::{Diagnostic, Failure, diagnostic::error, digest, model::has_current_system_fields};
-use nowui_ir::{Action, ApiPlan, Operation, OperationGroup, Package, SourceSpan, uuid_v4};
+use nowui_ir::{Action, ApiPlan, Operation, Package, SourceSpan, uuid_v4};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -86,81 +86,6 @@ pub struct Candidate<'a> {
     pub(crate) operations: Vec<Contract<'a>>,
 }
 
-// 先按永久身份、选用成员、实际公开导入确认根操作。目录只核对声明的目标端。
-fn group_module<'a>(
-    plan: &'a ApiPlan,
-    group: &OperationGroup,
-) -> Result<&'a Package, &'static str> {
-    let assembly = &plan.assembly;
-    let module = assembly
-        .modules
-        .iter()
-        .find(|m| m.id == group.module_id)
-        .ok_or("没有操作所属模块")?;
-    let mut found = false;
-    for site in &assembly.imports {
-        if site.consumer_id != assembly.project.id
-            || site.span.file != assembly.application.span.file
-            || site.target != group.span.file
-        {
-            continue;
-        }
-        // 计划未逐名记录导入绑定。同一文件通过不同角色导入时不能挑一条有利记录。
-        if site.reexport
-            || site.provider_id != module.id
-            || !crate::diagnostic::imported(site, module)
-            || site.span.end > assembly.application.span.start
-            || !site
-                .specifier
-                .strip_prefix(&module.name)
-                .is_some_and(|path| path == "/api" || path.starts_with("/api/"))
-        {
-            return Err("操作集合须由应用从同一模块的有效公开 API 入口导入");
-        }
-        found = true;
-    }
-    if !found {
-        return Err("需要应用从所属模块的公开 API 入口直接导入操作集合");
-    }
-    Ok(module)
-}
-
-// 应用能访问某个文件，不代表当前集合引用了其中的操作。只沿本模块的实际导入和重导出追踪。
-fn group_files<'a>(
-    plan: &'a ApiPlan,
-    module: &Package,
-    group: &'a OperationGroup,
-) -> HashSet<&'a str> {
-    let mut exports = HashMap::new();
-    let mut pending = Vec::new();
-    for site in &plan.assembly.imports {
-        if site.consumer_id != module.id
-            || site.provider_id != module.id
-            || !crate::diagnostic::imported(site, module)
-        {
-            continue;
-        }
-        // 首跳须引入集合使用的本地绑定。后续普通依赖不能证明该成员被导出。
-        if site.reexport {
-            exports
-                .entry(site.span.file.as_str())
-                .or_insert_with(Vec::new)
-                .push(site.target.as_str());
-        } else if site.span.file == group.span.file && site.span.end <= group.span.start {
-            pending.push(site.target.as_str());
-        }
-    }
-    let mut files = HashSet::from([group.span.file.as_str()]);
-    while let Some(file) = pending.pop() {
-        if files.insert(file)
-            && let Some(targets) = exports.remove(file)
-        {
-            pending.extend(targets);
-        }
-    }
-    files
-}
-
 fn module_root(module: &Package) -> Result<&str, &'static str> {
     module
         .manifest
@@ -182,7 +107,14 @@ fn declared_target(root: &str, span: &SourceSpan) -> Option<Target> {
 fn check_target(plan: &ApiPlan, op: &Operation, target: &Target) -> Result<(), String> {
     let group =
         crate::assembly::selected_group(&plan.assembly, op).ok_or("操作未由提供方应用选用")?;
-    if declared_target(module_root(group_module(plan, group)?)?, &op.span) != Some(*target) {
+    // 文件来源已逐组检查，逐项只核根身份与目标端。
+    let module = plan
+        .assembly
+        .modules
+        .iter()
+        .find(|m| m.id == group.module_id)
+        .ok_or("没有操作所属模块")?;
+    if declared_target(module_root(module)?, &op.span) != Some(*target) {
         return Err("操作的声明目标与批准目标不符".into());
     }
     Ok(())
@@ -220,6 +152,7 @@ fn check_scope_groups(
     plan: &ApiPlan,
     scope: &Scope,
     approved: &HashMap<&str, &Selection>,
+    require_complete: bool,
 ) -> Result<(), Box<Diagnostic>> {
     let assembly = &plan.assembly;
     let app = &assembly.application.span;
@@ -237,19 +170,20 @@ fn check_scope_groups(
         {
             continue;
         }
-        let module = group_module(plan, group).map_err(|message| error(site, message))?;
+        let module = assembly
+            .check_group_source(group)
+            .map_err(|(span, reason)| error(span, reason))?;
+        if !require_complete {
+            continue;
+        }
         let root = module_root(module).map_err(|message| error(site, message))?;
         if !files.contains(group.span.file.as_str()) || !group.span.file.starts_with(root) {
             return Err(error(site, "无法核实选用集合的模块来源"));
         }
-        let sources = group_files(plan, module, group);
         for member in &group.members {
             let declaration = &member.declaration;
             let target = declared_target(root, declaration)
-                .filter(|_| {
-                    files.contains(declaration.file.as_str())
-                        && sources.contains(declaration.file.as_str())
-                })
+                .filter(|_| files.contains(declaration.file.as_str()))
                 .ok_or_else(|| error(&member.span, "无法由所属模块的真实声明核实操作目标"))?;
             let selected = approved.contains_key(member.id.as_str());
             if selected != (target == scope.target) && (selected || missing.is_none()) {
@@ -271,7 +205,7 @@ fn check_scope_groups(
             found += usize::from(selected);
         }
     }
-    if found != approved.len() {
+    if require_complete && found != approved.len() {
         return Err(error(app, "批准范围含未选用或不存在的操作"));
     }
     if let Some(problem) = missing {
@@ -283,13 +217,17 @@ fn check_scope_groups(
 /// 同一份已重读计划和批准范围必须同时满足集合与逐项合同。发布资格由宿主另核。
 pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>, Failure> {
     let selections = selections(plan, scope)?;
-    check_scope_groups(plan, scope, &selections).map_err(|d| Failure::invalid_plan(plan, *d))?;
+    check_scope_groups(plan, scope, &selections, true)
+        .map_err(|d| Failure::invalid_plan(plan, *d))?;
     project_members(plan, scope, selections)
 }
 
 /// 仅用于离线试编与差异核对，允许单独检查集合中的部分操作。
 pub fn project_offline<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>, Failure> {
-    project_members(plan, scope, selections(plan, scope)?)
+    let selections = selections(plan, scope)?;
+    check_scope_groups(plan, scope, &selections, false)
+        .map_err(|d| Failure::invalid_plan(plan, *d))?;
+    project_members(plan, scope, selections)
 }
 
 fn selections<'a>(
