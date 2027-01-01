@@ -126,6 +126,53 @@ async fn lookup_row(
     Ok(row)
 }
 
+async fn verify_installation(
+    api: &Api,
+    op: &nowui_ir::Operation,
+    history: &History,
+    owner: &Database,
+    expected: &str,
+) -> Result<()> {
+    if expected.len() != 64
+        || !expected
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(Error::Protection);
+    }
+    let mut trace = Trace::start(&api.plan.build_id, &op.id);
+    let admission = api.authorize(op, &mut trace).await?;
+    if api.target.observed()? != history.target_digest {
+        return Err(Error::Protection);
+    }
+    let mut client = owner.owner(&api.target).await?;
+    let tx = client.build_transaction().read_only(true).start().await?;
+    api.target
+        .verify_owner_target(tx.client(), owner.user(), false)
+        .await?;
+    tx.batch_execute(
+        "LOCK TABLE __nowui_build, __nowui_receipt_origin, __nowui_receipts IN ACCESS SHARE MODE",
+    )
+    .await?;
+    if api.receipt_installation(&tx).await? != expected {
+        return Err(Error::Protection);
+    }
+
+    api.check_receipt_storage(&tx, history.epoch).await?;
+    let current: bool = tx.query_one(
+            "SELECT (SELECT count(*)=1 AND bool_and(build_id=$1 AND target=$2) FROM ONLY __nowui_build)
+             AND (SELECT count(*)=1 AND bool_and(epoch=$3 AND relation='__nowui_receipts'::regclass
+                    AND storage=pg_relation_filenode(relation)) FROM ONLY __nowui_receipt_origin)",
+            &[&api.plan.build_id, &history.target_digest, &history.epoch],
+        ).await?.try_get(0)?;
+    tx.commit().await?;
+    if !current {
+        return Err(Error::Protection);
+    }
+    admission.confirm(&mut trace).await?;
+    Ok(())
+}
+
 impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
     pub fn bind(
         plan: &'a mut ApiPlan,
@@ -157,6 +204,19 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
             return Err(Error::Protection);
         }
         Ok(())
+    }
+
+    /// 仅供独立安装宿主在发布前核对原安装、审计列和函数原文。
+    /// 执行宿主不能持有所有者身份，历史连续与当前核对资格仍须独立批准。
+    pub async fn check_installation(&self, owner: &Database, expected: &str) -> Result<()> {
+        verify_installation(
+            &self.host.api,
+            self.host.bound.op,
+            &self.history,
+            owner,
+            expected,
+        )
+        .await
     }
 
     pub async fn execute(
@@ -473,7 +533,7 @@ impl Attempt {
         let action = if self.binding["kind"] == "create" {
             "acceptCreate"
         } else {
-            "accept"
+            "acceptAudit"
         };
         match self
             .persist(client, action, None, &self.binding)
@@ -496,8 +556,8 @@ impl Attempt {
         }
         Ok(())
     }
-    pub(super) async fn commit(&self, tx: &Transaction<'_>) -> Result<()> {
-        self.finish(tx, "commit", &Value::Null).await
+    pub(super) async fn commit_update(&self, tx: &Transaction<'_>, audit: &Value) -> Result<()> {
+        self.finish(tx, "commitAudit", audit).await
     }
     async fn finish(&self, tx: &Transaction<'_>, action: &str, body: &Value) -> Result<()> {
         let result: Value = tx

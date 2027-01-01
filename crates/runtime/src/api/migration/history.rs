@@ -90,17 +90,20 @@ impl Api {
         }
         let root = ReceiptHistory::root(&self.plan)?.ok_or(Error::Plan)?;
         let creation = history.parent_key_id.is_some();
-        if creation {
-            let epoch = uuid::Uuid::parse_str(&history.epoch).map_err(|_| Error::Protection)?;
-            self.check_creation_storage(tx, epoch).await?;
-        }
+        let epoch = uuid::Uuid::parse_str(&history.epoch).map_err(|_| Error::Protection)?;
+        self.check_receipt_storage(tx, epoch).await?;
         let valid: bool = tx.query_one(
             "SELECT (SELECT count(*)=1 AND bool_and(epoch::text=$1
                 AND relation='__nowui_receipts'::regclass AND storage=pg_relation_filenode(relation))
                 FROM ONLY __nowui_receipt_origin)
               AND (SELECT count(*)=$2 AND count(*) FILTER(WHERE state IN ('committed','terminated')
                      AND original[2]::text=$3 AND original[5]::text=$4
-                     AND CASE WHEN $5 THEN binding->>'kind'='create' ELSE NOT binding ? 'kind' END)=$2
+                     AND CASE WHEN $5 THEN binding->>'kind'='create' ELSE NOT binding ? 'kind' END
+                     AND CASE WHEN NOT $5 AND state='committed' THEN
+                        attempt IS NOT NULL AND audit_trace IS NOT NULL AND audit_revision IS NOT NULL
+                        AND cardinality(audit_paths) BETWEEN 1 AND 100
+                        AND cardinality(audit_paths)=jsonb_array_length(binding->'rows')
+                     ELSE audit_trace IS NULL AND audit_revision IS NULL AND audit_paths IS NULL END)=$2
                    FROM ONLY __nowui_receipts)
               AND NOT EXISTS (SELECT FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())
                   AND relation IN ('__nowui_receipts'::regclass,'__nowui_receipt_origin'::regclass,'__nowui_build'::regclass)
