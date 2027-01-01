@@ -532,9 +532,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nowui-calendar"
+version = "0.0.1"
+dependencies = [
+ "time",
+]
+
+[[package]]
 name = "nowui-client"
 version = "0.0.1"
 dependencies = [
+ "nowui-calendar",
  "serde",
  "serde_json",
  "sha2",
@@ -589,6 +597,7 @@ dependencies = [
  "jiff",
  "jiff-tzdb",
  "lru",
+ "nowui-calendar",
  "nowui-ir",
  "openssl",
  "postgres-protocol",
