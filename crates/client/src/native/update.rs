@@ -362,6 +362,36 @@ impl State {
         signal: Signal,
         authority: &impl Authority,
     ) -> Result<Self, Error> {
+        let phase = self.health_phase(launch, signal)?;
+        authority.check(self, Check::Observed(launch, signal))?;
+        let mut next = self.advance()?;
+        if phase == Phase::Healthy {
+            self.verify(
+                authority,
+                launch.release,
+                launch.generation,
+                Some(Check::Ready(launch)),
+            )?;
+        }
+        next.record.phase = phase;
+        Ok(next)
+    }
+
+    // 只比较已由受信宿主调用 health 得到的原件。不得经此入口生成或批准新记录。
+    #[cfg(target_os = "macos")]
+    pub(crate) fn matches_health(
+        &self,
+        launch: Launch,
+        signal: Signal,
+        encoded: &[u8],
+    ) -> Result<bool, Error> {
+        let phase = self.health_phase(launch, signal)?;
+        let mut expected = self.advance()?;
+        expected.record.phase = phase;
+        Ok(expected.encode()? == encoded)
+    }
+
+    fn health_phase(&self, launch: Launch, signal: Signal) -> Result<Phase, Error> {
         if self.active() != Some(launch) {
             return Err(Error::Stale);
         }
@@ -370,21 +400,10 @@ impl State {
             Phase::Restarting(expected) if expected == signal => Phase::Restarting,
             _ => return Err(Error::Phase),
         };
-        authority.check(self, Check::Observed(launch, signal))?;
-        let mut next = self.advance()?;
-        next.record.phase = match signal {
+        Ok(match signal {
             Signal::RootMounted => waiting(Signal::FirstFrame),
             Signal::FirstFrame => waiting(Signal::AfterFrame),
-            Signal::AfterFrame => {
-                self.verify(
-                    authority,
-                    launch.release,
-                    launch.generation,
-                    Some(Check::Ready(launch)),
-                )?;
-                Phase::Healthy
-            }
-        };
-        Ok(next)
+            Signal::AfterFrame => Phase::Healthy,
+        })
     }
 }

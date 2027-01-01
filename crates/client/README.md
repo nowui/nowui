@@ -64,6 +64,8 @@
 
 展示结束或资格失效时立即调用 `endState`。重新取得资格后用新展示挂载。宿主仍须单独观察实际首帧和后续主循环，才能报告启动健康。
 
+启动探测由宿主内部在首次挂载前调用 `observeLaunch`，用 [LaunchBinding](../../hosts/apple/Sources/NowUIMacHost/LaunchObservation.swift) 固定本次安装、窗口和展示。以已确认的上一份记录和修订调用 `FirstFrame.take`，依次取 `.mounted`、`.drawn`、`.afterFrame`。每张票只能消费一次。受信宿主按票调用 `State::health`，再让后台写入方用票的 `persist` 核对新记录并替换原件。写入期间须持续核实原窗口、挂载和资格。确认落盘后才能采用该步结果，确认不明时先重读。
+
 调用 `show()` 才展示窗口。编辑未保存时，请用 `requestClose()` 发起关闭。可见窗口会在本窗显示系统提示，只有明确放弃才丢弃编辑。隐藏窗口将决定交给宿主。每次编辑都会撤销旧决定，其他窗口的选择也不能关闭本窗。
 
 ## 故障与回收

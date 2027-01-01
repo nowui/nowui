@@ -38,7 +38,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private let imageReaders = NSHashTable<ImageReader>.weakObjects()
     private var drawingImage: ImageReader?
     private var state: StatePage?
-    private var launchInstallation: TextInstallation?
+    private var launchBinding: LaunchBinding?
     private weak var launchWindow: NSWindow?
     var firstFrame: FirstFrame? { mounting || closed ? nil : state?.firstFrame }
     private var cancelled = false
@@ -81,12 +81,14 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     /// 仅在初次安装前由受信宿主选定。失败或结束后不得把同窗再用作另一轮启动。
-    func observeLaunch(_ expected: TextInstallation) throws {
-        guard !closed, !mounting, !cancelled, !dirty, state == nil, launchInstallation == nil,
+    func observeLaunch(_ expected: LaunchBinding) throws {
+        guard !closed, !mounting, !cancelled, !dirty, state == nil, launchBinding == nil,
+              expected.namespace.count == 32, expected.serial != 0, expected.display != 0,
+              expected.window == channel.target.window, expected.windowGeneration == channel.target.generation,
               let window = controller.window, let editor, editor.window === window,
               window.contentView === editor else { throw TextFailure.unavailable }
         launchWindow = window
-        launchInstallation = expected
+        launchBinding = expected
     }
 
     /// 由应用显式展示本窗，构造和挂载页面不会改变桌面焦点。
@@ -139,7 +141,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private func mountStatic<Root: NSView>(
         _ make: (TextInstallation, @MainActor () -> TextInstallation?, ControlLifetime) throws -> Root
     ) throws -> Root {
-        guard launchInstallation == nil, !mounting, !closed, !dirty, state == nil, let lifetime,
+        guard launchBinding == nil, !mounting, !closed, !dirty, state == nil, let lifetime,
               let window = controller.window, editor?.hasMarkedText() != true else { throw TextFailure.unavailable }
         mounting = true
         defer { mounting = false }
@@ -188,7 +190,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
               editor?.hasMarkedText() != true else { throw TextFailure.unavailable }
         mounting = true
         defer { mounting = false }
-        if launchInstallation != nil {
+        if launchBinding != nil {
             let original = launchWindow
             launchWindow = nil
             guard original === window, let editor, window.contentView === editor,
@@ -196,7 +198,11 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         }
         cancelled = false
         guard let approved = installation(), !cancelled, !closed else { throw TextFailure.unavailable }
-        if let launchInstallation, launchInstallation != approved { throw TextFailure.unavailable }
+        if let launchBinding {
+            guard launchBinding.installation == approved, launchBinding.display == display else {
+                throw TextFailure.unavailable
+            }
+        }
         let candidate = try StatePage(window: window, lifetime: lifetime, display: display, gap: gap,
             manifest: manifest, page: page, approval: approved, report: report) { [weak self, weak window] in
             guard let self, !closed, let window, let revision = environment(), installation() == approved, !cancelled,
@@ -204,10 +210,10 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
                   editor?.hasMarkedText() != true else { return nil }
             return revision
         }
-        if launchInstallation != nil, window.contentView !== editor { throw TextFailure.unavailable }
+        if launchBinding != nil, window.contentView !== editor { throw TextFailure.unavailable }
         state = candidate
         do {
-            try candidate.render(observe: launchInstallation)
+            try candidate.render(observe: launchBinding)
             guard !closed, state === candidate else { throw TextFailure.unavailable }
         } catch {
             candidate.close()
