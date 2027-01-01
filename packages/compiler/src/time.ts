@@ -5,7 +5,7 @@ import { wrapped } from "./symbols.js"
 
 export interface TimeArgument {
   method: Binding
-  assertion: ts.AssertionExpression
+  assertion: ts.AssertionExpression | ts.NonNullExpression
   source: ts.Expression
   use?: ts.Identifier
   optionalReceiver?: ts.Expression
@@ -30,9 +30,10 @@ export function collectTimeArguments(calls: ReadonlyMap<ts.Expression, Binding>,
     const seen = new Set<ts.Expression>()
     while (!seen.has(value)) {
       seen.add(value)
-      let assertion: ts.AssertionExpression | undefined
+      let assertion: TimeArgument["assertion"] | undefined
       while (wrapped(value)) {
-        if (ts.isAssertionExpression(value)) assertion ??= value
+        // 接收方自身的可选链会判空，实参不能借用这一判断。
+        if (ts.isAssertionExpression(value) || (!optional && ts.isNonNullExpression(value))) assertion ??= value
         value = value.expression
       }
       if (assertion) {
