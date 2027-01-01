@@ -28,6 +28,7 @@ pub mod login_history;
 pub mod login_session;
 #[cfg(feature = "migration")]
 mod migration;
+pub mod notification;
 mod output;
 #[cfg(feature = "security-openssl")]
 pub mod password_login;
