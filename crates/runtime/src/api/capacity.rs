@@ -130,8 +130,10 @@ pub(super) fn admit(
     })
 }
 
+pub(super) const WORK_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
+
 pub(super) async fn read<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
-    tokio::time::timeout(std::time::Duration::from_secs(8), work)
+    tokio::time::timeout(WORK_LIMIT, work)
         .await
         .map_err(|_| Error::Busy)?
 }
@@ -152,8 +154,16 @@ impl Deadline {
     }
 
     pub async fn run<T>(work: impl AsyncFnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        Self::run_until(None, work).await
+    }
+
+    pub async fn run_until<T>(
+        stop: Option<tokio::time::Instant>,
+        work: impl AsyncFnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let end = tokio::time::Instant::now() + WORK_LIMIT;
         let mut deadline = Self {
-            end: tokio::time::Instant::now() + std::time::Duration::from_secs(8),
+            end: stop.map_or(end, |limit| limit.min(end)),
             dispatched: false,
         };
         match tokio::time::timeout_at(deadline.end, work(&mut deadline)).await {

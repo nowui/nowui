@@ -136,52 +136,67 @@ impl<A: Authority> Worker<A> {
             }
         }
         let request = Request::Renew(batch, lease_ms);
-        self.write_fenced(batch.iter().map(Ticket::size).sum(), request, async |tx| {
-            let ids: Vec<_> = batch.iter().map(|t| t.identity.id).collect();
-            let generations: Vec<_> = batch.iter().map(|t| t.generation).collect();
-            let through: Vec<_> = batch.iter().map(|t| t.through).collect();
-            let expires: Vec<_> = batch.iter().map(|t| t.expires).collect();
-            let locked = tx
-                .query(
-                    "SELECT id FROM __nowui_task WHERE id=ANY($1) AND holder=$2
-                     AND source_revision=$3 AND mapping_revision=$4 AND shard=$5 ORDER BY id FOR UPDATE",
-                    &[&ids,&first.holder,&lane.source_revision,&lane.mapping_revision,&lane.shard],
-                )
-                .await?;
-            if locked.len() != batch.len() {
-                return Err(Error::Conflict);
-            }
-            self.authorize(request)?;
-            let updated = tx
-                .query(
-                    include_str!("renew.sql"),
-                    &[
-                        &ids,
-                        &generations,
-                        &through,
-                        &expires,
-                        &first.holder,
-                        &lane.source_revision,
-                        &lane.mapping_revision,
-                        &lane.shard,
-                        &ms,
-                    ],
-                )
-                .await?;
-            if updated.len() != batch.len() {
-                return Err(Error::Conflict);
-            }
-            let mut renewed = batch.to_vec();
-            for row in updated {
-                let pos: i64 = row.try_get(0)?;
-                let t = renewed.get_mut((pos - 1) as usize).ok_or(Error::Database)?;
-                if t.allow_reject != row.try_get::<_,bool>(2)? || t.items != row.try_get::<_,Vec<Uuid>>(3)? {
+        let bytes = batch.iter().map(Ticket::size).sum();
+        self.write_fenced(
+            bytes,
+            request,
+            async |tx| {
+                let ids: Vec<_> = batch.iter().map(|t| t.identity.id).collect();
+                let generations: Vec<_> = batch.iter().map(|t| t.generation).collect();
+                let through: Vec<_> = batch.iter().map(|t| t.through).collect();
+                let expires: Vec<_> = batch.iter().map(|t| t.expires).collect();
+                let locked = tx
+                    .query(
+                        "SELECT id FROM __nowui_task WHERE id=ANY($1) AND holder=$2
+                         AND source_revision=$3 AND mapping_revision=$4 AND shard=$5
+                         ORDER BY id FOR UPDATE",
+                        &[
+                            &ids,
+                            &first.holder,
+                            &lane.source_revision,
+                            &lane.mapping_revision,
+                            &lane.shard,
+                        ],
+                    )
+                    .await?;
+                if locked.len() != batch.len() {
                     return Err(Error::Conflict);
                 }
-                t.expires = row.try_get(1)?;
-            }
-            Ok(renewed)
-        }, |tickets| tickets.iter().map(|t|t.expires).min())
+                self.authorize(request)?;
+                let updated = tx
+                    .query(
+                        include_str!("renew.sql"),
+                        &[
+                            &ids,
+                            &generations,
+                            &through,
+                            &expires,
+                            &first.holder,
+                            &lane.source_revision,
+                            &lane.mapping_revision,
+                            &lane.shard,
+                            &ms,
+                        ],
+                    )
+                    .await?;
+                if updated.len() != batch.len() {
+                    return Err(Error::Conflict);
+                }
+                let mut renewed = batch.to_vec();
+                for row in updated {
+                    let pos: i64 = row.try_get(0)?;
+                    let t = renewed.get_mut((pos - 1) as usize).ok_or(Error::Database)?;
+                    if t.allow_reject != row.try_get::<_, bool>(2)?
+                        || t.items != row.try_get::<_, Vec<Uuid>>(3)?
+                    {
+                        return Err(Error::Conflict);
+                    }
+                    t.expires = row.try_get(1)?;
+                }
+                Ok(renewed)
+            },
+            |tickets| tickets.iter().map(|t| t.expires).min(),
+        )
         .await
     }
 

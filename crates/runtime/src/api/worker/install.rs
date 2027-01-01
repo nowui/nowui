@@ -39,6 +39,7 @@ impl<A: Authority> Worker<A> {
             target,
             scope,
             authority,
+            drain_until: OnceLock::new(),
             layout,
             installation,
         })

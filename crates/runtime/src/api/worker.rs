@@ -14,7 +14,11 @@ use super::{
     input::MAX_ITEMS,
 };
 use deadpool_postgres::Pool;
-use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, OnceLock},
+    time::SystemTime,
+};
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
@@ -76,6 +80,7 @@ pub struct Worker<A> {
     installation: String,
     authority: A,
     layout: Layout,
+    drain_until: OnceLock<tokio::time::Instant>,
 }
 
 pub(super) fn registration_size(tasks: &[Task]) -> Result<usize> {
@@ -117,7 +122,24 @@ pub(super) fn registration_size(tasks: &[Task]) -> Result<usize> {
 }
 
 impl<A: Authority> Worker<A> {
+    /// 立即停收、停领且不再续租。只允许在原租约和排空期限内写回已领的工作。
+    /// 宿主须停止分派，等在途调用结束后释放本实例。重复停止不能延长排空时间。
+    pub fn stop(&self) {
+        self.drain_until
+            .get_or_init(|| tokio::time::Instant::now() + capacity::WORK_LIMIT);
+    }
+
+    fn check_stop(&self, request: Request<'_>) -> Result<()> {
+        if let Some(end) = self.drain_until.get()
+            && (!matches!(request, Request::Commit(..)) || tokio::time::Instant::now() >= *end)
+        {
+            return Err(Error::Busy);
+        }
+        Ok(())
+    }
+
     pub(super) fn authorize(&self, request: Request<'_>) -> Result<()> {
+        self.check_stop(request)?;
         if matches!(
             request,
             Request::Define(_) | Request::Dispatch(_) | Request::ReadSchedule(_)
@@ -179,7 +201,7 @@ impl<A: Authority> Worker<A> {
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<T>,
         expires: impl FnOnce(&T) -> Option<SystemTime>,
     ) -> Result<T> {
-        Deadline::run(async |deadline| {
+        Deadline::run_until(self.drain_until.get().copied(), async |deadline| {
             let _reservation = capacity::admit(&capacity::process().background, bytes)?;
             self.authorize(request)?;
             let mut conn = Lease::acquire(&self.pool).await?;
@@ -196,6 +218,7 @@ impl<A: Authority> Worker<A> {
                 if self.target.changed() {
                     return Err(Error::Protection);
                 }
+                self.check_stop(request)?;
                 Ok(value)
             }
             .await;
