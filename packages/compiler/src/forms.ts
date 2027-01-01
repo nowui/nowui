@@ -1,22 +1,8 @@
 import * as ts from "typescript/ast"
 import { TypeFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { ApiError, check, location } from "./api/source.js"
-import type { Element } from "./components.js"
+import { onlyChild, type Element } from "./components.js"
 import type { ComponentSite, FormSite, SourceSpan } from "./facts.js"
-
-export function isControl(name: string) {
-  return name === "Form" || name === "FormItem" || name === "Input" || name === "Switch"
-}
-
-export function checkControlUse(node: ts.Node) {
-  let use = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : node
-  while (ts.isParenthesizedExpression(use.parent)) use = use.parent
-  const owner = use.parent
-  if (ts.isVariableDeclaration(owner) && ts.isIdentifier(owner.name) && owner.initializer === use &&
-    ts.isVariableDeclarationList(owner.parent) && owner.parent.flags & ts.NodeFlags.Const) return owner.name
-  check((ts.isJsxOpeningElement(owner) || ts.isJsxSelfClosingElement(owner) ||
-    ts.isJsxClosingElement(owner)) && owner.tagName === use, use, "请用 JSX 直接声明表单和编辑器")
-}
 
 type Field = FormSite["fields"][number]
 type Column = Omit<Field, "binding"> & { binding?: NonNullable<Field["binding"]> }
@@ -34,14 +20,6 @@ function attribute(element: Element, name: string) {
   }
   check(value, open.tagName, "缺少 " + name)
   return value
-}
-
-function onlyChild(element: Element) {
-  check(ts.isJsxElement(element), element, "需要一个直接子项")
-  const children = element.children.filter(child => !(ts.isJsxText(child) && !child.text.trim()) &&
-    !(ts.isJsxExpression(child) && !child.expression))
-  check(children.length === 1, children[1] ?? element, "只能声明一个直接子项")
-  return children[0]!
 }
 
 async function form(project: Project, element: Element, indirect: ReadonlyMap<Binding, ts.Node>) {

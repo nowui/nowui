@@ -1,12 +1,33 @@
 import * as ts from "typescript/ast"
 import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { check, fail, location, paths } from "./api/source.js"
-import { isControl } from "./forms.js"
 import type { ComponentProperty, ComponentSite, ComponentSpread, SourceSpan } from "./facts.js"
 
 export type Element = ts.JsxElement | ts.JsxSelfClosingElement
 type Mark = { overriddenBy?: SourceSpan, uncertain?: true }
 type Key = NonNullable<ComponentSite["key"]>
+
+export function isControl(name: string) {
+  return name === "Form" || name === "FormItem" || name === "Input" || name === "Switch" || name === "List"
+}
+
+export function checkControlUse(node: ts.Node) {
+  let use = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : node
+  while (ts.isParenthesizedExpression(use.parent)) use = use.parent
+  const owner = use.parent
+  if (ts.isVariableDeclaration(owner) && ts.isIdentifier(owner.name) && owner.initializer === use &&
+    ts.isVariableDeclarationList(owner.parent) && owner.parent.flags & ts.NodeFlags.Const) return owner.name
+  check((ts.isJsxOpeningElement(owner) || ts.isJsxSelfClosingElement(owner) ||
+    ts.isJsxClosingElement(owner)) && owner.tagName === use, use, "请用 JSX 直接声明此组件")
+}
+
+export function onlyChild(element: Element) {
+  check(ts.isJsxElement(element), element, "需要一个直接子项")
+  const children = element.children.filter(child => !(ts.isJsxText(child) && !child.text.trim()) &&
+    !(ts.isJsxExpression(child) && !child.expression))
+  check(children.length === 1, children[1] ?? element, "只能声明一个直接子项")
+  return children[0]!
+}
 
 function moduleSite(node: ts.Node) {
   for (let parent = node.parent; parent; parent = parent.parent) {
@@ -155,6 +176,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
   for (const file of files) visit(file)
   const components: ComponentSite[] = []
   const controls = new Map<Element, ComponentSite>()
+  const lists: Element[] = []
   const values = new Map<ComponentProperty | ComponentSpread, ts.Node>()
   for (const element of elements) {
     const open = ts.isJsxElement(element) ? element.openingElement : element
@@ -183,8 +205,9 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
       ...binding, ...properties(open, objects, display ? values : undefined), children }
     components.push(site)
     if (binding.origin.kind === "sdk" && isControl(binding.name)) {
-      controls.set(element, site)
+      if (binding.name === "List") lists.push(element)
+      else controls.set(element, site)
     }
   }
-  return { components, values, controls }
+  return { components, values, controls, lists }
 }
