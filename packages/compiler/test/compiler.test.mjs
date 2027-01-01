@@ -223,15 +223,15 @@ test("固定树按所选数组定位直接父项，跨层判重并拒绝改写�
   const source = `
     declare global { namespace JSX { interface ElementChildrenAttribute { children: unknown } } }
     type R = { k: string, a: R[], b: R[] }
-    declare function Tree(p: {items: R[], rowKey: string, childrenKey: string, children: (r: R) => unknown}): unknown
+    declare function Tree(p: {items: R[], rowKey: string, childrenKey: string, accessibilityLabel: string, children: (r: R) => unknown}): unknown
     const rows: R[] = [{ k: "X", a: [{ k: "Y", a: [], b: [] }], b: [{ k: "\\u0058", a: [], b: [] }] }]
     const visible = rows
-    const tree = <Tree items={visible} rowKey="k" childrenKey="a">{r => r.k}</Tree>
-    const duplicate = <Tree items={rows} rowKey="k" childrenKey="b">{r => r.k}</Tree>
+    const tree = <Tree items={visible} rowKey="k" childrenKey="a" accessibilityLabel="A">{r => r.k}</Tree>
+    const duplicate = <Tree items={rows} rowKey="k" childrenKey="b" accessibilityLabel="B">{r => r.k}</Tree>
     const mutable: R[] = [{ k: "Z", a: [], b: [] }]
     const branch = mutable[0]!.a
     branch.push(mutable[0]!)
-    const changed = <Tree items={mutable} rowKey="k" childrenKey="a">{r => r.k}</Tree>
+    const changed = <Tree items={mutable} rowKey="k" childrenKey="a" accessibilityLabel="C">{r => r.k}</Tree>
   `
   await using api = new API({ cwd: root, runExternalCode: false })
   const { snapshot, id } = await createProject(api, config, entry, createFileSystemLayer([[entry, source]]))

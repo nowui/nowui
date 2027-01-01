@@ -129,10 +129,10 @@ async function checkSize(project: Project, value: ts.Node) {
 
 type Values = ReadonlyMap<ComponentSite["attributes"][number], ts.Node>
 
-// Input 和已有草稿绑定的 FormItem 只核辅助名称，没有资源槽。
+// Input、FormItem 和 Tree 只核辅助名称，没有资源槽。
 const resourceSlots = new Map<string, string[]>([
   ["Icon", ["source"]], ["Image", ["source", "fallback"]], ["Button", ["icon"]],
-  ["Input", []], ["FormItem", []],
+  ["Input", []], ["FormItem", []], ["Tree", []],
 ])
 
 async function displayUses(project: Project, components: readonly ComponentSite[], values: Values) {
@@ -142,6 +142,9 @@ async function displayUses(project: Project, components: readonly ComponentSite[
     const slots = origin.kind === "sdk" && resourceSlots.get(name)
     if (!slots) continue
     const label = name === "FormItem" ? "label" : "accessibilityLabel"
+    if (name === "Tree" && !component.attributes.some(a => a.kind === "property" && a.name === label)) {
+      throw new ApiError(component.tagSpan, "Tree 须为整棵树声明 accessibilityLabel")
+    }
     for (const attr of component.attributes) {
       if (slots.length && attr.kind === "spread" && attr.dynamic) {
         await checkSpread(project, values.get(attr)!, slots, "无法核实动态展开中的资源来源")
