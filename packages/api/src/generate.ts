@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path"
 import type { CalendarKind } from "./calendar.js"
 import { calendarNames, candidate, isCalendarKind } from "./candidate.js"
 import type { Field, Input, Output } from "./client.js"
+import { description } from "./description.js"
 import { maxBytes } from "./json.js"
 import type { Batch, CommandInput, Result } from "./submit.js"
 
@@ -250,6 +251,7 @@ async function generate(source: string, destination: string, projection: Candida
     ["index.js", Buffer.from(entrySource)],
     ["index.d.ts", Buffer.from(declarations(projection))],
     ["api-map.json", Buffer.from(JSON.stringify(mapping, null, 2) + "\n")],
+    ["api-contract.json", Buffer.from(JSON.stringify(description(projection), null, 2) + "\n")],
     ["README.md", Buffer.from(examples(projection))]
   ])
   for (const name of files) content.set(name, await readFile(new URL(name, import.meta.url)))
