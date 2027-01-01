@@ -1,4 +1,5 @@
 import type { ClientFacts, Declaration, SourceSpan } from "@nowui/compiler"
+import { componentSite, type ComponentBinding } from "./components.js"
 import { moduleFile } from "./assembly.js"
 import { flag, permanentId, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
@@ -10,6 +11,7 @@ type Context = {
   sdk: Omit<ClientFacts["sdk"], "references" | "jsxFiles">
 }
 export type ClientBinding = Context & (
+  | ComponentBinding
   | { kind: "clientEntry" }
   | { kind: "clientRoute"; route: ClientFacts["routes"][number] }
   | { kind: "clientImport"; site: ClientFacts["imports"][number] }
@@ -108,5 +110,34 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     add(declaration, site)
   }
   check(names.has("initialRoute"))
+  // 共享的导入和声明只索引使用点。跟随原标签位置查属性，不把其他组件内容带入。
+  function link(key: string, binding: ClientBinding) {
+    const rows = sites.get(key) ?? []
+    rows.push(binding)
+    sites.set(key, rows)
+  }
+  const previous = new Map<string, number>()
+  for (const raw of client.components) {
+    const { file, start } = raw.span
+    check(jsx.has(file) && start > (previous.get(file) ?? -1))
+    previous.set(file, start)
+    const { origin } = raw
+    const source = origin.kind === "source"
+    check(source || origin.kind === "sdk")
+    if (source) check(selected.has(origin.declaration.file) && resolve(origin.declaration)?.name === raw.name)
+    if (origin.importSpan) {
+      const kind = source ? "clientImport" : "clientSdk"
+      check(sites.get(spanKey(origin.importSpan))?.[0]?.kind === kind)
+    } else check(source)
+    const { component, locations } = componentSite(raw, Object.freeze(source
+      ? { kind: "source", declaration: copy(origin.declaration), ...(origin.importSpan && { importSpan: copy(origin.importSpan) }) }
+      : { kind: "sdk", importSpan: copy(origin.importSpan) }), selected)
+    const binding = Object.freeze({ ...context, kind: "clientComponent" as const, component })
+    for (const key of locations) link(key, binding)
+    const use = Object.freeze({ ...context, kind: "clientComponentUse" as const,
+      name: component.name, span: component.span, tagSpan: component.tagSpan })
+    if (source) link(spanKey(origin.declaration), use)
+    if (origin.importSpan) link(spanKey(origin.importSpan), use)
+  }
   return sites
 }
