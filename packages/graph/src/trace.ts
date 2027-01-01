@@ -138,8 +138,12 @@ function capacityDecision(trace: Record<string, unknown>, target: ReturnType<typ
       trace.sqlCount !== 0 || trace.driverCallCount !== 0 || trace.protectionCheckCount !== 0 ||
       trace.groupCount !== undefined || trace.resultCount !== undefined || trace.resultCheck !== undefined ||
       trace.declaredError !== undefined || trace.receiptStatus !== undefined) return gap("capacity-stage-mismatch")
-    // 占行和同意图检查发生在解析整批之后，尚未取得数据库行锁。
-    if (decision !== "full") {
+    if (decision === "full") {
+      // 总额用尽时尚未解析输入，零只表示本次已处理的项数。
+      if (trace.inputCount !== 0 || "inputPaths" in trace || "branchIndex" in trace ||
+        "invalidInputIndex" in trace) return gap("capacity-stage-mismatch")
+    } else {
+      // 占行和同意图检查发生在解析整批之后，尚未取得数据库行锁。
       const { batch } = target
       const n = trace.inputCount
       if (role !== "online" || hasAccessExceptions || !controlledUpdate(target) || !batch ||
