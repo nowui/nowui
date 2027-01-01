@@ -122,7 +122,9 @@ function properties(element: ts.JsxOpeningElement | ts.JsxSelfClosingElement, ob
 function childSite(node: ts.JsxChild): ComponentSite["children"][number] {
   const kind = ts.isJsxText(node) ? "text" : ts.isJsxExpression(node) ? "expression" :
     ts.isJsxFragment(node) ? "fragment" : "element"
-  return { kind, span: location(node) }
+  const span = location(node)
+  // JSX 文本的前导空白也属于原文。getStart 会跳过它，纯空白节点会丢失位置。
+  return { kind, span: kind === "text" ? { ...span, start: node.getFullStart() } : span }
 }
 
 export async function componentSites(project: Project, sdk: string, files: ts.SourceFile[], escaped: Set<Binding>) {
