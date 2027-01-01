@@ -130,6 +130,8 @@ fn validate_versioned_batch(
         || !(1..=max).contains(&min)
         || primary_key(table)?.name != key.field
         || super::field(table, &version.field)?.kind != FieldKind::Version
+        || key.input.is_empty()
+        || version.input.is_empty()
         || key.input == version.input
         || key.input_constraint.is_some()
         || version.input_constraint.is_some()
@@ -333,7 +335,11 @@ fn validate_result(
 fn validate_update(plan: &ApiPlan, op: &Operation, cmd: &Command) -> Result<()> {
     let target = action_model(plan, op, &cmd.model)?;
     validate_versioned_batch(target, cmd.min_items, cmd.max_items, &cmd.key, &cmd.version)?;
-    if !(1..=32).contains(&cmd.set.len()) {
+    if cmd.items.is_empty()
+        || !(1..=32).contains(&cmd.set.len())
+        || cmd.set.iter().any(|item| item.input.is_empty())
+        || !op.service_calls.is_empty() && cmd.recovery.is_some()
+    {
         return Err(Error::Plan);
     }
     if cmd.precondition.is_some()
@@ -341,10 +347,6 @@ fn validate_update(plan: &ApiPlan, op: &Operation, cmd: &Command) -> Result<()> 
             || !op.service_calls.is_empty()
             || cmd.recovery.is_some()
             || cmd.result.is_some()
-            || cmd.items.is_empty()
-            || cmd.key.input.is_empty()
-            || cmd.version.input.is_empty()
-            || cmd.set.iter().any(|item| item.input.is_empty())
             || cmd
                 .invalid_precondition_span(&op.span, &op.execute)
                 .is_some())
@@ -377,7 +379,6 @@ fn validate_variant(plan: &ApiPlan, op: &Operation, spec: &VariantCommand) -> Re
         // 单列赋值配合每项至少写一列的检查，使本支赋值必填。其他命令仍可增量更新。
         if branch.name.is_empty()
             || branch.name == "__proto__"
-            || cmd.items.is_empty()
             || cmd.recovery.is_some()
             || cmd.result.is_some()
             || cmd.set.len() != 1
@@ -421,6 +422,7 @@ fn validate_aggregate(plan: &ApiPlan, op: &Operation, q: &AggregateQuery) -> Res
             .chain(q.extrema.iter().map(|item| &item.name))
             .all(|name| valid_name(name) && names.insert(name))
         || !(1..=64).contains(&q.conditions.len())
+        || nowui_ir::invalid_predicate_span(&q.conditions).is_some()
         || !(1..=100).contains(&q.limit)
         || !(q.limit..=100).contains(&q.result_max_items)
     {
@@ -674,7 +676,9 @@ pub fn validate(plan: &ApiPlan, collection: Option<&super::CollectionVersion>) -
                 let mut remaining = 64 - q.filters.len();
                 for predicate in &q.exists {
                     let child = action_model(plan, op, &predicate.foreign_key.model)?;
-                    if !(1..=remaining).contains(&predicate.conditions.len()) {
+                    if !(1..=remaining).contains(&predicate.conditions.len())
+                        || nowui_ir::invalid_predicate_span(&predicate.conditions).is_some()
+                    {
                         return Err(Error::Plan);
                     }
                     validate_direct(child, &[&predicate.foreign_key], &predicate.conditions)?;
@@ -688,11 +692,14 @@ pub fn validate(plan: &ApiPlan, collection: Option<&super::CollectionVersion>) -
                     &q.preview.items_name,
                     &q.preview.has_more_name,
                 ];
-                if !valid_page(&q.page)
+                // 分组游标只支持声明中的固定默认页长和上限。普通分页保留原合同。
+                if q.page.default_page_size != 20
+                    || q.page.max_page_size != 100
                     || !valid_projection(&q.projection, &extra)
                     || !valid_projection(&q.preview.projection, &[])
                     || !(1..=100).contains(&q.preview.limit)
                     || !(1..=64).contains(&q.conditions.len())
+                    || nowui_ir::invalid_predicate_span(&q.conditions).is_some()
                     || q.order_by.len() != 1
                     || !(1..=32).contains(&q.preview.order_by.len())
                     || !nowui_ir::valid_declared_error(&q.missing_error)
@@ -729,8 +736,6 @@ pub fn validate(plan: &ApiPlan, collection: Option<&super::CollectionVersion>) -
             Action::Delete(c) => {
                 if op.service_calls.is_empty() && op.span.file != op.execute.file
                     || c.items.is_empty()
-                    || c.key.input.is_empty()
-                    || c.version.input.is_empty()
                 {
                     return Err(Error::Plan);
                 }
