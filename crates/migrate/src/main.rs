@@ -41,6 +41,8 @@ struct Record<'a> {
     ledger: &'a Ledger,
     #[serde(skip_serializing_if = "Option::is_none")]
     copy: Option<&'a TextCopy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    switch: Option<&'a TextCopy>,
     previous_release_id: Option<&'a str>,
     transaction_id: String,
     verification_id: &'a str,
@@ -117,8 +119,8 @@ async fn apply(
     release: &Release,
 ) -> Result<Vec<u8>> {
     check_report(&before, &release.ledger.target_digest)?;
-    let present =
-        ledger::check_scope(tx, api.plan(), matches!(release.step, Step::Baseline)).await?;
+    let present = ledger::check_scope(tx, api.plan(), &release.step).await?;
+    let mut switch = None;
     let (previous, after, copy) = match &release.step {
         Step::Baseline => {
             if present {
@@ -137,6 +139,10 @@ async fn apply(
             }
             let last = evidence.ledger().ok_or(Error("缺少上版账本"))?;
             ledger::check_head(tx, last).await?;
+            if let Change::Switch(binding) = change {
+                batch::check_switch(tx, api.plan(), last, binding).await?;
+                switch = Some(binding);
+            }
             if let Change::Rename(column) = change {
                 let sql = format!(
                     "ALTER TABLE ONLY {} RENAME COLUMN {} TO {}",
@@ -172,6 +178,7 @@ async fn apply(
     serde_json::to_vec(&Record {
         ledger: &release.ledger,
         copy,
+        switch,
         previous_release_id: previous,
         transaction_id,
         verification_id: after.verification_id(),

@@ -14,6 +14,7 @@ pub struct Approval {
     migration_digest: String,
     evidence_digest: Option<String>,
     copy: Option<TextCopy>,
+    switch: Option<TextCopy>,
 }
 
 /// 仅按批准的永久身份逐行原样复制，不从字段类型推断用途。
@@ -47,6 +48,7 @@ pub enum Change {
     Operation,
     Rename(Rename),
     Extend(TextCopy),
+    Switch(TextCopy),
 }
 
 pub struct Rename {
@@ -91,8 +93,8 @@ impl Approval {
 
     pub fn baseline(self, plan: &ApiPlan, original: Vec<u8>) -> Result<Release> {
         self.check(&original, None)?;
-        if self.copy.is_some() {
-            return Err(Error("建立初始账本时不能指定回填"));
+        if self.copy.is_some() || self.switch.is_some() {
+            return Err(Error("建立初始账本时不能指定回填或切换"));
         }
         // 首次发布只取同一声明的结构摘要。空库与无账本需在目标事务内证明。
         let empty = Evidence::default();
@@ -132,7 +134,11 @@ impl Approval {
         {
             return Err(Error("核对资料不足、发布身份重复或存在迁移阻断项"));
         }
-        let change = permitted_change(old, &next, &report, self.copy.take())?;
+        let change = match (self.copy.take(), self.switch.take()) {
+            (Some(_), Some(_)) => return Err(Error("扩列和读写切换须分别批准")),
+            (None, Some(binding)) => text_switch(old, &next, &report, binding)?,
+            (copy, None) => permitted_change(old, &next, &report, copy)?,
+        };
         Ok(Release {
             ledger: self.ledger(&next, migration.target_structure_digest()),
             original,
@@ -143,6 +149,32 @@ impl Approval {
             },
         })
     }
+}
+
+fn text_switch(
+    old: &ApiPlan,
+    next: &ApiPlan,
+    report: &evolution::Evolution<'_>,
+    binding: TextCopy,
+) -> Result<Change> {
+    let migration = &report.migration;
+    if !migration.proposals().is_empty()
+        || migration.previous_structure_digest() != migration.target_structure_digest()
+        || !(1..=100).contains(&binding.batch_size)
+    {
+        return Err(Error("切换须保持已扩列的结构并沿用原回填范围"));
+    }
+    evolution::check_text_switch(
+        old,
+        next,
+        &binding.application_id,
+        &binding.module_id,
+        &binding.model_id,
+        &binding.source_field_id,
+        &binding.target_field_id,
+    )
+    .map_err(|_| Error("切换须只改变已批准的一处读取和一处更新的列来源"))?;
+    Ok(Change::Switch(binding))
 }
 
 // 同一列改名保持原物理身份。禁止把其他操作变更或约束调整夹带在一次改名中。
@@ -257,6 +289,7 @@ mod tests {
             migration_digest: sha256(original),
             evidence_digest: None,
             copy: None,
+            switch: None,
         };
         assert!(approval.check(original, None).is_ok());
         assert!(approval.check(original, Some(evidence)).is_err());

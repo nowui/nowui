@@ -51,7 +51,6 @@ struct Cursor {
 }
 
 async fn resume(tx: &Transaction<'_>, release: &Ledger, copy: &TextCopy) -> Result<Cursor> {
-    ledger::check_head(tx, release).await?;
     ledger::check_owner(tx, TABLE).await?;
     // 第零批与扩列必须属于同一发布、同一事务。批次之间只取已提交的进度。
     let row = tx
@@ -70,6 +69,26 @@ async fn resume(tx: &Transaction<'_>, release: &Ledger, copy: &TextCopy) -> Resu
         number: row.try_get(0)?,
         through: row.try_get(1)?,
     })
+}
+
+/// 独占部署事务已锁定原表并核准上版账本。切换前重新核实当前快照，不借用早先的核对结果。
+pub async fn check_switch(
+    tx: &Transaction<'_>,
+    plan: &ApiPlan,
+    expansion: &Ledger,
+    copy: &TextCopy,
+) -> Result<()> {
+    let cursor = resume(tx, expansion, copy).await?;
+    let columns = Columns::resolve(plan, copy)?;
+    if !columns
+        .select(tx, &cursor.through, 1)
+        .await?
+        .keys
+        .is_empty()
+    {
+        return Err(Error("仍有未回填或已发生变化的行，不能切换"));
+    }
+    Ok(())
 }
 
 struct Columns {
@@ -258,6 +277,7 @@ pub async fn run(database: Database, owner: Database, release: &Release) -> Resu
         .await
         .map_err(|_| Error("无法核实回填目标"))?;
     check_report(&report, &ledger.target_digest)?;
+    ledger::check_head(&tx, ledger).await?;
     let cursor = resume(&tx, ledger, copy).await?;
     let batch = columns
         .select(&tx, &cursor.through, copy.batch_size)

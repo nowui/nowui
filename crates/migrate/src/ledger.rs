@@ -3,10 +3,21 @@ use nowui_compiler::evolution::Ledger;
 use nowui_ir::{ApiPlan, quote_identifier};
 use tokio_postgres::Transaction;
 
-use crate::{Error, Result, plan::Release};
+use crate::{
+    Error, Result,
+    plan::{Change, Release, Step},
+};
 
-pub async fn check_scope(tx: &Transaction<'_>, plan: &ApiPlan, baseline: bool) -> Result<bool> {
+pub async fn check_scope(tx: &Transaction<'_>, plan: &ApiPlan, step: &Step) -> Result<bool> {
     let tables: Vec<_> = plan.models.iter().map(|m| m.table.as_str()).collect();
+    let baseline = matches!(step, Step::Baseline);
+    let switching = matches!(
+        step,
+        Step::Upgrade {
+            change: Change::Switch(_),
+            ..
+        }
+    );
     // 只允许专用模式。不能将未装配的表或另一个写入范围当作空库。
     let extra: bool = tx
         .query_one(
@@ -15,8 +26,9 @@ pub async fn check_scope(tx: &Transaction<'_>, plan: &ApiPlan, baseline: bool) -
             WHERE relnamespace=current_schema()::regnamespace AND relkind NOT IN ('i','I')
               AND relname <> '__nowui_build' AND NOT (relname=ANY($1::text[]))
               AND ($2 OR relname <> '__nowui_migrations')
+              AND (NOT $3 OR relname <> '__nowui_backfill')
         )",
-            &[&tables, &baseline],
+            &[&tables, &baseline, &switching],
         )
         .await?
         .try_get(0)?;
