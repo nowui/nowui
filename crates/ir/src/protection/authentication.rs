@@ -241,7 +241,9 @@ impl ApiPlan {
         let mut pages = None;
         for (_, group) in selected {
             assembly.check_group_source(group)?;
-            let mut methods = std::collections::HashSet::new();
+            let mut password = false;
+            let mut send_code = false;
+            let mut sms = false;
             let mut account = None;
             for member in &group.members {
                 let op = operations.next().ok_or((&member.span, "缺少选用的操作"))?;
@@ -256,9 +258,13 @@ impl ApiPlan {
                 }
                 match &op.action {
                     Action::Authentication(auth) => {
-                        methods.insert(auth.intent.method());
-                        if let AuthenticationIntent::SendLoginCode { phone, .. } = &auth.intent {
-                            phone_id = Some(&phone.field_id);
+                        match &auth.intent {
+                            AuthenticationIntent::LoginWithPassword { .. } => password = true,
+                            AuthenticationIntent::SendLoginCode { phone, .. } => {
+                                send_code = true;
+                                phone_id = Some(&phone.field_id);
+                            }
+                            AuthenticationIntent::LoginWithSms { .. } => sms = true,
                         }
                         if let Some(field) = auth.intent.source()
                             && account
@@ -310,12 +316,19 @@ impl ApiPlan {
                     _ => return Err((&op.span, "认证集合只可与独立的普通直接分页集合一同选用")),
                 }
             }
-            if !group.members.is_empty() && methods.is_empty() && pages.is_none() {
-                pages = Some(group);
-            } else if methods.len() == 3 && group.members.len() == 3 && login.is_none() {
-                login = Some(group);
-            } else {
-                return Err((&group.span, "三项认证须在同一独立集合内各声明一次"));
+            // 只按实际根操作选用。模型含手机号列不表示选用了短信登录。
+            let count = group.members.len();
+            match (password, send_code, sms) {
+                (false, false, false) if count > 0 && pages.is_none() => pages = Some(group),
+                (true, false, false) if count == 1 && login.is_none() => login = Some(group),
+                (false, true, true) if count == 2 && login.is_none() => login = Some(group),
+                (true, true, true) if count == 3 && login.is_none() => login = Some(group),
+                _ => {
+                    return Err((
+                        &group.span,
+                        "认证须单独成组，每项只声明一次，短信申请与登录须同时选用",
+                    ));
+                }
             }
         }
         if let Some(extra) = operations.next() {

@@ -19,10 +19,10 @@ pub struct AuthenticationSource {
     pub target: Target,
     pub module_id: String,
     pub model_id: String,
-    pub account_field_id: String,
-    pub phone_field_id: String,
+    pub account_field_id: Option<String>,
+    pub phone_field_id: Option<String>,
     /// 保留实际集合顺序。按操作身份与角色核对，不能按下标分派。
-    pub roots: [AuthenticationRoot; 3],
+    pub roots: Vec<AuthenticationRoot>,
 }
 
 /// 构建、SDK 声明摘要和目标端均由宿主独立提供。消费工程、批准、会话能力和
@@ -60,7 +60,7 @@ fn source(
     let mut account = None;
     let mut phone = None;
     let mut roots = Vec::new();
-    // 共享校验已确认实际选用的集合、三种能力各一次及两列的同模型归属。
+    // 共享校验已确认短信申请与登录成对、各根唯一且原列属于同一模型。
     for op in &plan.operations {
         let Action::Authentication(auth) = &op.action else {
             continue;
@@ -79,22 +79,22 @@ fn source(
             intent: auth.intent.method(),
         });
     }
-    let (Some(account), Some(phone), Ok(roots)) = (account, phone, roots.try_into()) else {
-        return Err(invalid((&group.span, "认证集合缺少完整的根操作或原列")));
-    };
+    let source = account
+        .or(phone)
+        .ok_or_else(|| invalid((&group.span, "认证集合缺少原列")))?;
     let model = plan
         .models
         .iter()
-        .find(|m| m.module_id == group.module_id && m.name == account.field.model)
-        .ok_or_else(|| invalid((&account.span, "认证原模型不在选用模块内")))?;
+        .find(|m| m.module_id == group.module_id && m.name == source.field.model)
+        .ok_or_else(|| invalid((&source.span, "认证原模型不在选用模块内")))?;
     Ok(AuthenticationSource {
         provider_application_id: plan.assembly.application.id.clone(),
         build_id: plan.build_id.clone(),
         target,
         module_id: group.module_id.clone(),
         model_id: model.id.clone(),
-        account_field_id: account.field_id.clone(),
-        phone_field_id: phone.field_id.clone(),
+        account_field_id: account.map(|field| field.field_id.clone()),
+        phone_field_id: phone.map(|field| field.field_id.clone()),
         roots,
     })
 }
@@ -128,7 +128,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 struct Selection {
     context: Object<Context>,
     source: Object<Origin>,
-    roots: [Object<Root>; 3],
+    roots: Vec<Object<Root>>,
 }
 
 #[derive(Deserialize)]
@@ -145,8 +145,15 @@ struct Context {
 struct Origin {
     module_id: String,
     model_id: String,
-    account_field_id: String,
-    phone_field_id: String,
+    #[serde(default, deserialize_with = "selected_field")]
+    account_field_id: Option<String>,
+    #[serde(default, deserialize_with = "selected_field")]
+    phone_field_id: Option<String>,
+}
+
+// 未选用的方式省略原列。显式 null 不能代替缺项。
+fn selected_field<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -156,7 +163,7 @@ struct Root {
     intent: String,
 }
 
-/// 只在原安装代次内交出三项认证来源。宿主独立核实批准历史、登录依赖和会话能力，
+/// 只在原安装代次内交出本次选用的认证来源。宿主独立核实批准历史、登录依赖和会话能力，
 /// 交付或调用时仍须核对当前资格。此处不生成普通客户端候选。
 pub fn approved_authentication_source(
     plan_bytes: &[u8],
@@ -192,15 +199,14 @@ pub fn approved_authentication_source(
             || actual.model_id != origin.model_id
             || actual.account_field_id != origin.account_field_id
             || actual.phone_field_id != origin.phone_field_id
+            || actual.roots.len() != roots.len()
             || !actual.roots.iter().all(|root| {
                 roots.iter().any(|Object(approved)| {
                     root.operation_id == approved.operation_id && root.intent == approved.intent
                 })
             })
         {
-            return Err(Failure::configuration(
-                "认证批准与实际选用的三项能力或来源不符",
-            ));
+            return Err(Failure::configuration("认证批准与实际选用的操作或来源不符"));
         }
         Ok(actual)
     })
@@ -209,6 +215,17 @@ pub fn approved_authentication_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unselected_fields_must_be_absent() {
+        let parse = serde_json::from_str::<Object<Origin>>;
+        let source = parse(r#"{"moduleId":"m","modelId":"n","phoneFieldId":"p"}"#)
+            .unwrap()
+            .0;
+        assert_eq!(source.phone_field_id.as_deref(), Some("p"));
+        assert!(source.account_field_id.is_none());
+        assert!(parse(r#"{"moduleId":"m","modelId":"n","accountFieldId":null}"#).is_err());
+    }
 
     #[test]
     fn approved_roots_require_named_fields_once() {
