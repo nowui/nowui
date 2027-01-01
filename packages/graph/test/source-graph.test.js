@@ -2046,6 +2046,46 @@ test("同一请求按 Dialog 的确认和取消分别反查，只保留本次已
   assert.throws(() => new SourceGraph(facts), /请求来源/)
 })
 
+test("事件表达式内的实际引用和常量转交逐处反查，改绑只撤下该事件", () => {
+  const facts = requestFacts()
+  const { revision, client } = facts
+  const [hook, event] = client.requests[0].origins
+  const { file } = event.span
+  const wrapped = { file, start: 178, end: 181 }, alias = { file, start: 212, end: 215 }
+  const coverage = facts.coverage[1]
+  event.via = []
+  facts.references.push({ target: "first", span: alias })
+  coverage.referenceCount++
+  const refs = facts.references.filter(r => r.span.file === file)
+  event.handlerReferences = [wrapped, alias]
+  const graph = new SourceGraph(facts)
+  const origins = span => (graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? [])
+    .filter(b => b.kind === "clientRequest").map(b => b.origin)
+  const call = facts.consumer.calls[0].span
+  let version = coverage.version
+  function update(references) {
+    assert.ok(graph.update(revision, { revision, declarations: [], references, coverage: [
+      { ...coverage, replaces: version, version: ++version, referenceCount: references.length }] }))
+  }
+  for (const site of [event.span, wrapped, alias]) assert.deepEqual(origins(site), [event])
+  for (const ref of refs.slice(-2)) {
+    const rest = refs.filter(r => r !== ref)
+    const moved = { ...ref, span: { ...ref.span, end: ref.span.end + 1 } }
+    const wrong = { ...ref, target: ref.target === "first" ? "second" : "first" }
+    for (const changed of [rest, [...rest, moved], [...rest, wrong], [...refs, ref]]) {
+      update(changed)
+      assert.deepEqual(origins(call), [hook])
+      for (const site of [event.span, wrapped, alias]) assert.deepEqual(origins(site), [])
+      update(refs)
+      assert.deepEqual(origins(call), [hook, event])
+    }
+  }
+  for (const invalid of [[], [alias], [event.span], [wrapped, { ...alias, file: "unknown.ts" }]]) {
+    event.handlerReferences = invalid
+    assert.throws(() => new SourceGraph(facts), /请求来源/)
+  }
+})
+
 test("同版逐跳复核函数引用，撤掉、同名改绑或歧义只使当条请求来源失效", () => {
   const facts = requestFacts()
   const { revision, client } = facts
