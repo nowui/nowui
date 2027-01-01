@@ -8,7 +8,7 @@ import { resourceSites, type ResourceBinding } from "./resources.js"
 import { formSites, type FormBinding } from "./forms.js"
 import { stateSites, type StateBinding } from "./states.js"
 import { pageSites, type PageBinding } from "./pages.js"
-import { listSites, type ListBinding } from "./lists.js"
+import { collectionSites, type CollectionBinding } from "./lists.js"
 import { moduleFile } from "./assembly.js"
 import { flag, permanentId, text } from "./evidence.js"
 import { ordered, spanKey } from "./locations.js"
@@ -25,7 +25,7 @@ export type ClientBinding = Context & (
   | RequestBinding
   | StateBinding
   | PageBinding
-  | ListBinding
+  | CollectionBinding
   | FormBinding
   | ResourceBinding
   | CatalogBinding
@@ -204,7 +204,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
   resourceSites(client, selected, resolve, uses, uniqueReference,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   formSites(client, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
-  listSites(client, selected, resolve, uses, uniqueReference,
+  collectionSites(client, selected, resolve, uses, uniqueReference,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   stateSites(client, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   // 仅定位本修订的直接调用。实际获准范围和文件内容仍由 ApiGraph 独立核实。
