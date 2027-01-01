@@ -2,6 +2,7 @@ import type { ClientFacts, Declaration, SourceSpan } from "@nowui/compiler"
 import { componentSite, type ComponentBinding } from "./components.js"
 import { catalogSites, type CatalogBinding } from "./localization.js"
 import { resourceSites, type ResourceBinding } from "./resources.js"
+import { formSites, type FormBinding } from "./forms.js"
 import { moduleFile } from "./assembly.js"
 import { flag, permanentId, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
@@ -13,6 +14,7 @@ type Context = {
   sdk: Omit<ClientFacts["sdk"], "references" | "jsxFiles">
 }
 export type ClientBinding = Context & (
+  | FormBinding
   | ResourceBinding
   | CatalogBinding
   | (ComponentBinding & { theme?: ClientFacts["theme"] })
@@ -167,5 +169,6 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   resourceSites(client, selected, resolve, uses,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
+  formSites(client, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   return sites
 }
