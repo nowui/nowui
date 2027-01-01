@@ -417,6 +417,7 @@ test("撤权结束发送前的等待，重授后旧调用和旧核对仍不可�
   controller.abort()
   const fresh = setup({}, { generation: "two" })
   await assert.rejects(pending, { code: "FORBIDDEN" })
+  assert.equal(s.calls.lifetime.aborted, true)
   await assert.rejects(submit(), { code: "FORBIDDEN" })
   await fresh.request("loginWithSms")()
   assert.equal(await s.calls.check(fresh.attempts[0]), "denied")
@@ -547,9 +548,10 @@ test("退出先终止在途登录、会话核实与续期，独立保留退出�
   const renewing = Promise.withResolvers()
   host.session = () => delayed.promise
   host.renew = () => { renewing.resolve(); return delayed.promise }
-  let exits = 0
+  let exits = 0, stoppedAtExit
   host.logout = ref => {
     assert.equal(ref, original)
+    stoppedAtExit = s.calls.lifetime.aborted
     exits++
     return leaving.promise
   }
@@ -558,7 +560,10 @@ test("退出先终止在途登录、会话核实与续期，独立保留退出�
   const login = submit(), reading = s.calls.session(), refresh = s.calls.renew()
   const attempt = await sent.promise
   await renewing.promise
+  assert.equal(s.calls.lifetime.aborted, false)
   const exit = s.calls.logout()
+  assert.equal(stoppedAtExit, true)
+  assert.equal(s.host.signal.aborted, false)
   assert.equal(s.calls.logout(), exit)
   assert.equal(await reading, false)
   assert.equal(await refresh, "unknown")
@@ -601,7 +606,9 @@ test("未取得可用原代次不能续期或确认远端退出，装配失效�
   s.host.successor = () => true
   assert.equal(await s.calls.session(), false)
   assert.equal(await s.calls.renew(), "denied")
-  assert.equal(await s.calls.logout(), "unknown")
+  const exit = s.calls.logout()
+  assert.equal(s.calls.lifetime.aborted, true)
+  assert.equal(await exit, "unknown")
   assert.deepEqual(fresh.events, [])
 })
 
