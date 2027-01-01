@@ -85,6 +85,25 @@ test("文件有未解析引用时保留已知绑定与覆盖修订，不能证�
   }])
 })
 
+test("内建 undefined 不缺引用，局部同名仍指向参数，动态下标仍缺证", async () => {
+  await using compiler = new Compiler(options)
+  const analyze = (revision, text) => compiler.analyze({ revision, edits: [{ file: "main.ts", text }] })
+  const original = "export function check(value?: string) { return value === undefined }"
+  const first = await analyze("first", original)
+  assert.deepEqual(first.diagnostics, [])
+  assert.equal(first.facts.coverage[0].status, "checked")
+  assert.deepEqual(first.facts.declarations.map(d => d.name), ["check", "value"])
+  const local = await analyze("shadow", "export function check(undefined: string) { return undefined }")
+  assert.deepEqual(local.diagnostics, [])
+  assert.equal(local.facts.references[0].target, local.facts.declarations.find(d => d.name === "undefined").id)
+  const gap = await analyze("gap", "const i = 0, a = [1], x = a[i] === undefined")
+  assert.deepEqual(gap.diagnostics, [])
+  assert.equal(gap.facts.coverage[0].status, "incomplete")
+  const restored = await analyze("restored", original)
+  assert.equal(restored.facts.coverage[0].status, "checked")
+  assert.deepEqual(restored.facts.references, first.facts.references)
+})
+
 test("同版编辑被拒绝且不污染基线，包括已经被替换的旧版本", async () => {
   await using compiler = new Compiler(options)
   const initial = await compiler.analyze({ revision: "first" })
