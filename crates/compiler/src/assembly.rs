@@ -10,6 +10,12 @@ use crate::{
 };
 
 pub fn check_packages(assembly: &Assembly, ids: &mut HashSet<String>) -> Result<()> {
+    if let Some(span) = assembly.invalid_group_span() {
+        return Err(error(
+            span,
+            "操作集合的选用或成员位置与声明范围、原文件或顺序不符",
+        ));
+    }
     model::register(ids, &assembly.application.id, &assembly.application.span)?;
     let mut names = HashSet::new();
     for package in std::iter::once(&assembly.project).chain(&assembly.modules) {
@@ -92,6 +98,7 @@ fn compile_module(
         available.insert(id, operation);
     }
 
+    let mut first_use = HashMap::new();
     for group in plan
         .assembly
         .groups
@@ -99,9 +106,22 @@ fn compile_module(
         .filter(|g| g.module_id == module.module_id)
     {
         for member in &group.members {
+            if let Some(first) = first_use.insert(&member.id, &member.span) {
+                let mut diagnostic = error(&member.span, "同一操作只能加入一个集合一次")
+                    .suggest("移除重复成员，保留操作在所属集合中的唯一引用。");
+                for (site, message) in [
+                    (&member.declaration, "操作在此声明"),
+                    (first, "操作在此首次加入集合"),
+                ] {
+                    let mut related = error(site, message);
+                    related.severity = "message".into();
+                    diagnostic.related.push(*related);
+                }
+                return Err(diagnostic);
+            }
             let operation = available
                 .remove(&member.id)
-                .ok_or_else(|| error(&member.span, "操作重复加入集合或不属于此模块"))?;
+                .ok_or_else(|| error(&member.span, "操作不属于此模块"))?;
             if member.name != operation.name || member.declaration != operation.span {
                 return Err(error(&member.span, "集合成员的身份与实际声明不符"));
             }
