@@ -25,6 +25,12 @@
 
 后台任务池只占 `background` 条连接，调度和任务可共用一个实例。专用后台进程在首次建池前调用 `api::CapacityLimits::install_background`，这会禁止创建普通池。混合进程使用 `install`，须把两种池和初始化所需的独立所有者连接一起计入预算。
 
+## 回执核对与准入
+
+[原键核对](src/api/write/authorization/receipt.rs)取得结果后先归还查询连接，再等当前授权并核对原范围。即使查无记录，交付前也要重查[原准入](src/api/admission.rs)。这一步只看目标、保护连接和有效期，不增加 SQL。等待期间失去保护时拒绝交付，不能把它当作查无记录。
+
+Tokio 1.55.1 的 `src/sync/rwlock.rs` 中，`RwLock::read` 可能等待写者。tokio-postgres 0.7.19 的 `src/client.rs` 中，`Client::is_closed` 只反映驱动已知的关闭状态，不能证明远端一直可用。同版 `src/transaction.rs` 中，`Transaction::commit` 在等数据库确认前已置位 `done`，此后 `Drop` 不再发起回滚。提交已发且结果不明时只按原键核对，不能凭连接释放或超时重新执行。
+
 ## 分段记录任务
 
 `api::worker::Worker` 只处理明确允许逐段提交的本地记录。数据库语句分组、命令的回执或一次批量领取都不能授权拆分原子操作。

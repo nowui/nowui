@@ -68,6 +68,10 @@
 
 末步写入并重读一致后，`persist` 返回一次性回执。主线程把它交给原窗的 `finishLaunch`。启动前指定的受信方须按原安装、实际帧和最新修订独立返回仍获准的健康记录，不能把文件内容直接当作批准。原挂载复核通过才允许原页响应点击，失效时调用 `endState`。绘制回调和后续主循环不能证明用户看到了画面。
 
+探测期间按钮禁用。启用时若原根被替换，立即撤回启用。确认成功后，同窗后续展示可重新核准和挂载。未确认就结束展示不能解除探测限制。
+
+Flutter OHOS `a82fc2f1` 在 `packages/flutter/lib/src/widgets/binding.dart` 中区分 `drawFrame` 和 `waitUntilFirstFrameRasterized`，在 `packages/flutter/lib/src/material/button_style_button.dart` 中按可用动作决定 `enabled`。这里采用动作与控件同步启用的做法。AppKit 宿主只观察到原窗控件绘制和主循环回调，不能据此声称已取得光栅呈现证据。
+
 调用 `show()` 才展示窗口。编辑未保存时，请用 `requestClose()` 发起关闭。可见窗口会在本窗显示系统提示，只有明确放弃才丢弃编辑。隐藏窗口将决定交给宿主。每次编辑都会撤销旧决定，其他窗口的选择也不能关闭本窗。
 
 ## 故障与回收
