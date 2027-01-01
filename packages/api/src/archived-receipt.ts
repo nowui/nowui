@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import { authorizeCall, type Context, type Ticket } from "./authorization.js"
+import * as creation from "./creation.js"
 import { receiptCheck, validHistory, type Installation, type ReceiptType, type ServiceHistory } from "./receipt.js"
 
 type Reader = Parameters<typeof receiptCheck>[1]
@@ -8,6 +9,9 @@ type ArchiveHost = Pick<Reader, "authorizeCheck" | "history" | "restore"> & {
   context: Context, generation: string, signal: AbortSignal, current: (generation: string) => boolean
   // 独立核准有向构建对、两份实际安装及服务端 ArchivedLookup 的连续历史。
   approveArchive: (archive: Archive, current: Ticket) => Archive
+  // 同次核对的整批父键必须由一条完整路径覆盖。引用绑定当前票据，不进入登记或结果。
+  canReadArchived?: (archive: Archive, current: Ticket,
+    ...args: Parameters<NonNullable<Reader["canReadAll"]>>) => Readonly<{ ticket: Ticket }> | undefined
   lookupArchived: (archive: Archive, current: Ticket, ...args: Parameters<Reader["lookup"]>) => ReturnType<Reader["lookup"]>
 }
 
@@ -16,17 +20,21 @@ export function archivedReceiptCheck(original: Installation, installed: Installa
   const { context: from, command } = original
   const { context: to } = installed
   const { generation, signal } = host
+  const creating = command.input.kind === "batchCreate" && command.output.kind === "list"
+  const updating = command.input.kind === "batchUpdate" && command.output.kind === "void"
   if (!Object.isFrozen(from) || !Object.isFrozen(to) || from.buildId === to.buildId ||
       from.candidateId === to.candidateId || from.providerApplicationId !== to.providerApplicationId ||
       from.consumerProjectId !== to.consumerProjectId || from.target !== to.target ||
       command.kind !== "command" || command.recovery !== "receipt" || !command.operationId ||
-      command.input.kind !== "batchUpdate" || command.output.kind !== "void" ||
+      !(creating || updating) ||
       !isDeepStrictEqual(command, installed.command) || !validHistory(original.service, command) ||
-      !isDeepStrictEqual(original.service, installed.service)) throw new TypeError("跨版更新合同不一致")
+      !isDeepStrictEqual(original.service, installed.service)) throw new TypeError("跨版回执合同不一致")
   if (host.context !== to || typeof generation !== "string" || !generation || !(signal instanceof AbortSignal) ||
       [host.current, host.approveArchive, host.authorizeCheck, host.history, host.restore, host.lookupArchived]
         .some(method => typeof method !== "function")) throw new TypeError("缺少跨版核对装配")
 
+  const read = creating ? host.canReadArchived : undefined
+  if (creating && typeof read !== "function") throw new TypeError("缺少跨版创建结果核对")
   const type: ReceiptType = Object.freeze({ providerApplicationId: to.providerApplicationId, operationId: command.operationId })
   const service = Object.freeze({ ...original.service, capability: Object.freeze({ ...original.service.capability }) })
   const archive = Object.freeze({ from, to, operationId: command.operationId, generation, service })
@@ -51,7 +59,23 @@ export function archivedReceiptCheck(original: Installation, installed: Installa
     try {
       if (!permitted()) return "denied"
       let stillAuthorized = () => false
+      let deliver = () => false
+      const canReadAll: Reader["canReadAll"] = (...args) => {
+        if (!read || !stillAuthorized() || host.canReadArchived !== read) return false
+        const path = read.call(host, archive, current.ticket, ...args)
+        if (!path || !Object.isFrozen(path) ||
+            Object.getOwnPropertyDescriptor(path, "ticket")?.value !== current.ticket) return false
+        deliver = () => {
+          try {
+            return host.canReadArchived === read && read.call(host, archive, current.ticket, ...args) === path
+          } catch {
+            return false
+          }
+        }
+        return stillAuthorized()
+      }
       const check = receiptCheck(original, {
+        ...(creating && { canReadAll }),
         authorizeCheck(root, ticket) {
           if (!permitted()) throw new Error()
           const prior = host.authorizeCheck(root, ticket)
@@ -69,8 +93,12 @@ export function archivedReceiptCheck(original: Installation, installed: Installa
           if (!permitted()) throw new Error()
           return host.lookupArchived(archive, current.ticket, ticket, record)
         }
-      })
+      }, creating ? creation : undefined)
       const state = await check()
+      if (typeof state === "object" && "result" in state) {
+        if (!stillAuthorized()) return "denied"
+        if (!deliver()) return stillAuthorized() ? { state: "committed" as const } : "denied"
+      }
       return stillAuthorized() ? state : "denied"
     } catch {
       return "denied"
