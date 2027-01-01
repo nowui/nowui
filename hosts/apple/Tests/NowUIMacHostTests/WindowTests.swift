@@ -32,6 +32,8 @@ func hiddenWindows() async throws {
         b.requestClose()
         let first = try #require(a.decision)
         let other = try #require(b.decision)
+        a.requestClose()
+        #expect(a.decision === first)
         #expect(!a.resolve(other, discard: true))
         a.editor?.insertText("b", replacementRange: NSRange(location: 0, length: 1))
         #expect(!a.resolve(first, discard: true))

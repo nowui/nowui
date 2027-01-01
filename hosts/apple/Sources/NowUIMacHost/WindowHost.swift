@@ -22,7 +22,9 @@ private final class Editor: NSTextView {
 /// 受信宿主在主线程管理窗口。首次挂载为空白编辑器。
 @MainActor
 public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
-    public final class Decision {
+    @MainActor public final class Decision {
+        private(set) lazy var alert = NSAlert()
+        fileprivate var presented = false
         fileprivate init() {}
     }
 
@@ -62,6 +64,12 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         menu.autoenablesItems = false
         menu.addItem(withTitle: "全选", action: #selector(selectEditor), keyEquivalent: "").target = self
         _ = focus()
+    }
+
+    /// 由应用显式展示本窗，构造和挂载页面不会改变桌面焦点。
+    public func show() {
+        guard !closed else { return }
+        controller.showWindow(nil)
     }
 
     /// 只接受原生准入核过的单页静态正文。失败保留原内容和未提交编辑。
@@ -155,16 +163,46 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     public func textDidChange(_ notification: Notification) {
         guard !closed, let editor, notification.object as? NSTextView === editor else { return }
         dirty = true
-        decision = nil
+        cancelDecision()
     }
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard !closed, sender === controller.window else { return false }
-        if dirty { decision = Decision() }
-        return !dirty
+        guard !closed, sender === controller.window, editor?.hasMarkedText() != true,
+              sender.attachedSheet == nil else { return false }
+        guard dirty else { return true }
+        let request = decision ?? Decision()
+        decision = request
+        if sender.isVisible { present(request) }
+        return false
     }
 
-    /// 未保存时仅产生决定票。上层负责提示，后续编辑会使旧决定失效。
+    func present(_ request: Decision) {
+        guard !closed, decision === request, !request.presented,
+              let window = controller.window, window.attachedSheet == nil else { return }
+        request.presented = true
+        let alert = request.alert
+        alert.messageText = String(localized: "要放弃未保存的更改吗？")
+        let keep = alert.addButton(withTitle: String(localized: "继续编辑"))
+        keep.keyEquivalent = "\r"
+        let discard = alert.addButton(withTitle: String(localized: "放弃更改"))
+        discard.hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { [weak self, weak request, weak window] response in
+            guard let self, let request, let window, self.controller.window === window,
+                  self.decision === request else { return }
+            request.presented = false
+            self.resolve(request, discard: response == .alertSecondButtonReturn)
+        }
+    }
+
+    private func cancelDecision() {
+        guard let request = decision else { return }
+        decision = nil
+        if request.presented, let window = controller.window, request.alert.window.sheetParent === window {
+            window.endSheet(request.alert.window, returnCode: .cancel)
+        }
+    }
+
+    /// 可见窗口由本窗的系统提示确认。隐藏窗口的未保存更改保留到显式决定。
     public func requestClose() {
         guard !closed, let window = controller.window, windowShouldClose(window) else { return }
         window.close()
@@ -172,9 +210,11 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     @discardableResult
     public func resolve(_ request: Decision, discard: Bool) -> Bool {
-        guard !closed, decision === request, dirty, let window = controller.window else { return false }
+        guard !closed, decision === request, !request.presented, dirty,
+              let window = controller.window else { return false }
         decision = nil
         if discard {
+            guard editor?.hasMarkedText() != true else { return false }
             dirty = false
             window.close()
         }
@@ -184,7 +224,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     public func windowWillClose(_ notification: Notification) {
         guard !closed, let window = controller.window, notification.object as? NSWindow === window else { return }
         closed = true
-        decision = nil
+        cancelDecision()
         endState()
         channel.stop()
         menu.removeAllItems()
