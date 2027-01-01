@@ -151,6 +151,16 @@ async fn lock(
     Ok(expected.is_empty())
 }
 
+// 受理开始后只有确认拒绝、终止或提交才能覆盖未知状态。
+// 包括业务事务启动、回滚应答和事务外终止记录丢失。
+fn delivery(outcome: Outcome, result: Result<()>) -> Result<()> {
+    if outcome == Outcome::Unknown {
+        Err(Error::CommitUnknown)
+    } else {
+        result
+    }
+}
+
 impl<'a, A: Authority> ControlledUpdate<'a, A> {
     /// 只用普通入口已能核准的计划。此类型不提供直接访问内部 Api 的途径。
     pub fn bind(
@@ -235,7 +245,7 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
                 .await
         });
         match tokio::time::timeout(Duration::from_secs(8), work).await {
-            Ok(Ok(result)) => result,
+            Ok(Ok(result)) => delivery(trace.outcome, result),
             Ok(Err(Rejection::TooManyItems | Rejection::TooManyBytes)) => Err(Error::Limit),
             Err(_) if trace.outcome == Outcome::Unknown => Err(Error::CommitUnknown),
             _ => Err(Error::Busy),
@@ -386,6 +396,26 @@ mod tests {
     };
     use super::*;
     use std::{cell::RefCell, time::UNIX_EPOCH};
+
+    #[test]
+    fn unconfirmed_receipt_never_reports_a_definitive_failure() {
+        for error in [
+            Error::Database,
+            Error::Busy,
+            Error::Protection,
+            Error::Conflict,
+            Error::Forbidden,
+        ] {
+            assert_eq!(
+                delivery(Outcome::Unknown, Err(error.clone())),
+                Err(Error::CommitUnknown)
+            );
+            for state in [Outcome::Failed, Outcome::Rejected, Outcome::RolledBack] {
+                assert_eq!(delivery(state, Err(error.clone())), Err(error.clone()));
+            }
+        }
+        assert_eq!(delivery(Outcome::Committed, Ok(())), Ok(()));
+    }
 
     #[tokio::test]
     async fn revoke_and_replace_invalidate_waiting_writes() {
