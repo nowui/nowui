@@ -61,10 +61,15 @@ impl Approval {
         Ok(result)
     }
 
-    fn scope(&self, bytes: &[u8]) -> Result<Scope, Failure> {
+    pub(super) fn check_digest(&self, bytes: &[u8]) -> Result<(), Failure> {
         if self.scope_sha256 != <[u8; 32]>::from(Sha256::digest(bytes)) {
             return Err(Failure::configuration("批准范围原件摘要不符"));
         }
+        Ok(())
+    }
+
+    fn scope(&self, bytes: &[u8]) -> Result<Scope, Failure> {
+        self.check_digest(bytes)?;
         let scope: Scope = serde_json::from_slice(bytes)
             .map_err(|_| Failure::configuration("批准范围格式无效"))?;
         if self.provider_application_id != scope.provider_application_id

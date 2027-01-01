@@ -11,7 +11,9 @@ pub use approval::receipt::{
     ReceiptApproval, ReceiptCapability, ReceiptCheck, ReceiptHistory, project_with_receipts,
 };
 pub use approval::{Approval, project_approved};
-pub use authentication::{AuthenticationRoot, AuthenticationSource, authentication_source};
+pub use authentication::{
+    AuthenticationRoot, AuthenticationSource, approved_authentication_source, authentication_source,
+};
 use contract::Contract;
 
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]

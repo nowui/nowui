@@ -1,7 +1,12 @@
 //! 认证装配的静态来源只交给受信宿主，不进入普通候选或公开导出。
-use super::{Target, check_target, valid_digest};
+use super::{Approval, Target, check_target, valid_digest};
 use crate::{Failure, diagnostic::error, read_plan};
-use nowui_ir::{Action, AuthenticationIntent};
+use nowui_ir::{Action, ApiPlan, AuthenticationIntent, uuid_v4};
+use serde::{
+    Deserialize, Deserializer,
+    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+};
+use std::{fmt, marker::PhantomData};
 
 pub struct AuthenticationRoot {
     pub operation_id: String,
@@ -28,7 +33,20 @@ pub fn authentication_source(
     expected_sdk_abi: &str,
     target: Target,
 ) -> Result<AuthenticationSource, Failure> {
-    let plan = read_plan(plan_bytes)?;
+    source(
+        &read_plan(plan_bytes)?,
+        expected_build_id,
+        expected_sdk_abi,
+        target,
+    )
+}
+
+fn source(
+    plan: &ApiPlan,
+    expected_build_id: &str,
+    expected_sdk_abi: &str,
+    target: Target,
+) -> Result<AuthenticationSource, Failure> {
     if plan.build_id != expected_build_id
         || plan.assembly.sdk_abi != expected_sdk_abi
         || !valid_digest(expected_sdk_abi)
@@ -37,7 +55,7 @@ pub fn authentication_source(
             "认证装配与本次构建或 SDK 声明摘要不符",
         ));
     }
-    let invalid = |(span, reason)| Failure::invalid_plan(&plan, *error(span, reason));
+    let invalid = |(span, reason)| Failure::invalid_plan(plan, *error(span, reason));
     let (group, _) = plan.authentication_groups().map_err(invalid)?;
     let mut account = None;
     let mut phone = None;
@@ -47,8 +65,8 @@ pub fn authentication_source(
         let Action::Authentication(auth) = &op.action else {
             continue;
         };
-        check_target(&plan, op, &target)
-            .map_err(|reason| Failure::invalid_plan(&plan, *error(&op.span, reason)))?;
+        check_target(plan, op, &target)
+            .map_err(|reason| Failure::invalid_plan(plan, *error(&op.span, reason)))?;
         match &auth.intent {
             AuthenticationIntent::LoginWithPassword { user_account, .. } => {
                 account = Some(user_account)
@@ -79,4 +97,125 @@ pub fn authentication_source(
         phone_field_id: phone.field_id.clone(),
         roots,
     })
+}
+
+// serde 默认也接受按结构体字段顺序排列的数组。SDK 的具名对象只允许 JSON 对象。
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct Named<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Named<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("JSON 对象")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        input.deserialize_map(Named(PhantomData))
+    }
+}
+
+// 与 SDK 受信安装使用的 Selection 一致。普通操作的投影范围不能代替认证批准。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    context: Object<Context>,
+    source: Object<Origin>,
+    roots: [Object<Root>; 3],
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Context {
+    provider_application_id: String,
+    consumer_project_id: String,
+    target: Target,
+    build_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Origin {
+    module_id: String,
+    model_id: String,
+    account_field_id: String,
+    phone_field_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Root {
+    operation_id: String,
+    intent: String,
+}
+
+/// 只在原安装代次内交出三项认证来源。宿主独立核实批准历史、登录依赖和会话能力，
+/// 交付或调用时仍须核对当前资格。此处不生成普通客户端候选。
+pub fn approved_authentication_source(
+    plan_bytes: &[u8],
+    selection_bytes: &[u8],
+    sdk_abi: &str,
+    expected: &Approval,
+    generation: &str,
+    current: impl FnMut() -> Option<(Approval, String)>,
+) -> Result<AuthenticationSource, Failure> {
+    expected.with_installation(generation, current, || {
+        expected.check_digest(selection_bytes)?;
+        let Object(Selection {
+            context: Object(context),
+            source: Object(origin),
+            roots,
+        }) = serde_json::from_slice(selection_bytes)
+            .map_err(|_| Failure::configuration("认证批准原件格式无效"))?;
+        let consumer = &context.consumer_project_id;
+        if context.provider_application_id != expected.provider_application_id
+            || consumer != &expected.consumer_project_id
+            || context.build_id != expected.build_id
+            || context.target != expected.target
+            || !uuid_v4(consumer)
+            || consumer.bytes().any(|b| b.is_ascii_uppercase())
+        {
+            return Err(Failure::configuration("认证批准与本次安装范围不符"));
+        }
+        let plan = crate::read_plan_for_consumer(plan_bytes, Some(consumer))?;
+        let actual = source(&plan, &expected.build_id, sdk_abi, expected.target)?;
+        if actual.provider_application_id != expected.provider_application_id
+            || actual.module_id == *consumer
+            || actual.module_id != origin.module_id
+            || actual.model_id != origin.model_id
+            || actual.account_field_id != origin.account_field_id
+            || actual.phone_field_id != origin.phone_field_id
+            || !actual.roots.iter().all(|root| {
+                roots.iter().any(|Object(approved)| {
+                    root.operation_id == approved.operation_id && root.intent == approved.intent
+                })
+            })
+        {
+            return Err(Failure::configuration(
+                "认证批准与实际选用的三项能力或来源不符",
+            ));
+        }
+        Ok(actual)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approved_roots_require_named_fields_once() {
+        let parse = serde_json::from_str::<Object<Root>>;
+        assert!(parse(r#"{"intent":"role","operationId":"id"}"#).is_ok());
+        assert!(parse(r#"["id","role"]"#).is_err());
+        assert!(parse(r#"{"operationId":"id","intent":"role","intent":"role"}"#).is_err());
+        assert!(parse(r#"{"operationId":"id","intent":"role","extra":true}"#).is_err());
+    }
 }

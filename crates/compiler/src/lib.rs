@@ -227,6 +227,13 @@ pub fn compile(source: &[u8]) -> std::result::Result<ApiPlan, Failure> {
 }
 
 pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, Failure> {
+    read_plan_for_consumer(bytes, None)
+}
+
+fn read_plan_for_consumer(
+    bytes: &[u8],
+    consumer: Option<&str>,
+) -> std::result::Result<ApiPlan, Failure> {
     let (plan, mut ids) = parse_plan(bytes).map_err(Failure::configuration)?;
     let invalid = |d: Box<Diagnostic>| Failure::invalid_plan(&plan, *d);
     plan.check_access()
@@ -240,6 +247,13 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, Failure> {
     delete_lock::check_coverage(&plan).map_err(invalid)?;
     // 模型、字段、工程、操作和锁共享身份空间，未选集合的成员也不能占用已有身份。
     assembly::check_selection(&plan, &mut ids).map_err(invalid)?;
+    // 同一工程可以消费自己的应用，但不能占用其他声明的永久身份。
+    if let Some(id) = consumer
+        && id != plan.assembly.project.id
+        && ids.contains(id)
+    {
+        return Err(Failure::configuration("消费工程身份与提供方声明冲突"));
+    }
     delete_lock::check_plan(&plan, ids).map_err(invalid)?;
     Ok(plan)
 }
