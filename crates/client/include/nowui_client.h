@@ -178,9 +178,9 @@ uint32_t nowui_input_index(const NowuiProducer *, NowuiTarget target,
     const uint8_t *page, uint32_t page_length,
     NowuiInputIndex *out, uint32_t index_size);
 
-#if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) || defined(__ANDROID__) || defined(__OHOS__)
-/* 移动宿主只读本端输入页。区间及借用规则同上，宿主在主线程
- * 直接持有原窗口，挂载、回显时另核原 Scene、Activity 或 WindowStage、控件与当前安装。 */
+#if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) || defined(__ANDROID__) || defined(__OHOS__) || defined(_WIN32)
+/* 直接持有原窗口的宿主只读本端输入页。区间及借用规则同上。
+ * 在所属 UI 线程调用，挂载、回显时另核原窗、控件与当前安装。 */
 uint32_t nowui_scene_input_index(const NowuiInstallation *, uint32_t size,
     const uint8_t *manifest, uint32_t manifest_length,
     const uint8_t *page, uint32_t page_length,

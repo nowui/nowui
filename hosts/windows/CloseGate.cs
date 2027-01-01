@@ -14,9 +14,17 @@ public sealed class CloseRequest
 internal sealed class CloseGate
 {
     private Edit? edit;
+    private bool inputDirty;
     private CloseRequest? pending;
 
-    public bool Dirty => edit != null;
+    public bool Dirty => edit != null || inputDirty;
+
+    // 只影响本页。新的组字或确认值会使旧的关闭决定失效。
+    public void InputChanged(bool dirty)
+    {
+        inputDirty = dirty;
+        pending = null;
+    }
 
     public Edit Changed()
     {

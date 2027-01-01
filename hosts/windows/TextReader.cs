@@ -8,6 +8,7 @@ public sealed record TextInstallation(ulong Generation, string ManifestSha256,
     string BuildId, string SdkAbi, string Theme);
 
 internal readonly record struct Label(uint Reference, string Text);
+internal readonly record struct InputBinding(uint Input, uint Echo, string Name);
 
 // 与 nowui_client.h 对齐。指针仅在本次调用内有效，句柄始终留在创建线程。
 internal static unsafe partial class TextReader
@@ -23,6 +24,16 @@ internal static unsafe partial class TextReader
     {
         public uint Reference, Offset, Length;
     }
+
+    private struct InputIndex
+    {
+        public uint State, Input, Read, Event, Parameter, Update, Argument, Echo;
+        public Slice Initial, Label;
+    }
+
+    [LibraryImport("nowui_client")]
+    private static partial uint nowui_scene_input_index(Record* record, uint size, byte* manifest,
+        uint manifestLength, byte* page, uint pageLength, InputIndex* index, uint indexSize);
 
     [LibraryImport("nowui_client")]
     private static partial uint nowui_admit_texts(Record* record, uint size, byte* manifest,
@@ -57,7 +68,20 @@ internal static unsafe partial class TextReader
 
     private static void Check(uint status)
     {
-        if (status != 0) throw new InvalidOperationException($"静态正文读取失败，状态码 {status}");
+        if (status != 0) throw new InvalidOperationException($"页块读取失败，状态码 {status}");
+    }
+
+    internal static InputBinding ReadInput(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> page,
+        TextInstallation approved)
+    {
+        var record = Windows(approved);
+        InputIndex index;
+        fixed (byte* m = manifest, p = page)
+            Check(nowui_scene_input_index(&record, record.Size, m, (uint)manifest.Length,
+                p, (uint)page.Length, &index, (uint)sizeof(InputIndex)));
+        if (index.Initial.Length != 0) throw new InvalidOperationException("输入初值必须为空");
+        var name = page.Slice(checked((int)index.Label.Offset), checked((int)index.Label.Length));
+        return new(index.Input, index.Echo, new UTF8Encoding(false, true).GetString(name));
     }
 
     internal static Label[] Read(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> page,
