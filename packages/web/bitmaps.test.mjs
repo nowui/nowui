@@ -2,6 +2,19 @@ import assert from "node:assert/strict"
 import { setImmediate as turn } from "node:timers/promises"
 import test from "node:test"
 import { bitmapCache } from "./bitmaps.mjs"
+import { paintBitmap } from "./paint.mjs"
+
+test("着色和镜像须有图标语义，低对比度或错尺寸不触及画布", () => {
+  const bitmap = { width: 16, height: 16 }
+  const context = { canvas: { ...bitmap }, isContextLost: () => false, reset: assert.fail }
+  const icon = { kind: "icon", directional: true, monochrome: true, direction: "rtl",
+    foreground: "#000000", background: "#121212" }
+  assert.equal(paintBitmap(context, bitmap, icon), false)
+  const image = { ...icon, kind: "image", foreground: "#ffffff" }
+  assert.equal(paintBitmap(context, bitmap, { ...image, monochrome: false }), false)
+  assert.equal(paintBitmap(context, bitmap, { ...image, directional: false }), false)
+  assert.equal(paintBitmap(context, { ...bitmap, height: 15 }, { ...icon, monochrome: false }), false)
+})
 
 function setup() {
   const variant = Object.freeze({ width: 2, height: 3, cost: 24 })
