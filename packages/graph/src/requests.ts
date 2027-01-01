@@ -92,6 +92,11 @@ export function requestTargets(requests: ClientFacts["requests"]) {
   return { capture, matches }
 }
 
+const sdkEvents = new Map([
+  ["Button", ["onClick"]], ["Form", ["onSubmit"]], ["Dialog", ["onConfirm", "onCancel"]],
+  ["Input", ["onChange"]], ["Switch", ["onChange"]], ["RadioGroup", ["onChange"]], ["CheckboxGroup", ["onChange"]],
+])
+
 export function requestSites(client: ClientFacts, selected: ReadonlySet<string>, calls: ReadonlyMap<string, ConsumerCall>,
   matches: MatchOrigin, link: (key: string, binding: RequestBinding) => void) {
   if (client.requests === undefined) return
@@ -100,12 +105,11 @@ export function requestSites(client: ClientFacts, selected: ReadonlySet<string>,
   const events = new Set<string>()
   for (const c of client.components) {
     if (c.origin.kind !== "sdk") continue
-    const event = c.name === "Button" ? "onClick" : c.name === "Form" ? "onSubmit" :
-      ["Input", "Switch", "RadioGroup", "CheckboxGroup"].includes(c.name) ? "onChange" : undefined
-    if (!event) continue
+    const names = sdkEvents.get(c.name)
+    if (!names) continue
     for (const attr of c.attributes) {
       for (const p of attr.kind === "spread" ? attr.properties ?? [] : [attr]) {
-        if (p.name === event && !p.overriddenBy && !p.uncertain) events.add(spanKey(p.valueSpan))
+        if (names.includes(p.name) && !p.overriddenBy && !p.uncertain) events.add(spanKey(p.valueSpan))
       }
     }
   }

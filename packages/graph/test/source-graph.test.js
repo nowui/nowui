@@ -2015,6 +2015,37 @@ test("跨文件请求按同次调用区分生命周期和事件路径，保留�
   assert.deepEqual(result.bindings.map(b => b.kind), ["clientCall"])
 })
 
+test("同一请求按 Dialog 的确认和取消分别反查，只保留本次已证的回调", () => {
+  const facts = requestFacts()
+  const { client, revision } = facts
+  const [dialog] = client.components
+  const at = (start, end) => ({ file: dialog.span.file, start, end })
+  const [hook, confirm] = client.requests[0].origins
+  const cancel = { kind: "event", span: at(199, 205), via: hook.via }
+  client.requests[0].origins = [confirm, cancel]
+  dialog.name = "Dialog"
+  dialog.span.end = 210
+  Object.assign(dialog.attributes[0], { name: "onConfirm", nameSpan: at(159, 168), span: at(159, 187) })
+  dialog.attributes.push({ kind: "property", name: "onCancel", value: "dynamic",
+    span: at(188, 206), nameSpan: at(188, 196), valueSpan: cancel.span })
+  const coverage = facts.coverage[1]
+  const references = facts.references.filter(r => r.span.file === coverage.file)
+  facts.references.push({ target: "first", span: cancel.span })
+  coverage.referenceCount++
+  const graph = new SourceGraph(facts)
+  const origins = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings
+    .filter(b => b.kind === "clientRequest").map(b => b.origin)
+  const call = facts.consumer.calls[0]
+  assert.deepEqual(origins(call.span), [confirm, cancel])
+  for (const origin of [confirm, cancel]) assert.deepEqual(origins(origin.span), [origin])
+  assert.ok(graph.update(revision, { revision, declarations: [], references, coverage: [
+    { ...coverage, replaces: 1, version: 2, referenceCount: references.length }] }))
+  assert.deepEqual(origins(cancel.span), [])
+  assert.deepEqual(origins(call.span), [confirm])
+  dialog.attributes[1].uncertain = true
+  assert.throws(() => new SourceGraph(facts), /请求来源/)
+})
+
 test("同版逐跳复核函数引用，撤掉、同名改绑或歧义只使当条请求来源失效", () => {
   const facts = requestFacts()
   const { revision, client } = facts
