@@ -680,6 +680,7 @@ test("受信分页分开核对语句、完整范围、空值与交付，不从�
     assert.equal(graph.bindPageObservation({ ...scope, [key]: randomUUID() }, () => assert.fail()), undefined)
   }
   let earlier
+  assert.equal(graph.bindRelatedPageObservation(scope, () => assert.fail()), undefined)
   const replay = graph.bindPageObservation(scope, t => ({ ...bind(t),
     observe: request => earlier ??= { ticket: request, trace: JSON.stringify(trace) } }))
   assert.equal(replay().outcome, "read")
@@ -770,7 +771,41 @@ test("认证集合与关联分页按同一外键角色反查，单表执行证�
     assert.equal(result.inputSites[0].use.conditionIndex, 0)
     assert.equal(result.orderSites[0].use.join.from.id, from.id)
   }
-  assert.equal(graph.bindPageObservation({ operationId: op.id }, () => assert.fail()), undefined)
+  const scope = { domain: randomUUID(), environment: randomUUID(), applicationId: data.assembly.application.id,
+    operationId: op.id, buildId: data.buildId, targetDigest: randomUUID() }
+  assert.equal(graph.bindPageObservation(scope, () => assert.fail()), undefined)
+  const step = { kind: "page", columns: [base.fields[0].name, text.name], inputIndexes: [], matchedIndexes: [],
+    conditionIndexes: [0], parameterCount: 9, rowCount: 1 }
+  const trace = { buildId: data.buildId, operationId: op.id, traceId: randomUUID(), outcome: "read",
+    inputCount: 1, verificationStatus: "checked", verificationId: randomUUID(), verificationAllowed: true,
+    driverCallCount: 1, sqlCount: 1, statements: [step], resultCount: 1 }
+  const observe = facts => graph.bindRelatedPageObservation(scope, ticket => {
+    assert.equal(ticket.foreignKeyId, from.id)
+    assert.equal(ticket.parentModelId, parent.id)
+    assert.equal(ticket.parentKeyId, key.id)
+    assert.equal(ticket.nullable, false)
+    return { ticket, signal: new AbortController().signal, current: () => true,
+      observe: request => ({ ticket: request, trace: JSON.stringify(trace) }),
+      confirm: observation => ({ observation, inputs: ["present"], ...facts }) }
+  })()
+  assert.equal(observe().authorization, "unknown")
+  assert.equal(observe({ authorization: { pathCount: 2, allowedKeyCount: 1 } }), undefined)
+  assert.equal(observe({ authorization: { pairedPathCount: 1, allowedKeyCount: 1 } }), undefined)
+  const authorization = { pairedPathCount: 2, allowedKeyCount: 1 }
+  const result = observe({ authorization, delivery: "delivered", total: "1" })
+  assert.deepEqual(result.authorization, authorization)
+  assert.equal(result.filters[0].use, "applied")
+  assert.equal(observe({ pairingChangedWhileWaiting: true }), undefined)
+  trace.outcome = "failed"
+  delete trace.resultCount
+  assert.equal(observe().pairingChangedWhileWaiting, "unknown")
+  const withheld = observe({ pairingChangedWhileWaiting: true, delivery: "withheld" })
+  assert.equal(withheld.pairingChangedWhileWaiting, true)
+  assert.equal(withheld.total, "unknown")
+  assert.equal(withheld.revokedWhileWaiting, "unknown")
+  for (const id of [from.id, parent.id, key.id, scope.domain, op.id, trace.traceId]) {
+    assert.equal(JSON.stringify([result, withheld]).includes(id), false)
+  }
   input.field.via = other.name
   assert.throws(load, /同一外键角色/)
   action.filters = []
@@ -783,4 +818,30 @@ test("认证集合与关联分页按同一外键角色反查，单表执行证�
   from.references = base.name
   action.projection[1].field = { model: base.name, field: other.name, via: from.name, span: span(60) }
   assert.throws(load, /独立普通目标/)
+})
+
+test("与认证共同选用的单表分页可独立声明访问例外，原单表观察资格不扩大", () => {
+  const data = mixedPlan()
+  const [op] = data.operations
+  const load = () => {
+    data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+    return new ApiGraph(data)
+  }
+  for (const mode of ["authenticated", "public"]) {
+    op.access = { mode, span: span(98, 100 + mode.length) }
+    const alias = op.action.filters[1].inputAlias
+    alias.span = span(116)
+    alias.sourceSpan = span(120, 123)
+    const graph = load()
+    const scope = { applicationId: data.assembly.application.id, environment: randomUUID(), domain: randomUUID(),
+      targetDigest: randomUUID(), buildId: data.buildId, operationId: op.id }
+    assert.equal(graph.bindPageObservation(scope, () => assert.fail()), undefined)
+    const { results } = graph.query({ revision: data.revision, buildId: data.buildId,
+      roots: [{ span: op.access.span }, { operationId: op.id, traceId: "unverified" }] })
+    assert.equal(results[0].sites[0].operation.id, op.id)
+    assert.deepEqual(results[1].origin.access, op.access)
+    assert.equal(results[1].execution.reason, "sensitive-static-only")
+    op.access.span.end = alias.span.start
+    assert.throws(load, /输入别名和筛选之前/)
+  }
 })
