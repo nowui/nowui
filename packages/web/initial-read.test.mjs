@@ -1,0 +1,107 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { setImmediate as turn } from "node:timers/promises"
+import { showHost } from "../ui/show-host.mjs"
+import { initialRead } from "./initial-read.mjs"
+
+function sample() {
+  const context = Object.freeze({ target: "web" })
+  const ticket = Object.freeze({ context, operationId: "read" })
+  const query = Object.freeze({ kind: "query", operation: Object.freeze({}), body: "{}", project: x => x })
+  const access = new AbortController(), origin = new AbortController(), view = new AbortController()
+  const scope = Object.freeze({ ...ticket, signal: origin.signal })
+  const grant = Object.freeze({ ticket, signal: access.signal, current: () => true })
+  const { promise: result, resolve } = Promise.withResolvers()
+  const task = Object.freeze({ query, scope, grant, body: query.body, result, stop: new AbortController() })
+  const host = { current: () => task }
+  const slot = initialRead(() => host.current())
+  return { query, scope, task, host, origin, access, view, slot, resolve,
+    claim: () => slot.claim(query, scope, query.body, view) }
+}
+
+test("原查询、编码、冻结资格、作用域和任务均须匹配，错领不能再领", () => {
+  for (const change of ["query", "scope", "body", "task", "throw", "discard"]) {
+    const s = sample()
+    const { task, host, slot, query, scope, view } = s
+    assert(slot.keep(task))
+    if (change === "task") host.current = () => Object.freeze({ ...task })
+    if (change === "throw") host.current = () => { throw new Error() }
+    if (change === "discard") host.current = () => { slot.discard(); return task }
+    assert.equal(slot.claim(change === "query" ? Object.freeze({ ...query }) : query,
+      change === "scope" ? Object.freeze({ ...scope }) : scope, change === "body" ? "{ }" : "{}", view), undefined)
+    assert(task.stop.signal.aborted && !view.signal.aborted)
+    assert.equal(s.claim(), undefined)
+  }
+  for (const change of ["early", "empty", "mutable", "wrongTicket", "wrongEncoding"]) {
+    const { slot, task, claim } = sample()
+    if (change === "early") slot.discard()
+    if (change === "empty") assert.equal(claim(), undefined)
+    const next = { ...task }
+    if (change === "mutable") next.grant = { ...task.grant }
+    if (change === "wrongTicket") next.scope = Object.freeze({ ...task.scope, operationId: "other" })
+    if (change === "wrongEncoding") next.body = "{ }"
+    assert(!slot.keep(Object.freeze(next)))
+    assert(task.stop.signal.aborted)
+  }
+})
+
+test("核权前取走唯一任务，重入、重复登记与另一窗口均不能再取", () => {
+  const s = sample()
+  assert(s.slot.keep(s.task))
+  assert(!s.slot.keep(s.task))
+  assert(!initialRead(() => s.task).keep(s.task))
+  s.host.current = () => {
+    assert.equal(s.claim(), undefined)
+    return s.task
+  }
+  const read = s.claim()
+  assert.equal(read.result, s.task.result)
+  assert(read.current())
+  s.host.current = () => undefined
+  assert(!read.current())
+  assert(s.view.signal.aborted && s.task.stop.signal.aborted)
+})
+
+test("接管在途或已就绪的原结果，撤销原票立即撤下已采纳帧，离页停止等待", async () => {
+  for (const change of ["ticket", "scope", "hide"]) {
+    const s = sample(), events = []
+    assert(s.slot.keep(s.task))
+    if (change === "ticket") s.resolve("ready")
+    const host = {
+      query: s.query, approved: () => true, report: assert.fail,
+      capture(_, window, page, query) {
+        let read
+        page.record.addEventListener("abort", () => s.view.abort(), { once: true })
+        return Object.freeze({ window, page, query, signal: s.view.signal,
+          current: () => !read || read.current(),
+          request(op, body) {
+            assert.equal(op, query.operation)
+            read = s.slot.claim(query, s.scope, body, s.view)
+            return read.result
+          } })
+      },
+      confirm: (_, t) => t, cover: (_, t) => t,
+      adopt(_, t) { events.push("adopt"); return t },
+      mask(_, t) { events.push("mask"); return t }
+    }
+    const page = showHost("build", s.query, host)("build", {}, (value, confirm) => {
+      events.push(value)
+      confirm?.()
+      return true
+    })
+    assert(page.show() && !page.show())
+    if (change === "hide") page.hide()
+    s.resolve("ready")
+    await turn()
+    if (change === "hide") assert.deepEqual(events, [])
+    else {
+      assert.deepEqual(events, ["ready", "adopt"])
+      s.task.stop.signal.addEventListener("abort", () => events.push("stop"))
+      const owner = change === "ticket" ? s.access : s.origin
+      owner.abort()
+      assert.deepEqual(events, ["ready", "adopt", "mask", "", "stop"])
+    }
+    assert(s.task.stop.signal.aborted)
+    page.dispose()
+  }
+})
