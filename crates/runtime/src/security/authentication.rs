@@ -1,5 +1,6 @@
 //! 可信宿主为应用选择唯一 IAM 来源，逐次核准匿名进入认证意图。
-//! 不接收登录材料，不签发凭据或会话，准入结果不代表认证成功。
+//! 准入不处理登录材料。口令计算独立进行，两者都不签发会话。
+pub mod password;
 use super::{Error, Result};
 use nowui_ir::{Access, Action, ApiPlan, Assembly, AuthenticationIntent, OperationGroup};
 use std::time::SystemTime;
