@@ -397,6 +397,7 @@ target/debug/nowui-compiler diff previous.json candidate.json --evidence evidenc
 
 - `unique` 只记录无条件唯一。上版有条件唯一时还要报告 `partialUnique`，每项含有序字段 ID 数组 `fields` 和 `predicate` 的 `kind: "isNull"`、`fieldId`。缺记录会额外报告 `partialUniqueCoverageUnknown`。显式空数组表示已查但没有匹配的保护。条件字段或键序变化会产生 `partialUniqueChanged` 提议，需要重新核对保护范围。
 - 唯一保护、实际表列、写入或存量验证等必要证据不符时，报告 `protectionUnconfirmed`。
+- 上版有带锁删除时，按根操作逐项核对 `deleteLocks`，转调还要核对服务及提供模块。上版有整组读取或保存时，核对 `collectionVersion` 的范围外键、父主键和写入口。一次保存的删除和新增只占一个根操作，还须核对 `save` 中的锁和成员外键。新写入保护与存量覆盖各自提供依据。
 - 普通索引缺少核对记录时，报告 `indexCoverageUnknown`。已经核对但未匹配或运行时报告了 `indexDifferences` 时，报告 `indexCostReviewRequired`，由授权方复核实际访问成本。原始索引差异按模型 ID 留在 `migration.basis.indexDifferences`。两者都阻断迁移建议的进一步确认，写入保护仍按独立证据判定。
 
 `blocked` 表示存在 `blockers`。已有数据却缺账本会报告 `existingDataWithoutLedger`，禁止自动建立基线。部署快照不能补齐账本。即使输入一致，`reviewRequired` 仍需独立授权的执行器按 `executorChecks` 加锁、核对原件和实际目录，验证并发回填、切换和恢复条件。编译器不执行 DDL，不授予清退或回退权限。
