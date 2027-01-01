@@ -1,5 +1,6 @@
 //! 只接收同版前端已经绑定的客户端源码。协议损坏属于工具故障，不能归咎于业务源码。
 mod button;
+mod image;
 mod layout;
 mod list;
 mod navigation;
@@ -28,6 +29,8 @@ struct Input {
     sdk: Sdk,
     theme: Theme,
     initial_route: InitialRoute,
+    #[serde(default, deserialize_with = "image::source")]
+    image_source: Option<image::Originals>,
     page: Page,
 }
 
@@ -85,9 +88,10 @@ impl Input {
             && sdk.jsx_runtime == format!("{name}/jsx-runtime")
             && local(&sdk.declaration)
             && local(&sdk.jsx_declaration)
-            && sdk.jsx_files.len() == self.sources.len()
+            && sdk.jsx_files.len() + usize::from(self.image_source.is_some()) == self.sources.len()
             && self.sources.iter().all(|s| {
-                sdk.jsx_files.contains(&s.file)
+                let declaration = self.image_source.is_some() && s.file == image::INDEX;
+                sdk.jsx_files.contains(&s.file) != declaration
                     && sdk.references.iter().any(|r| r.span.file == s.file)
             })
             && sdk.references.iter().all(|r| {
@@ -144,6 +148,17 @@ impl Input {
         if !self.valid_page(p) || p.parameter.is_some() || root.reference.is_some() {
             return false;
         }
+        if self.image_source.is_some() || root.image.is_some() {
+            return approved.is_none()
+                && p.destination.is_none()
+                && root.texts.is_empty()
+                && root.list.is_none()
+                && root.state.is_none()
+                && root.layout.is_none()
+                && root.button.is_none()
+                && root.show.is_none()
+                && self.valid_image();
+        }
         if let Some(list) = &root.list {
             return approved.is_none()
                 && p.destination.is_none()
@@ -171,6 +186,7 @@ impl Input {
         if let Some(target) = p.destination.as_deref() {
             return root.state.is_none()
                 && target.root.list.is_none()
+                && target.root.image.is_none()
                 && target.root.state.is_none()
                 && target.root.show.is_none()
                 && root.layout.is_none()
@@ -349,6 +365,9 @@ fn checked(source: &[u8], approved: Option<&Candidate<'_>>) -> Result<CheckedPla
                 .is_ge()
         })
         || !files.iter().all(|s| {
+            if input.image_source.is_some() && s.file == image::INDEX {
+                return valid_digest(&s.sha256);
+            }
             local(&s.file)
                 && s.file.ends_with(".tsx")
                 && valid_digest(&s.sha256)

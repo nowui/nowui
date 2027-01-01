@@ -54,7 +54,7 @@ async function readInput(tsconfig: string, file: string, includePalette: boolean
     const checked = await checkClient(api, "cli", project, root, entry, files)
     if (checked.client) {
       try {
-        const input = await lowerClient(project, checked.client, files)
+        const input = await lowerClient(project, checked.client, files, checked.imageInput?.())
         const changed = await checked.verify()
         if (changed) return await report("source", [changed], root, project.program)
         // 保留同次前端的原字节。调色板只供目标生成，不参与原计划序列化。
