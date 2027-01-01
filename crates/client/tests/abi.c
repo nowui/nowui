@@ -1,0 +1,45 @@
+// 编译静态库后从 C 实际调用，验证头文件与 Rust 同版。
+// cargo rustc --locked -p nowui-client --lib --crate-type staticlib
+// cc -std=c11 crates/client/tests/abi.c target/debug/libnowui_client.a -o target/debug/check-abi
+#include "../include/nowui_client.h"
+#include <assert.h>
+#include <string.h>
+
+int main(void) {
+    const uint8_t bytes[] = {0, 0xf0, 0x9f, 0x8c, 0xbf};
+    uint32_t anchor, focus;
+    assert(nowui_selection(NOWUI_VERSION, bytes, 5, 3, 1, &anchor, &focus) == NOWUI_OK);
+    assert(anchor == 5 && focus == 1);
+    assert(nowui_selection(NOWUI_VERSION, bytes, 5, 2, 1, &anchor, &focus) == NOWUI_OFFSET);
+    assert(nowui_selection(NOWUI_VERSION, bytes, 4, 1, 0, &anchor, &focus) == NOWUI_ENCODING);
+
+    NowuiProducer *producer;
+    NowuiConsumer *consumer;
+    NowuiConfig cfg = {NOWUI_VERSION, sizeof(cfg), {1, 1}, 2, 10};
+    NowuiMessage msg = {cfg.target, 1, 1, 0, INT64_C(9007199254740993)};
+    NowuiReturn items[2];
+    assert(nowui_open(&cfg, sizeof(cfg), sizeof(msg) - 1, sizeof(items[0]),
+                      &producer, &consumer) == NOWUI_SIZE_ERROR);
+    assert(nowui_open(&cfg, sizeof(cfg), sizeof(msg), sizeof(items[0]),
+                      &producer, &consumer) == NOWUI_OK);
+    uint64_t id, replaced;
+    assert(!nowui_post(producer, &msg, bytes, sizeof(bytes), &id, &replaced));
+    assert(id == 1 && replaced == 0);
+    assert(!nowui_post(producer, &msg, bytes, sizeof(bytes), &id, &replaced));
+    assert(!nowui_cancel(producer, cfg.target, id));
+    assert(nowui_cancel(producer, cfg.target, id) == NOWUI_STALE);
+    uint8_t copy[10];
+    uint32_t length, count, left;
+    NowuiMessage out;
+    assert(!nowui_take(consumer, &out, copy, sizeof(copy), &length, &id));
+    assert(out.micros == msg.micros && id == 1);
+    assert(length == sizeof(bytes) && !memcmp(copy, bytes, length));
+    assert(!nowui_close(producer));
+    assert(nowui_destroy(producer) == NOWUI_BUSY);
+    assert(!nowui_detach(consumer));
+    assert(!nowui_reclaim(producer, items, 2, &count, &left));
+    assert(count == 2 && left == 0);
+    assert(items[0].sequence == 1 && items[0].end == NOWUI_USED);
+    assert(items[1].sequence == 2 && items[1].end == NOWUI_CANCELLED);
+    assert(!nowui_destroy(producer));
+}

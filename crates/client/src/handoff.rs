@@ -1,6 +1,7 @@
 //! 每窗一个分配线程、一个消费者。队列和在途项共同占用预算。
 //! 分配线程保留所有原件。消费者只借不可变字节，不持有平台对象或释放函数。
 //! 归还状态跟随原件，不需要向可能已经关闭的业务队列另投确认。
+mod abi;
 use std::{
     cell::Cell,
     marker::PhantomData,
@@ -62,6 +63,7 @@ pub struct Config {
 }
 
 /// 不透明二进制，长度取原字节切片。motion 为零时逐项交接，非零为连续位移流号。
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Message {
     pub target: Target,
@@ -81,6 +83,7 @@ pub enum Error {
     Closed,
 }
 
+#[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     Used,
@@ -90,6 +93,7 @@ pub enum End {
     Closed,
 }
 
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Returned {
     pub target: Target,
