@@ -1,0 +1,197 @@
+use super::*;
+
+const FORMAT: u8 = 1;
+const MAX_RECORD: usize = 1024 * 1024;
+const MAX_ISOLATED: usize = 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct State {
+    pub(super) record: Record,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Record {
+    format: u8,
+    scope: Scope,
+    revision: u64,
+    embedded: Release,
+    pub(super) highest: Release,
+    pub(super) staged: Option<Release>,
+    pub(super) active: Option<Launch>,
+    pub(super) rollback: Option<Release>,
+    pub(super) phase: Phase,
+    isolated: Vec<(Launch, Fault)>,
+}
+
+impl State {
+    pub(super) fn initial(scope: Scope, embedded: Release) -> Self {
+        Self {
+            record: Record {
+                format: FORMAT,
+                scope,
+                revision: 0,
+                embedded,
+                highest: embedded,
+                staged: None,
+                active: None,
+                rollback: None,
+                phase: Phase::Recovery,
+                isolated: Vec::new(),
+            },
+        }
+    }
+    pub fn scope(&self) -> Scope {
+        self.record.scope
+    }
+    pub fn revision(&self) -> u64 {
+        self.record.revision
+    }
+    pub fn embedded(&self) -> Release {
+        self.record.embedded
+    }
+    pub fn highest(&self) -> Release {
+        self.record.highest
+    }
+    pub fn staged(&self) -> Option<Release> {
+        self.record.staged
+    }
+    pub fn active(&self) -> Option<Launch> {
+        self.record.active
+    }
+    pub fn rollback(&self) -> Option<Release> {
+        self.record.rollback
+    }
+    pub fn phase(&self) -> Phase {
+        self.record.phase
+    }
+    pub fn quarantine(&self) -> &[(Launch, Fault)] {
+        &self.record.isolated
+    }
+    pub fn isolated(&self, release: Release) -> bool {
+        self.quarantine()
+            .iter()
+            .any(|(l, _)| l.release.manifest_sha256 == release.manifest_sha256)
+    }
+    /// 每个引用须保留整个依赖闭包。回收前还须合并其他会话、未决提交和草稿的依赖。
+    pub fn retained(&self) -> impl Iterator<Item = Release> {
+        [
+            Some(self.embedded()),
+            self.active().map(|l| l.release),
+            self.rollback(),
+            self.staged(),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    pub(super) fn generation(&self) -> NonZeroU64 {
+        NonZeroU64::new(self.revision()).expect("advanced revision")
+    }
+    pub(super) fn advance(&self) -> Result<Self, Error> {
+        let mut next = self.clone();
+        next.record.revision = self.revision().checked_add(1).ok_or(Error::Exhausted)?;
+        Ok(next)
+    }
+
+    pub(super) fn isolate(&mut self, failed: Launch, fault: Fault) -> Result<(), Error> {
+        if self.quarantine().len() >= MAX_ISOLATED {
+            return Err(Error::Exhausted);
+        }
+        self.record.isolated.push((failed, fault));
+        self.record.active = None;
+        self.record.rollback = None;
+        self.record.phase = Phase::Recovery;
+        if self.staged().is_some_and(|r| self.isolated(r)) {
+            self.record.staged = None;
+        }
+        Ok(())
+    }
+
+    /// 原样持久化字节。禁止经浮点 JSON 解析重写修订、代次和序号。
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let bytes = serde_json::to_vec(&self.record).map_err(|_| Error::InvalidRecord)?;
+        if bytes.len() > MAX_RECORD {
+            return Err(Error::Exhausted);
+        }
+        Ok(bytes)
+    }
+
+    /// 只接受宿主已经核实来源、连续性和最新修订的原件，不能从候选或缓存初始化。
+    pub fn restore(scope: Scope, revision: u64, bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() > MAX_RECORD || revision == 0 {
+            return Err(Error::InvalidRecord);
+        }
+        let state = Self {
+            record: serde_json::from_slice(bytes).map_err(|_| Error::InvalidRecord)?,
+        };
+        if state.scope() != scope
+            || state.revision() != revision
+            || !state.valid()
+            || state.encode()? != bytes
+        {
+            return Err(Error::InvalidRecord);
+        }
+        Ok(state)
+    }
+
+    fn valid(&self) -> bool {
+        if self.record.format != FORMAT
+            || self.quarantine().len() > MAX_ISOLATED
+            || self
+                .staged()
+                .is_some_and(|r| r != self.highest() || self.isolated(r))
+        {
+            return false;
+        }
+        // 所有保留和隔离的版本都须满足同一序号只对应一份清单。
+        let mut versions = std::collections::BTreeMap::new();
+        let releases = self
+            .retained()
+            .chain([self.highest()])
+            .chain(self.quarantine().iter().map(|(failed, _)| failed.release));
+        for release in releases {
+            if release.serial < self.embedded().serial
+                || release.serial > self.highest().serial
+                || versions
+                    .insert(release.serial, release.manifest_sha256)
+                    .is_some_and(|old| old != release.manifest_sha256)
+            {
+                return false;
+            }
+        }
+        let mut previous = 0;
+        let mut seen = std::collections::BTreeSet::new();
+        for &(failed, _) in self.quarantine() {
+            if failed.scope != self.scope()
+                || failed.generation.get() >= self.revision()
+                || failed.generation.get() <= previous
+                || !seen.insert(failed.release.manifest_sha256)
+            {
+                return false;
+            }
+            previous = failed.generation.get()
+        }
+        let Some(active) = self.active() else {
+            return self.phase() == Phase::Recovery && self.rollback().is_none() && previous > 0;
+        };
+        let steps = match self.phase() {
+            Phase::Waiting(Signal::RootMounted) => 0,
+            Phase::Waiting(Signal::FirstFrame) => 1,
+            Phase::Waiting(Signal::AfterFrame) => 2,
+            Phase::Healthy => 3,
+            Phase::Recovery => return false,
+        };
+        active.scope == self.scope()
+            && active.generation.get() <= self.revision()
+            && self.revision() - active.generation.get() >= steps
+            && !self.isolated(active.release)
+            && active.generation.get() > previous
+            && self.staged() != Some(active.release)
+            && self.rollback().is_none_or(|r| {
+                r.serial < active.release.serial
+                    && r.manifest_sha256 != active.release.manifest_sha256
+                    && !self.isolated(r)
+            })
+    }
+}
