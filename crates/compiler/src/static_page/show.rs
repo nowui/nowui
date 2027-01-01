@@ -234,17 +234,29 @@ function connect(page, state, attach) {
     const next = queued
     queued = undefined
     if (released && next.confirmed && !live(next)) return
-    writing = next
-    "#,
+    const ticket = Object.freeze({})
+    writing = ticket
+    function finish(applied) {
+      if (pages.get(page) !== state || writing !== ticket) return
+      writing = undefined
+      if (applied && !queued && state.visible && next.confirmed) next.confirmed()
+      flush(true)
+    }
+    try {
+      "#,
     );
     js.mark("update", &show.update.setter_span, "page.setData");
     js.contents.push_str(
-        r#"({value: next.value}, () => {
-      if (pages.get(page) !== state || writing !== next) return
-      writing = undefined
-      if (!queued && state.visible && next.confirmed) next.confirmed()
-      flush(true)
-    })
+        r#"({value: next.value}, () => finish(true))
+    } catch {
+      if (pages.get(page) !== state || writing !== ticket) return
+      // 抛错也可能已受理。排空只能释放原票，不能代替本帧的显示确认。
+      try {
+        state.slot?.uncertain?.(ticket, proof => {
+          if (proof === ticket) finish(false)
+        })
+      } catch { /* 证明不可用时继续遮蔽并等待原回调。 */ }
+    }
   }
   function paint(value, confirmed, live) {
     if (pages.get(page) !== state) return false
