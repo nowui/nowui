@@ -302,6 +302,7 @@ export class ApiGraph {
           access && access.start < receipt.end && receipt.start < access.end) {
           throw new Error("回执须定位到根操作声明与写入链之间的独立字符串字面量")
         }
+        if (!create) checkBatchSites(receipt, op.execute, required(entry.batch), entry.uses)
         this.#bind({ role: "recovery", operation: op, recovery: "receipt" }, receipt)
       }
       const dependencies = new Set([base])
