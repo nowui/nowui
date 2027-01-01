@@ -40,7 +40,7 @@ test("仅用交付声明推导本端页面、导航及 TSX", () => {
     }}))
     writeFileSync(join(dir.path, "check.tsx"), `
 import { application, page, navigate, Page, Text, Button, type Element, t, type Message } from "${sdk}"
-import { Icon, Image, type Resource } from "${sdk}"
+import { Icon, Image, Input, Switch, type Resource } from "${sdk}"
 import { type Resource as ForeignResource } from "@nowui/${other}"
 import { PageSection, Row, Column, Expanded, ScrollView, Divider } from "${sdk}"
 import { Text as ForeignText, type Element as ForeignElement, type Message as ForeignMessage } from "@nowui/${other}"
@@ -107,6 +107,28 @@ const incomplete = <Image source={image} width={24} decorative />
 const ambiguous = <Image source={image} width={24} height={24} aspectRatio={1} decorative />
 // @ts-expect-error 回退只接受图片引用
 const fallback = <Image source={image} fallback={icon} aspectRatio={1} decorative />
+const editor = <Input value="" disabled={false} readOnly onChange={value => value.trim()} />
+const toggle = <Switch checked={false} disabled onChange={checked => { const next: boolean = checked }} />
+// @ts-expect-error 独立文本输入缺少值
+const missingText = <Input onChange={() => {}} />
+// @ts-expect-error 只读不改变受控值合同
+const missingChange = <Input value={title} readOnly />
+// @ts-expect-error 不把 null 当作空串
+const nullText = <Input value={null} onChange={() => {}} />
+// @ts-expect-error 变更交付文本，不能接收平台事件
+const systemEvent = <Input value="" onChange={(event: { target: string }) => {}} />
+// @ts-expect-error 开关要求 checked
+const wrongValue = <Switch value={false} onChange={() => {}} />
+// @ts-expect-error 开关必须有变更回调
+const missingHandler = <Switch checked={false} />
+// @ts-expect-error 开关交付布尔值
+const wrongChange = <Switch checked onChange={(text: string) => {}} />
+// @ts-expect-error 进度与禁用分开
+const busy = <Switch checked loading onChange={() => {}} />
+// @ts-expect-error 表单提交不属于文本变更
+const submit = <Input value="" onChange={() => {}} onSubmit={() => {}} />
+// @ts-expect-error 显式 undefined 不能代替省略
+const unset = <Input value="" disabled={undefined} onChange={() => {}} />
 const layout = <ScrollView>
   <Column>
     <PageSection><Row><Expanded>{content}</Expanded>{blocked}</Row></PageSection>
