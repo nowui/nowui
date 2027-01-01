@@ -19,6 +19,7 @@ pub mod native;
 mod predicate;
 mod query;
 mod service;
+pub mod static_page;
 mod total;
 mod variant;
 
