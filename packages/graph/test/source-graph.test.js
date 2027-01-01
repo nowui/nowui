@@ -6,7 +6,7 @@ import { locateNativeFailure, nativeIconFailure, nativeImageFailure, nativeListF
 import { iconGenerated, imageGenerated } from "../dist/image-generated.js"
 import { listGenerated } from "../dist/list-generated.js"
 import { locateGenerated } from "../dist/generated.js"
-import { showGenerated, showSources } from "../dist/show.js"
+import { showGenerated, showListSources, showSources } from "../dist/show.js"
 import { SourceGraph } from "@nowui/graph"
 
 const field = { id: "field", name: "id", span: { file: "model.ts", start: 6, end: 8 } }
@@ -1815,6 +1815,82 @@ test("首显只返回位置和用途，查询、安装及回填任一处失效�
     { ...facts.coverage[0], version: 2, replaces: 1, referenceCount: references.length }] }))
   assert.equal(open()(), undefined)
   assert.ok(graph.query({ revision, roots: [{ span: call.span }] }).results[0].bindings.some(b => b.kind === "clientCall"))
+})
+
+test("首显列表沿原操作和回填读取直接主键及正文位置，同形操作不可互借", () => {
+  const { facts, show, call, basis, api, files, encode, hash } = showFixture()
+  const { client } = facts, { file } = client.entry
+  const at = (start, end) => ({ file, start, end })
+  const { query, hookSpan, importSpan, setterSpan, initialSpan, bindingSpan } = show
+  query.input = { span: call.inputSpan }
+  const update = { span: at(310, 319), setterSpan: show.update.setterSpan, argumentSpan: at(312, 318),
+    receiverSpan: show.update.receiverSpan, memberSpan: at(314, 318) }
+  client.listUpdates = [{ querySpan: call.span, stateSpan: show.span, resultSpan: query.resultSpan,
+    callSpan: update.span, setterSpan: update.setterSpan, argumentSpan: update.argumentSpan,
+    receiverSpan: update.receiverSpan, memberSpan: update.memberSpan }]
+  const text = { span: at(389, 408), tagSpan: at(390, 394), importSpan, expressionSpan: at(396, 399),
+    receiverSpan: at(396, 397), fieldSpan: at(398, 399) }
+  const list = { span: at(359, 418), tagSpan: at(360, 364), importSpan, itemsSpan: at(372, 373),
+    keySpan: at(381, 385), rowKey: "id", sourceSpan: bindingSpan, arraySpan: initialSpan,
+    rowSpan: at(386, 387), callbackSpan: at(386, 408), text, textField: "v" }
+  const key = at(84, 86), value = at(94, 95)
+  client.lists = [{ ...list, declarations: [key] }]
+  const body = { span: at(350, 426), tagSpan: at(351, 355), importSpan, texts: [],
+    showList: { span: show.span, importSpan, setterSpan, hookSpan, query, update, list } }
+  const sdk = (name, site, kind, span, attributes = []) => ({ name, span: site.span, tagSpan: site.tagSpan,
+    origin: { kind: "sdk", importSpan }, attributes, children: [{ kind, span }] })
+  client.components = [sdk("Page", body, "element", list.span), sdk("List", list, "expression", at(385, 409), [
+    { kind: "property", name: "items", span: at(365, 374), nameSpan: at(365, 370), valueSpan: list.itemsSpan, value: "dynamic" },
+    { kind: "property", name: "rowKey", span: at(375, 385), nameSpan: at(375, 381), valueSpan: list.keySpan, value: "dynamic" },
+  ]), sdk("Text", text, "expression", at(395, 400))]
+  facts.declarations.push({ id: "row", name: "x", span: list.rowSpan }, { id: "key", name: "id", span: key },
+    { id: "value", name: "v", span: value })
+  facts.references.find(r => r.target === "read").span = list.itemsSpan
+  facts.references.push({ target: "row", span: text.receiverSpan }, { target: "value", span: text.fieldSpan })
+  facts.coverage[0].referenceCount = facts.references.length
+
+  const plan = JSON.parse(files.plan), { page } = plan.document
+  page.span.end = client.pages[0].span.end = 438
+  page.setupSpan.end = client.pages[0].setupSpan.end = 434
+  page.renderSpan = at(345, 430)
+  plan.document.body = body
+  const input = JSON.parse(files.input)
+  input.page = { ...page, path: "/", root: body }
+  basis.sources[0].length = 450
+  plan.origin.sources = input.sources = basis.sources
+  plan.origin.revision = hash(encode(input))
+  plan.buildId = hash(encode({ ...plan, buildId: "" }))
+  const current = { ...basis, buildId: plan.buildId, operationId: call.operationId }
+  const data = { input: encode(input), plan: encode(plan) }
+  const { candidate } = api.query().results[0]
+  const model = { id: "model", moduleId: "module" }
+  const uses = ["id", "v"].map((output, i) => ({ role: "read", permission: "read", output,
+    path: "projection." + i, span: at(i, i + 1), reference: at(i + 2, i + 3),
+    field: { id: output, modelId: model.id, moduleId: model.moduleId, kind: i ? "text" : "primaryKey", nullable: false } }))
+  const order = { role: "order", permission: "order", field: uses[0].field, reference: at(4, 5), direction: "asc" }
+  candidate.output = uses.map(u => ({ path: "list." + u.output, span: u.span, source: u.path }))
+  candidate.contract = { kind: "query", input: { kind: "page", fields: [], maxPageSize: 100 },
+    output: { kind: "page", name: "list", maxItems: 100, fields: [
+      { name: "id", kind: "uuid", nullable: false }, { name: "v", kind: "text", nullable: false }] } }
+  const origin = { id: call.operationId, name: call.name, kind: "query", span: at(5, 6), model }
+  const provider = { query: () => ({ results: [{ kind: "operation", origin, candidate, uses: [...uses, order] }] }) }
+  const open = () => showListSources(new SourceGraph(facts), provider, data, () => current)
+  const result = open()()
+  assert.deepEqual(result.provider.map(s => s.span), [origin.span, ...uses.map(u => u.reference), order.reference])
+  assert.deepEqual(result.client.find(s => s.kind === "textType").span, value)
+  for (const site of Object.values(result).flat()) assert.deepEqual(Object.keys(site), ["kind", "span"])
+  for (const [obj, name, wrong] of [[current, "operationId", "other"], [origin, "id", "other"],
+    [order, "direction", "desc"], [uses[0].field, "kind", "reference"], [uses[1].field, "modelId", "other"],
+    [candidate.output[1], "source", uses[0].path], [client, "listUpdates", undefined]]) {
+    const saved = obj[name]
+    obj[name] = wrong
+    assert.equal(open()(), undefined)
+    obj[name] = saved
+  }
+  const before = open()
+  current.signal = new AbortController().signal
+  assert.equal(before(), undefined)
+  assert.deepEqual(open()(), result)
 })
 
 test("查询列表不能借用空页面的原生映射或单行首显来源", () => {
