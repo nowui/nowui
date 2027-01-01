@@ -159,10 +159,8 @@ fn render<'a>(
         }
     };
     if let Some(list) = &content.list
-        && !matches!(
-            (&binding, target),
-            (Some(Binding::Rows { .. }), Target::WeChat)
-        )
+        && matches!(target, Target::WeChat)
+        && !matches!(binding, Some(Binding::Rows { .. }))
     {
         return Err(Error {
             span: &list.tag_span,
@@ -226,6 +224,9 @@ fn render<'a>(
                 r#"import "./base.css"
 export default function Root({children}){return <html><body>{children}</body></html>}"#,
             ));
+            if content.list.is_some() {
+                css.push_str(".rows{margin:0;padding:0;list-style:none}.rows>.leaf:empty{min-block-size:1lh}");
+            }
             files.push(File::new("app/base.css", css));
             if let (Some(s), Some(Binding::Show(build))) = (&content.show, binding) {
                 show::browser(s, build, &mut files);
@@ -243,7 +244,11 @@ export default function Root({children}){return <html><body>{children}</body></h
                 "app/page.jsx",
                 r#"export default function Home(){return <main className="root">"#,
             );
-            layout::emit(content, &mut page, None)?;
+            if let Some(list) = &content.list {
+                list::browser(list, &mut page)?;
+            } else {
+                layout::emit(content, &mut page, None)?;
+            }
             page.contents.push_str("</main>}");
             files.push(page);
         }

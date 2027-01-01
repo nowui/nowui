@@ -51,6 +51,28 @@ pub(crate) fn prepare<T>(plan: &CheckedPlan, host: Host<'_, T>) -> Result<T, Fai
     Ok(bound)
 }
 
+// 每行直接展开为静态子项，不发原键，也不把位置或显示文案生成实例键。
+pub(super) fn browser<'a>(list: &'a StaticList, page: &mut File) -> Result<(), Error<'a>> {
+    page.contents.push('<');
+    page.mark("list", &list.tag_span, "ol");
+    page.contents.push_str(r#" className="rows" role="list">"#);
+    for row in &list.rows {
+        if row.text.contains(['\0', '\r']) {
+            return Err(Error {
+                span: &row.text_span,
+                reason: "HTML 首屏不能原样保留空字符或回车符",
+            });
+        }
+        page.contents.push('<');
+        page.mark("read", &list.text.expression_span, "li");
+        page.contents.push_str(r#" className="leaf">{"#);
+        page.mark("text", &row.text_span, &quoted(&row.text));
+        page.contents.push_str("}</li>");
+    }
+    page.contents.push_str("</ol>");
+    Ok(())
+}
+
 // 与 viewQueue 同口径计入路径、标点和 JSON 转义。多项分块仍由 SDK 统一负责。
 fn patch_bytes(path: &str, text: &str) -> usize {
     serde_json::json!({ (path): text }).to_string().len()
