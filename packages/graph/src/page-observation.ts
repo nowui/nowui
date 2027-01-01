@@ -133,7 +133,7 @@ function inspect<T extends Ticket>(page: Page, models: readonly Model[], authIds
   if (total !== undefined && (delivery !== "delivered" || typeof total !== "string" || !/^(0|[1-9]\d{0,18})$/.test(total) ||
     BigInt(total) > 9223372036854775807n || BigInt(total) < BigInt(resultCount ?? 0) ||
     typeof scope === "object" && BigInt(total) > BigInt(scope.allowedKeyCount))) return
-  return { outcome, sqlCount, rows, resultCount, admission, filters, authorization: scope,
+  return { outcome, sqlCount, rows, resultCount, admission, capacity: event.capacity, filters, authorization: scope,
     ...(related && { pairingChangedWhileWaiting: pairingChangedWhileWaiting ?? "unknown" }),
     revokedWhileWaiting: revokedWhileWaiting ?? "unknown", delivery: delivery ?? "unknown", total: total ?? "unknown" } as const
 }

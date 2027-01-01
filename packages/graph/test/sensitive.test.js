@@ -695,6 +695,12 @@ test("受信分页分开核对语句、完整范围、空值与交付，不从�
   assert.equal(read().authorization, "unknown")
   assert.equal(read().total, "unknown")
   assert.equal(read().admission, "unknown")
+  assert.equal(read().capacity, null)
+  trace.capacity = { role: "online", decision: "admitted" }
+  assert.deepEqual(read().capacity, trace.capacity)
+  trace.capacity.decision = "full"
+  assert.equal(graph.bindPageObservation(scope, bind)(), undefined)
+  delete trace.capacity
   assert.deepEqual(read().filters[1], { index: 1, input: "unknown", use: "applied" })
   facts = { inputs: ["present", "null"], authorization: { pathCount: 1, allowedKeyCount: 0 },
     delivery: "delivered", total: "0" }
@@ -896,6 +902,9 @@ test("受控存储只核同一双根的匿名成本与终态，不把锁定和�
       observe: request => ({ ticket: request, trace: JSON.stringify(trace) }) }
   }
   const observe = graph.bindStoreObservation(scope, bind)
+  trace.capacity = { role: "online", decision: "admitted" }
+  assert.equal(graph.bindStoreObservation(scope, bind)(), undefined)
+  delete trace.capacity
   const rollback = observe()
   assert.equal(rollback.outcome, "rolledBack")
   assert.equal(rollback.statements[2].rowCount, null)
