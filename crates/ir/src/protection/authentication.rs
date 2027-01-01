@@ -219,6 +219,7 @@ impl ApiPlan {
     pub fn authentication_groups(
         &self,
     ) -> Result<(&OperationGroup, Option<&OperationGroup>), Error<'_>> {
+        self.check_access()?;
         let assembly = &self.assembly;
         let app = &assembly.application.span;
         if let Some(site) = assembly.invalid_group_span() {
@@ -250,9 +251,8 @@ impl ApiPlan {
                     || op.span != member.declaration
                     || !ids.insert(&op.id)
                     || !op.service_calls.is_empty()
-                    || op.access.is_some()
                 {
-                    return Err((&member.span, "须按选用顺序直接绑定无访问例外的原模块根操作"));
+                    return Err((&member.span, "须按选用顺序直接绑定原模块根操作"));
                 }
                 match &op.action {
                     Action::Authentication(auth) => {
@@ -269,6 +269,28 @@ impl ApiPlan {
                         }
                     }
                     Action::Query(q) if q.protected_inputs.is_empty() => {
+                        if let Some(access) = &op.access {
+                            if group.members.len() != 1
+                                || q.projection.iter().any(|p| p.field.via.is_some())
+                            {
+                                return Err((
+                                    &access.span,
+                                    "访问例外仅支持独立集合中的单个本表分页根",
+                                ));
+                            }
+                            // 根声明的字面量须在执行体内所有别名、筛选和排序之前。
+                            if q.filters.iter().any(|f| {
+                                access.span.end >= f.span.start
+                                    || f.input_alias
+                                        .as_ref()
+                                        .is_some_and(|a| access.span.end >= a.span.start)
+                            }) {
+                                return Err((
+                                    &access.span,
+                                    "访问例外须在本次分页的输入别名和筛选之前",
+                                ));
+                            }
+                        }
                         let model = self
                             .models
                             .iter()
