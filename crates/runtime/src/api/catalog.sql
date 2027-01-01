@@ -28,6 +28,7 @@ WITH scope AS (
     GROUP BY conrelid
 ), index_definitions AS (
     SELECT i.indrelid, i.indisunique, i.indpred IS NOT NULL AS partial, predicate.null_column,
+        i.indnatts > i.indnkeyatts AS has_include,
         -- 保留会影响写入的全部定义，包括计划外的唯一、表达式、部分或失效索引。
         i.indisunique OR i.indisexclusion OR i.indexprs IS NOT NULL OR i.indpred IS NOT NULL
             OR NOT (i.indisvalid AND i.indisready AND i.indislive) AS affects_writes,
@@ -87,6 +88,10 @@ WITH scope AS (
             FILTER (WHERE members IS NOT NULL AND NOT partial AND indisunique) AS unique_keys,
         jsonb_agg(members ORDER BY members)
             FILTER (WHERE members IS NOT NULL AND NOT partial AND NOT indisunique) AS index_keys,
+        -- 声明只覆盖每组一份直接键索引。重复、附带列和无法映射的普通索引仍有成本。
+        count(*) FILTER (WHERE NOT affects_writes) >
+            count(DISTINCT members) FILTER (WHERE NOT affects_writes AND NOT has_include)
+            AS extra_index,
         jsonb_agg(jsonb_build_object('fields', members, 'nullColumn', null_column)
             ORDER BY members, null_column)
             FILTER (WHERE members IS NOT NULL AND partial AND null_column IS NOT NULL) AS partial_unique_keys
@@ -116,6 +121,7 @@ SELECT s.relname::text, jsonb_build_object(
     'partialUniqueKeys', coalesce(i.partial_unique_keys, '[]'::jsonb),
     'indexes', i.facts, 'triggers', (SELECT jsonb_agg(rule ORDER BY rule)
         FROM triggers t WHERE t.tgrelid = s.oid))
+    || CASE WHEN i.extra_index THEN '{"extraIndex":true}'::jsonb ELSE '{}'::jsonb END
 FROM scope s
 LEFT JOIN columns a ON a.attrelid = s.oid
 LEFT JOIN rules r ON r.conrelid = s.oid

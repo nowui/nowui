@@ -143,6 +143,10 @@ fn compare(model: &Model, expected: &Value, actual: &Value) -> Protection {
     } else if keys.indexes != declared.indexes {
         index_differences.push("普通索引键列与声明不符，需核对执行成本".into());
     }
+    if actual["extraIndex"] == true {
+        index_differences
+            .push("存在重复、带附加列或无法按声明映射的普通索引，需核对执行成本".into());
+    }
     let new_writes_protected = differences.is_empty();
     if actual["validated"] != true {
         differences.push("存量约束未验证".into());
@@ -449,6 +453,35 @@ impl Api {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn extra_ordinary_index_only_affects_cost_review() {
+        let model: Model = serde_json::from_value(json!({
+            "moduleId":"module", "id":"table", "name":"Table", "table":"t",
+            "fields":[], "span":{"file":"model.ts","start":0,"end":1}
+        }))
+        .unwrap();
+        let deployed = json!({
+            "oid":1, "kind":"r", "partition":false, "validated":true,
+            "columns":{}, "indexKeys":[], "uniqueKeys":[], "partialUniqueKeys":[]
+        });
+        let mut actual = deployed.clone();
+        assert!(
+            compare(&model, &deployed, &actual)
+                .index_differences
+                .is_empty()
+        );
+        actual["extraIndex"] = json!(true);
+        let report = compare(&model, &deployed, &actual);
+        assert_eq!(report.index_differences.len(), 1);
+        assert!(report.new_writes_protected && report.existing_rows_validated);
+        assert!(report.differences.is_empty());
+        actual["validated"] = json!(false);
+        let pending = compare(&model, &deployed, &actual);
+        assert!(pending.new_writes_protected && !pending.existing_rows_validated);
+        actual["indexes"] = json!([["changed"]]);
+        assert!(!compare(&model, &deployed, &actual).new_writes_protected);
+    }
 
     #[test]
     fn system_time_needs_the_exact_database_default() {
