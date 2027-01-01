@@ -1,6 +1,11 @@
 //! 父容器给出可用逻辑尺寸，叶子测量给出最小可读尺寸。两者使用同一单位。
 use std::ops::Range;
 
+mod measure;
+pub use measure::{
+    Axis, Baseline, Basis, Leaf, Line, MeasureError, Problem, Track, align, allocate,
+};
+
 /// 阅读顺序固定。视觉方向只在放置时处理。
 pub fn field_slots() -> impl Iterator<Item = &'static str> {
     include_str!("../../../packages/ui/field-slots.txt").lines()
