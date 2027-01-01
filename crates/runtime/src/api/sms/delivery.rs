@@ -63,7 +63,7 @@ impl<A: Routing> Sms<A> {
 
 impl<A: Sender> Sms<A> {
     fn eligible(&self, proof: &VerifiedRequest, item: &Dispatch) -> Result<()> {
-        self.validate(self.auth.approval.roots.send_code, proof)?;
+        self.validate(Intent::SendLoginCode, proof)?;
         if !self.auth.authority.current_binding(item.binding)
             || self.destination(item.binding)? != item.destination
             || !self.auth.authority.available(item)
@@ -86,8 +86,7 @@ impl<A: Sender> Sms<A> {
             .authority
             .pending(request)
             .map_err(|_| Error::Forbidden)?;
-        let root = self.auth.approval.roots.send_code;
-        self.validate(root, &proof)?;
+        self.validate(Intent::SendLoginCode, &proof)?;
         let item = Deadline::run_until(Some(stop), async |deadline| {
             self.reserve(id, &proof, end, deadline).await
         })

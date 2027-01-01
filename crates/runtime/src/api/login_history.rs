@@ -7,7 +7,7 @@ use super::{
 };
 use crate::api::capacity;
 use crate::security::authentication::{
-    Approval, Authority, BoundAuthentication, Scope, VerifiedRequest,
+    Approval, Authority, BoundAuthentication, Intent, Scope, VerifiedRequest,
     session::{self, LoginAuthority, Outcome},
 };
 use deadpool_postgres::Pool;
@@ -58,6 +58,7 @@ pub enum Delivery {
 pub struct Reader<A> {
     auth: BoundAuthentication<A>,
     history: History,
+    intent: Intent,
     pool: Pool,
     target: Arc<Target>,
 }
@@ -77,9 +78,12 @@ impl<A: HistoryAuthority> Reader<A> {
         history: History,
     ) -> Result<Self> {
         let auth = BoundAuthentication::bind(plan, scope, authority).map_err(|_| Error::Plan)?;
-        let roots = auth.approval.roots;
-        if ![roots.password, roots.sms, roots.send_code].contains(&history.operation)
-            || history.epoch.is_nil()
+        let intent = auth
+            .approval
+            .roots
+            .intent(history.operation)
+            .map_err(|_| Error::Protection)?;
+        if history.epoch.is_nil()
             || history.revision.is_nil()
             || history.installation_id.len() != 64
             || !history
@@ -93,6 +97,7 @@ impl<A: HistoryAuthority> Reader<A> {
         let reader = Self {
             auth,
             history,
+            intent,
             pool,
             target,
         };
@@ -117,7 +122,7 @@ impl<A: HistoryAuthority> Reader<A> {
     where
         A: LoginAuthority,
     {
-        if self.history.operation != self.auth.approval.roots.password {
+        if self.intent != Intent::LoginWithPassword {
             return Err(Error::Forbidden);
         }
         let (proof, binding) = self
@@ -131,7 +136,7 @@ impl<A: HistoryAuthority> Reader<A> {
     where
         A: sms::SmsAuthority,
     {
-        if self.history.operation != self.auth.approval.roots.sms {
+        if self.intent != Intent::LoginWithSms {
             return Err(Error::Forbidden);
         }
         let (proof, login) = self.auth.check_sms(request, sms::Purpose::Inspect)?;
@@ -158,7 +163,7 @@ impl<A: HistoryAuthority> Reader<A> {
             }
             self.current()?;
             self.auth
-                .validate(self.history.operation, &proof)
+                .validate(issuer.intent(), &proof)
                 .map_err(|_| Error::Forbidden)?;
             if self.history.expires_at <= SystemTime::now() || self.target.changed() {
                 return Err(Error::Forbidden);
@@ -181,14 +186,11 @@ impl<A: HistoryAuthority> Reader<A> {
     where
         A: DeliveryHistory,
     {
-        let _permit = capacity::admit(&capacity::process().recovery, 0)?;
         let approval = &self.auth.approval;
-        if verification.is_nil()
-            || !original.valid()
-            || self.history.operation != approval.roots.send_code
-        {
+        if verification.is_nil() || !original.valid() || self.intent != Intent::SendLoginCode {
             return Err(Error::Forbidden);
         }
+        let _permit = capacity::admit(&capacity::process().recovery, 0)?;
         let recheck = || {
             let auth = &self.auth.authority;
             if !auth.allows_delivery(approval, verification, original)

@@ -12,7 +12,7 @@ use super::{
 };
 use crate::security::{
     self,
-    authentication::{Authority, BoundAuthentication, Scope, VerifiedRequest},
+    authentication::{Authority, BoundAuthentication, Intent, Scope, VerifiedRequest},
 };
 use deadpool_postgres::Pool;
 use std::{sync::Arc, time::SystemTime};
@@ -136,9 +136,9 @@ impl<A: SmsAuthority + SessionAuthority> Sms<A> {
 }
 
 impl<A: SmsAuthority> Sms<A> {
-    fn validate(&self, operation: Uuid, proof: &VerifiedRequest) -> Result<()> {
+    fn validate(&self, intent: Intent, proof: &VerifiedRequest) -> Result<()> {
         self.auth
-            .validate(operation, proof)
+            .validate(intent, proof)
             .map_err(|_| Error::Forbidden)
     }
 
@@ -169,8 +169,7 @@ impl<A: delivery::Routing> Sms<A> {
             .authority
             .issue(request)
             .map_err(|_| Error::Forbidden)?;
-        let root = self.auth.approval.roots.send_code;
-        self.validate(root, &proof)?;
+        self.validate(Intent::SendLoginCode, &proof)?;
         let b = issue.binding;
         let end = issue.expires_at.min(self.auth.approval.expires_at);
         if !b.valid()
@@ -216,7 +215,7 @@ impl<A: delivery::Routing> Sms<A> {
         {
             return Err(Error::Forbidden);
         }
-        self.validate(root, &proof)?;
+        self.validate(Intent::SendLoginCode, &proof)?;
         deadline.dispatch()?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         lease.release();

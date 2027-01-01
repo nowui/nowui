@@ -4,7 +4,7 @@ use super::http::header;
 use hyper::{Method, Request, Uri};
 use nowui_runtime::security::{
     Error, Result,
-    authentication::{Approval, Protection, VerifiedRequest},
+    authentication::{Approval, Protection, VerifiedRequest, selected_source},
 };
 use std::time::SystemTime;
 
@@ -34,7 +34,7 @@ impl WebOrigin {
         check_request(request, &self.origin, &current.build_id)
     }
 
-    /// 仅将三种认证操作交给 IAM。受理与最终裁决仍按原批准逐次核验。
+    /// 只为完整选用且单独获准匿名进入的认证操作出具请求证明。
     pub fn authentication<B>(
         &self,
         request: &Request<B>,
@@ -42,6 +42,7 @@ impl WebOrigin {
         deadline: SystemTime,
     ) -> Result<VerifiedRequest> {
         self.check(request, current)?;
+        selected_source(current)?;
         let path = request
             .uri()
             .path()
@@ -50,6 +51,7 @@ impl WebOrigin {
         let roots = current.roots;
         let operation = [roots.password, roots.send_code, roots.sms]
             .into_iter()
+            .flatten()
             .find(|id| id.to_string() == path)
             .ok_or(Error::Rejected)?;
         if !current.anonymous.contains(&operation) || deadline <= SystemTime::now() {

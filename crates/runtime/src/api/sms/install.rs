@@ -18,6 +18,10 @@ impl<A: SmsAuthority> Sms<A> {
         A: delivery::Routing,
     {
         let auth = BoundAuthentication::bind(plan, scope, authority).map_err(|_| Error::Plan)?;
+        auth.approval
+            .roots
+            .operation(Intent::LoginWithSms)
+            .ok_or(Error::Plan)?;
         policy.validate()?;
         if bindings.is_empty()
             || bindings.len() > super::super::input::MAX_ITEMS

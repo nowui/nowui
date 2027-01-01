@@ -22,15 +22,17 @@ pub struct IamSource {
     pub id: Uuid,
     pub module: Uuid,
     pub model: Uuid,
-    pub account_field: Uuid,
-    pub phone_field: Uuid,
+    /// 仅口令方式绑定账号原列。
+    pub account_field: Option<Uuid>,
+    /// 仅短信方式绑定手机号原列。
+    pub phone_field: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Roots {
-    pub password: Uuid,
-    pub send_code: Uuid,
-    pub sms: Uuid,
+    pub password: Option<Uuid>,
+    pub send_code: Option<Uuid>,
+    pub sms: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,16 +43,32 @@ pub enum Intent {
 }
 
 impl Roots {
-    fn intent(&self, operation: Uuid) -> Result<Intent> {
-        if operation == self.password {
-            Ok(Intent::LoginWithPassword)
-        } else if operation == self.send_code {
-            Ok(Intent::SendLoginCode)
-        } else if operation == self.sms {
-            Ok(Intent::LoginWithSms)
-        } else {
-            Err(Error::Rejected)
+    /// 只返回该用途的原操作，未选用时没有占位身份。
+    pub fn operation(self, intent: Intent) -> Option<Uuid> {
+        match intent {
+            Intent::LoginWithPassword => self.password,
+            Intent::SendLoginCode => self.send_code,
+            Intent::LoginWithSms => self.sms,
         }
+    }
+
+    fn selected(self) -> impl Iterator<Item = (Intent, Uuid)> {
+        [
+            Intent::LoginWithPassword,
+            Intent::SendLoginCode,
+            Intent::LoginWithSms,
+        ]
+        .into_iter()
+        .filter_map(move |intent| self.operation(intent).map(|id| (intent, id)))
+    }
+
+    pub(crate) fn intent(self, operation: Uuid) -> Result<Intent> {
+        let mut found = self.selected().filter(|(_, id)| *id == operation);
+        let (intent, _) = found.next().ok_or(Error::Rejected)?;
+        if found.next().is_some() {
+            return Err(Error::Rejected);
+        }
+        Ok(intent)
     }
 }
 
@@ -115,25 +133,25 @@ impl<A: Authority> BoundAuthentication<A> {
     /// 只返回本次核实的意图，不产生可反复使用的授权句柄。
     pub fn admit(&self, operation: Uuid, request: A::Request) -> Result<Intent> {
         let intent = self.approval.roots.intent(operation)?;
-        self.validate(operation, &self.authority.verify(request)?)?;
+        self.validate(intent, &self.authority.verify(request)?)?;
         Ok(intent)
     }
 
-    pub(crate) fn validate(&self, operation: Uuid, proof: &VerifiedRequest) -> Result<()> {
-        if !self.approval.anonymous.contains(&operation) {
+    pub(crate) fn validate(&self, intent: Intent, proof: &VerifiedRequest) -> Result<()> {
+        if !self.approval.anonymous.contains(&proof.operation) {
             return Err(Error::Rejected);
         }
-        self.validate_source(operation, proof)
+        self.validate_source(intent, proof)
     }
 
     /// 核对已绑定的入口与本次请求防护。登录准入和存量会话用途须分别核准。
-    pub(crate) fn validate_source(&self, operation: Uuid, proof: &VerifiedRequest) -> Result<()> {
+    pub(crate) fn validate_source(&self, intent: Intent, proof: &VerifiedRequest) -> Result<()> {
         let bound = &self.approval;
         let current = self.authority.current(bound.scope.application)?;
         let now = SystemTime::now();
         if &current != bound
             || current.expires_at <= now
-            || proof.operation != operation
+            || bound.roots.operation(intent) != Some(proof.operation)
             || proof.scope != bound.scope
             || proof.build_id != bound.build_id
             || proof.revision != bound.revision
@@ -152,31 +170,31 @@ impl<A: Authority> BoundAuthentication<A> {
     }
 }
 
-fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
-    plan.verify_build_id().map_err(|_| Error::Rejected)?;
-    plan.check_access().map_err(|_| Error::Rejected)?;
-    plan.check_recovery().map_err(|_| Error::Rejected)?;
-    plan.check_protection().map_err(|_| Error::Rejected)?;
-    let assembly = &plan.assembly;
+/// 核对受信批准中的唯一来源、完整方式及匿名范围。实际计划仍须由 BoundAuthentication 绑定。
+pub fn selected_source(approval: &Approval) -> Result<&IamSource> {
     let [source] = approval.sources.as_slice() else {
         return Err(Error::Rejected);
     };
     let roots = approval.roots;
     let ids = [
-        approval.scope.application,
-        approval.project,
-        source.module,
-        source.model,
+        Some(approval.scope.application),
+        Some(approval.project),
+        Some(source.module),
+        Some(source.model),
         source.account_field,
         source.phone_field,
         roots.password,
         roots.send_code,
         roots.sms,
     ];
-    if ids
-        .iter()
-        .enumerate()
-        .any(|(i, id)| id.is_nil() || ids[..i].contains(id))
+    if roots.password.is_none() && roots.sms.is_none()
+        || roots.password.is_some() != source.account_field.is_some()
+        || roots.send_code.is_some() != roots.sms.is_some()
+        || roots.sms.is_some() != source.phone_field.is_some()
+        || ids
+            .iter()
+            .enumerate()
+            .any(|(i, id)| id.is_some_and(|v| v.is_nil() || ids[..i].contains(id)))
         || [
             source.id,
             approval.scope.environment,
@@ -186,13 +204,27 @@ fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
         ]
         .iter()
         .any(Uuid::is_nil)
-        || approval.anonymous.len() > 3
+        || approval.anonymous.len() > roots.selected().count()
         || approval
             .anonymous
             .iter()
             .enumerate()
             .any(|(i, op)| roots.intent(*op).is_err() || approval.anonymous[..i].contains(op))
-        || plan.build_id.as_bytes() != approval.build_id
+    {
+        return Err(Error::Rejected);
+    }
+    Ok(source)
+}
+
+fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
+    plan.verify_build_id().map_err(|_| Error::Rejected)?;
+    plan.check_access().map_err(|_| Error::Rejected)?;
+    plan.check_recovery().map_err(|_| Error::Rejected)?;
+    plan.check_protection().map_err(|_| Error::Rejected)?;
+    let assembly = &plan.assembly;
+    let source = selected_source(approval)?;
+    let roots = approval.roots;
+    if plan.build_id.as_bytes() != approval.build_id
         || assembly.invalid_group_span().is_some()
         || assembly.application.id != approval.scope.application.to_string()
         || assembly.project.id != approval.project.to_string()
@@ -203,7 +235,7 @@ fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
     let module_id = source.module.to_string();
     // 共享检查沿实际选用顺序核对各集合。分页根仍须独立授权，不能借用匿名认证资格。
     let (group, _) = plan.authentication_groups().map_err(|_| Error::Rejected)?;
-    if group.module_id != module_id {
+    if group.module_id != module_id || group.members.len() != roots.selected().count() {
         return Err(Error::Rejected);
     }
     let model_id = source.model.to_string();
@@ -212,10 +244,14 @@ fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
         .iter()
         .filter(|m| m.module_id == module_id && m.id == model_id);
     let model = models.next().ok_or(Error::Rejected)?;
-    if models.next().is_some() {
+    if models.next().is_some()
+        || plan.models.iter().any(|other| {
+            other.module_id == module_id && other.name == model.name && other.id != model.id
+        })
+    {
         return Err(Error::Rejected);
     }
-    for id in [roots.password, roots.send_code, roots.sms] {
+    for (intent, id) in roots.selected() {
         let operation = id.to_string();
         let op = plan
             .operations
@@ -226,7 +262,7 @@ fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
             return Err(Error::Rejected);
         };
         let Access::Public = auth.access;
-        let (input, expected) = match (roots.intent(id)?, &auth.intent) {
+        let (input, expected) = match (intent, &auth.intent) {
             (
                 Intent::LoginWithPassword,
                 AuthenticationIntent::LoginWithPassword { user_account, .. },
@@ -237,12 +273,17 @@ fn check_plan(plan: &mut ApiPlan, approval: &Approval) -> Result<()> {
             (Intent::LoginWithSms, AuthenticationIntent::LoginWithSms { .. }) => continue,
             _ => return Err(Error::Rejected),
         };
-        if input.field_id != expected.to_string()
+        // 核准身份与声明名都必须唯一指向同一列。
+        let mut fields = model
+            .fields
+            .iter()
+            .filter(|f| f.id == input.field_id || f.name == input.field.field);
+        let field = fields.next().ok_or(Error::Rejected)?;
+        if input.field_id != expected.ok_or(Error::Rejected)?.to_string()
             || input.field.model != model.name
-            || !model
-                .fields
-                .iter()
-                .any(|f| f.id == input.field_id && f.name == input.field.field)
+            || field.id != input.field_id
+            || field.name != input.field.field
+            || fields.next().is_some()
         {
             return Err(Error::Rejected);
         }

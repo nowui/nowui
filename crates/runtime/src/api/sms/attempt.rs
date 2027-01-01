@@ -38,7 +38,7 @@ impl<A: SmsAuthority> BoundAuthentication<A> {
             .authority
             .login(request, purpose)
             .map_err(|_| Error::Forbidden)?;
-        self.validate(self.approval.roots.sms, &proof)
+        self.validate(Intent::LoginWithSms, &proof)
             .map_err(|_| Error::Forbidden)?;
         if [
             login.verification,
@@ -105,8 +105,7 @@ impl<A: super::delivery::Routing> Sms<A> {
             .authority
             .pending(request)
             .map_err(|_| Error::Forbidden)?;
-        let root = self.auth.approval.roots.send_code;
-        self.validate(root, &proof)?;
+        self.validate(Intent::SendLoginCode, &proof)?;
         let mut lease = self.acquire().await?;
         let tx = lease.client().transaction().await?;
         self.check(&tx).await?;
@@ -131,7 +130,7 @@ impl<A: super::delivery::Routing> Sms<A> {
         {
             return Err(Error::Forbidden);
         }
-        self.validate(root, &proof)
+        self.validate(Intent::SendLoginCode, &proof)
     }
 }
 
@@ -182,7 +181,7 @@ impl<A: SmsAuthority> Sms<A> {
         if n != 1 || expires_at <= SystemTime::now() {
             return Err(Error::Forbidden);
         }
-        self.validate(self.auth.approval.roots.sms, &proof)?;
+        self.validate(Intent::LoginWithSms, &proof)?;
         deadline.dispatch()?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         lease.release();
@@ -289,7 +288,7 @@ impl<A: SmsAuthority> Sms<A> {
             .await?;
             Outcome::Rejected
         };
-        self.validate(self.auth.approval.roots.sms, &proof)?;
+        self.validate(Intent::LoginWithSms, &proof)?;
         if work.expires_at <= SystemTime::now()
             || !self.auth.authority.current_binding(binding)
             || matched && end <= SystemTime::now()
@@ -321,7 +320,7 @@ impl<A: SmsAuthority> Sms<A> {
         let outcome = lookup(&tx, &l).await?;
         tx.commit().await?;
         lease.release();
-        self.validate(self.auth.approval.roots.sms, &proof)?;
+        self.validate(Intent::LoginWithSms, &proof)?;
         Ok(outcome)
     }
 }
