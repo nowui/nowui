@@ -141,6 +141,7 @@ export class ApiGraph {
   readonly #models = new Map<string, ModelEntry>()
   readonly #dependencies = new Map<string, ReturnType<typeof model>[]>()
   readonly #authentication = new Map<string, Authentication>()
+  readonly #authenticationPage?: string
   readonly #hasAccessExceptions: boolean
   readonly #operations = new Map<string, Operation>()
   readonly #locks = new Map<string, LockSite[]>()
@@ -281,10 +282,14 @@ export class ApiGraph {
       }
       this.#operations.set(op.id, entry)
       const base = required(models.get(op.model.name))
-      if (mixed && (op.kind !== "query" || op.access || calls.length ||
-        !entry.uses.some(use => use.role === "filter") || entry.uses.some(use => use.protectedInput) ||
-        [...base.fields.values()].some(field => field.sensitive))) {
-        throw new Error("认证集合只能同时选用独立普通分页，须直接筛选本模块未受保护的模型且无访问例外")
+      if (mixed) {
+        if (this.#authenticationPage) throw new Error("认证应用的独立分页视图只支持一个普通分页根")
+        if (op.kind !== "query" || op.access || calls.length ||
+          !entry.uses.some(use => use.role === "filter") || entry.uses.some(use => use.protectedInput) ||
+          [...base.fields.values()].some(field => field.sensitive)) {
+          throw new Error("认证集合只能同时选用独立普通分页，须直接筛选本模块未受保护的模型且无访问例外")
+        }
+        this.#authenticationPage = op.id
       }
       if (this.#sensitive && op.kind === "command" && entry.batch) {
         if (calls.length || entry.batch.recovery !== null || entry.result || entry.uses.some(isPrecondition)) {
@@ -484,7 +489,8 @@ export class ApiGraph {
         const via = use.join?.projection ? use.join : undefined
         const aggregated = totals && use.role === "aggregate"
         const protectedUpdate = this.#sensitive && op.kind === "command"
-        if (protectedUpdate || use.masked || collection || save || via || aggregated || use.field.system ||
+        const pageRead = op.id === this.#authenticationPage && use.role === "read"
+        if (pageRead || protectedUpdate || use.masked || collection || save || via || aggregated || use.field.system ||
           pageInput || sorted || isPrecondition(use) || use.inputConstraint || use.input?.sourceSpan || branch || result) {
           if (use.role === "read") use.permission = "read"
           if (aggregated) use.permission = "aggregate"
@@ -868,11 +874,14 @@ export class ApiGraph {
         const localSites = uses.filter(site => site.use.localName || site.use.localSource)
         const ordinary = system ? [] : uses.filter(({ use }) => !use.resultName && !use.localName && !use.localSource)
         const orderSites = ordinary.filter(site => site.use.role === "order")
-        const projectionSites = uses.filter(site => site.use.masked || site.use.join?.projection)
+        // 同一直接列可同时投影、筛选和排序。按用途归类，投影别名不计入请求字段。
+        const projection = ({ operation, use }: typeof uses[number]) => use.masked || use.join?.projection ||
+          operation.id === this.#authenticationPage && use.role === "read"
+        const projectionSites = uses.filter(projection)
         const aggregateSites = ordinary.filter(site => site.use.role === "aggregate")
         const preconditionSites = ordinary.filter(site => isPrecondition(site.use))
         const inputSites: FieldSite[] = ordinary.filter(site => site.use.role !== "order" && site.use.role !== "aggregate" &&
-          !isPrecondition(site.use) && !site.use.masked && !site.use.join?.projection)
+          !isPrecondition(site.use) && !projection(site))
         for (const site of sites) if (site.role === "authentication") inputSites.push(site)
         return { kind: "model" as const, origin: entry.origin,
           ...(!details && {

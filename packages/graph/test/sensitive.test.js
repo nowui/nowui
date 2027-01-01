@@ -375,6 +375,65 @@ test("认证与分页按真实选用集合分开，登录和发码核同一模�
   assert.throws(() => check(), /同一认证模型/)
 })
 
+test("独立分页反查分列直接投影、同列排序和可选筛选，不从普通轨迹推断条件采用", () => {
+  const data = filteredPlan((action, model) => {
+    delete action.protectedInputs
+    delete model.unique
+    for (const field of model.fields) delete field.sensitive
+    action.projection = [{ name: "alias", field: { ...action.orderBy[0].field, span: span(52, 55) }, span: span(50, 55) }]
+  })
+  const page = data.operations[0]
+  const group = data.assembly.groups[0]
+  const login = { ...group, name: "login", span: span(300), selectedAt: { ...group.selectedAt, start: 7, end: 8 }, members: [] }
+  data.assembly.groups.push(login)
+  const source = authPlan("loginWithPassword").models[0]
+  source.moduleId = page.moduleId
+  for (const site of [source.span, ...source.fields.map(f => f.span), source.fields[2].sensitive.span]) {
+    site.file = "module/auth.ts"
+  }
+  source.name = "Source"
+  source.table = "source"
+  data.models.push(source)
+  for (const [i, method] of ["loginWithPassword", "sendLoginCode", "loginWithSms"].entries()) {
+    // 三个意图在同一文件的不相交区间，列声明由登录与发码共用。
+    const op = JSON.parse(JSON.stringify(authPlan(method).operations[0], (key, value) =>
+      key === "start" || key === "end" ? value + 400 + 300 * i : value))
+    op.moduleId = page.moduleId
+    op.name = method
+    const intent = op.action.intent
+    if (i < 2) {
+      const ref = intent.userAccount ?? intent.phone
+      ref.field.model = source.name
+      ref.fieldId = source.fields[i + 1].id
+      if (intent.inputConstraint) intent.inputConstraint.fieldId = ref.fieldId
+    }
+    data.operations.push(op)
+    login.members.push({ id: op.id, name: method, span: span(310 + i), declaration: op.span })
+  }
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  const graph = new ApiGraph(data)
+  const { revision, buildId } = data
+  const [model] = data.models
+  const [op, key, filter] = graph.query({ revision, buildId, roots: [
+    { operationId: page.id, traceId: "unverified" },
+    { modelId: model.id, fieldId: model.fields[0].id },
+    { modelId: model.id, fieldId: model.fields[2].id },
+  ] }).results
+  assert.equal(op.execution.reason, "sensitive-static-only")
+  assert.equal(key.projectionSites[0].use.output, "alias")
+  assert.equal(key.orderSites[0].use.field.id, key.projectionSites[0].use.field.id)
+  assert.equal(key.inputSites, undefined)
+  assert.equal(filter.inputSites[0].use.conditionIndex, 1)
+  assert.equal(filter.inputSites[0].use.input.optional, true)
+  assert.equal(filter.inputSites[0].use.input.whenNull, "isNull")
+
+  const extra = { ...page, id: randomUUID(), name: "second" }
+  data.operations.splice(1, 0, extra)
+  group.members.push({ id: extra.id, name: extra.name, span: span(8), declaration: extra.span })
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  assert.throws(() => new ApiGraph(data), /一个普通分页根/)
+})
+
 test("认证拒绝错列、异常位置、额外输入及普通命令的提交证据", () => {
   const reject = (edit, reason) => assert.throws(() => new ApiGraph(authPlan("sendLoginCode", edit)), reason)
   reject(a => a.intent.kind = "other", /具名能力/)
