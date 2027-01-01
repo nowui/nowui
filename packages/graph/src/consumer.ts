@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import type { ConsumerCall, SourceFacts } from "@nowui/compiler"
 import { branchesByName } from "./candidate-command.js"
 import type { candidateIndex } from "./candidate.js"
-import { list, location, only, record, text } from "./evidence.js"
+import { checkReportKeys, list, location, only, record, text } from "./evidence.js"
 import { digest, page, spanKey } from "./locations.js"
 
 /** 使用同次生成的原始文件。安装位置和摘要由编译器按消费工程实际解析结果确定。 */
@@ -10,6 +11,7 @@ export interface ConsumerEvidence {
   facts: SourceFacts
   declaration?: Uint8Array
   map?: Uint8Array
+  files?: readonly { name: string; bytes: Uint8Array }[]
 }
 
 type Candidate = ReturnType<typeof candidateIndex>
@@ -63,6 +65,87 @@ function sha256(bytes: Uint8Array) {
   return createHash("sha256").update(bytes).digest("hex")
 }
 
+// 以已核准的公开合同确定本包文件，不按安装记录提供的路径读盘。
+const baseFiles = ["README.md", "package.json", "index.js", "client.js", "json.js", "wire.js"]
+export const generatedFiles = [...baseFiles, "submit.js", "error-codes.js", "calendar.js", "decimal.js"]
+
+function expectedFiles(candidate: Candidate) {
+  const names = new Set(baseFiles)
+  function fields(raw: unknown) {
+    for (const item of list(raw)) {
+      const { kind } = record(item)
+      if (kind === "decimal") names.add("decimal.js")
+      if (kind === "instant" || kind === "dateOnly" || kind === "timeOnly" || kind === "localDateTime") {
+        names.add("calendar.js")
+      }
+    }
+  }
+  for (const { contract } of candidate.links.values()) {
+    if (contract.kind === "command") {
+      names.add("submit.js")
+      names.add("error-codes.js")
+      const input = contract.input
+      if (input.kind === "variantUpdate") {
+        for (const branch of list(input.branches)) fields(record(record(branch).input).fields)
+      } else fields(input.fields)
+    } else {
+      fields(contract.output.fields)
+      if (contract.output.kind === "cursorPage") fields(record(contract.output.preview).fields)
+    }
+  }
+  return names
+}
+
+function manifestDigest(bytes: Uint8Array, core: boolean) {
+  const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+  const manifest = JSON.parse(raw)
+  checkReportKeys(raw)
+  const expected = {
+    name: "@project/api", version: "0.0.1", private: true, type: "module",
+    exports: { ".": { types: "./index.d.ts", import: "./index.js" } },
+    peerDependencies: { "@nowui/api-host": "0.0.1", ...(core && { "@nowui/core": "0.0.1" }) },
+    peerDependenciesMeta: { "@nowui/api-host": { optional: true } },
+  }
+  if (!isDeepStrictEqual(manifest, expected)) return
+  // 与安装侧一致，去掉格式空白但保留对象键序。
+  return sha256(Buffer.from(JSON.stringify(manifest)))
+}
+
+// 只证明受信生成目录与实装包一致。缺件或不符仍保留声明、映射与调用位置。
+function artifacts(candidate: Candidate, installed: unknown, generated: ConsumerEvidence["files"]) {
+  const gap = (reason: string) => ({ kind: "gap" as const, reason })
+  if (installed === undefined) return gap("installation-files-unrecorded")
+  if (!generated) return gap("generated-files-missing")
+  const names = expectedFiles(candidate)
+  const core = names.has("calendar.js") || names.has("decimal.js")
+  const hashes = new Map<string, string>()
+  for (const { name, bytes } of generated) {
+    if (!names.has(name) || hashes.has(name)) return gap("generated-files-mismatch")
+    if (!bytes.byteLength) return gap("generated-files-missing")
+    if (name === "package.json") {
+      try {
+        const hash = manifestDigest(bytes, core)
+        if (!hash) return gap("manifest-mismatch")
+        hashes.set(name, hash)
+      } catch {
+        return gap("manifest-mismatch")
+      }
+    } else hashes.set(name, sha256(bytes))
+  }
+  if (hashes.size !== names.size) return gap("generated-files-missing")
+  const files = []
+  for (const value of list(installed)) {
+    const file = record(value)
+    const name = text(file.name)
+    const hash = hashes.get(name)
+    if (!hash || hash !== file.sha256) return gap("installation-files-mismatch")
+    hashes.delete(name)
+    files.push({ name, sha256: hash })
+  }
+  if (hashes.size) return gap("installation-files-missing")
+  return { kind: "matched" as const, files }
+}
+
 // 只接收编译器已绑定的直接调用，保留原导出名和各个本地位置，不读取参数值。
 function indexCalls(raw: unknown, candidate: Candidate, operations: Operations) {
   const byOperation = new Map<string, ConsumerCall[]>()
@@ -111,7 +194,8 @@ export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candi
 
   const installation = { consumerProjectId, declarationSha256, mapSha256 }
   // checked 的范围仅为本次入口加载的源码中的直接调用。
-  const info = { kind: "installation", scope: "entry-direct-calls", revision, status: source.status, installation } as const
+  const info = { kind: "installation", scope: "entry-direct-calls", revision, status: source.status, installation,
+    artifacts: artifacts(candidate, source.installation.files, evidence.files) } as const
   const calls = indexCalls(source.calls, candidate, operations)
   const stamps = new Map(Array.from(calls, ([id, sites]) => [id, digest(sites)]))
   return (operationId: string, offset?: string) => {

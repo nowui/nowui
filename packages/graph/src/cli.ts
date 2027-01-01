@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process"
-import { open } from "node:fs/promises"
+import { open, readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { ApiGraph, SourceGraph } from "./index.js"
 import { checkReportKeys, count, flag, list, location, record, text } from "./evidence.js"
 import { digest } from "./locations.js"
+import { generatedFiles } from "./consumer.js"
 
 const usage = [
   "nowui lint --tsconfig <文件> --entry <入口> --revision <版本> [--edits <草稿 JSON>]",
@@ -43,11 +44,24 @@ async function consumerEvidence(factsPath: string, directory?: string) {
   try {
     const declaration = await readBytes(join(generated, "index.d.ts"))
     const map = await readBytes(join(generated, "api-map.json"))
-    return { facts, declaration, map }
+    const files = await generatedEvidence(generated).catch(() => undefined)
+    return { facts, declaration, map, ...(files && { files }) }
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return { facts }
     throw error
   }
+}
+
+async function generatedEvidence(directory: string) {
+  const files = []
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const name = entry.name
+    if (!entry.isFile()) return
+    if (name === "index.d.ts" || name === "api-map.json") continue
+    if (!generatedFiles.includes(name)) return
+    files.push({ name, bytes: await readBytes(join(directory, name)) })
+  }
+  return files
 }
 
 // 核对整数原文，避免小数或指数被舍入后冒充边界、分支或原项下标。独立采样另有小数指标。

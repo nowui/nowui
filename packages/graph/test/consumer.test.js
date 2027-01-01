@@ -8,8 +8,8 @@ const identity = { providerApplicationId: "provider", target: "web", candidateId
 const operations = new Map([["r", { origin: { name: "read" } }], ["w", { origin: { name: "write" } }]])
 const candidate = {
   identity, evidenceId: "check", links: new Map([
-    ["r", { contract: { kind: "query" }, input: [], output: [{ path: "list.key" }] }],
-    ["w", { contract: { kind: "command" }, input: [{ path: "source.tag" }], output: [],
+    ["r", { contract: { kind: "query", output: { kind: "list", fields: [{ kind: "instant" }] } }, input: [], output: [{ path: "list.key" }] }],
+    ["w", { contract: { kind: "command", input: { kind: "batchUpdate", fields: [{ kind: "decimal" }] } }, input: [{ path: "source.tag" }], output: [],
       branches: ["a", "b"].map(name => ({ name, input: [{ path: "source.id" }, { path: "source." + name }] })) }],
   ]),
 }
@@ -91,4 +91,61 @@ test("逐次返回同一行的调用，拒绝错配身份、跨文件参数和�
   calls[0] = call(0)
   calls[0].inputSpan.file = "other.ts"
   assert.throws(() => index(evidence), /位置/)
+})
+
+function withFiles() {
+  const evidence = sample()
+  evidence.facts.consumer.calls.push(call(0))
+  const manifest = {
+    name: "@project/api", version: "0.0.1", private: true, type: "module",
+    exports: { ".": { types: "./index.d.ts", import: "./index.js" } },
+    peerDependencies: { "@nowui/api-host": "0.0.1", "@nowui/core": "0.0.1" },
+    peerDependenciesMeta: { "@nowui/api-host": { optional: true } },
+  }
+  const files = ["README.md", "index.js", "client.js", "json.js", "wire.js",
+    "submit.js", "error-codes.js", "calendar.js", "decimal.js", "package.json"].sort()
+  evidence.files = files.map(name => ({
+    name, bytes: Buffer.from(name === "package.json" ? JSON.stringify(manifest, null, 2) + "\n" : name),
+  }))
+  evidence.facts.consumer.installation.files = files.map(name =>
+    ({ name, sha256: digest(name === "package.json" ? JSON.stringify(manifest) : name) }))
+  return evidence
+}
+
+test("逐文件核对示例、入口和实际编解码，缺证不抹去独立调用位置", () => {
+  const evidence = withFiles()
+  const files = evidence.facts.consumer.installation.files
+  assert.deepEqual(index(evidence)("r").artifacts, { kind: "matched", files })
+  assert.equal(index(sample())("r").artifacts.reason, "installation-files-unrecorded")
+  for (const file of files) {
+    const copy = withFiles()
+    const installed = copy.facts.consumer.installation.files
+    const i = installed.findIndex(entry => entry.name === file.name)
+    installed[i].sha256 = digest("other")
+    const result = index(copy)("r")
+    assert.equal(result.artifacts.reason, "installation-files-mismatch")
+    assert.deepEqual(result.calls, [call(0)])
+    installed.splice(i, 1)
+    assert.equal(index(copy)("r").artifacts.reason, "installation-files-missing")
+    copy.files.splice(i, 1)
+    assert.equal(index(copy)("r").artifacts.reason, "generated-files-missing")
+  }
+  files.push(files[0])
+  assert.equal(index(evidence)("w").artifacts.reason, "installation-files-mismatch")
+})
+
+test("即使两侧摘要一致也拒绝替换入口、重复键和额外清单字段", () => {
+  for (const edit of [
+    text => text.replace("./index.js", "./other.js"),
+    text => text.replace("{", '{"private":true,'),
+    text => text.replace("{", '{"extra":true,'),
+    text => text.replace('"@nowui/core"', '"other"'),
+  ]) {
+    const evidence = withFiles()
+    const pkg = evidence.files.find(file => file.name === "package.json")
+    pkg.bytes = Buffer.from(edit(pkg.bytes.toString()))
+    evidence.facts.consumer.installation.files.find(file => file.name === pkg.name).sha256 =
+      digest(JSON.stringify(JSON.parse(pkg.bytes)))
+    assert.equal(index(evidence)("w").artifacts.reason, "manifest-mismatch")
+  }
 })
