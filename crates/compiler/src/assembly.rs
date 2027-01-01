@@ -95,6 +95,7 @@ fn compile_module(
             id: id.clone(),
             name: op.name.clone(),
             span: op.span.clone(),
+            access: None,
             service_calls: op.service_calls.clone(),
             execute: op.execute.clone(),
             action,
@@ -329,6 +330,8 @@ pub fn validate(input: &input::Input) -> Result<ApiPlan> {
                 .map_err(|(span, reason)| error(span, reason))?;
         }
     }
+    plan.check_access()
+        .map_err(|(span, reason)| error(span, reason))?;
     plan.check_protection()
         .map_err(|(span, reason)| error(span, reason))?;
     crate::delete_lock::check_coverage(&plan)?;

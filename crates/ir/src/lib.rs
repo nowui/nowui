@@ -1,6 +1,7 @@
 //! 编译器、Server 和 Graph 共用的 API 计划。计划内按模型名和字段名引用，
 //! 跨版本核对使用声明的永久身份。table 和 column 为原名转换的单数 snake_case，
 //! 不附加前后缀，保持未加引号的原值。生成 SQL 时逐个引用标识符，包括保留字。
+mod access;
 mod aggregate;
 mod assembly;
 mod bounded;
@@ -13,6 +14,7 @@ mod relation;
 mod service_lock;
 mod writes;
 
+pub use access::{AccessException, AccessMode};
 pub use aggregate::{
     AggregateOrderBy, AggregateOrderKind, AggregateQuery, Extremum, ExtremumKind, TotalQuery,
 };
@@ -276,6 +278,13 @@ pub struct Operation {
     pub id: String,
     pub name: String,
     pub span: SourceSpan,
+    /// 普通操作省略时要求登录并取得操作授权。认证命令仅在其自身意图中声明访问方式。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "protection::present"
+    )]
+    pub access: Option<AccessException>,
     /// 从根操作开始，按调用顺序记录。直接读取不产生此字段。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub service_calls: Vec<ServiceCall>,

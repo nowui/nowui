@@ -175,6 +175,9 @@ pub fn project<'a>(plan: &'a ApiPlan, scope: &'a Scope) -> Result<Candidate<'a>,
         let Some(selection) = selections.remove(&op.id) else {
             continue;
         };
+        if op.access.is_some() {
+            return Err("带访问例外的操作尚不支持客户端候选".into());
+        }
         check_target(plan, op, &scope.target)?;
         if !names.insert(&op.name) || !contract::public_name(&op.name) {
             return Err("公开操作名冲突或不能安全导出".into());
