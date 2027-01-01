@@ -3,6 +3,7 @@ import { componentSite, type ComponentBinding } from "./components.js"
 import { catalogSites, type CatalogBinding } from "./localization.js"
 import { resourceSites, type ResourceBinding } from "./resources.js"
 import { formSites, type FormBinding } from "./forms.js"
+import { pageSites, type PageBinding } from "./pages.js"
 import { listSites, type ListBinding } from "./lists.js"
 import { moduleFile } from "./assembly.js"
 import { flag, permanentId, text } from "./evidence.js"
@@ -15,6 +16,7 @@ type Context = {
   sdk: Omit<ClientFacts["sdk"], "references" | "jsxFiles">
 }
 export type ClientBinding = Context & (
+  | PageBinding
   | ListBinding
   | FormBinding
   | ResourceBinding
@@ -137,6 +139,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     rows.push(binding)
     sites.set(key, rows)
   }
+  pageSites(client, selected, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   const previous = new Map<string, number>()
   for (const raw of client.components) {
     const { file, start } = raw.span
