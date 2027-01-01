@@ -237,6 +237,8 @@ pub enum ModelWrite<'a> {
     Update(&'a Command),
     Variant(&'a VariantBranch),
     Delete(&'a Delete),
+    CollectionDelete(&'a crate::CollectionSave),
+    CollectionInsert(&'a crate::CollectionSave),
 }
 
 impl ModelWrite<'_> {
@@ -246,6 +248,9 @@ impl ModelWrite<'_> {
             Self::Update(update) => &update.model,
             Self::Variant(branch) => &branch.command.model,
             Self::Delete(delete) => &delete.model,
+            Self::CollectionDelete(save) | Self::CollectionInsert(save) => {
+                &save.version.field.model
+            }
         }
     }
 }
@@ -265,6 +270,10 @@ impl ApiPlan {
                     .each_ref()
                     .map(|branch| Some(ModelWrite::Variant(branch))),
                 Action::Delete(delete) => [Some(ModelWrite::Delete(delete)), None],
+                Action::CollectionSave(save) => [
+                    Some(ModelWrite::CollectionDelete(save)),
+                    Some(ModelWrite::CollectionInsert(save)),
+                ],
                 Action::Query(_)
                 | Action::BoundedQuery(_)
                 | Action::CollectionQuery(_)
@@ -289,31 +298,25 @@ impl ApiPlan {
         }))
     }
 
-    /// 仅核对本次选中的写入口。先收齐保护范围，再按选用顺序返回冲突入口及带锁删除。
+    /// 先按实际提供方收齐保护范围，再核对所有已选写点，包括只选整组保存的情况。
     pub fn delete_lock_conflict(&self) -> Option<(&Operation, &Operation)> {
         let mut protected = HashMap::new();
         for op in &self.operations {
-            if let Action::Delete(delete) = &op.action
-                && let Some(lock) = delete.lock.as_deref()
-            {
+            if let Some((model, lock, foreign)) = op.collection_protection() {
                 protected
-                    .entry((op.provider_id(), delete.model.as_str()))
-                    .or_insert((op, lock));
+                    .entry((op.provider_id(), model))
+                    .or_insert((op, lock, foreign));
             }
         }
         if protected.is_empty() {
             return None;
         }
         for (op, site) in self.writes() {
-            let Some(&(owner, expected)) = protected.get(&(op.provider_id(), site.model_name()))
-            else {
+            let model = site.model_name();
+            let Some(&(owner, lock, foreign)) = protected.get(&(op.provider_id(), model)) else {
                 continue;
             };
-            if let ModelWrite::Delete(delete) = site
-                && let Some(lock) = &delete.lock
-                && lock.id == expected.id
-                && lock.foreign_key.field == expected.foreign_key.field
-            {
+            if op.collection_protection() == Some((model, lock, foreign)) {
                 continue;
             }
             return Some((op, owner));
@@ -323,6 +326,21 @@ impl ApiPlan {
 }
 
 impl Operation {
+    /// 已核实的子模型、锁身份与范围外键。两种写入均须先验证外键指向锁主键。
+    fn collection_protection(&self) -> Option<(&str, &str, &str)> {
+        match &self.action {
+            Action::Delete(delete) => {
+                let lock = delete.lock.as_ref()?;
+                Some((&delete.model, &lock.id, &lock.foreign_key.field))
+            }
+            Action::CollectionSave(save) => {
+                let foreign = &save.version.field;
+                Some((&foreign.model, &save.lock.id, &foreign.field))
+            }
+            _ => None,
+        }
+    }
+
     /// 锁只能随原输入传给一跳同步删除。根调用和提供方函数分别按各自源码顺序核对。
     pub fn invalid_lock_span(&self) -> Option<&SourceSpan> {
         let Action::Delete(delete) = &self.action else {
