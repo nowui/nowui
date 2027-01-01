@@ -1,5 +1,5 @@
 import * as ts from "typescript/ast"
-import { SymbolFlags, type Project } from "typescript/async"
+import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { ApiError, check, location } from "./api/source.js"
 import { object } from "./api/syntax.js"
 import { batches } from "./symbols.js"
@@ -83,6 +83,7 @@ async function checkPage(project: Project, call: ts.CallExpression) {
 }
 
 export async function checkClientCalls(project: Project, sdk: string, files: Iterable<ts.SourceFile>) {
+  const escaped = new Set<Binding>()
   const translations: ts.CallExpression[] = []
   const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
   const paths = new Map<string, ts.StringLiteral>()
@@ -96,6 +97,9 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
         const symbol = ts.isShorthandPropertyAssignment(node.parent)
           ? await project.checker.getShorthandAssignmentValueSymbol(node.parent) : symbols[index]
         if (!symbol) continue
+        // const 对象仍可被改写。只对除了初始化和 JSX 展开外没有其他使用的绑定展开属性。
+        if ((symbol.flags & SymbolFlags.BlockScopedVariable) && !ts.isJsxSpreadAttribute(node.parent) &&
+          !(ts.isVariableDeclaration(node.parent) && node.parent.name === node)) escaped.add(symbol)
         const target = symbol.flags & SymbolFlags.Alias ? await project.checker.getAliasedSymbol(symbol) : symbol
         if (target.name !== "page" && target.name !== "t") continue
         const factory = await target.valueDeclaration?.resolve()
@@ -116,5 +120,5 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
       }
     }
   }
-  return { pages, translations }
+  return { pages, translations, escaped }
 }

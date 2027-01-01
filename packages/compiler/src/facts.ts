@@ -70,7 +70,49 @@ export interface ImportSite {
   readonly span: SourceSpan
 }
 
+interface AttributeSite {
+  readonly span: SourceSpan
+  readonly nameSpan: SourceSpan
+  readonly valueSpan: SourceSpan
+  readonly overriddenBy?: SourceSpan
+  readonly uncertain?: true
+}
+
+export interface ComponentProperty extends AttributeSite {
+  readonly kind: "property"
+  readonly name: string
+  readonly value: boolean | "dynamic"
+}
+
+export interface ComponentSpread {
+  readonly kind: "spread"
+  readonly span: SourceSpan
+  readonly valueSpan: SourceSpan
+  readonly dynamic: boolean
+  readonly properties?: readonly ComponentProperty[]
+}
+
+interface InstanceKey extends AttributeSite {
+  // 包括展开和 key 在内的原属性下标。
+  readonly index: number
+}
+
+export interface ComponentSite {
+  readonly span: SourceSpan
+  readonly tagSpan: SourceSpan
+  readonly name: string
+  readonly origin: { readonly kind: "sdk", readonly importSpan: SourceSpan } |
+    { readonly kind: "source", readonly declaration: SourceSpan, readonly importSpan?: SourceSpan }
+  readonly attributes: readonly (ComponentProperty | ComponentSpread)[]
+  readonly key?: InstanceKey & { readonly previous?: readonly InstanceKey[] }
+  readonly children: readonly {
+    readonly kind: "text" | "expression" | "element" | "fragment"
+    readonly span: SourceSpan
+  }[]
+}
+
 export interface ClientFacts {
+  readonly components: readonly ComponentSite[]
   readonly revision: string
   readonly target: "web" | "app"
   readonly entry: SourceSpan

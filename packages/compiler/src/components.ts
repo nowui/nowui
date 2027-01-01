@@ -1,0 +1,155 @@
+import * as ts from "typescript/ast"
+import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
+import { check, fail, location, paths } from "./api/source.js"
+import type { ComponentProperty, ComponentSite, ComponentSpread, SourceSpan } from "./facts.js"
+
+type Element = ts.JsxElement | ts.JsxSelfClosingElement
+type Mark = { overriddenBy?: SourceSpan, uncertain?: true }
+type Key = NonNullable<ComponentSite["key"]>
+
+function moduleSite(node: ts.Node) {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) {
+      return parent.moduleSpecifier && location(parent.moduleSpecifier)
+    }
+  }
+}
+
+// 只追具名导入、重导出或直接 const 别名，不执行组件及其初始化代码。
+async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpression) {
+  const { checker } = project
+  const name = ts.isPropertyAccessExpression(tag) ? tag.name : tag
+  let symbol = await checker.getSymbolAtLocation(name)
+  let imported: SourceSpan | undefined
+  let sdkImport: SourceSpan | undefined
+  if (ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression)) {
+    const namespace = await checker.getSymbolAtLocation(tag.expression)
+    const decl = await namespace?.declarations[0]?.resolve()
+    if (decl && ts.isNamespaceImport(decl)) imported = moduleSite(decl)
+  }
+  const seen = new Set<Binding>()
+  while (symbol && !seen.has(symbol)) {
+    seen.add(symbol)
+    if (symbol.flags & SymbolFlags.Alias) {
+      const alias = await symbol.declarations[0]?.resolve()
+      const span = alias && moduleSite(alias)
+      if (span) {
+        imported ??= span
+        sdkImport = span
+      }
+      symbol = await checker.getImmediateAliasedSymbol(symbol)
+      continue
+    }
+    const declaration = await symbol.valueDeclaration?.resolve()
+    if (!declaration) break
+    if (ts.isVariableDeclaration(declaration) && ts.isVariableDeclarationList(declaration.parent) &&
+      declaration.parent.flags & ts.NodeFlags.Const && declaration.initializer && ts.isIdentifier(declaration.initializer)) {
+      symbol = await checker.getSymbolAtLocation(declaration.initializer)
+      continue
+    }
+    if (declaration.getSourceFile().fileName === sdk) {
+      const importSpan = sdkImport ?? imported
+      check(importSpan, tag, "无法定位本端组件的公开导入")
+      return { name: symbol.name, origin: { kind: "sdk", importSpan } } as const
+    }
+    const id = ts.getNameOfDeclaration(declaration)
+    if (!id || !paths.has(declaration.getSourceFile())) break
+    return { name: symbol.name, origin: {
+      kind: "source", declaration: location(id), ...(imported && { importSpan: imported }),
+    } } as const
+  }
+  fail(tag, "无法核实组件的原始声明")
+}
+
+function properties(element: ts.JsxOpeningElement | ts.JsxSelfClosingElement, objects: Map<ts.Node, ts.ObjectLiteralExpression>) {
+  const attributes: (ComponentProperty | ComponentSpread)[] = []
+  const keys: Key[] = []
+  const last = new Map<string, Mark>()
+  function unknown() {
+    for (const previous of last.values()) previous.uncertain = true
+  }
+  function property(index: number, node: ts.Node, name: ts.Identifier | ts.StringLiteral, value?: ts.Node) {
+    const site = { span: location(node), nameSpan: location(name), valueSpan: location(value ?? name) }
+    const previous = last.get(name.text)
+    if (previous) {
+      previous.overriddenBy = site.nameSpan
+      delete previous.uncertain
+    }
+    if (name.text === "key") {
+      const key: Key = { ...site, index }
+      last.set(name.text, key)
+      keys.push(key)
+      return
+    }
+    const item: ComponentProperty = {
+      kind: "property", name: name.text, ...site,
+      value: !value || value.kind === ts.SyntaxKind.TrueKeyword ? true :
+        value.kind === ts.SyntaxKind.FalseKeyword ? false : "dynamic",
+    }
+    last.set(name.text, item)
+    return item
+  }
+  for (const [index, attr] of element.attributes.properties.entries()) {
+    if (ts.isJsxAttribute(attr)) {
+      check(ts.isIdentifier(attr.name), attr, "需要具名组件属性")
+      const init = attr.initializer
+      const item = property(index, attr, attr.name, init && ts.isJsxExpression(init) ? init.expression : init)
+      if (item) attributes.push(item)
+      continue
+    }
+    const value = attr.expression
+    const object = ts.isObjectLiteralExpression(value) ? value : objects.get(value)
+    const items: ComponentProperty[] = []
+    let dynamic = !object
+    if (!object) unknown()
+    for (const field of object?.properties ?? []) {
+      if (!("name" in field) || !field.name || !(ts.isIdentifier(field.name) || ts.isStringLiteral(field.name))) {
+        dynamic = true
+        unknown()
+        continue
+      }
+      if (ts.isGetAccessorDeclaration(field)) dynamic = true
+      const item = property(index, field, field.name, ts.isPropertyAssignment(field) ? field.initializer : field)
+      if (item) items.push(item)
+    }
+    attributes.push({ kind: "spread", span: location(attr), valueSpan: location(value), dynamic,
+      ...(object && { properties: items }) })
+  }
+  const key = keys.pop()
+  return { attributes, ...(key && { key: keys.length ? { ...key, previous: keys } : key }) }
+}
+
+function childSite(node: ts.JsxChild): ComponentSite["children"][number] {
+  const kind = ts.isJsxText(node) ? "text" : ts.isJsxExpression(node) ? "expression" :
+    ts.isJsxFragment(node) ? "fragment" : "element"
+  return { kind, span: location(node) }
+}
+
+export async function componentSites(project: Project, sdk: string, files: ts.SourceFile[], escaped: Set<Binding>) {
+  const elements: Element[] = []
+  const objects = new Map<ts.Node, ts.ObjectLiteralExpression>()
+  function visit(node: ts.Node) {
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) elements.push(node)
+    for (const child of node.childrenIter()) visit(child)
+  }
+  for (const file of files) visit(file)
+  const result: ComponentSite[] = []
+  for (const element of elements) {
+    const open = ts.isJsxElement(element) ? element.openingElement : element
+    for (const attr of open.attributes.properties) {
+      if (!ts.isJsxSpreadAttribute(attr) || !ts.isIdentifier(attr.expression)) continue
+      const binding = await project.checker.getSymbolAtLocation(attr.expression)
+      if (!binding || escaped.has(binding)) continue
+      const decl = await binding.valueDeclaration?.resolve()
+      if (decl && ts.isVariableDeclaration(decl) && ts.isVariableDeclarationList(decl.parent) &&
+        decl.parent.flags & ts.NodeFlags.Const && decl.initializer && ts.isObjectLiteralExpression(decl.initializer) &&
+        ts.isVariableStatement(decl.parent.parent) && !decl.parent.parent.modifiers) {
+        objects.set(attr.expression, decl.initializer)
+      }
+    }
+    const children = ts.isJsxElement(element) ? element.children.map(childSite) : []
+    result.push({ span: location(element), tagSpan: location(open.tagName),
+      ...await component(project, sdk, open.tagName), ...properties(open, objects), children })
+  }
+  return result
+}
