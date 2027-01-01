@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
-import { checkSpread } from "./components.js"
+import { checkSpread, isChoice } from "./components.js"
 import { check, location, paths } from "./api/source.js"
 import type { ComponentSite, PageSite, SourceSpan, StateSite } from "./facts.js"
 import { original } from "./pages.js"
@@ -74,7 +74,7 @@ export async function checkEvents(project: Project, components: readonly Compone
   for (const site of components) {
     if (site.origin.kind !== "sdk") continue
     const event = site.name === "Button" ? "onClick" : site.name === "Form" ? "onSubmit" :
-      site.name === "Input" || site.name === "Switch" ? "onChange" : undefined
+      site.name === "Input" || site.name === "Switch" || isChoice(site.name) ? "onChange" : undefined
     if (!event) continue
     for (const attr of site.attributes) {
       if (attr.kind === "spread" && attr.dynamic) {

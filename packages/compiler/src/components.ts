@@ -7,8 +7,12 @@ export type Element = ts.JsxElement | ts.JsxSelfClosingElement
 type Mark = { overriddenBy?: SourceSpan, uncertain?: true }
 type Key = NonNullable<ComponentSite["key"]>
 
+export function isChoice(name: string) {
+  return name === "RadioGroup" || name === "CheckboxGroup"
+}
+
 export function isControl(name: string) {
-  return name === "Form" || name === "FormItem" || name === "Input" || name === "Switch" || name === "List"
+  return name === "Form" || name === "FormItem" || name === "Input" || name === "Switch" || name === "List" || isChoice(name)
 }
 
 export function checkControlUse(node: ts.Node) {
@@ -222,7 +226,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
     components.push(site)
     if (binding.origin.kind === "sdk" && isControl(binding.name)) {
       if (binding.name === "List") lists.push(element)
-      else controls.set(element, site)
+      else if (!isChoice(binding.name)) controls.set(element, site)
     }
   }
   return { components, values, controls, lists, functions }
