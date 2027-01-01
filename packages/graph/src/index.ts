@@ -40,7 +40,17 @@ interface SymbolEntry {
   stamp: string
 }
 
+// SourceFacts 和查询范围都相对工程根。保留工作区上级包的相对定位。
+function sourceFile(value: unknown) {
+  const file = text(value)
+  if (file.startsWith("/") || file.includes("\\") || /^[a-z][a-z0-9+.-]*:/i.test(file)) {
+    throw new Error("源码定位须使用工程相对路径")
+  }
+  return file
+}
+
 function copySpan({ file, start, end }: SourceSpan): SourceSpan {
+  sourceFile(file)
   return Object.freeze({ file, start, end })
 }
 
@@ -52,7 +62,7 @@ function copyCoverage(raw: ReferenceCoverage, revision: string): ReferenceCovera
   const version = count(raw.version)
   if (replaces !== undefined && count(replaces) >= version) throw new Error("覆盖修订必须前进")
   return {
-    revision, producer: text(raw.producer), file: text(raw.file), version, status,
+    revision, producer: text(raw.producer), file: sourceFile(raw.file), version, status,
     referenceCount: count(raw.referenceCount), ...(replaces !== undefined && { replaces }),
   }
 }
@@ -205,7 +215,7 @@ export class SourceGraph {
         const entry = index.byId.get(text(root.id))
         if (!entry) return { kind: "gap", reason: "declaration-not-found" }
         const { file } = root
-        const part = file === undefined ? undefined : index.files.get(text(file))
+        const part = file === undefined ? undefined : index.files.get(sourceFile(file))
         const scope: Coverage | undefined = file === undefined ? undefined : part?.scope ?? { file, status: "unrecorded" }
         const range = file === undefined ? undefined : entry.ranges.get(file)
         const start = range?.start ?? 0
