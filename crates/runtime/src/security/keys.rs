@@ -132,10 +132,9 @@ impl<A: Authority> EphemeralKeys<A> {
         }
         let versions = self.scopes.get(&resource.scope).ok_or(Error::Rejected)?;
         let generation = match (resource.scope.purpose, usage, prior) {
-            (Purpose::Field, Usage::Encrypt, None) | (Purpose::Signing, Usage::Sign, None) => {
-                versions.current
-            }
-            (Purpose::Field, Usage::Decrypt, Some(id))
+            (Purpose::Field, Usage::Encrypt | Usage::ProtectInput { .. }, None)
+            | (Purpose::Signing, Usage::Sign, None) => versions.current,
+            (Purpose::Field, Usage::Decrypt | Usage::Mask { .. }, Some(id))
             | (Purpose::Signing, Usage::Verify, Some(id)) => id,
             _ => return Err(Error::Rejected),
         };
@@ -149,8 +148,17 @@ impl<A: Authority> EphemeralKeys<A> {
     }
 
     pub fn encrypt(&self, subject: Uuid, resource: &Resource, bytes: &[u8]) -> Result<Protected> {
-        let (generation, Material::Field(key)) =
-            self.resolve(subject, Usage::Encrypt, resource, None)?
+        self.seal(subject, Usage::Encrypt, resource, bytes)
+    }
+
+    pub(super) fn seal(
+        &self,
+        subject: Uuid,
+        usage: Usage,
+        resource: &Resource,
+        bytes: &[u8],
+    ) -> Result<Protected> {
+        let (generation, Material::Field(key)) = self.resolve(subject, usage, resource, None)?
         else {
             return Err(Error::Rejected);
         };
@@ -166,8 +174,18 @@ impl<A: Authority> EphemeralKeys<A> {
         resource: &Resource,
         value: &Protected,
     ) -> Result<impl AsRef<[u8]>> {
+        self.open(subject, Usage::Decrypt, resource, value)
+    }
+
+    pub(super) fn open(
+        &self,
+        subject: Uuid,
+        usage: Usage,
+        resource: &Resource,
+        value: &Protected,
+    ) -> Result<impl AsRef<[u8]>> {
         let (generation, Material::Field(key)) =
-            self.resolve(subject, Usage::Decrypt, resource, Some(value.generation))?
+            self.resolve(subject, usage, resource, Some(value.generation))?
         else {
             return Err(Error::Rejected);
         };

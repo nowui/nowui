@@ -1,6 +1,7 @@
 //! 仅供可信 Rust 宿主使用。进程内临时密钥不适用于持久化数据或跨进程恢复。
 #![forbid(unsafe_code)]
 
+pub mod fields;
 mod keys;
 mod provider;
 pub mod transport;
@@ -57,6 +58,15 @@ pub struct Resource {
 pub enum Usage {
     Encrypt,
     Decrypt,
+    ProtectInput {
+        build_id: [u8; 64],
+        operation: Uuid,
+    },
+    Mask {
+        build_id: [u8; 64],
+        operation: Uuid,
+        rule: fields::PhoneRule,
+    },
     Sign,
     Verify,
 }
