@@ -1,6 +1,7 @@
 //! 仅限单一进程内的权威来源。所有撤权、任职及资源变化都必须经同一来源排序。
 //! 不能用远端缓存、可独立变更的来源或同一授权的多个副本作为提交保护。
 pub mod fields;
+mod hot;
 use super::receipt::{Attempt, Submission};
 use super::{Authority, BoundUpdate, Error, Groups, Result, Root, Trace, Update, Verified, allow};
 use crate::Rejection;
@@ -20,7 +21,10 @@ use tokio_postgres::{Transaction, types::Type};
 use uuid::Uuid;
 
 /// 按实际授权范围共享。并发写入可共享最终检查，撤权须独占。
+/// 同域同库的受控直接更新必须共用唯一实例，不能按操作或构建拆分。
+/// 多进程或外部写者需要另有统一准入，本地占位无法覆盖。
 pub struct LocalSource<A> {
+    hot: hot::Gate,
     state: RwLock<Option<(Uuid, A)>>,
     uncertain: AtomicBool,
 }
@@ -28,6 +32,7 @@ pub struct LocalSource<A> {
 impl<A> LocalSource<A> {
     pub fn new(authority: A) -> Self {
         Self {
+            hot: hot::Gate::default(),
             state: RwLock::new(Some((Uuid::new_v4(), authority))),
             uncertain: AtomicBool::new(false),
         }
@@ -283,6 +288,21 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
         trace: &mut Trace,
         receipt: Option<(Submission<'_, A>, Attempt)>,
     ) -> Result<()> {
+        let binding = if let Some((s, a)) = &receipt {
+            s.check_target(&self.api)?;
+            Some(a.hot_binding())
+        } else {
+            None
+        };
+        let mut permit = self
+            .source
+            .hot
+            .reserve(self.bound.update.model, targets, binding)
+            .inspect_err(|e| {
+                if *e == Error::CommitUnknown {
+                    trace.outcome = Outcome::Unknown;
+                }
+            })?;
         let admission = self.api.authorize(self.bound.op, trace).await?;
         let query = self.bound.update.lock_rows(targets);
         let writes = self.bound.update.writes(groups)?;
@@ -294,11 +314,21 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
             s.check(&source.1, proof.context)?;
             self.bound.recheck(&source.1, proof, targets)?;
             trace.outcome = Outcome::Unknown;
-            if let Err(error) = a.accept(conn.client()).await {
-                if error == Error::Conflict {
-                    trace.outcome = Outcome::Rejected;
+            permit.dispatch();
+            match a.accept_once(conn.client()).await {
+                Ok(true) => (),
+                Ok(false) => {
+                    permit.confirmed();
+                    conn.release();
+                    return Err(Error::CommitUnknown);
                 }
-                return Err(error);
+                Err(Error::Conflict) => {
+                    permit.confirmed();
+                    conn.release();
+                    trace.outcome = Outcome::Rejected;
+                    return Err(Error::Conflict);
+                }
+                Err(e) => return Err(e),
             }
             // 等原键后先复核。此时尚未开始尝试，不能记为业务事务已回滚。
             let checked = admission
@@ -307,6 +337,7 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
                 .and_then(|_| self.bound.recheck(&source.1, proof, targets));
             if let Err(error) = checked {
                 a.terminate(conn.client(), false, &error).await?;
+                permit.confirmed();
                 conn.release();
                 trace.outcome = Outcome::Rejected;
                 return Err(error);
@@ -319,6 +350,11 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
         }
         let result = async {
             admission.check(trace)?;
+            if receipt.is_none() {
+                let source = self.source.current(Some(generation)).await?;
+                self.bound.recheck(&source.1, proof, targets)?;
+                permit.dispatch();
+            }
             let complete = lock(&tx, query, targets, trace).await?;
             {
                 let source = self.source.current(Some(generation)).await?;
@@ -357,6 +393,7 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
                 if let Some((_, a)) = &receipt {
                     a.terminate(conn.client(), true, &error).await?;
                 }
+                permit.confirmed();
                 conn.release();
                 trace.outcome = Outcome::RolledBack;
                 return Err(error);
@@ -364,6 +401,7 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
         };
         trace.outcome = Outcome::Unknown;
         self.source.commit(tx).await?;
+        permit.confirmed();
         drop(guard);
         conn.release();
         trace.result_count = Some(0);

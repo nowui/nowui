@@ -58,6 +58,11 @@ impl BatchExecutor {
         })
     }
 
+    #[cfg(feature = "security-openssl")]
+    pub(crate) fn max_batches(&self) -> usize {
+        self.limits.max_concurrent_batches
+    }
+
     // 单个计划只能收紧请求上限。换计划或换入口均沿用原来的总额度。
     pub(crate) fn within(&self, max_bytes: usize) -> Option<Self> {
         (max_bytes > 0 && max_bytes <= self.limits.max_bytes).then(|| Self {
