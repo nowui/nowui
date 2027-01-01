@@ -551,6 +551,8 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
     }
     if control == Control::Button && matches!(target, Target::Browser) {
         css.push_str("button+[role=alert]{display:block;margin-block-start:6px}");
+        // 强制配色下填充可能与页面同色，避免默认立体边框把系统描边色变浅。
+        css.push_str("@media (forced-colors:active){button{border-style:solid}}");
     }
     Some(css)
 }
