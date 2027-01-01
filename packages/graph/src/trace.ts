@@ -33,6 +33,17 @@ export function measured(value: unknown) {
   return value == null ? null : count(value)
 }
 
+// 仅核对本次租用的业务连接。归还或丢弃不代表事务终态，也不能据此推算网络往返。
+function connectionUsage(value: unknown) {
+  if (value === undefined) return null
+  if (!value || typeof value !== "object" || Array.isArray(value)) return gap("invalid-connection")
+  const { waitMicros, heldMicros, disposition } = record(value)
+  if (typeof waitMicros !== "number" || !Number.isSafeInteger(waitMicros) || waitMicros < 0 ||
+    typeof heldMicros !== "number" || !Number.isSafeInteger(heldMicros) || heldMicros < 0 ||
+    disposition !== "returned" && disposition !== "discarded") return gap("invalid-connection")
+  return { waitMicros, heldMicros, disposition } as const
+}
+
 // 旧记录可能只有核对标识。只保留记录明确陈述的状态，不能从请求结果补推。
 function verification(trace: Record<string, unknown>, requiresAdmission: boolean) {
   const { verificationStatus, verificationId, verificationAllowed } = trace
@@ -201,7 +212,9 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const groupCount = measured(trace.groupCount)
   const resultCount = measured(trace.resultCount)
   const responseBytes = measured(trace.responseBytes)
-  const check = verification(trace, outcome === "read" || sqlCount > 0 ||
+  const connection = connectionUsage(trace.connection)
+  if (connection && "kind" in connection) return connection
+  const check = verification(trace, connection !== null || outcome === "read" || sqlCount > 0 ||
     (driverCallCount ?? 0) > 0 || (protectionCheckCount ?? 0) > 0)
   if (!check) return gap("verification-conflict")
   const protectionFailure = failureReason(trace.protectionFailure)
@@ -234,7 +247,7 @@ export function execution(target: ReturnType<typeof operation>, buildId: string,
   const summary = {
     kind: "execution" as const, traceId: text(trace.traceId), outcome, ...check,
     ...(protectionFailure && { protectionFailure }), driverCallCount, protectionCheckCount, groupCount,
-    resultCount, responseBytes, sqlCount, sqlScope: "top-level-business-statements" as const,
+    resultCount, responseBytes, connection, sqlCount, sqlScope: "top-level-business-statements" as const,
   }
   // 直接更新和删除读完整个数组后才有项数。入口拒绝与空数组都可能记录零项，
   // 没有进入准入的记录无法据此判断请求里是否有某个原项。

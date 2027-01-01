@@ -295,6 +295,26 @@ test("更新和删除早拒时保留超限项数，零项或缺少计数不能�
   }
 })
 
+test("业务连接的等待和占用只取本次记录，连接去向不能代替提交结果", () => {
+  const check = (connection, changes) => execution(target, "build", { ...rollback, connection, ...changes })
+  assert.equal(check().connection, null)
+  const usage = { waitMicros: 0, heldMicros: 31, disposition: "returned" }
+  const result = check({ ...usage, extra: "private" }, { driverCallCount: 2, protectionCheckCount: 0 })
+  assert.deepEqual(result.connection, usage)
+  assert.equal(result.outcome, "rolledBack")
+  assert.equal(result.driverCallCount, 2)
+  assert.equal(result.protectionCheckCount, 0)
+  const lost = check({ ...usage, disposition: "discarded" }, { outcome: "unknown" })
+  assert.equal(lost.outcome, "unknown")
+  assert.equal(lost.connection.disposition, "discarded")
+  for (const invalid of [{ heldMicros: -1 }, { heldMicros: 0.5 }, { waitMicros: undefined },
+    { waitMicros: Number.MAX_SAFE_INTEGER + 1 }, { disposition: "unknown" }]) {
+    assert.equal(check({ ...usage, ...invalid }).reason, "invalid-connection")
+  }
+  assert.equal(check(usage, { outcome: "rejected", verificationStatus: "notReached",
+    sqlCount: 0, statements: [] }).reason, "verification-conflict")
+})
+
 test("参数槽、数组元素、返回行和交付量各用各的记录，未观测时不补零", () => {
   const incomplete = execution(target, "build", rollback)
   assert.equal(incomplete.driverCallCount, null)
