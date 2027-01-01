@@ -15,6 +15,35 @@ use super::{
 
 type Catalog = BTreeMap<String, Value>;
 
+#[cfg(feature = "migration")]
+impl Report {
+    pub fn target_digest(&self) -> &str {
+        &self.target_digest
+    }
+
+    pub fn verification_id(&self) -> &str {
+        &self.verification_id
+    }
+
+    pub fn checked_at(&self) -> &str {
+        &self.checked_at
+    }
+
+    pub fn snapshot(&self) -> &str {
+        &self.snapshot
+    }
+
+    pub(super) fn protection_complete(&self) -> bool {
+        self.blocked_operations.is_empty()
+            && self.models.iter().all(|m| {
+                m.new_writes_protected && m.existing_rows_validated && m.differences.is_empty()
+            })
+            && self.collection_version.as_ref().is_none_or(|v| {
+                v.new_writes_protected && v.existing_scopes_validated && v.differences.is_empty()
+            })
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -297,6 +326,15 @@ impl Api {
         previous: Option<&Report>,
     ) -> Result<Report> {
         let target_digest = self.target.verify(client).await?;
+        self.inspect_target(client, previous, target_digest).await
+    }
+
+    pub(super) async fn inspect_target(
+        &self,
+        client: &Client,
+        previous: Option<&Report>,
+        target_digest: String,
+    ) -> Result<Report> {
         let row = client
             .query_one(
                 "SELECT build_id, target, objects, transaction_timestamp()::text,
@@ -453,6 +491,38 @@ impl Api {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(feature = "migration")]
+    #[test]
+    fn migration_requires_all_models_even_without_a_blocked_operation() {
+        let mut report = Report {
+            verification_id: "verification".into(),
+            build_id: "build".into(),
+            target_digest: "target".into(),
+            checked_at: String::new(),
+            snapshot: String::new(),
+            trigger_revisions: BTreeMap::new(),
+            blocked_operations: BTreeSet::new(),
+            delete_locks: Vec::new(),
+            collection_version: None,
+            models: vec![Protection {
+                model_id: "model".into(),
+                table: "t".into(),
+                fields: BTreeMap::new(),
+                keys: Keys::default(),
+                index_differences: vec!["cost".into()],
+                new_writes_protected: true,
+                existing_rows_validated: true,
+                differences: vec![],
+            }],
+        };
+        assert!(report.protection_complete());
+        report.models[0].existing_rows_validated = false;
+        assert!(!report.protection_complete());
+        report.models[0].existing_rows_validated = true;
+        report.models[0].new_writes_protected = false;
+        assert!(!report.protection_complete());
+    }
 
     #[test]
     fn extra_ordinary_index_only_affects_cost_review() {

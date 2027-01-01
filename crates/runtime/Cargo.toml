@@ -5,6 +5,9 @@ license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+migration = []
+
 [dependencies]
 nowui-ir = { path = "../ir" }
 deadpool-postgres = "=0.15.0"
