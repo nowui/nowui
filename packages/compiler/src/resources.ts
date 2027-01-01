@@ -129,9 +129,10 @@ async function checkSize(project: Project, value: ts.Node) {
 
 type Values = ReadonlyMap<ComponentSite["attributes"][number], ts.Node>
 
-// Input 只核辅助名称，没有资源槽。
+// Input 和已有草稿绑定的 FormItem 只核辅助名称，没有资源槽。
 const resourceSlots = new Map<string, string[]>([
-  ["Icon", ["source"]], ["Image", ["source", "fallback"]], ["Button", ["icon"]], ["Input", []],
+  ["Icon", ["source"]], ["Image", ["source", "fallback"]], ["Button", ["icon"]],
+  ["Input", []], ["FormItem", []],
 ])
 
 async function displayUses(project: Project, components: readonly ComponentSite[], values: Values) {
@@ -140,6 +141,7 @@ async function displayUses(project: Project, components: readonly ComponentSite[
     const { name, origin } = component
     const slots = origin.kind === "sdk" && resourceSlots.get(name)
     if (!slots) continue
+    const label = name === "FormItem" ? "label" : "accessibilityLabel"
     for (const attr of component.attributes) {
       if (slots.length && attr.kind === "spread" && attr.dynamic) {
         await checkSpread(project, values.get(attr)!, slots, "无法核实动态展开中的资源来源")
@@ -152,7 +154,7 @@ async function displayUses(project: Project, components: readonly ComponentSite[
           uses.push({ node: value, kind: name === "Image" ? "image" : "icon", attributeSpan: field.span })
         }
         if (field.overriddenBy || field.uncertain) continue
-        if ((field.name === "accessibilityLabel" || name === "Button" && field.name === "children") &&
+        if ((field.name === label || name === "Button" && field.name === "children") &&
           ts.isStringLiteralLikeNode(value)) {
           check(hasLabel(value.text), value, "辅助名称不能为空白")
         }
