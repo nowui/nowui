@@ -267,6 +267,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         let root = assign(Source::Content(content));
         if content.show_list.is_some()
             || content.table.is_some()
+            || content.tree.is_some()
             || content.show.is_some()
             || content.image.is_some()
             || content.icon.is_some()

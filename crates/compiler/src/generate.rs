@@ -108,6 +108,12 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                         reason,
                     });
                 }
+                if let Some(tree) = &content.tree {
+                    return Failure::from(static_page::Error {
+                        span: &tree.tag_span,
+                        reason: "原生目标尚不支持固定树",
+                    });
+                }
                 if let Some(table) = &content.table
                     && error.reason == nowui_client::native::Reason::Capability
                 {

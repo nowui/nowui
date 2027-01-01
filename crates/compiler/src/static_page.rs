@@ -140,6 +140,14 @@ fn render<'a>(
     palette_json: &[u8],
     binding: Option<Binding<'_>>,
 ) -> Result<Project, Error<'a>> {
+    if let Plan::WebDocument { document, .. } = plan.plan()
+        && let Some(tree) = &document.body.tree
+    {
+        return Err(Error {
+            span: &tree.tag_span,
+            reason: "当前目标尚不支持固定树",
+        });
+    }
     let (origin, route, site, content, destination) = match (plan.plan(), target) {
         (
             Plan::WebDocument {

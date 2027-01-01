@@ -83,9 +83,8 @@ async function checkFixed(project: Project, { references, iterations }: Uses, so
 }
 
 // 仅进入 childrenKey 选中的原数组。各层共享行键，直接父项由进入的数组确定。
-function treeNodes(array: ts.ArrayLiteralExpression, key: string, children: string) {
+export function* treeItems(array: ts.ArrayLiteralExpression, key: string, children: string) {
   const keys = new Map<string, SourceSpan>()
-  const nodes: TreeSite["nodes"][number][] = []
   const stack: { array: ts.ArrayLiteralExpression; next: number; parentKeySpan?: SourceSpan }[] = [{ array, next: 0 }]
   while (stack.length) {
     const frame = stack[stack.length - 1]!
@@ -114,11 +113,11 @@ function treeNodes(array: ts.ArrayLiteralExpression, key: string, children: stri
     const nested = branch.initializer
     check(ts.isArrayLiteralExpression(nested), nested, "固定树须直接声明子数组")
     const { parentKeySpan } = frame
-    nodes.push({ span: location(item), keyFieldSpan: location(id.name), keySpan,
-      childrenFieldSpan: location(branch.name), childrenSpan: location(nested), ...(parentKeySpan && { parentKeySpan }) })
+    const site = { span: location(item), keyFieldSpan: location(id.name), keySpan,
+      childrenFieldSpan: location(branch.name), childrenSpan: location(nested), ...(parentKeySpan && { parentKeySpan }) }
+    yield { item, id, value: id.initializer, branch, site }
     if (nested.elements.length) stack.push({ array: nested, next: 0, parentKeySpan: keySpan })
   }
-  return nodes
 }
 
 export async function checkTrees(project: Project, target: "web" | "app", elements: readonly Element[], uses: Uses) {
@@ -140,7 +139,7 @@ export async function checkTrees(project: Project, target: "web" | "app", elemen
       await project.checker.isArrayType(branch.value) && await project.checker.isTypeAssignableTo(child, row),
       children, "子数组须包含本集合的同类行")
     await checkRowParameter(project, parameter, [[key, id], [children, branch.declaration]])
-    const nodes = treeNodes(array, key.text, children.text)
+    const nodes = Array.from(treeItems(array, key.text, children.text), item => item.site)
     await checkFixed(project, uses, source, parameter, key.text, children.text)
     const declarations = ts.isPropertySignatureDeclaration(id) ? [location(id.name)] :
       nodes.filter(n => !n.parentKeySpan).map(n => n.keyFieldSpan)

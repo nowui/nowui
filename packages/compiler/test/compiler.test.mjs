@@ -11,6 +11,7 @@ import { checkEvaluation } from "../dist/evaluation.js"
 import { checkClientCalls } from "../dist/pages.js"
 import { checkLists } from "../dist/lists.js"
 import { lowerTable } from "../dist/lower-table.js"
+import { lowerTree } from "../dist/lower-tree.js"
 import { checkTables } from "../dist/tables.js"
 import { checkTrees } from "../dist/trees.js"
 import { createProject, projectPaths } from "../dist/project.js"
@@ -223,7 +224,7 @@ test("固定树按所选数组定位直接父项，跨层判重并拒绝改写�
   const source = `
     declare global { namespace JSX { interface ElementChildrenAttribute { children: unknown } } }
     type R = { k: string, a: R[], b: R[] }
-    declare function Tree(p: {items: R[], rowKey: string, childrenKey: string, accessibilityLabel: string, children: (r: R) => unknown}): unknown
+    declare function Tree<T>(p: {items: T[], rowKey: string, childrenKey: string, accessibilityLabel: string, children: (r: T) => unknown}): unknown
     const rows: R[] = [{ k: "X", a: [{ k: "Y", a: [], b: [] }], b: [{ k: "\\u0058", a: [], b: [] }] }]
     const visible = rows
     for (const row of visible) row.b.reverse()
@@ -248,6 +249,9 @@ test("固定树按所选数组定位直接父项，跨层判重并拒绝改写�
     const loop = <Tree items={first} rowKey="k" childrenKey="a" accessibilityLabel="D">{r => r.k}</Tree>
     const callback = <Tree items={second} rowKey="k" childrenKey="a" accessibilityLabel="E">{r => r.k}</Tree>
     const alias = <Tree items={third} rowKey="k" childrenKey="a" accessibilityLabel="F">{r => r.k}</Tree>
+    const page = <Page><Tree accessibilityLabel="G" rowKey="k" childrenKey="a" items={[
+      { k: "P", extra: "hidden", name: "N", a: [{ a: [], name: "N", extra: "hidden", k: "Q" }] }
+    ]}>{r => <Text>{r.name}</Text>}</Tree></Page>
   `
   await using api = new API({ cwd: root, runExternalCode: false })
   const { snapshot, id } = await createProject(api, config, entry, createFileSystemLayer([[entry, source]]))
@@ -269,6 +273,15 @@ test("固定树按所选数组定位直接父项，跨层判重并拒绝改写�
     diagnostic.span.start === source.indexOf('"\\u0058"') && diagnostic.related[0].span.start === source.indexOf('"X"'))
   for (const [name, write] of [["changed", "branch.push"], ["loop", "item.k ="], ["callback", "(r.a.pop)()"], ["alias", "same[0]"]])
     await assert.rejects(check(name), ({ diagnostic }) => diagnostic.span.start === source.indexOf(write))
+  const page = file.statements.at(-1).declarationList.declarations[0].initializer
+  const [site] = await checkTrees(project, "web", [page.children[0]], uses)
+  const { nodes, label, access } = await lowerTree(project, page, [], site)
+  assert.equal(label, "G")
+  assert.deepEqual(nodes.map(n => [n.key, n.text]), [["P", "N"], ["Q", "N"]])
+  assert.deepEqual(nodes[1].parentKeySpan, nodes[0].keySpan)
+  assert.notDeepEqual(nodes[0].textSpan, nodes[1].textSpan)
+  assert.equal(source.slice(access.expressionSpan.start, access.expressionSpan.end), "r.name")
+  assert.ok(!JSON.stringify(nodes).includes("hidden"))
 })
 
 test("计数步进和数组长度按实际绑定判定，括号不改变遍历来源", async () => {

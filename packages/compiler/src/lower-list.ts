@@ -1,7 +1,7 @@
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
 import { check, location } from "./api/source.js"
-import type { ListSite } from "./facts.js"
+import type { ListSite, TreeSite } from "./facts.js"
 import { listInput } from "./lists.js"
 import { children } from "./lower-navigation.js"
 import { original } from "./pages.js"
@@ -44,11 +44,11 @@ function lowerRows(array: ts.ArrayLiteralExpression, site: ListSite, field: stri
   })
 }
 
-export async function rowRead(project: Project, root: ts.JsxElement, site: ListSite) {
+export async function rowRead(project: Project, root: ts.JsxElement, site: ListSite | TreeSite) {
   const list = only(root)
-  check(ts.isJsxElement(list), list, "请在 Page 中直接声明 List")
+  check(ts.isJsxElement(list), list, "childrenKey" in site ? "请在 Page 中直接声明 Tree" : "请在 Page 中直接声明 List")
   const attrs = list.openingElement.attributes.properties
-  check(attrs.length === 2, attrs[2] ?? list, "固定列表只支持集合和行键")
+  if (!("childrenKey" in site)) check(attrs.length === 2, attrs[2] ?? list, "固定列表只支持集合和行键")
   const { items, fn } = listInput(list)
   const child = only(list)
   check(ts.isJsxExpression(child) && child.expression === fn && !fn.modifiers?.length && ts.isJsxElement(fn.body),

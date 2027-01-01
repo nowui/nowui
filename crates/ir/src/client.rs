@@ -180,6 +180,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub table: Option<Box<StaticTable>>,
+    /// Web 固定树按所选子数组前序记录各项，不复制祖先路径。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub tree: Option<Box<StaticTree>>,
     /// 单状态页保留初始化、正文读取和唯一的更新方式。
     #[serde(
         default,
@@ -259,6 +266,49 @@ pub struct ListRow {
     pub key: String,
     pub key_field_span: SourceSpan,
     pub key_span: SourceSpan,
+    pub text: String,
+    pub text_field_span: SourceSpan,
+    pub text_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StaticTree {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub items_span: SourceSpan,
+    pub source_span: SourceSpan,
+    pub array_span: SourceSpan,
+    pub row_key: String,
+    pub key_span: SourceSpan,
+    pub children_key: String,
+    pub children_key_span: SourceSpan,
+    pub label: String,
+    pub label_span: SourceSpan,
+    pub callback_span: SourceSpan,
+    pub row_span: SourceSpan,
+    pub text_field: String,
+    pub nodes: Vec<TreeNode>,
+    pub text: TextReference,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TreeNode {
+    pub span: SourceSpan,
+    pub key_field_span: SourceSpan,
+    pub key_span: SourceSpan,
+    pub children_field_span: SourceSpan,
+    pub children_span: SourceSpan,
+    /// 仅根项省略。此处指向直接父项的键值原位，不依赖行号。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub parent_key_span: Option<SourceSpan>,
+    pub key: String,
     pub text: String,
     pub text_field_span: SourceSpan,
     pub text_span: SourceSpan,
