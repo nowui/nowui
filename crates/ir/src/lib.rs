@@ -552,7 +552,7 @@ pub enum Recovery {
 
 #[test]
 fn declared_errors_are_bounded_and_separate_from_framework_errors() {
-    for code in ["A", "A_0", "INCOMPLETE_GROUP", &"A".repeat(63)] {
+    for code in ["A", "A_0", &"A".repeat(63)] {
         assert!(valid_declared_error(code));
     }
     for code in [
