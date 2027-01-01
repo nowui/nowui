@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 
 mod approval;
 mod contract;
-pub use approval::receipt::{ReceiptApproval, ReceiptCheck, ReceiptHistory, project_with_receipts};
+pub use approval::receipt::{
+    ReceiptApproval, ReceiptCapability, ReceiptCheck, ReceiptHistory, project_with_receipts,
+};
 pub use approval::{Approval, project_approved};
 use contract::Contract;
 
@@ -344,6 +346,7 @@ fn project_member<'a>(
     let command = matches!(
         op.action,
         Action::Command(_)
+            | Action::Create(_)
             | Action::Delete(_)
             | Action::VariantCommand(_)
             | Action::CollectionSave(_)
@@ -366,6 +369,7 @@ fn project_member<'a>(
             contract::totals(plan, op, q, selection)?
         }
         Action::TotalQuery(_) => return Err("当前候选不支持无分组总计".into()),
+        Action::Create(create) => contract::create(plan, op, create, selection)?,
         Action::Command(update) => contract::update(plan, op, update, selection)?,
         Action::Delete(delete) => contract::delete(plan, op, delete, selection)?,
         Action::VariantCommand(variant) => contract::variant(plan, op, variant, selection)?,

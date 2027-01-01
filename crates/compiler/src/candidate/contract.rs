@@ -7,10 +7,12 @@ use nowui_ir::{
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
+mod create;
 mod cursor;
 mod page;
 mod totals;
 mod update;
+pub(super) use create::create;
 pub(super) use cursor::cursor;
 pub(super) use page::page;
 pub(super) use totals::totals;
@@ -59,6 +61,12 @@ enum Input<'a> {
         default_page_size: u32,
         max_page_size: u32,
     },
+    BatchCreate {
+        #[serde(flatten)]
+        parent: CreateRows<'a>,
+        max_total_items: u32,
+        child: CreateRows<'a>,
+    },
     BatchUpdate {
         name: &'a str,
         min_items: u32,
@@ -76,6 +84,15 @@ enum Input<'a> {
         tag: &'a str,
         branches: Vec<Branch<'a>>,
     },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateRows<'a> {
+    name: &'a str,
+    min_items: u32,
+    max_items: u32,
+    fields: Vec<InputField<'a>>,
 }
 
 #[derive(Serialize)]

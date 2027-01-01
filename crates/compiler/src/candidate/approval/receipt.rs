@@ -18,6 +18,17 @@ pub struct ReceiptApproval {
     pub approval: Approval,
 }
 
+/// 由受信历史来源按根提供。只有独立核准有序父键的保存和核对能力，
+/// 且已核实当前库与该版本安装原件一致时，才可返回 Create。
+#[derive(Clone, PartialEq, Eq)]
+pub enum ReceiptCapability {
+    Update,
+    Create {
+        installation_id: String,
+        parent_key_id: String,
+    },
+}
+
 /// 由服务方对本次根、实际目标库、连续历史及规范化规则独立核准。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReceiptHistory {
@@ -30,9 +41,17 @@ pub struct ReceiptHistory {
     pub epoch: [u8; 16],
     /// 与原合同的服务端规范化版本一致。首版仅支持 1。
     pub normalization: i16,
+    pub capability: ReceiptCapability,
 }
 
 type Evidence = (ReceiptApproval, ReceiptHistory);
+
+fn valid_digest(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
 
 fn verify(
     check: &ReceiptCheck,
@@ -60,49 +79,64 @@ fn verify(
         || history.build_id != expected.build_id
         || history.normalization != 1
         || history.epoch == [0; 16]
-        || history.target_digest.len() != 64
-        || !history
-            .target_digest
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || !valid_digest(&history.target_digest)
     {
         return Err("无法证明该命令在当前构建和目标库中具备连续的回执历史");
     }
     Ok(())
 }
 
-fn dependency(plan: &ApiPlan, op: &Operation) -> Result<ReceiptCheck, &'static str> {
-    let Action::Command(command) = &op.action else {
-        return Err("暂不支持创建命令的回执交付");
-    };
-    if plan.has_access_exceptions()
-        || !op.service_calls.is_empty()
-        || command.result.is_some()
-        || command.precondition.is_some()
-    {
-        return Err("回执交付仅支持无访问例外、无附加条件和无输出的直接更新");
+fn verify_capability(
+    plan: &ApiPlan,
+    op: &Operation,
+    capability: &ReceiptCapability,
+) -> Result<(), &'static str> {
+    if plan.has_access_exceptions() || !op.service_calls.is_empty() {
+        return Err("回执交付仅支持无访问例外的直接根命令");
     }
-    let model = plan
-        .models
-        .iter()
-        .find(|m| m.module_id == op.module_id && m.name == command.model)
-        .ok_or("回执更新必须使用根操作所属模块的模型")?;
-    for item in &command.set {
-        let field =
-            crate::field(model, &item.field, &item.span).map_err(|_| "找不到回执更新的原列")?;
-        if field.kind == FieldKind::Currency
-            || field.decimal.as_ref().is_some_and(|d| d.currency.is_some())
-        {
-            return Err("回执更新暂不支持币种或带币种的金额");
+    match (&op.action, capability) {
+        (
+            Action::Create(create),
+            ReceiptCapability::Create {
+                installation_id,
+                parent_key_id,
+            },
+        ) => {
+            let parent = crate::command::write_model(plan, op, &create.parent.model)
+                .map_err(|_| "缺少创建的原父模型")?;
+            // read_plan 已确认返回列就是本次父模型的非空主键。
+            let key = crate::field(parent, &create.parent.key, &create.parent.span)
+                .map_err(|_| "缺少创建的原父键")?;
+            if !valid_digest(installation_id) || parent_key_id != &key.id {
+                return Err("创建回执缺少同版存储或原父键的核对依据");
+            }
         }
+        (Action::Command(command), ReceiptCapability::Update) => {
+            if command.result.is_some() || command.precondition.is_some() {
+                return Err("回执更新仅支持无附加条件和无输出的直接更新");
+            }
+            let model = plan
+                .models
+                .iter()
+                .find(|m| m.module_id == op.module_id && m.name == command.model)
+                .ok_or("回执更新必须使用根操作所属模块的模型")?;
+            for item in &command.set {
+                let field = crate::field(model, &item.field, &item.span)
+                    .map_err(|_| "找不到回执更新的原列")?;
+                if field.kind == FieldKind::Currency
+                    || field.decimal.as_ref().is_some_and(|d| d.currency.is_some())
+                {
+                    return Err("回执更新暂不支持币种或带币种的金额");
+                }
+            }
+        }
+        _ => return Err("回执恢复能力与原命令种类不符"),
     }
-    Ok(ReceiptCheck {
-        provider_application_id: plan.assembly.application.id.clone(),
-        operation_id: op.id.clone(),
-    })
+    Ok(())
 }
 
-/// 仅供受信宿主生成候选。receipt 须逐根重取独立只读批准及已验证的服务历史，
+/// 仅供受信宿主生成候选。receipt 须逐根重取独立只读批准及已验证的服务历史。
+/// 创建还须确认当前构建能保存、按原序核对并独立核权交付每个父键。
 /// 缺失、撤销、历史中断或无法证明时返回 None。安装及调用仍须重新核准。
 pub fn project_with_receipts(
     plan_bytes: &[u8],
@@ -119,14 +153,18 @@ pub fn project_with_receipts(
         .map_err(|d| Failure::invalid_plan(&plan, *d))?;
     let mut records = Vec::new();
     let candidate = project_members(&plan, &scope, selected, |op| {
-        let check = dependency(&plan, op)?;
+        let check = ReceiptCheck {
+            provider_application_id: plan.assembly.application.id.clone(),
+            operation_id: op.id.clone(),
+        };
         let evidence = receipt(&check).ok_or("缺少回执核对批准或服务端恢复依据")?;
         verify(&check, expected, &evidence)?;
+        verify_capability(&plan, op, &evidence.1.capability)?;
         records.push((check, evidence));
         Ok(())
     })?;
     if records.is_empty() {
-        return Err(Failure::configuration("所选范围没有声明回执的更新命令"));
+        return Err(Failure::configuration("所选范围没有声明回执的命令"));
     }
     let bytes = serde_json::to_vec(&candidate).map_err(|_| Failure::tool("无法编码候选"))?;
     for (check, evidence) in &records {
@@ -170,6 +208,7 @@ mod tests {
             target_digest: "ab".repeat(32),
             epoch: [1; 16],
             normalization: 1,
+            capability: ReceiptCapability::Update,
         };
         let mut evidence = (grant, history);
         assert!(verify(&check, &original, &evidence).is_err());
