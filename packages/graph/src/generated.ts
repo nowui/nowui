@@ -9,7 +9,13 @@ import { spanKey } from "./locations.js"
 type Basis = SourceBasis & { target: "browser" | "wechat" }
 type Site = { kind: string; span: SourceSpan; field?: SourceSpan }
 export type GeneratedQuery = { path: string; offset: number } | { span: SourceSpan }
-type Expected = { sites: Site[]; files: Map<string, Site[]> | undefined; layout: boolean; complete?: boolean }
+type Expected = {
+  sites: Site[]
+  files: Map<string, Site[]> | undefined
+  layout: boolean
+  complete?: boolean
+  verify?: (kind: string, index: number, fragment: string) => void
+}
 type Position = { path: string; start: number; end: number }
 const templates = new Set(["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"])
 
@@ -147,7 +153,7 @@ export function matchGenerated(basis: Pick<Basis, "buildId" | "target">, map: Re
       check(sequences.delete(sequence) && entries.length === sequence.length)
     }
     let end = 0, index = 0
-    for (const entry of entries) {
+    for (const [position, entry] of entries.entries()) {
       const item = record(entry)
       only(item, ["kind", "span", "start", "end"])
       only(record(item.span), ["file", "start", "end"])
@@ -161,6 +167,7 @@ export function matchGenerated(basis: Pick<Basis, "buildId" | "target">, map: Re
       // 文件已核 UTF-8，两个边界都不能落在续字节上。
       check(start < end && end <= bytes.length &&
         (bytes[start]! & 0xc0) !== 0x80 && (end === bytes.length || (bytes[end]! & 0xc0) !== 0x80))
+      expected.verify?.(site.kind, position, Buffer.from(bytes.subarray(start, end)).toString("utf8"))
       seen.add(site)
       if ("path" in query ? path === query.path && start <= query.offset && query.offset < end
         : spanKey(site.span) === source) hits.push({ ...site, path, start, end })
