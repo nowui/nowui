@@ -203,6 +203,10 @@ const conflicting = <Input {...defaults} value={title} accessibilityLabel={title
 declare const rows: readonly { id: string, label: string, rank: number, optional?: string, nil: string | null }[]
 ${current === "web" ? `
 import { Table, Tree } from "@nowui/web"
+// @ts-expect-error 索引列表仅由 App 根导出
+import { IndexList } from "@nowui/web"
+// @ts-expect-error 索引段仅由 App 根导出
+import { IndexSection } from "@nowui/web"
 const table = <Table items={rows} rowKey="id" columns={[{ colKey: "label", title }, { colKey: "id", title: "ID" }]} />
 // @ts-expect-error 列不能扩充行字段
 const missingColumn = <Table items={rows} rowKey="id" columns={[{ colKey: "other", title }]} />
@@ -242,6 +246,18 @@ const withIndex = <Tree items={roots} rowKey="id" childrenKey="nodes" accessibil
 import { Table } from "@nowui/app"
 // @ts-expect-error 树仅由 Web 根导出
 import { Tree } from "@nowui/app"
+import { IndexList, IndexSection } from "@nowui/app"
+const sections = <IndexList>
+  <IndexSection value="a" label="甲"><List items={rows} rowKey="id">{row => <Text>{row.label}</Text>}</List></IndexSection>
+  <IndexSection value="b" label="乙"><List items={rows} rowKey="id">{row => <Text>{row.id}</Text>}</List></IndexSection>
+</IndexList>
+const sectionRows = <List items={rows} rowKey="id">{row => <Text>{row.label}</Text>}</List>
+// @ts-expect-error 段值不能用位置序号代替
+const numericSection = <IndexSection value={0} label={title}>{sectionRows}</IndexSection>
+// @ts-expect-error 不能用段值代替可读标签
+const unnamedSection = <IndexSection value="a">{sectionRows}</IndexSection>
+// @ts-expect-error 每个索引段只接收一个直接子项
+const multipleLists = <IndexSection value="a" label={title}>{sectionRows}{sectionRows}</IndexSection>
 `}
 const list = <List items={rows} rowKey="id">{row => {
   // @ts-expect-error 行只读

@@ -12,10 +12,9 @@ function buildSdk() {
   for (const file of ["index.d.ts", "jsx-runtime.d.ts"]) {
     copyFileSync(new URL(`./types/${file}`, import.meta.url), `dist/${file}`)
   }
-  if (name === "@nowui/web") {
-    for (const file of ["table.d.ts", "tree.d.ts"]) {
-      appendFileSync("dist/index.d.ts", "\n" + readFileSync(file, "utf8"))
-    }
+  const local = name === "@nowui/web" ? ["table.d.ts", "tree.d.ts"] : ["index-list.d.ts"]
+  for (const file of local) {
+    appendFileSync("dist/index.d.ts", "\n" + readFileSync(file, "utf8"))
   }
   const theme = {
     target: name.slice("@nowui/".length),
