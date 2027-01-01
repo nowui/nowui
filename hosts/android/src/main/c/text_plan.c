@@ -65,3 +65,11 @@ JNIEXPORT jint JNICALL Java_nowui_android_TextReader_read(
     free(utf8);
     return status == NOWUI_OK ? (jint)count : -(jint)status;
 }
+
+JNIEXPORT jboolean JNICALL Java_nowui_android_InstantReader_check(
+    JNIEnv *env, jobject self, jbyteArray source) {
+    (void)self;
+    uint8_t bytes[27];
+    return copy(env, source, bytes, sizeof bytes) && nowui_check_instant(bytes, sizeof bytes) == NOWUI_OK
+        ? JNI_TRUE : JNI_FALSE;
+}

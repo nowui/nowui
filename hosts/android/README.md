@@ -31,6 +31,7 @@ cmake --build target/android/arm64-v8a --target nowui_android
 
 ```proguard
 -keep class nowui.android.TextReader { native <methods>; }
+-keep class nowui.android.InstantReader { native <methods>; }
 ```
 
 ## 窗口接入

@@ -21,7 +21,15 @@
 
 ## 传递精确的瞬时值
 
-用 `calendar::instant` 核对 `YYYY-MM-DDTHH:mm:ss.ffffffZ`。C 宿主调用 `nowui_check_instant`，Swift 宿主用 `UTCInstant(utf8:)` 接收。通过后可以按原字节比较先后。展示到毫秒时仍保留六位微秒的原文，恢复和回传都使用原文。消息里的 `micros` 记录事件时间，单独传递。
+用 `calendar::instant` 核对 `YYYY-MM-DDTHH:mm:ss.ffffffZ`。C 宿主调用 `nowui_check_instant`。其他宿主按下表接收完整的 27 字节，格式错误时构造失败。
+
+| 宿主 | 接收原文 | 取回原文 |
+| --- | --- | --- |
+| Swift | `UTCInstant(utf8:)` | `utf8` |
+| Windows | `UTCInstant.FromUtf8` | `Utf8` |
+| Android | `UTCInstant.fromUtf8` | `utf8` |
+
+通过后可以按原字节比较先后。展示到毫秒时仍保留六位微秒的原文，恢复和回传都使用原文。消息里的 `micros` 记录事件时间，单独传递。
 
 格式正确的值也可能属于另一行。采用前还需核对原记录键、字段、合同、修订及当前授权。草稿只恢复获准且已确认保存的字段。
 
