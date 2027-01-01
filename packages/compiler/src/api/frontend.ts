@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises"
 import { resolve } from "node:path"
 import { API, type Program } from "typescript/async"
+import { checkClient, clientEntry } from "../client.js"
 import { readDiagnostics, type Diagnostic } from "../diagnostics.js"
 import { createProject, projectPaths } from "../project.js"
 import { safeTypeDiagnostics } from "./diagnostic-context.js"
@@ -46,6 +47,16 @@ async function readInput(tsconfig: string, file: string) {
     return await report(configuration ? "configuration" : "source", safe, root, project.program)
   }
 
+  if (clientEntry(project, root, entry)) {
+    const checked = await checkClient(project, root, entry)
+    if (checked.client) return await report("configuration", [{
+      code: "NUI9002", severity: "error", span: null,
+      message: "客户端源码检查已通过，当前命令尚不支持生成该端产物。",
+      suggestion: "可在编写会话中查看客户端来源。当前命令仅生成 API 计划。",
+    }], root)
+    const kind = checked.diagnostics[0].code === "NUI9002" ? "configuration" : "source"
+    return await report(kind, checked.diagnostics, root, project.program)
+  }
   try {
     return await readApplication(project, root, entry)
   } catch (error) {
