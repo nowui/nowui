@@ -235,6 +235,7 @@ pub fn read_plan(bytes: &[u8]) -> std::result::Result<ApiPlan, Failure> {
         .map_err(|(span, reason)| invalid(error(span, reason)))?;
     plan.check_protection()
         .map_err(|(span, reason)| invalid(error(span, reason)))?;
+    command_result::check_plan(&plan).map_err(invalid)?;
     constraint::check_plan(&plan).map_err(invalid)?;
     delete_lock::check_coverage(&plan).map_err(invalid)?;
     // 模型、字段、工程、操作和锁共享身份空间，未选集合的成员也不能占用已有身份。
@@ -247,7 +248,6 @@ fn parse_plan(bytes: &[u8]) -> std::result::Result<(ApiPlan, HashSet<String>), S
     let mut plan: ApiPlan = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     plan.verify_build_id()?;
     let ids = model::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
-    command_result::check_plan(&plan).map_err(|diagnostic| diagnostic.message)?;
     for op in &plan.operations {
         let model = |name: &str| {
             plan.models
