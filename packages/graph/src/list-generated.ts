@@ -5,7 +5,7 @@ import { bindArtifact, clientInput, hash, read, type SourceBasis } from "./artif
 import { list, location, record, text } from "./evidence.js"
 import { matchGenerated, matchesLabel, type GeneratedQuery } from "./generated.js"
 import { maxRoots, ordered, spanKey } from "./locations.js"
-import { treeReferences } from "./lists.js"
+import { collectionReferences } from "./lists.js"
 
 type Files = {
   plan: Uint8Array
@@ -23,18 +23,18 @@ function inside(outer: SourceSpan, inner: SourceSpan) {
   return outer.file === inner.file && outer.start < inner.start && inner.end < outer.end
 }
 
-export function listRead(artifact: ReturnType<typeof clientInput>, spec: Record<string, unknown>) {
+export function listRead(artifact: ReturnType<typeof clientInput>, spec: Record<string, unknown>, parent?: ComponentSite) {
   const loop = artifact.component(spec, "List")
   const site = artifact.bindings(loop.span).find(b => b.kind === "clientList" && equal(b.list.span, loop.span))
   check(site?.kind === "clientList")
-  return rowRead(artifact, spec, loop, site.list)
+  return rowRead(artifact, spec, loop, site.list, parent)
 }
 
 // 固定列表、树与首显回填都按本层形参核实读取，逐项赋值另查。
 function rowRead({ body, component, target, checkSpan }: ReturnType<typeof clientInput>,
-  spec: Record<string, unknown>, loop: ComponentSite, item: ListSite) {
+  spec: Record<string, unknown>, loop: ComponentSite, item: ListSite, parent = component(body, "Page")) {
   const label = record(spec.text)
-  const parent = component(body, "Page"), display = component(label, "Text")
+  const display = component(label, "Text")
   const { span, itemsSpan, sourceSpan, rowKey, keySpan, callbackSpan, rowSpan } = item
   check(equal({ span, itemsSpan, sourceSpan, rowKey, keySpan, callbackSpan, rowSpan }, {
     span: spec.span, itemsSpan: spec.itemsSpan, sourceSpan: spec.sourceSpan, rowKey: spec.rowKey,
@@ -64,14 +64,30 @@ function fixedPage({ origin, plan, page, body, bindings }: ReturnType<typeof cli
 // 生成文件与原生页块共用同一组已选位置。逐行只返回来源，不带键值和正文。
 export function listSources(artifact: ReturnType<typeof clientInput>) {
   fixedPage(artifact)
-  const spec = record(artifact.body.list)
-  const { loop, item, array, expression, source } = listRead(artifact, spec)
+  return fixedList(artifact, record(artifact.body.list))
+}
+
+function fixedList(artifact: ReturnType<typeof clientInput>, spec: Record<string, unknown>,
+  section?: { parent: ComponentSite; graph: SourceGraph; fields: ReturnType<typeof assignments>; emptyTypeSpan?: SourceSpan }) {
+  const { loop, item, array, expression, field, source } = listRead(artifact, spec, section?.parent)
   const { declarations, rowKey, keySpan, itemsSpan } = item
-  const rows = list(spec.rows).map(record)
-  check(rows.length > 0 && rows.length === declarations.length && rows.length <= 509 && text(spec.textField) !== rowKey)
-  // 同形字面量的属性引用由本版前端解析到首项。它只证明读取绑定，逐行位置仍取各自原列。
-  check(source && equal(source.span, rows[0]?.textFieldSpan) &&
-    (source.name === spec.textField || /^["']/u.test(source.name)))
+  const empty = section?.emptyTypeSpan
+  const rows = empty ? [] : list(spec.rows).map(record)
+  const name = text(spec.textField)
+  check(source && name !== rowKey && (source.name === name || /^["']/u.test(source.name)))
+  const typed = section && !inside(array, declarations[0]!)
+  if (empty) {
+    artifact.checkSpan(empty)
+    check(typed && spec.rows === undefined && ordered(item.sourceSpan, empty, array, loop.span))
+  } else check(rows.length > 0 && rows.length <= 509)
+  if (typed) {
+    // 显式类型只有一处声明，即使此段无行也要核实原读取。行内赋值再按各自原位批查。
+    check(declarations.length === 1 && ordered(item.sourceSpan, array, loop.span) &&
+      collectionReferences.get(section.graph)?.get(spanKey(field)) === source.id)
+  } else {
+    // 同形字面量的属性引用由前端解析到首项。逐行位置仍取各自原列。
+    check(rows.length === declarations.length && equal(source.span, rows[0]?.textFieldSpan))
+  }
   const keys = new Set<string>()
   let previous = array.start, bytes = 0
   const items = rows.map((row, i) => {
@@ -79,16 +95,51 @@ export function listSources(artifact: ReturnType<typeof clientInput>) {
     const column = location(row.textFieldSpan), literal = location(row.textSpan)
     check(typeof row.key === "string" && row.key.length && row.key.isWellFormed() && !keys.has(row.key) &&
       typeof row.text === "string" && row.text.isWellFormed() &&
-      inside(array, item) && previous < item.start && equal(key, declarations[i]) &&
+      inside(array, item) && previous < item.start &&
       [key, value, column, literal].every(s => inside(item, s)) &&
       (ordered(key, value, column, literal) || ordered(column, literal, key, value)))
+    if (typed) {
+      section.fields.field(key, rowKey)
+      section.fields.field(column, name)
+    } else check(equal(key, declarations[i]))
     keys.add(row.key)
     bytes += Buffer.byteLength(row.key) + Buffer.byteLength(row.text)
     check(bytes <= 49152)
     previous = item.end
     return { span: item, keyFieldSpan: key, keySpan: value, textFieldSpan: column, textSpan: literal }
   })
-  return { tag: { kind: "list", span: loop.tagSpan }, read: { kind: "read", span: expression }, keySpan, itemsSpan, items }
+  return { tag: { kind: "list", span: loop.tagSpan }, read: { kind: "read", span: expression }, keySpan, itemsSpan, items, bytes }
+}
+
+// 索引、分段、直属列表均按编写位置关联。段值在全页唯一，行键只在本段内唯一。
+export function indexListSources(artifact: ReturnType<typeof clientInput>, graph: SourceGraph, revision: string) {
+  fixedPage(artifact)
+  const { body, component, bindings } = artifact
+  const spec = record(body.indexList), page = component(body, "Page"), owner = component(spec, "IndexList")
+  const parts = list(spec.sections).map(record)
+  const links = bindings(owner.span, true).filter(b => b.kind === "clientIndexSection")
+  check(page.children.some(c => c.kind === "element" && equal(c.span, owner.span)) &&
+    parts.length && parts.length === links.length && parts.length === owner.children.filter(c => c.kind === "element").length)
+  const values = new Set<string>()
+  const fields = assignments(graph, revision)
+  let nodes = 3, bytes = 0
+  const sections = parts.map((part, i) => {
+    const { indexSpan, section } = links[i]!
+    const parent = component(part, "IndexSection"), child = record(part.list)
+    check(equal(indexSpan, owner.span) && equal(section, { span: parent.span,
+      valueSpan: part.valueSpan, labelSpan: part.labelSpan, listSpan: child.span }))
+    const value = text(part.value), label = text(part.label)
+    check(!values.has(value) && value.isWellFormed() && label.isWellFormed())
+    values.add(value)
+    const type = part.emptyTypeSpan === undefined ? {} : { emptyTypeSpan: location(part.emptyTypeSpan) }
+    const list = fixedList(artifact, child, { parent, graph, fields, ...type })
+    nodes += 2 + list.items.length
+    bytes += Buffer.byteLength(value) + Buffer.byteLength(label) + list.bytes
+    check(nodes <= 512 && bytes <= 49152)
+    return { tag: { kind: "indexSection", span: parent.tagSpan }, list, indexSpan, section, ...type }
+  })
+  fields.verifyFields()
+  return { tag: { kind: "indexList", span: owner.tagSpan }, span: owner.span, sections }
 }
 
 type Site = { kind: string; span: SourceSpan; readSpan?: SourceSpan }
@@ -202,7 +253,7 @@ function treeSites(artifact: ReturnType<typeof clientInput>, graph: SourceGraph,
     label?.kind === "property" && !label.overriddenBy && !label.uncertain && equal(label.valueSpan, spec.labelSpan) &&
     rows.length === nodes.length && rows.length > 0 && rows.length <= 509)
   const { field, source, expression, array } = rowRead(artifact, spec, loop, tree)
-  const original = treeReferences.get(graph)?.get(spanKey(field))
+  const original = collectionReferences.get(graph)?.get(spanKey(field))
   const name = text(spec.textField)
   check(source && name !== tree.rowKey && name !== tree.childrenKey && original === source.id &&
     (source.name === name || /^["']/u.test(source.name)))

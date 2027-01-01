@@ -5,7 +5,7 @@ import type { SourceGraph } from "./index.js"
 import { count, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 import { imageInput, type ImageApproval, type ImageFiles } from "./image-generated.js"
-import { listSources } from "./list-generated.js"
+import { indexListSources, listSources } from "./list-generated.js"
 import { inputSources } from "./generated.js"
 
 type Target = "macOS" | "windows" | "linux" | "iOS" | "android" | "harmonyOS"
@@ -13,6 +13,8 @@ type Site = { kind: string; span: SourceSpan }
 type Snapshot = SourceBasis & { target: Target; manifestSha256: string }
 type Files = { plan: Uint8Array; manifest: Uint8Array; sourceMap: Uint8Array }
 type Failure = { page: number; reference?: number | null; reason: string }
+type ListSources = ReturnType<typeof listSources>
+type IndexSources = ReturnType<typeof indexListSources>
 
 function desktop(target: Target) {
   return ["macOS", "windows", "linux"].includes(target)
@@ -79,7 +81,8 @@ export function nativeListFailure(graph: SourceGraph, files: Files & { input: Ui
     check(hash(files.sourceMap) === basis.sourceMapSha256)
     const target = desktop(basis.target) ? "web" : "app"
     const input = clientInput(graph, { ...basis, target }, files)
-    return locate({ ...input, map: read(files.sourceMap) }, basis, manifest, failure, { list: listSources(input) })
+    const list = input.body.indexList === undefined ? listSources(input) : indexListSources(input, graph, basis.revision)
+    return locate({ ...input, map: read(files.sourceMap) }, basis, manifest, failure, { list })
   })
 }
 
@@ -171,7 +174,7 @@ function imageRows(image: Record<string, unknown>, icon: boolean): Site[] {
 }
 
 function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, manifest: Record<string, unknown>,
-  failure: Failure, special?: { list: ReturnType<typeof listSources> } |
+  failure: Failure, special?: { list: ListSources | IndexSources } |
     { image: Record<string, unknown> } | { icon: Record<string, unknown> }) {
   const collection = special && "list" in special ? special.list : undefined
   const icon = special && "icon" in special ? special.icon : undefined
@@ -193,7 +196,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     const state = rawState?.input !== undefined ? inputSources(artifact, source, body, rawState)
       : rawState && stateSources(artifact, source, body)
     const rows = sites(source, body)
-    let firstRow
+    const ranges: { firstRow: number; list: ListSources; part?: IndexSources["sections"][number] }[] = []
     if (special || state && "input" in state) {
       const size = count(entry.bytes)
       check(size > 0 && size <= 65536 && /^[0-9a-f]{64}$/u.test(text(entry.sha256)))
@@ -201,10 +204,19 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     if (image) {
       rows.push(...imageRows(image, !!icon))
     } else if (collection) {
+      const indexed = "sections" in collection
+      check(!indexed || basis.target === "iOS")
       check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: false, disabled: false,
-        loading: false, navigate: false, parameter: false, list: true }))
-      firstRow = rows.push(collection.tag)
-      for (const { span } of collection.items) rows.push({ kind: "listRow", span })
+        loading: false, navigate: false, parameter: false, list: true, ...(indexed && { indexList: true }) }))
+      function append(list: ListSources, part?: IndexSources["sections"][number]) {
+        if (part) rows.push(part.tag)
+        ranges.push({ firstRow: rows.push(list.tag), list, ...(part && { part }) })
+        for (const { span } of list.items) rows.push({ kind: "listRow", span })
+      }
+      if (indexed) {
+        rows.push(collection.tag)
+        for (const part of collection.sections) append(part.list, part)
+      } else append(collection)
     } else if (state) {
       const input = "input" in state
       check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: !input, disabled: false,
@@ -218,14 +230,14 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       }
     } else if (manifest.required !== undefined) {
       const required = record(manifest.required)
-      check(required.state === undefined && required.input === undefined && required.list === undefined &&
+      check(required.state === undefined && required.input === undefined && required.list === undefined && required.indexList === undefined &&
         required.image === undefined && required.icon === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
     const refs = list(entry.references)
     check(refs.length === rows.length && refs.every(r => r === next++))
     for (const { span } of rows) checkSpan(span)
-    return { refs, rows, body, source, state, firstRow }
+    return { refs, rows, body, source, state, ranges }
   })
   const reason = text(failure.reason)
   check(["Manifest", "Installation", "Digest", "Version", "Target", "Size", "Budget", "Encoding",
@@ -245,13 +257,21 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     return { scope: "site" as const, reason, ...site, direct: true, memberSpan: location(use.memberSpan),
       declaration, catalogSpan: span, widthSpan, heightSpan, directionalSpan }
   }
-  if (collection && site.kind === "listRow") {
-    // 整行只在 IR 保留。各行共用读取表达式，属性声明和两个值的位置均取本行。
-    check(page.firstRow !== undefined)
-    const row = collection.items[indexInPage - page.firstRow]
+  if (collection && site.kind === "indexList" && "sections" in collection) {
+    return { scope: "site" as const, reason, ...site, direct: true, indexSpan: collection.span }
+  }
+  if (collection && (site.kind === "indexSection" || site.kind === "list" || site.kind === "listRow")) {
+    // 按本次引用所在段定位。同一个数组可在多段使用，空段只有段头和列表。
+    const range = page.ranges.find(r => indexInPage < r.firstRow + r.list.items.length)
+    check(range)
+    const { part, list, firstRow } = range
+    const owner = part ? { indexSpan: part.indexSpan, section: part.section,
+      ...(part.emptyTypeSpan && { emptyTypeSpan: part.emptyTypeSpan }) } : {}
+    if (site.kind !== "listRow") return { scope: "site" as const, reason, ...site, direct: true, ...owner }
+    const row = list.items[indexInPage - firstRow]
     check(row)
-    return { scope: "site" as const, reason, kind: site.kind, direct: false, ...row,
-      rowKeySpan: collection.keySpan, readSpan: collection.read.span }
+    return { scope: "site" as const, reason, kind: site.kind, direct: false, ...owner, ...row,
+      rowKeySpan: list.keySpan, readSpan: list.read.span }
   }
   // 输入链已逐处核过两次读取、形参与写入。按钮的常量只在 IR 中，读写各自核实。
   if (page.state) {

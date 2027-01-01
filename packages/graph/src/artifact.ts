@@ -93,7 +93,8 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis, web: bool
     if (page === undefined) continue
     const body = record(web ? record(page).body : record(page).content)
     check(body.show === undefined && body.showList === undefined && body.list === undefined &&
-      body.table === undefined && body.tree === undefined && body.image === undefined && body.icon === undefined)
+      body.indexList === undefined && body.table === undefined && body.tree === undefined &&
+      body.image === undefined && body.icon === undefined)
   }
   return { ...artifact, map: read(files.sourceMap) }
 }
@@ -151,6 +152,10 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
   if (body.table !== undefined || body.tree !== undefined) {
     check(web && plan.destination === undefined && plan.pushTarget === undefined)
     only(body, ["span", "tagSpan", "importSpan", "texts", body.tree === undefined ? "table" : "tree"])
+  }
+  if (body.indexList !== undefined) {
+    check(!web && plan.destination === undefined && plan.pushTarget === undefined)
+    only(body, ["span", "tagSpan", "importSpan", "texts", "indexList"])
   }
   if (body.image !== undefined || body.icon !== undefined) imageSites(artifact, record(root.page), body, lengths)
   return artifact

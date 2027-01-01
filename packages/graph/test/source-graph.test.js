@@ -1318,11 +1318,10 @@ function listFixture(target = "wechat") {
   return collectionFixture(target, facts, root)
 }
 
-function collectionFixture(target, facts, root) {
+function collectionPlan(target, facts, root) {
   const web = target === "browser", { client, revision } = facts
   const { application, sdk, theme, entry } = client
   const { declaration, span, setupSpan, route } = client.pages[0]
-  const spec = root.list ?? root.table ?? root.tree, { rows, text: label } = spec
   const graph = new SourceGraph(facts)
   const hash = bytes => createHash("sha256").update(bytes).digest("hex")
   const encode = value => Buffer.from(JSON.stringify(value))
@@ -1334,6 +1333,12 @@ function collectionFixture(target, facts, root) {
   const plan = web ? { ...base, kind: "webDocument", document: { address: "/", page, body: root } }
     : { ...base, kind: "appNavigation", root: { route: "/", page, content: root } }
   const buildId = plan.buildId = hash(encode(plan))
+  return { graph, hash, encode, sources, input, plan, buildId, revision, web }
+}
+
+function collectionFixture(target, facts, root) {
+  const { graph, hash, encode, sources, input, plan, buildId, revision, web } = collectionPlan(target, facts, root)
+  const spec = root.list ?? root.table ?? root.tree, { rows, text: label } = spec
   const js = "pages/home/index.js", view = web ? "app/page.jsx" : "pages/home/index.wxml"
   const paths = web ? ["app/layout.jsx", "app/base.css", "package.json", "next.config.mjs", "pnpm-lock.yaml", "pnpm-workspace.yaml"]
     : ["app.js", "app.json", "app.wxss", "pages/home/index.json"]
@@ -1556,6 +1561,69 @@ test("固定与状态列表逐跳核对原赋值，更正缺失、改绑或歧�
       }
     }
   }
+})
+
+test("iOS 空索引段保留直属列表、标题与类型原位，不能借用同名列或普通列表能力", () => {
+  const facts = clientFacts("app"), { client } = facts
+  const { file } = client.pages[0].span, importSpan = client.sdk.references[1].span
+  const at = (start, end) => ({ file, start, end })
+  const tag = (start, width, end) => ({ span: at(start, end), tagSpan: at(start + 1, start + 1 + width), importSpan })
+  const type = at(109, 115), sourceSpan = at(102, 107), itemsSpan = at(191, 196)
+  const rowSpan = at(210, 211), keySpan = at(203, 207), receiverSpan = at(223, 224), fieldSpan = at(225, 229)
+  const text = { ...tag(216, 4, 237), receiverSpan, fieldSpan, expressionSpan: at(223, 229) }
+  const site = { span: at(178, 246), sourceSpan, itemsSpan, keySpan, rowKey: "id", rowSpan, callbackSpan: at(210, 237) }
+  const list = { ...tag(178, 4, 246), ...site, arraySpan: at(118, 120), textField: "text", text }
+  const section = { span: at(140, 261), valueSpan: at(160, 163), labelSpan: at(171, 174), listSpan: list.span }
+  const part = { ...tag(140, 12, 261), valueSpan: section.valueSpan, labelSpan: section.labelSpan,
+    value: "x", label: "X", emptyTypeSpan: type, list }
+  const indexList = { ...tag(128, 9, 276), sections: [part] }
+  const root = { ...tag(121, 4, 287), texts: [], indexList }
+  const child = ({ span }) => ({ kind: "element", span })
+  const property = (name, valueSpan) => ({ kind: "property", name, valueSpan, value: "dynamic",
+    nameSpan: at(valueSpan.start - 6, valueSpan.start - 1), span: at(valueSpan.start - 6, valueSpan.end) })
+  function sdk(name, { span, tagSpan }, children, attributes = []) {
+    return { name, span, tagSpan, origin: { kind: "sdk", importSpan }, attributes, children }
+  }
+  client.components = [
+    sdk("Page", root, [child(indexList)]), sdk("IndexList", indexList, [child(part)]),
+    sdk("IndexSection", part, [child(list)], [property("value", section.valueSpan), property("label", section.labelSpan)]),
+    sdk("List", list, [{ kind: "expression", span: at(209, 238) }], [property("items", itemsSpan), property("rowKey", keySpan)]),
+    sdk("Text", text, [{ kind: "expression", span: at(222, 230) }]),
+  ]
+  client.indexLists = [{ span: indexList.span, sections: [section] }]
+  client.lists = [{ ...site, declarations: [at(26, 28)] }]
+  facts.declarations.push({ id: "items", name: "items", span: sourceSpan }, { id: "row", name: "r", span: rowSpan },
+    { id: "text", name: "text", span: at(30, 34) }, { id: "other", name: "text", span: at(40, 44) })
+  const refs = [{ target: "items", span: itemsSpan }, { target: "row", span: receiverSpan }, { target: "text", span: fieldSpan }]
+  facts.references.push(...refs)
+  const report = facts.coverage[1]
+  report.referenceCount = refs.length
+  const { graph, hash, encode, sources, input, plan, buildId, revision } = collectionPlan("iOS", facts, root)
+  const required = { content: true, text: true, button: false, disabled: false, loading: false,
+    navigate: false, parameter: false, list: true, indexList: true }
+  const sites = [client.pages[0].declaration, root.tagSpan, indexList.tagSpan, part.tagSpan, list.tagSpan]
+    .map((span, i) => ({ kind: ["page", "content", "indexList", "indexSection", "list"][i], span }))
+  function open(target = "iOS") {
+    const manifest = encode({ version: 1, target, entry: 1, buildId, sdkAbi: client.sdk.abi, theme: client.theme.digest,
+      required, pages: [{ route: "/", references: [1, 2, 3, 4, 5], bytes: 44, sha256: "a".repeat(64) }] })
+    const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages: [sites] })
+    const basis = { revision, target, buildId, sources, manifestSha256, sourceMapSha256: hash(sourceMap),
+      signal: new AbortController().signal }
+    const files = { input, plan: encode(plan), manifest, sourceMap }
+    const failure = { page: 0, reference: 4, reason: "Reference" }
+    assert.throws(() => locateNativeFailure(graph, basis, files, failure))
+    return reference => nativeListFailure(graph, files, () => basis)({ ...failure, reference })
+  }
+  assert.deepEqual(open()(4).section, section)
+  assert.deepEqual(open()(5).emptyTypeSpan, type)
+  assert.equal(open()(6), undefined)
+  assert.equal(open("android")(4), undefined)
+  delete required.indexList
+  assert.equal(open()(4), undefined)
+  required.indexList = true
+  assert(graph.update(revision, { revision, declarations: [], references: [...refs.slice(0, 2), { target: "other", span: fieldSpan }],
+    coverage: [{ ...report, version: 2, replaces: 1 }] }))
+  assert.equal(open()(5), undefined)
 })
 
 test("原生只读列表按清单逐行定位，同文不共用原项，改绑与撤权使旧定位失效", () => {
