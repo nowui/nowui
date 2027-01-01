@@ -34,6 +34,7 @@ pub mod password_login;
 mod protection;
 mod read;
 mod receipt_installation;
+pub mod schedule;
 mod setup;
 #[cfg(feature = "security-openssl")]
 pub mod sms;
