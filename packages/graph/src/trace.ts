@@ -34,7 +34,7 @@ export function measured(value: unknown) {
 }
 
 // 仅核对本次租用的业务连接。归还或丢弃不代表事务终态，也不能据此推算网络往返。
-function connectionUsage(value: unknown) {
+export function connectionUsage(value: unknown) {
   if (value === undefined) return null
   if (!value || typeof value !== "object" || Array.isArray(value)) return gap("invalid-connection")
   const { waitMicros, heldMicros, disposition } = record(value)
@@ -134,7 +134,7 @@ function receiptStatus(value: unknown) {
 }
 
 // 受控更新只锁定当前批次。返回的键按原下标核对，不代表授权仍有效或后续写入已命中。
-function checkUpdateLock(target: ReturnType<typeof operation>, raw: Record<string, unknown>, size: number, followed: boolean) {
+export function checkUpdateLock(target: ReturnType<typeof operation>, raw: Record<string, unknown>, size: number, followed: boolean) {
   if (!controlledUpdate(target) || raw.currencyChecks !== undefined) return gap("unexpected-update-lock")
   const guards = target.uses.filter(use => use.role === "key" || use.role === "version" || isPrecondition(use))
   const step = statement(raw)

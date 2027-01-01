@@ -856,3 +856,80 @@ test("与认证共同选用的单表分页可独立声明访问例外，原单�
     assert.throws(load, /输入别名和筛选之前/)
   }
 })
+
+function storePlan() {
+  const data = filteredPlan()
+  const [model] = data.models
+  const other = updatePlan()
+  const write = JSON.parse(JSON.stringify(other.operations[1], (key, value) =>
+    key === "start" || key === "end" ? value + 300 : value))
+  write.moduleId = model.moduleId
+  write.action.set.splice(1, 1)
+  for (const [i, input] of write.action.protectedInputs.entries()) input.fieldId = model.fields[i + 1].id
+  write.action.set[1].inputConstraint.fieldId = model.fields[2].id
+  data.operations.push(write)
+  data.assembly.groups[0].members.push({ id: write.id, name: write.name, span: span(8), declaration: write.span })
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  return data
+}
+
+test("受控存储只核同一双根的匿名成本与终态，不把锁定和已回滚的更新计作提交", () => {
+  const data = storePlan()
+  const graph = new ApiGraph(data)
+  const [page, write] = data.operations
+  const [key, a, b, version] = data.models[0].fields
+  const scope = { applicationId: data.assembly.application.id, environment: randomUUID(), domain: randomUUID(),
+    targetDigest: randomUUID(), buildId: data.buildId, operationId: write.id }
+  const lock = { kind: "updateLock", columns: [key.name, version.name], rowCount: 2,
+    inputIndexes: [0, 1], matchedIndexes: [0, 1], parameterCount: 2, bindingElementCount: 4 }
+  const first = { kind: "protectedUpdate", columns: [a.name], rowCount: 1, inputIndexes: [1],
+    matchedIndexes: [1], parameterCount: 4, bindingElementCount: 4 }
+  const last = { ...first, columns: [b.name], inputIndexes: [0], matchedIndexes: [] }
+  delete last.rowCount
+  const trace = { buildId: data.buildId, traceId: randomUUID(), operationId: write.id, verificationStatus: "notReached",
+    outcome: "rolledBack", sqlCount: 3, inputCount: 2, groupCount: 2, statements: [lock, first, last] }
+  const controller = new AbortController()
+  const bind = ticket => {
+    assert.equal(ticket.uniqueFieldId, a.id)
+    assert.equal(ticket.nullableFieldId, b.id)
+    return { ticket, signal: controller.signal, current: () => true,
+      observe: request => ({ ticket: request, trace: JSON.stringify(trace) }) }
+  }
+  const observe = graph.bindStoreObservation(scope, bind)
+  const rollback = observe()
+  assert.equal(rollback.outcome, "rolledBack")
+  assert.equal(rollback.statements[2].rowCount, null)
+  assert.equal(rollback.statements[2].matchedCount, null)
+  assert.deepEqual(rollback.statements[1].assignments, [0])
+  assert.equal(rollback.driverCallCount, null)
+  for (const id of [a.id, b.id, write.id, trace.traceId, scope.domain]) assert.ok(!JSON.stringify(rollback).includes(id))
+  trace.outcome = "committed"
+  trace.resultCount = 0
+  assert.equal(observe(), undefined)
+  Object.assign(last, { rowCount: 1, matchedIndexes: [0] })
+  assert.equal(observe().outcome, "committed")
+  last.inputIndexes = last.matchedIndexes = [1]
+  assert.equal(observe(), undefined)
+  const step = { kind: "protectedPage", columns: [a.name, b.name], conditionIndexes: [0], inputIndexes: [],
+    matchedIndexes: [], parameterCount: 2, bindingElementCount: 3, rowCount: 0 }
+  Object.assign(trace, { operationId: page.id, inputCount: 1, sqlCount: 1, outcome: "read", statements: [step] })
+  delete trace.groupCount
+  assert.equal(observe(), undefined)
+  const read = graph.bindStoreObservation({ ...scope, operationId: page.id }, bind)
+  assert.deepEqual(read().conditions, [0])
+  assert.equal(read().statements[0].rowCount, 0)
+  step.columns.reverse()
+  assert.equal(read(), undefined)
+  step.columns.reverse()
+  step.conditionIndexes = [1]
+  assert.equal(read(), undefined)
+  step.conditionIndexes = [0]
+  trace.buildId = randomUUID()
+  assert.equal(read(), undefined)
+  trace.buildId = data.buildId
+  step.extra = true
+  assert.equal(graph.bindStoreObservation({ ...scope, operationId: page.id }, bind)(), undefined)
+  delete step.extra
+  controller.abort()
+  assert.equal(read(), undefined)
+})
