@@ -1,9 +1,10 @@
 import * as ts from "typescript/ast"
 import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { check, fail, location, paths } from "./api/source.js"
+import { isControl } from "./forms.js"
 import type { ComponentProperty, ComponentSite, ComponentSpread, SourceSpan } from "./facts.js"
 
-type Element = ts.JsxElement | ts.JsxSelfClosingElement
+export type Element = ts.JsxElement | ts.JsxSelfClosingElement
 type Mark = { overriddenBy?: SourceSpan, uncertain?: true }
 type Key = NonNullable<ComponentSite["key"]>
 
@@ -43,9 +44,22 @@ async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpres
     const declaration = await symbol.valueDeclaration?.resolve()
     if (!declaration) break
     if (ts.isVariableDeclaration(declaration) && ts.isVariableDeclarationList(declaration.parent) &&
-      declaration.parent.flags & ts.NodeFlags.Const && declaration.initializer && ts.isIdentifier(declaration.initializer)) {
-      symbol = await checker.getSymbolAtLocation(declaration.initializer)
-      continue
+      declaration.parent.flags & ts.NodeFlags.Const && declaration.initializer) {
+      let value = declaration.initializer
+      while (ts.isParenthesizedExpression(value)) value = value.expression
+      if (ts.isIdentifier(value)) {
+        symbol = await checker.getSymbolAtLocation(value)
+        continue
+      }
+      if (ts.isPropertyAccessExpression(value) && ts.isIdentifier(value.expression)) {
+        const namespace = await checker.getSymbolAtLocation(value.expression)
+        const decl = await namespace?.declarations[0]?.resolve()
+        if (decl && ts.isNamespaceImport(decl)) {
+          imported ??= moduleSite(decl)
+          symbol = await checker.getSymbolAtLocation(value.name)
+          continue
+        }
+      }
     }
     if (declaration.getSourceFile().fileName === sdk) {
       const importSpan = sdkImport ?? imported
@@ -140,6 +154,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
   }
   for (const file of files) visit(file)
   const components: ComponentSite[] = []
+  const controls = new Map<Element, ComponentSite>()
   const values = new Map<ComponentProperty | ComponentSpread, ts.Node>()
   for (const element of elements) {
     const open = ts.isJsxElement(element) ? element.openingElement : element
@@ -164,8 +179,12 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
         check(text.text.trim(), text, "按钮正文不能为空白")
       }
     }
-    components.push({ span: location(element), tagSpan: location(open.tagName),
-      ...binding, ...properties(open, objects, display ? values : undefined), children })
+    const site = { span: location(element), tagSpan: location(open.tagName),
+      ...binding, ...properties(open, objects, display ? values : undefined), children }
+    components.push(site)
+    if (binding.origin.kind === "sdk" && isControl(binding.name)) {
+      controls.set(element, site)
+    }
   }
-  return { components, values }
+  return { components, values, controls }
 }

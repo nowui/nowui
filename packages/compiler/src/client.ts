@@ -10,6 +10,7 @@ import type { ClientFacts } from "./facts.js"
 import { checkLocalization, type CatalogEdits } from "./localization.js"
 import { checkClientCalls, importsValues, original } from "./pages.js"
 import { checkResources } from "./resources.js"
+import { checkForms } from "./forms.js"
 import { componentSites } from "./components.js"
 import { projectFiles } from "./symbols.js"
 
@@ -190,8 +191,9 @@ async function validate(project: Project, root: string, entry: string, files: Fi
     for (const dependency of dependencies.get(file) ?? []) selected.add(dependency)
   }
   const sources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
-  const { pages, translations, escaped } = await checkClientCalls(project, sdkFile, sources)
-  const { components, values } = await componentSites(project, sdkFile, sources, escaped)
+  const { pages, translations, escaped, indirect } = await checkClientCalls(project, sdkFile, sources)
+  const { components, values, controls } = await componentSites(project, sdkFile, sources, escaped)
+  const forms = await checkForms(project, controls, indirect)
   const display = await checkResources(project, root, target, components, values, edits)
   const messages = await checkLocalization(project, root, target, translations, edits)
   const { color, ...entryFacts } = await checkRoot(project, main, sdkFile, pages)
@@ -201,6 +203,7 @@ async function validate(project: Project, root: string, entry: string, files: Fi
   const brand = await checkBrand(target, (await program.getSourceFile(sdkFile))!, entryFacts.entry, color)
   const client = {
     ...entryFacts, theme: brand.theme,
+    ...(forms.length && { forms }),
     ...(messages.localization && { localization: messages.localization }),
     ...(display && { resources: display.resources }),
     target, application, packages, components, imports: workspace.imports,

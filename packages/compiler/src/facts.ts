@@ -150,7 +150,28 @@ export interface ResourceFacts {
   readonly uses: readonly (NamedSite & { readonly attributeSpan: SourceSpan })[]
 }
 
+export interface FormSite {
+  readonly span: SourceSpan
+  readonly initialSpan: SourceSpan
+  readonly submitSpan: SourceSpan
+  readonly callbackSpan: SourceSpan
+  readonly draftSpan: SourceSpan
+  readonly fields: readonly {
+    readonly name: string
+    readonly kind: "text" | "boolean"
+    readonly nameSpan: SourceSpan
+    readonly valueSpan: SourceSpan
+    readonly binding?: {
+      readonly itemSpan: SourceSpan
+      readonly fieldSpan: SourceSpan
+      readonly editor: "Input" | "Switch"
+      readonly editorSpan: SourceSpan
+    }
+  }[]
+}
+
 export interface ClientFacts {
+  readonly forms?: readonly FormSite[]
   readonly theme: {
     readonly algorithm: string
     readonly source: string
