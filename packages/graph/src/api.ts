@@ -495,10 +495,15 @@ export class ApiGraph {
     }
     const migration = record(report.migration)
     const raw = list(report.changes)[count(changeIndex)]
-    const proposals = list(migration.proposals).map(record).filter(p => p.changeIndex === changeIndex)
-    if (!raw || !proposals.length) return { kind: "gap", reason: "proposal-not-found" } as const
-    if (proposals.length !== 1) throw new Error("同一差异的迁移提议重复")
-    const proposal = proposals[0]!
+    let proposal: Record<string, unknown> | undefined
+    for (const item of list(migration.proposals)) {
+      const entry = record(item)
+      if (count(entry.changeIndex) !== changeIndex) continue
+      if (proposal) throw new Error("同一差异的迁移提议重复")
+      proposal = entry
+    }
+    if (!proposal) return { kind: "gap", reason: "proposal-not-found" } as const
+    if (!raw) throw new Error("迁移提议未指向本报告中的差异")
     const change = record(raw)
     const id = text(change.id)
     const entity = change.entity
@@ -510,6 +515,9 @@ export class ApiGraph {
     // 编译器给出前后两版影响的并集。按根操作核对装配，不把一侧的使用推给另一侧。
     const ids = list(change.operationIds).map(text)
     if (new Set(ids).size !== ids.length) throw new Error("受影响操作身份重复")
+    if (ids.some(id => !previous.#operations.has(id) && !this.#operations.has(id))) {
+      throw new Error("受影响操作在两版装配中均不存在")
+    }
     const basis = record(migration.basis)
     const part = page(ids, offset, ["migration", report, changeIndex])
     if (!part) return { kind: "gap", reason: "stale-offset" } as const
