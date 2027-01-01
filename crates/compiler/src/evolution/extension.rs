@@ -1,7 +1,7 @@
 //! 只核对同一模型内的文本扩列声明。复制来源由调用方指定，不能从同型字段推断。
-use super::{check_migration_assembly, index};
+use super::{check_migration_assembly, field_usage, field_usage::uses_field};
 use crate::model::has_current_system_fields;
-use nowui_ir::{Action, ApiPlan, Field, FieldDefault, FieldKind, KeyPredicate, Model};
+use nowui_ir::{Action, ApiPlan, Field, FieldDefault, FieldKind, Model};
 
 #[derive(Debug)]
 pub struct TextExtension<'a> {
@@ -15,10 +15,11 @@ fn ordinary_text(model: &Model, field: &Field) -> bool {
     field.kind == FieldKind::Text
         && field.nullable
         && field.default == Some(FieldDefault::Null)
-        && !model.unique.iter().chain(&model.indexes).any(|group| {
-            group.fields.iter().any(|key| key.field_id == field.id)
-                || matches!(&group.predicate, Some(KeyPredicate::IsNull { field_id, .. }) if *field_id == field.id)
-        })
+        && !model
+            .unique
+            .iter()
+            .chain(&model.indexes)
+            .any(|group| uses_field(group, &field.id))
 }
 
 /// 两份计划须先经 `read_plan` 核验。只允许在普通字段末尾追加一列。
@@ -144,11 +145,8 @@ pub fn check_text_switch<'a>(
 
     // 复用演进中的字段用途，覆盖筛选、排序、关联取值和隐含创建默认值。
     for (plan, unused) in [(previous, target), (next, source)] {
-        let uses = index(plan);
-        if !uses
-            .get(&("field", unused.id.clone()))
-            .is_some_and(|item| item.operations.is_empty())
-        {
+        let usage = field_usage(plan, module_id, model_id, &unused.id)?.ok_or("切换字段未收录")?;
+        if !usage.operations.is_empty() {
             return Err("切换前新列须未使用，切换后旧列不得保留其他用途".into());
         }
     }
