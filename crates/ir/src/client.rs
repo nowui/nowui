@@ -164,6 +164,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub layout: Option<Box<Layout>>,
+    /// 单页固定列表。原键仅用于定位行，不是展示投影。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub list: Option<Box<StaticList>>,
     /// 单状态页整组保留初始化、读取及点击更新，与其他内容形状互斥。
     #[serde(
         default,
@@ -182,6 +189,37 @@ pub struct Content {
     pub button: Option<Box<Button>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<Box<TextReference>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StaticList {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub items_span: SourceSpan,
+    /// 常量标识符或直接数组。直接数组的声明、使用与数组三处相同。
+    pub source_span: SourceSpan,
+    pub array_span: SourceSpan,
+    pub row_key: String,
+    pub key_span: SourceSpan,
+    pub callback_span: SourceSpan,
+    pub row_span: SourceSpan,
+    pub text_field: String,
+    pub rows: Vec<ListRow>,
+    pub text: TextReference,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListRow {
+    pub span: SourceSpan,
+    pub key: String,
+    pub key_field_span: SourceSpan,
+    pub key_span: SourceSpan,
+    pub text: String,
+    pub text_field_span: SourceSpan,
+    pub text_span: SourceSpan,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

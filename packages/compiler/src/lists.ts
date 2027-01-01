@@ -5,7 +5,7 @@ import { onlyChild, type Element } from "./components.js"
 import type { ListSite } from "./facts.js"
 import { original } from "./pages.js"
 
-function listInput(element: Element) {
+export function listInput(element: Element) {
   check(ts.isJsxElement(element) && !element.openingElement.typeArguments, element,
     "请由列表集合直接推导行类型")
   let items: ts.Expression | undefined

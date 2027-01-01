@@ -1,6 +1,7 @@
 //! 只接收同版前端已经绑定的客户端源码。协议损坏属于工具故障，不能归咎于业务源码。
 mod button;
 mod layout;
+mod list;
 mod navigation;
 mod show;
 mod state;
@@ -143,6 +144,16 @@ impl Input {
         if !self.valid_page(p) || p.parameter.is_some() || root.reference.is_some() {
             return false;
         }
+        if let Some(list) = &root.list {
+            return approved.is_none()
+                && p.destination.is_none()
+                && root.texts.is_empty()
+                && root.state.is_none()
+                && root.layout.is_none()
+                && root.button.is_none()
+                && root.show.is_none()
+                && self.valid_list(list);
+        }
         if let Some(projection) = approved {
             return p.destination.is_none()
                 && root.texts.is_empty()
@@ -159,6 +170,7 @@ impl Input {
         }
         if let Some(target) = p.destination.as_deref() {
             return root.state.is_none()
+                && target.root.list.is_none()
                 && target.root.state.is_none()
                 && target.root.show.is_none()
                 && root.layout.is_none()

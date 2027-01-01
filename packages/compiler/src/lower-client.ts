@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import * as ts from "typescript/ast"
 import type { API, Project } from "typescript/async"
+import { lowerList } from "./lower-list.js"
 import { lowerState } from "./lower-state.js"
 import { children, lowerClick, lowerReference } from "./lower-navigation.js"
 import { ApiError, check, location } from "./api/source.js"
@@ -173,8 +174,11 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   if (!foundEntry) throw new ApiError(entry, "找不到当前入口")
   if (!call) throw new ApiError(declaration, "找不到当前初始页面")
   sources.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0)
+  const [listSite, extraList] = client.lists ?? []
+  if (extraList) throw new ApiError(extraList.span, "只支持一个固定列表")
+  if (listSite && (nav || state || show)) throw new ApiError(listSite.span, "列表只支持独立的只读页面")
   const prefix: ts.Statement[] = []
-  const { root, hook, path, renderSpan } = renderPage(call, false, nav || state ? prefix : undefined, !!show)
+  const { root, hook, path, renderSpan } = renderPage(call, false, nav || state || listSite ? prefix : undefined, !!show)
   const tags = new Map(client.components.map(site => [site.span.file + ":" + site.span.start, site]))
   function component(element: ts.JsxElement) {
     const at = location(element)
@@ -186,12 +190,18 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     check(site?.name === name && site.origin.kind === "sdk" && same(site.span, at),
       element.openingElement, "静态页须使用本端 " + name)
     const attribute = element.openingElement.attributes.properties[0]
-    check(name === "Button" || !attribute, attribute ?? element, "静态页暂不支持标签属性")
+    check(name === "Button" || name === "List" || !attribute, attribute ?? element, "静态页暂不支持标签属性")
     return { span: at, tagSpan: site.tagSpan, importSpan: site.origin.importSpan }
   }
   const container = tag(root, "Page")
   const result = { kind: "client", sources, target, application: { ...application }, entry, sdk, theme, initialRoute } as const
   const home = { declaration, span, setupSpan, renderSpan, path, pathSpan }
+  if (listSite) {
+    const { list, text, access, ...data } = await lowerList(project, root, prefix, listSite)
+    check(same(location(list), listSite.span), list, "未能定位原列表")
+    const body = { ...tag(list, "List"), ...data, text: { ...tag(text, "Text"), ...access } }
+    return { ...result, page: { ...home, root: { ...container, texts: [], list: body } } }
+  }
   if (show) {
     if (!state || !hook) throw new ApiError(show.hook.span, "展示查询须更新初始页的单个字符串状态")
     const { text, expressionSpan, ...read } = await lowerShow(project, root, prefix, state, sdk.name, hook, show)

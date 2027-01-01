@@ -86,7 +86,22 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
         }
         Output::Bundle(t) => {
             let plan = client::compile(&raw)?;
-            let bundle = native::compile(&plan, t).map_err(block_error)?;
+            let bundle = native::compile(&plan, t).map_err(|error| {
+                use nowui_ir::client::Plan;
+                let content = match plan.plan() {
+                    Plan::WebDocument { document, .. } => &document.body,
+                    Plan::AppNavigation { root, .. } => &root.content,
+                };
+                if let Some(list) = &content.list
+                    && error.reason == nowui_client::native::Reason::Capability
+                {
+                    return Failure::from(static_page::Error {
+                        span: &list.tag_span,
+                        reason: "原生目标尚不支持固定只读列表",
+                    });
+                }
+                block_error(error)
+            })?;
             let manifest = bundle.manifest().map_err(block_error)?;
             let sources = bundle.source_map().map_err(block_error)?;
             create()?;
