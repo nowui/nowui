@@ -20,6 +20,7 @@ const ARGUMENT: u8 = 8;
 const READ: u8 = 9;
 const PARAMETER: u8 = 10;
 const LABEL: u8 = 28;
+const STACK: u8 = 38;
 
 fn charge(remaining: &mut usize, value: &str) -> std::result::Result<(), E> {
     *remaining = remaining.checked_sub(value.len()).ok_or(E::Budget)?;
@@ -116,7 +117,25 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
         }
         Body::Image(image) => {
             w.count(1)?;
-            w.image(image)?;
+            let mut remaining = MAX.text_bytes;
+            w.image(image, &mut remaining)?;
+        }
+        Body::Stack {
+            reference,
+            image,
+            text,
+        } => {
+            w.count(1)?;
+            w.op(STACK, *reference)?;
+            w.count(2)?;
+            let mut remaining = MAX.text_bytes;
+            w.image(image, &mut remaining)?;
+            if !matches!(image.access, ImageAccess::Decorative { .. }) {
+                return Err(w.fail(E::Instruction));
+            }
+            w.op(TEXT, text.reference)?;
+            charge(&mut remaining, &text.value).map_err(|e| w.fail(e))?;
+            w.string(&text.value, false)?;
         }
         Body::List(list) => {
             w.count(1)?;
@@ -333,11 +352,42 @@ impl<'a> Reader<'a> {
             }
             image::IMAGE if n == 1 && self.page == 0 && next.is_none() => {
                 self.require(&mut required.image, cap.image)?;
-                let image = self.image(host.limits)?;
+                let mut remaining = host.limits.text_bytes.min(MAX.text_bytes);
+                let image = self.image(&mut remaining)?;
                 if let Some(out) = view {
                     *out = Some(View::Image(Box::new(image)));
                 }
                 (None, 3)
+            }
+            STACK if n == 1 && self.page == 0 && next.is_none() => {
+                self.require(&mut required.stack, cap.stack)?;
+                let reference = self.reference;
+                if self.count()? != 2 {
+                    return Err(self.fail(E::Instruction));
+                }
+                self.expect(image::IMAGE)?;
+                self.require(&mut required.image, cap.image)?;
+                // 成员与正文共用同一份字节预算，复用表项时也按实际使用计费。
+                let mut remaining = host.limits.text_bytes.min(MAX.text_bytes);
+                let image = self.image(&mut remaining)?;
+                if !matches!(image.access, ImageAccess::Decorative { .. }) {
+                    return Err(self.fail(E::Instruction));
+                }
+                let site = self.expect(TEXT)?;
+                self.require(&mut required.text, cap.text)?;
+                let value = self.string(false)?;
+                charge(&mut remaining, value).map_err(|e| self.fail(e))?;
+                if let Some(out) = view {
+                    *out = Some(View::Stack {
+                        reference,
+                        image: Box::new(image),
+                        text: Label {
+                            reference: site,
+                            value,
+                        },
+                    });
+                }
+                (None, 4)
             }
             list::LIST if n == 1 && next.is_none() && parameter.is_none() => {
                 let scratch = self.list(host, required, view)?;

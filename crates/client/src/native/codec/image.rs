@@ -33,12 +33,11 @@ fn member_valid(m: &ImageMember<impl AsRef<str>>) -> bool {
 }
 
 impl<'a> Writer<'a> {
-    pub(super) fn image(&mut self, image: &'a Image) -> Result<()> {
-        let mut remaining = MAX.text_bytes;
+    pub(super) fn image(&mut self, image: &'a Image, remaining: &mut usize) -> Result<()> {
         self.op(IMAGE, image.reference)?;
-        self.member(SOURCE, &image.source, &mut remaining)?;
+        self.member(SOURCE, &image.source, remaining)?;
         if let Some(backup) = &image.fallback {
-            self.member(FALLBACK, backup, &mut remaining)?;
+            self.member(FALLBACK, backup, remaining)?;
             if backup.name == image.source.name {
                 return Err(self.fail(E::Encoding));
             }
@@ -50,7 +49,7 @@ impl<'a> Writer<'a> {
             }
             self.code.extend(size.value.to_le_bytes());
         }
-        self.access(&image.access, &mut remaining)
+        self.access(&image.access, remaining)
     }
 
     pub(super) fn icon(&mut self, icon: &'a Icon) -> Result<()> {
@@ -90,14 +89,13 @@ impl<'a> Writer<'a> {
 }
 
 impl<'a> Reader<'a> {
-    pub(super) fn image(&mut self, limits: Limits) -> Result<Image<&'a str>> {
+    pub(super) fn image(&mut self, remaining: &mut usize) -> Result<Image<&'a str>> {
         let reference = self.reference;
-        let mut remaining = limits.text_bytes.min(MAX.text_bytes);
         self.expect(SOURCE)?;
-        let source = self.member(&mut remaining)?;
+        let source = self.member(remaining)?;
         let fallback = if self.input.first() == Some(&FALLBACK) {
             self.expect(FALLBACK)?;
-            let backup = self.member(&mut remaining)?;
+            let backup = self.member(remaining)?;
             if backup.name == source.name {
                 return Err(self.fail(E::Encoding));
             }
@@ -107,7 +105,7 @@ impl<'a> Reader<'a> {
         };
         let width = self.image_size(WIDTH)?;
         let height = self.image_size(HEIGHT)?;
-        let access = self.access(&mut remaining)?;
+        let access = self.access(remaining)?;
         Ok(Image {
             reference,
             source,

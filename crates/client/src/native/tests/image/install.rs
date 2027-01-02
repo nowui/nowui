@@ -29,6 +29,9 @@ impl Package {
         let bytes = encode_image(image()).unwrap();
         Self::from_page(n, host, bytes)
     }
+    fn stack(n: u64) -> Self {
+        Self::from_page(n, stack::stack_host(), encode(&stack::page()).unwrap())
+    }
     fn icon(n: u64) -> Self {
         Self::from_page(
             n,
@@ -39,6 +42,8 @@ impl Package {
     fn from_page(n: u64, host: Host, bytes: Vec<u8>) -> Self {
         let entry = if host.capabilities.icon {
             icon::entry(&bytes)
+        } else if host.capabilities.stack {
+            stack::entry(&bytes)
         } else {
             block(&bytes)
         };
@@ -96,6 +101,8 @@ impl Images for Package {
             },
             usage: if self.host.capabilities.icon {
                 Usage::MonochromeBoundary(icon::icon())
+            } else if self.host.capabilities.stack {
+                Usage::Image(stack::picture())
             } else {
                 Usage::Image(image())
             },
@@ -175,6 +182,36 @@ fn full_permission_and_separate_budgets_precede_reads() {
     p.permission.set(id(2));
     assert!(plan.open(&p.installation(), 1).is_err());
     assert_eq!(p.reads.get(), 4);
+}
+
+#[test]
+fn stack_opens_with_its_own_decorative_image_and_rechecks_the_pin() {
+    let p = Package::stack(1);
+    p.change.set(|a| a.usage = Usage::Image(image()));
+    assert!(p.load().is_err());
+    assert_eq!(p.reads.get(), 0);
+    p.change.set(|_| {});
+    let plan = p.load().unwrap();
+    let View::Stack {
+        reference,
+        image,
+        text,
+    } = plan.open(&p.installation(), 1).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (reference, *image, text.reference, text.value),
+        (3, stack::picture(), 10, "a")
+    );
+    assert_eq!(p.reads.get(), 4);
+    p.permission.set(id(2));
+    assert!(plan.open(&p.installation(), 1).is_err());
+    assert_eq!(p.reads.get(), 4);
+    check_lifecycle(
+        [Package::stack(1), Package::stack(2), Package::stack(3)],
+        Slot::Fallback,
+    );
 }
 
 #[test]

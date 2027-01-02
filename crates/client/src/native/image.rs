@@ -161,7 +161,9 @@ impl View<'_> {
             )
         };
         let (reference, source, fallback) = match self {
-            Self::Image(i) => (i.reference, &i.source, i.fallback.as_ref()),
+            Self::Image(i) | Self::Stack { image: i, .. } => {
+                (i.reference, &i.source, i.fallback.as_ref())
+            }
             Self::Icon(i) => (i.reference, &i.source, None),
             _ => {
                 return Err(Failure {
@@ -184,7 +186,9 @@ impl View<'_> {
         }
         // 只有批准的用途和原引用全部匹配后才能取件。相同原件不能跨用途借用。
         let (approved_source, approved_fallback, exact) = match (self, &expected.usage) {
-            (Self::Image(i), Usage::Image(a)) => (&a.source, a.fallback.as_ref(), i.as_ref() == a),
+            (Self::Image(i) | Self::Stack { image: i, .. }, Usage::Image(a)) => {
+                (&a.source, a.fallback.as_ref(), i.as_ref() == a)
+            }
             (Self::Icon(i), Usage::MonochromeBoundary(a)) => (&a.source, None, i.as_ref() == a),
             _ => return Err(denied(Refusal::Ineligible)),
         };
