@@ -1,4 +1,4 @@
-import { formDraft } from "../ui/form.mjs"
+import { createDraft } from "../ui/draft.mjs"
 
 function controls(node, submitter, signal, type, explicit) {
   const form = node.form, doc = node.ownerDocument, win = doc.defaultView
@@ -19,7 +19,7 @@ function controls(node, submitter, signal, type, explicit) {
 function localDraft(name, initial, onSubmit, { signal, current, confirm, read }) {
   if (typeof name !== "string" || !name || name === "__proto__" || typeof onSubmit !== "function") return
   const matches = values => confirm() && values[name] === read()
-  return formDraft({ [name]: initial }, {
+  return createDraft({ [name]: initial }, {
     signal, current, changed() {}, confirm,
     validate: matches,
     dispatch(values, finish) {
