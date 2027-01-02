@@ -174,7 +174,7 @@ struct Select<'a> {
     base: &'a Model,
     grant: &'a Grant,
     paired_role: Option<&'a Field>,
-    joins: BTreeMap<String, String>,
+    joins: BTreeMap<&'a str, (String, String)>,
     conditions: Vec<String>,
     link_checks: Vec<String>,
     bindings: Bindings,
@@ -207,11 +207,12 @@ impl<'a> Select<'a> {
     }
 
     // 关联按外键角色复用。对空外键的展示会透露该行没有关联，须另有本列读权。
-    fn join(&mut self, fk: &Field, target: &Model) -> Result<String> {
-        let alias = quote(&format!("j_{}", fk.column));
-        if self.joins.contains_key(&fk.name) {
-            return Ok(alias);
+    fn join(&mut self, fk: &'a Field, target: &Model) -> Result<String> {
+        // 同一基表内外键名唯一。按首次使用分配短别名，避免给长物理列名加前缀后被截断。
+        if let Some((alias, _)) = self.joins.get(fk.name.as_str()) {
+            return Ok(alias.clone());
         }
+        let alias = format!("j{}", self.joins.len());
         let pk = primary_key(target)?;
         allow(&self.grant.join, self.base, fk)?;
         allow(&self.grant.join, target, pk)?;
@@ -243,7 +244,7 @@ impl<'a> Select<'a> {
         } else {
             format!("JOIN {table} AS {alias} ON {on}")
         };
-        self.joins.insert(fk.name.clone(), join);
+        self.joins.insert(&fk.name, (alias.clone(), join));
         Ok(alias)
     }
 
@@ -386,7 +387,12 @@ impl Api {
         let scope = format!(
             "FROM {} AS m {} WHERE {}",
             quote(&base.table),
-            select.joins.into_values().collect::<Vec<_>>().join(" "),
+            select
+                .joins
+                .into_values()
+                .map(|(_, sql)| sql)
+                .collect::<Vec<_>>()
+                .join(" "),
             select.conditions.join(" AND ")
         );
         let complete = if select.link_checks.is_empty() {
