@@ -174,6 +174,63 @@ function clientFacts(target = "web") {
   }
 }
 
+test("同一 Core 导入可追到多次调用，换版分别核实际类型和实现摘要", () => {
+  const facts = clientFacts()
+  const { client } = facts, { span: moduleSpan, target } = client.imports[0]
+  const here = (start, end) => ({ file: client.entry.file, start, end })
+  const there = (start, end) => ({ file: target, start, end })
+  const via = [
+    { span: here(35, 40), moduleSpan, reexport: false },
+    { span: there(42, 47), originalSpan: there(30, 38), moduleSpan: there(49, 58), reexport: true },
+  ]
+  const parses = [180, 210].map(i => ({ name: "TimeOnly", span: here(i, i + 19),
+    receiverSpan: here(i, i + 5), methodSpan: here(i + 6, i + 11), via }))
+  client.core = { digest: "d".repeat(64), parses }
+  const graph = new SourceGraph(facts)
+  const at = span => graph.query({ revision: facts.revision, roots: [{ span }] }).results[0]
+  const uses = span => at(span).bindings.filter(b => b.kind === "clientCoreParse")
+  for (const span of [via[0].span, moduleSpan, via[1].span, via[1].originalSpan, via[1].moduleSpan]) {
+    assert.deepEqual(uses(span).map(b => b.parse), parses)
+  }
+  assert.equal(at(moduleSpan).bindings[0].kind, "clientImport")
+  for (const p of parses) for (const span of [p.span, p.receiverSpan, p.methodSpan]) {
+    assert.deepEqual(uses(span).map(b => b.parse), [p])
+  }
+  const report = facts.coverage[0]
+  const update = (version, references) => graph.update(facts.revision, {
+    revision: facts.revision, declarations: [], references,
+    coverage: [{ ...report, version, replaces: version - 1, referenceCount: references.length }],
+  })
+  assert.ok(update(2, [...facts.references, { target: "page", span: parses[1].receiverSpan }]))
+  assert.deepEqual(uses(moduleSpan).map(b => b.parse), [parses[0]])
+  assert.deepEqual(at(parses[1].receiverSpan).bindings.map(b => b.kind), ["reference"])
+  assert.ok(update(3, facts.references))
+  assert.equal(uses(moduleSpan).length, 2)
+  client.core.digest = "e".repeat(64)
+  assert.equal(uses(moduleSpan)[0].digest, "d".repeat(64))
+  assert.equal(graph.update(facts.revision, facts), false)
+  const replacement = new SourceGraph(facts)
+  assert.equal(replacement.query({ revision: facts.revision, roots: [{ span: parses[0].span }] })
+    .results[0].bindings[0].digest, client.core.digest)
+  const before = facts.revision
+  facts.revision = client.revision = "next"
+  for (const report of facts.coverage) report.revision = facts.revision
+  for (const p of parses) p.name = "DateOnly"
+  assert.ok(replacement.update(before, facts))
+  const changed = replacement.query({ revision: facts.revision, roots: [{ span: parses[0].span }] })
+  assert.equal(changed.results[0].bindings[0].parse.name, "DateOnly")
+  parses[1].span = here(186, 205)
+  parses[1].receiverSpan = parses[0].methodSpan
+  parses[1].methodSpan = here(192, 197)
+  assert.throws(() => new SourceGraph(facts))
+  parses.pop()
+  via.pop()
+  assert.throws(() => new SourceGraph(facts))
+  client.core.parses = []
+  assert.equal(new SourceGraph(facts).query({ revision: facts.revision, roots: [{ span: parses[0].span }] }).results[0].reason,
+    "span-not-found")
+})
+
 test("入口、路由声明和导入按实际端与声明摘要绑定，换稿不复用旧位置", () => {
   const facts = clientFacts()
   const { client, revision } = facts
