@@ -97,6 +97,7 @@ pub enum Source<'a> {
     ListRow(&'a ListRow),
     Row(&'a Container),
     Column(&'a Container),
+    Wrap(&'a Container),
     Expanded(&'a Container),
     Text(&'a Text),
     Button(&'a Button),
@@ -138,6 +139,7 @@ impl<'a> Source<'a> {
             Self::ListRow(_) => "listRow",
             Self::Row(_) => "row",
             Self::Column(_) => "column",
+            Self::Wrap(_) => "wrap",
             Self::Expanded(_) => "expanded",
             Self::Text(_) | Self::Caption(_) => "text",
             Self::Button(_) | Self::StateButton(_) => "button",
@@ -188,7 +190,7 @@ impl<'a> Source<'a> {
             Self::IndexSection(section) => &section.tag_span,
             Self::List(list) => &list.tag_span,
             Self::ListRow(row) => &row.span,
-            Self::Row(c) | Self::Column(c) | Self::Expanded(c) => &c.tag_span,
+            Self::Row(c) | Self::Column(c) | Self::Wrap(c) | Self::Expanded(c) => &c.tag_span,
             Self::Text(t) => &t.value_span,
             Self::Button(b) => &b.tag_span,
             Self::Setting { property, .. } => &property.name_span,
@@ -334,11 +336,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         } else if let Some(state) = &content.state {
             lower_state(state, &mut assign)
         } else if let Some(layout) = &content.layout {
-            codec::Body::Layout(lower_layout(layout, &mut assign).ok_or(Failure {
-                page,
-                reference: None,
-                reason: Reason::Capability,
-            })?)
+            codec::Body::Layout(lower_layout(layout, &mut assign))
         } else if let Some(button) = &content.button {
             codec::Body::Button(lower_button(button, &mut assign))
         } else if let (Some(read), Some(param)) = (&content.reference, &site.parameter) {
@@ -413,25 +411,23 @@ fn lower_text<'a>(text: &'a Text, assign: &mut impl FnMut(Source<'a>) -> u32) ->
 fn lower_layout<'a>(
     layout: &'a Layout,
     assign: &mut impl FnMut(Source<'a>) -> u32,
-) -> Option<codec::Layout> {
+) -> codec::Layout {
     // 先为容器定位，再沿源码顺序进入直接子项。相同正文也保留每次使用。
-    let mut container = |node: &'a Container, source| {
-        Some(codec::Container {
-            reference: assign(source),
-            children: node
-                .children
-                .iter()
-                .map(|child| lower_layout(child, assign))
-                .collect::<Option<_>>()?,
-        })
+    let mut container = |node: &'a Container, source| codec::Container {
+        reference: assign(source),
+        children: node
+            .children
+            .iter()
+            .map(|child| lower_layout(child, assign))
+            .collect(),
     };
-    Some(match layout {
-        Layout::Row(c) => codec::Layout::Row(container(c, Source::Row(c))?),
-        Layout::Column(c) => codec::Layout::Column(container(c, Source::Column(c))?),
-        Layout::Expanded(c) => codec::Layout::Expanded(container(c, Source::Expanded(c))?),
-        Layout::Wrap(_) => return None,
+    match layout {
+        Layout::Row(c) => codec::Layout::Row(container(c, Source::Row(c))),
+        Layout::Column(c) => codec::Layout::Column(container(c, Source::Column(c))),
+        Layout::Wrap(c) => codec::Layout::Wrap(container(c, Source::Wrap(c))),
+        Layout::Expanded(c) => codec::Layout::Expanded(container(c, Source::Expanded(c))),
         Layout::Text(t) => codec::Layout::Text(lower_text(t, assign)),
-    })
+    }
 }
 
 fn lower_state<'a>(
