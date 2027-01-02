@@ -3483,7 +3483,8 @@ function editorProject(ir, target, revision, entries) {
     files: { plan, sourceMap, generated } }
 }
 
-test("浏览器表单区分同文初值与标签，提交成员和草稿成员分别核对原绑定", () => {
+for (const explicit of [false, true]) test((explicit ? "显式提交" : "直属字段") +
+  "的浏览器表单区分同文位置，提交成员和草稿成员分别核对原绑定", () => {
   const facts = clientFacts(), { client, revision } = facts
   const { application, entry, sdk, theme, pages: [page] } = client, importSpan = sdk.references[1].span
   const at = (start, end = start + 1) => ({ file: page.span.file, start, end })
@@ -3497,18 +3498,22 @@ test("浏览器表单区分同文初值与标签，提交成员和草稿成员�
   const prop = (name, start, valueSpan) => ({ kind: "property", name, nameSpan: at(start, start + name.length),
     span: at(start, valueSpan.end + 1), value: "dynamic", valueSpan })
   const body = node("Page", 140, 390)
-  const form = { span: at(150, 348), initialSpan: at(173, 183), submitSpan: at(195, 209),
-    callbackSpan: at(216, 334), draftSpan: at(216) }
-  const tag = node("Form", 150, 348, [prop("initialValues", 156, form.initialSpan), prop("onSubmit", 184, form.submitSpan)],
-    [{ kind: "expression", span: at(215, 335) }])
-  const binding = { itemSpan: at(221, 334), fieldSpan: at(239, 249), editor: "Input", editorSpan: at(285, 294) }
+  const form = { span: at(150, 356), initialSpan: at(173, 183), submitSpan: at(195, 209),
+    callbackSpan: at(216, 347), draftSpan: at(216) }
+  const tag = node("Form", 150, 356, [prop("initialValues", 156, form.initialSpan), prop("onSubmit", 184, form.submitSpan)],
+    [{ kind: "expression", span: at(215, 348) }])
+  const itemSpan = at(229, explicit ? 305 : 347)
+  const binding = { itemSpan, fieldSpan: at(246, 256), editor: "Input", editorSpan: at(285, 294) }
   const field = { name: "x", kind: "text", nameSpan: at(175), valueSpan: at(178, 182), binding }
   client.forms = [{ ...form, fields: [field] }]
-  const labelSpan = at(260, 264)
-  const item = node("FormItem", 221, 334, [prop("field", 231, binding.fieldSpan), prop("label", 251, labelSpan)],
+  const labelSpan = at(265, 269)
+  const column = explicit && node("Column", 221, 347, [], [itemSpan, at(305, 338)].map(span => ({ kind: "element", span })))
+  const item = node("FormItem", itemSpan.start, itemSpan.end, [prop("field", 239, binding.fieldSpan), prop("label", 258, labelSpan)],
     [{ kind: "element", span: binding.editorSpan }])
-  const input = node("Input", 285, 294), read = at(362)
-  const display = node("Text", 354, 372, [], [{ kind: "expression", span: at(361, 364) }])
+  const input = node("Input", 285, 294), read = at(366)
+  const typeSpan = at(318, 326), valueSpan = at(327, 329)
+  const button = explicit && node("Button", 305, 338, [prop("type", 313, typeSpan)], [{ kind: "text", span: valueSpan }])
+  const display = node("Text", 358, 376, [], [{ kind: "expression", span: at(365, 368) }])
   client.components[0].children = [tag, display].map(({ span }) => ({ kind: "element", span }))
   const parameterSpan = at(195), bindingSpan = at(110), setterSpan = at(113)
   const update = { span: at(201, 209), setterSpan: at(201), argumentSpan: at(205, 208),
@@ -3516,12 +3521,16 @@ test("浏览器表单区分同文初值与标签，提交成员和草稿成员�
   const state = { span: at(120, 133), initialSpan: at(128, 132), initial: "🌱", importSpan, bindingSpan, setterSpan,
     text: { ...display, expressionSpan: read }, form: { ...tag, ...form, name: field.name, nameSpan: field.nameSpan,
       valueSpan: field.valueSpan, initial: "🌱", parameterSpan, update, item: { ...item, fieldSpan: binding.fieldSpan,
-        receiverSpan: at(239), memberSpan: at(248), label: "🌱", labelSpan, input } } }
+        receiverSpan: at(246), memberSpan: at(255), label: "🌱", labelSpan, input } } }
+  if (explicit) {
+    client.forms[0].submitter = { columnSpan: column.span, buttonSpan: button.span, typeSpan }
+    state.form.submitter = { column, button: { ...button, typeSpan, value: "🌱", valueSpan } }
+  }
   client.states = [{ owner: page.declaration, span: state.span, initialSpan: state.initialSpan, bindings: [bindingSpan, setterSpan] }]
   const refs = []
   for (const [id, span, ...uses] of [["value", bindingSpan, read], ["set", setterSpan, update.setterSpan],
-    ["param", parameterSpan, update.receiverSpan], ["draft", form.draftSpan, at(239)],
-    ["field", field.nameSpan, update.memberSpan, at(248)]]) {
+    ["param", parameterSpan, update.receiverSpan], ["draft", form.draftSpan, at(246)],
+    ["field", field.nameSpan, update.memberSpan, at(255)]]) {
     facts.declarations.push({ id, name: "x", span })
     for (const span of uses) refs.push({ target: id, span })
   }
@@ -3538,7 +3547,10 @@ test("浏览器表单区分同文初值与标签，提交成员和草稿成员�
     ["fieldName", field.nameSpan, '"x"'], ["fieldInitial", field.valueSpan, '"🌱"'], ["state", state.span],
     ["initial", state.initialSpan, '"🌱"'], ["parameter", parameterSpan], ["update", update.setterSpan],
     ["receiver", update.receiverSpan], ["argument", update.memberSpan, '"x"'], ["form", tag.tagSpan],
-    ["item", item.tagSpan], ["label", labelSpan, '"🌱"'], ["input", input.tagSpan], ["read", read],
+    ...(explicit ? [["column", column.tagSpan]] : []),
+    ["item", item.tagSpan], ["label", labelSpan, '"🌱"'], ["input", input.tagSpan],
+    ...(explicit ? [["button", button.tagSpan], ["submitType", typeSpan, '"submit"'], ["text", valueSpan, '"🌱"']] : []),
+    ["read", read],
   ]) {
     const start = Buffer.byteLength(code)
     code += token + " "
@@ -3557,8 +3569,18 @@ test("浏览器表单区分同文初值与标签，提交成员和草稿成员�
   const root = { span: input.tagSpan }
   const swapped = sites.map((e, i) => i === 0 || i === 7 ? { ...sites[7 - i], start: e.start, end: e.end } : e)
   assert.throws(() => locate(root, swapped))
-  assert.throws(() => locate(root, sites.with(7, { ...sites[7], span: at(248) })))
-  assert.throws(() => locate(root, sites.with(10, { ...sites[10], span: field.valueSpan })))
+  assert.throws(() => locate(root, sites.with(7, { ...sites[7], span: state.form.item.memberSpan })))
+  const label = sites.findIndex(s => s.kind === "label")
+  assert.throws(() => locate(root, sites.with(label, { ...sites[label], span: field.valueSpan })))
+  if (explicit) {
+    assert.throws(() => locate(root, sites, code.replace('"submit"', '"button"')))
+    assert.throws(() => locate(root, sites.map(s => s.kind === "text" ? { ...s, span: labelSpan } : s)))
+    const direct = sites.filter(s => !["column", "button", "submitType", "text"].includes(s.kind))
+    const { submitter } = state.form
+    delete state.form.submitter
+    assert.throws(() => locate(root, direct))
+    state.form.submitter = submitter
+  }
   assert.throws(() => locate(root, sites, code.replace('receiver "x"', 'receiver "y"')))
   assert.throws(() => locate(root, sites, code, rest.slice(1)))
   const web = editorProject(ir, "browser", revision, [])
