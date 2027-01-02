@@ -36,7 +36,10 @@ type Mapping = {
 type InstalledOperation = {
   name: string
   kind: string
-  input: { name: string, kind: string, optional: boolean, nullable: boolean }
+  input: {
+    name: string, kind: string, optional: boolean, nullable: boolean
+    minItems?: number, maxItems?: number, fields?: readonly { name: string }[]
+  }
   output: { name: string, kind: string, fields: readonly { name: string, kind: string, nullable: boolean }[] }
 }
 
