@@ -865,6 +865,7 @@ impl Bundle<'_> {
                 expanded: true,
                 state: true,
                 list: true,
+                table: matches!(self.target, Target::MacOs | Target::Windows | Target::Linux),
                 image: true,
                 icon: true,
                 input: true,

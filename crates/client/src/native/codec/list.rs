@@ -76,13 +76,16 @@ impl Writer<'_> {
     }
 
     pub(super) fn pair(&mut self, key: &str, text: &str, remaining: &mut usize) -> Result<()> {
-        for value in [key, text] {
-            *remaining = remaining
-                .checked_sub(value.len())
-                .ok_or_else(|| self.fail(E::Budget))?;
-            self.code.extend((value.len() as u16).to_le_bytes());
-            self.code.extend_from_slice(value.as_bytes());
-        }
+        self.inline(key, remaining)?;
+        self.inline(text, remaining)
+    }
+
+    pub(super) fn inline(&mut self, value: &str, remaining: &mut usize) -> Result<()> {
+        *remaining = remaining
+            .checked_sub(value.len())
+            .ok_or_else(|| self.fail(E::Budget))?;
+        self.code.extend((value.len() as u16).to_le_bytes());
+        self.code.extend_from_slice(value.as_bytes());
         Ok(())
     }
 }
@@ -168,7 +171,7 @@ impl<'a> Reader<'a> {
         Ok(scratch)
     }
 
-    fn scratch(&self, host: &Host, keys: usize) -> Result<usize> {
+    pub(super) fn scratch(&self, host: &Host, keys: usize) -> Result<usize> {
         let bytes = keys * size_of::<&str>();
         if bytes > host.limits.scratch_bytes.min(MAX.scratch_bytes) {
             return Err(self.fail(E::Budget));

@@ -3,6 +3,7 @@ mod choice;
 mod image;
 mod list;
 mod state;
+mod table;
 mod tree;
 use Reason as E;
 use tree::{COLUMN, ROW, WRAP};
@@ -142,6 +143,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
             w.count(1)?;
             w.list(list)?;
         }
+        Body::Table(table) => {
+            w.count(1)?;
+            w.table(table)?;
+        }
         Body::IndexList(index) => {
             w.count(1)?;
             w.index_list(index)?;
@@ -270,7 +275,7 @@ impl<'a> Reader<'a> {
             _ => Err(self.fail(E::Options)),
         }
     }
-    fn table(&mut self, b: Limits) -> Result<usize> {
+    fn string_table(&mut self, b: Limits) -> Result<usize> {
         if self.count()? != VERSION as usize {
             return Err(self.fail(E::Version));
         }
@@ -410,6 +415,11 @@ impl<'a> Reader<'a> {
                 let scratch = self.list(host, required, view)?;
                 stats.scratch_bytes = stats.scratch_bytes.max(scratch);
                 (None, 3)
+            }
+            table::TABLE if n == 1 && self.page == 0 && next.is_none() => {
+                let scratch = self.table(host, required, view)?;
+                stats.scratch_bytes = stats.scratch_bytes.max(scratch);
+                (None, 4)
             }
             list::INDEX_LIST if n == 1 && self.page == 0 && next.is_none() => {
                 let scratch = self.index_list(host, required, view)?;
@@ -551,7 +561,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// 入口为单页正文、列表、图片、图标、布局、状态，或按钮和唯一目标两页。首屏通过仍不得提前激活。
+/// 入口为单页正文、列表、表格、图片、图标、布局、状态，或按钮和唯一目标两页。首屏通过仍不得提前激活。
 pub fn verify(host: &Host, target: Target, blocks: &[Block<'_>]) -> Result<Verified> {
     inspect(host, target, blocks, None).map(|(stats, _)| stats)
 }
@@ -620,7 +630,7 @@ pub(super) fn inspect<'a>(
             strings: Vec::new(),
             used: 0,
         };
-        stats.scratch_bytes = stats.scratch_bytes.max(r.table(b)?);
+        stats.scratch_bytes = stats.scratch_bytes.max(r.string_table(b)?);
         let next = blocks.get(i + 1).map(|p| p.references[0]);
         let (arg, depth) = r.body(
             host,
