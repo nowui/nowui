@@ -3001,8 +3001,8 @@ function editorProject(ir, target, revision, entries) {
     files: { plan, sourceMap, generated } }
 }
 
-test("独立数值页按原路由核完整文件，读取和直接传入的更新函数必须属于同一状态", () => {
-  const facts = clientFacts(), { client, revision } = facts
+function numberFixture(target) {
+  const facts = clientFacts(target), { client, revision } = facts
   const { application, entry, sdk, theme } = client, page = client.pages[0]
   const at = (start, end) => ({ file: page.span.file, start, end })
   const control = at(30, 49), importSpan = sdk.references[1].span
@@ -3027,13 +3027,19 @@ test("独立数值页按原路由核完整文件，读取和直接传入的更�
       children: [], attributes: [prop("value", input.valueSpan, readSpan), prop("onChange", input.changeSpan, handlerSpan),
         prop("accessibilityLabel", at(197, 221), labelSpan)] },
   ]
-  const graph = new SourceGraph(facts), path = "app/Editor.jsx"
   const numberInput = { span, initialSpan, importSpan, bindingSpan, setterSpan, input, coreDigest: "a".repeat(64),
     coreSpan: at(0, 13), typeSpan: at(122, 133), decimalSpan: at(122, 128) }
   const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: "c".repeat(64) }))
   const body = { ...parent, texts: [], numberInput }
-  const document = { address: "/", page: { ...page, pathSpan: page.route.pathSpan }, body }
-  const ir = { kind: "webDocument", buildId: "", origin: { application, entry, sdk, theme, sources }, document }
+  return { graph: new SourceGraph(facts), coverage, revision, refs, origin: { application, entry, sdk, theme, sources },
+    page: { ...page, pathSpan: page.route.pathSpan }, body }
+}
+
+test("独立数值页按原路由核完整文件，读取和直接传入的更新函数必须属于同一状态", () => {
+  const { graph, coverage, revision, refs, origin, page, body } = numberFixture("web")
+  const { span, initialSpan, input } = body.numberInput, { handlerSpan, readSpan, labelSpan } = input
+  const document = { address: "/", page, body }, path = "app/Editor.jsx"
+  const ir = { kind: "webDocument", buildId: "", origin, document }
   // 使用另一种局部命名与属性顺序，事件只标直接引用。
   const code = 'const [x, save] = init(null); bind({change:save, value:x, label:"A\\u0026B"}); <input />'
   function mark(kind, span, word) {
@@ -3198,28 +3204,57 @@ test("微信独立输入把回调同时定位到脚本和视图，输入与回�
   assert.throws(() => locate(root), /生成位置/)
 })
 
+function nativeEditor(graph, { basis, files: { plan } }, rows, required) {
+  const { origin } = JSON.parse(plan)
+  const encode = data => Buffer.from(JSON.stringify(data))
+  const hash = data => createHash("sha256").update(data).digest("hex")
+  return (reference, sites = rows, capabilities = required, target = "android") => {
+    const manifest = encode({ version: 1, entry: 1, target, buildId: basis.buildId, sdkAbi: origin.sdk.abi,
+      theme: origin.theme.digest, required: capabilities,
+      pages: [{ route: "/", bytes: 100, sha256: "a".repeat(64), references: rows.map((_, i) => i + 1) }] })
+    const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages: [sites] })
+    return locateNativeFailure(graph, { ...basis, target, manifestSha256, sourceMapSha256: hash(sourceMap) },
+      { plan, manifest, sourceMap }, { page: 0, reference, reason: "Capability" })
+  }
+}
+
+test("Android 数值页按八处引用核原绑定，不能借用普通文本输入能力或跨端定位", () => {
+  const { graph, revision, origin, page, body, coverage, refs } = numberFixture("app")
+  const { span, initialSpan, input } = body.numberInput
+  const ir = { kind: "appNavigation", buildId: "", origin, root: { route: "/", page, content: body } }
+  const rows = [
+    ["page", page.declaration], ["content", body.tagSpan], ["state", span], ["initial", initialSpan],
+    ["numberInput", input.tagSpan], ["read", input.readSpan], ["accessibilityLabel", input.labelSpan],
+    ["event", input.handlerSpan],
+  ].map(([kind, span]) => ({ kind, span }))
+  const required = { content: true, text: false, button: false, disabled: false, loading: false,
+    navigate: false, parameter: false, state: true, numberInput: true }
+  const locate = nativeEditor(graph, editorProject(ir, "android", revision, []), rows, required)
+  for (const [i, site] of rows.entries()) {
+    assert.deepEqual(locate(i + 1), { scope: i === 0 ? "page" : "site", reason: "Capability", ...site, direct: true })
+  }
+  assert.throws(() => locate(5, rows, { ...required, numberInput: undefined, input: true, text: true }))
+  assert.throws(() => locate(5, rows, required, "iOS"))
+  assert.throws(() => locate(5, rows.with(4, { ...rows[4], kind: "input" })))
+  assert.throws(() => locate(5, rows.with(5, { ...rows[5], span: input.handlerSpan })))
+  assert.ok(graph.update(revision, { revision, references: refs.with(1, { ...refs[1], target: "value" }),
+    declarations: [], coverage: [{ ...coverage, replaces: 1, version: 2 }] }))
+  assert.throws(() => locate(8))
+})
+
 test("原生输入缺能力可定位到控件，两处读和同名参数不能换位或改绑", () => {
   const { graph, revision, coverage, uses, state, project } = inputFixture("wechat")
-  const { basis, files: { plan } } = project([])
-  const { root, origin } = JSON.parse(plan), { input } = state
+  const fixture = project([])
+  const { root } = JSON.parse(fixture.files.plan), { input } = state
   const rows = [
     ["page", root.page.declaration], ["content", root.content.tagSpan], ["state", state.span],
     ["initial", state.initialSpan], ["input", input.tagSpan], ["read", input.readSpan],
     ["accessibilityLabel", input.labelSpan], ["event", input.handlerSpan], ["parameter", input.parameterSpan],
     ["update", input.update.setterSpan], ["argument", input.update.argumentSpan], ["read", state.text.expressionSpan],
   ].map(([kind, span]) => ({ kind, span }))
-  const encode = data => Buffer.from(JSON.stringify(data))
-  const hash = data => createHash("sha256").update(data).digest("hex")
   const required = { content: true, text: true, button: false, disabled: false, loading: false, navigate: false,
     parameter: false, state: true, input: true }
-  function locate(reference, sites = rows, capabilities = required) {
-    const manifest = encode({ version: 1, entry: 1, target: "android", buildId: basis.buildId, sdkAbi: origin.sdk.abi,
-      theme: origin.theme.digest, required: capabilities,
-      pages: [{ route: "/", bytes: 100, sha256: "a".repeat(64), references: rows.map((_, i) => i + 1) }] })
-    const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages: [sites] })
-    return locateNativeFailure(graph, { ...basis, target: "android", manifestSha256, sourceMapSha256: hash(sourceMap) },
-      { plan, manifest, sourceMap }, { page: 0, reference, reason: "Capability" })
-  }
+  const locate = nativeEditor(graph, fixture, rows, required)
   assert.deepEqual(locate(5), { scope: "site", reason: "Capability", ...rows[4], direct: true })
   assert.deepEqual(locate(12).span, state.text.expressionSpan)
   assert.deepEqual(locate(null), { scope: "unknown", reason: "Capability" })

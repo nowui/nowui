@@ -113,25 +113,32 @@ function browserPage(address: string) {
 }
 
 // 数值输入直接使用 setter，只有引用，没有额外的回调形参、调用或正文回显。
-function numberFiles(artifact: Artifact, root: Record<string, unknown>, body: Record<string, unknown>): Expected {
-  const state = record(body.numberInput), input = record(state.input), page = record(root.page)
+export function numberSources(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
+  state: Record<string, unknown>) {
+  const input = record(state.input)
   const binding = stateBinding(artifact, page, body, state)
   const { init, initial, bound, same } = binding
-  const { input: tag, field, event, label } = editorSites(binding, input, "InputNumber")
+  const editor = editorSites(binding, input, "InputNumber")
   check(binding.elements.length === 1 && initial.span.end - initial.span.start === 4 &&
     input.update === undefined && input.parameterSpan === undefined &&
-    bound(field.span, state.bindingSpan) && bound(event.span, state.setterSpan))
+    bound(editor.field.span, state.bindingSpan) && bound(editor.event.span, state.setterSpan))
   check(artifact.bindings(location(page.pathSpan)).some(b => b.kind === "clientPage" && b.page.route &&
     same(b.page.declaration, page.declaration) && same(b.page.route.pathSpan, page.pathSpan)))
   // 实现清单由同次编译和受信装配核准。这里只核计划中的来源和本次文件映射。
   check(/^[a-f0-9]{64}$/u.test(text(state.coreDigest)))
   for (const span of [state.coreSpan, state.typeSpan, state.decimalSpan]) artifact.checkSpan(location(span))
-  const sites = [init, initial, label, field, event, tag]
+  return { init, initial, ...editor }
+}
+
+function numberFiles(artifact: Artifact, root: Record<string, unknown>, body: Record<string, unknown>): Expected {
+  const state = record(body.numberInput), labelText = text(record(state.input).label)
+  const { init, initial, input, field, event, label } = numberSources(artifact, record(root.page), body, state)
+  const sites = [init, initial, label, field, event, input]
   const files = new Map<string, FileSites>([["app/Editor.jsx", uses(sites)]])
   for (const path of [browserPage(text(root.address)), "app/layout.jsx", "app/base.css", "app/core/dist/parse.js",
     "app/core/dist/decimal.js", "app/ui/editor.mjs", "app/ui/number.mjs", "app/web/number.mjs"]) files.set(path, [])
   return { sites, files, layout: false, complete: true, verify(kind, _index, fragment) {
-    if (kind === "accessibilityLabel") check(matchesLabel(fragment, text(input.label)))
+    if (kind === "accessibilityLabel") check(matchesLabel(fragment, labelText))
     if (kind === "initial") check(fragment === "null")
   } }
 }

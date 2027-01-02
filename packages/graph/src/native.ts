@@ -6,7 +6,7 @@ import { count, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 import { imageInput, type ImageApproval, type ImageFiles } from "./image-generated.js"
 import { indexListSources, listSources } from "./list-generated.js"
-import { inputSources } from "./generated.js"
+import { inputSources, numberSources } from "./generated.js"
 
 type Target = "macOS" | "windows" | "linux" | "iOS" | "android" | "harmonyOS"
 type Site = { kind: string; span: SourceSpan }
@@ -192,12 +192,13 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     const item = record(raw), entry = record(entries[i])
     const body = record(web ? item.body : item.content)
     const source = record(item.page)
+    const number = body.numberInput === undefined ? undefined : numberSources(artifact, source, body, record(body.numberInput))
     const rawState = body.state === undefined ? undefined : record(body.state)
     const state = rawState?.input !== undefined ? inputSources(artifact, source, body, rawState)
       : rawState && stateSources(artifact, source, body)
     const rows = sites(source, body)
     const ranges: { firstRow: number; list: ListSources; part?: IndexSources["sections"][number] }[] = []
-    if (special || state && "input" in state) {
+    if (special || number || state && "input" in state) {
       const size = count(entry.bytes)
       check(size > 0 && size <= 65536 && /^[0-9a-f]{64}$/u.test(text(entry.sha256)))
     }
@@ -217,6 +218,11 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
         rows.push(collection.tag)
         for (const part of collection.sections) append(part.list, part)
       } else append(collection)
+    } else if (number) {
+      check(isDeepStrictEqual(manifest.required, { content: true, text: false, button: false, disabled: false,
+        loading: false, navigate: false, parameter: false, state: true, numberInput: true }))
+      rows.push(number.init, number.initial, { kind: "numberInput", span: number.input.span },
+        number.field, number.label, number.event)
     } else if (state) {
       const input = "input" in state
       check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: !input, disabled: false,
@@ -231,13 +237,13 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     } else if (manifest.required !== undefined) {
       const required = record(manifest.required)
       check(required.state === undefined && required.input === undefined && required.list === undefined && required.indexList === undefined &&
-        required.image === undefined && required.icon === undefined)
+        required.image === undefined && required.icon === undefined && required.numberInput === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
     const refs = list(entry.references)
     check(refs.length === rows.length && refs.every(r => r === next++))
     for (const { span } of rows) checkSpan(span)
-    return { refs, rows, body, source, state, ranges }
+    return { refs, rows, body, source, state: number ?? state, ranges }
   })
   const reason = text(failure.reason)
   check(["Manifest", "Installation", "Digest", "Version", "Target", "Size", "Budget", "Encoding",
@@ -273,7 +279,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     return { scope: "site" as const, reason, kind: site.kind, direct: false, ...owner, ...row,
       rowKeySpan: list.keySpan, readSpan: list.read.span }
   }
-  // 输入链已逐处核过两次读取、形参与写入。按钮的常量只在 IR 中，读写各自核实。
+  // 输入链已按控件逐处核过引用。按钮的常量只在 IR 中，读写各自核实。
   if (page.state) {
     if (site.kind === "page") return { scope: "page" as const, reason, ...site, direct: true }
     const direct = "input" in page.state || (site.kind !== "value" && (site.kind !== "read" || page.state.readBound) &&
