@@ -299,7 +299,7 @@ function formFiles(artifact: Artifact, page: Record<string, unknown>, body: Reco
   only(state, ["span", "importSpan", "initial", "initialSpan", "bindingSpan", "setterSpan", "text", "form"])
   only(record(state.text), [...tag, "expressionSpan"])
   only(form, [...tag, "initialSpan", "name", "nameSpan", "initial", "valueSpan", "submitSpan",
-    "parameterSpan", "update", "callbackSpan", "draftSpan", "item"])
+    "parameterSpan", "update", "callbackSpan", "draftSpan", "item", "submitter"])
   only(update, ["span", "setterSpan", "argumentSpan", "receiverSpan", "memberSpan"])
   only(item, [...tag, "fieldSpan", "receiverSpan", "memberSpan", "label", "labelSpan", "input"])
   only(input, tag)
@@ -309,10 +309,10 @@ function formFiles(artifact: Artifact, page: Record<string, unknown>, body: Reco
   check(readBound && elements.length === 2 && same(elements[0]!.span, group.span) &&
     !group.key && !entry.key && !editor.key && group.attributes.length === 2 && entry.attributes.length === 2 &&
     !editor.attributes.length && !editor.children.length)
-  const columns = artifact.bindings(group.tagSpan).filter(b => b.kind === "clientFormField")
-  const column = columns[0]
-  check(columns.length === 1 && column && column.field.kind === "text" && column.field.name === form.name)
-  const { field, form: owner } = column
+  const fields = artifact.bindings(group.tagSpan).filter(b => b.kind === "clientFormField")
+  const selected = fields[0]
+  check(fields.length === 1 && selected && selected.field.kind === "text" && selected.field.name === form.name)
+  const { field, form: owner } = selected
   const binding = field.binding
   check(binding?.editor === "Input" && same(binding.itemSpan, entry.span) && same(binding.editorSpan, editor.span) &&
     same(binding.fieldSpan, item.fieldSpan) && same(field.nameSpan, form.nameSpan) && same(field.valueSpan, form.valueSpan) &&
@@ -335,12 +335,8 @@ function formFiles(artifact: Artifact, page: Record<string, unknown>, body: Reco
   access(item, binding.fieldSpan, owner.draftSpan)
   access(update, argument, parameter.span)
   const sites = [site("fieldName", field.nameSpan), site("fieldInitial", field.valueSpan), init, initial, parameter,
-    write, site("receiver", update.receiverSpan), site("argument", update.memberSpan), site("form", group.tagSpan),
-    site("item", entry.tagSpan), label, site("input", editor.tagSpan), read]
-  // 两个字段名和三处文本都可能逐字相同。按本版标注顺序核对，不依赖生成的局部变量名。
-  const files = new Map<string, FileSites>([["app/Editor.jsx", sites]])
-  for (const path of ["app/page.jsx", "app/layout.jsx", "app/base.css", "app/ui/form.mjs", "app/ui/editor.mjs",
-    "app/ui/number.mjs", "app/web/form.mjs"]) files.set(path, [])
+    write, site("receiver", update.receiverSpan), site("argument", update.memberSpan), site("form", group.tagSpan)]
+  const controls = [site("item", entry.tagSpan), label, site("input", editor.tagSpan)]
   function quoted(value: unknown, span: SourceSpan) {
     check(typeof value === "string" && value.isWellFormed() && !/[\0\r]/u.test(value) &&
       value.length + 2 <= span.end - span.start)
@@ -349,6 +345,35 @@ function formFiles(artifact: Artifact, page: Record<string, unknown>, body: Reco
   const literals = new Map([["fieldName", field.name], ["argument", field.name],
     ["initial", quoted(state.initial, initial.span)], ["fieldInitial", quoted(form.initial, field.valueSpan)],
     ["label", quoted(text(item.label), label.span)]])
+  // 旧表单的隐藏按钮没有源码位置。只有本表单明确选用时，才核对同列的字段项与提交按钮。
+  check((form.submitter !== undefined) === (owner.submitter !== undefined))
+  if (owner.submitter) {
+    const submitter = record(form.submitter), container = record(submitter.column), button = record(submitter.button)
+    only(submitter, ["column", "button"])
+    only(container, tag)
+    only(button, [...tag, "typeSpan", "value", "valueSpan"])
+    const column = component(container, "Column"), action = component(button, "Button")
+    const children = column.children.filter(c => c.kind !== "text")
+    const type = action.attributes[0], caption = action.children[0]
+    check(same(owner.submitter.columnSpan, column.span) && same(owner.submitter.buttonSpan, action.span) &&
+      same(owner.submitter.typeSpan, button.typeSpan) && !column.key && !column.attributes.length &&
+      children.length === 2 && children[0]?.kind === "element" && same(children[0].span, entry.span) &&
+      children[1]?.kind === "element" && same(children[1].span, action.span) &&
+      !action.key && action.attributes.length === 1 && type?.kind === "property" && type.name === "type" &&
+      same(type.valueSpan, button.typeSpan) && action.children.length === 1 && caption?.kind === "text" &&
+      same(caption.span, button.valueSpan))
+    const value = text(button.value)
+    check(value.isWellFormed() && !/[\0\r\n]/u.test(value) && value.length === caption.span.end - caption.span.start)
+    sites.push(site("column", column.tagSpan))
+    controls.push(site("button", action.tagSpan), site("submitType", type.valueSpan), site("text", caption.span))
+    literals.set("submitType", "submit")
+    literals.set("text", value)
+  }
+  // 同文仍按原位和角色核对，提交处理器只沿表单的 onSubmit。
+  sites.push(...controls, read)
+  const files = new Map<string, FileSites>([["app/Editor.jsx", sites]])
+  for (const path of ["app/page.jsx", "app/layout.jsx", "app/base.css", "app/ui/form.mjs", "app/ui/editor.mjs",
+    "app/ui/number.mjs", "app/web/form.mjs"]) files.set(path, [])
   return { sites, files, layout: false, complete: true, verify(kind, _index, fragment) {
     const value = literals.get(kind)
     if (value !== undefined) check(matchesLabel(fragment, value))
