@@ -2,14 +2,14 @@ import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
 import { ApiError, location, paths } from "./api/source.js"
 import type { RequestSite, SourceSpan } from "./facts.js"
-import { original } from "./pages.js"
+import { original, outer } from "./pages.js"
 import { memberName, ungroup, wrapped } from "./symbols.js"
 
 type Origin = RequestSite["origins"][number]
 type Roots = Record<Origin["kind"], Iterable<ts.Node>> | { consumer: Iterable<ts.Node> }
 type Step = { call: ts.CallExpression, target: ts.Expression, row?: ts.Node }
 type Callbacks = ReadonlyMap<ts.Node, ts.ParameterDeclaration>
-type Edge = { call: ts.CallExpression, from?: Edge, argument?: ts.Expression }
+type Edge = { call: ts.CallExpression, from?: Edge, argument?: ts.Expression, lost: ts.CallExpression | undefined }
 type Work = { node: ts.Node, from?: Edge, row?: ts.Node }
 
 // 定义函数和传递引用都不会运行函数体。只追实际调用、直接返回的 render 及其可定位的绑定。
@@ -39,6 +39,26 @@ function trace(edge?: Edge) {
   const via: Edge[] = []
   for (; edge; edge = edge.from) via.push(edge)
   return via.reverse()
+}
+
+// 先记下丢弃点，只有沿真实调用抵达已核请求才报错。同步函数只有直接返回原值才能传递这项依据。
+function discarded(block: ts.Node, call: ts.CallExpression, from?: Edge) {
+  const value = outer(call)
+  const parent = value.parent
+  if (ts.isExpressionStatement(parent) || ts.isVoidExpression(parent)) return call
+  if (!from?.lost) return
+  const owner = block.parent
+  if (ts.isReturnStatement(parent) || value === block && ts.isArrowFunction(owner) ||
+    ts.isFunctionLikeDeclaration(owner) && owner.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) return from.lost
+}
+
+function missingWait(root: ts.Node, path: Edge[], request: ts.CallExpression, lost: ts.CallExpression) {
+  const related = [new ApiError(location(root), "此处注册了动作").diagnostic]
+  for (const step of path) if (step.call !== lost)
+    related.push(new ApiError(location(step.call), "经此处触发调用").diagnostic)
+  if (lost !== request) related.push(new ApiError(location(request), "此处发起请求").diagnostic)
+  return new ApiError(location(lost), "动作丢弃了异步请求的返回结果",
+    "请用 await 等待完成，或将 Promise 返回给上层动作。", related).diagnostic
 }
 
 // 只用已经沿 TS 绑定走过的调用和转交实参。括号和接收者都不能代替被调标识符。
@@ -108,6 +128,7 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
   const handlers = new Map<ts.Node, SourceSpan[]>()
   const aliases = new Map<ts.Node, SourceSpan[]>()
   const track = sites.size > 0 && "event" in roots
+  let unhandled: ApiError["diagnostic"] | undefined
   if (track) for (const root of roots.event) handlers.set(root, [])
 
   async function resolve(node: ts.Node) {
@@ -129,15 +150,16 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
   }
 
   // 一次只跟随一个实际回调。闭包沿词法归属，转交沿同一实参位置。
-  // 每个形参在同一函数体内只区分普通和逐项两条路径，递归互传不会展开所有调用链。
+  // 同一函数体只区分普通、丢弃和逐项三种情形，递归互传不会展开所有调用链。
   async function forward(pending: Work[], block: ts.Node, parameter: ts.ParameterDeclaration,
     value: ts.Expression, from: Edge, row?: ts.Node) {
     const first: Edge = { ...from, argument: value }
     const queue = [{ block, parameter, from: first, row }]
     const ordinary = new Map<ts.ParameterDeclaration, Set<ts.Node>>()
+    const dropped = new Map<ts.ParameterDeclaration, Set<ts.Node>>()
     const perRow = new Map<ts.ParameterDeclaration, Set<ts.Node>>()
     for (const item of queue) {
-      const reached = item.row ? perRow : ordinary
+      const reached = item.row ? perRow : item.from.lost ? dropped : ordinary
       const seen = reached.get(item.parameter) ?? new Set<ts.Node>()
       if (seen.has(item.block)) continue
       seen.add(item.block)
@@ -145,7 +167,7 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
       for (const step of calls(item.block)) {
         const owner = item.parameter.parent
         const target = ungroup(step.target)
-        const edge = { call: step.call, from: item.from }
+        const edge = { call: step.call, from: item.from, lost: track ? discarded(item.block, step.call, item.from) : undefined }
         const loop = item.row ?? step.row
         if (callbacks.get(target) === item.parameter) {
           pending.push({ node: value, from: edge, ...(loop && { row: loop }) })
@@ -178,6 +200,8 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
     const triggered = kind === "event" || kind === "lifecycle"
     const evaluating = !triggered && kind !== "consumer"
     const visited = triggered ? new Set<ts.Node>() : eager
+    const dropped = new Set<ts.Node>()
+    const reported = new Set<ts.CallExpression>()
     const pending: Work[] = [{ node: root }]
     for (const { node, from, row } of pending) {
       // 传递更新函数不算写入。只有真正调用它的路径才会把它加入队列。
@@ -185,7 +209,7 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
         reject(from.call, from.from, "页面或组件求值时不能更新状态")
       const block = ts.isSourceFile(node) ? node : await resolve(node)
       if (!block) continue
-      const seen = row ? repeated : visited
+      const seen = row ? repeated : triggered && from?.lost ? dropped : visited
       if (from && from.call.expression === node && !seen.has(node)) {
         seen.add(node)
         for (const { parameter, argument } of argumentPairs(from.call, block, callbacks)) {
@@ -200,19 +224,24 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
         const call = step.call
         const loop = row ?? step.row
         const site = sites.get(call)
+        const edge = { call, ...(from && { from }), lost: triggered ? discarded(block, call, from) : undefined }
         if (evaluating && navigations.has(call)) reject(call, from, "页面或组件求值时不能导航")
         if (site) {
           if (loop || kind === "row") reject(call, from, "不能按行分别发起请求", loop ?? root, true)
           if (evaluating) reject(call, from, "页面或组件求值时不能发起请求", root)
           if (kind === "consumer") continue
           const refs = kind === "event" && handlers.get(root)
-          const via = trace(from).map(step => callSite(step, aliases))
+          const path = trace(from)
+          if (edge.lost) unhandled ??= missingWait(root, path, call, edge.lost)
+          // 同一触发点的第二次调用也须核等待，但每处请求仍只交一条可达路径。
+          if (reported.has(call)) continue
+          reported.add(call)
+          const via = path.map(step => callSite(step, aliases))
           const origin = { kind, span: location(root), via }
           site.origins.push(refs && refs.length && (refs.length > 1 || refs[0]!.end !== root.end)
             ? { ...origin, handlerReferences: refs } : origin)
           continue
         }
-        const edge = { call, ...(from && { from }) }
         pending.push({ node: step.target, from: edge, ...(loop && { row: loop }) })
       }
     }
@@ -223,5 +252,5 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
     if (!sites.size && (kind === "event" || kind === "lifecycle")) continue
     for (const root of kind === "event" ? handlers.keys() : roots[kind]) await walk(kind, root)
   }
-  return [...sites.values()]
+  return { requests: [...sites.values()], unhandled }
 }
