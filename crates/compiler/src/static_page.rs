@@ -7,6 +7,7 @@ pub(crate) mod list;
 mod map;
 mod navigation;
 mod number;
+mod picker;
 mod picture;
 mod show;
 mod state;
@@ -14,6 +15,7 @@ mod table;
 mod tree;
 pub use map::Project;
 pub use number::generate_number;
+pub use picker::generate_picker;
 pub use show::{Capability, ShowHost, View};
 
 use crate::client::{CheckedPlan, CurrentShow};
@@ -132,7 +134,50 @@ pub(super) fn prepare_show<T>(
     Ok(bound)
 }
 
+fn core_modules(
+    digest: &str,
+    manifest: &[u8],
+    main: &str,
+    implementation: Vec<u8>,
+    parse: Vec<u8>,
+) -> Result<[String; 2], crate::Failure> {
+    let invalid = || crate::Failure::tool("控件实现与本次编译的 Core 清单不符");
+    if digest_bytes(manifest).map_err(|_| invalid())? != digest {
+        return Err(invalid());
+    }
+    let index: serde_json::Value = serde_json::from_slice(manifest).map_err(|_| invalid())?;
+    let module = |path: &str, bytes: Vec<u8>| {
+        let hash = digest_bytes(&bytes).map_err(|_| invalid())?;
+        if index["files"][path] != hash {
+            return Err(invalid());
+        }
+        String::from_utf8(bytes).map_err(|_| invalid())
+    };
+    Ok([
+        module(main, implementation)?,
+        module("dist/parse.js", parse)?,
+    ])
+}
+
+fn editor_page(route: &str, files: &mut Vec<File>) {
+    let (page, parent) = if route == "/" {
+        ("app/page.jsx".to_owned(), ".")
+    } else {
+        (format!("app{route}/page.jsx"), "..")
+    };
+    files.push(File::new(
+        page,
+        format!(
+            r#"import Editor from "{parent}/Editor"
+export default function Home() {{
+  return <main className="root"><Editor /></main>
+}}"#
+        ),
+    ));
+}
+
 enum Binding<'a> {
+    Picker { time: String, parse: String },
     Number { decimal: String, parse: String },
     Icon(image::BrowserMask, image::Originals<'a>),
     Image(image::Originals<'a>),
@@ -196,11 +241,23 @@ fn render<'a>(
             });
         }
     };
-    if let Some(picker) = &content.picker_input {
-        return Err(Error {
-            span: &picker.input.tag_span,
-            reason: "当前目标尚不支持日期或时间选择器",
-        });
+    let picker = content.picker_input.as_deref();
+    if let Some(field) = picker {
+        if !matches!(binding, Some(Binding::Picker { .. })) {
+            return Err(Error {
+                span: &field.input.tag_span,
+                reason: match target {
+                    Target::Browser => "独立选择器需要本次构建的 Core 实现",
+                    Target::WeChat => "微信目标尚不支持日期或时间选择器",
+                },
+            });
+        }
+        if route != "/" && navigation::segment(route).is_none() {
+            return Err(Error {
+                span: &site.path_span,
+                reason: "选择器页须使用根路径或受支持的单段路径",
+            });
+        }
     }
     let state = content.state.as_deref();
     let choice = content.choice_input.as_deref();
@@ -315,6 +372,7 @@ fn render<'a>(
         .map(|(_, input)| (&input.label, &input.label_span))
         .or_else(|| switch.map(|s| (&s.input.label, &s.input.label_span)))
         .or_else(|| choice.map(|s| (&s.input.label, &s.input.label_span)))
+        .or_else(|| picker.map(|p| (&p.input.label, &p.input.label_span)))
         .or_else(|| number.map(|field| (&field.input.label, &field.input.label_span)))
         .or_else(|| form.map(|(_, form)| (&form.item.label, &form.item.label_span)));
     if let Some((text, span)) = label
@@ -332,7 +390,7 @@ fn render<'a>(
     if let Some((s, button)) = state_button {
         state::check(s, button, target)?;
     }
-    if route != "/" && number.is_none() {
+    if route != "/" && number.is_none() && picker.is_none() {
         return Err(Error {
             span: &site.path_span,
             reason: "静态生成仅支持根路径 /",
@@ -347,6 +405,8 @@ fn render<'a>(
     let theme = &origin.theme;
     let control = if button.is_some() || state_button.is_some() {
         Control::Button
+    } else if picker.is_some() {
+        Control::Picker
     } else if form_switch.is_some() {
         Control::SwitchForm
     } else if submitter.is_some() {
@@ -453,6 +513,10 @@ export default function Root({children}){return <html><body>{children}</body></h
             }
             if let Some(switch) = switch {
                 state::switch(switch, &mut files);
+                return Ok(Project::new(plan, files));
+            }
+            if let (Some(field), Some(Binding::Picker { time, parse })) = (picker, &binding) {
+                picker::browser(route, field, time, parse, &mut files);
                 return Ok(Project::new(plan, files));
             }
             if let (Some(field), Some(Binding::Number { decimal, parse })) = (number, &binding) {
@@ -575,6 +639,7 @@ fn browser_text<'a>(value: &str, span: &'a SourceSpan) -> Result<String, Error<'
 enum Control {
     None,
     Button,
+    Picker,
     SubmitForm,
     SwitchForm,
     Icon,
@@ -653,9 +718,12 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
         Target::WeChat => "page,.root",
     };
     let switch = matches!(control, Control::Switch | Control::SwitchForm);
-    let submit = matches!(control, Control::SubmitForm | Control::SwitchForm);
-    let button = submit || control == Control::Button;
-    let input = submit || switch || matches!(control, Control::Input | Control::Choice);
+    let paired = matches!(
+        control,
+        Control::SubmitForm | Control::SwitchForm | Control::Picker
+    );
+    let button = paired || control == Control::Button;
+    let input = paired || switch || matches!(control, Control::Input | Control::Choice);
     let rule = |mode: Mode<'_>| {
         let ink = mode.text.base;
         let bg = mode.surface;
@@ -730,7 +798,7 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
             if !color(ring) {
                 return None;
             }
-            let focus = if submit {
+            let focus = if paired {
                 "input:focus-visible,button:focus-visible"
             } else if button {
                 "button:focus-visible"
@@ -753,6 +821,9 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
     }
     if switch {
         css.push_str(include_str!("../templates/browser/switch.css"));
+    }
+    if control == Control::Picker {
+        css.push_str(include_str!("../templates/browser/picker.css"));
     }
     if control == Control::Choice {
         css.push_str(include_str!("../templates/browser/choice.css"));

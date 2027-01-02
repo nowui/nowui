@@ -1,7 +1,7 @@
 //! 只绑定本次控件使用的精确数值模块。编辑原文与选区属于原生输入框。
 use super::{Binding, File, Plan, Project, Target, quoted, render};
 use crate::{Failure, client::CheckedPlan};
-use nowui_ir::{client::NumberInput, digest_bytes};
+use nowui_ir::client::NumberInput;
 
 /// 用工具同次发射的 Core 清单和两个实现生成独立 Browser 数值页。
 pub fn generate_number(
@@ -16,21 +16,14 @@ pub fn generate_number(
         return Err(invalid());
     };
     let field = document.body.number_input.as_ref().ok_or_else(invalid)?;
-    if digest_bytes(manifest).map_err(|_| invalid())? != field.core_digest {
-        return Err(invalid());
-    }
-    let index: serde_json::Value = serde_json::from_slice(manifest).map_err(|_| invalid())?;
-    let module = |path: &str, bytes: Vec<u8>| {
-        let hash = digest_bytes(&bytes).map_err(|_| invalid())?;
-        if index["files"][path] != hash {
-            return Err(invalid());
-        }
-        String::from_utf8(bytes).map_err(|_| invalid())
-    };
-    let binding = Binding::Number {
-        decimal: module("dist/decimal.js", decimal)?,
-        parse: module("dist/parse.js", parse)?,
-    };
+    let [decimal, parse] = super::core_modules(
+        &field.core_digest,
+        manifest,
+        "dist/decimal.js",
+        decimal,
+        parse,
+    )?;
+    let binding = Binding::Number { decimal, parse };
     render(plan, Target::Browser, palette, Some(binding)).map_err(Into::into)
 }
 
@@ -42,20 +35,7 @@ pub(super) fn browser(
     files: &mut Vec<File>,
 ) {
     let input = &state.input;
-    let (page, parent) = if route == "/" {
-        ("app/page.jsx".to_owned(), ".")
-    } else {
-        (format!("app{route}/page.jsx"), "..")
-    };
-    files.push(File::new(
-        page,
-        format!(
-            r#"import Editor from "{parent}/Editor"
-export default function Home() {{
-  return <main className="root"><Editor /></main>
-}}"#
-        ),
-    ));
+    super::editor_page(route, files);
     files.extend([
         File::new("app/core/dist/decimal.js", decimal),
         File::new("app/core/dist/parse.js", parse),

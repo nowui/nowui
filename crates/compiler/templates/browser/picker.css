@@ -1,0 +1,13 @@
+:root{color-scheme:light dark}
+.root{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:8px}
+button,input{font:inherit;box-sizing:border-box;min-inline-size:0;max-inline-size:100%;min-block-size:40px}
+button{padding:6px 16px;overflow-wrap:anywhere}
+dialog{color:inherit;background-color:inherit;box-sizing:border-box;inline-size:26em;max-inline-size:calc(100% - 2rem);max-block-size:calc(100% - 2rem);overflow:auto;padding:16px;border:1px solid;overflow-wrap:anywhere}
+dialog[open],dialog label{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+dialog label{gap:8px}
+dialog h2,dialog p{margin:0}
+dialog h2{font-size:1.25em;line-height:1.4}
+dialog footer{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:12px}
+dialog footer button:first-child{background-color:inherit;color:inherit;border:1px solid}
+#current{overflow-wrap:anywhere;min-inline-size:0}
+@media(pointer:coarse){button,input{min-block-size:48px}}
