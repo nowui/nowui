@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { test } from "node:test"
 import { ApiGraph } from "../dist/index.js"
 import { checkAuthenticationGroups } from "../dist/authentication.js"
+import { queryErrors } from "../dist/error-codes.js"
 
 const span = (start, end = start + 1) => ({ file: "module/schema.ts", start, end })
 function plan() {
@@ -565,6 +566,27 @@ test("普通投影互换输出名后保留静态来源，不能沿用旧构建�
   assert.deepEqual(source.uses.filter(use => use.role === "read").map(use => use.output), ["alias1", "alias0"])
   data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
   assert.equal(query([trace])[0].execution.reason, "trace-mismatch")
+})
+
+test("候选先指出核对记录或字段错误，重算候选证据仍不能沿用旧计划标识", () => {
+  const data = ordinary()
+  const { id: operationId, name } = data.operations[0]
+  const fields = ["alias0", "alias1"].map((name, i) => ({ name, kind: "text", nullable: !!i, maxLength: 32 }))
+  const approval = { buildId: data.buildId, providerApplicationId: data.assembly.application.id,
+    consumerProjectId: randomUUID(), target: "web", operations: [{ operationId, input: [], output: fields.map(f => "list." + f.name) }] }
+  const candidate = { ...approval, candidateId: randomUUID(), formatVersion: 1, operations: [
+    { operationId, name, kind: "query", errors: queryErrors, input: { kind: "none" },
+      output: { kind: "list", name: "list", maxItems: 1, fields } },
+  ] }
+  const check = () => ({ scope: "candidate", complete: true, approval, candidate,
+    evidenceId: createHash("sha256").update(JSON.stringify([data, approval, candidate])).digest("base64url") })
+  const original = check()
+  assert.doesNotThrow(() => new ApiGraph(data, original))
+  data.revision = "edited"
+  assert.throws(() => new ApiGraph(data, original), /证据已变化/)
+  assert.throws(() => new ApiGraph(data, check()), /原构建标识不符/)
+  fields[0].nullable = true
+  assert.throws(() => new ApiGraph(data, check()), /类型或可空性/)
 })
 
 test("按主键身份和条件位置反查同一筛选，不推断已执行", () => {

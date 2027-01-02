@@ -636,8 +636,9 @@ export class ApiGraph {
       throw new Error(this.#sensitive ? "受保护计划与原构建标识不符" : "访问例外与原构建标识不符")
     }
     if (candidateCheck !== undefined) {
+      const checked = candidateIndex(data, candidateCheck, application.id, this.#operations, this.#models)
       if (!this.#verifiedBuild) throw new Error("候选关联的计划与原构建标识不符")
-      this.#candidate = candidateIndex(data, candidateCheck, application.id, this.#operations, this.#models)
+      this.#candidate = checked
     }
     if (consumer !== undefined) {
       if (!this.#candidate) throw new Error("关联消费源码需要同版候选核对记录")
