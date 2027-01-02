@@ -308,8 +308,8 @@ async function validate(api: API, revision: string, project: Project, root: stri
       setup: owners.keys(), render: [...renders, ...functions.keys()], row: rows, event: events, lifecycle,
     }, setters)
   }
-  const updates = listBindings.size && installation && sources?.consumer?.status === "checked"
-    ? await listUpdates(project, listBindings, lifecycle, installation, sources.consumer.calls) : []
+  const { updates, duplicate } = listBindings.size && installation && sources?.consumer?.status === "checked"
+    ? await listUpdates(project, listBindings, lifecycle, installation, sources.consumer.calls) : { updates: [] }
   const client = {
     ...entryFacts, theme: checkedSdk.theme, pages: pageSites,
     ...(coreSource && { core: coreSource }),
@@ -340,7 +340,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     }
     return changed
   }
-  return { client, verify, sources, palette: checkedSdk.palette, installation, imageInput: display?.imageInput }
+  return { client, verify, sources, palette: checkedSdk.palette, installation, imageInput: display?.imageInput, duplicate }
 }
 
 // 在当前快照的 TypeScript 诊断通过后使用。只核入口与可达依赖，不生成 API 计划。
@@ -360,13 +360,14 @@ export async function checkClient(api: API, revision: string, project: Project, 
   files?: Files, edits?: CatalogEdits): Promise<ClientCheck> {
   try {
     const result = await validate(api, revision, project, root, entry, files ?? await projectFiles(root, project), edits)
-    // 在目标降低前报告分页合同问题。独立于生成能力的调用位置仍可供编写时使用。
-    const { sources, installation } = result
-    if (sources && installation?.pages && (!installation.projection || installation.pageErrors)) {
+    // 依赖实际查询合同的诊断在复核安装后交付，保留独立核过的调用位置。
+    const { sources, installation, duplicate } = result
+    if (sources && installation && (duplicate || installation.pages && (!installation.projection || installation.pageErrors))) {
       const changed = await result.verify()
       if (changed) return { sources: installation.projection ? invalidateConsumer(sources) : sources, diagnostics: [changed] }
       const [first, ...rest] = installation.pageErrors ?? []
       if (first) return { sources, diagnostics: [first, ...rest] }
+      if (duplicate) return { sources, diagnostics: [duplicate] }
     }
     return { ...result, diagnostics: [] }
   } catch (error) {
