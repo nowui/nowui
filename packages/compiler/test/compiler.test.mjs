@@ -635,7 +635,7 @@ test("仅同步求值到本端状态更新时报告原调用，事件注册、�
   await assert.rejects(inspect({ render: [deferred, pass] }), ({ diagnostic }) =>
     cut(diagnostic.span) === "commit(true)" && cut(diagnostic.related[0].span) === "invoke((set))")
   await assert.rejects(inspect({ setup: [each] }), ({ diagnostic }) => cut(diagnostic.span) === "[false].forEach(set)")
-  assert.deepEqual(await inspect({ render: [register, replaced, deferred], event: [pass, each] }), [])
+  assert.deepEqual((await inspect({ render: [register, replaced, deferred], event: [pass, each] })).requests, [])
 })
 
 test("Wrap 只拒绝本端直接放入的 Expanded，别名和同名组件按实际绑定区分", async () => {
@@ -907,7 +907,7 @@ test("弹窗按本端真实绑定分别保留确认和取消的事件来源，�
       const call = fn.body.statements[0].expression
       return [call, { file: "view.tsx", start: call.getStart(), end: call.end }]
     }))
-    const origins = await checkEvaluation(project, new Set(), iterations, callbacks, calls,
+    const { requests: origins } = await checkEvaluation(project, new Set(), iterations, callbacks, calls,
       { setup: [], render: [], row: [], lifecycle: [], event })
     return origins.map(site => site.origins.map(o => [o.kind, o.span.start]))
   }
@@ -1079,6 +1079,44 @@ test("首次展示只拦两个钩子无条件执行的同一列表加载", async
   assert.equal(await inspect(source.replace("set(result.list)", "set([])")), undefined)
 })
 
+test("等候请求要检查每个调用处，保留返回、延后等待和仅注册的回调", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "main.ts")
+  const source = `
+    declare function request(): Promise<void>
+    async function load() { await request() }
+    function relay(run: () => void) { run() }
+    function idle() {}
+    async function kept() { relay(idle); const task = load(); await task; const later = () => load(); return load() }
+    async function twice() { await load(); load() }
+    function ignored() { relay(load) }
+    function direct() { void request() }
+    function nested() { const again = () => load(); again() }
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const { snapshot, id } = await createProject(api, config, entry, createFileSystemLayer([[entry, source]]))
+  const project = snapshot.getProject(id)
+  const file = await project.program.getSourceFile(entry)
+  paths.set(file, "main.ts")
+  const { iterations, callbacks } = await checkClientCalls(project, "", [file])
+  const [, load, , , kept, twice, ignored, direct, nested] = file.statements
+  const first = load.body.statements[0].expression.expression
+  const second = direct.body.statements[0].expression.expression
+  const calls = new Map([first, second].map(call => [call, location(call)]))
+  const inspect = fn => checkEvaluation(project, new Set(), iterations, callbacks, calls,
+    { setup: [], row: [], render: [], lifecycle: [], event: [fn] })
+  const valid = await inspect(kept)
+  assert.equal(valid.unhandled, undefined)
+  assert.equal(valid.requests[0].origins.length, 1)
+  const repeated = await inspect(twice)
+  assert.equal(repeated.unhandled.span.start, source.indexOf("load() }", twice.getStart()))
+  assert.equal(repeated.requests[0].origins.length, 1)
+  const cut = d => source.slice(d.span.start, d.span.end)
+  const { unhandled } = await inspect(ignored)
+  assert.deepEqual([unhandled, ...unhandled.related.slice(1)].map(cut), ["run()", "relay(load)", "request()"])
+  assert.equal(cut((await inspect(direct)).unhandled), "request()")
+  assert.equal(cut((await inspect(nested)).unhandled), "again()")
+})
+
 test("同一函数逐项调用不同的实参，区分注册、改绑和实际调用", async () => {
   const { config, root, entry } = projectPaths(tsconfig, "main.ts")
   const source = `
@@ -1110,12 +1148,12 @@ test("同一函数逐项调用不同的实参，区分注册、改绑和实际�
   const [, read, , , , , normal, repeat, , , indirect] = file.statements
   const call = read.body.statements[0].expression
   const requests = new Map([[call, { file: "main.ts", start: call.getStart(), end: call.end }]])
-  const inspect = root => checkEvaluation(project, new Set(), iterations, callbacks, requests,
-    { setup: [], row: [], render: [], event: [], lifecycle: [root] })
+  const inspect = async root => (await checkEvaluation(project, new Set(), iterations, callbacks, requests,
+    { setup: [], row: [], render: [], event: [], lifecycle: [root] })).requests
   const cut = span => source.slice(span.start, span.end)
   const [site] = await inspect(normal)
   const event = file.statements.at(-2).declarationList.declarations[0].initializer.elements
-  const [events] = await checkEvaluation(project, new Set(), iterations, callbacks, requests,
+  const { requests: [events] } = await checkEvaluation(project, new Set(), iterations, callbacks, requests,
     { setup: [], row: [], render: [], event, lifecycle: [] })
   assert.deepEqual(events.origins.map(o => o.handlerReferences?.map(cut)), [undefined, ["read"], ["action", "read"]])
   assert.equal(events.origins[2].handlerReferences[1].start, source.indexOf("read\n    const pick"))

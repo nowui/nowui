@@ -293,6 +293,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
   if (bindings.timeArguments.length && timeSource)
     await checkTimeArguments(project, timeSource, bindings.timeArguments)
   let requests: readonly RequestSite[] = []
+  let unhandled: Diagnostic | undefined
   if (calls.size || requestCalls.size || setters.size) {
     const rows: ts.Node[] = []
     for (const element of [...listElements, ...treeElements]) {
@@ -304,9 +305,11 @@ async function validate(api: API, revision: string, project: Project, root: stri
       const child = onlyChild(element)
       if (ts.isJsxExpression(child) && child.expression) renders.push(child.expression)
     }
-    requests = await checkEvaluation(project, calls, iterations, callbacks, requestCalls, {
+    const checked = await checkEvaluation(project, calls, iterations, callbacks, requestCalls, {
       setup: owners.keys(), render: [...renders, ...functions.keys()], row: rows, event: events, lifecycle,
     }, setters)
+    requests = checked.requests
+    if (sources?.consumer?.status === "checked") unhandled = checked.unhandled
   }
   const { updates, duplicate } = listBindings.size && installation && sources?.consumer?.status === "checked"
     ? await listUpdates(project, listBindings, lifecycle, installation, sources.consumer.calls) : { updates: [] }
@@ -340,7 +343,8 @@ async function validate(api: API, revision: string, project: Project, root: stri
     }
     return changed
   }
-  return { client, verify, sources, palette: checkedSdk.palette, installation, imageInput: display?.imageInput, duplicate }
+  return { client, verify, sources, palette: checkedSdk.palette, installation, imageInput: display?.imageInput,
+    requestError: duplicate ?? unhandled }
 }
 
 // 在当前快照的 TypeScript 诊断通过后使用。只核入口与可达依赖，不生成 API 计划。
@@ -361,13 +365,13 @@ export async function checkClient(api: API, revision: string, project: Project, 
   try {
     const result = await validate(api, revision, project, root, entry, files ?? await projectFiles(root, project), edits)
     // 依赖实际查询合同的诊断在复核安装后交付，保留独立核过的调用位置。
-    const { sources, installation, duplicate } = result
-    if (sources && installation && (duplicate || installation.pages && (!installation.projection || installation.pageErrors))) {
+    const { sources, installation, requestError } = result
+    if (sources && installation && (requestError || installation.pages && (!installation.projection || installation.pageErrors))) {
       const changed = await result.verify()
       if (changed) return { sources: installation.projection ? invalidateConsumer(sources) : sources, diagnostics: [changed] }
       const [first, ...rest] = installation.pageErrors ?? []
       if (first) return { sources, diagnostics: [first, ...rest] }
-      if (duplicate) return { sources, diagnostics: [duplicate] }
+      if (requestError) return { sources, diagnostics: [requestError] }
     }
     return { ...result, diagnostics: [] }
   } catch (error) {

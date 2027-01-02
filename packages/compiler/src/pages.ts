@@ -142,7 +142,7 @@ async function checkPage(project: Project, call: ts.CallExpression, lifecycle: t
   return { declaration, route, fn, site, render }
 }
 
-function outer(value: ts.Node) {
+export function outer(value: ts.Node) {
   while (wrapped(value.parent) && value.parent.expression === value) value = value.parent
   return value
 }
