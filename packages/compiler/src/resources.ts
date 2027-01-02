@@ -2,13 +2,14 @@ import { createHash } from "node:crypto"
 import { constants, lstat, open, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import * as ts from "typescript/ast"
-import type { Project } from "typescript/async"
+import type { Project, Symbol as Binding } from "typescript/async"
 import { checkLiteralLabel, checkSpread } from "./components.js"
 import { ApiError, check, location } from "./api/source.js"
 import { document } from "./catalog.js"
 import type { ComponentSite, ResourceFacts, SourceSpan } from "./facts.js"
 import type { CatalogEdits } from "./localization.js"
 import { original } from "./pages.js"
+import { properties, unwrap } from "./literals.js"
 
 const directory = "src/resources/"
 export const catalog = directory + "catalog.json"
@@ -128,16 +129,36 @@ async function checkSize(project: Project, value: ts.Node) {
 }
 
 type Values = ReadonlyMap<ComponentSite["attributes"][number], ts.Node>
+type References = ReadonlyMap<Binding, readonly ts.Node[]>
 
-// 输入控件、FormItem 和 Tree 只核辅助名称，没有资源槽。
+function checkOptions(array: ts.Expression) {
+  if (!ts.isArrayLiteralExpression(array)) return
+  const names = new Set(["key", "label"])
+  const keys = new Map<string, SourceSpan>()
+  for (const item of array.elements) {
+    const fields = properties(item, unwrap, names)
+    const label = fields.get("label")
+    if (label) checkLiteralLabel(label.value, "选项名称须为有效的非空白文字")
+    const field = fields.get("key")
+    const key = field && unwrap(field.value)
+    if (!key || !ts.isStringLiteralLikeNode(key)) continue
+    const prior = keys.get(key.text)
+    if (prior) throw new ApiError(location(key), "选项键重复", "请为同组的每个选项指定不同的 key",
+      [new ApiError(prior, "首次声明于此").diagnostic])
+    keys.set(key.text, location(key))
+  }
+}
+
+// 输入控件、FormItem 和 Tree 没有资源槽。
 const resourceSlots = new Map<string, string[]>([
   ["Icon", ["source"]], ["Image", ["source", "fallback"]], ["Button", ["icon"]],
   ["Input", []], ["InputNumber", []], ["Switch", []], ["FormItem", []], ["Tree", []],
   ["RadioGroup", []], ["CheckboxGroup", []],
 ])
 
-async function displayUses(project: Project, components: readonly ComponentSite[], values: Values) {
+async function displayUses(project: Project, components: readonly ComponentSite[], values: Values, references: References) {
   const uses: Use[] = []
+  const optionRefs = new Set<ts.Identifier>()
   for (const component of components) {
     const { name, origin } = component
     const slots = origin.kind === "sdk" && resourceSlots.get(name)
@@ -146,7 +167,8 @@ async function displayUses(project: Project, components: readonly ComponentSite[
     if (name === "Tree" && !component.attributes.some(a => a.kind === "property" && a.name === label)) {
       throw new ApiError(component.tagSpan, "Tree 须为整棵树声明 accessibilityLabel")
     }
-    let missingGroupLabel = name === "RadioGroup" || name === "CheckboxGroup"
+    const group = name === "RadioGroup" || name === "CheckboxGroup"
+    let missingGroupLabel = group
     for (const attr of component.attributes) {
       if (attr.kind === "spread" && attr.dynamic) {
         // 动态展开的必需属性由本端声明约束，编写时不能断定名称缺失。
@@ -163,17 +185,33 @@ async function displayUses(project: Project, components: readonly ComponentSite[
         if (field.overriddenBy || field.uncertain) continue
         if (field.name === label) missingGroupLabel = false
         if (field.name === label || name === "Button" && field.name === "children") checkLiteralLabel(value)
+        if (group && field.name === "options") {
+          if (ts.isShorthandPropertyAssignment(value)) value = value.name
+          if (ts.isExpression(value)) {
+            const input = unwrap(value)
+            if (ts.isIdentifier(input)) optionRefs.add(input)
+            else checkOptions(input)
+          }
+        }
         if (name === "Image" && ["width", "height", "aspectRatio"].includes(field.name)) await checkSize(project, value)
       }
     }
     if (missingGroupLabel) throw new ApiError(component.tagSpan, name + " 须声明 accessibilityLabel")
   }
+  // 同一数组可供多组共用。只有全部引用都是已证生效的 options，才沿本地 const 取原数组。
+  if (optionRefs.size) for (const [symbol, refs] of references) {
+    if (!refs.every(ref => ts.isIdentifier(ref) && optionRefs.has(ref))) continue
+    const decl = await symbol.valueDeclaration?.resolve()
+    if (decl && ts.isVariableDeclaration(decl) && decl.initializer && ts.isVariableDeclarationList(decl.parent) &&
+      decl.parent.flags & ts.NodeFlags.Const && ts.isVariableStatement(decl.parent.parent) &&
+      !decl.parent.parent.modifiers) checkOptions(unwrap(decl.initializer))
+  }
   return uses
 }
 
 export async function checkResources(project: Project, root: string, target: "web" | "app",
-  components: readonly ComponentSite[], values: Values, edits?: CatalogEdits) {
-  const sites = await displayUses(project, components, values)
+  components: readonly ComponentSite[], values: Values, references: References, edits?: CatalogEdits) {
+  const sites = await displayUses(project, components, values, references)
   if (!sites.length) return
   const source = await project.program.getSourceFile(resolve(root, index))
   check(source, sites[0]!.node, "资源须来自本应用的派生声明")

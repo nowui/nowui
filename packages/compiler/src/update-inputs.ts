@@ -2,7 +2,7 @@ import * as ts from "typescript/ast"
 import type { ConsumerInstallation } from "./consumer.js"
 import type { ConsumerCall, ConsumerFacts, SourceSpan } from "./facts.js"
 import { location } from "./api/source.js"
-import { wrapped } from "./symbols.js"
+import { properties, unwrap } from "./literals.js"
 
 type Assignment = NonNullable<ConsumerCall["assignments"]>[number]
 type Local = { value: ts.Expression, remaining: number }
@@ -30,11 +30,6 @@ function batches({ projection }: ConsumerInstallation) {
       selected.set(map.operationId, { name, min, max, paths })
   }
   return selected
-}
-
-function unwrap(node: ts.Expression) {
-  while (wrapped(node)) node = node.expression
-  return node
 }
 
 // const 只固定变量本身。从已选调用反向收齐结构中的使用，所有使用均可归属才进入初始化式。
@@ -68,29 +63,6 @@ function fixed(roots: Iterable<ts.Expression>, uses: Map<ts.Node, Local>) {
     for (const local of chain) local.value = node
     return node
   }
-}
-
-// 从后往前只取生效的具名属性。遇未知展开或动态键时，较早的属性可能已被覆盖。
-function properties(expr: ts.Expression, resolve: ReturnType<typeof fixed>, names: ReadonlySet<string>) {
-  const result = new Map<string, { name: ts.Node, value: ts.Expression }>()
-  const seen = new Set<ts.ObjectLiteralExpression>()
-  const stack: (ts.Expression | ts.ObjectLiteralElementLike)[] = [expr]
-  while (stack.length && result.size < names.size) {
-    const p = stack.pop()!
-    if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) {
-      if (!(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) break
-      if (names.has(p.name.text) && !result.has(p.name.text))
-        result.set(p.name.text, { name: p.name, value: ts.isPropertyAssignment(p) ? p.initializer : p.name })
-    } else {
-      if (!ts.isSpreadAssignment(p) && !ts.isExpression(p)) break
-      const source = resolve(ts.isSpreadAssignment(p) ? p.expression : p)
-      if (!ts.isObjectLiteralExpression(source)) break
-      if (seen.has(source)) continue
-      seen.add(source)
-      for (const prop of source.properties) stack.push(prop)
-    }
-  }
-  return result
 }
 
 function assignments(input: ts.Expression, batch: Batch, resolve: ReturnType<typeof fixed>) {

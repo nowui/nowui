@@ -11,6 +11,7 @@ import { componentSites } from "../dist/components.js"
 import { checkEvaluation } from "../dist/evaluation.js"
 import { checkIndexLists } from "../dist/index-lists.js"
 import { checkClientCalls } from "../dist/pages.js"
+import { checkResources } from "../dist/resources.js"
 import { checkEvents } from "../dist/state.js"
 import { checkLists } from "../dist/lists.js"
 import { lowerIndexList } from "../dist/lower-index-list.js"
@@ -663,6 +664,38 @@ test("Wrap 只拒绝本端直接放入的 Expanded，别名和同名组件按实
   const invalid = source + "const bad = <Flow><Flex /></Flow>"
   await assert.rejects(inspect(invalid), ({ diagnostic }) =>
     diagnostic.span.start === invalid.lastIndexOf("Flex") && diagnostic.message.includes("Expanded"))
+})
+
+test("选择组按生效选项核名称和键，同文异键可共用，重复键回指两处原值", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const types = "export declare function RadioGroup(p: unknown): unknown"
+  const source = `
+    import { RadioGroup as Pick } from "./source.js"
+    const options = [{key:"a", label:"X"}, {...{key:"a", label:" "}, key:"b", label:"X"}]
+    const first = <Pick options={options} accessibilityLabel="A" />
+    const next = <Pick {...{options:[{key:"a",label:" "}]}} options={options} accessibilityLabel="B" />
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  async function inspect(text) {
+    const layer = createFileSystemLayer([[entry, text], [sdk, types]])
+    const { snapshot, id } = await createProject(api, config, entry, layer)
+    await using current = snapshot
+    const project = current.getProject(id)
+    const file = await project.program.getSourceFile(entry)
+    paths.set(file, "view.tsx")
+    const { escaped, references } = await checkClientCalls(project, sdk, [file])
+    const { components, values } = await componentSites(project, sdk, [file], escaped)
+    await checkResources(project, root, "web", components, values, references)
+  }
+  await inspect(source)
+  const blank = source.replace('"X"', '"　" as const')
+  await assert.rejects(inspect(blank), ({ diagnostic }) => diagnostic.span.start === blank.indexOf('"　"'))
+  const duplicate = source.replace('"b"', '"\\u0061"')
+  await assert.rejects(inspect(duplicate), ({ diagnostic }) =>
+    diagnostic.span.start === duplicate.indexOf('"\\u0061"') &&
+    diagnostic.related[0].span.start === duplicate.indexOf('"a"'))
+  await inspect(duplicate.replace("const first", 'options[1].key = "b"; const first'))
 })
 
 test("弹窗按本端真实绑定分别保留确认和取消的事件来源，只拦同一决定的重复入口", async () => {
