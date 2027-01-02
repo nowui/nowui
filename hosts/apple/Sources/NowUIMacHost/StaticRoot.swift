@@ -13,6 +13,14 @@ private final class StaticLabel: NSTextField {
 final class StaticRoot: NSStackView {
     private var lifetime: ControlLifetime?
 
+    override func viewWillMove(toWindow other: NSWindow?) {
+        if window != nil && window !== other {
+            isHidden = true
+            for case let label as StaticLabel in arrangedSubviews { label.stringValue = "" }
+        }
+        super.viewWillMove(toWindow: other)
+    }
+
     static func read(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation,
                      _ current: @MainActor () -> TextInstallation?,
                      _ lifetime: ControlLifetime) throws -> StaticRoot {

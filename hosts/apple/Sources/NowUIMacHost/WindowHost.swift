@@ -14,6 +14,15 @@ private final class Editor: NSTextView {
 /// 受信宿主在主线程管理窗口。首次挂载为空白编辑器。
 @MainActor
 public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
+    /// 仅标识受信宿主在本窗的当次绑定。撤销时使用原件，不能从安装信息推断任职。
+    @MainActor final class Access {
+        fileprivate weak var host: WindowHost?
+        fileprivate init(_ host: WindowHost) { self.host = host }
+    }
+
+    private(set) var access: Access?
+    private var withdrawing = false
+
     @MainActor public final class Decision {
         private(set) lazy var alert = NSAlert()
         fileprivate var presented = false
@@ -27,9 +36,10 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         input?.form?.updating == true || (input?.editor ?? editor)?.hasMarkedText() == true
     }
     let menu = NSMenu()
+    private weak var editorItem: NSMenuItem?
     let channel: Channel
     private var lifetime: ControlLifetime?
-    private let installation: @MainActor () -> TextInstallation?
+    private let readInstallation: @MainActor () -> TextInstallation?
     private var mounting = false
     private var controlMount: UInt64 = 0
     private let imageReaders = NSHashTable<ImageReader>.weakObjects()
@@ -55,7 +65,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     public init(windowID: UInt64, generation: UInt64, frame: NSRect,
                 slots: UInt32, bytes: UInt32,
                 installation: @escaping @MainActor () -> TextInstallation? = { nil }) throws {
-        self.installation = installation
+        self.readInstallation = installation
         let target = NowuiTarget(window: windowID, generation: generation)
         channel = try Channel(target: target, slots: slots, bytes: bytes)
         let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable],
@@ -65,6 +75,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         window.isExcludedFromWindowsMenu = true
         controller = NSWindowController(window: window)
         super.init()
+        access = Access(self)
         let view = Editor(frame: NSRect(origin: .zero, size: frame.size))
         lifetime = ControlLifetime(channel)
         view.lifetime = lifetime
@@ -78,8 +89,71 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     private func installEditorMenu() {
-        guard menu.numberOfItems == 0 else { return }
-        menu.addItem(withTitle: "全选", action: #selector(selectEditor), keyEquivalent: "").target = self
+        removeEditorMenu()
+        guard access != nil else { return }
+        let item = NSMenuItem(title: "全选", action: #selector(selectEditor), keyEquivalent: "")
+        item.target = self
+        editorItem = item
+        menu.addItem(item)
+    }
+
+    private func removeEditorMenu() {
+        let item = editorItem
+        editorItem = nil
+        item?.isEnabled = false
+        item?.target = nil
+        item?.action = nil
+        item?.keyEquivalent = ""
+        menu.removeAllItems()
+    }
+
+    private func installation() -> TextInstallation? {
+        guard let original = access else { return nil }
+        let value = readInstallation()
+        return access === original ? value : nil
+    }
+
+    /// 同窗换任职只传该窗。共同退出时由受信宿主给出全部受影响的原件。
+    static func revoke(_ originals: [Access]) {
+        var affected: [WindowHost] = []
+        for original in originals {
+            guard let host = original.host, host.access === original else { continue }
+            host.access = nil
+            host.withdrawing = true
+            affected.append(host)
+        }
+        // AppKit 撤焦和隐藏都可能重入其他窗口。先失效整批，再撤下各窗。
+        for host in affected { host.withdrawAccess() }
+        for host in affected { host.withdrawing = false }
+    }
+
+    /// 只在外部已重新核准后调用。新展示须重新挂载，不恢复原控件和等待。
+    @discardableResult
+    func renewAccess() throws -> Access {
+        guard access == nil, !withdrawing, !closed, !mounting, !dirty, controller.window != nil
+        else { throw TextFailure.unavailable }
+        let next = Access(self)
+        access = next
+        return next
+    }
+
+    private func withdrawAccess() {
+        guard !closed, let window = controller.window else { return }
+        let root = window.contentView
+        root?.isHidden = true
+        (root as? RouteResultRoot)?.stop()
+        (root as? InputRoot)?.stop()
+        input = nil
+        endState()
+        for reader in imageReaders.allObjects { reader.cancel() }
+        cancelDecision()
+        removeEditorMenu()
+        window.makeFirstResponder(nil)
+        editor?.delegate = nil
+        editor?.breakUndoCoalescing()
+        editor?.string = ""
+        editor = nil
+        window.contentView = nil
     }
 
     /// 仅在初次安装前由受信宿主选定。失败或结束后不得把同窗再用作另一轮启动。
@@ -193,6 +267,11 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
             return try InputRoot.formEditor(index, page, lifetime, authorized: authorized, edited: edited)
         }
         input = root
+        root.onStop = { [weak self, weak root] in
+            guard let self, let root, input === root else { return }
+            input = nil
+            removeEditorMenu()
+        }
         return { [weak root] in root?.stop() }
     }
 
@@ -325,14 +404,14 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private func mountStatic<Root: NSView>(
         _ make: (TextInstallation, @MainActor () -> TextInstallation?, ControlLifetime) throws -> Root
     ) throws -> Root {
-        guard launchProbe == nil, !mounting, !closed, !dirty, state == nil, let lifetime,
+        guard let originalAccess = access, launchProbe == nil, !mounting, !closed, !dirty, state == nil, let lifetime,
               let window = controller.window, !composing else { throw TextFailure.unavailable }
         mounting = true
         defer { mounting = false }
         let original = window.contentView
         func current(_ expected: NSView?) -> TextInstallation? {
             let record = installation()
-            guard !closed, !dirty, controller.window === window, window.contentView === expected,
+            guard access === originalAccess, !closed, !dirty, controller.window === window, window.contentView === expected,
                   !composing else { return nil }
             return record
         }
@@ -340,7 +419,6 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let root = try make(approved, { current(original) }, lifetime)
         guard current(original) == approved else { throw TextFailure.unavailable }
         // 换根和切换可见性都可能同步触发宿主回调。先隐藏，复核通过才展示。
-        let items = menu.items
         func ready() -> Bool {
             current(root) == approved && (root as? ImageRoot)?.ready != false
                 && (root as? ListRoot)?.active != false
@@ -368,14 +446,15 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
             if !closed, window.contentView === root {
                 // 安装资格已经不明，不能重新展示此前安装的页面。
                 window.contentView = original === editor ? original : nil
-                if !closed, let editor, window.contentView === editor { menu.items = items }
+                if !closed, let editor, window.contentView === editor { installEditorMenu() }
+                else { removeEditorMenu() }
             }
             return .unavailable
         }
         root.isHidden = true
         window.contentView = root
         if root is InputRoot { installEditorMenu() }
-        else { menu.removeAllItems() }
+        else { removeEditorMenu() }
         guard ready() else { throw withdraw() }
         root.isHidden = false
         guard ready(), !root.isHidden else { throw withdraw() }
@@ -386,6 +465,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
             try (root as? SwitchRoot)?.start()
             try (root as? ChoiceRoot)?.start()
         } catch { _ = withdraw(); throw error }
+        guard access === originalAccess, !closed, window.contentView === root else { throw withdraw() }
         editor?.delegate = nil
         editor = nil
         return root
@@ -395,7 +475,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     public func mountState(manifest: [UInt8], page: [UInt8], display: UInt64, gap: CGFloat,
                            environment: @escaping @MainActor () -> UInt64?,
                            report: @escaping @MainActor (Error) -> Void) throws {
-        guard !mounting, !closed, !dirty, state == nil, let lifetime, let window = controller.window,
+        guard access != nil, !mounting, !closed, !dirty, state == nil, let lifetime, let window = controller.window,
               !composing else { throw TextFailure.unavailable }
         mounting = true
         defer {
@@ -434,7 +514,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         }
         editor?.delegate = nil
         editor = nil
-        menu.removeAllItems()
+        removeEditorMenu()
     }
 
     /// 同一展示期内变更宽度、字体或测量环境时，以新挂载恢复已确认值。
@@ -465,7 +545,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     // 隐藏父窗的 attachedSheet 可能为空，仍须核对本窗已呈现的提示。
     private var editorWindow: NSWindow? {
-        guard !mounting, !closed, decision?.presented != true, let window = controller.window,
+        guard access != nil, !mounting, !closed, decision?.presented != true, let window = controller.window,
               window.attachedSheet == nil else { return nil }
         if let input { return input.current() && input.window === window ? window : nil }
         guard editor?.window === window else { return nil }
@@ -485,7 +565,8 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     @objc private func selectEditor(_ item: NSMenuItem) {
-        guard item.menu === menu, let window = editorWindow, let editor = input?.editor ?? editor,
+        guard item === editorItem, item.menu === menu, let window = editorWindow,
+              item === editorItem, item.menu === menu, let editor = input?.editor ?? editor,
               window.firstResponder === editor, !composing else { return }
         editor.selectAll(item)
     }
@@ -560,6 +641,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     public func windowWillClose(_ notification: Notification) {
         guard !closed, let window = controller.window, notification.object as? NSWindow === window else { return }
         closed = true
+        access = nil
         (window.contentView as? RouteResultRoot)?.stop()
         input?.stop()
         (window.contentView as? PickerRoot)?.stop()
@@ -571,7 +653,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         cancelDecision()
         endState()
         channel.stop()
-        menu.removeAllItems()
+        removeEditorMenu()
         window.makeFirstResponder(nil)
         editor?.breakUndoCoalescing()
         editor?.delegate = nil

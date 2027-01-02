@@ -13,6 +13,7 @@ extension NowuiLabel {
 
 /// 普通输入即时回显。表单由原控件编辑草稿，保留原正文。
 final class InputRoot: NSStackView, NSTextFieldDelegate {
+    var onStop: (@MainActor () -> Void)?
     let field = NSTextField(string: "")
     let echo = NSTextField(labelWithString: "")
     private(set) var form: FormEditor?
@@ -128,6 +129,9 @@ final class InputRoot: NSStackView, NSTextFieldDelegate {
         guard authorized != nil else { return }
         authorized = nil
         edited = nil
+        let stopped = onStop
+        onStop = nil
+        stopped?()
         stopObserving()
         field.delegate = nil
         // 隐藏或结束编辑都可能同步通知文字存储。先撤销原框的历史。
