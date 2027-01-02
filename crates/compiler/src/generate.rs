@@ -65,7 +65,7 @@ fn compiler_dist() -> Result<std::path::PathBuf, Failure> {
 
 fn tool_file(dist: &Path, file: &str) -> Result<Vec<u8>, Failure> {
     super::read_file(dist.join(file).as_os_str())
-        .map_err(|_| Failure::tool("编译工具缺少同版数值模块"))
+        .map_err(|_| Failure::tool("编译工具缺少同版 Core 模块"))
 }
 
 pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
@@ -90,6 +90,17 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
             let plan = client::compile(input.source.as_bytes())?;
             let palette = input.palette.as_bytes();
             let project = if t == static_page::Target::Browser
+                && matches!(plan.plan(), Plan::WebDocument { document, .. } if document.body.picker_input.is_some())
+            {
+                let dist = compiler_dist()?;
+                static_page::generate_picker(
+                    &plan,
+                    palette,
+                    &tool_file(&dist, "core.json")?,
+                    tool_file(&dist, "time/time.js")?,
+                    tool_file(&dist, "time/parse.js")?,
+                )?
+            } else if t == static_page::Target::Browser
                 && matches!(plan.plan(), Plan::WebDocument { document, .. } if document.body.number_input.is_some())
             {
                 let dist = compiler_dist()?;
