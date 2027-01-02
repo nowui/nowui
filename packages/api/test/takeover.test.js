@@ -432,6 +432,63 @@ test("装配按选用顺序绑定三根，按永久身份核批准和来源", ()
 const passwordOnly = { context, source: { moduleId: id(3), modelId: id(4), accountFieldId: id(5) }, roots: [roots[0]] }
 const smsOnly = { context, source: { moduleId: id(3), modelId: id(4), phoneFieldId: id(6) }, roots: roots.slice(1) }
 
+function namesFor(selected, entries = selected.roots.map((root, index) => ({ ...root, name: "action" + index }))) {
+  return Object.freeze({ selection: selected, generation: "one", roots: Object.freeze(entries.map(Object.freeze)) })
+}
+
+test("只交获准原名与同一请求入口，次序按身份和意图核对", async () => {
+  for (const selected of [passwordOnly, smsOnly, selection]) {
+    const names = namesFor(selected)
+    const approved = structuredClone(selected)
+    approved.roots.reverse()
+    const seen = []
+    const s = setup({ authorize(ticket) { seen.push(ticket.operationId); throw Error() } },
+      { approved, approvedExports: names, current: () => names }, selected)
+    const result = s.calls.client()
+    const { api, declaration } = result
+    assert.equal(s.calls.client(), result)
+    assert.ok(Object.isFrozen(api))
+    assert.deepEqual(Object.keys(api).sort(), [...names.roots.map(r => r.name), "isApiError", "request"].sort())
+    for (const { name, operationId } of names.roots) {
+      assert.ok(declaration.includes('as ' + name + ' }'))
+      assert.ok(!declaration.includes(operationId))
+      assert.deepEqual(Reflect.ownKeys(api[name]), [])
+      await assert.rejects(api.request(api[name], {}), error =>
+        error.code === "FORBIDDEN" && api.isApiError(api[name], error) &&
+        names.roots.every(r => r.name === name || !api.isApiError(api[r.name], error)))
+      assert.equal(seen.at(-1), operationId)
+    }
+    assert.equal(s.sent.length + s.attempts.length + s.checked.length, 0)
+  }
+})
+
+test("历史核准、缺根、错意图、重名和交付前换代均不交出认证入口", async () => {
+  assert.throws(() => setup().calls.client())
+  const names = namesFor(selection)
+  const [a, b, c] = names.roots
+  const bind = (approvedExports, current = () => approvedExports) => setup({}, { approvedExports, current })
+  assert.throws(() => bind(names, () => true))
+  assert.throws(() => bind(namesFor(structuredClone(selection))))
+  assert.throws(() => bind(Object.freeze({ ...names, generation: "old" })))
+  for (const rows of [[a, b], [a, b, c, c], [a, b, { ...c, operationId: b.operationId }],
+    [a, b, { ...c, intent: a.intent }], [a, b, { ...c, name: a.name }], [a, b, roots[2]],
+    ...["request", "default", "then", "prototype", "a.b"].map(name => [a, b, { ...c, name }])]) {
+    assert.throws(() => bind(namesFor(selection, rows)))
+  }
+  const swapped = namesFor(selection, [{ ...a, name: b.name }, { ...b, name: a.name }, c])
+  assert.throws(() => bind(swapped, () => names))
+  let actual = names
+  const before = bind(names, () => actual)
+  const after = bind(names, () => actual)
+  const { api } = after.calls.client()
+  actual = swapped
+  assert.throws(() => before.calls.client())
+  await assert.rejects(api.request(api[a.name], {}), { code: "FORBIDDEN" })
+  actual = names
+  assert.throws(() => after.calls.client())
+  assert.equal(after.attempts.length, 0)
+})
+
 test("单选仅绑定本次方式，未选根不能提交或核对，撤销后原安装不复活", async () => {
   for (const selected of [passwordOnly, smsOnly]) {
     const approved = structuredClone(selected)

@@ -2,6 +2,7 @@
 import { lstat, mkdtemp, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { isDeepStrictEqual } from "node:util"
 import { dirname, join, resolve } from "node:path"
+import { clientDeclarations } from "./client-declarations.js"
 import type { CalendarKind } from "./calendar.js"
 import { calendarNames, candidate, isCalendarKind, receiptCandidate } from "./candidate.js"
 import type { Field, Input, Output } from "./client.js"
@@ -115,13 +116,6 @@ function errorType({ kind, input, errors }: Candidate["operations"][number]) {
 }
 
 function declarations({ operations }: Candidate) {
-  const contracts = operations.map(op => `  ${op.name}: {
-    input: ${inputType(op.input)}
-    output: ${outputType(op.output)}
-    error: ${errorType(op)}
-  }`)
-  const members = operations.map(({ name }, index) =>
-    `declare const op${index}: Operation<"${name}">\nexport { op${index} as ${name} }`)
   const hasCommand = operations.some(op => op.kind === "command")
   const nested = operations.some(op => op.input.kind === "batchCreate")
     ? " | ExtraInChild<I[keyof I], T[keyof T]>" : ""
@@ -136,21 +130,9 @@ ${nested ? `type ExtraInChild<I, T> = I extends readonly (infer R)[] ? T extends
 type KnownColumns<I, T> = ExtraColumns<I, T>${nested} | ExtraInBranch<I[keyof I], T[keyof T]> extends never ? unknown : never
 ` : ""
   const check = hasCommand ? " & KnownColumns<I, InputOf<NoInfer<O>>>" : ""
-  return `${changes}declare const identity: unique symbol
-type Contracts = {
-${contracts.join("\n")}
-}
-type Operation<K extends keyof Contracts = keyof Contracts> = { readonly [identity]: K }
-export type InputOf<O extends Operation> = Contracts[O[typeof identity]]["input"]
-export type OutputOf<O extends Operation> = Contracts[O[typeof identity]]["output"]
-export type ErrorOf<O extends Operation> = Contracts[O[typeof identity]]["error"]
-export declare function isApiError<O extends Operation>(operation: O, error: unknown): error is ErrorOf<O>
-export declare function request<O extends Operation, const I extends InputOf<NoInfer<O>>>(
-  operation: O, input: I & Record<Exclude<keyof I, keyof InputOf<NoInfer<O>>>, never>${check}
-): Promise<OutputOf<O>>
-
-${members.join("\n")}
-`
+  return changes + clientDeclarations(operations.map(op => ({
+    name: op.name, input: inputType(op.input), output: outputType(op.output), error: errorType(op)
+  })), check)
 }
 
 // 同一个包可以包含两种操作。查询只绑定返回值解码，命令只绑定输入编码。

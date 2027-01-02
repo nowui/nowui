@@ -1,4 +1,5 @@
 import type { Authorize, Context } from "./authorization.js"
+import { operationName } from "./client-declarations.js"
 import { sessions, type SessionHost } from "./authentication-session.js"
 import { data, key, plain } from "./wire.js"
 
@@ -14,12 +15,19 @@ export type Selection = Readonly<{
   )>
   roots: readonly Root[]
 }>
+// 受信宿主在本次选用和安装代次内，根据已核准的 root.export() 绑定原名，声明位置由宿主核实。
+type ApprovedExports = Readonly<{
+  selection: Selection, generation: string
+  roots: readonly Readonly<Root & { name: string }>[]
+}>
 export type Installation = SessionHost & Readonly<{
   approved: Selection
+  approvedExports?: ApprovedExports
   domain: string, environment: string, assembly: string, approvalRevision: string
   generation: string, signal: AbortSignal
-  // 同时核实安装文件、批准修订、来源及绑定的会话能力。撤销须中止本代信号。
-  current: (generation: string, approved: Selection, capabilities: SessionHost) => boolean
+  // 同时核实安装、批准和会话能力。具名交付须从受信侧取回当次核准的原件引用，
+  // 仅核准原根时返回 true。撤销须中止本代信号。
+  current: (generation: string, approved: Selection, capabilities: SessionHost) => boolean | ApprovedExports
 }>
 
 function invalid(): never {
@@ -52,6 +60,26 @@ function same(actual: object, expected: object) {
     fields.every(([name, value]) => data(actual, name, "selection") === value)
 }
 
+function exportRoots(source: ApprovedExports, selected: Selection, generation: string, roots: readonly Root[]) {
+  if (!Object.isFrozen(source) || data(source, "selection", "exports") !== selected ||
+      data(source, "generation", "exports") !== generation) invalid()
+  const entries = data(source, "roots", "exports")
+  if (!Array.isArray(entries) || !Object.isFrozen(entries) || entries.length !== roots.length) invalid()
+  const remaining = new Map(roots.map(root => [root.operationId, root]))
+  const names = new Set<string>()
+  return roots.map((_, index) => {
+    const entry = data(entries, String(index), "exports")
+    plain(entry, "exports")
+    const root = remaining.get(key(data(entry, "operationId", "exports"), "operationId"))
+    if (!Object.isFrozen(entry) || !root || data(entry, "intent", "exports") !== root.intent) invalid()
+    remaining.delete(root.operationId)
+    const name = operationName(data(entry, "name", "exports"))
+    if (names.has(name)) invalid()
+    names.add(name)
+    return { ...root, name }
+  })
+}
+
 export function installation(selected: Selection, host: Installation) {
   const { generation, signal, domain, environment, assembly, approvalRevision, session, renew, logout, current } = host
   const { currentSession, successor } = host
@@ -65,7 +93,8 @@ export function installation(selected: Selection, host: Installation) {
       !(signal instanceof AbortSignal) || [...Object.values(capabilities), current].some(fn => typeof fn !== "function") ||
       [generation, domain, environment, assembly, approvalRevision].some(value => typeof value !== "string" || !/[^\p{White_Space}]/u.test(value))) invalid()
 
-  const approval = host.approved
+  const { approved: approval, approvedExports } = host
+  const named = approvedExports === undefined ? undefined : exportRoots(approvedExports, selected, generation, roots)
 
   // 原批准由宿主提供。撤销、换代或原地改写都只允许重新装配。
   function matches(actual: Selection) {
@@ -82,12 +111,12 @@ export function installation(selected: Selection, host: Installation) {
       host.domain === domain && host.environment === environment && host.assembly === assembly &&
       host.approvalRevision === approvalRevision && host.session === session && host.renew === renew &&
       host.currentSession === currentSession && host.successor === successor &&
-      host.logout === logout && host.approved === approval && host.current === current &&
+      host.logout === logout && host.approved === approval && host.approvedExports === approvedExports && host.current === current &&
       matches(selected) && matches(approval)
   }
   function live() {
     try {
-      valid = unchanged() && host.current(generation, approval, capabilities) === true && unchanged()
+      valid = unchanged() && host.current(generation, approval, capabilities) === (approvedExports ?? true) && unchanged()
     } catch {
       valid = false
     }
@@ -104,5 +133,5 @@ export function installation(selected: Selection, host: Installation) {
     }
   }
   const sessionCalls = sessions(capabilities, live, lifetime, () => stopped.abort())
-  return { roots, live, authorize, domain, environment, assembly, approvalRevision, generation, sessionCalls }
+  return { roots, named, live, authorize, domain, environment, assembly, approvalRevision, generation, sessionCalls }
 }
