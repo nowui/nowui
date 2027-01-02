@@ -7,6 +7,7 @@ export const queryErrors = {
 // 只认编码器自己的校验失败，不能从外部异常的消息或属性提取路径。
 const validationPaths = new WeakMap<object, string>()
 
+/** @internal */
 export function validationPath(error: unknown) {
   return error !== null && typeof error === "object" ? validationPaths.get(error) : undefined
 }
