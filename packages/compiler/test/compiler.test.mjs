@@ -1091,19 +1091,23 @@ test("等候请求要检查每个调用处，保留返回、延后等待和仅�
     function ignored() { relay(load) }
     function direct() { void request() }
     function nested() { const again = () => load(); again() }
+    async function array() { await [load()] }
+    function ignoredAll() { Promise.all([load()]) }
+    async function joined() { await Promise.all([load()]); const tasks = await [load()]; await Promise.all(tasks) }
+    function local(Promise: PromiseConstructor) { Promise.all([load()]) }
   `
   await using api = new API({ cwd: root, runExternalCode: false })
   const { snapshot, id } = await createProject(api, config, entry, createFileSystemLayer([[entry, source]]))
   const project = snapshot.getProject(id)
   const file = await project.program.getSourceFile(entry)
   paths.set(file, "main.ts")
-  const { iterations, callbacks } = await checkClientCalls(project, "", [file])
-  const [, load, , , kept, twice, ignored, direct, nested] = file.statements
+  const { iterations, callbacks, aggregates } = await checkClientCalls(project, "", [file])
+  const [, load, , , kept, twice, ignored, direct, nested, array, ignoredAll, joined, local] = file.statements
   const first = load.body.statements[0].expression.expression
   const second = direct.body.statements[0].expression.expression
   const calls = new Map([first, second].map(call => [call, location(call)]))
   const inspect = fn => checkEvaluation(project, new Set(), iterations, callbacks, calls,
-    { setup: [], row: [], render: [], lifecycle: [], event: [fn] })
+    { setup: [], row: [], render: [], lifecycle: [], event: [fn], aggregates })
   const valid = await inspect(kept)
   assert.equal(valid.unhandled, undefined)
   assert.equal(valid.requests[0].origins.length, 1)
@@ -1115,6 +1119,10 @@ test("等候请求要检查每个调用处，保留返回、延后等待和仅�
   assert.deepEqual([unhandled, ...unhandled.related.slice(1)].map(cut), ["run()", "relay(load)", "request()"])
   assert.equal(cut((await inspect(direct)).unhandled), "request()")
   assert.equal(cut((await inspect(nested)).unhandled), "again()")
+  assert.equal(cut((await inspect(array)).unhandled), "await [load()]")
+  assert.equal(cut((await inspect(ignoredAll)).unhandled), "Promise.all([load()])")
+  assert.equal((await inspect(joined)).unhandled, undefined)
+  assert.equal((await inspect(local)).unhandled, undefined)
 })
 
 test("同一函数逐项调用不同的实参，区分注册、改绑和实际调用", async () => {

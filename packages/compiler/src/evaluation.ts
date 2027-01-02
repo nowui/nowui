@@ -6,10 +6,13 @@ import { original, outer } from "./pages.js"
 import { memberName, ungroup, wrapped } from "./symbols.js"
 
 type Origin = RequestSite["origins"][number]
-type Roots = Record<Origin["kind"], Iterable<ts.Node>> | { consumer: Iterable<ts.Node> }
+type Roots = Record<Origin["kind"], Iterable<ts.Node>> & {
+  aggregates?: ReadonlySet<ts.CallExpression>
+} | { consumer: Iterable<ts.Node> }
 type Step = { call: ts.CallExpression, target: ts.Expression, row?: ts.Node }
 type Callbacks = ReadonlyMap<ts.Node, ts.ParameterDeclaration>
-type Edge = { call: ts.CallExpression, from?: Edge, argument?: ts.Expression, lost: ts.CallExpression | undefined }
+type Lost = ts.CallExpression | ts.AwaitExpression
+type Edge = { call: ts.CallExpression, from?: Edge, argument?: ts.Expression, lost: Lost | undefined }
 type Work = { node: ts.Node, from?: Edge, row?: ts.Node }
 
 // 定义函数和传递引用都不会运行函数体。只追实际调用、直接返回的 render 及其可定位的绑定。
@@ -41,22 +44,38 @@ function trace(edge?: Edge) {
   return via.reverse()
 }
 
+function unused(parent: ts.Node) {
+  return ts.isExpressionStatement(parent) || ts.isVoidExpression(parent)
+}
+
 // 先记下丢弃点，只有沿真实调用抵达已核请求才报错。同步函数只有直接返回原值才能传递这项依据。
-function discarded(block: ts.Node, call: ts.CallExpression, from?: Edge) {
-  const value = outer(call)
+function discarded(block: ts.Node, call: ts.CallExpression, from: Edge | undefined,
+  aggregates?: ReadonlySet<ts.CallExpression>): Lost | undefined {
+  let value = outer(call)
+  if (ts.isArrayLiteralExpression(value.parent)) {
+    const use = outer(value.parent).parent
+    // await 数组仍得到数组。若还要交给其他调用或保存，不能断言元素未被等待。
+    if (ts.isAwaitExpression(use) && unused(outer(use).parent)) return use
+    if (ts.isCallExpression(use) && aggregates?.has(use)) {
+      call = use
+      value = outer(call)
+    }
+  }
   const parent = value.parent
-  if (ts.isExpressionStatement(parent) || ts.isVoidExpression(parent)) return call
+  if (unused(parent)) return call
   if (!from?.lost) return
   const owner = block.parent
   if (ts.isReturnStatement(parent) || value === block && ts.isArrowFunction(owner) ||
     ts.isFunctionLikeDeclaration(owner) && owner.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) return from.lost
 }
 
-function missingWait(root: ts.Node, path: Edge[], request: ts.CallExpression, lost: ts.CallExpression) {
+function missingWait(root: ts.Node, path: Edge[], request: ts.CallExpression, lost: Lost) {
   const related = [new ApiError(location(root), "此处注册了动作").diagnostic]
   for (const step of path) if (step.call !== lost)
     related.push(new ApiError(location(step.call), "经此处触发调用").diagnostic)
   if (lost !== request) related.push(new ApiError(location(request), "此处发起请求").diagnostic)
+  if (ts.isAwaitExpression(lost)) return new ApiError(location(lost), "直接 await 数组不会等待其中的异步请求完成",
+    "请分别等待每次请求，或用 await Promise.all(...) 等待相互独立的操作。", related).diagnostic
   return new ApiError(location(lost), "动作丢弃了异步请求的返回结果",
     "请用 await 等待完成，或将 Promise 返回给上层动作。", related).diagnostic
 }
@@ -128,6 +147,7 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
   const handlers = new Map<ts.Node, SourceSpan[]>()
   const aliases = new Map<ts.Node, SourceSpan[]>()
   const track = sites.size > 0 && "event" in roots
+  const aggregates = track ? roots.aggregates : undefined
   let unhandled: ApiError["diagnostic"] | undefined
   if (track) for (const root of roots.event) handlers.set(root, [])
 
@@ -167,7 +187,8 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
       for (const step of calls(item.block)) {
         const owner = item.parameter.parent
         const target = ungroup(step.target)
-        const edge = { call: step.call, from: item.from, lost: track ? discarded(item.block, step.call, item.from) : undefined }
+        const edge = { call: step.call, from: item.from,
+          lost: track ? discarded(item.block, step.call, item.from, aggregates) : undefined }
         const loop = item.row ?? step.row
         if (callbacks.get(target) === item.parameter) {
           pending.push({ node: value, from: edge, ...(loop && { row: loop }) })
@@ -224,7 +245,7 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
         const call = step.call
         const loop = row ?? step.row
         const site = sites.get(call)
-        const edge = { call, ...(from && { from }), lost: triggered ? discarded(block, call, from) : undefined }
+        const edge = { call, ...(from && { from }), lost: triggered ? discarded(block, call, from, aggregates) : undefined }
         if (evaluating && navigations.has(call)) reject(call, from, "页面或组件求值时不能导航")
         if (site) {
           if (loop || kind === "row") reject(call, from, "不能按行分别发起请求", loop ?? root, true)

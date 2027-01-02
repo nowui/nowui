@@ -307,6 +307,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     }
     const checked = await checkEvaluation(project, calls, iterations, callbacks, requestCalls, {
       setup: owners.keys(), render: [...renders, ...functions.keys()], row: rows, event: events, lifecycle,
+      aggregates: bindings.aggregates,
     }, setters)
     requests = checked.requests
     if (sources?.consumer?.status === "checked") unhandled = checked.unhandled
