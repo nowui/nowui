@@ -1,4 +1,6 @@
 import { clientSites, type ClientBinding } from "./client.js"
+import { apiPageSites, type ApiPageBinding } from "./api-pages.js"
+import type { ApiGraph } from "./api.js"
 import { collectionReferences } from "./lists.js"
 import { requestTargets } from "./requests.js"
 import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
@@ -14,7 +16,7 @@ export interface SourceQuery {
   roots: readonly SourceRoot[]
 }
 
-export type Binding = ClientBinding
+export type Binding = ClientBinding | ApiPageBinding
   | { kind: "declaration" | "reference"; declaration: Declaration }
   | { kind: "missing-declaration"; target: string }
 
@@ -120,7 +122,7 @@ function arrange(entry: SymbolEntry, files: Map<string, Partition>) {
   entry.stamp = digest([entry.declaration, [...entry.ranges.values()].map(range => range.stamp)])
 }
 
-function buildIndex(graph: SourceGraph, facts: SourceFacts) {
+function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
   const revision = text(facts.revision)
   const byId = new Map<string, SymbolEntry>()
   const declarations = new Map<string, Binding[]>()
@@ -169,6 +171,23 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts) {
     }
   }
   for (const entry of byId.values()) arrange(entry, files)
+  // 局部覆盖仍可使用已解析的位置。缺记录、待核、数量不符或悬空目标均不关联。
+  function available(file: string) {
+    const part = files.get(file)
+    return !!part?.consistent && (part.scope.status === "checked" || part.scope.status === "incomplete")
+  }
+  function reference(span: SourceSpan) {
+    const refs = files.get(span.file)?.bindings.get(spanKey(span))
+    if (!refs) return
+    const ref = refs[0]
+    return refs.length === 1 && ref?.kind === "reference" ? ref.declaration : null
+  }
+  const pages = apiPageSites(facts, api, available, span => {
+    const matches = declarations.get(spanKey(span))
+    if (!matches) return
+    const site = matches[0]
+    return matches.length === 1 && site?.kind === "declaration" ? site.declaration : null
+  }, reference)
   // 同版只更正引用。保留本次编译的客户端依据，避免重新关联时读取调用方后来改过的对象。
   const source = facts.client && structuredClone({ client: facts.client, consumer: facts.consumer })
   // 赋值只提供终点，没有中间常量和展开的完整依赖。文件引用变化后保留调用，直到原绑定恢复。
@@ -191,21 +210,15 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts) {
       ? source.consumer : undefined
     const withheld = assignmentFiles.size && parts?.some(part => part.scope.status !== "checked")
       ? new Set(assignmentFiles.keys()) : changed
-    const sites = clientSites(source.client, revision,
-      file => {
-        // 引用未查全仍可使用当次已解析的位置。缺记录、待核、数量不符或悬空目标仍拒绝。
-        const part = files.get(file)
-        return !!part?.consistent && (part.scope.status === "checked" || part.scope.status === "incomplete")
-      },
+    const sites = clientSites(source.client, revision, available,
       span => {
         const site = declarations.get(spanKey(span))?.[0]
         return site?.kind === "declaration" ? site.declaration : undefined
       },
       id => byId.get(id)?.references ?? [],
       (span, target) => {
-        const refs = files.get(span.file)?.bindings.get(spanKey(span))
-        const ref = refs?.[0]
-        return refs?.length === 1 && ref?.kind === "reference" && (target === undefined || ref.declaration.id === target)
+        const ref = reference(span)
+        return !!ref && (target === undefined || ref.id === target)
       },
       triggers.matches, consumer, withheld)
     // 调用与触发点可能分属不同文件，联合查询依赖本次消费入口的完整覆盖。
@@ -215,14 +228,14 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts) {
   const client = linkClient()
   if (reads) collectionReferences.set(graph, reads)
   else collectionReferences.delete(graph)
-  return { revision, byId, declarations, files, pending, triggers, linkClient, client }
+  return { revision, byId, declarations, files, pending, triggers, linkClient, client, pages }
 }
 
 type Index = ReturnType<typeof buildIndex>
 
 /** 同一源码只接收原生产方明确替代一个文件的引用，不允许趁机改写声明。 */
 function correct(index: Index, facts: SourceFacts) {
-  if (facts.client || facts.consumer || facts.declarations.length || facts.coverage?.length !== 1) return false
+  if (facts.client || facts.consumer || facts.apiPages || facts.declarations.length || facts.coverage?.length !== 1) return false
   const change = copyCoverage(facts.coverage[0]!, index.revision)
   const file = change.file
   const old = index.files.get(file)
@@ -232,6 +245,7 @@ function correct(index: Index, facts: SourceFacts) {
   const { targets, published } = partition(file, facts.references, index.byId, index.triggers, change)
   // 先校验完整个输入。同步切换正反向关系，保留同一声明在其他文件的引用。
   index.files.set(file, published)
+  index.pages?.replace(file)
   if (change.status === "pending") index.pending.add(file)
   else index.pending.delete(file)
   for (const id of new Set([...old.targets, ...targets.keys()])) {
@@ -252,15 +266,15 @@ function correct(index: Index, facts: SourceFacts) {
 export class SourceGraph {
   #index: Index
 
-  constructor(facts: SourceFacts) {
-    this.#index = buildIndex(this, facts)
+  constructor(facts: SourceFacts, api?: ApiGraph) {
+    this.#index = buildIndex(this, facts, api)
   }
 
   /** 换版整体发布。同版更正仅替换指定文件的引用，旧任务不能覆盖新修订。 */
-  update(expectedRevision: string, facts: SourceFacts): boolean {
+  update(expectedRevision: string, facts: SourceFacts, api?: ApiGraph): boolean {
     if (this.#index.revision !== expectedRevision) return false
-    if (facts.revision === expectedRevision) return correct(this.#index, facts)
-    this.#index = buildIndex(this, facts)
+    if (facts.revision === expectedRevision) return !api && correct(this.#index, facts)
+    this.#index = buildIndex(this, facts, api)
     return true
   }
 
@@ -299,8 +313,11 @@ export class SourceGraph {
       const coverage = client.some(b => b.kind === "clientCall" || b.kind === "clientAssignment" ||
         b.kind === "clientRequest" || b.kind === "clientListUpdate")
         ? index.client?.coverage : undefined
-      const bindings = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? []), ...client]
-      const result = page(this, bindings, root.offset, [revision, "bindings", key, file?.report, coverage, bindings])
+      const base = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? []), ...client]
+      const site = index.pages?.at(key, base)
+      const bindings = site?.bindings ?? base
+      const result = page(site ?? this, bindings, root.offset,
+        [revision, "bindings", key, file?.report, coverage, site?.version ?? bindings])
       if (!result) return stale
       if (file?.scope.status === "pending") return { kind: "gap", reason: "coverage-pending" }
       if (!bindings.length) return { kind: "gap", reason: "span-not-found" }
