@@ -1,6 +1,6 @@
 #if os(macOS)
 import AppKit
-import CNowUI
+import NowUITexts
 
 private final class SwitchField: NSSwitch {
     var lifetime: ControlLifetime?
@@ -19,10 +19,7 @@ private final class SwitchAction: NSObject {
 
 final class SwitchRoot: NSView {
     let control: NSSwitch
-    private let channel: Channel
-    private var handle: OpaquePointer?
-    private var last: NowuiSwitchFrame
-    private var name: String
+    private let binding: SwitchBinding
     private var action: SwitchAction?
     private var applying = false
     private var authorized: (@MainActor () -> Bool)?
@@ -31,31 +28,16 @@ final class SwitchRoot: NSView {
     init(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation, _ lifetime: ControlLifetime,
          display: UInt64, mount: UInt64, report: @escaping @MainActor (Error) -> Void,
          authorized: @escaping @MainActor () -> Bool) throws {
-        var first = NowuiSwitchFrame()
-        first.installation = approved.record
-        first.target = lifetime.channel.target
-        first.display = display
-        first.mount = mount
-        let opened = try lifetime.channel.openSwitch(manifest, page, frame: &first)
-        let start = Int(first.label.offset)
-        let end = start + Int(first.label.length)
-        guard end <= page.count, let text = String(bytes: page[start..<end], encoding: .utf8) else {
-            nowui_switch_release(opened)
-            throw TextFailure.invalid
-        }
+        binding = try SwitchBinding(manifest, page, approved, lifetime.channel, display: display, mount: mount)
         let field = SwitchField()
         field.lifetime = lifetime
         field.isEnabled = false
         control = field
-        name = text
-        channel = lifetime.channel
-        handle = opened
-        last = first
         self.authorized = authorized
         self.report = report
         super.init(frame: .zero)
-        field.identifier = .init(String(first.input))
-        field.setAccessibilityLabel(text)
+        field.identifier = .init(String(binding.frame.input))
+        field.setAccessibilityLabel(binding.name)
         field.translatesAutoresizingMaskIntoConstraints = false
         addSubview(field)
         NSLayoutConstraint.activate([
@@ -65,10 +47,6 @@ final class SwitchRoot: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
-
-    isolated deinit {
-        if let handle { nowui_switch_release(handle) }
-    }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if window != nil && newWindow !== window { stop() }
@@ -81,12 +59,11 @@ final class SwitchRoot: NSView {
     }
 
     func stop() {
-        guard let original = handle else { return }
-        handle = nil
+        guard !binding.stopped else { return }
+        binding.stop()
         authorized = nil
         report = nil
         action = nil
-        nowui_switch_release(original)
         clear()
     }
 
@@ -98,24 +75,22 @@ final class SwitchRoot: NSView {
         control.state = .off
         control.identifier = nil
         control.setAccessibilityLabel(nil)
-        name = ""
     }
 
-    private func current() throws -> OpaquePointer {
+    private func checkMount() throws {
         guard let window, window.contentView === self, authorized?() == true,
               self.window === window, window.contentView === self, !isHidden,
               control.superview === self, control.window === window, !control.isHidden,
-              control.identifier?.rawValue == String(last.input),
-              control.accessibilityLabel()?.utf8.elementsEqual(name.utf8) == true,
-              let handle else { throw TextFailure.unavailable }
-        return handle
+              control.identifier?.rawValue == String(binding.frame.input),
+              control.accessibilityLabel()?.utf8.elementsEqual(binding.name.utf8) == true,
+              !binding.stopped else { throw TextFailure.unavailable }
     }
 
     func start() throws { try apply(nil) }
     func publish(_ checked: Bool) throws { try apply(checked) }
 
     fileprivate func changed(_ sender: NSSwitch, from source: SwitchAction) {
-        guard sender === control, !applying, handle != nil else { return }
+        guard sender === control, !applying, !binding.stopped else { return }
         do {
             let state = sender.state
             guard state == .off || state == .on else { throw TextFailure.invalid }
@@ -132,12 +107,12 @@ final class SwitchRoot: NSView {
         applying = true
         defer {
             // 控件属性更新期间可同步撤销挂载。后续属性写入也不能让它恢复可用。
-            if handle == nil { clear() }
+            if binding.stopped { clear() }
             applying = false
         }
         do {
-            var frame = last
-            let original = try current()
+            var frame = binding.frame
+            try checkMount()
             if let value {
                 if let source {
                     // sendAction 可直接投递给禁用控件，旧目标也可能被外部保留。
@@ -148,11 +123,11 @@ final class SwitchRoot: NSView {
                     }
                     guard control.isEnabled, control.target === source,
                           control.action == #selector(SwitchAction.changed(_:)),
-                          control.state == (value ? .on : .off), handle == original
+                          control.state == (value ? .on : .off), !binding.stopped
                     else { throw TextFailure.unavailable }
                     guard value != (frame.checked == 1) else { return }
                 }
-                try channel.proposeSwitch(original, frame: &frame, checked: value, user: source != nil)
+                frame = try binding.propose(value, user: source != nil)
             }
             guard frame.checked <= 1, frame.disabled <= 1 else { throw TextFailure.invalid }
             let next = SwitchAction(self)
@@ -166,12 +141,12 @@ final class SwitchRoot: NSView {
             control.target = next
             control.action = selector
             layoutSubtreeIfNeeded()
-            guard try current() == original, control.target === next, control.action == selector,
+            try checkMount()
+            guard control.target === next, control.action == selector,
                   control.state == state, control.isEnabled == enabled,
-                  !control.frame.isEmpty, bounds.contains(control.frame), handle == original
+                  !control.frame.isEmpty, bounds.contains(control.frame)
             else { throw TextFailure.unavailable }
-            try channel.confirmSwitch(original, frame: frame)
-            last = frame
+            try binding.confirm(frame)
             action = next
         } catch {
             if source == nil { stop() }

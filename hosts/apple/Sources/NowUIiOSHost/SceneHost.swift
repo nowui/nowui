@@ -1,6 +1,7 @@
 #if os(iOS)
 import UIKit
 import PhotosUI
+import CNowUI
 import NowUITexts
 
 public typealias TextInstallation = NowUITexts.TextInstallation
@@ -18,6 +19,9 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     private var busy = false
     private var content: UIScrollView?
     private weak var input: InputRoot?
+    private weak var switchRoot: SwitchRoot?
+    private var switchLifetime: ControlLifetime?
+    private var switchMount: UInt64 = 0
 
     public init?(window: UIWindow, root: UIViewController,
                  installation: @escaping @MainActor () -> TextInstallation?,
@@ -73,6 +77,44 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         }
     }
 
+    /// 第一次成功挂载时固定原窗身份。换展示或撤权时，立即调用本次的停止动作。
+    public func mountSwitch(manifest: [UInt8], page: [UInt8], windowID: UInt64,
+                            windowGeneration: UInt64, display: UInt64,
+                            report: @escaping @MainActor (Error) -> Void) throws
+        -> (publish: @MainActor (Bool) throws -> Void, stop: @MainActor () -> Void) {
+        var candidate: ControlLifetime?
+        defer { candidate?.channel.stop() }
+        let toggle: SwitchRoot = try mount { approved, _ in
+            guard display != 0, switchMount < .max else { throw TextFailure.unavailable }
+            let owner: ControlLifetime
+            if let switchLifetime {
+                let target = switchLifetime.channel.target
+                guard target.window == windowID, target.generation == windowGeneration
+                else { throw TextFailure.unavailable }
+                owner = switchLifetime
+            } else {
+                let target = NowuiTarget(window: windowID, generation: windowGeneration)
+                owner = ControlLifetime(try Channel(target: target, slots: 1, bytes: 1))
+                candidate = owner
+            }
+            switchMount += 1
+            let binding = try SwitchBinding(manifest, page, approved, owner.channel,
+                                            display: display, mount: switchMount)
+            return SwitchRoot.make(binding, owner, report)
+        }
+        if let owner = candidate {
+            switchLifetime = owner
+            candidate = nil
+        }
+        return ({ [weak self, weak toggle] checked in
+            guard let self, let toggle, switchRoot === toggle, !busy else { throw TextFailure.unavailable }
+            try toggle.publish(checked)
+        }, { [weak self, weak toggle] in
+            guard let self, let toggle, switchRoot === toggle else { return }
+            unmount()
+        })
+    }
+
     /// 表格本身是唯一的滚动区域。原安装或展示失效时同步调用返回的停止动作。
     public func mountIndexList(manifest: [UInt8], page: [UInt8]) throws -> @MainActor () -> Void {
         let table = try mount { approved, _ in
@@ -104,7 +146,7 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     private func mount<Body: UIView>(
         _ make: (TextInstallation, @MainActor () -> TextInstallation?) throws -> Body
     ) throws -> Body {
-        guard !busy, picker == nil, input?.canReplace != false,
+        guard !busy, picker == nil, input?.canReplace != false, switchRoot?.applying != true,
               let controller = root, let view = controller.viewIfLoaded
         else { throw TextFailure.unavailable }
         busy = true
@@ -136,7 +178,8 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
             scroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
         ])
         let table = body as? IndexListRoot
-        guard current() == approved, table?.stopped != true, scroll.superview === view,
+        let toggle = body as? SwitchRoot
+        guard current() == approved, table?.stopped != true, toggle?.stopped != true, scroll.superview === view,
               body === scroll || body.superview === scroll else {
             scroll.removeFromSuperview()
             throw TextFailure.unavailable
@@ -151,8 +194,11 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         }
         let exposed: @MainActor () -> Bool = { [weak self] in self?.visible == true }
         let attached: @MainActor () -> Bool = { installed() && exposed() }
+        let oldSwitch = switchRoot
         content = scroll
         input = body as? InputRoot
+        switchRoot = toggle
+        oldSwitch?.stop()
         previous?.removeFromSuperview()
         guard attached() else {
             if content === scroll { unmount() }
@@ -164,6 +210,19 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
             throw TextFailure.unavailable
         }
         input?.start(installed, visible: exposed)
+        if let toggle {
+            view.layoutIfNeeded()
+            do {
+                try toggle.start(installed) { [weak self] first in
+                    guard let self else { return false }
+                    // 首帧仍在 mount 内。换页、选择器进场期间不能重入派发。
+                    return (first || !busy) && picker == nil && visible
+                }
+            } catch {
+                if content === scroll { unmount() }
+                throw error
+            }
+        }
         if let table {
             table.start(attached)
             guard attached() else {
@@ -177,8 +236,11 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     private func unmount() {
         let old = content
         let editor = input
+        let toggle = switchRoot
         content = nil
         input = nil
+        switchRoot = nil
+        toggle?.stop()
         editor?.stop()
         old?.removeFromSuperview()
     }
@@ -212,7 +274,7 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     /// 读取、解码与上传须另核资格和预算。静态正文没有选择权限。
     public func selectPhoto(from sender: UIControl,
                             finish: @escaping @MainActor (PhotoTicket, PhotoReference?) -> Void) -> PhotoTicket? {
-        guard !busy, picker == nil, let controller = root else { return nil }
+        guard !busy, picker == nil, switchRoot?.applying != true, let controller = root else { return nil }
         busy = true
         defer { busy = false }
         guard let origin = origin(sender) else { return nil }
@@ -310,6 +372,8 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         scene = nil
         window = nil
         root = nil
+        switchLifetime?.channel.stop()
+        switchLifetime = nil
         clearPicker()
         selection.close()
         if let owned, Self.owns(owned, from: controller) { owned.dismiss(animated: false) }

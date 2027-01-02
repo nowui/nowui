@@ -1,12 +1,25 @@
-#if os(macOS)
+#if os(macOS) || os(iOS)
 import CNowUI
 import Darwin
 
+/// 同窗所有根和控件共享一个释放点，换根不能提前销毁仍在使用的通道。
+package final class ControlLifetime: Sendable {
+    package let channel: Channel
+
+    package init(_ channel: Channel) {
+        self.channel = channel
+    }
+
+    deinit {
+        Task { @MainActor [channel] in channel.controlReleased() }
+    }
+}
+
 /// 本窗两个端点均在主线程串行使用。交接的字节没有页面准入能力。
 @MainActor
-final class Channel {
-    struct Failure: Error, Equatable {
-        let status: UInt32
+package final class Channel {
+    package struct Failure: Error, Equatable {
+        package let status: UInt32
     }
 
     private static func check(_ status: UInt32) throws {
@@ -14,16 +27,16 @@ final class Channel {
     }
 
     private let config: NowuiConfig
-    var target: NowuiTarget { config.target }
+    package var target: NowuiTarget { config.target }
     private let producer: OpaquePointer
     private let consumer: OpaquePointer
     private var outstanding: Set<UInt64> = []
-    private(set) var stopped = false
-    private(set) var destroyed = false
-    private(set) var failure: Failure?
-    private(set) var returned: [NowuiReturn] = []
+    package private(set) var stopped = false
+    package private(set) var destroyed = false
+    package private(set) var failure: Failure?
+    package private(set) var returned: [NowuiReturn] = []
 
-    init(target: NowuiTarget, slots: UInt32, bytes: UInt32) throws {
+    package init(target: NowuiTarget, slots: UInt32, bytes: UInt32) throws {
         var cfg = NowuiConfig(version: NOWUI_VERSION, size: UInt32(MemoryLayout<NowuiConfig>.stride),
                               target: target, slots: slots, bytes: bytes)
         var p: OpaquePointer?
@@ -37,7 +50,8 @@ final class Channel {
         consumer = c
     }
 
-    func inputIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation) throws -> NowuiInputIndex {
+    #if os(macOS)
+    package func inputIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation) throws -> NowuiInputIndex {
         guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
         else { throw TextFailure.unavailable }
         var record = approved.record
@@ -47,8 +61,9 @@ final class Channel {
                                          &index, UInt32(MemoryLayout<NowuiInputIndex>.stride)))
         return index
     }
+    #endif
 
-    func post(source: UInt64, mount: UInt64, micros: Int64, bytes: [UInt8]) throws -> UInt64 {
+    package func post(source: UInt64, mount: UInt64, micros: Int64, bytes: [UInt8]) throws -> UInt64 {
         guard !stopped else { throw Failure(status: UInt32(NOWUI_CLOSED)) }
         guard bytes.count <= config.bytes else { throw Failure(status: UInt32(NOWUI_LIMIT)) }
         var message = NowuiMessage(target: config.target, source: source, mount: mount, motion: 0, micros: micros)
@@ -59,11 +74,13 @@ final class Channel {
         return sequence
     }
 
+    #if os(macOS)
     /// 同步动作独占本次收发。已有消息仍交给原处理者，不从队首试取。
-    func click(source: UInt64, mount: UInt64, micros: Int64) throws -> (NowuiMessage, UInt64) {
+    package func click(source: UInt64, mount: UInt64, micros: Int64) throws -> (NowuiMessage, UInt64) {
         let input = try action(source: source, mount: mount, micros: micros, bytes: [])
         return (input.message, input.sequence)
     }
+    #endif
 
     private func action(source: UInt64, mount: UInt64, micros: Int64, bytes: [UInt8]) throws
         -> (message: NowuiMessage, bytes: [UInt8], sequence: UInt64) {
@@ -79,7 +96,7 @@ final class Channel {
     }
 
     /// 使用本次实际取件的序号。发送后可能仍有前序动作排队。
-    func take() throws -> (message: NowuiMessage, bytes: [UInt8], sequence: UInt64) {
+    package func take() throws -> (message: NowuiMessage, bytes: [UInt8], sequence: UInt64) {
         guard !stopped else { throw Failure(status: UInt32(NOWUI_CLOSED)) }
         var message = NowuiMessage()
         var bytes = [UInt8](repeating: 0, count: Int(config.bytes))
@@ -95,7 +112,7 @@ final class Channel {
     }
 
     /// 仅保留最近一次回收明细，每个序号必须属于本次安装且尚未归还。
-    func reclaim() throws {
+    package func reclaim() throws {
         guard !destroyed else { throw Failure(status: UInt32(NOWUI_CLOSED)) }
         var items = [NowuiReturn](repeating: NowuiReturn(), count: Int(config.slots))
         var count: UInt32 = 0
@@ -112,7 +129,7 @@ final class Channel {
         guard remaining == outstanding.count else { throw Failure(status: UInt32(NOWUI_INTERNAL)) }
     }
 
-    func stop() {
+    package func stop() {
         guard !stopped else { return }
         stopped = true
         do {
@@ -124,8 +141,8 @@ final class Channel {
         }
     }
 
-    /// 编辑器可由 AppKit 延迟释放。只有它实际析构后才调用。
-    func controlReleased() {
+    /// 宿主和原生控件都归还所属窗口的引用后才调用。
+    package func controlReleased() {
         stop()
         guard !destroyed, failure == nil else { return }
         let status = nowui_destroy(producer)
