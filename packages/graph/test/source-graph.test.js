@@ -823,9 +823,27 @@ test("普通页面的清单不能额外声明图标或叠放能力", () => {
   assert.throws(() => locate({ ...required, stack: true }))
 })
 
+// 在同一次宿主取件中撤去主图引用并恢复。下一次可重新核对，本次不能交付。
+function checkImageCorrection(graph, facts, host, read) {
+  const { revision, references } = facts
+  function publish(version, refs) {
+    const coverage = [{ ...facts.coverage[0], version, replaces: version - 1, referenceCount: refs.length }]
+    return graph.update(revision, { revision, declarations: [], references: refs, coverage })
+  }
+  const source = facts.client.resources.entries[0].name
+  let restored = false
+  const changing = { ...host, get source() {
+    restored = publish(2, references.filter(r => r.target !== source)) && publish(3, references)
+    return host.source
+  } }
+  assert.equal(read(changing), undefined)
+  assert.equal(restored, true)
+  assert.ok(read(host))
+}
+
 test("原生图标按单色用途逐个核引用，普通批准、相同摘要和重新授权均不能补证", () => {
   const bytes = Buffer.from("<svg/>")
-  const { files, basis, graph, spec, hash, encode, plan } = imageFixture("a.svg", bytes, "app", { icon: true })
+  const { files, basis, graph, spec, hash, encode, plan, facts } = imageFixture("a.svg", bytes, "app", { icon: true })
   const { page, content } = plan.root, { sdk, theme } = plan.origin
   const { name, file, width, height, directional, sha256, byteLength } = spec.resources.entries[0]
   const source = { name, file, width, height, directional, sha256, byteLength, reference: 4 }
@@ -868,6 +886,7 @@ test("原生图标按单色用途逐个核引用，普通批准、相同摘要�
   active = ticket
   assert.equal(locate(probe), undefined)
   assert.equal(open()(probe).kind, "icon")
+  checkImageCorrection(graph, facts, host, h => nativeIconFailure(graph, { ...data, host: h }, () => active)(probe))
   const before = reads
   Object.defineProperty(host, "usage", { get() { active = undefined; return usage.kind } })
   assert.equal(open()(probe), undefined)
@@ -876,7 +895,7 @@ test("原生图标按单色用途逐个核引用，普通批准、相同摘要�
 
 for (const stacked of [false, true]) test((stacked ? "原生叠放" : "原生单图") + "逐槽核同文件的两份成员批准，撤权后停止取件和交付", () => {
   const bytes = Buffer.from("<svg/>")
-  const { files, basis, graph, spec, file, hash, encode, entries, plan } = imageFixture("a.svg", bytes, "web", { stacked })
+  const { files, basis, graph, spec, file, hash, encode, entries, plan, facts } = imageFixture("a.svg", bytes, "web", { stacked })
   const [source, fallback] = entries.map(({ name, sha256, width, height, directional }) =>
     ({ name, file, sha256, width, height, directional }))
   const { page, body } = plan.document, { sdk, theme } = plan.origin
@@ -948,6 +967,7 @@ for (const stacked of [false, true]) test((stacked ? "原生叠放" : "原生单
   active = true
   assert.equal(old(failure), undefined)
   assert.equal(open()(failure).kind, "source")
+  checkImageCorrection(graph, facts, host, h => open(h)(failure))
 })
 
 test("单图按资源目录与原属性核对同文件的两次使用，普通页块不能只交容器", () => {
@@ -975,7 +995,7 @@ test("单图按资源目录与原属性核对同文件的两次使用，普通�
 
 test("浏览器图标按独立布局框核对样式和辅助语义，读取元数据撤权后不取原件", () => {
   const bytes = Buffer.from("<svg/>")
-  const { graph, files, basis, spec, hash, encode } = imageFixture("a.svg", bytes, "web", { icon: true })
+  const { graph, files, basis, spec, hash, encode, facts } = imageFixture("a.svg", bytes, "web", { icon: true })
   const [entry] = spec.resources.entries
   const { name, file, sha256, width, height, directional } = entry
   const source = { name, file, sha256, width, height, directional }
@@ -1024,6 +1044,7 @@ test("浏览器图标按独立布局框核对样式和辅助语义，读取元�
   active = ticket
   assert.equal(stale(query), undefined)
   assert.equal(reads, 0)
+  checkImageCorrection(graph, facts, host, h => open(h)(query))
 })
 
 for (const stacked of [false, true]) test((stacked ? "叠放图文" : "静态图片") + "逐用途核独立批准和生成区间，同字节不能串用位置或复用旧批准", () => {
@@ -1107,15 +1128,7 @@ for (const stacked of [false, true]) test((stacked ? "叠放图文" : "静态图
   assert.equal(locate(query), undefined)
   assert.equal(open()(query), undefined)
   assert.deepEqual(open({ ...data, host: { ...host, signal: next, generation: 2 } })(query), [{ ...sites.at(-1), path }])
-  const references = facts.references.filter(r => r.target !== source.name)
-  const coverage = [{ ...facts.coverage[0], version: 2, replaces: 1, referenceCount: references.length }]
-  let corrected = false
-  const changing = { ...host, signal: next, generation: 2, get source() {
-    corrected = graph.update(facts.revision, { revision: facts.revision, declarations: [], references, coverage })
-    return bytes
-  } }
-  assert.equal(open({ ...data, host: changing })(query), undefined)
-  assert.equal(corrected, true)
+  checkImageCorrection(graph, facts, { ...host, signal: next, generation: 2 }, h => open({ ...data, host: h })(query))
 })
 
 for (const named of [false, true]) test("微信单图分文件核标签、尺寸与" + (named ? "辅助名" : "装饰用途"), () => {

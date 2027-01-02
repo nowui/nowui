@@ -154,7 +154,7 @@ export function nativeIconFailure(graph: SourceGraph, files: Files & ImageFiles 
     const result = locate({ ...input, map }, basis, manifest, failure, { icon: record(input.body.icon) })
     live()
     return result
-  })
+  }, graph)
 }
 
 function imageRows(image: Record<string, unknown>, icon: boolean): Site[] {

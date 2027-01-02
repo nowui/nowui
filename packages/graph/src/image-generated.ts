@@ -203,5 +203,5 @@ export function iconGenerated(graph: SourceGraph, files: ImageFiles & {
       { sites: [...page, ...css], files: paths, layout: false, complete: true, verify }, query)
     live()
     return result
-  })
+  }, graph)
 }
