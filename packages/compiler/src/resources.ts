@@ -132,7 +132,8 @@ type Values = ReadonlyMap<ComponentSite["attributes"][number], ts.Node>
 // 输入控件、FormItem 和 Tree 只核辅助名称，没有资源槽。
 const resourceSlots = new Map<string, string[]>([
   ["Icon", ["source"]], ["Image", ["source", "fallback"]], ["Button", ["icon"]],
-  ["Input", []], ["InputNumber", []], ["FormItem", []], ["Tree", []],
+  ["Input", []], ["InputNumber", []], ["Switch", []], ["FormItem", []], ["Tree", []],
+  ["RadioGroup", []], ["CheckboxGroup", []],
 ])
 
 async function displayUses(project: Project, components: readonly ComponentSite[], values: Values) {
@@ -145,9 +146,12 @@ async function displayUses(project: Project, components: readonly ComponentSite[
     if (name === "Tree" && !component.attributes.some(a => a.kind === "property" && a.name === label)) {
       throw new ApiError(component.tagSpan, "Tree 须为整棵树声明 accessibilityLabel")
     }
+    let missingGroupLabel = name === "RadioGroup" || name === "CheckboxGroup"
     for (const attr of component.attributes) {
-      if (slots.length && attr.kind === "spread" && attr.dynamic) {
-        await checkSpread(project, values.get(attr)!, slots, "无法核实动态展开中的资源来源")
+      if (attr.kind === "spread" && attr.dynamic) {
+        // 动态展开的必需属性由本端声明约束，编写时不能断定名称缺失。
+        missingGroupLabel = false
+        if (slots.length) await checkSpread(project, values.get(attr)!, slots, "无法核实动态展开中的资源来源")
       }
       for (const field of attr.kind === "spread" ? attr.properties ?? [] : [attr]) {
         let value = values.get(field)!
@@ -157,10 +161,12 @@ async function displayUses(project: Project, components: readonly ComponentSite[
           uses.push({ node: value, kind: name === "Image" ? "image" : "icon", attributeSpan: field.span })
         }
         if (field.overriddenBy || field.uncertain) continue
+        if (field.name === label) missingGroupLabel = false
         if (field.name === label || name === "Button" && field.name === "children") checkLiteralLabel(value)
         if (name === "Image" && ["width", "height", "aspectRatio"].includes(field.name)) await checkSize(project, value)
       }
     }
+    if (missingGroupLabel) throw new ApiError(component.tagSpan, name + " 须声明 accessibilityLabel")
   }
   return uses
 }
