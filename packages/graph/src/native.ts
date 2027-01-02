@@ -4,9 +4,12 @@ import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
 import { count, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
+import { sourceChanges } from "./source-links.js"
 import { imageInput, type ImageApproval, type ImageFiles } from "./image-generated.js"
 import { indexListSources, listSources, tableSources, treeSources } from "./list-generated.js"
-import { choiceSources, formSources, inputSources, numberSources, pickerSources, switchSources } from "./generated.js"
+import {
+  choiceSources, dialogSources, formSources, inputSources, numberSources, pickerSources, switchSources,
+} from "./generated.js"
 
 type Target = "macOS" | "windows" | "linux" | "iOS" | "android" | "harmonyOS"
 type Site = { kind: string; span: SourceSpan }
@@ -71,8 +74,11 @@ function checkedManifest(basis: Snapshot, bytes: Uint8Array) {
 /** 受信宿主将同一次拒绝与已独立核验的安装、产物及源码快照一起传入。
  * 不读取页块、执行编译或判断批准。编写修订与前端原件摘要是两种身份。 */
 export function locateNativeFailure(graph: SourceGraph, basis: Snapshot, files: Files, failure: Failure) {
+  const change = sourceChanges.get(graph)
   const manifest = checkedManifest(basis, files.manifest)
-  return locate(clientArtifact(graph, basis, desktop(basis.target), files), basis, manifest, failure)
+  const result = locate(clientArtifact(graph, basis, desktop(basis.target), files), basis, manifest, failure)
+  check(sourceChanges.get(graph) === change)
+  return result
 }
 
 // 集合另核本次输入和有效安装。引用只定位已核页块的源码，不是行键或显示记录。
@@ -252,7 +258,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     const rows = sites(source, body)
     const ranges: { firstRow: number; list: ListSources; part?: IndexSources["sections"][number] }[] = []
     const wrap = body.layout && record(body.layout).kind === "wrap"
-    if (special || editor || wrap || state && "input" in state) {
+    if (special || editor || body.dialog !== undefined || wrap || state && "input" in state) {
       const size = count(entry.bytes)
       check(size > 0 && size <= 65536 && /^[0-9a-f]{64}$/u.test(text(entry.sha256)))
     }
@@ -281,6 +287,14 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
         rows.push(collection.tag)
         for (const part of collection.sections) append(part.list, part)
       } else append(collection)
+    } else if (body.dialog !== undefined) {
+      check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: true, disabled: false,
+        loading: false, navigate: false, parameter: false, state: true, dialog: true }))
+      const d = dialogSources(artifact, source, body)
+      // 同文可共用页内字节，但五个来源分别计费。决定只标实际属性右值。
+      check([...d.words.values()].reduce((n, word) => n + Buffer.byteLength(word), 0) <= 49152)
+      rows.push(...d.states, d.tag, d.caption, d.event, ...d.trigger, d.read, d.panel, d.visible, d.title, d.message,
+        d.yes.handler, ...d.confirm, d.no.handler, ...d.cancel)
     } else if (editor) {
       const kind = picker ? "pickerInput" : group ? "choiceInput"
         : body.switchInput !== undefined ? "switchInput" : "numberInput"
@@ -333,7 +347,8 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
         required.image === undefined && required.icon === undefined && required.numberInput === undefined &&
         required.pickerInput === undefined &&
         required.switchInput === undefined && required.choiceInput === undefined && required.textForm === undefined &&
-        required.switchForm === undefined && required.wrap === undefined && required.stack === undefined)
+        required.switchForm === undefined && required.dialog === undefined &&
+        required.wrap === undefined && required.stack === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
     const refs = list(entry.references)
@@ -388,6 +403,10 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       rowKeySpan: list.keySpan, readSpan: list.read.span }
   }
   // 输入链已按控件逐处核过引用。按钮的常量只在 IR 中，读写各自核实。
+  if (page.body.dialog !== undefined) {
+    if (site.kind === "page") return { scope: "page" as const, reason, ...site, direct: true }
+    return { scope: "site" as const, reason, ...site, direct: site.kind !== "value" }
+  }
   if (page.state) {
     if (site.kind === "page") return { scope: "page" as const, reason, ...site, direct: true }
     if (site.kind === "initial" && page.literalSpan) {
