@@ -20,6 +20,8 @@ mod navigation;
 mod number;
 #[cfg(target_os = "macos")]
 mod picker;
+#[cfg(target_os = "macos")]
+mod route;
 mod state;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod switch;
@@ -36,6 +38,8 @@ struct Producer {
     thread: ThreadId,
     window: Window,
     detached: Arc<AtomicBool>,
+    #[cfg(target_os = "macos")]
+    route: std::cell::RefCell<route::Slot>,
 }
 
 struct Consumer<'a> {
@@ -150,6 +154,8 @@ unsafe extern "C" fn nowui_open(
             thread: current().id(),
             window,
             detached: detached.clone(),
+            #[cfg(target_os = "macos")]
+            route: std::cell::RefCell::new(route::Slot::new()?),
         }));
         let receiver = unsafe { &*p }
             .window
@@ -187,9 +193,13 @@ unsafe extern "C" fn nowui_post(
             return Err(Status::Limit);
         }
         let buffer = Buffer::copy(unsafe { input(data, length)? })?;
-        let posted = window
-            .post(unsafe { message.read() }, buffer)
-            .map_err(|(error, _)| error)?;
+        let message = unsafe { message.read() };
+        let posted = window.post(message, buffer).map_err(|(error, _)| error)?;
+        #[cfg(target_os = "macos")]
+        unsafe { &*p }
+            .route
+            .borrow_mut()
+            .posted(posted.ticket.sequence(), message, length);
         unsafe {
             sequence.write(posted.ticket.sequence());
             replaced.write(posted.replaced.map_or(0, |r| r.sequence));
@@ -217,6 +227,8 @@ unsafe extern "C" fn nowui_cancel(p: *const Producer, target: Target, sequence: 
 unsafe extern "C" fn nowui_close(p: *const Producer) -> u32 {
     boundary(|| {
         unsafe { owner(p)? }.close();
+        #[cfg(target_os = "macos")]
+        unsafe { &*p }.route.borrow_mut().stop();
         Ok(())
     })
 }
@@ -238,6 +250,8 @@ unsafe extern "C" fn nowui_reclaim(
             return Err(Status::Size);
         }
         let (released, left) = w.reclaim()?;
+        #[cfg(target_os = "macos")]
+        unsafe { &*p }.route.borrow_mut().reclaimed(&released);
         // 所有输出在回收前已检查，逐份记录至多为 slots。
         unsafe {
             ptr::copy_nonoverlapping(released.as_ptr(), items, released.len());

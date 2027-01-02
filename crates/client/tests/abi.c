@@ -5,6 +5,47 @@
 #include <assert.h>
 #include <string.h>
 
+#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+static void route_wait(void) {
+    NowuiProducer *p;
+    NowuiConsumer *c;
+    NowuiConfig cfg = {NOWUI_VERSION, sizeof(cfg), {8, 7}, 1, 1};
+    NowuiMessage msg = {cfg.target, 41, 12, 0, 1}, received;
+    NowuiRouteFrame f = {.target = cfg.target, .source = 81, .display = 3, .mount = msg.mount,
+                         .revision = 5, .navigation = 41, .destination = 52, .finish_route = 62};
+    NowuiReturn item;
+    uint64_t sequence, replaced;
+    uint32_t n, left, result = 99;
+    uint8_t byte;
+    assert(!nowui_open(&cfg, sizeof(cfg), sizeof(msg), sizeof(item), &p, &c));
+    assert(!nowui_post(p, &msg, NULL, 0, &f.action, &replaced));
+    assert(nowui_route_step(p, &f, sizeof(f), NOWUI_ROUTE_BEGIN, &result) == NOWUI_STALE && result == 99);
+    assert(!nowui_take(c, &received, &byte, 1, &n, &sequence) && sequence == f.action);
+    assert(!nowui_reclaim(p, &item, 1, &n, &left) && item.end == NOWUI_USED);
+    assert(!nowui_route_step(p, &f, sizeof(f), NOWUI_ROUTE_BEGIN, &result) && result == NOWUI_ROUTE_NONE);
+    f.entry = 17;
+    f.shown = 8;
+    assert(!nowui_route_step(p, &f, sizeof(f), NOWUI_ROUTE_SHOW, &result));
+    msg.source = f.finish_route;
+    assert(!nowui_post(p, &msg, NULL, 0, &f.finish, &replaced));
+    assert(!nowui_take(c, &received, &byte, 1, &n, &sequence) && sequence == f.finish);
+    assert(!nowui_reclaim(p, &item, 1, &n, &left) && item.end == NOWUI_USED);
+    assert(!nowui_route_step(p, &f, sizeof(f), NOWUI_ROUTE_FINISH, &result));
+    assert(nowui_route_step(p, &f, sizeof(f), NOWUI_ROUTE_TAKE, &result) == NOWUI_STALE);
+    f.returned = f.display;
+    assert(nowui_route_step(p, &f, sizeof(f), NOWUI_ROUTE_SETTLE, &result) == NOWUI_STALE);
+    f.returned = 13;
+    assert(!nowui_route_step(p, &f, sizeof(f), NOWUI_ROUTE_SETTLE, &result) && result == NOWUI_ROUTE_NONE);
+    assert(nowui_route_step(p, &f, sizeof(f), NOWUI_ROUTE_SETTLE, &result) == NOWUI_STALE);
+    NowuiRouteFrame other = f;
+    other.revision++;
+    assert(nowui_route_step(p, &other, sizeof(other), NOWUI_ROUTE_TAKE, &result) == NOWUI_STALE);
+    assert(!nowui_route_step(p, &f, sizeof(f), NOWUI_ROUTE_TAKE, &result) && result == NOWUI_ROUTE_CONFIRMED);
+    assert(nowui_route_step(p, &f, sizeof(f), NOWUI_ROUTE_TAKE, &result) == NOWUI_STALE);
+    assert(!nowui_close(p) && !nowui_detach(c) && !nowui_destroy(p));
+}
+#endif
+
 int main(void) {
     const uint8_t bytes[] = {0, 0xf0, 0x9f, 0x8c, 0xbf};
     NowuiState *state = NULL;
@@ -68,6 +109,7 @@ int main(void) {
     assert(nowui_input_index(producer, cfg.target, &frame.installation, sizeof(frame.installation),
                              bytes, sizeof(bytes), NULL, 0, &index, sizeof(index)) == NOWUI_UNVERIFIED);
 #if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+    route_wait();
     _Static_assert(sizeof(NowuiNavigationIndex) == 56 && _Alignof(NowuiNavigationIndex) == 4,
                    "navigation index layout");
     _Static_assert(sizeof(NowuiRouteResultIndex) == 120 && _Alignof(NowuiRouteResultIndex) == 4,
