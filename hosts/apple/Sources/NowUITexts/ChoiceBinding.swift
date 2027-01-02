@@ -37,6 +37,7 @@ package final class ChoiceBinding {
     package var multiple: Bool { state.frame.multiple == 1 }
     package var enabled: Bool { state.frame.disabled == 0 }
     package private(set) var applying = false
+    private var rendering = false
     private weak var surface: (any ChoiceSurface)?
     private var actions: [ChoiceAction] = []
     private var report: (@MainActor (Error) -> Void)?
@@ -142,9 +143,13 @@ package final class ChoiceBinding {
 
     fileprivate func activated(_ source: ChoiceAction, _ sender: AnyObject) {
         guard !applying, !stopped else { return }
-        let notify = report
         do { try apply(.user(source, sender)) }
-        catch { notify?(error) }
+        catch {
+            // 核验中原挂载可能已结束，不能预留旧展示的错误回调。
+            let notify = report
+            stop()
+            notify?(error)
+        }
     }
 
     private func requireMount(_ view: any ChoiceSurface) throws {
@@ -155,9 +160,16 @@ package final class ChoiceBinding {
     private func apply(_ update: Update) throws {
         guard !applying, !stopped, let view = surface else { throw TextFailure.unavailable }
         applying = true
-        defer {
-            if stopped { view.clear() }
-            applying = false
+        defer { applying = false }
+        func render(_ checked: [Bool], _ targets: [ChoiceAction]) throws {
+            // 写控件时可能同步停用。等本轮最后一次属性写完再清空一次。
+            rendering = true
+            view.render(checked, targets)
+            rendering = false
+            if stopped {
+                view.clear()
+                throw TextFailure.unavailable
+            }
         }
         do {
             try requireMount(view)
@@ -179,8 +191,8 @@ package final class ChoiceBinding {
                       checked != (state.marks[i].rank != 0), multiple || checked else {
                     let previous: [UInt8] = state.marks.map { $0.rank == 0 ? 0 : 1 }
                     if bits != previous {
-                        view.render(previous.map { $0 == 1 }, actions)
-                        guard !stopped, try view.read(actions) == previous else { throw TextFailure.unavailable }
+                        try render(previous.map { $0 == 1 }, actions)
+                        guard try view.read(actions) == previous else { throw TextFailure.unavailable }
                         try requireMount(view)
                     }
                     return
@@ -188,13 +200,13 @@ package final class ChoiceBinding {
                 next = try propose(.user(options[i].reference, checked))
             }
             let targets = options.indices.map { ChoiceAction(self, $0) }
-            view.render(next.marks.map { $0.rank != 0 }, targets)
-            guard !stopped else { throw TextFailure.unavailable }
+            try render(next.marks.map { $0.rank != 0 }, targets)
             let actual = try view.read(targets)
             try requireMount(view)
             try confirm(next, checked: actual)
             actions = targets
         } catch {
+            if case .user = update { throw error }
             stop()
             throw error
         }
@@ -209,7 +221,7 @@ package final class ChoiceBinding {
         name = ""
         actions = []
         report = nil
-        surface?.clear()
+        if !rendering { surface?.clear() }
         surface = nil
         nowui_choice_release(handle)
     }
