@@ -168,16 +168,17 @@ function numberFiles(artifact: Artifact, root: Record<string, unknown>, body: Re
 }
 
 // 规范值由本次受检计划给出。编写事实只证明调用来源，守卫和初值必须仍指向同一解析结果。
-function pickerFiles(artifact: Artifact, root: Record<string, unknown>, body: Record<string, unknown>): Expected {
+export function pickerSources(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>) {
   const state = record(body.pickerInput), parse = record(state.parse)
   const { name, span, receiverSpan, methodSpan, via } = parse
   check(name === "DateOnly" || name === "TimeOnly")
   const call = artifact.bindings(location(span)).find(b => b.kind === "clientCoreParse")
   check(call && call.digest === state.coreDigest && call.parse.via.length === 1 &&
     isDeepStrictEqual(call.parse, { name, span, receiverSpan, methodSpan, via }))
-  const page = record(root.page), setup = location(page.setupSpan)
-  const { init, initial, input, field, event, label } = directEditor(artifact, page, body, state,
+  const setup = location(page.setupSpan)
+  const editor = directEditor(artifact, page, body, state,
     name === "DateOnly" ? "DatePicker" : "TimePicker")
+  const { init, initial } = editor
   const result = location(parse.resultSpan), guard = location(parse.guardSpan)
   const test = location(parse.guardReceiverSpan), value = location(parse.initialReceiverSpan)
   const literal = { kind: "literal", span: location(parse.literalSpan) }
@@ -188,7 +189,12 @@ function pickerFiles(artifact: Artifact, root: Record<string, unknown>, body: Re
     initial.span.file === value.file && initial.span.start === value.start && value.end < initial.span.end)
   const checked = artifact.target(test), read = artifact.target(value)
   check(checked && checked.id === read?.id && spanKey(checked.span) === spanKey(result))
+  return { ...editor, literal }
+}
 
+function pickerFiles(artifact: Artifact, root: Record<string, unknown>, body: Record<string, unknown>): Expected {
+  const state = record(body.pickerInput), parse = record(state.parse)
+  const { label, literal, initial, init, field, event, input } = pickerSources(artifact, record(root.page), body)
   const sites = [label, literal, initial, init, field, event, input]
   const files = new Map<string, FileSites>([["app/Editor.jsx", sites]])
   for (const path of [browserPage(text(root.address)), "app/layout.jsx", "app/base.css", "app/core/dist/parse.js",

@@ -6,7 +6,7 @@ import { count, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 import { imageInput, type ImageApproval, type ImageFiles } from "./image-generated.js"
 import { indexListSources, listSources, tableSources, treeSources } from "./list-generated.js"
-import { choiceSources, formSources, inputSources, numberSources, switchSources } from "./generated.js"
+import { choiceSources, formSources, inputSources, numberSources, pickerSources, switchSources } from "./generated.js"
 
 type Target = "macOS" | "windows" | "linux" | "iOS" | "android" | "harmonyOS"
 type Site = { kind: string; span: SourceSpan }
@@ -242,8 +242,9 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     const body = record(web ? item.body : item.content)
     const source = record(item.page)
     const group = body.choiceInput !== undefined ? choiceSources(artifact, source, body) : undefined
+    const picker = body.pickerInput !== undefined ? pickerSources(artifact, source, body) : undefined
     const editor = body.numberInput !== undefined ? numberSources(artifact, source, body, record(body.numberInput))
-      : body.switchInput !== undefined ? switchSources(artifact, source, body) : group
+      : body.switchInput !== undefined ? switchSources(artifact, source, body) : picker ?? group
     const rawState = body.state === undefined ? undefined : record(body.state)
     const state = rawState?.form !== undefined ? formSources(artifact, source, body, rawState)
       : rawState?.input !== undefined ? inputSources(artifact, source, body, rawState)
@@ -281,7 +282,13 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
         for (const part of collection.sections) append(part.list, part)
       } else append(collection)
     } else if (editor) {
-      const kind = group ? "choiceInput" : body.switchInput === undefined ? "numberInput" : "switchInput"
+      const kind = picker ? "pickerInput" : group ? "choiceInput"
+        : body.switchInput !== undefined ? "switchInput" : "numberInput"
+      if (picker) {
+        const state = record(body.pickerInput)
+        // 同文也要按两次实际用途计费。
+        check(Buffer.byteLength(text(state.initial)) + Buffer.byteLength(text(record(state.input).label)) <= 49152)
+      }
       const { disabled } = editor
       check(isDeepStrictEqual(manifest.required, { content: true, text: false, button: false, disabled: !!disabled,
         loading: false, navigate: false, parameter: false, state: true, [kind]: true }))
@@ -324,6 +331,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       check(required.state === undefined && required.input === undefined && required.list === undefined &&
         required.table === undefined && required.tree === undefined && required.indexList === undefined &&
         required.image === undefined && required.icon === undefined && required.numberInput === undefined &&
+        required.pickerInput === undefined &&
         required.switchInput === undefined && required.choiceInput === undefined && required.textForm === undefined &&
         required.switchForm === undefined && required.wrap === undefined && required.stack === undefined)
     }
@@ -331,7 +339,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     const refs = list(entry.references)
     check(refs.length === rows.length && refs.every(r => r === next++))
     for (const { span } of rows) checkSpan(span)
-    return { refs, rows, body, source, state: editor ?? state, group, ranges, selected }
+    return { refs, rows, body, source, state: editor ?? state, literalSpan: picker?.literal.span, group, ranges, selected }
   })
   const reason = text(failure.reason)
   check(["Manifest", "Installation", "Digest", "Version", "Target", "Size", "Budget", "Encoding",
@@ -382,6 +390,9 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
   // 输入链已按控件逐处核过引用。按钮的常量只在 IR 中，读写各自核实。
   if (page.state) {
     if (site.kind === "page") return { scope: "page" as const, reason, ...site, direct: true }
+    if (site.kind === "initial" && page.literalSpan) {
+      return { scope: "site" as const, reason, ...site, direct: true, literalSpan: page.literalSpan }
+    }
     const direct = "input" in page.state || (site.kind !== "value" && (site.kind !== "read" || page.state.readBound) &&
       (site.kind !== "update" || page.state.writeBound))
     return { scope: "site" as const, reason, ...site, direct }

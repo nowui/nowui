@@ -4157,9 +4157,31 @@ test("普通原生定位遇到未知内容时不能只交付页面和容器", ()
   for (const reference of [1, 2]) assert.throws(() => locate(reference), /客户端产物/)
   ir.root.content = content
   const ordinary = nativeEditor(graph, editorProject(ir, "android", revision, []), rows, { content: true })
-  for (const key of ["textForm", "switchForm"]) {
+  for (const key of ["textForm", "switchForm", "pickerInput"]) {
     assert.throws(() => ordinary(1, rows, { content: true, [key]: true }), /原生引用/)
   }
+})
+
+test("macOS 选择器从初值回查解析原串，不混用同文名称、其他能力或其他目标", () => {
+  const { graph, revision, origin, page, body } = directEditorFixture("web", "TimePicker")
+  const { span, initialSpan, parse, input } = body.pickerInput
+  const ir = { kind: "webDocument", buildId: "", origin, document: { address: "/", page, body } }
+  const rows = [
+    ["page", page.declaration], ["content", body.tagSpan], ["state", span], ["initial", initialSpan],
+    ["pickerInput", input.tagSpan], ["read", input.readSpan], ["accessibilityLabel", input.labelSpan],
+    ["event", input.handlerSpan],
+  ].map(([kind, span]) => ({ kind, span }))
+  const required = { content: true, text: false, button: false, disabled: false,
+    loading: false, navigate: false, parameter: false, state: true, pickerInput: true }
+  const locate = nativeEditor(graph, editorProject(ir, "macOS", revision, []), rows, required)
+  assert.deepEqual(locate(4, rows, required, "macOS"), { scope: "site", reason: "Capability", direct: true,
+    kind: "initial", span: initialSpan, literalSpan: parse.literalSpan })
+  assert.deepEqual(locate(7, rows, required, "macOS").span, input.labelSpan)
+  for (const i of [3, 6]) {
+    assert.throws(() => locate(4, rows.with(i, { ...rows[i], span: parse.literalSpan }), required, "macOS"))
+  }
+  assert.throws(() => locate(5, rows, { ...required, pickerInput: false, numberInput: true }, "macOS"))
+  assert.throws(() => locate(5, rows, required, "windows"))
 })
 
 test("原生选择组按候选原序定位同文项，反序初值按键关联", () => {
