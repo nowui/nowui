@@ -542,6 +542,31 @@ function ordinary(access) {
   return data
 }
 
+test("普通投影互换输出名后保留静态来源，不能沿用旧构建的执行、核验或采样", () => {
+  const data = ordinary()
+  const { id: operationId, action } = data.operations[0]
+  const trace = { buildId: data.buildId, operationId, traceId: "read", outcome: "read", inputCount: 1,
+    sqlCount: 1, statements: [{ kind: "limit", columns: ["a", "b"], inputIndexes: [], matchedIndexes: [],
+      conditionIndexes: [], rowCount: 1 }] }
+  const roots = [{ operationId, traceId: trace.traceId }, { modelId: data.models[0].id, verificationId: "check" },
+    { operationId, sampleId: "sample", verificationId: "check" }, { operationId }]
+  const query = (...evidence) => new ApiGraph(data).query({ revision: data.revision, buildId: data.buildId, roots },
+    ...evidence).results
+  assert.equal(query([trace])[0].execution.kind, "execution")
+  const [left, right] = action.projection
+  ;[left.name, right.name] = [right.name, left.name]
+  function* unused() { assert.fail("原计划不符时不应读取外部记录") }
+  const [op, model, sample, source] = query(unused(), unused(), unused())
+  for (const gap of [op.execution, op.protection, model.protection, sample]) {
+    assert.deepEqual(gap, { kind: "gap", reason: "build-mismatch" })
+  }
+  assert.equal(source.execution.reason, "no-trace-requested")
+  assert.equal(source.protection.reason, "static-only")
+  assert.deepEqual(source.uses.filter(use => use.role === "read").map(use => use.output), ["alias1", "alias0"])
+  data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  assert.equal(query([trace])[0].execution.reason, "trace-mismatch")
+})
+
 test("按主键身份和条件位置反查同一筛选，不推断已执行", () => {
   const data = ordinary()
   const { id: operationId, action } = data.operations[0]

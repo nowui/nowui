@@ -629,17 +629,14 @@ export class ApiGraph {
       if (candidateCheck !== undefined) throw new Error("受保护计划不支持客户端候选")
     }
     this.#hasAccessExceptions = operations.some(op => "access" in op)
-    const checkBuild = this.#sensitive || this.#hasAccessExceptions
-    const observable = operations.some(op => {
-      const action = record(op.action)
-      return action.recovery === "receipt" || action.kind === "boundedQuery" && record(action.bound).kind === "keySet"
-    })
-    this.#verifiedBuild = (checkBuild || observable || consumer !== undefined) &&
-      createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex") === this.#buildId
-    if (checkBuild && !this.#verifiedBuild) {
+    // 按编译器原字段顺序置空 buildId。执行记录只含原列，无法独立证明投影名和位置。
+    this.#verifiedBuild = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" }))
+      .digest("hex") === this.#buildId
+    if ((this.#sensitive || this.#hasAccessExceptions) && !this.#verifiedBuild) {
       throw new Error(this.#sensitive ? "受保护计划与原构建标识不符" : "访问例外与原构建标识不符")
     }
     if (candidateCheck !== undefined) {
+      if (!this.#verifiedBuild) throw new Error("候选关联的计划与原构建标识不符")
       this.#candidate = candidateIndex(data, candidateCheck, application.id, this.#operations, this.#models)
     }
     if (consumer !== undefined) {
@@ -743,9 +740,8 @@ export class ApiGraph {
       const keys = ["providerApplicationId", "consumerProjectId", "target", "buildId", "operations"]
       only(approval, keys)
       only(contract, [...keys, "candidateId", "formatVersion", "maxRequestBytes", "maxResponseBytes"])
-      if (createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex") !== data.buildId) return
       const graph = new ApiGraph(data)
-      if (graph.#sensitive || graph.#hasAccessExceptions) return
+      if (!graph.#verifiedBuild || graph.#sensitive || graph.#hasAccessExceptions) return
       const projected = projectCandidate(data, approval, contract, graph.#assembly.context.application.id,
         graph.#operations, graph.#models, true)
       if (!completeCandidateGroups(graph.#assembly.members, projected)) return
@@ -792,10 +788,15 @@ export class ApiGraph {
     }
   }
 
+  #matchesDiff(previous: ApiGraph, report: Record<string, unknown>, evidence?: SwitchEvidence | MigrationEvidence) {
+    return report.previousBuildId === previous.#buildId && report.buildId === this.#buildId &&
+      (evidence === undefined || previous.#verifiedBuild && this.#verifiedBuild)
+  }
+
   traceSwitch(previous: ApiGraph, diff: unknown, changeIndex: number, evidence?: SwitchEvidence) {
     if (this.#sensitive || previous.#sensitive) return { kind: "gap", reason: "sensitive-static-only" } as const
     const report = record(diff)
-    if (report.previousBuildId !== previous.#buildId || report.buildId !== this.#buildId) {
+    if (!this.#matchesDiff(previous, report, evidence)) {
       return { kind: "gap", reason: "build-mismatch" } as const
     }
     const migration = record(report.migration)
@@ -827,7 +828,7 @@ export class ApiGraph {
   traceMigration(previous: ApiGraph, diff: unknown, changeIndex: number, offset?: string, evidence?: MigrationEvidence) {
     if (this.#sensitive || previous.#sensitive) return { kind: "gap", reason: "sensitive-static-only" } as const
     const report = record(diff)
-    if (report.previousBuildId !== previous.#buildId || report.buildId !== this.#buildId) {
+    if (!this.#matchesDiff(previous, report, evidence)) {
       return { kind: "gap", reason: "build-mismatch" } as const
     }
     const migration = record(report.migration)
@@ -983,8 +984,9 @@ export class ApiGraph {
         if ("verificationId" in root && this.#models.has(root.modelId)) verifications.add(text(root.verificationId))
       }
     }
-    // 旧轨迹、结构核验及采样都没有受保护存储与脱敏处理证据。
-    if (this.#sensitive) {
+    // 普通计划仍可按声明反查。原件与构建不符或涉及保护用途时，不读取普通观察。
+    const staticOnly = this.#sensitive || !this.#verifiedBuild
+    if (staticOnly) {
       wanted.clear()
       sampleIds.clear()
       verifications.clear()
@@ -999,8 +1001,8 @@ export class ApiGraph {
     const results = roots.map((root: ApiQuery["roots"][number]): ApiResult => {
       if (revision !== this.#revision) return { kind: "gap" as const, reason: "revision-mismatch" }
       if (buildId !== this.#buildId) return { kind: "gap" as const, reason: "build-mismatch" }
-      const staticOnly = { kind: "gap" as const, reason: "sensitive-static-only" }
-      if (this.#sensitive && "sampleId" in root) return staticOnly
+      const unavailable = { kind: "gap" as const, reason: this.#sensitive ? "sensitive-static-only" : "build-mismatch" }
+      if (staticOnly && "sampleId" in root) return unavailable
       const stale = { kind: "gap" as const, reason: "stale-offset" }
       if ("modelId" in root) {
         const entry = this.#models.get(text(root.modelId))
@@ -1013,8 +1015,8 @@ export class ApiGraph {
         const items = member ? [member.field, member]
           : details?.items ?? entry.items
         const id = root.verificationId
-        const verified = this.#sensitive ? staticOnly : id ? protection(buildId, targetDigest, id, checks.get(id), [entry],
-          { root, models: this.#models }, this.#deleteLocks)
+        const verified = this.#sensitive || (staticOnly && id) ? unavailable
+          : id ? protection(buildId, targetDigest, id, checks.get(id), [entry], { root, models: this.#models }, this.#deleteLocks)
           : { kind: "gap" as const, reason: "static-only" }
         const basis = [revision, buildId, "model", root.modelId, root.fieldId, id, targetDigest]
         if (member) basis.push(member.key)
@@ -1102,7 +1104,7 @@ export class ApiGraph {
         const part = page(this, auth.uses, root.offset, [revision, buildId, "authentication", root.operationId])
         if (!part) return stale
         return { kind: "operation", membership, origin: auth.origin, uses: part.items,
-          execution: staticOnly, protection: staticOnly, ...part.next }
+          execution: unavailable, protection: unavailable, ...part.next }
       }
       const entry = required(this.#operations.get(root.operationId))
       if ("sampleId" in root) {
@@ -1116,11 +1118,11 @@ export class ApiGraph {
         if (!part) return stale
         return { ...sample, origin: entry.origin, nodes: part.items, protection: part.protection, ...part.next }
       }
-      const observed = this.#sensitive && root.traceId ? staticOnly : root.traceId
+      const observed = staticOnly && root.traceId ? unavailable : root.traceId
         ? execution(entry, buildId, records.get(root.traceId), root.inputPath, this.#hasAccessExceptions)
         : { kind: "gap" as const, reason: "no-trace-requested" }
       const verify = (): Verification => {
-        if (this.#sensitive) return staticOnly
+        if (this.#sensitive) return unavailable
         if (observed.kind === "gap") return root.traceId ? observed : { kind: "gap" as const, reason: "static-only" }
         const { verificationStatus, verificationAllowed, verificationId, sqlCount } = observed
         if (verificationStatus === "notReached" || verificationStatus === "unavailable") {

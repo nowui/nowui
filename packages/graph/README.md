@@ -226,6 +226,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
 
 使用编译器实际输出的 plan.json 和获准查看的 Server JSON Lines 记录。把示例占位值替换为计划里的 revision、buildId、操作永久身份和响应头 X-NowUI-Trace。只查编译结果时省略 traceId 与 --traces。
 
+Graph 按原字段顺序将 `buildId` 置空，用紧凑 JSON 的 SHA-256 核对计划。普通计划不符时仍可查静态声明，执行、采样和核验会返回 `build-mismatch`。关联候选也要求计划一致，关联迁移或切换的执行证据须同时核实前后两版。
+
 ```sh
 node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
   --query '{"revision":"输入版本","buildId":"构建标识","roots":[{"operationId":"操作身份","traceId":"追踪号"}]}'
