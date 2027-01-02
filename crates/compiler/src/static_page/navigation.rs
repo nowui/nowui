@@ -311,7 +311,9 @@ pub(super) fn wechat(action: Action<'_>, files: &mut Vec<File>) {
     const fail = () => {
       if (this.opening !== attempt || attempt.accepted) return
       this.opening = null
-      if (this.visible) wx.showToast({ title: "无法打开页面", icon: "none" })
+      const notice = { title: "无法打开页面", icon: "none" }
+      if (this.visible) wx.showToast(notice)
+      else this.openFailure = notice
     }
     try {
       "#,
@@ -339,11 +341,17 @@ pub(super) fn wechat(action: Action<'_>, files: &mut Vec<File>) {
     this.visible = true
     const attempt = this.opening
     if (attempt && attempt.hidden && attempt.accepted) this.opening = null
+    const notice = this.openFailure
+    if (notice) {
+      this.openFailure = null
+      wx.showToast(notice)
+    }
   },
   onUnload() {
     this.retired = true
     this.visible = false
     this.opening = null
+    this.openFailure = null
   }
 })"#,
     );
