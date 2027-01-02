@@ -55,6 +55,19 @@ struct PageInput {
     palette: String,
 }
 
+// 仅从已选工具前端的同一安装取原件，不执行消费工程的脚本。
+fn compiler_dist() -> Result<std::path::PathBuf, Failure> {
+    let mut entry = super::frontend()?;
+    entry.pop(); // frontend.js
+    entry.pop(); // api
+    Ok(entry)
+}
+
+fn tool_file(dist: &Path, file: &str) -> Result<Vec<u8>, Failure> {
+    super::read_file(dist.join(file).as_os_str())
+        .map_err(|_| Failure::tool("编译工具缺少同版数值模块"))
+}
+
 pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
     let [name, _, entry, dest] = args else {
         return Err(Failure::configuration(
@@ -79,22 +92,13 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
             let project = if t == static_page::Target::Browser
                 && matches!(plan.plan(), Plan::WebDocument { document, .. } if document.body.number_input.is_some())
             {
-                // 只从已选工具前端的同一安装中取实现，不执行消费工程的脚本。
-                let entry = super::frontend()?;
-                let dist = entry
-                    .ancestors()
-                    .nth(2)
-                    .ok_or_else(|| Failure::tool("找不到编译器目录"))?;
-                let read = |name: &str| {
-                    super::read_file(dist.join(name).as_os_str())
-                        .map_err(|_| Failure::tool("编译工具缺少同版数值模块"))
-                };
+                let dist = compiler_dist()?;
                 static_page::generate_number(
                     &plan,
                     palette,
-                    &read("core.json")?,
-                    read("number/decimal.js")?,
-                    read("number/parse.js")?,
+                    &tool_file(&dist, "core.json")?,
+                    tool_file(&dist, "number/decimal.js")?,
+                    tool_file(&dist, "number/parse.js")?,
                 )?
             } else {
                 static_page::generate(&plan, t, palette)?
@@ -110,32 +114,46 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
         }
         Output::Bundle(t) => {
             let plan = client::compile(&raw)?;
-            let bundle = native::compile(&plan, t).map_err(|error| {
-                let content = match plan.plan() {
-                    Plan::WebDocument { document, .. } => &document.body,
-                    Plan::AppNavigation { root, .. } => &root.content,
-                };
-                if let Some(number) = &content.number_input {
-                    return Failure::from(static_page::Error {
+            let content = match plan.plan() {
+                Plan::WebDocument { document, .. } => &document.body,
+                Plan::AppNavigation { root, .. } => &root.content,
+            };
+            if let Some(number) = &content.number_input {
+                if t != Target::Android || !matches!(plan.plan(), Plan::AppNavigation { .. }) {
+                    return Err(Failure::from(static_page::Error {
                         span: &number.input.tag_span,
-                        reason: "原生目标尚不支持独立数值输入",
-                    });
+                        reason: "原生数值输入仅支持 Android 的 App 工程",
+                    }));
                 }
-                if let Some(input) = content.state.as_ref().and_then(|s| s.input.as_ref()) {
-                    // 已核输入页的初值固定为空，唯一由源码提供的文本是辅助名称。
+                // Android 由宿主判定数值，只核同版清单，不把 JS 实现带入页块。
+                let core = tool_file(&compiler_dist()?, "core.json")?;
+                if nowui_ir::digest_bytes(&core).map_err(Failure::tool)? != number.core_digest {
+                    return Err(Failure::tool("Core 清单与本次数值输入的构建不符"));
+                }
+            }
+            let bundle = native::compile(&plan, t).map_err(|error| {
+                let label = content
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.input.as_ref())
+                    .map(|input| (&input.label, &input.label_span))
+                    .or_else(|| {
+                        content
+                            .number_input
+                            .as_ref()
+                            .map(|n| (&n.input.label, &n.input.label_span))
+                    });
+                if let Some((label, span)) = label {
                     let reason = match error.reason {
                         nowui_client::native::Reason::Budget => {
                             "输入框的辅助名称超过原生页块文本上限"
                         }
-                        nowui_client::native::Reason::Encoding if input.label.contains('\0') => {
+                        nowui_client::native::Reason::Encoding if label.contains('\0') => {
                             "原生输入框的辅助名称不能含空字符"
                         }
                         _ => return block_error(error),
                     };
-                    return Failure::from(static_page::Error {
-                        span: &input.label_span,
-                        reason,
-                    });
+                    return Failure::from(static_page::Error { span, reason });
                 }
                 if let Some(index) = &content.index_list
                     && t != Target::Ios
