@@ -287,7 +287,10 @@ fn only_the_approved_version_can_open_a_page() {
     let first = encode(&page()).unwrap();
     let second = target("v");
     let pages = [first.as_slice(), second.as_slice()];
-    let h = host();
+    let h = Host {
+        target: Target::MacOs,
+        ..host()
+    };
     let id = "a".repeat(64);
     let mut manifest = Manifest {
         version: VERSION,
@@ -325,6 +328,30 @@ fn only_the_approved_version_can_open_a_page() {
         images: None,
     };
     let active = admit(&installation, &raw, &pages).unwrap();
+    #[cfg(target_os = "macos")]
+    read_navigation(&installation, &raw, pages, |button, detail| {
+        assert!(matches!(
+            button,
+            View::Button {
+                disabled: false,
+                loading: true,
+                navigation: 7,
+                target: 9,
+                argument: 8,
+                value: "",
+                ..
+            }
+        ));
+        assert!(matches!(
+            detail,
+            View::Parameter {
+                reference: 11,
+                parameter: 12,
+                name: "v"
+            }
+        ));
+    })
+    .unwrap();
     let View::Button {
         target,
         disabled,
@@ -361,6 +388,13 @@ fn only_the_approved_version_can_open_a_page() {
         manifest_sha256: Sha256::digest(&replacement).into(),
         ..changed
     };
+    #[cfg(target_os = "macos")]
+    assert!(
+        read_navigation(&candidate, &replacement, bad, |_, _| {
+            panic!("次页指令损坏时不得交付任一页")
+        })
+        .is_err()
+    );
     assert_eq!(
         admit(&candidate, &replacement, &bad).err().unwrap(),
         Failure {

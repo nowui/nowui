@@ -8,6 +8,8 @@ pub mod instance;
 mod manifest;
 pub mod update;
 pub use codec::{encode, verify};
+#[cfg(target_os = "macos")]
+pub(crate) use manifest::read_navigation;
 pub use manifest::{Admitted, Installation, Manifest, PageEntry, admit};
 use serde::{Deserialize, Serialize};
 
