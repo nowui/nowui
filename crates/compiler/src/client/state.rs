@@ -2,12 +2,19 @@
 use super::{Input, inside, literal, width};
 use nowui_ir::{
     SourceSpan,
-    client::{MemberUpdate, NumberInput, StateButton, StateInput, StateText, StringState},
+    client::{
+        MemberUpdate, NumberInput, StateButton, StateInput, StateText, StringState, SwitchDisabled,
+        SwitchInput,
+    },
 };
 
 // 允许字符串转义，源码中的引号及原文不可短于其解码结果。
 pub(super) fn quoted(span: &SourceSpan, value: &str) -> bool {
     span.start < span.end && (span.end - span.start) as usize >= 2 + value.encode_utf16().count()
+}
+
+fn boolean(span: &SourceSpan, value: bool) -> bool {
+    span.end.checked_sub(span.start) == Some(if value { 4 } else { 5 })
 }
 
 pub(super) fn member_update(update: &MemberUpdate, name: &str) -> bool {
@@ -26,18 +33,16 @@ pub(super) fn member_update(update: &MemberUpdate, name: &str) -> bool {
 }
 
 impl Input {
-    pub(super) fn valid_state_read(
+    fn valid_initializer(
         &self,
         span: &SourceSpan,
         import: &SourceSpan,
         binding: &SourceSpan,
         setter: &SourceSpan,
-        (value, initial): (&str, &SourceSpan),
-        text: &StateText,
+        initial: &SourceSpan,
     ) -> bool {
         let p = &self.page;
-        let root = &p.root;
-        let init = inside(&p.setup_span, binding)
+        inside(&p.setup_span, binding)
             && inside(&p.setup_span, setter)
             && inside(&p.setup_span, span)
             && self.imported(span, import)
@@ -47,6 +52,19 @@ impl Input {
             && inside(span, initial)
             && span.start < initial.start
             && initial.end < span.end
+    }
+
+    pub(super) fn valid_state_read(
+        &self,
+        span: &SourceSpan,
+        import: &SourceSpan,
+        binding: &SourceSpan,
+        setter: &SourceSpan,
+        (value, initial): (&str, &SourceSpan),
+        text: &StateText,
+    ) -> bool {
+        let root = &self.page.root;
+        let init = self.valid_initializer(span, import, binding, setter, initial)
             && quoted(initial, value);
         let read = root.tag_span.end < text.span.start
             && inside(&root.span, &text.span)
@@ -73,13 +91,14 @@ impl Input {
         }
     }
 
-    // 两种编辑器使用相同的命名、读取与事件属性。属性可以换序，不能重叠。
+    // 受控编辑器共用命名、读取与事件检查。属性可以换序，不能重叠。
     fn valid_editor(
         &self,
         (element, tag, import): (&SourceSpan, &SourceSpan, &SourceSpan),
         (name, label): (&str, &SourceSpan),
-        (value, read): (&SourceSpan, &SourceSpan),
+        (value, read, prefix): (&SourceSpan, &SourceSpan, &str),
         (change, handler): (&SourceSpan, &SourceSpan),
+        disabled: Option<&SwitchDisabled>,
     ) -> bool {
         let root = &self.page.root;
         let attribute = |span: &SourceSpan| {
@@ -88,13 +107,16 @@ impl Input {
         let label_start = label
             .start
             .saturating_sub("accessibilityLabel=".len() as u32);
+        let setting = |span: &SourceSpan| {
+            attribute(span) && (span.end <= label_start || label.end <= span.start)
+        };
         let prop = |span: &SourceSpan, inner: &SourceSpan, prefix: &str| {
-            attribute(span)
-                && (span.end <= label_start || label.end <= span.start)
+            setting(span)
                 && inside(span, inner)
                 && inner.start - span.start >= prefix.len() as u32
                 && inner.end < span.end
         };
+        let separate = |a: &SourceSpan, b: &SourceSpan| a.end <= b.start || b.end <= a.start;
         root.tag_span.end < element.start
             && inside(&root.span, element)
             && inside(element, tag)
@@ -104,9 +126,40 @@ impl Input {
             && tag.end < label_start
             && super::has_label(name)
             && quoted(label, name)
-            && prop(value, read, "value={")
+            && prop(value, read, prefix)
             && prop(change, handler, "onChange={")
-            && (value.end <= change.start || change.end <= value.start)
+            && separate(value, change)
+            && disabled.is_none_or(|flag| {
+                let span = &flag.span;
+                let at = &flag.value_span;
+                separate(span, value)
+                    && separate(span, change)
+                    && if at == span {
+                        flag.value
+                            && setting(span)
+                            && span.end - span.start == "disabled".len() as u32
+                    } else {
+                        prop(span, at, "disabled={") && boolean(at, flag.value)
+                    }
+            })
+    }
+
+    pub(super) fn valid_switch(&self, state: &SwitchInput) -> bool {
+        let input = &state.input;
+        self.valid_initializer(
+            &state.span,
+            &state.import_span,
+            &state.binding_span,
+            &state.setter_span,
+            &state.initial_span,
+        ) && boolean(&state.initial_span, state.initial)
+            && self.valid_editor(
+                (&input.span, &input.tag_span, &input.import_span),
+                (&input.label, &input.label_span),
+                (&input.checked_span, &input.read_span, "checked={"),
+                (&input.change_span, &input.handler_span),
+                input.disabled.as_ref(),
+            )
     }
 
     pub(super) fn valid_number(&self, state: &NumberInput) -> bool {
@@ -117,22 +170,15 @@ impl Input {
         let core = &state.core_span;
         // 联合类型可带前导 |。保留另一侧的 |null 或 null| 所需空间。
         let decimal = &state.decimal_span;
-        inside(&page.setup_span, &state.binding_span)
-            && inside(&page.setup_span, &state.setter_span)
-            && inside(&page.setup_span, &state.span)
-            && state.binding_span.end < state.setter_span.start
-            && state.setter_span.end < state.span.start
-            && state.span.end <= page.render_span.start
-            && self.imported(&state.span, &state.import_span)
+        self.valid_initializer(&state.span, &state.import_span, &state.binding_span,
+            &state.setter_span, initial)
             && state.span.start < ty.start
             && inside(&state.span, ty)
             && inside(ty, decimal)
             && (ty.end - decimal.end >= 5
                 || (decimal.end == ty.end && decimal.start - ty.start >= 5))
             && ty.end < initial.start
-            && inside(&state.span, initial)
             && initial.end - initial.start == 4
-            && initial.end < state.span.end
             // 此处只核摘要格式。目标取实现文件时再与同版工具清单逐字核对。
             && super::valid_digest(&state.core_digest)
             && self.valid_source(core)
@@ -148,8 +194,9 @@ impl Input {
             && self.valid_editor(
                 (&input.span, &input.tag_span, &input.import_span),
                 (&input.label, &input.label_span),
-                (&input.value_span, &input.read_span),
+                (&input.value_span, &input.read_span, "value={"),
                 (&input.change_span, &input.handler_span),
+                None,
             )
     }
 
@@ -161,8 +208,9 @@ impl Input {
             && self.valid_editor(
                 (&input.span, &input.tag_span, &input.import_span),
                 (&input.label, &input.label_span),
-                (&input.value_span, &input.read_span),
+                (&input.value_span, &input.read_span, "value={"),
                 (&input.change_span, &input.handler_span),
+                None,
             )
             && inside(&input.handler_span, &input.parameter_span)
             && input.parameter_span.end < update.span.start

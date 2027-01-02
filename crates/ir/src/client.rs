@@ -208,6 +208,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub number_input: Option<Box<NumberInput>>,
+    /// 独立布尔状态。表单草稿中的开关不走这个分支。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub switch_input: Option<Box<SwitchInput>>,
     /// 初始页 onShow 的读取与回填。保留静态来源，不表示已授权或已经执行。
     #[serde(
         default,
@@ -670,6 +677,47 @@ pub struct NumberField {
     pub read_span: SourceSpan,
     pub change_span: SourceSpan,
     pub handler_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SwitchInput {
+    pub span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub initial: bool,
+    pub initial_span: SourceSpan,
+    pub binding_span: SourceSpan,
+    pub setter_span: SourceSpan,
+    pub input: SwitchField,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SwitchField {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub label: String,
+    pub label_span: SourceSpan,
+    pub checked_span: SourceSpan,
+    pub read_span: SourceSpan,
+    pub change_span: SourceSpan,
+    pub handler_span: SourceSpan,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub disabled: Option<SwitchDisabled>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SwitchDisabled {
+    pub value: bool,
+    pub span: SourceSpan,
+    /// 简写时指向 disabled 本身。
+    pub value_span: SourceSpan,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

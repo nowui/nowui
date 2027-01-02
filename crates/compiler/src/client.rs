@@ -88,6 +88,7 @@ fn single_content(root: &Content) -> bool {
         root.tree.is_some(),
         root.state.is_some(),
         root.number_input.is_some(),
+        root.switch_input.is_some(),
         root.show.is_some(),
         root.show_list.is_some(),
         root.stack.is_some(),
@@ -244,6 +245,9 @@ impl Input {
         }
         if let Some(number) = &root.number_input {
             return self.valid_number(number);
+        }
+        if let Some(switch) = &root.switch_input {
+            return self.valid_switch(switch);
         }
         if let Some(layout) = &root.layout {
             return self.valid_layout(layout);

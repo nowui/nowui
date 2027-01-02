@@ -37,12 +37,15 @@ export function stateBinding(root: ts.JsxElement, prefix: readonly ts.Statement[
   return { ...binding, initial }
 }
 
-function controlledInput(input: ts.JsxSelfClosingElement, name: "Input" | "InputNumber") {
+function controlledInput(input: ts.JsxSelfClosingElement, name: "Input" | "InputNumber" | "Switch") {
+  const property = name === "Switch" ? "checked" : "value"
   const props = new Map<string, ts.JsxAttribute>()
   for (const attr of input.attributes.properties) {
     check(ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name) &&
-      ["value", "onChange", "accessibilityLabel"].includes(attr.name.text) && !props.has(attr.name.text),
-      attr, "独立 " + name + " 只支持直接声明 value、onChange 和 accessibilityLabel")
+      ([property, "onChange", "accessibilityLabel"].includes(attr.name.text) ||
+        name === "Switch" && attr.name.text === "disabled") && !props.has(attr.name.text),
+      attr, name === "Switch" ? "独立 Switch 只支持直接声明 checked、onChange、accessibilityLabel 和 disabled" :
+        "独立 " + name + " 只支持直接声明 value、onChange 和 accessibilityLabel")
     props.set(attr.name.text, attr)
   }
   function expression(attr: ts.JsxAttribute) {
@@ -50,12 +53,15 @@ function controlledInput(input: ts.JsxSelfClosingElement, name: "Input" | "Input
     check(expr && ts.isJsxExpression(expr) && !expr.dotDotDotToken && expr.expression, attr, "请直接提供属性表达式")
     return expr.expression
   }
-  const value = props.get("value"), change = props.get("onChange")
+  const value = props.get(property), change = props.get("onChange")
   check(value && change, input, name + " 需要同时声明受控值和变更处理器")
   const label = staticLabel(props.get("accessibilityLabel"), input)
   const read = expression(value), handler = expression(change)
   check(ts.isIdentifier(read), read, "输入值须直接读取本次状态")
-  return { read, handler, fields: {
+  const attr = props.get("disabled")
+  const at = attr?.initializer && expression(attr)
+  const disabled = attr && { value: at ? booleanLiteral(at) : true, span: location(attr), valueSpan: location(at ?? attr.name) }
+  return { read, handler, disabled, fields: {
     label: label.value, labelSpan: label.valueSpan,
     valueSpan: location(value), readSpan: location(read), changeSpan: location(change),
     handlerSpan: location(handler),
@@ -80,7 +86,42 @@ function inputAction(input: ts.JsxSelfClosingElement) {
   } }
 }
 
-// 数值输入直接交给本次状态的更新函数，没有文本回显或中间事件参数。
+// 直接受控的编辑器不经过回调参数。核对同一次状态的两个绑定。
+async function directInput(project: Project, root: ts.JsxElement, name: "InputNumber" | "Switch",
+  value: ts.Identifier, setter: ts.Identifier, type?: ts.Identifier) {
+  const [input, extra] = children(root)
+  const kind = name === "Switch" ? "开关" : "数值输入"
+  check(!extra, extra ?? root, kind + "页不能跳过其他子项")
+  check(input && ts.isJsxSelfClosingElement(input), input ?? root, "请在 Page 中直接声明独立" + kind)
+  const { read, handler, fields, disabled } = controlledInput(input, name)
+  check(ts.isIdentifier(handler), handler, "请直接传入本次" + (type ? "数值" : "开关") + "状态的更新函数")
+  const nodes = [value, read, setter, handler]
+  if (type) nodes.push(type)
+  const [bound, shown, write, change, symbol] = await project.checker.getSymbolAtLocation(nodes)
+  check(bound && shown === bound, read, "输入值未绑定本次状态")
+  check(write && change === write, handler, "更新函数未绑定本次状态")
+  return { input, fields, disabled, symbol }
+}
+
+function booleanLiteral(node: ts.Node) {
+  check(node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword,
+    node, "开关初值和禁用状态只支持布尔字面量")
+  return node.kind === ts.SyntaxKind.TrueKeyword
+}
+
+export async function lowerSwitch(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
+  state: StateSite, sdk: string) {
+  const { value, setter, initial, call, id } = stateBindings(root, prefix, state)
+  check(initial && !call.questionDotToken && !call.typeArguments, call, "请直接初始化开关状态")
+  const init = {
+    span: state.span, importSpan: await imported(project, id, sdk),
+    initial: booleanLiteral(initial), initialSpan: state.initialSpan, bindingSpan: state.bindings[0]!, setterSpan: state.bindings[1]!,
+  }
+  const { input, fields, disabled } = await directInput(project, root, "Switch", value, setter)
+  const { valueSpan: checkedSpan, ...rest } = fields
+  return { init, input, fields: { ...rest, checkedSpan, ...(disabled && { disabled }) } }
+}
+
 export async function lowerNumberInput(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
   state: StateSite, sdk: string) {
   const { value, setter, initial, call, id } = stateBindings(root, prefix, state)
@@ -91,16 +132,7 @@ export async function lowerNumberInput(project: Project, root: ts.JsxElement, pr
     type ?? call, "请直接声明 Decimal | null 状态")
   const decimal = type.types.find(ts.isTypeReferenceNode)
   check(decimal && ts.isIdentifier(decimal.typeName) && !decimal.typeArguments, type, "请使用 Core 的 Decimal 类型")
-  const [input, extra] = children(root)
-  check(!extra, extra ?? root, "数值输入页不能跳过其他子项")
-  check(input && ts.isJsxSelfClosingElement(input), input ?? root, "请在 Page 中直接声明独立数值输入")
-  const { read, handler, fields } = controlledInput(input, "InputNumber")
-  check(ts.isIdentifier(handler), handler, "请直接传入本次数值状态的更新函数")
-  const [bound, shown, write, change, symbol] = await project.checker.getSymbolAtLocation([
-    value, read, setter, handler, decimal.typeName,
-  ])
-  check(bound && shown === bound, read, "输入值未绑定本次状态")
-  check(write && change === write, handler, "更新函数未绑定本次状态")
+  const { input, fields, symbol } = await directInput(project, root, "InputNumber", value, setter, decimal.typeName)
   const decl = symbol?.declarations.length === 1 && await symbol.declarations[0]!.resolve()
   check(decl && ts.isImportSpecifier(decl) && (decl.propertyName ?? decl.name).text === "Decimal",
     decimal, "须直接从 Core 具名导入 Decimal")

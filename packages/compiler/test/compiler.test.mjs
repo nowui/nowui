@@ -6,16 +6,17 @@ import { fileURLToPath } from "node:url"
 import { Compiler } from "@nowui/compiler"
 import { API } from "typescript/async"
 import { createFileSystemLayer } from "typescript/fs"
-import { paths } from "../dist/api/source.js"
+import { location, paths } from "../dist/api/source.js"
 import { componentSites } from "../dist/components.js"
 import { checkEvaluation } from "../dist/evaluation.js"
 import { checkIndexLists } from "../dist/index-lists.js"
 import { checkClientCalls } from "../dist/pages.js"
 import { checkResources } from "../dist/resources.js"
-import { checkEvents } from "../dist/state.js"
+import { checkEvents, checkStates } from "../dist/state.js"
 import { checkLists } from "../dist/lists.js"
 import { lowerIndexList } from "../dist/lower-index-list.js"
 import { lowerTable } from "../dist/lower-table.js"
+import { lowerSwitch } from "../dist/lower-state.js"
 import { lowerTree } from "../dist/lower-tree.js"
 import { checkTables } from "../dist/tables.js"
 import { checkTimeArguments } from "../dist/time.js"
@@ -664,6 +665,44 @@ test("Wrap 只拒绝本端直接放入的 Expanded，别名和同名组件按实
   const invalid = source + "const bad = <Flow><Flex /></Flow>"
   await assert.rejects(inspect(invalid), ({ diagnostic }) =>
     diagnostic.span.start === invalid.lastIndexOf("Flex") && diagnostic.message.includes("Expanded"))
+})
+
+test("开关分别核对 checked 右值与本次 setter，禁用简写和省略保留区别", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const types = `
+    export declare function useState(v: boolean): readonly [boolean, (v: boolean) => void]
+    export declare function Page(p: unknown): unknown
+    export declare function Switch(p: unknown): unknown
+  `
+  const source = `
+    import { Page, Switch, useState as state } from "./source.js"
+    function Screen(other: boolean, send: (v: boolean) => void) {
+      const [checked, set] = state(false)
+      return <Page><Switch onChange={set} checked={checked} accessibilityLabel="X" disabled /></Page>
+    }`
+  await using api = new API({ cwd: root, runExternalCode: false })
+  async function inspect(text) {
+    const layer = createFileSystemLayer([[entry, text], [sdk, types]])
+    const { snapshot, id } = await createProject(api, config, entry, layer)
+    await using current = snapshot
+    const project = current.getProject(id)
+    const file = await project.program.getSourceFile(entry)
+    paths.set(file, "view.tsx")
+    const fn = file.statements[1]
+    const [init, view] = fn.body.statements
+    const [state] = checkStates([init.declarationList.declarations[0].initializer], new Map(), new Map([[fn, location(fn.name)]]))
+    return await lowerSwitch(project, view.expression, [init], state, "./source.js")
+  }
+  const { init, fields } = await inspect(source)
+  assert.equal(init.initial, false)
+  assert.equal(fields.readSpan.start, source.indexOf("{checked}") + 1)
+  assert.equal(fields.disabled.value, true)
+  assert.deepEqual(fields.disabled.valueSpan, fields.disabled.span)
+  assert.equal((await inspect(source.replace(" disabled", ""))).fields.disabled, undefined)
+  assert.equal((await inspect(source.replace("disabled", "disabled={false}"))).fields.disabled.value, false)
+  await assert.rejects(inspect(source.replace("{checked}", "{other}")), /输入值未绑定/)
+  await assert.rejects(inspect(source.replace("{set}", "{send}")), /更新函数未绑定/)
 })
 
 test("选择组按生效选项核名称和键，同文异键可共用，重复键回指两处原值", async () => {
