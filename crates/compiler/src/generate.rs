@@ -166,6 +166,17 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                     && let Some(form) = &state.form
                 {
                     use nowui_client::native::Reason;
+                    use nowui_ir::client::FormEditor;
+                    let draft = match form.editor() {
+                        Some(FormEditor::Input(_, value)) => value,
+                        Some(FormEditor::Switch(control, ..)) => {
+                            return Failure::from(static_page::Error {
+                                span: &control.tag_span,
+                                reason: "原生目标尚不支持提交开关字段",
+                            });
+                        }
+                        None => return block_error(error),
+                    };
                     let button = form.submitter.as_ref().map(|s| &s.button);
                     if error.reason == Reason::Capability {
                         return Failure::from(static_page::Error {
@@ -174,10 +185,10 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                         });
                     }
                     // 取编码器首次拒绝的原引用。显式列使字段标签顺延一位。
-                    let (value, span) = match (error.reference, button) {
+                    let (value, span): (&str, _) = match (error.reference, button) {
                         (Some(4), _) => (&state.initial, &state.initial_span),
                         (Some(6), _) => (&form.name, &form.name_span),
-                        (Some(7), _) => (&form.initial, &form.value_span),
+                        (Some(7), _) => (draft, &form.value_span),
                         (Some(15), None) | (Some(16), Some(_)) => {
                             (&form.item.label, &form.item.label_span)
                         }

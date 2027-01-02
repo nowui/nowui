@@ -1,6 +1,6 @@
 //! 唯一文本字段由 Form 托管。页面状态只接收提交快照，不保存编辑中的原文。
 use super::{Error, File, browser_text, quoted};
-use nowui_ir::client::{StateForm, StringState};
+use nowui_ir::client::{FormEditor, StateForm, StringState};
 
 pub(super) fn browser<'a>(
     state: &'a StringState,
@@ -11,7 +11,13 @@ pub(super) fn browser<'a>(
     let submitter = form.submitter.as_deref();
     let update = &form.update;
     let initial = browser_text(&state.initial, &state.initial_span)?;
-    let value = browser_text(&form.initial, &form.value_span)?;
+    let Some(FormEditor::Input(input, draft)) = form.editor() else {
+        return Err(Error {
+            span: &form.tag_span,
+            reason: "浏览器表单需要单个文本字段",
+        });
+    };
+    let value = browser_text(draft, &form.value_span)?;
     let label = browser_text(&item.label, &item.label_span)?;
     let key = quoted(&form.name);
 
@@ -88,7 +94,7 @@ const name = "#,
     js.contents.push_str("><span className=\"leaf\">{");
     js.mark("label", &item.label_span, &label);
     js.contents.push_str("}</span><");
-    js.mark("input", &item.input.tag_span, "input");
+    js.mark("input", &input.tag_span, "input");
     // 接管前阻止隐式提交刷新整页。接管后同一节点的文字与选区都留在原生控件中。
     js.contents
         .push_str(" type=\"text\" ref={field} defaultValue={original} /></label>\n      <");

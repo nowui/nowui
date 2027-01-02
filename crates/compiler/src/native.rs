@@ -450,7 +450,11 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
                 event: assign(Source::NumberEvent(input)),
             })
         } else if let Some(state) = &content.state {
-            lower_state(state, &mut assign)
+            lower_state(state, &mut assign).ok_or(Failure {
+                page,
+                reference: None,
+                reason: Reason::Capability,
+            })?
         } else if let Some(layout) = &content.layout {
             codec::Body::Layout(lower_layout(layout, &mut assign))
         } else if let Some(button) = &content.button {
@@ -586,7 +590,7 @@ fn lower_layout<'a>(
 fn lower_state<'a>(
     state: &'a StringState,
     assign: &mut impl FnMut(Source<'a>) -> u32,
-) -> codec::Body {
+) -> Option<codec::Body> {
     let reference = assign(Source::State(state));
     let initial = codec::Text {
         reference: assign(Source::Initial(state)),
@@ -594,7 +598,7 @@ fn lower_state<'a>(
     };
     // 输入值和正文共用状态，但每次读取都要能回到自己的表达式。
     if let Some(input) = &state.input {
-        return codec::Body::Input(codec::Input {
+        return Some(codec::Body::Input(codec::Input {
             state: reference,
             initial,
             input: assign(Source::StateInput(input)),
@@ -608,14 +612,25 @@ fn lower_state<'a>(
             update: assign(Source::InputUpdate(&input.update)),
             argument: assign(Source::InputArgument(&input.update)),
             echo: assign(Source::StateRead(&state.text)),
-        });
+        }));
     }
     if let Some(form) = &state.form {
-        return codec::Body::TextForm(lower_form(reference, initial, form, &state.text, assign));
+        let FormEditor::Input(input, value) = form.editor()? else {
+            return None;
+        };
+        return Some(codec::Body::TextForm(lower_form(
+            reference,
+            initial,
+            form,
+            input,
+            value,
+            &state.text,
+            assign,
+        )));
     }
-    let button = state.button.as_deref().expect("已核状态页中剩余动作为按钮");
+    let button = state.button.as_deref()?;
     let update = &button.update;
-    codec::Body::State(codec::State {
+    Some(codec::Body::State(codec::State {
         state: reference,
         initial,
         read: assign(Source::StateRead(&state.text)),
@@ -630,13 +645,15 @@ fn lower_state<'a>(
             reference: assign(Source::Value(update)),
             value: update.value.clone(),
         },
-    })
+    }))
 }
 
 fn lower_form<'a>(
     state: u32,
     initial: codec::Text,
     form: &'a StateForm,
+    input: &'a FormInput,
+    draft: &str,
     echo: &'a StateText,
     assign: &mut impl FnMut(Source<'a>) -> u32,
 ) -> codec::TextForm {
@@ -647,7 +664,7 @@ fn lower_form<'a>(
     };
     let form_site = assign(Source::Form(form));
     let name = text(assign(Source::FieldName(form)), &form.name);
-    let value = text(assign(Source::FieldInitial(form)), &form.initial);
+    let value = text(assign(Source::FieldInitial(form)), draft);
     let event = assign(Source::FormEvent(form));
     let parameter = assign(Source::FormParameter(form));
     let update = assign(Source::FormUpdate(&form.update));
@@ -672,7 +689,7 @@ fn lower_form<'a>(
         item: assign(Source::FormItem(item)),
         field: assign(Source::Field(item)),
         label: text(assign(Source::Label(item)), &item.label),
-        input: assign(Source::FormInput(&item.input)),
+        input: assign(Source::FormInput(input)),
         submitter: submitter.map(|(column, button)| codec::FormSubmitter {
             column,
             button: assign(Source::SubmitButton(button)),

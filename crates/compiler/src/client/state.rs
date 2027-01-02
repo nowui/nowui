@@ -13,11 +13,15 @@ pub(super) fn quoted(span: &SourceSpan, value: &str) -> bool {
     span.start < span.end && (span.end - span.start) as usize >= 2 + value.encode_utf16().count()
 }
 
-fn boolean(span: &SourceSpan, value: bool) -> bool {
+pub(super) fn boolean(span: &SourceSpan, value: bool) -> bool {
     span.end.checked_sub(span.start) == Some(if value { 4 } else { 5 })
 }
 
 pub(super) fn member_update(update: &MemberUpdate, name: &str) -> bool {
+    member_read(update, name) && update.argument_span.end == update.member_span.end
+}
+
+pub(super) fn member_read(update: &MemberUpdate, name: &str) -> bool {
     let arg = &update.argument_span;
     inside(&update.span, &update.setter_span)
         && update.setter_span.start == update.span.start
@@ -29,7 +33,6 @@ pub(super) fn member_update(update: &MemberUpdate, name: &str) -> bool {
         && update.receiver_span.end < update.member_span.start
         && inside(arg, &update.member_span)
         && width(&update.member_span, name)
-        && arg.end == update.member_span.end
 }
 
 impl Input {

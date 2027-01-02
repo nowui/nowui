@@ -602,7 +602,7 @@ pub struct StringState {
     pub form: Option<Box<StateForm>>,
 }
 
-/// 表单维护自己的单行草稿。仅提交快照的字段写入外层正文状态。
+/// 只有提交快照能更新外层正文。布尔字段从两份静态正文中选一份。
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StateForm {
@@ -612,11 +612,17 @@ pub struct StateForm {
     pub initial_span: SourceSpan,
     pub name: String,
     pub name_span: SourceSpan,
-    pub initial: String,
+    pub initial: FormInitial,
     pub value_span: SourceSpan,
     pub submit_span: SourceSpan,
     pub parameter_span: SourceSpan,
     pub update: MemberUpdate,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub branches: Option<Box<FormBranches>>,
     pub callback_span: SourceSpan,
     pub draft_span: SourceSpan,
     pub item: FormItem,
@@ -626,6 +632,54 @@ pub struct StateForm {
         deserialize_with = "crate::protection::present"
     )]
     pub submitter: Option<Box<FormSubmitter>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FormInitial {
+    Text(String),
+    Boolean(bool),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FormBranches {
+    pub when_true: FormBranch,
+    pub when_false: FormBranch,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FormBranch {
+    pub value: String,
+    pub value_span: SourceSpan,
+}
+
+/// 只借用同一个字段的完整组合。开关没有文本框的隐式提交入口。
+pub enum FormEditor<'a> {
+    Input(&'a FormInput, &'a str),
+    Switch(&'a FormInput, bool, &'a FormBranches),
+}
+
+impl StateForm {
+    pub fn editor(&self) -> Option<FormEditor<'_>> {
+        match (
+            &self.initial,
+            self.item.input.as_deref(),
+            self.item.switch.as_deref(),
+            self.branches.as_deref(),
+        ) {
+            (FormInitial::Text(value), Some(input), None, None) => {
+                Some(FormEditor::Input(input, value))
+            }
+            (FormInitial::Boolean(value), None, Some(control), Some(branches))
+                if self.submitter.is_some() =>
+            {
+                Some(FormEditor::Switch(control, *value, branches))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// 显式按钮与字段项同属本次草稿的 Column，提交仍只走表单的 onSubmit。
@@ -666,7 +720,18 @@ pub struct FormItem {
     pub member_span: SourceSpan,
     pub label: String,
     pub label_span: SourceSpan,
-    pub input: FormInput,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub input: Option<Box<FormInput>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub switch: Option<Box<FormInput>>,
 }
 
 /// 唯一主编辑器只取字段项的值与名称。
@@ -678,7 +743,7 @@ pub struct FormInput {
     pub import_span: SourceSpan,
 }
 
-/// 将一个接收者的直接成员传给状态更新函数。
+/// 实参起始处直接读取接收者的成员。布尔表单的实参还包括两支正文。
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MemberUpdate {
