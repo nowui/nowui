@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join, relative, resolve, sep } from "node:path"
 import { TypeScriptSession } from "./dist/session.js"
 
@@ -7,17 +7,26 @@ import { TypeScriptSession } from "./dist/session.js"
 const root = resolve(import.meta.dirname, "../core")
 const { name, version, type, exports } = JSON.parse(await readFile(join(root, "package.json"), "utf8"))
 await using session = new TypeScriptSession(root)
-const files = await session.run(async api => {
+const emitted = await session.run(async api => {
   const config = await api.parseConfigFile(join(root, "tsconfig.json"))
   if (config.errors.length) throw new Error("无法读取 Core 编译设置")
   await using program = await api.createProgram(config.fileNames, config.options)
   const result = await program.emitToString()
   if (result.emitSkipped || result.diagnostics.length || !result.outputFiles.size)
     throw new Error("无法从同版源码核实 Core 声明及实现")
-  return [...result.outputFiles].map(([file, { text }]) => [
-    relative(root, file).split(sep).join("/"), createHash("sha256").update(text).digest("hex"),
-  ]).sort()
+  return new Map([...result.outputFiles].map(([file, { text }]) => [relative(root, file).split(sep).join("/"), text]))
 })
+const files = [...emitted].map(([path, text]) => [path, createHash("sha256").update(text).digest("hex")]).sort()
+
+// 数值输入只需这两个模块。交给目标生成器的原件和上面的摘要来自同一次发射。
+const number = new URL("./dist/number/", import.meta.url)
+await mkdir(number, { recursive: true })
+for (const file of ["decimal.js", "parse.js"]) {
+  const text = emitted.get("dist/" + file)
+  if (!text) throw new Error("未生成 Core 数值模块 " + file)
+  await writeFile(new URL(file, number), text)
+}
+
 const controls = {}
 for (const part of ["time", "number"]) {
   const declaration = await readFile(new URL("../ui/types/" + part + ".d.ts", import.meta.url))
