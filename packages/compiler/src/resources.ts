@@ -3,7 +3,7 @@ import { constants, lstat, open, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import * as ts from "typescript/ast"
 import type { Project, Symbol as Binding } from "typescript/async"
-import { checkLiteralLabel, checkSpread, isChoiceGroup } from "./components.js"
+import { checkLiteralLabel, checkSpread, isChoice, isChoiceGroup } from "./components.js"
 import { ApiError, check, location } from "./api/source.js"
 import { document } from "./catalog.js"
 import type { ComponentSite, ResourceFacts, SourceSpan } from "./facts.js"
@@ -136,7 +136,6 @@ type References = ReadonlyMap<Binding, readonly ts.Node[]>
 const resourceSlots = new Map<string, string[]>([
   ["Icon", ["source"]], ["Image", ["source", "fallback"]], ["Button", ["icon"]],
   ["Input", []], ["InputNumber", []], ["Switch", []], ["FormItem", []], ["Tree", []],
-  ["RadioGroup", []], ["CheckboxGroup", []],
 ])
 
 async function displayUses(project: Project, components: readonly ComponentSite[], values: Values, references: References,
@@ -145,18 +144,20 @@ async function displayUses(project: Project, components: readonly ComponentSite[
   const groups: Choice[] = []
   for (const component of components) {
     const { name, origin } = component
-    const slots = origin.kind === "sdk" && resourceSlots.get(name)
+    if (origin.kind !== "sdk") continue
+    const choice = isChoice(name)
+    const slots = choice ? [] : resourceSlots.get(name)
     if (!slots) continue
     const label = name === "FormItem" ? "label" : "accessibilityLabel"
     if (name === "Tree" && !component.attributes.some(a => a.kind === "property" && a.name === label)) {
       throw new ApiError(component.tagSpan, "Tree 须为整棵树声明 accessibilityLabel")
     }
     const group: Choice | undefined = isChoiceGroup(name) ? { multiple: name === "CheckboxGroup" } : undefined
-    let missingGroupLabel = !!group
+    let missingLabel = choice
     for (const attr of component.attributes) {
       if (attr.kind === "spread" && attr.dynamic) {
         // 动态展开的必需属性由本端声明约束，编写时不能断定名称缺失。
-        missingGroupLabel = false
+        missingLabel = false
         if (slots.length) await checkSpread(project, values.get(attr)!, slots, "无法核实动态展开中的资源来源")
       }
       for (const field of attr.kind === "spread" ? attr.properties ?? [] : [attr]) {
@@ -167,7 +168,7 @@ async function displayUses(project: Project, components: readonly ComponentSite[
           uses.push({ node: value, kind: name === "Image" ? "image" : "icon", attributeSpan: field.span })
         }
         if (field.overriddenBy || field.uncertain) continue
-        if (field.name === label) missingGroupLabel = false
+        if (field.name === label) missingLabel = false
         if (field.name === label || name === "Button" && field.name === "children") checkLiteralLabel(value)
         if (group && (field.name === "options" || field.name === "value" || field.name === "onChange")) {
           if (ts.isShorthandPropertyAssignment(value)) value = value.name
@@ -176,7 +177,7 @@ async function displayUses(project: Project, components: readonly ComponentSite[
         if (name === "Image" && ["width", "height", "aspectRatio"].includes(field.name)) await checkSize(project, value)
       }
     }
-    if (missingGroupLabel) throw new ApiError(component.tagSpan, name + " 须声明 accessibilityLabel")
+    if (missingLabel) throw new ApiError(component.tagSpan, name + " 须声明 accessibilityLabel")
     if (group) groups.push(group)
   }
   if (groups.length) await checkChoices(groups, references, scope)
