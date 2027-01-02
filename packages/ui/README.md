@@ -80,7 +80,7 @@ export const AmountPage = page({
 
 Web 从 `@nowui/web/time` 具名导入 `DatePicker` 和 `TimePicker`，App 从 `@nowui/app/time` 导入。使用选择器的应用须直接依赖 `@nowui/core`。选择器、应用和已选用的 API 必须解析到同一份 Core。只用普通控件的页面无需为此引入 Core。
 
-两个控件均用 `value` 和 `onChange`。日期传 `DateOnly`，钟点传 `TimeOnly`，回调接收对应类型的新值。编写时可核对类型和事件来源，目标生成器暂不支持含选择器的页面。
+独立使用时，两个选择器都须用 `accessibilityLabel` 提供非空白名称，例如“开始日期”和“开始时间”。日期选择器的 `value` 传 `DateOnly`，时间选择器传 `TimeOnly`，`onChange` 接收对应类型的新值。编写时可核对类型和事件来源，目标生成器暂不支持含选择器的页面。
 
 [内部宿主](time.mjs)按控件实际编辑的精度接收钟点。例如把 `23:58:59.123457` 的时分改成 `00:01`，结果为 `00:01:59.123457`。只编辑前两位小数为 `.32` 会保留后四位，得到 `.323457`。要清零小数部分，须明确交出六个零。
 

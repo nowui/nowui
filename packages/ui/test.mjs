@@ -469,18 +469,22 @@ import { InputNumber as ForeignNumber } from "@nowui/${other}/number"
 import type { DateOnly, TimeOnly, Decimal } from "@nowui/core"
 // @ts-expect-error 根入口不转导时间控件
 import { DatePicker as RootPicker } from "${sdk}"
-declare const day: DateOnly, time: TimeOnly
+declare const day: DateOnly, time: TimeOnly, timeLabel: string
 const [date, setDate] = useState(day)
-const dateField = <DatePicker value={date} onChange={setDate} />
-const timeField = <TimePicker value={time} onChange={next => next.compare(time)} />
+const dateField = <DatePicker accessibilityLabel="开始日期" value={date} onChange={setDate} />
+const timeField = <TimePicker accessibilityLabel={timeLabel} value={time} onChange={next => next.compare(time)} />
+// @ts-expect-error 独立日期选择器需要名称
+const unnamedDate = <DatePicker value={date} onChange={setDate} />
+// @ts-expect-error 独立时间选择器需要名称
+const unnamedTime = <TimePicker value={time} onChange={() => {}} />
 // @ts-expect-error 日期不能交给时间控件
-const wrongDomain = <TimePicker value={day} onChange={() => {}} />
+const wrongDomain = <TimePicker accessibilityLabel="开始时间" value={day} onChange={() => {}} />
 // @ts-expect-error 时间变更不能写入日期
-const wrongSetter = <TimePicker value={time} onChange={setDate} />
+const wrongSetter = <TimePicker accessibilityLabel="开始时间" value={time} onChange={setDate} />
 // @ts-expect-error 显示字符串不能充当原值
-const formatted = <DatePicker value={day.toString()} onChange={setDate} />
+const formatted = <DatePicker accessibilityLabel="开始日期" value={day.toString()} onChange={setDate} />
 // @ts-expect-error 受控值与变更回调要成对
-const unbound = <DatePicker value={date} />
+const unbound = <DatePicker accessibilityLabel="开始日期" value={date} />
 
 const [value, setValue] = useState<Decimal | null>(null)
 const input = <InputNumber accessibilityLabel="数值" value={value} onChange={setValue} />
