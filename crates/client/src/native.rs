@@ -106,6 +106,12 @@ pub struct Capabilities {
     pub picker_input: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dialog: bool,
+    #[serde(
+        default,
+        rename = "routeResult",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub route_result: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -129,6 +135,8 @@ pub enum View<'a> {
     },
     Icon(Box<Icon<&'a str>>),
     State(State<Label<'a>>),
+    RouteWait(RouteWait<Label<'a>>),
+    RouteFinish(RouteFinish<Label<'a>>),
     Dialog(Dialog<Label<'a>>),
     Input(Input<Label<'a>>),
     TextForm(TextForm<Label<'a>>),
@@ -175,6 +183,8 @@ pub enum Body {
     },
     Icon(Box<Icon>),
     State(State),
+    RouteWait(RouteWait),
+    RouteFinish(RouteFinish),
     Dialog(Dialog),
     Input(Input),
     TextForm(TextForm),
@@ -265,6 +275,38 @@ pub struct State<T = Text> {
     pub label: T,
     pub event: u32,
     pub update: u32,
+    pub value: T,
+}
+
+/// 入口只声明等待和 confirmed 分支。value 是打开目标的实参，不能当成返回值。
+#[derive(Debug)]
+pub struct RouteWait<T = Text> {
+    pub state: u32,
+    pub initial: T,
+    pub button: u32,
+    pub label: T,
+    pub event: u32,
+    pub wait: u32,
+    pub navigation: u32,
+    pub target: u32,
+    pub argument: T,
+    pub value: T,
+    pub confirmed: u32,
+    pub result_read: T,
+    pub update: u32,
+    pub read: u32,
+}
+
+/// 目标按钮读取参数作标题。结果字段声明、交付实参和实际值分别保留来源。
+#[derive(Debug)]
+pub struct RouteFinish<T = Text> {
+    pub parameter: T,
+    pub result_field: T,
+    pub button: u32,
+    pub read: u32,
+    pub event: u32,
+    pub finish: u32,
+    pub argument: T,
     pub value: T,
 }
 
