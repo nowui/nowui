@@ -89,6 +89,7 @@ function backfill(raw: NonNullable<MigrationEvidence["batch"]>, copy: unknown, s
   if (!target || !source || !previous || source.id === target.id || site.previousFields.has(target.id) ||
     target.kind !== "text" || !target.nullable || target.maxLength === undefined ||
     target.maxLength < 1 || target.maxLength > 4096 ||
+    previous.createDefault !== null || source.createDefault !== null || target.createDefault !== null ||
     previous.kind !== source.kind || previous.nullable !== source.nullable || previous.maxLength !== source.maxLength ||
     previous.moduleId !== source.moduleId || previous.modelId !== source.modelId || previous.column !== source.column ||
     source.moduleId !== target.moduleId || source.modelId !== target.modelId || source.column === target.column ||

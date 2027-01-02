@@ -76,6 +76,7 @@ test("拒绝错源、标记降级和不属于本次调用的规则位置", () =>
   }
   reject(f => delete f.sensitive, /受保护原列/)
   reject(f => f.sensitive = null, /对象/)
+  reject(f => f.default = { text: "" }, /无默认值/)
   reject(f => f.sensitive.span = span(22), /保护标记/)
   reject((_, p) => delete p.masked, /受保护原列/)
   reject((_, p) => p.masked = null, /对象/)

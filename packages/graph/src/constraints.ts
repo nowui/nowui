@@ -15,7 +15,7 @@ export function integerRange(field: FieldOrigin) {
 export function constraints(field: FieldOrigin, data: Record<string, unknown>) {
   if (field.kind === "text") {
     field.maxLength = integer(data.maxLength)
-    if (field.maxLength < 1) throw new Error("文本长度上限须为正整数")
+    if (field.maxLength < 1 || field.maxLength > 4096) throw new Error("文本长度上限须在 1 至 4096 之间")
   } else if (data.maxLength != null) throw new Error("只有文本列可以声明长度上限")
   if (field.kind === "integer") {
     if (data.min !== null) field.min = integer(data.min)
@@ -26,7 +26,7 @@ export function constraints(field: FieldOrigin, data: Record<string, unknown>) {
     throw new Error("只有普通整数列可以声明整数上下限")
   }
 
-  // IR 的 null 表示没有默认值，字符串 "null" 才表示创建缺项时使用空值。
+  // IR 的 null 表示未声明，"null" 表示空值，{ text: "null" } 保留原文本。
   if (data.default === null) return
   if (data.default === "null") {
     if (!field.nullable) throw new Error("非空列不能以 null 为创建默认值")
@@ -41,6 +41,16 @@ export function constraints(field: FieldOrigin, data: Record<string, unknown>) {
     const value = integer(initial.integer)
     const { min, max } = integerRange(field)
     if (value < min || value > max) throw new Error("创建默认值超出整数范围")
+    field.createDefault = value
+  } else if (field.kind === "text" && field.maxLength !== undefined) {
+    const value = initial.text
+    if (typeof value !== "string" || !value.isWellFormed() || value.includes("\0")) {
+      throw new Error("文本创建默认值须为有效字符串且不能含 U+0000")
+    }
+    if (value.length > field.maxLength) {
+      let length = 0
+      for (const _ of value) if (++length > field.maxLength) throw new Error("文本创建默认值超出字段长度上限")
+    }
     field.createDefault = value
   } else throw new Error("创建默认值与字段类型不符")
 }

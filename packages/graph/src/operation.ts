@@ -32,7 +32,7 @@ export interface FieldOrigin extends Declaration {
   maxLength?: number
   min?: number
   max?: number
-  createDefault?: null | boolean | number
+  createDefault?: null | boolean | number | string
 }
 
 /** 键只在所属字段内有意义。位置随源码版本变化，不能用数组下标识别成员。 */

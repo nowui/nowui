@@ -126,6 +126,27 @@ test("拒绝串用父子下标、错列及漏项，未发出的组与已命中�
   assert.equal(writeItem([0, 0], 5, paths, statements, "rolledBack", uses).kind, "not-executed")
 })
 
+test("文本创建默认值按码点核对，保留空串、原文和显式空值的区别", () => {
+  function column(initial, maxLength = 4, nullable = true) {
+    const field = { kind: "text", nullable }
+    constraints(field, { maxLength, default: initial })
+    return field
+  }
+  assert.ok(!("createDefault" in column(null)))
+  assert.equal(column("null").createDefault, null)
+  for (const text of ["", " ", "null", "😀"]) assert.equal(column({ text }, 4, false).createDefault, text)
+  for (const initial of [{ text: null }, { text: 0 }, { text: "a\0" }, { text: "\ud800" },
+    { text: "😀😀😀😀a" }, { text: "", integer: 0 }, { boolean: false }]) {
+    assert.throws(() => column(initial))
+  }
+  assert.throws(() => column("null", 4, false))
+  for (const initial of [null, "null", { text: "😀".repeat(4096) }]) {
+    assert.equal(column(initial, 4096).maxLength, 4096)
+    assert.throws(() => column(initial, 4097), /长度上限/)
+  }
+  assert.throws(() => constraints({ kind: "boolean" }, { default: { text: "true" } }))
+})
+
 test("整数边界和创建默认值按类型核对，缺省创建和显式提供使用不同来源", () => {
   function column(kind, initial, limits = {}, nullable = true) {
     const field = { kind, nullable, name: kind, id: kind }
@@ -143,8 +164,9 @@ test("整数边界和创建默认值按类型核对，缺省创建和显式提�
   assert.throws(() => column("integer", { boolean: false }))
   assert.throws(() => column("boolean", { integer: 0 }))
   assert.throws(() => column("boolean", "null", {}, false))
-  const fields = [column("integer", { integer: 0 }, range), column("boolean", { boolean: false })]
-  assert.deepEqual(fields.map(f => f.createDefault), [0, false])
+  const fields = [column("integer", { integer: 0 }, range), column("boolean", { boolean: false }),
+    column("text", { text: "" }, { maxLength: 4 })]
+  assert.deepEqual(fields.map(f => f.createDefault), [0, false, ""])
   const uses = [
     { insert: "insertChild", field: { name: "id" }, path: "key" },
     ...fields.map(field => ({ field, insert: "insertChild", path: field.name, input: { optional: true }, permission: "write" })),
@@ -155,8 +177,8 @@ test("整数边界和创建默认值按类型核对，缺省创建和显式提�
     return writeItem([0, 0], 2, [[0], [0, 0]], [statement], "committed", uses).fields.slice(1)
       .map(field => [field.source, field.permission])
   }
-  assert.deepEqual(sources(["id"]), [["create-default", undefined], ["create-default", undefined]])
-  assert.deepEqual(sources(["id", "integer", "boolean"]), [["input", "write"], ["input", "write"]])
+  assert.deepEqual(sources(["id"]), fields.map(() => ["create-default", undefined]))
+  assert.deepEqual(sources(["id", "integer", "boolean", "text"]), fields.map(() => ["input", "write"]))
 })
 
 test("按分组的原项核对命中和赋值，不把命中或提交未知当成已提交", () => {
