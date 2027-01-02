@@ -9,7 +9,7 @@ import { grouped } from "./grouped.js"
 import { writeConditions, existence } from "./predicate.js"
 import { pageOptions } from "./declarations.js"
 import { PageInputs } from "./page-inputs.js"
-import { checkReadOnly } from "./effects.js"
+import { checkReadOnly, checkUpdateAliases, checkUpdateEnd } from "./effects.js"
 import { service } from "./service.js"
 import { saveCollection } from "./collection-save.js"
 import { deleteLock } from "./locks.js"
@@ -89,7 +89,8 @@ function query(reader: Reader, input: ts.Identifier, body: ts.Block, response: t
   }
 }
 
-function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: ts.Node | undefined, source?: string) {
+function command(reader: Reader, input: ts.Identifier, body: ts.Expression, recovery: ts.Node | undefined, source?: string) {
+  checkUpdateEnd(reader.bindings, body)
   const execute = method(body, "execute", 0)
   const where = method(execute.receiver, "where", 1)
   if (ts.isCallExpression(where.receiver) && ts.isPropertyAccessExpression(where.receiver.expression) &&
@@ -132,6 +133,13 @@ function command(reader: Reader, input: ts.Identifier, body: ts.Node, recovery: 
   }
 }
 
+function writeStep(reader: Reader, block: ts.Block, message: string) {
+  const [step, extra] = block.statements
+  if (extra && step && ts.isVariableStatement(step)) checkUpdateAliases(reader.bindings, block)
+  check(step && !extra && ts.isExpressionStatement(step), extra ?? step ?? block, message)
+  return step.expression
+}
+
 function variantCommand(reader: Reader, input: ts.Identifier, statement: ts.IfStatement) {
   const test = statement.expression
   check(ts.isBinaryExpression(test) && test.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
@@ -140,9 +148,8 @@ function variantCommand(reader: Reader, input: ts.Identifier, statement: ts.IfSt
   const source = reader.member(test.left.expression, input)
   function arm(block: ts.Statement) {
     check(ts.isBlock(block), block, "每个互斥分支需要一个代码块")
-    const [step, extra] = block.statements
-    check(step && !extra && ts.isExpressionStatement(step), extra ?? step ?? block, "每个互斥分支只能执行一次集合更新")
-    const result = command(reader, input, step.expression, undefined, source)
+    const step = writeStep(reader, block, "每个互斥分支只能执行一次集合更新")
+    const result = command(reader, input, step, undefined, source)
     const { kind, ...update } = result.action
     return { execute: result.execute, command: update }
   }
@@ -162,9 +169,8 @@ function write(reader: Reader, input: ts.Identifier, body: ts.Block, recovery?: 
     check(!extra && !recovery, extra ?? recovery ?? step, "互斥命令只允许一次判别，不支持附加语句或回执")
     return variantCommand(reader, input, step)
   }
-  check(step && !extra && ts.isExpressionStatement(step), extra ?? step ?? body,
-    "无输出命令须直接执行一条更新或删除链")
-  return command(reader, input, step.expression, recovery)
+  const expression = writeStep(reader, body, "无输出命令须直接执行一条更新或删除链")
+  return command(reader, input, expression, recovery)
 }
 
 function writeWithResult(reader: Reader, input: ts.Identifier, body: ts.Block, response: ts.Node, recovery?: ts.Node) {
