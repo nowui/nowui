@@ -1,4 +1,4 @@
-//! 按钮与文本输入都用字符串初值。独立数值输入的 null 初值没有字符串下标。
+//! 按钮与文本输入用字符串初值。独立数值输入的 null 和开关的布尔值不占字符串表。
 use super::*;
 
 pub(super) const STATE: u8 = 14;
@@ -12,6 +12,8 @@ const INPUT_PARAMETER: u8 = 31;
 const INPUT_ARGUMENT: u8 = 32;
 const NULL_INITIAL: u8 = 35;
 const NUMBER_INPUT: u8 = 36;
+const BOOL_INITIAL: u8 = 39;
+const SWITCH_INPUT: u8 = 40;
 
 fn charge_literal(tag: u8, value: &str, remaining: &mut usize) -> std::result::Result<(), E> {
     charge(remaining, value)?;
@@ -61,6 +63,22 @@ impl<'a> Writer<'a> {
         self.op(EVENT, s.event)
     }
 
+    pub(super) fn switch_input(&mut self, s: &'a SwitchInput) -> Result<()> {
+        let mut remaining = MAX.text_bytes;
+        self.op(STATE, s.state)?;
+        self.op(BOOL_INITIAL, s.initial.reference)?;
+        self.code.push(s.initial.value.into());
+        self.op(SWITCH_INPUT, s.input)?;
+        self.op(STATE_READ, s.read)?;
+        self.literal(LABEL, &s.label, &mut remaining)?;
+        self.op(EVENT, s.event)?;
+        if let Some(disabled) = s.disabled {
+            self.op(DISABLED, disabled.reference)?;
+            self.code.push(disabled.value.into());
+        }
+        Ok(())
+    }
+
     fn literal(&mut self, tag: u8, text: &'a Text, remaining: &mut usize) -> Result<()> {
         self.op(tag, text.reference)?;
         charge_literal(tag, &text.value, remaining).map_err(|e| self.fail(e))?;
@@ -74,6 +92,37 @@ impl<'a> Reader<'a> {
         let mut remaining = host.limits.text_bytes.min(MAX.text_bytes);
         self.require(&mut required.state, cap.state)?;
         let state = self.reference;
+        if self.input.first() == Some(&BOOL_INITIAL) {
+            let initial = Flag {
+                reference: self.expect(BOOL_INITIAL)?,
+                value: self.flag()?,
+            };
+            let input = self.expect(SWITCH_INPUT)?;
+            self.require(&mut required.switch_input, cap.switch_input)?;
+            let read = self.expect(STATE_READ)?;
+            let label = self.literal(LABEL, &mut remaining)?;
+            let event = self.expect(EVENT)?;
+            // 开关独占本页。若清单还列有来源，只能是末项 disabled。
+            let disabled = if self.refs.is_empty() {
+                None
+            } else {
+                let reference = self.expect(DISABLED)?;
+                self.require(&mut required.disabled, cap.disabled)?;
+                Some(Flag {
+                    reference,
+                    value: self.flag()?,
+                })
+            };
+            return Ok(View::SwitchInput(SwitchInput {
+                state,
+                initial,
+                input,
+                read,
+                label,
+                event,
+                disabled,
+            }));
+        }
         if self.input.first() == Some(&NULL_INITIAL) {
             let initial = self.expect(NULL_INITIAL)?;
             let input = self.expect(NUMBER_INPUT)?;
