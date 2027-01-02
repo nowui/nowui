@@ -72,25 +72,35 @@ test("独立消费入口按实际绑定诊断逐行请求，保留单次批量�
   assert.equal(type.facts.consumer.calls.length, 1)
 })
 
-test("独立入口仅按同次完整实装定位批量更新的原项、守卫和赋值", async () => {
-  await using temp = await mkdtempDisposable(join(tmpdir(), "nowui-inputs-"))
-  const api = join(temp.path, "node_modules/@project/api")
+async function installation(root) {
+  const api = join(root, "node_modules/@project/api")
   const entry = "main.ts"
-  const tsconfig = join(temp.path, "tsconfig.json")
+  const tsconfig = join(root, "tsconfig.json")
   const id = "00000000-0000-4000-8000-000000000001"
-  const candidateId = "a".repeat(64)
-  const fields = ["id", "version", "x"]
-  const operation = { name: "save", kind: "command" }
   await mkdir(api, { recursive: true })
   await writeFile(tsconfig, JSON.stringify({ files: [entry], compilerOptions: { module: "NodeNext", types: [] } }))
-  await writeFile(join(temp.path, "package.json"), JSON.stringify({ type: "module", nowui: { id }, dependencies: { "@project/api": "*" } }))
+  await writeFile(join(root, "package.json"), JSON.stringify({ type: "module", nowui: { id }, dependencies: { "@project/api": "*" } }))
   await writeFile(join(api, "package.json"), JSON.stringify({ name: "@project/api", version: "1.0.0", type: "module",
     exports: { ".": { types: "./index.d.ts", import: "./index.js" } } }))
-  await writeFile(join(api, "api-map.json"), JSON.stringify({
-    consumerProjectId: id, providerApplicationId: "00000000-0000-4000-8000-000000000002",
-    target: "web", candidateId, buildId: "b".repeat(64), operations: [{ ...operation,
-      operationId: "00000000-0000-4000-8000-000000000003", input: fields.map(n => "rows." + n), output: [] }],
-  }))
+  const context = { consumerProjectId: id, providerApplicationId: "00000000-0000-4000-8000-000000000002",
+    target: "web", candidateId: "a".repeat(64), buildId: "b".repeat(64) }
+  await writeFile(join(api, "README.md"), "test")
+  const scripts = ["body", "client", "wire", "authorization", "json"]
+  for (const name of scripts) await writeFile(join(api, name + ".js"), "export {}")
+  const index = join(api, "index.js")
+  const imports = scripts.map(name => `import "./${name}.js"`).join("\n")
+  return { api, entry, tsconfig, context, index, imports }
+}
+
+test("独立入口仅按同次完整实装定位批量更新的原项、守卫和赋值", async () => {
+  await using temp = await mkdtempDisposable(join(tmpdir(), "nowui-inputs-"))
+  const { api, entry, tsconfig, context, index, imports } = await installation(temp.path)
+  const { candidateId } = context
+  const fields = ["id", "version", "x"]
+  const operation = { name: "save", kind: "command" }
+  await writeFile(join(api, "api-map.json"), JSON.stringify({ ...context, operations: [{
+    ...operation, operationId: "00000000-0000-4000-8000-000000000003", input: fields.map(n => "rows." + n), output: [],
+  }] }))
   const input = { kind: "batchUpdate", name: "rows", minItems: 1, maxItems: 2, fields: fields.map(name => ({ name })) }
   await writeFile(join(api, "api-contract.json"), JSON.stringify({ formatVersion: 1, candidateId, operations: [{ ...operation, input }] }))
   await writeFile(join(api, "index.d.ts"), `
@@ -98,11 +108,7 @@ test("独立入口仅按同次完整实装定位批量更新的原项、守卫�
     export declare const save: Operation<"save">
     export declare function request(op: typeof save, input: { rows: { id: string, version: bigint, x: number }[] }): void
   `)
-  await writeFile(join(api, "README.md"), "test")
-  const scripts = ["body", "client", "wire", "authorization", "json"]
-  for (const name of scripts) await writeFile(join(api, name + ".js"), "export {}")
-  const index = join(api, "index.js")
-  await writeFile(index, scripts.map(name => `import "./${name}.js"`).join("\n"))
+  await writeFile(index, imports)
   const text = `import { request as send, save } from "@project/api"
     const row = { id: "a", version: 1n, x: 0 }
     send(save, { rows: [row, { id: "b", version: 2n, x: 0 }] })`
@@ -123,4 +129,62 @@ test("独立入口仅按同次完整实装定位批量更新的原项、守卫�
   const after = await analyze("broken")
   assert.deepEqual(after.span, call.span)
   assert.equal(after.assignments, undefined)
+})
+
+test("分页按实装查询检查最终页长，换入旧入口时撤下上限并保留调用", async () => {
+  await using temp = await mkdtempDisposable(join(tmpdir(), "nowui-page-"))
+  const { api, entry, tsconfig, context, index, imports } = await installation(temp.path)
+  const operationId = "00000000-0000-4000-8000-000000000003"
+  const operation = { name: "read", operationId, input: ["pageIndex", "pageSize"], output: ["list.id", "total"] }
+  const input = { kind: "page", fields: operation.input.map(name => ({
+    name, kind: "integer", optional: true, nullable: false, min: 1, max: 4, default: 1
+  })) }
+  const output = { kind: "page", maxItems: 4 }
+  await writeFile(join(api, "api-map.json"), JSON.stringify({ ...context, operations: [operation] }))
+  await writeFile(join(api, "api-contract.json"), JSON.stringify({ formatVersion: 1, candidateId: context.candidateId,
+    operations: [{ name: operation.name, kind: "query", input, output }] }))
+  await writeFile(join(api, "index.d.ts"), `
+    type Operation<T> = { readonly name: T }
+    export declare const read: Operation<"read">
+    export declare function request(op: typeof read, input: { pageSize?: number }): void
+  `)
+  const query = { operationId, input: { kind: "page", minPageSize: 1, defaultPageSize: 1, maxPageSize: 4 }, output }
+  await writeFile(join(api, "client.js"), "export function queries() {}\nexport function createClient() {}")
+  const script = `${imports}
+    import { queries as pages, createClient as make } from "./client.js"
+    import { bind } from "@nowui/api-host"
+    const context = Object.freeze(${JSON.stringify(context)})
+    const lookup = pages(context, bind(context))
+    const instance = make()
+    export const request = instance.request
+    const handle = instance.operation(lookup(${JSON.stringify(query)}))
+    export { handle as read }`
+  await writeFile(index, script)
+  await using compiler = new Compiler({ tsconfig, entry })
+  const analyze = async (revision, arg) => {
+    const text = `import { request, read as load } from "@project/api"
+      declare const other: { pageSize?: number }
+      const pageSize = 5
+      const params = { pageSize }
+      request(load, ${arg})`
+    const { facts, diagnostics } = await compiler.analyze({ revision, edits: [{ file: entry, text }] })
+    assert.equal(facts.consumer.calls.length, 1)
+    const cut = d => text.slice(d.span.start, d.span.end)
+    return { status: facts.consumer.status, at: diagnostics.flatMap(d => [cut(d), ...(d.related?.map(cut) ?? [])]) }
+  }
+  assert.deepEqual(await analyze("bad", "params"), { status: "checked", at: ["5", "load"] })
+  assert.deepEqual((await analyze("covered", "{ ...params, pageSize: 4 }")).at, [])
+  assert.deepEqual((await analyze("dynamic", "{ ...params, ...other }")).at, [])
+  for (const [revision, changed] of [
+    ["build", script.replace(context.buildId, "c".repeat(64))],
+    ["operation", script.replace(operationId, context.providerApplicationId)],
+    ["limit", script.replace('"maxPageSize":4', '"maxPageSize":9')],
+    ["missing", script.replace("queries as pages, ", "")],
+    ["factory", script.replace("queries as pages", "createClient as pages")],
+    ["client", script.replace("createClient as make", "queries as make")],
+    ["receiver", script.replace("const handle = instance.", "const other = make()\nconst handle = other.")],
+  ]) {
+    await writeFile(index, changed)
+    assert.deepEqual(await analyze(revision, "params"), { status: "incomplete", at: ["load"] })
+  }
 })

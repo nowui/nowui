@@ -11,6 +11,7 @@ import { catalogFile, type CatalogEdits } from "./localization.js"
 import { resourceFile } from "./resources.js"
 import { checkClient, clientEntry } from "./client.js"
 import { standaloneConsumer } from "./standalone.js"
+import { invalidateConsumer } from "./consumer.js"
 import { projectFiles, readFacts } from "./symbols.js"
 
 export interface CompilerOptions {
@@ -138,9 +139,15 @@ export class Compiler {
           let sources = checked?.sources ?? await readFacts(this.#root, project, revision, safe, files, standalone)
           const changed = await checked?.verify?.()
           if (changed) safe.push(changed)
-          const verify = standalone?.installation.verify
+          const { verify, pages, pageErrors } = standalone?.installation ?? {}
+          const page = pages && sources.consumer?.calls.find(call => pages.has(call.operationId))
           if (sources.consumer?.status === "checked" && (changed || verify && !await verify())) {
-            sources = { ...sources, consumer: { revision, status: "incomplete", installation: null, calls: [] } }
+            sources = invalidateConsumer(sources)
+          } else if (pageErrors) safe.push(...pageErrors)
+          if (page && !sources.consumer?.installation?.files) {
+            safe.push({ code: "NUI1001", severity: "error", span: page.operationSpan,
+              message: "无法核实该分页查询的当前安装及页长合同。",
+              suggestion: "请核对本工程安装的 API 包，确认入口、声明、映射与合同来自同一版后重新分析。" })
           }
           const client = !changed && checked?.client
           if (client) sources = { ...sources, client: { revision, ...client } }
