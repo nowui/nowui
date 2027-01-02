@@ -533,6 +533,17 @@ export default function Root({children}){return <html><body>{children}</body></h
     Ok(Project::new(plan, files))
 }
 
+// 导航和赋值共用原生按钮的点击判据。键盘和辅助操作的 detail 可以为零。
+fn button_handler(js: &mut File, span: &SourceSpan, name: &str, blocked: &str) {
+    js.mark("event", span, name);
+    js.contents.push_str(&format!(
+        r#"(event) {{
+    if ({blocked} || event.currentTarget.disabled) return
+    if (!event.isTrusted || event.defaultPrevented || event.nativeEvent.defaultPrevented) return
+    "#
+    ));
+}
+
 // 正文仅进入 JS 字符串值，不作为 JSX 或 WXML 片段解释。
 fn quoted(value: &str) -> String {
     serde_json::to_string(value)
