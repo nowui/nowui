@@ -63,6 +63,20 @@ pub enum Source<'a> {
     State(&'a StringState),
     Initial(&'a StringState),
     StateRead(&'a StateText),
+    DialogOpen(&'a DialogState<bool>),
+    DialogOpenInitial(&'a DialogState<bool>),
+    DialogResult(&'a DialogState<String>),
+    DialogInitial(&'a DialogState<String>),
+    DialogButton(&'a StateButton<bool>),
+    DialogCaption(&'a StateButton<bool>),
+    DialogEvent(&'a StateButton<bool>),
+    Dialog(&'a DialogPanel),
+    DialogRead(&'a DialogPanel),
+    DialogTitle(&'a DialogPanel),
+    Confirm(&'a DialogAction),
+    Cancel(&'a DialogAction),
+    FlagUpdate(&'a StateUpdate<bool>),
+    FlagValue(&'a StateUpdate<bool>),
     StateInput(&'a StateInput),
     InputRead(&'a StateInput),
     InputLabel(&'a StateInput),
@@ -162,11 +176,15 @@ impl<'a> Source<'a> {
     fn kind(&self) -> &'static str {
         match self {
             Self::State(_)
+            | Self::DialogOpen(_)
+            | Self::DialogResult(_)
             | Self::PickerState(_)
             | Self::NumberState(_)
             | Self::SwitchState(_)
             | Self::ChoiceState(_) => "state",
             Self::Initial(_)
+            | Self::DialogOpenInitial(_)
+            | Self::DialogInitial(_)
             | Self::PickerInitial(_)
             | Self::NumberInitial(_)
             | Self::SwitchInitial(_)
@@ -189,14 +207,21 @@ impl<'a> Source<'a> {
             Self::ChoiceOption(_) => "choiceOption",
             Self::SwitchDisabled(_) | Self::ChoiceDisabled(_) => "disabled",
             Self::Event(_)
+            | Self::DialogEvent(_)
             | Self::InputEvent(_)
             | Self::FormEvent(_)
             | Self::PickerEvent(_)
             | Self::NumberEvent(_)
             | Self::SwitchEvent(_)
             | Self::ChoiceEvent(_) => "event",
-            Self::Update(_) | Self::InputUpdate(_) | Self::FormUpdate(_) => "update",
-            Self::Value(_) => "value",
+            Self::Update(_) | Self::FlagUpdate(_) | Self::InputUpdate(_) | Self::FormUpdate(_) => {
+                "update"
+            }
+            Self::Value(_) | Self::FlagValue(_) => "value",
+            Self::Dialog(_) => "dialog",
+            Self::DialogTitle(_) => "title",
+            Self::Confirm(_) => "confirm",
+            Self::Cancel(_) => "cancel",
             Self::Page(_) => "page",
             Self::Content(_) => "content",
             Self::Stack(_) => "stack",
@@ -227,8 +252,13 @@ impl<'a> Source<'a> {
             Self::Column(_) | Self::FormColumn(_) => "column",
             Self::Wrap(_) => "wrap",
             Self::Expanded(_) => "expanded",
-            Self::Text(_) | Self::Caption(_) | Self::SubmitText(_) => "text",
-            Self::Button(_) | Self::StateButton(_) | Self::SubmitButton(_) => "button",
+            Self::Text(_) | Self::Caption(_) | Self::DialogCaption(_) | Self::SubmitText(_) => {
+                "text"
+            }
+            Self::Button(_)
+            | Self::StateButton(_)
+            | Self::DialogButton(_)
+            | Self::SubmitButton(_) => "button",
             Self::Setting { property, .. } => match property.name.as_str() {
                 "disabled" => "disabled",
                 "loading" => "loading",
@@ -238,6 +268,7 @@ impl<'a> Source<'a> {
             Self::Argument(_) | Self::InputArgument(_) | Self::FormArgument(_) => "argument",
             Self::Read(_)
             | Self::StateRead(_)
+            | Self::DialogRead(_)
             | Self::InputRead(_)
             | Self::PickerRead(_)
             | Self::NumberRead(_)
@@ -252,6 +283,19 @@ impl<'a> Source<'a> {
             Self::State(s) => &s.span,
             Self::Initial(s) => &s.initial_span,
             Self::StateRead(s) => &s.expression_span,
+            Self::DialogOpen(s) => &s.span,
+            Self::DialogOpenInitial(s) => &s.initial_span,
+            Self::DialogResult(s) => &s.span,
+            Self::DialogInitial(s) => &s.initial_span,
+            Self::DialogButton(b) => &b.tag_span,
+            Self::DialogCaption(b) => &b.value_span,
+            Self::DialogEvent(b) => &b.handler_span,
+            Self::Dialog(panel) => &panel.tag_span,
+            Self::DialogRead(panel) => &panel.read_span,
+            Self::DialogTitle(panel) => &panel.title_span,
+            Self::Confirm(action) | Self::Cancel(action) => &action.handler_span,
+            Self::FlagUpdate(write) => &write.setter_span,
+            Self::FlagValue(write) => &write.value_span,
             Self::StateInput(s) => &s.tag_span,
             Self::InputRead(s) => &s.read_span,
             Self::InputLabel(s) => &s.label_span,
@@ -421,7 +465,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
         if (content.picker_input.is_some() && target != Target::MacOs)
-            || content.dialog.is_some()
+            || (content.dialog.is_some() && target != Target::MacOs)
             || content.show_list.is_some()
             || (target != Target::MacOs && content.state.as_ref().is_some_and(|s| s.form.is_some()))
             || (content.number_input.is_some() && target != Target::Android)
@@ -512,6 +556,8 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
                 },
                 event: assign(Source::NumberEvent(input)),
             })
+        } else if let Some(dialog) = &content.dialog {
+            codec::Body::Dialog(lower_dialog(dialog, &mut assign))
         } else if let Some(state) = &content.state {
             lower_state(state, &mut assign).ok_or(Failure {
                 page,
@@ -721,6 +767,56 @@ fn lower_layout<'a>(
         Layout::Wrap(c) => codec::Layout::Wrap(container(c, Source::Wrap(c))),
         Layout::Expanded(c) => codec::Layout::Expanded(container(c, Source::Expanded(c))),
         Layout::Text(t) => codec::Layout::Text(lower_text(t, assign)),
+    }
+}
+
+// 两个状态按用途，两个决定按确认、取消分配引用，声明和属性的先后不改变角色。
+fn lower_dialog<'a>(
+    dialog: &'a Dialog,
+    assign: &mut impl FnMut(Source<'a>) -> u32,
+) -> codec::Dialog {
+    let button = &dialog.button;
+    let panel = &dialog.panel;
+    let yes = &panel.confirm;
+    let no = &panel.cancel;
+    let update = yes.update.as_ref().expect("已核确认先更新结果");
+    let flag = |reference, value| codec::Flag { reference, value };
+    let text = |reference, value: &str| codec::Text {
+        reference,
+        value: value.to_owned(),
+    };
+    codec::Dialog {
+        open: assign(Source::DialogOpen(&dialog.open)),
+        open_initial: flag(
+            assign(Source::DialogOpenInitial(&dialog.open)),
+            dialog.open.initial,
+        ),
+        result: assign(Source::DialogResult(&dialog.result)),
+        initial: text(
+            assign(Source::DialogInitial(&dialog.result)),
+            &dialog.result.initial,
+        ),
+        button: assign(Source::DialogButton(button)),
+        caption: text(assign(Source::DialogCaption(button)), &button.value),
+        event: assign(Source::DialogEvent(button)),
+        show: assign(Source::FlagUpdate(&button.update)),
+        show_value: flag(
+            assign(Source::FlagValue(&button.update)),
+            button.update.value,
+        ),
+        read: assign(Source::StateRead(&dialog.text)),
+        panel: assign(Source::Dialog(panel)),
+        open_read: assign(Source::DialogRead(panel)),
+        title: text(assign(Source::DialogTitle(panel)), &panel.title),
+        body: lower_text(&panel.text, assign),
+        confirm: assign(Source::Confirm(yes)),
+        update: assign(Source::Update(update)),
+        value: text(assign(Source::Value(update)), &update.value),
+        finish: assign(Source::FlagUpdate(&yes.close)),
+        finish_value: flag(assign(Source::FlagValue(&yes.close)), yes.close.value),
+        cancel: assign(Source::Cancel(no)),
+        dismiss: assign(Source::FlagUpdate(&no.close)),
+        dismiss_value: flag(assign(Source::FlagValue(&no.close)), no.close.value),
     }
 }
 

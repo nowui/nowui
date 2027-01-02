@@ -1,5 +1,6 @@
 //! 生成静态页、单状态页或带一个参数的两页导航。路径只取自生成器固定部分与已核单段，不读取工程文件或运行工程脚本。
 mod choice;
+mod dialog;
 mod form;
 pub mod image;
 mod layout;
@@ -241,10 +242,13 @@ fn render<'a>(
             });
         }
     };
-    if let Some(dialog) = &content.dialog {
+    let dialog = content.dialog.as_deref();
+    if let Some(dialog) = dialog
+        && target != Target::Browser
+    {
         return Err(Error {
             span: &dialog.panel.tag_span,
-            reason: "此目标尚不支持受控弹窗",
+            reason: "微信目标尚不支持受控弹窗",
         });
     }
     let picker = content.picker_input.as_deref();
@@ -409,7 +413,7 @@ fn render<'a>(
         .map(|(b, (path, site, body))| navigation::Action::from_button(b, path, site, body))
         .transpose()?;
     let theme = &origin.theme;
-    let control = if button.is_some() || state_button.is_some() {
+    let control = if button.is_some() || state_button.is_some() || dialog.is_some() {
         Control::Button
     } else if picker.is_some() {
         Control::Picker
@@ -492,6 +496,12 @@ export default function Root({children}){return <html><body>{children}</body></h
             ));
             if content.list.is_some() || content.show_list.is_some() {
                 css.push_str(".rows{margin:0;padding:0;list-style:none}.rows>.leaf:empty{min-block-size:1lh}");
+            }
+            if let Some(dialog) = dialog {
+                css.push_str(include_str!("../templates/browser/picker.css"));
+                files.push(File::new("app/base.css", css));
+                dialog::browser(dialog, &mut files)?;
+                return Ok(Project::new(plan, files));
             }
             if let Some(tree) = &content.tree {
                 css.push_str(include_str!("../templates/browser/tree.css"));
@@ -609,7 +619,7 @@ export default function Root({children}){return <html><body>{children}</body></h
     Ok(Project::new(plan, files))
 }
 
-// 导航和赋值共用原生按钮的点击判据。键盘和辅助操作的 detail 可以为零。
+// 导航、赋值和弹窗共用原生按钮的点击判据。键盘和辅助操作的 detail 可以为零。
 fn button_handler(js: &mut File, span: &SourceSpan, name: &str, blocked: &str) {
     js.mark("event", span, name);
     js.contents.push_str(&format!(
