@@ -124,13 +124,6 @@ unsafe fn read_index(
         let Ok(native::View::Input(i)) = checked.open(&current, 1) else {
             return Err(Status::Unverified);
         };
-        let label = |s: native::Label<'_>| -> Result<Label, Status> {
-            Ok(Label {
-                reference: s.reference,
-                offset: page_offset(page, s.value)?,
-                length: s.value.len() as u32,
-            })
-        };
         Ok(InputIndex {
             state: i.state,
             input: i.input,
@@ -140,9 +133,17 @@ unsafe fn read_index(
             update: i.update,
             argument: i.argument,
             echo: i.echo,
-            initial: label(i.initial)?,
-            label: label(i.label)?,
+            initial: label(page, i.initial)?,
+            label: label(page, i.label)?,
         })
     };
     unsafe { installed(record, size, read) }
+}
+
+pub(super) fn label(page: &[u8], s: native::Label<'_>) -> Result<Label, Status> {
+    Ok(Label {
+        reference: s.reference,
+        offset: page_offset(page, s.value)?,
+        length: s.value.len() as u32,
+    })
 }
