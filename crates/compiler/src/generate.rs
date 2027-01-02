@@ -68,6 +68,15 @@ fn tool_file(dist: &Path, file: &str) -> Result<Vec<u8>, Failure> {
         .map_err(|_| Failure::tool("编译工具缺少同版 Core 模块"))
 }
 
+// 原生页块只取已核值，不携带 JS 实现。生成前复核本次前端使用的 Core 清单。
+fn check_core(digest: &str, reason: &'static str) -> Result<(), Failure> {
+    let core = tool_file(&compiler_dist()?, "core.json")?;
+    if nowui_ir::digest_bytes(&core).map_err(Failure::tool)? != digest {
+        return Err(Failure::tool(reason));
+    }
+    Ok(())
+}
+
 pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
     let [name, _, entry, dest] = args else {
         return Err(Failure::configuration(
@@ -130,10 +139,13 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 Plan::AppNavigation { root, .. } => &root.content,
             };
             if let Some(picker) = &content.picker_input {
-                return Err(Failure::from(static_page::Error {
-                    span: &picker.input.tag_span,
-                    reason: "原生目标尚不支持日期或时间选择器",
-                }));
+                if t != Target::MacOs || !matches!(plan.plan(), Plan::WebDocument { .. }) {
+                    return Err(Failure::from(static_page::Error {
+                        span: &picker.input.tag_span,
+                        reason: "原生日期或时间选择器仅支持 macOS 的 Web 工程",
+                    }));
+                }
+                check_core(&picker.core_digest, "Core 清单与本次选择器的构建不符")?;
             }
             if let Some(number) = &content.number_input {
                 if t != Target::Android || !matches!(plan.plan(), Plan::AppNavigation { .. }) {
@@ -142,11 +154,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                         reason: "原生数值输入仅支持 Android 的 App 工程",
                     }));
                 }
-                // Android 由宿主判定数值，只核同版清单，不把 JS 实现带入页块。
-                let core = tool_file(&compiler_dist()?, "core.json")?;
-                if nowui_ir::digest_bytes(&core).map_err(Failure::tool)? != number.core_digest {
-                    return Err(Failure::tool("Core 清单与本次数值输入的构建不符"));
-                }
+                check_core(&number.core_digest, "Core 清单与本次数值输入的构建不符")?;
             }
             let bundle = native::compile(&plan, t).map_err(|error| {
                 // 固定引用 1–8 后，只有显式 disabled 另占一项。按编码器退回的原引用定位。
@@ -246,6 +254,12 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                     })
                     .or_else(|| {
                         content
+                            .picker_input
+                            .as_ref()
+                            .map(|p| (&p.input.label, &p.input.label_span))
+                    })
+                    .or_else(|| {
+                        content
                             .number_input
                             .as_ref()
                             .map(|n| (&n.input.label, &n.input.label_span))
@@ -253,7 +267,11 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 if let Some((label, span)) = label {
                     let reason = match error.reason {
                         nowui_client::native::Reason::Budget => {
-                            "输入控件的辅助名称超过原生页块文本上限"
+                            if content.picker_input.is_some() {
+                                "选择器名称与规范初值合计不能超过 49152 个 UTF-8 字节"
+                            } else {
+                                "输入控件的辅助名称超过原生页块文本上限"
+                            }
                         }
                         nowui_client::native::Reason::Encoding if label.contains('\0') => {
                             "原生输入控件的辅助名称不能含空字符"
