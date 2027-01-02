@@ -206,7 +206,9 @@ JSX 类型无法判断无参控件的父项。交付前必须由配套编译器�
 
 这里借鉴了两处事件处理顺序。Flutter OHOS `a82fc2f1` 的 `packages/flutter/lib/src/services/text_input.dart` 中，`_handleTextInputInvocation` 按当前连接分派输入。在 `packages/flutter/lib/src/widgets/editable_text.dart` 中，`updateEditingValue` 区分选区变化与文字编辑。React 19.2.0 在 [finishEventHandler](https://github.com/facebook/react/blob/v19.2.0/packages/react-dom-bindings/src/events/ReactDOMUpdateBatching.js#L24-L54) 处理完更新后，由 [restoreStateOfTarget](https://github.com/facebook/react/blob/v19.2.0/packages/react-dom-bindings/src/events/ReactDOMControlledComponent.js#L20-L38) 重新取得挂载和当前属性。NowUI 在同一连接内也会换绑，故每次只比较当前字段的修订和对象身份，无须刷新整张表单或向原生控件重写选区。
 
-编写时检查和端包中的类型都不会自动保存草稿。宿主恢复普通文本和布尔字段时，先确认当前分区、许可和最后持久修订，再整体核实初值。恢复后不自动提交。已发命令的核对与窗口关闭分开处理。
+编写时检查和端包中的类型都不会自动保存草稿。宿主用 [restoreDraft](session-reads.mjs) 按已获准的分区和最后持久确认的修订读取初值。若已有表单，读取前先用 `watch` 记录原实例的字段修订。采用前再核对原任职、授权代次、持久修订和字段修订。期间若换绑或发生编辑，即使文字改回原值也保留当前草稿。
+
+表单只整体采用普通文本和布尔初值，保留空串和 `false`。只读恢复的 `Instant` 保留原类型，当前表单不接收该类型。采用后仍要由用户提交。只有持久层确认写入后才能提示草稿已保存。已发命令的核对与窗口关闭分开处理。
 
 ## 核对配色
 
