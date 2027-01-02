@@ -61,6 +61,20 @@ package final class Channel {
                                          &index, UInt32(MemoryLayout<NowuiInputIndex>.stride)))
         return index
     }
+
+    package func textFormIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation,
+                               display: UInt64, mount: UInt64) throws -> NowuiTextFormIndex {
+        guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
+        else { throw TextFailure.unavailable }
+        var index = NowuiTextFormIndex()
+        index.installation = approved.record
+        index.target = target
+        index.display = display
+        index.mount = mount
+        try Self.check(nowui_text_form_index(producer, &index, UInt32(MemoryLayout<NowuiTextFormIndex>.stride),
+                                             manifest, m, page, p))
+        return index
+    }
     #endif
 
     package func post(source: UInt64, mount: UInt64, micros: Int64, bytes: [UInt8]) throws -> UInt64 {

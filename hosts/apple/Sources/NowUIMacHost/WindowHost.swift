@@ -23,7 +23,9 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     let controller: NSWindowController
     private(set) weak var editor: NSTextView?
     private weak var input: InputRoot?
-    private var composing: Bool { (input?.editor ?? editor)?.hasMarkedText() == true }
+    private var composing: Bool {
+        input?.form?.updating == true || (input?.editor ?? editor)?.hasMarkedText() == true
+    }
     let menu = NSMenu()
     let channel: Channel
     private var lifetime: ControlLifetime?
@@ -116,11 +118,29 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     /// 撤权或结束展示时由原宿主同步调用返回的停止动作。
     public func mountInput(manifest: [UInt8], page: [UInt8]) throws -> @MainActor () -> Void {
-        let root = try mountStatic { approved, _, lifetime in
-            try InputRoot.read(manifest, page, approved, lifetime, authorized: { [weak self, weak window = controller.window] in
+        try mountEditor(manifest, page, formDisplay: nil)
+    }
+
+    // 内部核验编辑和关闭保护。没有独立激活依据，不对应用开放表单挂载。
+    func mountFormEditor(manifest: [UInt8], page: [UInt8], display: UInt64) throws -> @MainActor () -> Void {
+        try mountEditor(manifest, page, formDisplay: display)
+    }
+
+    private func mountEditor(_ manifest: [UInt8], _ page: [UInt8],
+                             formDisplay: UInt64?) throws -> @MainActor () -> Void {
+        let root: InputRoot = try mountStatic { approved, _, lifetime in
+            let authorized = { @MainActor [weak self, weak window = controller.window] in
                 guard let self, let window, !closed, installation() == approved else { return false }
                 return !closed && controller.window === window
-            }, edited: { [weak self] in self?.markEdited() })
+            }
+            let edited: @MainActor () -> Void = { [weak self] in self?.markEdited() }
+            guard let display = formDisplay else {
+                return try InputRoot.read(manifest, page, approved, lifetime, authorized: authorized, edited: edited)
+            }
+            guard display != 0, controlMount < .max else { throw TextFailure.unavailable }
+            controlMount += 1
+            let index = try lifetime.channel.textFormIndex(manifest, page, approved, display: display, mount: controlMount)
+            return try InputRoot.formEditor(index, page, lifetime, authorized: authorized, edited: edited)
         }
         input = root
         return { [weak root] in root?.stop() }
@@ -224,9 +244,11 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let items = menu.items
         func ready() -> Bool {
             current(root) == approved && (root as? ImageRoot)?.ready != false
+                && (root as? InputRoot)?.active != false
                 && !closed && window.contentView === root && root.window === window
         }
         func withdraw() -> TextFailure {
+            (root as? InputRoot)?.stop()
             (root as? ListRoot)?.stop()
             (root as? ImageRoot)?.stop()
             (root as? SwitchRoot)?.stop()
@@ -349,7 +371,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     @objc private func selectEditor(_ item: NSMenuItem) {
         guard item.menu === menu, let window = editorWindow, let editor = input?.editor ?? editor,
-              window.firstResponder === editor, !editor.hasMarkedText() else { return }
+              window.firstResponder === editor, !composing else { return }
         editor.selectAll(item)
     }
 
