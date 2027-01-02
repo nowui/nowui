@@ -199,6 +199,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const owners = new Map<ts.Node, PageSite | undefined>()
   const stateCalls: ts.CallExpression[] = []
   const timeArguments: TimeArgument[] = []
+  const parseBindings = new Map<ts.Identifier, { symbol: Binding; target: Binding }>()
   const setters = new Set<ts.Node>()
   const navigation = new Set<ts.Node>()
   const paths = new Map<string, ts.StringLiteral>()
@@ -237,6 +238,8 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
             node.parent.name.text === "fields" && ts.isPropertyAccessExpression(node.parent.parent) &&
             node.parent.parent.expression === node.parent)) indirect.set(symbol, node)
         const target = symbol.flags & SymbolFlags.Alias ? await project.checker.getAliasedSymbol(symbol) : symbol
+        if (ts.isPropertyAccessExpression(node.parent) && node.parent.name.text === "parse")
+          parseBindings.set(node, { symbol, target })
         if ((target.flags & SymbolFlags.ValueModule) && !ts.isNamespaceImport(node.parent) &&
           !ts.isPropertyAccessExpression(node.parent)) {
           check((await target.valueDeclaration?.resolve())?.getSourceFile().fileName !== sdk, node,
@@ -301,5 +304,6 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     }
   }
   const { navigations, calls } = await checkNavigations(project, navigation, references, owners, pages)
-  return { pages, pageSites, navigations, calls, setters, iterations, callbacks, renders, lifecycle, stateCalls, timeArguments, owners, translations, escaped, indirect, references }
+  return { pages, pageSites, navigations, calls, setters, iterations, callbacks, renders, lifecycle, stateCalls,
+    timeArguments, parseBindings, owners, translations, escaped, indirect, references }
 }

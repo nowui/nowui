@@ -297,7 +297,23 @@ export interface RequestSite {
   }[]
 }
 
+export interface CoreParseSite {
+  readonly name: "DateOnly" | "TimeOnly" | "LocalDateTime" | "Instant" | "Decimal" | "Int64"
+  readonly span: SourceSpan
+  readonly receiverSpan: SourceSpan
+  readonly methodSpan: SourceSpan
+  // 从使用处到 Core 根。改名时 span 指 as 后的名称，originalSpan 指原名。
+  readonly via: readonly {
+    readonly span: SourceSpan
+    readonly originalSpan?: SourceSpan
+    readonly moduleSpan?: SourceSpan
+    readonly reexport: boolean
+  }[]
+}
+
 export interface ClientFacts {
+  // 只记录能追到本次已核 Core 的具名调用，不证明执行、解析结果或目标内联。
+  readonly core?: { readonly digest: string; readonly parses: readonly CoreParseSite[] }
   readonly requests?: readonly RequestSite[]
   readonly states?: readonly StateSite[]
   readonly pages: readonly PageSite[]

@@ -120,6 +120,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const workspace = new Workspace(root, program)
   const graph = new Map<string, Edge[]>()
   const dependencies = new Map<string, string[]>()
+  const modules = new Map<ts.Expression, string>()
   const identities = new Map<string, string>()
   for (const { source, file } of files.values()) {
     paths.set(source, file)
@@ -162,6 +163,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
       const resolved = await program.getResolvedModuleFromModuleSpecifier(at)
       check(resolved, at, "模块解析失败")
       const file = resolved.resolvedFileName
+      modules.set(at, file)
       if (at.text === apiPackage) {
         check(owner.directory === root && !shared && directSdk(owner.metadata.dependencies?.[apiPackage]) &&
           ts.isImportDeclaration(statement), at, "请在本端应用中直接依赖并具名导入 API 根入口")
@@ -279,7 +281,13 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const installation: ClientInstallation | undefined = apiImport
     ? { api, target, projectId: application.id, requests: requestCalls, ...(core && { core }) } : undefined
   const sources = installation && await readFacts(root, project, revision, [], files, installation)
-  const verifyCore = core && await (await import("./core.js")).checkCore(project, root, core, installation?.declaration, apiImports)
+  let verifyCore: (() => Promise<Diagnostic | undefined>) | undefined
+  let coreSource: ClientFacts["core"]
+  if (core) {
+    const { checkCore, coreParses } = await import("./core.js")
+    verifyCore = await checkCore(project, root, core, installation?.declaration, apiImports)
+    coreSource = await coreParses(project, core.file, modules, bindings.parseBindings)
+  }
   const timeSource = core?.file ?? installation?.declaration
   if (bindings.timeArguments.length && timeSource)
     await checkTimeArguments(project, timeSource, bindings.timeArguments)
@@ -303,6 +311,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     ? await listUpdates(project, listBindings, lifecycle, installation, sources.consumer.calls) : []
   const client = {
     ...entryFacts, theme: checkedSdk.theme, pages: pageSites,
+    ...(coreSource && { core: coreSource }),
     ...(requests.length && { requests }),
     ...(navigations.length && { navigations }),
     ...(states.length && { states }),
