@@ -266,7 +266,7 @@ function tableSites(table: ReturnType<typeof tableSources>) {
   })
 }
 
-function treeSites(artifact: ReturnType<typeof clientInput>, graph: SourceGraph, revision: string) {
+export function treeSources(artifact: ReturnType<typeof clientInput>, graph: SourceGraph, revision: string) {
   fixedPage(artifact)
   const spec = record(artifact.body.tree), loop = artifact.component(spec, "Tree")
   const bound = artifact.bindings(loop.span, true)
@@ -287,16 +287,10 @@ function treeSites(artifact: ReturnType<typeof clientInput>, graph: SourceGraph,
   check(typed ? ordered(tree.sourceSpan, source.span, array) :
     rows.some(n => !n.parentKeySpan && equal(n.textFieldSpan, source.span)))
 
-  // 一个父键可被多次标出。位置只登记一次，生成顺序保留每次使用。
-  const tag = { kind: "tree", span: loop.tagSpan }
-  const title = { kind: "label", span: label.valueSpan }
-  const sites: Site[] = [tag, title], sequence: Site[] = [title]
-  const parents = new Map<string, Site>(), keys = new Set<string>()
   const labelText = text(spec.label)
-  const values = new Map<Site, string>([[title, labelText]])
   let bytes = Buffer.byteLength(labelText)
-  const fields = assignments(graph, revision)
-  for (const [index, entry] of rows.entries()) {
+  const keys = new Set<string>(), fields = assignments(graph, revision)
+  const items = rows.map((entry, index) => {
     const { key, text: value, textFieldSpan, textSpan, ...raw } = entry
     const { node, treeSpan } = nodes[index]!
     check(equal(treeSpan, loop.span) && equal(raw, node) &&
@@ -305,14 +299,27 @@ function treeSites(artifact: ReturnType<typeof clientInput>, graph: SourceGraph,
     const content = text(value)
     bytes += Buffer.byteLength(key) + Buffer.byteLength(content)
     check(bytes <= 49152)
-    const { span, keyFieldSpan, keySpan, childrenFieldSpan, childrenSpan, parentKeySpan } = node
+    const { span, keyFieldSpan, keySpan, childrenFieldSpan, childrenSpan } = node
     const column = location(textFieldSpan), literal = location(textSpan)
     // 父项也包含后代。正文必须直接属于本项，可写在子数组之前或之后。
     check(inside(span, column) && inside(span, literal) && ordered(column, literal) &&
       (ordered(keySpan, column) || ordered(literal, keyFieldSpan)) &&
       (ordered(childrenSpan, column) || ordered(literal, childrenFieldSpan)))
     if (!equal(column, source.span)) fields.field(column, name)
+    return { node, textFieldSpan: column, textSpan: literal, text: content }
+  })
+  fields.verifyFields()
+  return { tag: { kind: "tree", span: loop.tagSpan }, labelSpan: label.valueSpan, label: labelText,
+    readSpan: expression, items }
+}
 
+function treeSites({ tag, labelSpan, label, readSpan, items }: ReturnType<typeof treeSources>) {
+  // 一个父键可被多次标出。位置只登记一次，生成顺序保留每次使用。
+  const title = { kind: "label", span: labelSpan }
+  const sites: Site[] = [tag, title], sequence: Site[] = [title]
+  const parents = new Map<string, Site>()
+  const values = new Map<Site, string>([[title, label]])
+  for (const { node: { keySpan, parentKeySpan }, textSpan, text } of items) {
     const item = { kind: "node", span: keySpan }
     sites.push(item)
     sequence.push(item)
@@ -326,12 +333,11 @@ function treeSites(artifact: ReturnType<typeof clientInput>, graph: SourceGraph,
       }
       sequence.push(parent)
     }
-    const itemText = { kind: "text", span: literal, readSpan: expression }
+    const itemText = { kind: "text", span: textSpan, readSpan }
     sites.push(itemText)
     sequence.push(itemText)
-    values.set(itemText, content)
+    values.set(itemText, text)
   }
-  fields.verifyFields()
   // 编号只在这份产物内核唯一性及直接父项。组件局部名由生成器决定。
   const numbers = new Map<string, string>()
   function verify(kind: string, i: number, fragment: string) {
@@ -339,7 +345,7 @@ function treeSites(artifact: ReturnType<typeof clientInput>, graph: SourceGraph,
     const site = sequence[i]!
     if (kind === "node") {
       const id = Number(fragment)
-      check(Number.isInteger(id) && id >= 0 && id < rows.length && String(id) === fragment && !numbers.has(fragment))
+      check(Number.isInteger(id) && id >= 0 && id < items.length && String(id) === fragment && !numbers.has(fragment))
       numbers.set(fragment, spanKey(site.span))
     } else if (kind === "parent") check(numbers.get(fragment) === spanKey(site.span))
     else check(matchesLabel(fragment, values.get(site)))
@@ -392,7 +398,7 @@ export function listGenerated(graph: SourceGraph, files: Files,
     if (web) check(host === undefined)
     else check(basis.target === "wechat" && host?.target === basis.target && host.signal === signal &&
       host.clientBuild === basis.buildId && Buffer.compare(host.list, Buffer.from(JSON.stringify(artifact.body.list))) === 0)
-    const sites = artifact.body.tree !== undefined ? treeSites(artifact, graph, basis.revision)
+    const sites = artifact.body.tree !== undefined ? treeSites(treeSources(artifact, graph, basis.revision))
       : artifact.body.table !== undefined ? tableSites(tableSources(artifact, graph, basis.revision)) : listSites(artifact, web)
     return matchGenerated(basis, read(sourceMap), generated, sites, query)
   }, graph)

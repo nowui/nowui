@@ -1837,8 +1837,8 @@ test("浏览器表格按列和原项核生成区间，同标题、同文不能�
   assert.equal(read(query), undefined)
 })
 
-test("浏览器树按直接父项及共同读取定位同文，转绑到另一处同名声明时失效", () => {
-  const facts = clientFacts(), { client, revision } = facts
+function treeFixture() {
+  const facts = clientFacts(), { client } = facts
   const at = (start, end) => ({ file: client.pages[0].span.file, start, end })
   const importSpan = client.sdk.references[1].span, origin = { kind: "sdk", importSpan }
   function node(i, end, parent) {
@@ -1875,6 +1875,12 @@ test("浏览器树按直接父项及共同读取定位同文，转绑到另一�
     if (use) facts.references.push({ target: id, span: use })
   }
   facts.coverage[1].referenceCount = 3
+  return { facts, root, text, nodes, a, b }
+}
+
+test("浏览器树按直接父项及共同读取定位同文，转绑到另一处同名声明时失效", () => {
+  const { facts, root, text, nodes, a, b } = treeFixture()
+  const { revision } = facts
   const { graph, basis, files, map, hash } = collectionFixture("browser", facts, root)
   const read = listGenerated(graph, files, () => basis)
   assert.deepEqual(read({ span: b.keySpan }).map(s => s.kind), ["node", "parent", "parent"])
@@ -2032,17 +2038,13 @@ test("iOS 空索引段保留直属列表、标题与类型原位，不能借用�
   assert.deepEqual(open()(5).emptyTypeSpan, type)
 })
 
-test("桌面表格从引用定位同项原键、原列和单元格，不能借用列表能力或交换同文", () => {
-  const { facts, root, rows } = tableFixture()
+function desktopFixture({ facts, root }, kind, bytes, nodes) {
   const { graph, hash, encode, sources, input, plan, buildId, revision } = collectionPlan("browser", facts, root)
-  const { columns, tagSpan, keySpan: rowKeySpan } = root.table
   const sites = [{ kind: "page", span: plan.document.page.declaration }, { kind: "content", span: root.tagSpan },
-    { kind: "table", span: tagSpan }, ...columns.map(c => ({ kind: "tableColumn", span: c.colKeySpan })),
-    ...rows.flatMap(row => [{ kind: "tableRow", span: row.span },
-      ...row.cells.map(cell => ({ kind: "tableCell", span: cell.textSpan }))])]
-  const page = { route: "/", references: sites.map((_, i) => i + 1), bytes: 101, sha256: "a".repeat(64) }
+    { kind, span: root[kind].tagSpan }, ...nodes]
+  const page = { route: "/", references: sites.map((_, i) => i + 1), bytes, sha256: "a".repeat(64) }
   const required = { content: true, text: true, button: false, disabled: false, loading: false,
-    navigate: false, parameter: false, table: true }
+    navigate: false, parameter: false, [kind]: true }
   const reason = "Reference"
   function open(target = "macOS", mapped = sites) {
     const manifest = encode({ version: 1, target, entry: 1, buildId, sdkAbi: plan.origin.sdk.abi,
@@ -2054,6 +2056,37 @@ test("桌面表格从引用定位同项原键、原列和单元格，不能借�
     const locate = nativeListFailure(graph, files, () => basis)
     return reference => locate({ page: 0, reference, reason })
   }
+  return { open, required, sites, reason }
+}
+
+test("桌面树按前序原键定位整项和直接父键，同文项与根项分开", () => {
+  const fixture = treeFixture()
+  const { root, nodes, text, b } = fixture
+  const { open, required, sites, reason } = desktopFixture(fixture, "tree", 84,
+    nodes.map(n => ({ kind: "treeNode", span: n.keySpan })))
+  const lookup = open()
+  assert.deepEqual(lookup(3).labelSpan, root.tree.labelSpan)
+  assert.equal(lookup(5).parentKeySpan, undefined)
+  const { span: nodeSpan, keySpan, ...fields } = nodes[2]
+  assert.deepEqual(lookup(6), { scope: "site", reason, kind: "treeNode", span: keySpan, direct: true,
+    nodeSpan, ...fields, readSpan: text.expressionSpan })
+  assert.deepEqual(lookup(7).parentKeySpan, b.keySpan)
+  assert.equal(open("linux", sites.with(5, sites[6]).with(6, sites[5]))(3), undefined)
+  assert.equal(open("windows", sites.with(5, { kind: "treeNode", span: nodeSpan }))(6), undefined)
+  assert.equal(open("android")(3), undefined)
+  delete required.tree
+  required.table = true
+  assert.equal(open()(3), undefined)
+})
+
+test("桌面表格从引用定位同项原键、原列和单元格，不能借用列表能力或交换同文", () => {
+  const fixture = tableFixture()
+  const { root, rows } = fixture
+  const { columns, keySpan: rowKeySpan } = root.table
+  const { open, required, sites, reason } = desktopFixture(fixture, "table", 101, [
+    ...columns.map(c => ({ kind: "tableColumn", span: c.colKeySpan })),
+    ...rows.flatMap(row => [{ kind: "tableRow", span: row.span },
+      ...row.cells.map(cell => ({ kind: "tableCell", span: cell.textSpan }))])])
   const lookup = open()
   assert.equal(lookup(3).direct, true)
   assert.deepEqual(lookup(4).titleSpan, columns[0].titleSpan)
