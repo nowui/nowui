@@ -251,13 +251,19 @@ test("在途数及使用者有界，未返回的发送和未归还的取消流�
   await assert.rejects(start().result, { code: "EXECUTION_FAILED" })
   assert.equal(calls.length, 1)
   const draining = Promise.withResolvers(), reading = Promise.withResolvers()
+  let pulls = 0, cancels = 0
   calls[0].resolve(new Response(new ReadableStream({
-    pull() { reading.resolve() },
-    cancel() { return draining.promise }
+    pull(c) {
+      if (++pulls === 1) setTimeout(reading.resolve, 0)
+      if (pulls <= 64) c.enqueue(new Uint8Array())
+    },
+    cancel() { cancels++; return draining.promise }
   }, { highWaterMark: 0 })))
   await reading.promise
+  assert(pulls < 64)
   for (const r of readers) r.stop.abort()
   await Promise.all(readers.map(r => assert.rejects(r.result, { code: "FORBIDDEN" })))
+  assert.equal(cancels, 1)
   for (let i = 1; i < 8; i++) {
     const task = start()
     task.stop.abort()

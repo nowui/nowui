@@ -167,6 +167,37 @@ test("旧调用撤销后宿主未结束，不提前释放在途额度", async ()
   assert.equal(calls, 2)
 })
 
+test("文件暂空后继续核完整长度和摘要，连续空块期间撤权只取消一次", async () => {
+  for (const revoke of [false, true]) {
+    const stop = new AbortController()
+    let pulls = 0, cancels = 0
+    const body = new ReadableStream({
+      pull(c) {
+        if (++pulls === 1) {
+          if (revoke) setTimeout(() => stop.abort(), 0)
+          c.enqueue(bytes.slice(0, 2))
+        } else if (pulls <= (revoke ? 64 : 4)) c.enqueue(new Uint8Array())
+        else {
+          c.enqueue(bytes.slice(2))
+          c.close()
+        }
+      },
+      cancel() { cancels++ }
+    }, { highWaterMark: 0 })
+    const client = fileReader(context, file, "download", limits, {
+      authorizeFile: authority(stop),
+      read: async ticket => ({ ticket, actual: file, response: new Response(body) })
+    })
+    if (revoke) {
+      await assert.rejects(client.read(), /未确认/)
+      assert(pulls < 64)
+    } else assert.deepEqual(await client.read(), bytes)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(cancels, revoke ? 1 : 0)
+    assert.equal(body.locked, false)
+  }
+})
+
 test("等待读取结束时撤权，底层取消完成后才可复用槽位", async () => {
   const stop = new AbortController()
   const cleanup = Promise.withResolvers()

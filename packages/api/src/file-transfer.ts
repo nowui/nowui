@@ -1,4 +1,5 @@
 import { authorizeCall, waitForHost, type Authorize, type Context, type Ticket } from "./authorization.js"
+import { pauseEmptyRead } from "./body.js"
 import { integer } from "./wire.js"
 
 type FileVersion = Readonly<{
@@ -130,11 +131,19 @@ export function fileReader(context: Context, file: FileVersion, purpose: Read["p
         requireValue(response.status === (range ? 206 : 200) && headers.get("content-range") === expected)
         const bytes = new Uint8Array(size)
         let offset = 0
+        let emptyAt = -1
         for (;;) {
           const part = await reader.read()
           check()
           if (part.done) break
           requireValue(part.value instanceof Uint8Array && part.value.length <= size - offset)
+          if (part.value.length === 0) {
+            if (emptyAt === offset) {
+              await pauseEmptyRead(signal)
+              check()
+            }
+            emptyAt = offset
+          }
           bytes.set(part.value, offset)
           offset += part.value.length
         }
