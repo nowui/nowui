@@ -371,11 +371,28 @@ test("消费赋值须同一更新的已选字段和原项范围，缺件仍保�
   const item = { inputIndex: 1, fieldPath: "items.value", itemSpan: at(40, 41),
     nameSpan: at(25, 30), valueSpan: at(32, 34) }
   const direct = { ...call(45), name: "update", operationId: "u" }
-  const read = (change = {}) => {
-    evidence.facts.consumer.calls = [{ ...direct, assignments: [item], ...change }]
-    return consumerIndex(evidence, "build", source, entries)("u")
+  const read = (change = {}, extra = {}) => {
+    const calls = [{ ...direct, assignments: [item], ...change }]
+    const facts = { ...evidence.facts, ...extra, consumer: { ...evidence.facts.consumer, calls } }
+    return consumerIndex({ ...evidence, facts }, "build", source, entries)("u")
   }
   assert.deepEqual(read().calls, [direct])
+  // 独立入口没有页面。直接字面量可有零条文件内引用，仍须有本次完整的来源记录。
+  const report = { file: "use.ts", revision, producer: "@nowui/compiler", version: 1, status: "checked", referenceCount: 0 }
+  const declaration = { id: "field", name: "value", span: item.nameSpan }
+  const plain = (coverage, references = []) =>
+    read({}, { client: undefined, declarations: [declaration], coverage, references }).calls
+  assert.deepEqual(plain([report]), [{ ...direct, assignments: [item] }])
+  const linked = { ...report, referenceCount: 1 }
+  const ref = { target: declaration.id, span: item.itemSpan }
+  assert.deepEqual(plain([linked], [ref]), [{ ...direct, assignments: [item] }])
+  assert.deepEqual(plain([linked], [{ ...ref, target: "unknown" }]), [direct])
+  for (const change of [{ revision: "old" }, { file: "elsewhere.ts" }, { producer: "other" },
+    { status: "incomplete" }, { status: "pending" }, { version: 2, replaces: 1 }, linked]) {
+    assert.deepEqual(plain([{ ...report, ...change }]), [direct])
+  }
+  assert.deepEqual(plain([report, report]), [direct])
+  assert.deepEqual(plain([report, { ...report, file: "main.tsx" }]), [direct])
   const client = { revision, application: { id: "app" }, target: identity.target }
   evidence.facts.client = client
   assert.deepEqual(read().calls, [{ ...direct, assignments: [item] }])
@@ -396,9 +413,11 @@ test("消费赋值须同一更新的已选字段和原项范围，缺件仍保�
   evidence.facts.client = client
   evidence.facts.consumer.status = "incomplete"
   assert.deepEqual(read().calls, [direct])
+  assert.deepEqual(plain([report]), [direct])
   evidence.facts.consumer.status = "checked"
   evidence.files.pop()
   assert.deepEqual(read().calls, [direct])
+  assert.deepEqual(plain([report]), [direct])
 })
 
 test("受信创建只接受两层必传数组、完整点路径和同版编解码文件", () => {

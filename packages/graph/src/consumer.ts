@@ -4,7 +4,7 @@ import type { ConsumerCall, SourceFacts, SourceSpan } from "@nowui/compiler"
 import { branchesByName } from "./candidate-command.js"
 import type { candidateIndex } from "./candidate.js"
 import { queryErrors, commandErrors } from "./error-codes.js"
-import { checkReportKeys, count, exactNumber, list, location, only, record, text } from "./evidence.js"
+import { checkReportKeys, count, exactNumber, list, location, only, record, sourceFile, text } from "./evidence.js"
 import { digest, page, spanKey } from "./locations.js"
 
 /** 使用同次生成的原始文件。安装位置和摘要由编译器按消费工程实际解析结果确定。 */
@@ -318,14 +318,41 @@ export function* consumerCalls(raw: unknown, nameAt: NameAt): Generator<Consumer
   }
 }
 
+// 独立 TS 入口只认编译器同次交付的完整覆盖。页面也能调用 .ts 帮助函数，不能只看调用文件后缀。
+function standaloneCoverage(facts: SourceFacts, calls: readonly ConsumerCall[]) {
+  if (!facts.coverage?.length || !facts.declarations || !facts.references) return false
+  const remaining = new Map<string, number>()
+  for (const report of facts.coverage) {
+    const file = sourceFile(report.file)
+    if (report.producer !== "@nowui/compiler" || report.revision !== facts.revision ||
+      report.status !== "checked" || report.version !== 1 || report.replaces !== undefined ||
+      !/\.[cm]?ts$/i.test(file) || remaining.has(file)) return false
+    remaining.set(file, count(report.referenceCount))
+  }
+  const ids = new Set<string>()
+  for (const d of facts.declarations) {
+    if (!remaining.has(d.span.file) || ids.has(d.id)) return false
+    ids.add(d.id)
+  }
+  for (const ref of facts.references) {
+    const left = remaining.get(ref.span.file)
+    if (!left || !ids.has(ref.target)) return false
+    remaining.set(ref.span.file, left - 1)
+  }
+  for (const left of remaining.values()) if (left !== 0) return false
+  return calls.every(call => remaining.has(call.span.file))
+}
+
 function indexCalls(source: NonNullable<SourceFacts["consumer"]>, facts: SourceFacts, candidate: Candidate,
   operations: Operations, verified: boolean) {
   const byOperation = new Map<string, ConsumerCall[]>()
   const { client } = facts
   const names = new Map<string, string>()
+  let includeAssignments = verified && !!client
   if (source.calls.some(call => call.assignments)) {
     if (client && (client.revision !== facts.revision || client.target !== candidate.identity.target ||
       client.application.id !== candidate.identity.consumerProjectId)) throw new Error("消费赋值与客户端修订、端或工程不符")
+    if (client === undefined && verified) includeAssignments = standaloneCoverage(facts, source.calls)
     for (const d of facts.declarations ?? []) names.set(spanKey(d.span), d.name)
   }
   for (const call of consumerCalls(source.calls, span => names.get(spanKey(span)))) {
@@ -345,8 +372,7 @@ function indexCalls(source: NonNullable<SourceFacts["consumer"]>, facts: SourceF
         throw new Error("消费赋值与本次候选输入字段或批量上限不符")
       }
     }
-    // 纯 TS 工程也可独立定位直接调用，赋值来源另需本次客户端编写事实。
-    calls.push(client && verified ? call : withoutAssignments(call))
+    calls.push(includeAssignments ? call : withoutAssignments(call))
     byOperation.set(operationId, calls)
   }
   return byOperation

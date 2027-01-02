@@ -2,7 +2,7 @@ import { clientSites, type ClientBinding } from "./client.js"
 import { collectionReferences } from "./lists.js"
 import { requestTargets } from "./requests.js"
 import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
-import { count, text } from "./evidence.js"
+import { count, sourceFile, text } from "./evidence.js"
 import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "@nowui/compiler"
 
 /** id 查逐次引用，file 限定引用所在文件。span 查该精确区间的所有绑定。 */
@@ -41,15 +41,6 @@ interface SymbolEntry {
   references: SourceSpan[]
   ranges: Map<string, { start: number; end: number; stamp: string }>
   stamp: string
-}
-
-// SourceFacts 和查询范围都相对工程根。保留工作区上级包的相对定位。
-function sourceFile(value: unknown) {
-  const file = text(value)
-  if (file.startsWith("/") || file.includes("\\") || /^[a-z][a-z0-9+.-]*:/i.test(file)) {
-    throw new Error("源码定位须使用工程相对路径")
-  }
-  return file
 }
 
 function copySpan({ file, start, end }: SourceSpan): SourceSpan {
