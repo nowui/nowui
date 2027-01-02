@@ -10,9 +10,39 @@ struct LaunchRecord: ~Copyable, Sendable {
         case unavailable, busy, changed, denied, unconfirmed
     }
 
-    private struct Access {
-        var folder: FileHandle?
-        var writing = false
+    /// 只在短锁内改变持有关系。目录检查、读写和宿主核权都在锁外。
+    struct Access {
+        private enum Writer { case checking, replacing }
+        private(set) var folder: FileHandle?
+        private var writer: Writer?
+
+        init(folder: FileHandle) { self.folder = folder }
+
+        mutating func begin() throws -> FileHandle {
+            guard let folder else { throw Failure.denied }
+            guard writer == nil else { throw Failure.busy }
+            writer = .checking
+            return folder
+        }
+
+        mutating func end() -> FileHandle? {
+            defer { folder = nil }
+            return folder
+        }
+
+        // 与 end() 在此决定先后。已取得资格的替换继续持有原目录。
+        mutating func beginReplacement() throws {
+            guard folder != nil, writer == .checking else { throw Failure.denied }
+            writer = .replacing
+        }
+
+        // 结束写入和裁决回执共用一次短锁。已准许替换后取消，只能重读核实。
+        mutating func finish(_ owner: FileHandle) throws {
+            defer { writer = nil }
+            guard folder === owner else {
+                throw writer == .replacing ? Failure.unconfirmed : Failure.denied
+            }
+        }
     }
 
     let namespace: [UInt8]
@@ -59,24 +89,23 @@ struct LaunchRecord: ~Copyable, Sendable {
 
     /// 旧观察票可以迟到，不能延长启动或再次写入。在途写者离开时才归还目录锁。
     func end() {
-        access.withLock { $0.folder = nil }
+        // 最后一份句柄在短锁外释放。在途写者仍持有原目录。
+        let released = access.withLock { $0.end() }
+        withExtendedLifetime(released) {}
     }
 
     private func withWriter<T>(_ body: (Int32) throws -> T) throws -> T {
-        let owner = try access.withLock { state in
-            guard let owner = state.folder else { throw Failure.denied }
-            guard !state.writing else { throw Failure.busy }
-            state.writing = true
-            return owner
-        }
-        defer { access.withLock { $0.writing = false } }
+        let owner = try access.withLock { try $0.begin() }
         return try withExtendedLifetime(owner) {
-            let folder = owner.fileDescriptor
-            guard Self.sameDirectory(directory, folder) else { throw Failure.changed }
-            let result = try body(folder)
-            // 原目录若已被移走，不能把旧句柄上的成功当成本次安装成功。
-            guard Self.sameDirectory(directory, folder) else { throw Failure.unconfirmed }
-            return result
+            let result = Result {
+                let folder = owner.fileDescriptor
+                guard Self.sameDirectory(directory, folder) else { throw Failure.changed }
+                let value = try body(folder)
+                guard Self.sameDirectory(directory, folder) else { throw Failure.unconfirmed }
+                return value
+            }
+            try access.withLock { try $0.finish(owner) }
+            return try result.get()
         }
     }
 
@@ -124,8 +153,9 @@ struct LaunchRecord: ~Copyable, Sendable {
             let pending = FileHandle(fileDescriptor: file, closeOnDealloc: false)
             try pending.write(contentsOf: next)
             try pending.synchronize()
-            guard current(), access.withLock({ $0.folder != nil }) else { throw Failure.denied }
+            guard current() else { throw Failure.denied }
             guard Self.sameDirectory(directory, folder) else { throw Failure.changed }
+            try access.withLock { try $0.beginReplacement() }
             guard renameat(folder, "pending", folder, "current") == 0 else { throw Failure.unconfirmed }
             guard fsync(folder) == 0 else { throw Failure.unconfirmed }
         }

@@ -120,6 +120,8 @@ Rust 的 `native::admit` 和 `Admitted::open` 支持核对一组 `RouteWait` 与
 
 启动探测由宿主内部在首次挂载前调用 `observeLaunch`，用 [LaunchBinding](../../hosts/apple/Sources/NowUIMacHost/LaunchObservation.swift) 固定本次安装、窗口和展示。以已确认的上一份记录和修订调用 `FirstFrame.take`，依次取 `.mounted`、`.drawn`、`.afterFrame`。每张票只能消费一次。受信宿主按票调用 `State::health`，再让后台写入方用票的 `persist` 核对新记录并替换原件。写入期间须持续核实原窗口、挂载和资格。确认落盘后才能采用该步结果，确认不明时先重读。
 
+[LaunchRecord](../../hosts/apple/Sources/NowUIMacHost/LaunchRecord.swift) 在末次核权和目录身份检查后，用同一把短锁决定取消与替换的先后。取消在先则保留原件。写者先取得替换资格、写入结束前又收到取消时，仍持有原目录锁到写入结束，返回 `unconfirmed`。若在末步重读时才取消，即使返回 `denied` 也可能已写入新记录。结果不明时只读核实受信记录，不重写或启用动作。
+
 末步写入并重读一致后，`persist` 返回一次性回执。主线程把它交给原窗的 `finishLaunch`。启动前指定的受信方须按原安装、实际帧和最新修订独立返回仍获准的健康记录，不能把文件内容直接当作批准。原挂载复核通过才允许原页响应点击，失效时调用 `endState`。绘制回调和后续主循环不能证明用户看到了画面。
 
 探测期间按钮禁用。启用时若原根被替换，立即撤回启用。确认成功后，同窗后续展示可重新核准和挂载。未确认就结束展示不能解除探测限制。
