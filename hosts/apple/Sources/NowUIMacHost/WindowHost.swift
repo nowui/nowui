@@ -121,6 +121,22 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         try mountEditor(manifest, page, formDisplay: nil)
     }
 
+    // 仅供受信宿主核对同窗选择和回填。没有注册系统激活或打开面板。
+    func mountPicker(manifest: [UInt8], page: [UInt8], display: UInt64) throws -> PickerRoot {
+        try mountStatic { approved, current, lifetime in
+            guard display != 0, controlMount < .max, let window = controller.window
+            else { throw TextFailure.unavailable }
+            controlMount += 1
+            let index = try channel.pickerIndex(manifest, page, approved, display: display,
+                                                mount: controlMount, current: current)
+            return try PickerRoot(index, page, lifetime) { [weak self, weak window] in
+                guard let self, let window, !closed, installation() == approved,
+                      !closed, controller.window === window else { return nil }
+                return !mounting && decision == nil
+            }
+        }
+    }
+
     // 内部核验编辑和关闭保护。没有独立激活依据，不对应用开放表单挂载。
     func mountFormEditor(manifest: [UInt8], page: [UInt8], display: UInt64) throws -> @MainActor () -> Void {
         try mountEditor(manifest, page, formDisplay: display)
@@ -299,6 +315,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
                 && (root as? ListRoot)?.active != false
                 && (root as? TreeRoot)?.active != false
                 && (root as? NavigationRoot)?.active != false
+                && (root as? PickerRoot)?.active != false
                 && (root as? InputRoot)?.active != false
                 && (root as? SwitchFormRoot)?.active != false
                 && !closed && window.contentView === root && root.window === window
@@ -309,6 +326,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
             (root as? ListRoot)?.stop()
             (root as? TreeRoot)?.stop()
             (root as? NavigationRoot)?.stop()
+            (root as? PickerRoot)?.stop()
             (root as? ImageRoot)?.stop()
             (root as? SwitchRoot)?.stop()
             (root as? ChoiceRoot)?.binding.stop()
@@ -507,6 +525,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard !closed, let window = controller.window, notification.object as? NSWindow === window else { return }
         closed = true
         input?.stop()
+        (window.contentView as? PickerRoot)?.stop()
         (window.contentView as? SwitchFormRoot)?.stop()
         (window.contentView as? SwitchRoot)?.stop()
         (window.contentView as? ChoiceRoot)?.binding.stop()
