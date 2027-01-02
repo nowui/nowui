@@ -108,7 +108,7 @@ export function requestTargets(requests: ClientFacts["requests"]) {
 const sdkEvents = new Map([
   ["Button", ["onClick"]], ["Form", ["onSubmit"]], ["Dialog", ["onConfirm", "onCancel"]],
   ["Input", ["onChange"]], ["Switch", ["onChange"]], ["RadioGroup", ["onChange"]], ["CheckboxGroup", ["onChange"]],
-  ["DatePicker", ["onChange"]], ["TimePicker", ["onChange"]],
+  ["DatePicker", ["onChange"]], ["TimePicker", ["onChange"]], ["InputNumber", ["onChange"]],
 ])
 
 export function requestSites(client: ClientFacts, selected: ReadonlySet<string>, calls: ReadonlyMap<string, ConsumerCall>,

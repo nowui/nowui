@@ -2015,8 +2015,8 @@ test("跨文件请求按同次调用区分生命周期和事件路径，保留�
   assert.deepEqual(result.bindings.map(b => b.kind), ["clientCall"])
 })
 
-test("日期与时间选择器按 SDK 子路径反查，只关联本次 onChange 请求", () => {
-  for (const name of ["DatePicker", "TimePicker"]) {
+test("独立数值和时间控件按 SDK 子路径反查，只关联本次 onChange 请求", () => {
+  for (const name of ["DatePicker", "TimePicker", "InputNumber"]) {
     const facts = requestFacts()
     const { client, revision } = facts
     const [picker] = client.components
