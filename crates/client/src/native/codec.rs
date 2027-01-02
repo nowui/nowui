@@ -4,7 +4,7 @@ mod list;
 mod state;
 mod tree;
 use Reason as E;
-use tree::{COLUMN, ROW};
+use tree::{COLUMN, ROW, WRAP};
 type Result<T> = std::result::Result<T, Failure>;
 
 // 小端。版本、字符串数、字符串字节数、下标与重复次数为 u16，引用为 u32。
@@ -356,7 +356,7 @@ impl<'a> Reader<'a> {
                 }
                 (None, 4)
             }
-            tag @ (ROW | COLUMN) if n == 1 && next.is_none() && parameter.is_none() => {
+            tag @ (ROW | COLUMN | WRAP) if n == 1 && next.is_none() && parameter.is_none() => {
                 let depth = self.layout(tag, host, required, view)?;
                 (None, depth)
             }

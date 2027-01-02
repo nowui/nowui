@@ -64,6 +64,8 @@ pub struct Capabilities {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub number_input: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wrap: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -198,6 +200,8 @@ pub struct NumberInput<T = Text> {
 pub enum Layout<T = Text> {
     Row(Container<T>),
     Column(Container<T>),
+    /// 仅作页面根布局，直接子项均为静态正文。
+    Wrap(Container<T>),
     Expanded(Container<T>),
     Text(T),
 }

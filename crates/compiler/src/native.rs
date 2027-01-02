@@ -592,6 +592,7 @@ impl Bundle<'_> {
                 parameter: true,
                 row: true,
                 column: true,
+                wrap: true,
                 expanded: true,
                 state: true,
                 list: true,
