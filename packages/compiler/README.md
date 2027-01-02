@@ -47,7 +47,7 @@ Web 输出 `webDocument`，在 `document` 查看文档地址和正文。App 输�
 单状态页在初始页的 `setup` 中用一个 `const` 解构直接绑定 `useState` 的值和更新函数。计划保留初值、解构、读取和更新的源码位置。`Page` 内按操作选择一种组合。
 
 - 点击赋值时，先放读取状态的 `Text`，再放文字按钮。`onClick` 用无参箭头函数直接调用更新函数。初值和新值都使用字符串字面量。
-- 独立开关用布尔字面量初始化，`Page` 内只放 `<Switch checked={enabled} accessibilityLabel="显示进度" onChange={setEnabled} />`。`checked` 和 `onChange` 直接绑定同一状态的值和更新函数。名称须为非空白字符串字面量。`disabled` 可省略、简写或使用布尔字面量。`switchInput` 仅在显式声明时保留禁用值及其位置。当前只生成浏览器根页，接管前禁用，接管后按声明响应用户切换。
+- 独立开关用布尔字面量初始化，`Page` 内只放 `<Switch checked={enabled} accessibilityLabel="显示进度" onChange={setEnabled} />`。`checked` 和 `onChange` 直接绑定同一状态的值和更新函数。名称须为非空白字符串字面量。`disabled` 可省略、简写或使用布尔字面量。`switchInput` 仅在显式声明时保留禁用值及其位置。
 - 输入回显时，用 `useState("")` 初始化。先放独立的 `Input`，再放 `Text`。输入值和正文直接读取同一个状态。用非空白的 `accessibilityLabel` 字符串字面量提供名称，`onChange` 把本次变更直接传给更新函数。计划只记绑定和来源，不保存用户输入。
 - 提交后才回显时，在 `Page` 内先放 `Form`，再放读取页面状态的 `Text`。`initialValues` 直接声明一个单行字符串字段。草稿子函数只返回一个 `FormItem`，用 `field={draft.fields.note}` 绑定原字段，用非空白的 `label` 命名，内部放一个无属性的 `Input`。对应的 `onSubmit={values => setShown(values.note)}` 读取提交快照。字段名和绑定变量按实际声明解析。草稿初值与 `useState` 的正文初值各自独立。
 
@@ -127,6 +127,10 @@ target/debug/nowui-compiler generate "$target" "$config" src/main.tsx "$output"
 点击赋值页在浏览器接管时保留首屏正文。微信按页面实例提交单字段变更，等待 `setData` 确认。六个原生目标生成一个页块，初值、读取、点击和赋值都有独立的源码位置。宿主必须同时支持正文、文本、按钮和状态更新。只读静态正文的 C 接口会拒绝这种页块。各端拒绝含空字符的值，浏览器还会拒绝含回车符的初值。
 
 单字段表单可编译为 Web 和 App 计划，目前只有浏览器目标支持生成。原生标签包住输入框。接管时保留提前输入的文字和选区，输入状态仍待确认。收到明确的输入确认后，一次普通回车须对应同一控件的默认按钮激活和按键释放。仍在选词、输入状态不明、焦点移走或校验期间改动原文时，保留草稿，正文不变。提交只更新本页正文，不发起保存请求。
+
+独立开关支持浏览器根页和六个原生目标的页块。浏览器在接管前禁用开关，接管后只响应未被取消的用户切换，同时检查声明和节点的禁用状态。微信暂不生成独立开关。
+
+原生开关要求 `content`、`state`、`switchInput` 能力。显式写出 `disabled` 时还要求 `disabled` 能力，即使值为 `false`。名称、读取和更新函数分别回指原位置。简写的禁用值指向属性名。生成页块不代表真实宿主已支持该控件。
 
 八个目标都能生成独立输入与正文回显页。浏览器和微信保留原输入框和辅助名称。
 
