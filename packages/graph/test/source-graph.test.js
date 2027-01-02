@@ -111,6 +111,26 @@ test("限制每批起点和每页结果，按原位置继续读取", () => {
   assert.equal(query(first.nextOffset + "x").reason, "stale-offset")
 })
 
+test("同目标同位置重复不能补足引用覆盖，同位多目标和同目标异位分别保留", () => {
+  const revision = "v1"
+  const report = { revision, file: read.file, producer: "fixture", status: "checked", version: 1, referenceCount: 2 }
+  const ref = { target: field.id, span: read }
+  const graph = new SourceGraph({ revision, declarations: [field, local], coverage: [report],
+    references: [ref, structuredClone(ref)] })
+  const query = () => graph.query({ revision, roots: [{ id: local.id, file: read.file }] }).results[0]
+  assert.equal(query().scope.status, "incomplete")
+  assert.equal(query().verifiedZero, false)
+  const correct = (version, second) => graph.update(revision, { revision, declarations: [],
+    coverage: [{ ...report, version, replaces: version - 1 }], references: [ref, second] })
+  assert.ok(correct(2, { ...ref, target: local.id }))
+  assert.equal(query().scope.status, "checked")
+  assert.deepEqual(query().references, [read])
+  assert.ok(correct(3, ref))
+  assert.equal(query().scope.status, "incomplete")
+  assert.ok(correct(4, { ...ref, span: local.span }))
+  assert.equal(query().verifiedZero, true)
+})
+
 test("已检查的空文件有范围依据，漏收记录或未解目标时不能证明零引用", () => {
   const revision = "v1"
   const check = (referenceCount, references) => {
@@ -1992,6 +2012,11 @@ test("赋值按原项反查同一处简写，更正转交引用后只撤下失�
   correct(3, facts.references)
   assert.equal(query(shared, found.offset).reason, "stale-offset")
   assert.deepEqual(query(call.inputSpan).bindings[0].call.assignments, [first, last])
+  correct(4, [...facts.references, structuredClone(facts.references[1])])
+  assert.equal(query(shared).reason, "span-not-found")
+  assert.equal(query(call.span).bindings[0].call.assignments, undefined)
+  correct(5, facts.references)
+  assert.deepEqual(query(call.span).bindings[0].call.assignments, [first, last])
   for (const invalid of [[], null, [last, first], [first, first], [{ ...first, inputIndex: -1 }],
     [{ ...first, nameSpan: at(198, 199) }], [{ ...first, valueSpan: { ...shared, file: "other.ts" } }],
     [{ ...first, itemSpan: call.requestSpan }], [{ ...first, value: true }]]) {

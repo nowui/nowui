@@ -388,6 +388,20 @@ test("消费赋值须同一更新的已选字段和原项范围，缺件仍保�
   const ref = { target: declaration.id, span: item.itemSpan }
   assert.deepEqual(plain([linked], [ref]), [{ ...direct, assignments: [item] }])
   assert.deepEqual(plain([linked], [{ ...ref, target: "unknown" }]), [direct])
+  const other = { ...declaration, id: "other", name: "other" }
+  for (const declarations of [[declaration, other], [other, declaration]]) {
+    assert.throws(() => read({}, { declarations, coverage: [report], references: [] }), /声明名称冲突/)
+  }
+  const twice = { ...report, referenceCount: 2 }
+  assert.deepEqual(plain([twice], [ref, structuredClone(ref)]), [direct])
+  assert.deepEqual(plain([twice], [ref, { ...ref, span: item.valueSpan }]), plain([report]))
+  const outer = { id: "outer", name: "value", span: at(1, 6) }
+  const shorthand = { ...item, valueSpan: item.nameSpan }
+  const local = { declarations: [declaration, outer], coverage: [linked],
+    references: [{ target: outer.id, span: item.nameSpan }] }
+  assert.deepEqual(read({ assignments: [shorthand] }, local).calls[0].assignments, [shorthand])
+  assert.deepEqual(read({}, { ...local, coverage: [twice],
+    references: [ref, { ...ref, target: outer.id }] }).calls, plain([report]))
   const cross = (d, r) => read({}, { declarations: [d], references: [r],
     coverage: [report, { ...linked, file: "entry.ts" }] }).calls
   const use = { ...ref, span: { file: "entry.ts", start: 5, end: 10 } }

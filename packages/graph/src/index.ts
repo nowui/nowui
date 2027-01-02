@@ -66,12 +66,15 @@ function partition(file: string, refs: readonly Reference[], byId: Map<string, S
   const watched = triggers.capture(file)
   const bindings = new Map<string, Binding[]>()
   const targets = new Map<string, SourceSpan[]>()
+  const edges = report?.status === "checked" ? new Set<string>() : undefined
   let resolved = true
   for (const ref of refs) {
     const target = text(ref.target)
     const span = copySpan(ref.span)
     const key = spanKey(span)
     if (span.file !== file) throw new Error("更正不能混入其他文件的引用")
+    // 同一位置可指向多个声明。重复边仍保留歧义，但不能补足文件的覆盖数。
+    edges?.add(`${span.start}:${span.end}:${target}`)
     watched?.add(span, target)
     const entry = byId.get(target)
     const sites = bindings.get(key) ?? []
@@ -92,7 +95,7 @@ function partition(file: string, refs: readonly Reference[], byId: Map<string, S
   const scope: Coverage = report ? {
     file, producer: report.producer, version: report.version,
     status: report.status !== "checked" ? report.status
-      : consistent ? "checked" : "incomplete",
+      : consistent && edges?.size === refs.length ? "checked" : "incomplete",
   } : { file, status: "unrecorded" }
   return { targets, published: { bindings, report, consistent, scope: Object.freeze(scope), targets: new Set(targets.keys()) } }
 }
@@ -182,8 +185,12 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts) {
       if (assignmentFiles.get(file) === stamp(change.references)) changed.delete(file)
       else changed.add(file)
     }
-    const consumer = source.consumer && [...files.values()].every(part => part.scope.status === "checked")
+    // 重复边使覆盖不全，不能确认整条赋值来源。已解析的独立调用和触发路径仍逐处核对。
+    const parts = source.consumer && [...files.values()]
+    const consumer = parts?.every(part => part.consistent && part.report?.status === "checked")
       ? source.consumer : undefined
+    const withheld = assignmentFiles.size && parts?.some(part => part.scope.status !== "checked")
+      ? new Set(assignmentFiles.keys()) : changed
     const sites = clientSites(source.client, revision,
       file => {
         // 引用未查全仍可使用当次已解析的位置。缺记录、待核、数量不符或悬空目标仍拒绝。
@@ -200,7 +207,7 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts) {
         const ref = refs?.[0]
         return refs?.length === 1 && ref?.kind === "reference" && (target === undefined || ref.declaration.id === target)
       },
-      triggers.matches, consumer, changed)
+      triggers.matches, consumer, withheld)
     // 调用与触发点可能分属不同文件，联合查询依赖本次消费入口的完整覆盖。
     const coverage = consumer && digest(Array.from(files.values(), part => part.report))
     return { sites, coverage }

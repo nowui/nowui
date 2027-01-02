@@ -336,11 +336,13 @@ function standaloneCoverage(facts: SourceFacts, calls: readonly ConsumerCall[]) 
     if (!remaining.has(d.span.file) || ids.has(id)) return false
     ids.add(id)
   }
+  const edges = new Set<string>()
   for (const ref of facts.references) {
     const target = text(ref.target)
-    spanKey(ref.span)
+    const edge = `${target.length}:${target}${spanKey(ref.span)}`
     const left = remaining.get(ref.span.file)
-    if (!left || !ids.has(target)) return false
+    if (!left || !ids.has(target) || edges.has(edge)) return false
+    edges.add(edge)
     remaining.set(ref.span.file, left - 1)
   }
   for (const left of remaining.values()) if (left !== 0) return false
@@ -357,7 +359,11 @@ function indexCalls(source: NonNullable<SourceFacts["consumer"]>, facts: SourceF
     if (client && (client.revision !== facts.revision || client.target !== candidate.identity.target ||
       client.application.id !== candidate.identity.consumerProjectId)) throw new Error("消费赋值与客户端修订、端或工程不符")
     if (client === undefined && verified) includeAssignments = standaloneCoverage(facts, source.calls)
-    for (const d of facts.declarations ?? []) names.set(spanKey(d.span), d.name)
+    for (const d of facts.declarations ?? []) {
+      const key = spanKey(d.span)
+      if (names.has(key) && names.get(key) !== d.name) throw new Error("同一消费位置的声明名称冲突")
+      names.set(key, d.name)
+    }
   }
   for (const call of consumerCalls(source.calls, span => names.get(spanKey(span)))) {
     const { operationId, name } = call
