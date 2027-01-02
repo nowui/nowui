@@ -17,7 +17,6 @@ test("独立消费入口按实际绑定诊断逐行请求，保留单次批量�
   await writeFile(tsconfig, JSON.stringify({ files: [entry], compilerOptions: { module: "NodeNext", types: [] } }))
   await writeFile(join(root, "package.json"), JSON.stringify({ type: "module", nowui: { id }, dependencies: { "@project/api": "*" } }))
   await writeFile(join(api, "package.json"), JSON.stringify({ name: "@project/api", version: "1.0.0", types: "index.d.ts" }))
-  await writeFile(join(api, "api-map.json"), JSON.stringify({ consumerProjectId: id, operations: [{ name: "save", operationId }] }))
   await writeFile(join(api, "index.d.ts"), `
     type Operation<T> = { readonly name: T }
     export declare const save: Operation<"save">
@@ -31,6 +30,24 @@ test("独立消费入口按实际绑定诊断逐行请求，保留单次批量�
     export type { unused }
   `
   await using compiler = new Compiler({ tsconfig, entry })
+  const beforeMapping = async (revision, text) => {
+    const { facts, diagnostics } = await compiler.analyze({ revision, edits: [{ file: entry, text }] })
+    assert.equal(facts.consumer.status, "incomplete")
+    assert.equal(facts.consumer.installation, null)
+    assert.deepEqual(facts.consumer.calls, [])
+    return diagnostics
+  }
+  const missing = await beforeMapping("missing", source)
+  assert.equal(missing.length, 1)
+  assert.match(missing[0].suggestion, /api-map\.json/)
+  assert.equal(missing[0].span.start, source.indexOf("send(save"))
+  assert.equal(missing[0].span.end, missing[0].span.start + "send".length)
+  assert.deepEqual(await beforeMapping("only-type", 'import type { request } from "@project/api"; type T = typeof request'), [])
+  assert.deepEqual(await beforeMapping("shadow", `
+    import { request } from "@project/api"
+    function local(request: (a: number, b: number) => void) { request(1, 2) }
+  `), [])
+  await writeFile(join(api, "api-map.json"), JSON.stringify({ consumerProjectId: id, operations: [{ name: "save", operationId }] }))
   const check = async (revision, body) => {
     const text = source + "export function run(rows: number[]) { " + body + " }"
     const { facts, diagnostics } = await compiler.analyze({ revision, edits: [{ file: entry, text }] })

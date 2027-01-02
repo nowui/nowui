@@ -26,6 +26,7 @@ export type ConsumerInstallation = {
   api: API
   requests: Map<ts.CallExpression, SourceSpan>
   verify?: () => Promise<boolean>
+  unmappedRequest?: SourceSpan
   // 仅在本次前端核对。既不进入 SourceFacts，也不能用作独立批准。
   core?: CoreSelection
   // 映射只选出须核对的操作。完成实装核对并取得 projection 后方能使用上限。
@@ -278,12 +279,13 @@ class Consumer {
     readonly api: Installation,
     readonly pending: Set<ts.ImportSpecifier>,
     public complete: boolean,
+    readonly declarationPath = api?.path,
   ) {}
 
   async exportedName(alias: Binding, original: Binding) {
     const api = this.api
     const target = original.valueDeclaration
-    if (!api || !target || target.path !== api.path) return
+    if (!target || target.path !== this.declarationPath) return
     const local = await alias.declarations[0]?.resolve()
     if (local && ts.isTypeOnlyImportDeclaration(local)) return
     if (!local || !ts.isImportSpecifier(local) || !this.pending.has(local) ||
@@ -296,7 +298,7 @@ class Consumer {
     if (name === "isApiError") return
     if (name === "request") {
       if (target.kind === ts.SyntaxKind.FunctionDeclaration && original.name === name) return name
-    } else if (api.operations.has(name)) {
+    } else if (api?.operations.has(name)) {
       // 生成声明可能将内部变量以另一个名称导出，须核对它实际绑定的操作字面量。
       const declaration = await target.resolve()
       const type = declaration && ts.isVariableDeclaration(declaration) ? declaration.type : undefined
@@ -307,7 +309,7 @@ class Consumer {
     this.complete = false
   }
 
-  collect(file: string, uses: Map<ts.Node, string>, requests?: ConsumerInstallation["requests"]) {
+  collect(file: string, uses: Map<ts.Node, string>, installation?: ConsumerInstallation) {
     const span = (node: ts.Node): SourceSpan => ({ file, start: node.getStart(), end: node.end })
     for (const [node, exported] of uses) {
       const call = node.parent
@@ -318,14 +320,20 @@ class Consumer {
         continue
       }
       const [operation, input] = call.arguments
+      // 声明能证明实际调用了 request。缺少装配映射时，仅保留诊断位置。
+      if (!this.api) {
+        if (installation && operation && input && !ts.isSpreadElement(operation) && !ts.isSpreadElement(input))
+          installation.unmappedRequest ??= span(node)
+        continue
+      }
       const name = operation && ts.isIdentifier(operation) && uses.get(operation)
-      const operationId = name && this.api?.operations.get(name)
+      const operationId = name && this.api.operations.get(name)
       if (!operation || !name || !operationId || !input || ts.isSpreadElement(input)) {
         this.complete = false
         continue
       }
       const site = span(call)
-      requests?.set(call, site)
+      installation?.requests.set(call, site)
       this.calls.push({
         operationId, name, span: site, requestSpan: span(node),
         operationSpan: span(operation), inputSpan: span(input),
@@ -377,5 +385,6 @@ export async function readConsumer(root: string, { program }: Project, files: It
     // 交付前只复核来源、文件清单与摘要，不再解析安装的脚本。
     selection.verify = async () => isDeepStrictEqual(api, await installed(root, declaration).catch(() => undefined))
   }
-  return new Consumer(api, imports, complete && !!api && (!(client || selection?.pages) || !!api.installation.files))
+  return new Consumer(api, imports, complete && !!api && (!(client || selection?.pages) || !!api.installation.files),
+    selection && !client ? declaration?.path : api?.path)
 }

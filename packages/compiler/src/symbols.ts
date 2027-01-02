@@ -224,7 +224,7 @@ export async function readFacts(root: string, project: Project, revision: string
   for (const { file, source } of files.values()) {
     const usable = !globalError && !errors.has(file) && !suppressedCheck(source, file)
     let complete = usable
-    const uses = consumer?.api && usable ? new Map<Node, string>() : undefined
+    const uses = consumer?.declarationPath && usable ? new Map<Node, string>() : undefined
     const names = standalone && usable ? new Map<Node, TypeScriptSymbol>() : undefined
     let referenceCount = 0
     for (const nodes of batches(source, () => { complete = false })) {
@@ -255,7 +255,7 @@ export async function readFacts(root: string, project: Project, revision: string
         }
       }
     }
-    if (uses) consumer?.collect(file, uses, installation?.requests)
+    if (uses) consumer?.collect(file, uses, installation)
     if (names) await standalone?.collect(source, file, names)
     // 完成遍历不等于已查全。即使有缺口，也保留可定位的引用和本次修订。
     coverage.push({

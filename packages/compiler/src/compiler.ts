@@ -139,12 +139,16 @@ export class Compiler {
           let sources = checked?.sources ?? await readFacts(this.#root, project, revision, safe, files, standalone)
           const changed = await checked?.verify?.()
           if (changed) safe.push(changed)
-          const { verify, pages, pageErrors } = standalone?.installation ?? {}
+          const { verify, pages, pageErrors, unmappedRequest } = standalone?.installation ?? {}
           const page = pages && sources.consumer?.calls.find(call => pages.has(call.operationId))
           if (sources.consumer?.status === "checked" && (changed || verify && !await verify())) {
             sources = invalidateConsumer(sources)
           } else if (pageErrors) safe.push(...pageErrors)
-          if (page && !sources.consumer?.installation?.files) {
+          if (unmappedRequest) {
+            safe.push({ code: "NUI1001", severity: "error", span: unmappedRequest,
+              message: "无法核实 @project/api 的安装或操作映射，尚未检查请求合同。",
+              suggestion: "请核对当前工程安装的 index.d.ts 与 api-map.json 是否齐全且来自同一版。" })
+          } else if (page && !sources.consumer?.installation?.files) {
             safe.push({ code: "NUI1001", severity: "error", span: page.operationSpan,
               message: "无法核实该分页查询的当前安装及页长合同。",
               suggestion: "请核对本工程安装的 API 包，确认入口、声明、映射与合同来自同一版后重新分析。" })
