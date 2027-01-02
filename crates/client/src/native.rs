@@ -92,6 +92,8 @@ pub struct Capabilities {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub switch_form: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub table: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -104,6 +106,7 @@ pub struct Page {
 pub enum View<'a> {
     Texts(Vec<Label<'a>>),
     List(List<&'a str>),
+    Table(Table<Label<'a>, &'a str>),
     IndexList(IndexList<&'a str>),
     Image(Box<Image<&'a str>>),
     Stack {
@@ -145,6 +148,7 @@ pub struct Label<'a> {
 pub enum Body {
     Texts(Vec<Text>),
     List(List<String>),
+    Table(Table),
     IndexList(IndexList<String>),
     Image(Box<Image>),
     /// 根内容只含固定框装饰图和上层静态正文，顺序也用于还原原引用。
@@ -182,6 +186,22 @@ pub struct ListRow<S = String> {
     pub reference: u32,
     pub key: S,
     pub text: S,
+}
+
+/// 固定只读表格。表头和每行单元格都按列声明顺序排列，同文仍有各自的引用。
+#[derive(Debug)]
+pub struct Table<T = Text, S = String> {
+    pub reference: u32,
+    pub columns: Vec<T>,
+    pub rows: Vec<TableRow<T, S>>,
+}
+
+/// 键只定位原行。展示内容只取 cells，显式选中的键列也在其中。
+#[derive(Debug)]
+pub struct TableRow<T = Text, S = String> {
+    pub reference: u32,
+    pub key: S,
+    pub cells: Vec<T>,
 }
 
 /// 同一滚动区的固定分段。段值在本索引内唯一，标题可重复。
