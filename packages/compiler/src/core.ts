@@ -3,9 +3,10 @@ import { readFileSync } from "node:fs"
 import { lstat, readFile, realpath } from "node:fs/promises"
 import { findPackageJSON } from "node:module"
 import { dirname, join } from "node:path"
-import type * as ts from "typescript/ast"
-import type { Project } from "typescript/async"
-import { ApiError, check, location } from "./api/source.js"
+import * as ts from "typescript/ast"
+import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
+import { ApiError, check, location, paths } from "./api/source.js"
+import type { CoreParseSite } from "./facts.js"
 import { apiPackage, corePackage, corePeer } from "./consumer.js"
 
 export interface CoreSelection {
@@ -22,6 +23,64 @@ const built = JSON.parse(bytes.toString("utf8"))
 const files = Object.entries(built.files as Record<string, string>)
 const digest = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 export const coreDigest = digest(bytes)
+
+// 只沿本次符号的具名导入和重导出前进。每跳都要抵达模块解析选中的文件，不能跨过 export *。
+export async function coreParses({ checker }: Project, file: string, modules: ReadonlyMap<ts.Expression, string>,
+  bindings: ReadonlyMap<ts.Node, { symbol: Binding; target: Binding }>) {
+  const parses: CoreParseSite[] = []
+  const aliases = new Map<Binding, Binding | undefined>()
+  const origins = new Map<Binding, Pick<CoreParseSite, "name" | "via"> | undefined>()
+  async function origin(receiver: Binding) {
+    const via: CoreParseSite["via"][number][] = []
+    const seen = new Set<Binding>()
+    let expected: string | undefined
+    let current: Binding | undefined = receiver
+    while (current && current.flags & SymbolFlags.Alias && !seen.has(current)) {
+      seen.add(current)
+      if (current.declarations.length !== 1) return
+      const decl = await current.declarations[0]!.resolve()
+      if (!decl || !ts.isImportSpecifier(decl) && !ts.isExportSpecifier(decl)) return
+      const source = decl.getSourceFile()
+      if (expected && source.fileName !== expected) return
+      if (source.fileName === file) {
+        const name = decl.name.text
+        if (via.length && ts.isExportSpecifier(decl) && (name === "TimeOnly" || name === "DateOnly" ||
+          name === "LocalDateTime" || name === "Instant" || name === "Int64" || name === "Decimal")) return { name, via } as const
+        return
+      }
+      if (!paths.has(source)) return
+      const statement = ts.isExportSpecifier(decl) ? decl.parent.parent : decl.parent.parent.parent
+      if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) return
+      const at = statement.moduleSpecifier
+      expected = at ? modules.get(at) : source.fileName
+      if (!expected) return
+      via.push({ span: location(decl.name), reexport: ts.isExportSpecifier(decl),
+        ...(decl.propertyName && { originalSpan: location(decl.propertyName) }),
+        ...(at && { moduleSpan: location(at) }) })
+      if (!aliases.has(current)) aliases.set(current, await checker.getImmediateAliasedSymbol(current))
+      current = aliases.get(current)
+    }
+  }
+  for (const [node, { symbol: receiver, target }] of bindings) {
+    const access = node.parent
+    if (!(receiver.flags & SymbolFlags.Alias) || !ts.isIdentifier(node) || !ts.isPropertyAccessExpression(access) ||
+      access.expression !== node || access.questionDotToken) continue
+    const call = access.parent
+    if (!ts.isCallExpression(call) || call.expression !== access || call.questionDotToken) continue
+    if (!origins.has(receiver)) origins.set(receiver, await origin(receiver))
+    const source = origins.get(receiver)
+    if (!source) continue
+    // Int64 是 Readonly 对象，其方法签名只有声明，没有 valueDeclaration。
+    const methods = bindings.get(access.name)?.target.declarations
+    if (methods?.length !== 1) continue
+    const owner = await target.valueDeclaration?.resolve()
+    let method: ts.Node | undefined = await methods[0]!.resolve()
+    while (method && method !== owner) method = method.parent
+    if (!method) continue
+    parses.push({ ...source, span: location(call), receiverSpan: location(node), methodSpan: location(access.name) })
+  }
+  return { digest: coreDigest, parses }
+}
 
 export function controlPeer(project: Project, part: string, control: ts.SourceFile, at: ts.StringLiteral) {
   check(digest(control.text) === built.controls[part], at, "请安装与编译工具同版的 " + part + " 控件声明")
