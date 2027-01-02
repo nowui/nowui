@@ -70,6 +70,18 @@ test("独立消费入口按实际绑定诊断逐行请求，保留单次批量�
     ["send(save, [row])", "rows.map", "rows.map(row => send(save, [row]))"])
   assert.deepEqual(await check("forward", "each(rows, write)"),
     ["send(save, [n])", "rows.map", "each(rows, write)", "rows.map(f)"])
+  assert.deepEqual(await check("from", "Array.from(rows, write)"),
+    ["send(save, [n])", "Array.from", "Array.from(rows, write)"])
+  assert.deepEqual(await check("from-forward", `
+    function copy(f: typeof write) { Array["from"](rows, f) }
+    copy(write)
+  `), ["send(save, [n])", 'Array["from"]', "copy(write)", 'Array["from"](rows, f)'])
+  assert.deepEqual(await check("from-deferred", `
+    Array.from([write, write])
+    Array.from(rows, n => () => write(n), write)
+    function local(Array: Pick<ArrayConstructor, "from">) { Array.from(rows, write) }
+    local({ from: () => [] })
+  `), [])
   assert.deepEqual(await check("batch", "send(save, rows.map(n => n + 1))"), [])
   assert.deepEqual(await check("register", "return rows.map(n => () => write(n))"), [])
   assert.deepEqual(await check("after", "for (const n of rows) void n; send(save, rows)"), [])

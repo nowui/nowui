@@ -149,12 +149,29 @@ function collectCallbacks(names: Bindings, callbacks: Map<ts.Node, ts.ParameterD
   }
 }
 
+// 局部对象也可标注为 ArrayConstructor，必须同时核对实际接收者和 from 的声明。
+async function isArrayFrom(project: Project, names: Bindings, member: ts.Node, method: Binding) {
+  if (!ts.isPropertyAccessExpression(member) && !ts.isElementAccessExpression(member)) return false
+  const receiver = names.get(ungroup(member.expression))
+  if (receiver?.name !== "Array") return false
+  const array = await receiver.valueDeclaration?.resolve()
+  if (!array || !await project.program.isSourceFileDefaultLibrary(array.getSourceFile())) return false
+  const owner = (await method.valueDeclaration?.resolve())?.parent
+  return !!owner && ts.isInterfaceDeclaration(owner) && owner.name.text === "ArrayConstructor" &&
+    project.program.isSourceFileDefaultLibrary(owner.getSourceFile())
+}
+
 export async function collectIterations(project: Project, names: Bindings, iterations: Set<ts.Node>,
   callbacks: Map<ts.Node, ts.ParameterDeclaration>) {
   collectCallbacks(names, callbacks)
   const writes = new Map<Binding, ts.Node | undefined>()
   for (const [node, symbol] of names) {
-    if (memberName(node.parent) === node && await isArrayCallback(project, symbol)) iterations.add(node.parent)
+    const member = node.parent
+    if (memberName(member) === node) {
+      const repeated = symbol.name === "from" ? await isArrayFrom(project, names, member, symbol) :
+        await isArrayCallback(project, symbol)
+      if (repeated) iterations.add(member)
+    }
     if (!readOnly(node)) writes.set(symbol, writes.has(symbol) ? undefined : node)
   }
   for (const [node, symbol] of names) {
