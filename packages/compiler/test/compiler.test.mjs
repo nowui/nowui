@@ -1185,6 +1185,41 @@ test("结果导航按页面确认交付字段，没有 API 调用也要检查外
   assert.deepEqual(navigationError.related.at(-1).span, navigations[0].awaitSpan)
 })
 
+test("重复导航按实参位置批查，同一类型只核一次，先报前面的值错误", async t => {
+  const { config, root, entry } = projectPaths(tsconfig, "main.ts")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const source = `
+    import { page, navigate as open } from "./source.js"
+    const Target = page({ route: { path: "/pick", params: { id: "string" } }, setup() {} })
+    const Home = page({ setup() {
+      function choose() {
+        open(Target.route, { id: "x" })
+        open(Target.route, { id: "x" })
+        open(Target.route, { id: "x" as any })
+        open(Target.route, { ...{ id: "x", extra: "y" } })
+      }
+      return { render: () => ({ onClick: choose }) }
+    } })
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const layer = createFileSystemLayer([[entry, source], [sdk, `
+    export declare function page<T>(options: T): T
+    export declare function navigate(route: object, params: { id: string }): void
+  `]])
+  const { snapshot, id } = await createProject(api, config, entry, layer)
+  const project = snapshot.getProject(id)
+  const file = await project.program.getSourceFile(entry)
+  paths.set(file, "main.ts")
+  const types = t.mock.method(project.checker, "getTypeAtLocation")
+  const checks = t.mock.method(project.checker, "isTypeAssignableTo")
+  await assert.rejects(checkClientCalls(project, sdk, [file]), error =>
+    error.diagnostic.code === "NUI1001" && error.diagnostic.span.start === source.indexOf('"x" as any'))
+  assert.equal(types.mock.callCount(), 1)
+  assert.deepEqual(types.mock.calls[0].arguments[0].map(node => node.getStart()),
+    [...source.matchAll(/"x"/g)].map(match => match.index))
+  assert.equal(checks.mock.callCount(), 1)
+})
+
 test("两页计划只接受本次等待结果的声明，入参同名也不能替代", async () => {
   const { config, root, entry } = projectPaths(tsconfig, "home.tsx")
   const detail = projectPaths(tsconfig, "detail.tsx").entry

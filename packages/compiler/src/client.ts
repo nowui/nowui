@@ -256,7 +256,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     for (const dependency of dependencies.get(file) ?? []) selected.add(dependency)
   }
   const selectedSources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
-  const bindings = await checkClientCalls(project, sdkFile, selectedSources, extensions)
+  const bindings = await checkClientCalls(project, sdkFile, selectedSources, extensions, files)
   const { pages, pageSites, navigations, calls, setters, iterations, callbacks, renders, lifecycle, stateCalls, owners,
     translations, escaped, indirect } = bindings
   const sites = await componentSites(project, sdkFile, selectedSources, escaped, extensions)

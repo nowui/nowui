@@ -79,7 +79,7 @@ export async function isArrayMember(project: Project, symbol: TypeScriptSymbol) 
     project.program.isSourceFileDefaultLibrary(owner.getSourceFile())
 }
 
-const batchSize = 128
+export const batchSize = 128
 
 function* names(node: Node, gap?: () => void): Generator<Node> {
   const parent = node.parent
@@ -133,7 +133,7 @@ async function excluded(program: Program, name: string) {
 }
 
 // 声明检查和引用收集共享同一快照解析出的模块与别名，下一次编辑另取。
-class ProjectFiles extends Map<string, { file: string, source: SourceFile }> {
+export class ProjectFiles extends Map<string, { file: string, source: SourceFile }> {
   readonly modules = new Map<Expression, string>()
   readonly #aliases = new Map<TypeScriptSymbol, Promise<TypeScriptSymbol>>()
 
