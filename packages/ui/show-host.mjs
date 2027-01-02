@@ -8,7 +8,7 @@ const emptyList = Object.freeze([])
 // approved 必须按实际安装、原查询与物理目标核准，含独立遮蔽和视图确认能力。
 // query 由同次受检原件独立绑定。传输宿主还须在发送前逐字核实实际编码。
 // 列表仅绑定已核准的 Web 列表模板，不复用单值或微信的绘制许可。
-export function showHost(buildId, query, host) {
+export function showHost(buildId, query, host, binding) {
   return function attach(build, owner, paint) {
     if (!owner || typeof owner !== "object" || owners.has(owner) ||
         typeof build !== "string" || !build || build !== buildId || typeof paint !== "function" ||
@@ -22,19 +22,25 @@ export function showHost(buildId, query, host) {
     const { operation, body, project } = query
     if (!operation || typeof operation !== "object" || !Object.isFrozen(operation) ||
         typeof body !== "string" || !body) return
-    const window = pageWindow(host.report)
+    const window = pageWindow((...args) => host.report(...args))
     const instance = window.mount({ onShow: () => reader.onShow(apply) })
     const hooks = {
       query,
       capture(origin, page) {
         const scope = host.capture(owner, origin, page, query)
-        if (!scope || !Object.isFrozen(scope) || typeof scope.request !== "function") return
+        if (!scope || !Object.isFrozen(scope) || typeof scope.request !== "function" ||
+            typeof scope.current !== "function" || (binding && scope.origin !== binding.origin)) return
+        // 仅收窄原宿主捕获的资格，不替换原窗口、操作和独立读取资格。
+        const active = binding ? AbortSignal.any([scope.signal, binding.signal]) : scope.signal
+        const current = () => !active.aborted && (!binding || binding.live()) &&
+          scope.current() === true && !active.aborted
         return Object.freeze({
-          ...scope,
+          window: scope.window, page: scope.page, query: scope.query,
+          signal: active, current,
           async read(signal) {
             const result = await scope.request(operation, body, signal)
             signal.throwIfAborted()
-            if (scope.current() === true && !signal.aborted) return list ? result : project(result)
+            if (current() && !signal.aborted) return list ? result : project(result)
           }
         })
       },
