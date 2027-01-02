@@ -88,6 +88,7 @@ fn single_content(root: &Content) -> bool {
         root.tree.is_some(),
         root.state.is_some(),
         root.number_input.is_some(),
+        root.picker_input.is_some(),
         root.switch_input.is_some(),
         root.choice_input.is_some(),
         root.show.is_some(),
@@ -243,6 +244,9 @@ impl Input {
         }
         if let Some(state) = &root.state {
             return self.valid_state(state);
+        }
+        if let Some(picker) = &root.picker_input {
+            return self.valid_picker(picker);
         }
         if let Some(number) = &root.number_input {
             return self.valid_number(number);

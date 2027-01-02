@@ -196,6 +196,12 @@ fn render<'a>(
             });
         }
     };
+    if let Some(picker) = &content.picker_input {
+        return Err(Error {
+            span: &picker.input.tag_span,
+            reason: "当前目标尚不支持日期或时间选择器",
+        });
+    }
     let state = content.state.as_deref();
     let choice = content.choice_input.as_deref();
     if let Some(choice) = choice

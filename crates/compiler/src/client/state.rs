@@ -3,8 +3,8 @@ use super::{Input, inside, literal, width};
 use nowui_ir::{
     SourceSpan,
     client::{
-        ChoiceInput, ChoiceKind, MemberUpdate, NumberInput, StateButton, StateInput, StateText,
-        StringState, SwitchDisabled, SwitchInput,
+        ChoiceInput, ChoiceKind, DirectInput, MemberUpdate, NumberInput, PickerInput, PickerType,
+        StateButton, StateInput, StateText, StringState, SwitchDisabled, SwitchInput,
     },
 };
 
@@ -261,34 +261,129 @@ impl Input {
     }
 
     pub(super) fn valid_number(&self, state: &NumberInput) -> bool {
-        let page = &self.page;
-        let input = &state.input;
         let ty = &state.type_span;
         let initial = &state.initial_span;
         let core = &state.core_span;
         // 联合类型可带前导 |。保留另一侧的 |null 或 null| 所需空间。
         let decimal = &state.decimal_span;
-        self.valid_initializer(&state.span, &state.import_span, &state.binding_span,
-            &state.setter_span, initial)
-            && state.span.start < ty.start
+        self.valid_initializer(
+            &state.span,
+            &state.import_span,
+            &state.binding_span,
+            &state.setter_span,
+            initial,
+        ) && state.span.start < ty.start
             && inside(&state.span, ty)
             && inside(ty, decimal)
             && (ty.end - decimal.end >= 5
                 || (decimal.end == ty.end && decimal.start - ty.start >= 5))
             && ty.end < initial.start
             && initial.end - initial.start == 4
-            // 此处只核摘要格式。目标取实现文件时再与同版工具清单逐字核对。
-            && super::valid_digest(&state.core_digest)
+            && self.valid_core_control(
+                &state.input,
+                &state.import_span,
+                core,
+                &state.core_digest,
+                "number",
+            )
+    }
+
+    pub(super) fn valid_picker(&self, state: &PickerInput) -> bool {
+        let setup = &self.page.setup_span;
+        let p = &state.parse;
+        let via = &p.via[0];
+        let source = &via.module_span;
+        let (name, valid) = match p.name {
+            PickerType::DateOnly => (
+                "DateOnly",
+                state.initial == p.literal
+                    && nowui_client::calendar::date(&state.initial).is_some(),
+            ),
+            PickerType::TimeOnly => {
+                // 规范值只允许在原钟点后补零，不得把显示精度当作初值精度。
+                let valid = nowui_client::calendar::clock(&state.initial).is_some()
+                    && state.initial.strip_prefix(&p.literal).is_some_and(|tail| {
+                        match p.literal.len() {
+                            5 => tail == ":00.000000",
+                            8 => tail == ".000000",
+                            10..=15 => tail.bytes().all(|b| b == b'0'),
+                            _ => false,
+                        }
+                    });
+                ("TimeOnly", valid)
+            }
+        };
+        let imported = |s: &SourceSpan| {
+            self.valid_source(s)
+                && s.file == source.file
+                && s.end < source.start
+                && (source.end <= self.page.declaration.start || self.page.span.end <= s.start)
+        };
+        valid
+            && !via.reexport
+            && imported(&via.span)
+            && via.original_span.as_ref().map_or_else(
+                || width(&via.span, name),
+                |s| imported(s) && width(s, name) && s.end < via.span.start,
+            )
+            && inside(setup, &p.result_span)
+            && p.result_span.end < p.span.start
+            && inside(setup, &p.span)
+            && inside(&p.span, &p.receiver_span)
+            && p.receiver_span.start == p.span.start
+            && inside(&p.span, &p.method_span)
+            && p.receiver_span.end < p.method_span.start
+            && width(&p.method_span, "parse")
+            && p.method_span.end < p.literal_span.start
+            && inside(&p.span, &p.literal_span)
+            && quoted(&p.literal_span, &p.literal)
+            && p.literal_span.end < p.span.end
+            && p.span.end < p.guard_span.start
+            && inside(setup, &p.guard_span)
+            && inside(&p.guard_span, &p.guard_receiver_span)
+            && p.guard_span.start < p.guard_receiver_span.start
+            && p.guard_receiver_span.end < p.guard_span.end
+            && p.guard_span.end < state.binding_span.start
+            && self.valid_initializer(
+                &state.span,
+                &state.import_span,
+                &state.binding_span,
+                &state.setter_span,
+                &state.initial_span,
+            )
+            && inside(&state.initial_span, &p.initial_receiver_span)
+            && p.initial_receiver_span.start == state.initial_span.start
+            && state.initial_span.end - p.initial_receiver_span.end >= 6
+            && self.valid_core_control(
+                &state.input,
+                &state.import_span,
+                source,
+                &state.core_digest,
+                "time",
+            )
+    }
+
+    fn valid_core_control(
+        &self,
+        input: &DirectInput,
+        import: &SourceSpan,
+        core: &SourceSpan,
+        digest: &str,
+        entry: &str,
+    ) -> bool {
+        let page = &self.page;
+        // 此处只核摘要格式。目标取实现文件时再与同版工具清单逐字核对。
+        super::valid_digest(digest)
             && self.valid_source(core)
             && quoted(core, "@nowui/core")
-            && core.file == state.span.file
+            && core.file == import.file
             && (core.end <= page.declaration.start || page.span.end <= core.start)
             && self.sdk.references.iter().all(|r| {
                 r.span.file != core.file || core.end <= r.span.start || r.span.end <= core.start
             })
-            && input.import_span != state.import_span
+            && input.import_span != *import
             && input.import_span != page.root.import_span
-            && quoted(&input.import_span, &format!("{}/number", self.sdk.name))
+            && quoted(&input.import_span, &format!("{}/{entry}", self.sdk.name))
             && self.valid_editor(
                 (&input.span, &input.tag_span, &input.import_span),
                 (&input.label, &input.label_span),

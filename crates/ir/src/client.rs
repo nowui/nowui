@@ -208,6 +208,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub number_input: Option<Box<NumberInput>>,
+    /// 独立时间选择器。原解析调用及规范结果只在同一时间域内使用。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub picker_input: Option<Box<PickerInput>>,
     /// 独立布尔状态。表单草稿中的开关不走这个分支。
     #[serde(
         default,
@@ -772,7 +779,7 @@ pub struct NumberInput {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct NumberField {
+pub struct DirectInput {
     pub span: SourceSpan,
     pub tag_span: SourceSpan,
     pub import_span: SourceSpan,
@@ -782,6 +789,58 @@ pub struct NumberField {
     pub read_span: SourceSpan,
     pub change_span: SourceSpan,
     pub handler_span: SourceSpan,
+}
+
+pub type NumberField = DirectInput;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PickerInput {
+    pub span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub initial: String,
+    pub initial_span: SourceSpan,
+    pub binding_span: SourceSpan,
+    pub setter_span: SourceSpan,
+    pub core_digest: String,
+    pub parse: PickerParse,
+    pub input: DirectInput,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum PickerType {
+    DateOnly,
+    TimeOnly,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PickerParse {
+    pub name: PickerType,
+    pub via: [PickerImport; 1],
+    pub span: SourceSpan,
+    pub receiver_span: SourceSpan,
+    pub method_span: SourceSpan,
+    pub literal: String,
+    pub literal_span: SourceSpan,
+    pub result_span: SourceSpan,
+    pub guard_span: SourceSpan,
+    pub guard_receiver_span: SourceSpan,
+    pub initial_receiver_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PickerImport {
+    pub span: SourceSpan,
+    pub reexport: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub original_span: Option<SourceSpan>,
+    pub module_span: SourceSpan,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

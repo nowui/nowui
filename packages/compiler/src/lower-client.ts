@@ -9,6 +9,7 @@ import { lowerList } from "./lower-list.js"
 import { lowerIndexList } from "./lower-index-list.js"
 import { lowerTable } from "./lower-table.js"
 import { lowerTree } from "./lower-tree.js"
+import { lowerPicker } from "./lower-picker.js"
 import { lowerChoice } from "./lower-choice.js"
 import { lowerNumberInput, lowerState, lowerSwitch } from "./lower-state.js"
 import { children, lowerClick, lowerReference } from "./lower-navigation.js"
@@ -136,11 +137,9 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   const [control, otherControl] = client.components.filter(site => site.origin.kind === "sdk" &&
     (controlEntry(site.name) || isChoiceGroup(site.name) || site.name === "Switch" && !client.forms))
   const choice = control && isChoiceGroup(control.name) ? control.name : undefined
-  if (control && !choice && control.name !== "InputNumber" && control.name !== "Switch") {
-    throw new ApiError(control.tagSpan, "当前目标尚不支持生成日期或时间选择器")
-  }
-  const numberInputSite = control?.name === "InputNumber" ? control : undefined
-  const kind = choice ? "选择组" : numberInputSite ? "数值输入" : "开关"
+  const picker = control?.name === "DatePicker" || control?.name === "TimePicker" ? control.name : undefined
+  const withCore = control && controlEntry(control.name) ? control : undefined
+  const kind = picker ? "选择器" : choice ? "选择组" : withCore ? "数值输入" : "开关"
   if (otherControl) throw new ApiError(otherControl.tagSpan, "只支持一个独立" + kind)
   if (control && (show || image || client.navigations || client.requests || client.forms || client.pages.length !== 1)) {
     throw new ApiError(control.tagSpan, kind + "只支持独立初始页")
@@ -162,7 +161,7 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   const [nav, extraNav] = client.navigations ?? []
   if (extraNav) throw new ApiError(extraNav.span, "仅支持一个导航动作")
   const [state, secondState] = client.states ?? []
-  const stateKind = choice ? "选择" : numberInputSite ? "数值" : "布尔"
+  const stateKind = picker ? "选择器" : choice ? "选择" : withCore ? "数值" : "布尔"
   if (control && !state) throw new ApiError(control.tagSpan, kind + "须直接绑定本页的" + stateKind + "状态")
   if (secondState) throw new ApiError(secondState.span, control ? "仅支持一个" + stateKind + "状态" :
     show?.list ? "仅支持一个列表状态" : "仅支持一个字符串状态")
@@ -187,8 +186,8 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
         const path = statement.moduleSpecifier
         check(statement.importClause && !statement.attributes && ts.isStringLiteral(path) &&
           (path.text === sdk.name || (show && file === declaration.file && path.text === apiPackage) ||
-            (numberInputSite && file === declaration.file && (path.text === corePackage ||
-              (numberInputSite.origin.kind === "sdk" && same(numberInputSite.origin.importSpan, location(path))))) ||
+            (withCore && file === declaration.file && (path.text === corePackage ||
+              (withCore.origin.kind === "sdk" && same(withCore.origin.importSpan, location(path))))) ||
             (image && file === declaration.file && client.imports.some(i =>
               !i.reexport && i.consumerId === application.id && i.providerId === application.id &&
               i.target === index && same(i.span, location(path)))) ||
@@ -250,7 +249,7 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
       opening, "静态页须使用本端 " + name)
     const attribute = opening.attributes.properties[0]
     check(name === "Button" || name === "List" || name === "IndexSection" || name === "Table" || name === "Tree" ||
-      name === "Input" || name === "InputNumber" || name === "Switch" || isChoiceGroup(name) ||
+      name === "Input" || controlEntry(name) || name === "Switch" || isChoiceGroup(name) ||
       name === "Form" || name === "FormItem" || !attribute,
       attribute ?? element, "静态页暂不支持标签属性")
     return { span: at, tagSpan: site.tagSpan, importSpan: site.origin.importSpan }
@@ -275,7 +274,12 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     const switchInput = { ...init, input: { ...tag(input, "Switch"), ...fields } }
     return { ...result, page: { ...home, root: { ...container, texts: [], switchInput } } }
   }
-  if (numberInputSite && state) {
+  if (picker && state) {
+    const { init, input, fields } = await lowerPicker(project, root, prefix, state, client, picker)
+    const pickerInput = { ...init, input: { ...tag(input, picker), ...fields } }
+    return { ...result, page: { ...home, root: { ...container, texts: [], pickerInput } } }
+  }
+  if (control?.name === "InputNumber" && state) {
     const { init, input, fields } = await lowerNumberInput(project, root, prefix, state, sdk.name)
     const numberInput = { ...init, input: { ...tag(input, "InputNumber"), ...fields } }
     return { ...result, page: { ...home, root: { ...container, texts: [], numberInput } } }

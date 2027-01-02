@@ -38,7 +38,7 @@ export function stateBinding(root: ts.JsxElement, prefix: readonly ts.Statement[
   return { ...binding, initial }
 }
 
-type DirectControl = "InputNumber" | "Switch" | "RadioGroup" | "CheckboxGroup"
+type DirectControl = "DatePicker" | "TimePicker" | "InputNumber" | "Switch" | "RadioGroup" | "CheckboxGroup"
 
 function controlledInput(input: ts.JsxSelfClosingElement, name: "Input" | DirectControl) {
   const property = name === "Switch" ? "checked" : "value"
@@ -96,7 +96,7 @@ function inputAction(input: ts.JsxSelfClosingElement) {
 export async function directInput(project: Project, root: ts.JsxElement, name: DirectControl,
   value: ts.Identifier, setter: ts.Identifier, type?: ts.Identifier) {
   const [input, extra] = children(root)
-  const kind = name === "Switch" ? "开关" : name === "InputNumber" ? "数值输入" : "选择组"
+  const kind = name === "Switch" ? "开关" : name === "InputNumber" ? "数值输入" : isChoiceGroup(name) ? "选择组" : "选择器"
   check(!extra, extra ?? root, kind + "页不能跳过其他子项")
   check(input && ts.isJsxSelfClosingElement(input), input ?? root, "请在 Page 中直接声明独立" + kind)
   const { read, handler, fields, disabled, options } = controlledInput(input, name)

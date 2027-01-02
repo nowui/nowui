@@ -149,3 +149,16 @@ export async function checkCore(project: Project, root: string, core: CoreSelect
   if (await verify(true)) throw failure
   return verify
 }
+
+// 只调用随本版编译工具交付的纯时间解析，不加载工程内的任何脚本。
+export async function pickerValue(name: "DateOnly" | "TimeOnly", literal: ts.StringLiteral | ts.NoSubstitutionTemplateLiteral) {
+  const dir = new URL("./time/", import.meta.url)
+  for (const file of ["time.js", "parse.js"]) {
+    if (digest(await readFile(new URL(file, dir))) !== built.files["dist/" + file])
+      throw new Error("选择器解析实现与同版 Core 不符")
+  }
+  const module = await import(new URL("time.js", dir).href)
+  const result = module[name].parse(literal.text)
+  check(result.ok, literal, "该初值不是有效的 " + name + "，请核对格式与范围")
+  return result.value.toString() as string
+}

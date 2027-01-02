@@ -118,6 +118,12 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 Plan::WebDocument { document, .. } => &document.body,
                 Plan::AppNavigation { root, .. } => &root.content,
             };
+            if let Some(picker) = &content.picker_input {
+                return Err(Failure::from(static_page::Error {
+                    span: &picker.input.tag_span,
+                    reason: "原生目标尚不支持日期或时间选择器",
+                }));
+            }
             if let Some(number) = &content.number_input {
                 if t != Target::Android || !matches!(plan.plan(), Plan::AppNavigation { .. }) {
                     return Err(Failure::from(static_page::Error {
