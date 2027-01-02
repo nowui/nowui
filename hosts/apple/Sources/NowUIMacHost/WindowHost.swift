@@ -257,6 +257,24 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         return { [weak root] in root?.stop() }
     }
 
+    // 仅供受信宿主核对当前展示和原动作。独立激活及目标展示尚未接入。
+    func mountNavigation(manifest: [UInt8], entry: [UInt8], detail: [UInt8],
+                         display: UInt64) throws -> NavigationRoot {
+        try mountStatic { approved, _, lifetime in
+            guard display != 0, controlMount < .max, let window = controller.window
+            else { throw TextFailure.unavailable }
+            controlMount += 1
+            let index = try channel.navigationIndex(manifest, entry, detail, approved)
+            return try NavigationRoot(index, entry, detail, lifetime, display: display, mount: controlMount,
+                                      available: window.contentLayoutRect.size) {
+                [weak self, weak window] in
+                guard let self, let window, !closed, installation() == approved,
+                      !closed, controller.window === window else { return nil }
+                return !mounting && decision == nil
+            }
+        }
+    }
+
     private func mountStatic<Root: NSView>(
         _ make: (TextInstallation, @MainActor () -> TextInstallation?, ControlLifetime) throws -> Root
     ) throws -> Root {
@@ -280,6 +298,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
             current(root) == approved && (root as? ImageRoot)?.ready != false
                 && (root as? ListRoot)?.active != false
                 && (root as? TreeRoot)?.active != false
+                && (root as? NavigationRoot)?.active != false
                 && (root as? InputRoot)?.active != false
                 && (root as? SwitchFormRoot)?.active != false
                 && !closed && window.contentView === root && root.window === window
@@ -289,6 +308,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
             (root as? SwitchFormRoot)?.stop()
             (root as? ListRoot)?.stop()
             (root as? TreeRoot)?.stop()
+            (root as? NavigationRoot)?.stop()
             (root as? ImageRoot)?.stop()
             (root as? SwitchRoot)?.stop()
             (root as? ChoiceRoot)?.binding.stop()
@@ -307,6 +327,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         root.isHidden = false
         guard ready(), !root.isHidden else { throw withdraw() }
         do {
+            try (root as? NavigationRoot)?.start()
             try (root as? SwitchFormRoot)?.start()
             try (root as? SwitchRoot)?.start()
             try (root as? ChoiceRoot)?.start()
