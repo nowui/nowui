@@ -15,6 +15,17 @@ const NULL_INITIAL: u8 = 35;
 const NUMBER_INPUT: u8 = 36;
 const BOOL_INITIAL: u8 = 39;
 const SWITCH_INPUT: u8 = 40;
+const DATE_PICKER: u8 = 60;
+const TIME_PICKER: u8 = 61;
+
+impl PickerType {
+    fn accepts(self, value: &str) -> bool {
+        match self {
+            Self::DateOnly => crate::calendar::date(value).is_some(),
+            Self::TimeOnly => crate::calendar::clock(value).is_some(),
+        }
+    }
+}
 
 pub(super) fn has_label(value: &str) -> bool {
     value.chars().any(|c| !c.is_whitespace() && c != '\u{feff}')
@@ -63,6 +74,23 @@ impl<'a> Writer<'a> {
         self.op(STATE, s.state)?;
         self.op(NULL_INITIAL, s.initial)?;
         self.op(NUMBER_INPUT, s.input)?;
+        self.op(STATE_READ, s.read)?;
+        self.literal(LABEL, &s.label, &mut remaining)?;
+        self.op(EVENT, s.event)
+    }
+
+    pub(super) fn picker_input(&mut self, s: &'a PickerInput) -> Result<()> {
+        let mut remaining = MAX.text_bytes;
+        self.op(STATE, s.state)?;
+        self.literal(INITIAL, &s.initial, &mut remaining)?;
+        if !s.kind.accepts(&s.initial.value) {
+            return Err(self.fail(E::Encoding));
+        }
+        let tag = match s.kind {
+            PickerType::DateOnly => DATE_PICKER,
+            PickerType::TimeOnly => TIME_PICKER,
+        };
+        self.op(tag, s.input)?;
         self.op(STATE_READ, s.read)?;
         self.literal(LABEL, &s.label, &mut remaining)?;
         self.op(EVENT, s.event)
@@ -143,6 +171,30 @@ impl<'a> Reader<'a> {
             }));
         }
         let initial = self.literal(INITIAL, &mut remaining)?;
+        if let Some(tag @ (DATE_PICKER | TIME_PICKER)) = self.input.first().copied() {
+            let kind = if tag == DATE_PICKER {
+                PickerType::DateOnly
+            } else {
+                PickerType::TimeOnly
+            };
+            if !kind.accepts(initial.value) {
+                return Err(self.fail(E::Encoding));
+            }
+            let input = self.expect(tag)?;
+            self.require(
+                &mut required.picker_input,
+                host.target == Target::MacOs && cap.picker_input,
+            )?;
+            return Ok(View::PickerInput(PickerInput {
+                state,
+                initial,
+                kind,
+                input,
+                read: self.expect(STATE_READ)?,
+                label: self.literal(LABEL, &mut remaining)?,
+                event: self.expect(EVENT)?,
+            }));
+        }
         if self.input.first() == Some(&form::SWITCH_FORM) {
             return self
                 .switch_form(host, required, state, initial, &mut remaining)

@@ -265,6 +265,93 @@ fn number_input_is_a_separate_android_binding() {
     assert!(raw.get("numberInput").is_none());
 }
 
+#[test]
+fn picker_binds_a_canonical_value_and_an_independent_label() {
+    let picker = |kind, value: &str| {
+        encode(&Page {
+            page: 1,
+            content: 2,
+            body: Body::PickerInput(PickerInput {
+                state: 3,
+                initial: Text {
+                    reference: 4,
+                    value: value.into(),
+                },
+                kind,
+                input: 5,
+                read: 6,
+                label: Text {
+                    reference: 7,
+                    value: value.into(),
+                },
+                event: 8,
+            }),
+        })
+    };
+    let mut h = Host {
+        target: Target::MacOs,
+        capabilities: Capabilities {
+            content: true,
+            state: true,
+            picker_input: true,
+            ..Default::default()
+        },
+        limits: MAX,
+    };
+    for (kind, canonical, invalid) in [
+        (PickerType::DateOnly, "2000-02-29", "1900-02-29"),
+        (PickerType::TimeOnly, "12:30:01.025001", "12:30:01.025"),
+    ] {
+        let e = picker(kind, invalid).unwrap_err();
+        assert_eq!((e.reason, e.reference), (Reason::Encoding, Some(4)));
+        let bytes = picker(kind, canonical).unwrap();
+        let pages = [Block {
+            bytes: &bytes,
+            references: HOME,
+        }];
+        h.limits.text_bytes = 2 * canonical.len();
+        let (stats, view) = codec::inspect(&h, h.target, &pages, Some(0)).unwrap();
+        assert_eq!(stats.required, h.capabilities);
+        let Some(View::PickerInput(p)) = view else {
+            panic!()
+        };
+        assert_eq!(
+            (p.kind, p.initial.value, p.label.value),
+            (kind, canonical, canonical)
+        );
+        assert_eq!((p.initial.reference, p.label.reference), (4, 7));
+        let mut old = Host { ..h };
+        old.capabilities.picker_input = false;
+        for unsupported in [
+            old,
+            Host {
+                target: Target::Ios,
+                ..h
+            },
+        ] {
+            let e = verify(&unsupported, unsupported.target, &pages).unwrap_err();
+            assert_eq!((e.reason, e.reference), (Reason::Capability, Some(5)));
+        }
+        h.limits.text_bytes -= 1;
+        let e = verify(&h, h.target, &pages).unwrap_err();
+        assert_eq!((e.reason, e.reference), (Reason::Budget, Some(7)));
+        let mut other = bytes;
+        // 只换控件域，保留原初值和全部引用。
+        let input = other.len() - (5 + 5 + 7 + 5);
+        other[input] = if kind == PickerType::DateOnly { 61 } else { 60 };
+        let e = verify(
+            &h,
+            h.target,
+            &[Block {
+                bytes: &other,
+                references: HOME,
+            }],
+        )
+        .unwrap_err();
+        assert_eq!((e.reason, e.reference), (Reason::Encoding, Some(4)));
+    }
+}
+
 fn switch(initial: bool, disabled: Option<bool>) -> Page {
     Page {
         page: 1,

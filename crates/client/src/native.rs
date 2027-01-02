@@ -98,6 +98,12 @@ pub struct Capabilities {
     pub table: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tree: bool,
+    #[serde(
+        default,
+        rename = "pickerInput",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub picker_input: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -125,6 +131,7 @@ pub enum View<'a> {
     TextForm(TextForm<Label<'a>>),
     SwitchForm(SwitchForm<Label<'a>>),
     NumberInput(NumberInput<Label<'a>>),
+    PickerInput(PickerInput<Label<'a>>),
     SwitchInput(SwitchInput<Label<'a>>),
     ChoiceInput(ChoiceInput<Label<'a>, &'a str>),
     Layout(Layout<Label<'a>>),
@@ -169,6 +176,7 @@ pub enum Body {
     TextForm(TextForm),
     SwitchForm(SwitchForm),
     NumberInput(NumberInput),
+    PickerInput(PickerInput),
     SwitchInput(SwitchInput),
     ChoiceInput(ChoiceInput),
     Layout(Layout),
@@ -331,6 +339,24 @@ pub struct FormSubmitter<T = Text> {
 pub struct NumberInput<T = Text> {
     pub state: u32,
     pub initial: u32,
+    pub input: u32,
+    pub read: u32,
+    pub label: T,
+    pub event: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerType {
+    DateOnly,
+    TimeOnly,
+}
+
+/// 独立选择器。初值是该域的规范原文，名称保留声明原文，两者按次计费。
+#[derive(Debug)]
+pub struct PickerInput<T = Text> {
+    pub state: u32,
+    pub initial: T,
+    pub kind: PickerType,
     pub input: u32,
     pub read: u32,
     pub label: T,
