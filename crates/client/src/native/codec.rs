@@ -1,4 +1,5 @@
 use super::*;
+mod choice;
 mod image;
 mod list;
 mod state;
@@ -160,6 +161,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
         Body::SwitchInput(input) => {
             w.count(1)?;
             w.switch_input(input)?;
+        }
+        Body::ChoiceInput(input) => {
+            w.count(1)?;
+            w.choice_input(input)?;
         }
         Body::Layout(root) => {
             w.count(1)?;
@@ -404,9 +409,15 @@ impl<'a> Reader<'a> {
                 (None, 5)
             }
             state::STATE if n == 1 && next.is_none() && parameter.is_none() => {
-                let state = self.state(host, required)?;
-                if let Some(out) = view {
-                    *out = Some(state);
+                self.require(&mut required.state, cap.state)?;
+                if self.input.first() == Some(&choice::INITIAL) {
+                    let scratch = self.choice_input(host, required, view)?;
+                    stats.scratch_bytes = stats.scratch_bytes.max(scratch);
+                } else {
+                    let state = self.state(host, required)?;
+                    if let Some(out) = view {
+                        *out = Some(state);
+                    }
                 }
                 (None, 4)
             }
