@@ -46,8 +46,8 @@ export function list(value: unknown): unknown[] {
   return value
 }
 
-export function only(data: Record<string, unknown>, keys: string[]) {
-  if (Object.keys(data).some(key => !keys.includes(key))) throw new Error("候选包含合同以外的字段")
+export function only(data: Record<string, unknown>, keys: string[], message = "候选包含合同以外的字段") {
+  if (Object.keys(data).some(key => !keys.includes(key))) throw new Error(message)
 }
 
 export function text(value: unknown): string {
