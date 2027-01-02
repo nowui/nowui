@@ -260,6 +260,8 @@ export interface PageSite {
   readonly declaration: SourceSpan
   readonly span: SourceSpan
   readonly setupSpan: SourceSpan
+  // 具名 setup 的本次引用及原声明。多个页面可指向同一函数。
+  readonly setupReference?: { readonly span: SourceSpan, readonly declaration: SourceSpan }
   // setup({ id: local }) 的原键引用与局部声明。即使同名也各有原位，简写省略。
   readonly parameterBindings?: readonly { readonly keySpan: SourceSpan, readonly bindingSpan: SourceSpan }[]
   readonly route?: {

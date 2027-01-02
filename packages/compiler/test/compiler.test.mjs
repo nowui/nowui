@@ -1220,6 +1220,32 @@ test("重复导航按实参位置批查，同一类型只核一次，先报前�
   assert.equal(checks.mock.callCount(), 1)
 })
 
+test("两页共用具名 setup 时分别保留实参引用，只检查一次同一钩子", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "main.ts")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const source = `
+    import { page } from "./source.js"
+    const setup = () => ({ onShow() {}, render() {} })
+    const First = page({ setup })
+    const Next = page({ setup: setup })
+    const Other = page({ setup() { return { render() {} } } })
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const layer = createFileSystemLayer([[entry, source], [sdk, "export declare function page<T>(options: T): T"]])
+  const { snapshot, id } = await createProject(api, config, entry, layer)
+  const project = snapshot.getProject(id)
+  const file = await project.program.getSourceFile(entry)
+  paths.set(file, "main.ts")
+  const { pageSites: [first, next, other], lifecycle } = await checkClientCalls(project, sdk, [file])
+  assert.deepEqual([first, next].map(p => p.setupReference.span.start),
+    [source.indexOf("setup }"), source.indexOf("setup }", source.indexOf("setup:"))])
+  assert.equal(first.setupReference.declaration.start, source.indexOf("setup ="))
+  assert.deepEqual(first.setupReference.declaration, next.setupReference.declaration)
+  assert.equal(other.setupReference, undefined)
+  assert.deepEqual(first.hooks, next.hooks)
+  assert.deepEqual(lifecycle.map(location), [first.hooks[0].span])
+})
+
 test("路由参数只为显式解构保留原键与局部绑定，同名及转义均取实际位置", async () => {
   const { config, root, entry } = projectPaths(tsconfig, "main.ts")
   const sdk = projectPaths(tsconfig, "source.ts").entry
