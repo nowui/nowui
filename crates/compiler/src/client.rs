@@ -90,6 +90,7 @@ fn single_content(root: &Content) -> bool {
         root.number_input.is_some(),
         root.show.is_some(),
         root.show_list.is_some(),
+        root.stack.is_some(),
         root.image.is_some(),
         root.icon.is_some(),
         root.button.is_some(),
@@ -216,7 +217,11 @@ impl Input {
         if root.show.is_some() || root.show_list.is_some() {
             return false;
         }
-        if self.image_source.is_some() || root.image.is_some() || root.icon.is_some() {
+        if self.image_source.is_some()
+            || root.image.is_some()
+            || root.icon.is_some()
+            || root.stack.is_some()
+        {
             return p.destination.is_none() && self.valid_image();
         }
         if let Some(target) = p.destination.as_deref() {

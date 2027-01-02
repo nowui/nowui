@@ -223,6 +223,12 @@ fn render<'a>(
             });
         }
     }
+    if let Some(stack) = &content.stack {
+        return Err(Error {
+            span: &stack.tag_span,
+            reason: "当前目标尚不支持 Stack 图文叠放",
+        });
+    }
     if let Some(icon) = &content.icon
         && !matches!(binding, Some(Binding::Icon(..)))
     {

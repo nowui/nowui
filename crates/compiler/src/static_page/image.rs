@@ -88,6 +88,13 @@ pub fn prepare(
         (Plan::AppNavigation { build_id, root, .. }, Target::WeChat) => (build_id, &root.content),
         _ => return Err(Failure::configuration("静态图片批准与本次生成目标不符")),
     };
+    if let Some(stack) = &content.stack {
+        return Err(Error {
+            span: &stack.tag_span,
+            reason: "当前目标尚不支持 Stack 图文叠放",
+        }
+        .into());
+    }
     let image = content
         .image
         .as_deref()
