@@ -114,6 +114,15 @@ export function installation(selected: Selection, host: Installation) {
       host.logout === logout && host.approved === approval && host.approvedExports === approvedExports && host.current === current &&
       matches(selected) && matches(approval)
   }
+  // 只查本地装配。读取本次参数前先挡住已失效的句柄，不能据此替代宿主核准。
+  function attached() {
+    try {
+      valid = unchanged()
+    } catch {
+      valid = false
+    }
+    return valid
+  }
   function live() {
     try {
       valid = unchanged() && host.current(generation, approval, capabilities) === (approvedExports ?? true) && unchanged()
@@ -133,5 +142,5 @@ export function installation(selected: Selection, host: Installation) {
     }
   }
   const sessionCalls = sessions(capabilities, live, lifetime, () => stopped.abort())
-  return { roots, named, live, authorize, domain, environment, assembly, approvalRevision, generation, sessionCalls }
+  return { roots, named, attached, live, authorize, domain, environment, assembly, approvalRevision, generation, sessionCalls }
 }

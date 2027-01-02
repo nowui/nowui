@@ -4,7 +4,7 @@ import { clientDeclarations } from "./client-declarations.js"
 import { authentication } from "./authentication.js"
 import { Response } from "./contracts.js"
 import { decodeOutput } from "./input.js"
-import { data, key, plain } from "./wire.js"
+import { data, isText, key, plain } from "./wire.js"
 import { installation, type Installation, type Root, type Scope, type Selection } from "./authentication-installation.js"
 
 type Permit = Ticket<Scope>
@@ -62,16 +62,35 @@ function verifiedState(host: Pick<Login, "verified">, attempt: Attempt, decision
 // 一个受信实例共享登录次序。业务只接触原操作句柄，设备接管和核对均无业务入口。
 type Host = Installation & { bind: (context: Scope, root: Root) => Application | Login }
 
+const inputFields = {
+  loginWithPassword: ["userAccount", "password"],
+  sendLoginCode: ["phone"],
+  loginWithSms: ["verificationId", "code"]
+} as const
+
+// 声明和取值沿同一组字段。仅借给本次发送，不能进入登记、核对或普通编解码。
+function capture(intent: Root["intent"], input: unknown) {
+  plain(input, "input")
+  const names = inputFields[intent]
+  if (Reflect.ownKeys(input).length !== names.length) throw new TypeError()
+  const values: Record<string, string> = {}
+  for (const name of names) {
+    const value = data(input, name, "input")
+    if (!isText(value)) throw new TypeError()
+    values[name] = name === "verificationId" ? key(value, name) : value
+  }
+  return Object.freeze(values)
+}
+
 function contract(intent: Root["intent"]) {
+  const input = "{ " + inputFields[intent].map(name => "readonly " + name + ": string").join("; ") + " }"
   if (intent === "sendLoginCode") return {
-    input: "{ readonly phone: string }",
+    input,
     output: "{ readonly verificationId: string }",
     error: '{ readonly code: "FORBIDDEN" | "EXECUTION_FAILED" }'
   }
   return {
-    input: intent === "loginWithPassword"
-      ? "{ readonly userAccount: string; readonly password: string }"
-      : "{ readonly verificationId: string; readonly code: string }",
+    input,
     output: "void",
     error: '{ readonly code: "FORBIDDEN" | "EXECUTION_FAILED" | "COMMIT_UNKNOWN"; readonly outcome?: never } | { readonly code: "EXECUTION_FAILED"; readonly outcome: "committed" }'
   }
@@ -111,6 +130,7 @@ export function authenticationCalls(selected: Selection, host: Host) {
 
   let login: Attempt | undefined
   let application: Attempt | undefined
+  let registering: AbortController | undefined
   // 只交给受信装配。当前代次、原证明与裁决分别核实，已提交仍须确认本机实际生效。
   async function check(attempt: Attempt) {
     try {
@@ -177,6 +197,12 @@ export function authenticationCalls(selected: Selection, host: Host) {
       // 核准期间宿主可能同步发起新动作。只允许通过核准的动作占位。
       const priorLogin = login, priorApplication = application
       const unchanged = () => login === priorLogin && application === priorApplication
+      if (!installed.attached()) throw failure("FORBIDDEN")
+      try {
+        input = capture(intent, input)
+      } catch {
+        throw failure("EXECUTION_FAILED")
+      }
       const access = authorizeCall(context, operationId, authorize)
       if (!access || !unchanged()) throw failure("FORBIDDEN")
       const { ticket, signal } = access
@@ -214,10 +240,18 @@ export function authenticationCalls(selected: Selection, host: Host) {
 
       application = undefined
       login = attempt
+      // 只结束旧登记的本地等待，释放未发送的输入。已经发送的尝试仍按原证明裁决。
+      registering?.abort()
+      const registration = new AbortController()
+      registering = registration
       try {
-        if (await waitForHost(host.register(ticket, attempt), signal) !== attempt) throw new Error()
+        const valid = AbortSignal.any([signal, registration.signal])
+        if (await waitForHost(host.register(ticket, attempt), valid) !== attempt) throw new Error()
       } catch {
+        input = undefined
         throw failure(active() ? "EXECUTION_FAILED" : "FORBIDDEN")
+      } finally {
+        if (registering === registration) registering = undefined
       }
       if (!active()) throw failure("FORBIDDEN")
       let decision

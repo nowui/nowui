@@ -14,6 +14,11 @@ const action = Object.freeze({
 })
 const locator = "00000000-0000-4000-8000-000000000001"
 const reply = attempt => Object.freeze({ attempt, state: "committed" })
+const inputs = {
+  loginWithPassword: { userAccount: "fixture", password: " placeholder " },
+  sendLoginCode: { phone: "fixture" },
+  loginWithSms: { verificationId: locator, code: "000015" }
+}
 
 function setup(overrides = {}, installation = {}, selected = selection) {
   const client = createClient()
@@ -69,7 +74,7 @@ function setup(overrides = {}, installation = {}, selected = selection) {
   const calls = authenticationCalls(selected, host)
   const request = intent => {
     const handle = client.operation(calls(roots.find(r => r.intent === intent)))
-    return () => client.request(handle, Object.freeze({}))
+    return () => client.request(handle, { ...inputs[intent] })
   }
   return { attempts, sent, checked, adopted, generation, request, calls, host, bound }
 }
@@ -133,6 +138,19 @@ test("被拒绝的尝试不查询也不重发", async () => {
   await assert.rejects(s.request("loginWithPassword")(), { code: "FORBIDDEN" })
   assert.equal(sends, 1)
   assert.equal(s.checked.length + s.adopted.length, 0)
+})
+
+test("新登录获准后不再等待旧登记，旧登记迟到也不发送", async () => {
+  const gate = Promise.withResolvers()
+  const s = setup({ async register(_, attempt) {
+    if (attempt.intent === "loginWithPassword") await gate.promise
+    return attempt
+  } })
+  const old = assert.rejects(s.request("loginWithPassword")(), { code: "FORBIDDEN" })
+  await s.request("loginWithSms")()
+  await old
+  gate.resolve()
+  assert.deepEqual(s.sent.map(a => a.intent), ["loginWithSms"])
 })
 
 test("较新登录先接管后，较早的已提交响应不得覆盖", async () => {
@@ -449,16 +467,62 @@ test("只交获准原名与同一请求入口，次序按身份和意图核对",
     assert.equal(s.calls.client(), result)
     assert.ok(Object.isFrozen(api))
     assert.deepEqual(Object.keys(api).sort(), [...names.roots.map(r => r.name), "isApiError", "request"].sort())
-    for (const { name, operationId } of names.roots) {
+    for (const { name, operationId, intent } of names.roots) {
       assert.ok(!declaration.includes(operationId))
       assert.deepEqual(Reflect.ownKeys(api[name]), [])
-      await assert.rejects(api.request(api[name], {}), error =>
+      await assert.rejects(api.request(api[name], inputs[intent]), error =>
         error.code === "FORBIDDEN" && api.isApiError(api[name], error) &&
         names.roots.every(r => r.name === name || !api.isApiError(api[r.name], error)))
       assert.equal(seen.at(-1), operationId)
     }
     assert.equal(s.sent.length + s.attempts.length + s.checked.length, 0)
   }
+})
+
+test("认证输入在首次宿主核实前固定，等待期间的编辑只属于下一次动作", async () => {
+  const names = namesFor(selection)
+  for (const { intent, name } of names.roots) {
+    const expected = inputs[intent], input = { ...expected }
+    const gate = Promise.withResolvers()
+    let editing = false, captured
+    const s = setup({
+      async register(_, attempt) { await gate.promise; return attempt },
+      async send(_, attempt, value) { captured = value; return reply(attempt) },
+      async apply(_, attempt, value) {
+        await gate.promise
+        captured = value
+        return { attempt, body: JSON.stringify({ verificationId: locator }) }
+      }
+    }, { approvedExports: names, current() {
+      if (editing) input[Object.keys(expected)[0]] = "edited"
+      return names
+    } })
+    const { api } = s.calls.client()
+    editing = true
+    const pending = api.request(api[name], input)
+    input[Object.keys(expected).at(-1)] = "later"
+    gate.resolve()
+    await pending
+    assert.ok(captured !== input && Object.isFrozen(captured))
+    assert.ok(Object.keys(expected).every(key => captured[key] === expected[key]))
+  }
+})
+
+test("不读取访问器，认证输入缺项、多项或错型时不登记、不发送", async () => {
+  const names = namesFor(selection)
+  const s = setup({}, { approvedExports: names, current: () => names })
+  const { api } = s.calls.client()
+  let reads = 0
+  for (const { intent, name } of names.roots) {
+    const valid = inputs[intent], field = Object.keys(valid).at(-1)
+    const accessor = Object.defineProperty({ ...valid }, field, { get() { reads++; return valid[field] } })
+    const bad = [{}, accessor, { ...valid, extra: true }, { ...valid, [field]: 1 }]
+    if (intent === "loginWithSms") bad.push({ ...valid, verificationId: "invalid" })
+    for (const input of bad) await assert.rejects(api.request(api[name], input), error =>
+      api.isApiError(api[name], error) && error.code === "EXECUTION_FAILED" &&
+      error.message === error.code && !("outcome" in error))
+  }
+  assert.equal(reads + s.attempts.length + s.sent.length + s.checked.length + s.adopted.length, 0)
 })
 
 test("历史核准、缺根、错意图、重名和交付前换代均不交出认证入口", async () => {
@@ -482,7 +546,7 @@ test("历史核准、缺根、错意图、重名和交付前换代均不交出�
   const { api } = after.calls.client()
   actual = swapped
   assert.throws(() => before.calls.client())
-  await assert.rejects(api.request(api[a.name], {}), { code: "FORBIDDEN" })
+  await assert.rejects(api.request(api[a.name], inputs[a.intent]), { code: "FORBIDDEN" })
   actual = names
   assert.throws(() => after.calls.client())
   assert.equal(after.attempts.length, 0)
