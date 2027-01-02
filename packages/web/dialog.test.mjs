@@ -182,3 +182,40 @@ test("已展示的弹层脱离文档后不消费决定或确认回焦", async ()
     assert.deepEqual(focused, [])
   }
 })
+
+test("进场或更新核权时移除底部按钮，撤下失去动作的弹窗，允许重新打开", async () => {
+  for (const entering of [true, false]) {
+    let removing = false
+    const { window, trigger, box, cancel } = fixture(node => {
+      if (removing) node.contains = () => false
+    })
+    const props = { open: true, onCancel: assert.fail }
+    const open = () => window.open(trigger, { box, cancel }, props)
+    const show = box.showModal.bind(box), contains = box.contains
+    if (entering) box.showModal = () => { show(); box.contains = () => false }
+    const view = open()
+    if (entering) assert(!view)
+    else { removing = true; await view.update(props) }
+    assert(!box.open)
+    removing = false
+    box.showModal = show
+    box.contains = contains
+    assert.equal(await open().update({ open: false }), "trigger")
+  }
+})
+
+test("核权中禁用确认按钮，仍可取消本次展示", () => {
+  let checking = false
+  const actions = []
+  const { window, trigger, box, confirm, cancel } = fixture(() => {
+    if (checking) confirm.disabled = true
+  })
+  window.open(trigger, { box, confirm, cancel }, {
+    open: true, onConfirm: () => actions.push("confirm"), onCancel: () => actions.push("cancel")
+  })
+  checking = true
+  confirm.activate()
+  cancel.activate()
+  assert.deepEqual(actions, ["cancel"])
+  window.stop()
+})
