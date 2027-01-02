@@ -43,7 +43,8 @@ const bound = new WeakSet<object>()
 /** 受信宿主保存关联依据，读取端仅见阶段。每次读取的票据与绑定票据分开。 */
 export function attemptReader<S extends Choices, T extends AttemptScope>(
   ticket: T, applicationId: string, buildId: string, auth: Authentication, stages: S,
-  bind: BindAttempt<T, S>, check: (result: States<S>, verified: () => boolean, request: T) => boolean) {
+  bind: BindAttempt<T, S>,
+  check: (result: States<S>, verified: () => boolean, request: T, active: () => boolean) => boolean) {
   const { operationId, domain, environment } = ticket
   if (ticket.applicationId !== applicationId || ticket.buildId !== buildId || operationId !== auth.origin.id ||
     typeof domain !== "string" || !domain.trim() || typeof environment !== "string" || !environment.trim()) return
@@ -72,7 +73,7 @@ export function attemptReader<S extends Choices, T extends AttemptScope>(
           const proof = Object.freeze({ ticket: request, ...result })
           return host.confirmDecision?.(proof) === proof
         }
-        if (!check(result, verified, request)) return
+        if (!check(result, verified, request, active)) return
         if (active()) return result
       } catch {
         valid = false

@@ -35,7 +35,7 @@ export function loginSessionReader(scope: LoginSessionScope, applicationId: stri
   return attemptReader(ticket, applicationId, buildId, auth, stages, t => {
     host = bind(t)
     return host
-  }, (result, verified, request) => {
+  }, (result, verified, request, active) => {
     const { original, transaction, delivery, device, refusal } = result
     const success = transaction === "committed" || transaction === "read"
     if (success && original !== "committed") return false
@@ -45,21 +45,22 @@ export function loginSessionReader(scope: LoginSessionScope, applicationId: stri
     if (device !== "unknown" && (purpose === "validate" || delivery !== "returned")) return false
 
     // 提交后仍可能拒交。拒绝、断线或原登录成功都不能单独证明本次事务的结果。
-    if (original !== "unknown" || transaction !== "unknown") {
-      if (!verified()) {
-        result.original = result.transaction = result.device = "unknown"
-        result.delivery = "unknown"
-        return true
-      }
+    if ((original !== "unknown" || transaction !== "unknown") && !verified()) {
+      result.original = result.transaction = result.device = result.delivery = "unknown"
     }
-    if (device !== "unknown" && host?.confirmDevice?.(request, device) !== request) result.device = "unknown"
+    if (result.device !== "unknown") {
+      // 服务事务的核对期间可能已经退出。失权后不能再向宿主取设备证明。
+      if (!active()) return false
+      if (host?.confirmDevice?.(request, result.device) !== request) result.device = "unknown"
+    }
     for (const [stage, value] of Object.entries(result)) {
       if (value === "unknown") continue
       const prior = known.get(stage)
       if (prior && prior !== value) throw new Error("同一会话操作的观察冲突")
       if (value !== "pending") known.set(stage, value)
     }
-    if (known.has("refusal") && known.get("delivery") === "returned") throw new Error("会话交付结论冲突")
+    if (known.has("refusal") && (known.get("delivery") === "returned" ||
+      purpose === "logout" && known.get("transaction") === "committed")) throw new Error("会话操作结论冲突")
     return true
   })
 }
