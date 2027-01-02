@@ -376,5 +376,5 @@ export function listGenerated(graph: SourceGraph, files: Files,
     const sites = artifact.body.tree !== undefined ? treeSites(artifact, graph, basis.revision)
       : artifact.body.table !== undefined ? tableSites(artifact, graph, basis.revision) : listSites(artifact, web)
     return matchGenerated(basis, read(sourceMap), generated, sites, query)
-  })
+  }, graph)
 }
