@@ -43,6 +43,30 @@ return { render: () => <Page>
 
 [Web 宿主](../web/dialog.mjs)在原生弹窗实际打开后接收动作。Escape 只交给取消处理器。主动转焦后，关闭时不抢回焦点。触发者换绑时，宿主须更换按钮节点并及时撤销原实例的资格。此处验证了声明、编写检查与内部宿主，目标生成器尚未支持该页面。
 
+### 独立数值输入
+
+Web 从 `@nowui/web/number` 具名导入 `InputNumber`，App 从 `@nowui/app/number` 导入。应用直接依赖 `@nowui/core`，所有已选控件和 API 使用同一份 Core。
+
+```tsx
+import { page, Page, useState } from "@nowui/web"
+import { InputNumber } from "@nowui/web/number"
+import type { Decimal } from "@nowui/core"
+
+export const AmountPage = page({
+  route: { path: "/amount" },
+  setup() {
+    const [amount, setAmount] = useState<Decimal | null>(null)
+    return {
+      render: () => <Page>
+        <InputNumber accessibilityLabel="金额" value={amount} onChange={setAmount} />
+      </Page>
+    }
+  }
+})
+```
+
+清空交付 `null`，零保留为 `Decimal`。输入 `1.` 时保留编辑原文，等待小数部分。控件不能从显示文字推断币种或字段精度。当前只支持独立受控写法，不能把它放进 `FormItem` 代替文本编辑器。声明与编写检查通过后，仍需目标生成器和宿主支持才能展示。
+
 ### 日期与时间选择
 
 Web 从 `@nowui/web/time` 具名导入 `DatePicker` 和 `TimePicker`，App 从 `@nowui/app/time` 导入。使用选择器的应用须直接依赖 `@nowui/core`。选择器、应用和已选用的 API 必须解析到同一份 Core。只用普通控件的页面无需为此引入 Core。
