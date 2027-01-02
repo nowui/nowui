@@ -42,11 +42,12 @@ export class InputMount {
   interaction(): void {
     const active = this.foreground?.() === true
     if (!this.live || active === this.interactive) { return }
-    if (this.checking) { this.stop(); return }
+    // 后台只暂停交互。若同一次核验内又回前台，等原事件退出后再核安装。
+    if (!active) { this.interactive = false; return }
+    if (this.checking) { return }
     this.checking = true
     try {
-      // 安装核对可能同步触发退后台。恢复前以本窗最后收到的状态为准。
-      this.interactive = active && this.check() && this.foreground?.() === true
+      this.interactive = this.check() && this.foreground?.() === true
     } finally {
       this.checking = false
     }
@@ -58,10 +59,12 @@ export class InputMount {
     try {
       if (!this.check(context)) { return false }
       this.shown = true
-      return this.check(context)
+      if (!this.check(context)) { return false }
     } finally {
       this.checking = false
     }
+    if (!this.enabled) { this.interaction() }
+    return this.live
   }
 
   private check(context?: UIContext): boolean {
@@ -83,10 +86,12 @@ export class InputMount {
       // 已核的无预览标记为 -1。缺省、空串配合法起点等均未证明组字结束。
       if (!this.check(context) || !this.enabled || preview?.offset !== -1 || preview.value !== '' ||
         !complete(value) || value === this.echo) { return }
+      const previous = this.confirmed
       this.confirmed = value
-      this.check(context)
+      if (this.check(context) && !this.enabled) { this.confirmed = previous }
     } finally {
       this.checking = false
+      if (!this.enabled) { this.interaction() }
     }
   }
 
