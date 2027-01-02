@@ -267,6 +267,27 @@ uint32_t nowui_route_result_index(const NowuiProducer *, NowuiTarget target,
     const uint8_t *detail, uint32_t detail_length,
     NowuiRouteResultIndex *out, uint32_t index_size);
 
+/* macOS 每个原窗仅一项受检结果导航。生产端创建线程同步调用，指针只借到返回。
+ * source 为来源条目，display 为发起展示代，revision 为独立核准的会话修订。
+ * action、finish 分别取本窗本挂载刚实际取用的打开、确认序号。其余动态字段初始为零。
+ * SHOW 在目标挂载后填入 entry、shown。FINISH 仅登记确认，预览取消不交接。
+ * SETTLE 在实际退栈后填入原来源的新展示代 returned，打开失败时保持初始帧。
+ * 下轮 TAKE 只消费一次。宿主重核安装、会话、原条目和展示后，只有 CONFIRMED
+ * 可按同一索引写回。失效调用 DROP。size 传 sizeof，失败不改输出。 */
+typedef struct {
+    NowuiTarget target;
+    uint64_t source, display, mount, revision, action;
+    uint64_t entry, shown, finish, returned;
+    uint32_t navigation, destination, finish_route;
+} NowuiRouteFrame;
+enum {
+    NOWUI_ROUTE_BEGIN = 1, NOWUI_ROUTE_SHOW, NOWUI_ROUTE_FINISH,
+    NOWUI_ROUTE_SETTLE, NOWUI_ROUTE_TAKE, NOWUI_ROUTE_DROP
+};
+enum { NOWUI_ROUTE_NONE, NOWUI_ROUTE_FAILED, NOWUI_ROUTE_CANCELLED, NOWUI_ROUTE_CONFIRMED };
+uint32_t nowui_route_step(const NowuiProducer *, const NowuiRouteFrame *, uint32_t size,
+    uint32_t step, uint32_t *outcome);
+
 /* macOS 固定树。原窗生产端创建线程同步读取，不入队、不持有指针。
  * size、index_size、node_size 为各自结构的 sizeof。capacity 按节点数计，
  * 可用 NOWUI_MAX_LABELS。失败不写输出。label 为树引用及整树辅助名称。

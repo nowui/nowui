@@ -289,6 +289,14 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         return { [weak root] in root?.stop() }
     }
 
+    private func navigationOwner(_ window: NSWindow, _ approved: TextInstallation) -> @MainActor () -> Bool? {
+        { [weak self, weak window] in
+            guard let self, let window, !closed, installation() == approved,
+                  !closed, controller.window === window else { return nil }
+            return !mounting && decision == nil
+        }
+    }
+
     // 仅供受信宿主核对原窗、目标挂载和返回。没有注册系统激活。
     func mountNavigation(manifest: [UInt8], entry: [UInt8], detail: [UInt8],
                          display: UInt64) throws -> NavigationRoot {
@@ -298,12 +306,19 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
             controlMount += 1
             let index = try channel.navigationIndex(manifest, entry, detail, approved)
             return try NavigationRoot(index, entry, detail, lifetime, display: display, mount: controlMount,
-                                      available: window.contentLayoutRect.size) {
-                [weak self, weak window] in
-                guard let self, let window, !closed, installation() == approved,
-                      !closed, controller.window === window else { return nil }
-                return !mounting && decision == nil
-            }
+                                      available: window.contentLayoutRect.size, owner: navigationOwner(window, approved))
+        }
+    }
+
+    func mountRouteResult(manifest: [UInt8], entry: [UInt8], detail: [UInt8],
+                          source: UInt64, display: UInt64, revision: UInt64) throws -> RouteResultRoot {
+        try mountStatic { approved, _, lifetime in
+            guard source != 0, display != 0, revision != 0, controlMount < .max, let window = controller.window
+            else { throw TextFailure.unavailable }
+            controlMount += 1
+            let index = try channel.routeResultIndex(manifest, entry, detail, approved)
+            return try RouteResultRoot(index, entry, detail, lifetime, source: source, display: display,
+                                       mount: controlMount, revision: revision, owner: navigationOwner(window, approved))
         }
     }
 
@@ -331,6 +346,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
                 && (root as? ListRoot)?.active != false
                 && (root as? TreeRoot)?.active != false
                 && (root as? NavigationRoot)?.active != false
+                && (root as? RouteResultRoot)?.active != false
                 && (root as? PickerRoot)?.active != false
                 && (root as? DialogRoot)?.active != false
                 && (root as? InputRoot)?.active != false
@@ -343,6 +359,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
             (root as? ListRoot)?.stop()
             (root as? TreeRoot)?.stop()
             (root as? NavigationRoot)?.stop()
+            (root as? RouteResultRoot)?.stop()
             (root as? PickerRoot)?.stop()
             (root as? DialogRoot)?.stop()
             (root as? ImageRoot)?.stop()
@@ -364,6 +381,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard ready(), !root.isHidden else { throw withdraw() }
         do {
             try (root as? NavigationRoot)?.start()
+            try (root as? RouteResultRoot)?.start()
             try (root as? SwitchFormRoot)?.start()
             try (root as? SwitchRoot)?.start()
             try (root as? ChoiceRoot)?.start()
@@ -542,6 +560,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     public func windowWillClose(_ notification: Notification) {
         guard !closed, let window = controller.window, notification.object as? NSWindow === window else { return }
         closed = true
+        (window.contentView as? RouteResultRoot)?.stop()
         input?.stop()
         (window.contentView as? PickerRoot)?.stop()
         (window.contentView as? DialogRoot)?.stop()

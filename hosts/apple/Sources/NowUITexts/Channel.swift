@@ -61,6 +61,16 @@ package final class Channel {
         try readPages(manifest, entry, detail, approved, NowuiRouteResultIndex(), nowui_route_result_index)
     }
 
+    @discardableResult
+    package func routeStep(_ step: Int, _ frame: NowuiRouteFrame) throws -> UInt32 {
+        guard !stopped else { throw TextFailure.unavailable }
+        var record = frame
+        var outcome: UInt32 = 0
+        try Self.check(nowui_route_step(producer, &record, UInt32(MemoryLayout<NowuiRouteFrame>.stride),
+                                        UInt32(step), &outcome))
+        return outcome
+    }
+
     private func readPages<Index: BitwiseCopyable>(
         _ manifest: [UInt8], _ entry: [UInt8], _ detail: [UInt8], _ approved: TextInstallation,
         _ empty: Index,
