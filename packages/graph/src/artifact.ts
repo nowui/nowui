@@ -90,11 +90,13 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
   files: { plan: Uint8Array; sourceMap: Uint8Array }) {
   check(hash(files.sourceMap) === basis.sourceMapSha256)
   const artifact = clientPlan(graph, basis, web, files.plan)
-  // 专用来源不能按普通生成物或仅含页面容器的原生映射定位。
+  // 普通定位只接受已支持的内容，避免把新分支或专用来源当成只有页面和容器的空页。
   const { plan } = artifact
   for (const page of web ? [plan.document, plan.destination] : [plan.root, plan.pushTarget]) {
     if (page === undefined) continue
     const body = record(web ? record(page).body : record(page).content)
+    only(body, ["span", "tagSpan", "importSpan", "texts", "layout", "button", "reference",
+      "state", "numberInput", "switchInput"], "客户端产物包含普通定位不支持的页面内容")
     if (body.layout && record(body.layout).kind === "wrap") {
       check(plan.destination === undefined && plan.pushTarget === undefined && !list(body.texts).length)
       only(body, ["span", "tagSpan", "importSpan", "texts", "layout"])
@@ -123,9 +125,6 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
       check(web && basis.target === "browser" && page === plan.document)
       only(body, ["span", "tagSpan", "importSpan", "texts", "state"])
     }
-    check(body.show === undefined && body.showList === undefined && body.list === undefined &&
-      body.indexList === undefined && body.table === undefined && body.tree === undefined &&
-      body.image === undefined && body.icon === undefined && body.stack === undefined && body.form === undefined)
   }
   return { ...artifact, map: read(files.sourceMap) }
 }

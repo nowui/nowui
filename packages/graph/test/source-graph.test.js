@@ -3809,6 +3809,17 @@ function nativeEditor(graph, { basis, files: { plan } }, rows, required) {
   }
 }
 
+test("普通原生定位遇到未知内容时不能只交付页面和容器", () => {
+  const { graph, revision, origin, page, body } = directEditorFixture("app", "Switch")
+  const { switchInput, ...content } = body
+  const ir = { kind: "appNavigation", buildId: "", origin,
+    root: { route: "/", page, content: { ...content, futureEditor: switchInput } } }
+  const project = editorProject(ir, "android", revision, [])
+  const rows = [{ kind: "page", span: page.declaration }, { kind: "content", span: body.tagSpan }]
+  const locate = nativeEditor(graph, project, rows, { content: true })
+  for (const reference of [1, 2]) assert.throws(() => locate(reference), /客户端产物/)
+})
+
 test("原生开关按页块次序回指状态、标签与更新引用，仅显式禁用占第九项", () => {
   for (const disabled of [undefined, false, true]) {
     const { graph, revision, origin, page, body, coverage, refs } = directEditorFixture("app", "Switch", disabled)
