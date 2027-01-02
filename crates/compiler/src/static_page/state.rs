@@ -19,6 +19,9 @@ pub(super) fn check<'a>(
             });
         }
     }
+    if target == Target::WeChat && s.initial != b.update.value {
+        super::check_wechat_value(&b.update.value, &b.update.value_span)?;
+    }
     if matches!(target, Target::Browser) && s.initial.contains('\r') {
         return Err(Error {
             span: &s.initial_span,
@@ -276,22 +279,9 @@ pub(super) fn wechat_editor(s: &StringState, input: &StateInput, files: &mut Vec
     js.mark("state", &s.span, "initial");
     js.contents.push_str(" = ");
     js.mark("initial", &s.initial_span, &quoted(&s.initial));
+    js.contents.push_str(super::WECHAT_VALUE_GUARD);
     js.contents.push_str(
         r#"
-// 按完整 JSON 的 UTF-8 字节检查单次回显，超限不截断原稿。
-const limit = 1024 * 1024
-
-function fits(patch) {
-  if (patch.value.length > limit) return false
-  let bytes = 0
-  for (const c of JSON.stringify(patch)) {
-    const code = c.codePointAt(0)
-    bytes += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4
-    if (bytes > limit) return false
-  }
-  return true
-}
-
 function warn(state, title) {
   if (!state.display || state.display.warning === title) return
   state.display.warning = title

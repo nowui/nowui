@@ -416,7 +416,7 @@ fn render<'a>(
         .button
         .as_deref()
         .zip(destination)
-        .map(|(b, (path, site, body))| navigation::Action::from_button(b, path, site, body))
+        .map(|(b, (path, site, body))| navigation::Action::from_button(b, path, site, body, target))
         .transpose()?;
     let theme = &origin.theme;
     let control = if button.is_some() || state_button.is_some() || dialog.is_some() {
@@ -658,6 +658,38 @@ fn button_handler(js: &mut File, span: &SourceSpan, name: &str, blocked: impl Fn
     );
 }
 
+// 与 viewQueue 同口径计入路径、标点和 JSON 转义。多项分块仍由 SDK 统一负责。
+fn patch_bytes(path: &str, text: &str) -> usize {
+    serde_json::json!({ (path): text }).to_string().len()
+}
+
+fn check_wechat_value<'a>(value: &str, span: &'a SourceSpan) -> Result<(), Error<'a>> {
+    const LIMIT: usize = 1024 * 1024;
+    if value.len() > LIMIT || patch_bytes("value", value) > LIMIT {
+        return Err(Error {
+            span,
+            reason: "微信单次文字更新的 JSON 不能超过 1 MiB",
+        });
+    }
+    Ok(())
+}
+
+const WECHAT_VALUE_GUARD: &str = r#"
+// 按完整 JSON 的 UTF-8 字节检查单次回显，超限不截断原稿。
+const limit = 1024 * 1024
+
+function fits(patch) {
+  if (patch.value.length > limit) return false
+  let bytes = 0
+  for (const c of JSON.stringify(patch)) {
+    const code = c.codePointAt(0)
+    bytes += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4
+    if (bytes > limit) return false
+  }
+  return true
+}
+"#;
+
 // 正文仅进入 JS 字符串值，不作为 JSX 或 WXML 片段解释。
 fn quoted(value: &str) -> String {
     serde_json::to_string(value)
@@ -893,6 +925,21 @@ impl From<Error<'_>> for crate::Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wechat_value_counts_json_escapes_but_not_js_source_escapes() {
+        let span = SourceSpan {
+            file: "home.tsx".into(),
+            start: 10,
+            end: 20,
+        };
+        let mut text = String::from("<🌿\n\u{1f}");
+        let bytes = r#"{"value":"<🌿\n\u001f"}"#.len();
+        text.push_str(&"a".repeat(1_048_576 - bytes));
+        assert!(check_wechat_value(&text, &span).is_ok());
+        text.push('x');
+        assert_eq!(check_wechat_value(&text, &span).unwrap_err().span, &span);
+    }
 
     #[test]
     fn literal_round_trip_preserves_whitespace_and_unicode() {

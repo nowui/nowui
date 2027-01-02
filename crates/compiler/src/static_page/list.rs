@@ -1,5 +1,7 @@
 //! 固定行序只在本次受检列表内有效。宿主按原键建窗，视图只接收正文。
-use super::{Binding, CheckedPlan, Error, File, Plan, Project, Target, quoted, render};
+use super::{
+    Binding, CheckedPlan, Error, File, Plan, Project, Target, patch_bytes, quoted, render,
+};
 use crate::Failure;
 use nowui_ir::client::StaticList;
 
@@ -69,11 +71,6 @@ pub(super) fn browser<'a>(list: &'a StaticList, page: &mut File) -> Result<(), E
     }
     page.contents.push_str("</ol>");
     Ok(())
-}
-
-// 与 viewQueue 同口径计入路径、标点和 JSON 转义。多项分块仍由 SDK 统一负责。
-fn patch_bytes(path: &str, text: &str) -> usize {
-    serde_json::json!({ (path): text }).to_string().len()
 }
 
 // rowsHost 须以原物理页和同次原件接入 SDK mountRows。按原键绑定，
