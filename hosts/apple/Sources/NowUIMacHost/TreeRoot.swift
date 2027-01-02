@@ -104,8 +104,56 @@ final class TreeRoot: NSScrollView, NSOutlineViewDataSource, NSOutlineViewDelega
         return cell
     }
 
+    // 首次装配时展开按钮可能晚于行加入。复用整行时，按钮也可能早已在场。
+    private final class Row: NSTableRowView {
+        private weak var disclosure: NSCell?
+
+        override func didAddSubview(_ view: NSView) {
+            super.didAddSubview(view)
+            if view is ListCell || view.identifier == NSOutlineView.disclosureButtonIdentifier { bindTitle() }
+        }
+
+        func bindTitle() {
+            guard let button = subviews.first(where: { $0.identifier == NSOutlineView.disclosureButtonIdentifier }),
+                  let cell = subviews.first(where: { $0 is ListCell }) as? ListCell,
+                  cell.binding != nil, let label = cell.textField,
+                  let control = NSAccessibility.unignoredDescendant(of: button) as? NSCell
+            else { clear(); return }
+            // 关联本行实际公开的操作和文字，保留系统的展开动作、角色与开合值。
+            disclosure = control
+            control.setAccessibilityTitleUIElement(NSAccessibility.unignoredDescendant(of: label))
+        }
+
+        override func willRemoveSubview(_ view: NSView) {
+            if view is ListCell || view.identifier == NSOutlineView.disclosureButtonIdentifier { clear() }
+            super.willRemoveSubview(view)
+        }
+
+        func clear() {
+            let control = disclosure
+            disclosure = nil
+            control?.setAccessibilityTitleUIElement(nil)
+        }
+    }
+
+    func outlineView(_ view: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+        guard view === outline, active, let node = item as? Node, node.root === self,
+              !node.children.isEmpty else { return nil }
+        let id = NSUserInterfaceItemIdentifier("treeRow")
+        let row = view.makeView(withIdentifier: id, owner: nil) as? Row ?? Row()
+        row.identifier = id
+        return active ? row : nil
+    }
+
+    func outlineView(_ view: NSOutlineView, didAdd rowView: NSTableRowView, forRow row: Int) {
+        guard view === outline, active else { return }
+        (rowView as? Row)?.bindTitle()
+    }
+
     func outlineView(_ view: NSOutlineView, didRemove rowView: NSTableRowView, forRow row: Int) {
-        guard view === outline, rowView.numberOfColumns > 0 else { return }
+        guard view === outline else { return }
+        (rowView as? Row)?.clear()
+        guard rowView.numberOfColumns > 0 else { return }
         (rowView.view(atColumn: 0) as? ListCell)?.clear()
     }
 
@@ -119,7 +167,10 @@ final class TreeRoot: NSScrollView, NSOutlineViewDataSource, NSOutlineViewDelega
         roots = []
         page = []
         isHidden = true
-        for cell in cells.allObjects { cell.clear() }
+        for cell in cells.allObjects {
+            (cell.superview as? Row)?.clear()
+            cell.clear()
+        }
         outline.setAccessibilityLabel(nil)
         outline.delegate = nil
         outline.dataSource = nil
