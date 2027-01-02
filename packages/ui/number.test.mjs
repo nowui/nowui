@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { Decimal } from "../core/dist/index.js"
 import { encodeDecimal } from "../api/dist/decimal.js"
+import { createDraft } from "./draft.mjs"
 import { formDraft } from "./form.mjs"
 import { numberInput, readNumber } from "./number.mjs"
 
@@ -82,6 +83,14 @@ test("独立输入回填和撤展使旧事件失效，只读允许选择，禁�
 })
 
 const field = { kind: "decimal", name: "value", precision: 4, scale: 2, nullable: false, optional: true }
+
+test("未接数值绑定器的草稿不能把数值字段按普通文本接收", () => {
+  const host = {
+    signal: new AbortController().signal,
+    numbers: { value: { field, Decimal, encodeDecimal, read: () => event("1.20") } }
+  }
+  assert.throws(() => createDraft({ value: "1.20" }, host), TypeError)
+})
 
 function setup({ validate = () => true, confirm = () => true, mounted = true } = {}) {
   const display = new AbortController()

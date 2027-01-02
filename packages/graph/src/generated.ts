@@ -455,8 +455,12 @@ function formFiles(artifact: Artifact, page: Record<string, unknown>, body: Reco
   }
   sites.push(f.read)
   const files = new Map<string, FileSites>([["app/Editor.jsx", sites]])
-  for (const path of ["app/page.jsx", "app/layout.jsx", "app/base.css", "app/ui/form.mjs", "app/ui/editor.mjs",
-    "app/ui/number.mjs", "app/web/form.mjs"]) files.set(path, [])
+  // 按受信映射中的草稿入口选整套依赖。旧版缺数值模块不能视作新版。
+  const draft = "app/ui/draft.mjs"
+  const modules = list(artifact.map.files).some(file => record(file).path === draft)
+    ? [draft] : ["app/ui/form.mjs", "app/ui/number.mjs"]
+  for (const path of ["app/page.jsx", "app/layout.jsx", "app/base.css", "app/ui/editor.mjs",
+    "app/web/form.mjs", ...modules]) files.set(path, [])
   return { sites, files, layout: false, complete: true, verify(kind, _index, fragment) {
     const value = literals.get(kind)
     // 两支只出现在提交函数的 JS 字符串中，首屏的 HTML 换行规则不适用。

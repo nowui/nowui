@@ -37,16 +37,12 @@ pub(super) fn browser<'a>(
     files.extend([
         super::state::editor_page(),
         File::new(
-            "app/ui/form.mjs",
-            include_str!("../../../../packages/ui/form.mjs"),
+            "app/ui/draft.mjs",
+            include_str!("../../../../packages/ui/draft.mjs"),
         ),
         File::new(
             "app/ui/editor.mjs",
             include_str!("../../../../packages/ui/editor.mjs"),
-        ),
-        File::new(
-            "app/ui/number.mjs",
-            include_str!("../../../../packages/ui/number.mjs"),
         ),
         File::new(
             "app/web/form.mjs",
