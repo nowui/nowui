@@ -107,6 +107,23 @@ package final class Channel {
         return index
     }
 
+    /// 读取后重核本窗安装。调用方另核展示期和挂载仍属原窗。
+    package func dialogIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation,
+                             display: UInt64, mount: UInt64,
+                             current: @MainActor () -> TextInstallation?) throws -> NowuiDialogIndex {
+        guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
+        else { throw TextFailure.unavailable }
+        var index = NowuiDialogIndex()
+        index.installation = approved.record
+        index.target = target
+        index.display = display
+        index.mount = mount
+        let size = UInt32(MemoryLayout<NowuiDialogIndex>.stride)
+        try Self.check(nowui_dialog_index(producer, &index, size, manifest, m, page, p))
+        guard current() == approved, !stopped else { throw TextFailure.unavailable }
+        return index
+    }
+
     package func pickerIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation,
                              display: UInt64, mount: UInt64,
                              current: @MainActor () -> TextInstallation?) throws -> NowuiPickerIndex {

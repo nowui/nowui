@@ -5,6 +5,8 @@ use super::*;
 mod choice;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod control;
+#[cfg(target_os = "macos")]
+mod dialog;
 mod editor;
 #[cfg(target_os = "macos")]
 mod form;

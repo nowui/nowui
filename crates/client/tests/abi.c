@@ -68,6 +68,15 @@ int main(void) {
     assert(nowui_input_index(producer, cfg.target, &frame.installation, sizeof(frame.installation),
                              bytes, sizeof(bytes), NULL, 0, &index, sizeof(index)) == NOWUI_UNVERIFIED);
 #if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+    NowuiDialogIndex dialog = {.installation = frame.installation, .target = stale,
+                               .display = 1, .mount = 1, .confirm = 42};
+    assert(nowui_dialog_index(producer, &dialog, sizeof(dialog), bytes, sizeof(bytes), NULL, 0) == NOWUI_STALE);
+    dialog.target = cfg.target;
+    uint8_t original[sizeof(dialog)];
+    memcpy(original, &dialog, sizeof(dialog));
+    assert(nowui_dialog_index(producer, &dialog, sizeof(dialog) - 1, bytes, sizeof(bytes), NULL, 0) == NOWUI_SIZE_ERROR);
+    assert(nowui_dialog_index(producer, &dialog, sizeof(dialog), bytes, sizeof(bytes), NULL, 0) == NOWUI_UNVERIFIED);
+    assert(!memcmp(original, &dialog, sizeof(dialog)));
     NowuiPickerIndex picker = {.installation = frame.installation, .target = cfg.target, .display = 1};
     assert(nowui_picker_index(producer, &picker, sizeof(picker), bytes, sizeof(bytes), NULL, 0) == NOWUI_STALE);
     picker.mount = 1;

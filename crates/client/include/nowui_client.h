@@ -194,6 +194,23 @@ uint32_t nowui_input_index(const NowuiProducer *, NowuiTarget target,
     NowuiInputIndex *out, uint32_t index_size);
 
 #if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+/* macOS 单页受控弹窗。原窗生产端创建线程同步借用，不入队、不持有指针。
+ * index 清零后填入当前受信 installation、target、非零 display 与 mount。
+ * size 为整个 index 的 sizeof。失败不改写。五处文字指向本页内 UTF-8 区间。
+ * 四个 *_ref 是展示初值、打开、确认关闭、取消关闭的原引用，值已核为 0、1、0、0。
+ * event、confirm、cancel 只标识来源。宿主采用前须重核安装、原窗、展示与挂载。 */
+typedef struct {
+    NowuiInstallation installation;
+    NowuiTarget target;
+    uint64_t display, mount;
+    uint32_t open, open_initial_ref, result, button, event, show, show_value_ref, read;
+    uint32_t panel, open_read, confirm, update, finish, finish_value_ref;
+    uint32_t cancel, dismiss, dismiss_value_ref;
+    NowuiLabel initial, caption, title, body, value;
+} NowuiDialogIndex;
+uint32_t nowui_dialog_index(const NowuiProducer *, NowuiDialogIndex *index, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length, const uint8_t *page, uint32_t page_length);
+
 /* macOS 单页独立选择器。原窗生产端创建线程同步读取，不入队、不持有指针。
  * index 清零后填入当前受信 installation、target、非零展示期 display 和挂载 mount。
  * size 为整个 index 的 sizeof。失败不改写。initial 和 label 分别为规范初值和
