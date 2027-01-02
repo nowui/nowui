@@ -92,12 +92,13 @@ export function nativeImageFailure(graph: SourceGraph, files: Files & ImageFiles
   current: () => (Snapshot & { signal: AbortSignal; approval: ImageApproval<Target> }) | undefined) {
   return bindArtifact(current, (basis, guard, failure: Failure) => {
     const manifest = checkedManifest(basis, files.manifest)
+    const stacked = record(manifest.required).stack === true
     check(!("usage" in basis.approval) && files.host.target === basis.target && isDeepStrictEqual(manifest.required,
-      { content: true, text: false, button: false, disabled: false, loading: false,
-        navigate: false, parameter: false, image: true }))
-    const { input, image } = imageInput(graph, files, basis, guard, desktop(basis.target))
+      { content: true, text: stacked, button: false, disabled: false, loading: false,
+        navigate: false, parameter: false, image: true, ...(stacked && { stack: true }) }))
+    const { input, image } = imageInput(graph, files, basis, guard, desktop(basis.target), stacked)
     return locate({ ...input, map: read(files.sourceMap) }, basis, manifest, failure, { image })
-  })
+  }, graph)
 }
 
 type IconApproval = Omit<ImageApproval<Target>, "source" | "fallback"> & {
@@ -204,7 +205,10 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       check(size > 0 && size <= 65536 && /^[0-9a-f]{64}$/u.test(text(entry.sha256)))
     }
     if (image) {
+      const stack = body.stack === undefined ? undefined : record(body.stack)
+      if (stack) rows.push({ kind: "stack", span: location(stack.tagSpan) })
       rows.push(...imageRows(image, !!icon))
+      if (stack) rows.push({ kind: "text", span: location(record(stack.text).valueSpan) })
     } else if (collection) {
       const indexed = "sections" in collection
       check(!indexed || basis.target === "iOS")
@@ -302,8 +306,9 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       case "navigation": case "argument": return b.kind === "clientNavigation"
       default: {
         if (b.kind !== "clientComponent" || b.component.origin.kind !== "sdk") return false
-        if (image && site.kind !== "content") return b.component.name === (icon ? "Icon" : "Image") &&
-          isDeepStrictEqual(b.component.span, image.span)
+        if (image && site.kind !== "content" && site.kind !== "stack" && site.kind !== "text") {
+          return b.component.name === (icon ? "Icon" : "Image") && isDeepStrictEqual(b.component.span, image.span)
+        }
         if (site.kind === "disabled" || site.kind === "loading") {
           return b.component.name === "Button" && b.component.attributes.some(a =>
             (a.kind === "property" ? [a] : a.properties ?? []).some(p =>

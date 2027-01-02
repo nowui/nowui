@@ -631,7 +631,7 @@ test("清单、派生声明和本端属性沿原成员双向关联，主图与�
   }
 })
 
-function imageFixture(filename = "a.png", bytes = Buffer.of(1), target = "web", { named = false, icon = false } = {}) {
+function imageFixture(filename = "a.png", bytes = Buffer.of(1), target = "web", { named = false, icon = false, stacked = false } = {}) {
   const facts = resourceFacts(target, icon), { client, revision } = facts
   const { application, entry, sdk, theme, resources, routes: [initialRoute], components: [image] } = client
   const encode = x => Buffer.from(JSON.stringify(x))
@@ -687,12 +687,13 @@ function imageFixture(filename = "a.png", bytes = Buffer.of(1), target = "web", 
   const { digest, entries } = resources
   spec.resources = { digest, declaration: resources.declaration, entries: entries.map(e => ({ ...e, file, byteLength: bytes.length })),
     catalog: { file: entries[0].span.file, length: catalog.length, sha256: hash(catalog) } }
-  const graph = new SourceGraph(facts)
   const sources = facts.coverage.map(({ file }) => file === resources.declaration.file
     ? { file, length: index.length, sha256: hash(index) } : { file, length: 340, sha256: hash(file) })
   const source = { application, entry, sdk, theme, initialRoute, sources }
   const body = { span: at(170, 325), tagSpan, importSpan, texts: [], [icon ? "icon" : "image"]: spec }
-  const binding = hash(encode([application.id, sdk.abi, sources, spec]))
+  if (stacked) addStack(facts, body)
+  const graph = new SourceGraph(facts)
+  const binding = hash(encode([application.id, sdk.abi, sources, body.stack ?? spec]))
   const input = encode({ kind: "client", target, ...source, imageSource: { catalog, declaration: index, binding },
     page: { ...page, path: "/", root: body } })
   const base = { buildId: "", origin: { ...source, compilerVersion: "test", revision: hash(input) } }
@@ -750,9 +751,7 @@ test("图标固有宽高相等时，来源和计划一起交换位置仍须与�
   assert.throws(() => clientInput(graph, basis, files))
 })
 
-test("Stack 按整组核装饰图和正文，同文的尺寸原位不能代替正文", () => {
-  const { facts, files, basis, plan, encode, hash } = imageFixture()
-  const { body } = plan.document
+function addStack(facts, body) {
   const { image, importSpan } = body
   const at = (start, end) => ({ file: body.span.file, start, end })
   image.span.end = 301
@@ -766,6 +765,13 @@ test("Stack 按整组核装饰图和正文，同文的尺寸原位不能代替�
   const tag = (name, { span, tagSpan }, children) => ({ name, span, tagSpan, origin: page.origin, attributes: [], children })
   facts.client.components.splice(1, 0, tag("Stack", stack, [child(image), child(text)]))
   facts.client.components.push(tag("Text", text, [{ kind: "text", span: text.valueSpan }]))
+}
+
+test("Stack 按整组核装饰图和正文，同文的尺寸原位不能代替正文", () => {
+  const { facts, files, basis, plan, encode, hash } = imageFixture()
+  const { body } = plan.document
+  addStack(facts, body)
+  const { stack } = body, { image, text } = stack
   const graph = new SourceGraph(facts)
   const input = JSON.parse(files.input)
   input.page.root = body
@@ -868,9 +874,9 @@ test("原生图标按单色用途逐个核引用，普通批准、相同摘要�
   assert.equal(reads, before)
 })
 
-test("原生单图逐槽核同文件的两份成员批准，撤权后停止取件和交付", () => {
+for (const stacked of [false, true]) test((stacked ? "原生叠放" : "原生单图") + "逐槽核同文件的两份成员批准，撤权后停止取件和交付", () => {
   const bytes = Buffer.from("<svg/>")
-  const { files, basis, graph, spec, file, hash, encode, entries, plan } = imageFixture("a.svg", bytes)
+  const { files, basis, graph, spec, file, hash, encode, entries, plan } = imageFixture("a.svg", bytes, "web", { stacked })
   const [source, fallback] = entries.map(({ name, sha256, width, height, directional }) =>
     ({ name, file, sha256, width, height, directional }))
   const { page, body } = plan.document, { sdk, theme } = plan.origin
@@ -882,7 +888,13 @@ test("原生单图逐槽核同文件的两份成员批准，撤权后停止取�
   const sites = [["page", page.declaration], ["content", body.tagSpan], ["image", spec.tagSpan],
     ["source", spec.source.span], ["fallback", spec.fallback.span], ["width", spec.width.valueSpan],
     ["height", spec.height.valueSpan], ["decorative", spec.decorative]].map(([kind, span]) => ({ kind, span }))
-  const failure = { page: 0, reference: 4, reason: "Encoding" }
+  if (stacked) {
+    Object.assign(required, { text: true, stack: true })
+    sites.splice(2, 0, { kind: "stack", span: body.stack.tagSpan })
+    sites.push({ kind: "text", span: body.stack.text.valueSpan })
+  }
+  const slot = sites.findIndex(s => s.kind === "source")
+  const failure = { page: 0, reference: slot + 1, reason: "Encoding" }
   function open(material = host, grant = approval) {
     const manifest = encode({ version: 1, target, buildId: basis.buildId, sdkAbi: sdk.abi, theme: theme.digest,
       entry: 1, required, pages: [{ route: "/", bytes: 210, sha256: "b".repeat(64), references: sites.map((_, i) => i + 1) }] })
@@ -893,9 +905,18 @@ test("原生单图逐槽核同文件的两份成员批准，撤权后停止取�
   }
   let active = true
   const locate = open()
+  if (stacked) {
+    for (const reference of [3, sites.length]) {
+      assert.deepEqual(locate({ ...failure, reference }), { scope: "site", reason: "Encoding", direct: true,
+        ...sites[reference - 1] })
+    }
+    sites.at(-1).span = spec.width.valueSpan
+    assert.equal(open()(failure), undefined)
+    sites.at(-1).span = body.stack.text.valueSpan
+  }
   for (const [i, kind] of ["source", "fallback"].entries()) {
     const { declaration, span, widthSpan, heightSpan, directionalSpan } = entries[i]
-    assert.deepEqual(locate({ ...failure, reference: 4 + i }), { scope: "site", reason: "Encoding", direct: true,
+    assert.deepEqual(locate({ ...failure, reference: slot + 1 + i }), { scope: "site", reason: "Encoding", direct: true,
       kind, span: spec[kind].span, memberSpan: spec[kind].memberSpan, declaration, catalogSpan: span,
       widthSpan, heightSpan, directionalSpan })
   }
@@ -903,11 +924,18 @@ test("原生单图逐槽核同文件的两份成员批准，撤权后停止取�
   assert.equal(open(host, { ...approval, target: "windows" })(failure), undefined)
   assert.equal(open({ ...host, generation: 2 })(failure), undefined)
   assert.equal(open({ ...host, fallback: Buffer.from("x") })(failure), undefined)
-  sites.splice(3, 2, sites[4], sites[3])
+  sites.splice(slot, 2, sites[slot + 1], sites[slot])
   assert.equal(open()(failure), undefined)
-  sites.splice(3, 2, sites[4], sites[3])
+  sites.splice(slot, 2, sites[slot + 1], sites[slot])
   let reads = 0
   const interrupted = { ...host, get source() { reads++; active = false; return bytes }, get fallback() { reads++; return bytes } }
+  if (stacked) {
+    delete required.stack
+    required.text = false
+    assert.equal(open(interrupted)(failure), undefined)
+    assert.equal(reads, 0)
+    Object.assign(required, { text: true, stack: true })
+  }
   assert.equal(open(interrupted, { ...approval, fallback: source })(failure), undefined)
   assert.equal(reads, 0)
   required.image = false
@@ -998,9 +1026,10 @@ test("浏览器图标按独立布局框核对样式和辅助语义，读取元�
   assert.equal(reads, 0)
 })
 
-test("静态图片逐用途核独立批准和生成区间，同字节不能串用位置或复用旧批准", () => {
+for (const stacked of [false, true]) test((stacked ? "叠放图文" : "静态图片") + "逐用途核独立批准和生成区间，同字节不能串用位置或复用旧批准", () => {
   const bytes = Buffer.from("<svg/>")
-  const { files, basis, graph, spec, file, hash, encode, entries } = imageFixture("a.svg", bytes)
+  const { files, basis, graph, spec, file, hash, encode, entries, facts, plan } = imageFixture("a.svg", bytes, "web", { stacked })
+  const { stack } = plan.document.body
   const [source, fallback] = entries.map(({ name, sha256, width, height, directional }) =>
     ({ name, file, sha256, width, height, directional }))
   const controller = new AbortController(), signal = controller.signal
@@ -1021,8 +1050,12 @@ test("静态图片逐用途核独立批准和生成区间，同字节不能串�
     "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"].map(p => [p, Buffer.alloc(0)]))
   generated.set(path, Buffer.from(code))
   generated.set("public" + url, bytes)
+  const page = "app/page.jsx"
+  const layers = stack ? [{ kind: "stack", span: stack.tagSpan, start: 0, end: 5 },
+    { kind: "text", span: stack.text.valueSpan, start: 6, end: 9 }] : []
+  if (stack) generated.set(page, Buffer.from('stack "1"'))
   const map = rows => encode({ target: "browser", buildId: basis.buildId,
-    files: [...generated].map(([p, b]) => ({ path: p, sha256: hash(b), sites: p === path ? rows : [] })) })
+    files: [...generated].map(([p, b]) => ({ path: p, sha256: hash(b), sites: p === path ? rows : p === page ? layers : [] })) })
   const sourceMap = map(sites)
   const data = { plan: files.plan, input: files.input, generated, sourceMap, host }
   const ticket = { ...basis, target: "browser", approval, signal, sourceMapSha256: hash(sourceMap) }
@@ -1032,6 +1065,11 @@ test("静态图片逐用途核独立批准和生成区间，同字节不能串�
   function reject(data) {
     assert.equal(open(data)(query), undefined)
     assert.equal(open(data)(reverse), undefined)
+  }
+  for (const site of layers) {
+    const result = [{ ...site, path: page }]
+    assert.deepEqual(locate({ span: site.span }), result)
+    assert.deepEqual(locate({ path: page, offset: site.start }), result)
   }
   for (const site of sites) {
     const result = [{ ...site, path }]
@@ -1069,6 +1107,15 @@ test("静态图片逐用途核独立批准和生成区间，同字节不能串�
   assert.equal(locate(query), undefined)
   assert.equal(open()(query), undefined)
   assert.deepEqual(open({ ...data, host: { ...host, signal: next, generation: 2 } })(query), [{ ...sites.at(-1), path }])
+  const references = facts.references.filter(r => r.target !== source.name)
+  const coverage = [{ ...facts.coverage[0], version: 2, replaces: 1, referenceCount: references.length }]
+  let corrected = false
+  const changing = { ...host, signal: next, generation: 2, get source() {
+    corrected = graph.update(facts.revision, { revision: facts.revision, declarations: [], references, coverage })
+    return bytes
+  } }
+  assert.equal(open({ ...data, host: changing })(query), undefined)
+  assert.equal(corrected, true)
 })
 
 for (const named of [false, true]) test("微信单图分文件核标签、尺寸与" + (named ? "辅助名" : "装饰用途"), () => {

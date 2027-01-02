@@ -1,6 +1,6 @@
 import type { ReferenceCoverage, SourceSpan } from "@nowui/compiler"
 import type { ApiGraph } from "./api.js"
-import type { Binding } from "./index.js"
+import type { Binding, SourceGraph } from "./index.js"
 import type { operation } from "./operation.js"
 import { sourceFile } from "./evidence.js"
 import { digest, spanKey } from "./locations.js"
@@ -14,6 +14,9 @@ export interface SourcePlan {
 }
 
 export const sourcePlans = new WeakMap<ApiGraph, SourcePlan>()
+
+// 同一图的成功发布次数。宿主取件期间若有换版或同版更正，不能交付此前核过的关联。
+export const sourceChanges = new WeakMap<SourceGraph, number>()
 
 export function copySpan({ file, start, end }: SourceSpan) {
   sourceFile(file)

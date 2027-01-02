@@ -22,7 +22,7 @@ function check(ok: unknown): asserts ok {
 // 先按原用途核全两槽，随后逐项重核宿主。位置、名称和批准不能按文件或摘要合并。
 export function imageInput(graph: SourceGraph, files: ImageFiles, basis: SourceBasis & {
   target: string; approval: ImageApproval<string>
-}, guard: ArtifactCheck, web: boolean) {
+}, guard: ArtifactCheck, web: boolean, expectedStack?: boolean) {
   const { host, sourceMap } = files, { approval } = basis
   check(approval.target === basis.target && approval.buildId === basis.buildId &&
     count(approval.generation) > 0 && /^[a-f0-9]{64}$/.test(text(approval.archiveSha256)) &&
@@ -33,7 +33,8 @@ export function imageInput(graph: SourceGraph, files: ImageFiles, basis: SourceB
       host.archiveSha256 === approval.archiveSha256 && guard.active())
   }
   const originals = new Map<string, Uint8Array>()
-  function select(image: Record<string, unknown>) {
+  function select(image: Record<string, unknown>, stacked: boolean) {
+    if (expectedStack !== undefined) check(stacked === expectedStack)
     const entries = list(record(image.resources).entries).map(record)
     const roles = image.fallback === undefined ? ["source"] as const : ["source", "fallback"] as const
     check((approval.fallback === undefined) === (image.fallback === undefined))
@@ -56,9 +57,10 @@ export function imageInput(graph: SourceGraph, files: ImageFiles, basis: SourceB
     return originals
   }
   const input = clientInput(graph, { ...basis, target: web ? "web" : "app" },
-    { plan: files.plan, input: files.input, originals: select })
-  const image = record(input.body.image)
-  return { input, image, originals }
+    { plan: files.plan, input: files.input, pictureOriginals: select })
+  const stack = input.body.stack === undefined ? undefined : record(input.body.stack)
+  const image = record((stack ?? input.body).image)
+  return { input, image, stack, originals }
 }
 
 function positions(web: boolean) {
@@ -67,9 +69,11 @@ function positions(web: boolean) {
     fragments.set(kind, fragment)
     return { kind, span: location(at) }
   }
-  function verify(kind: string, _index: number, fragment: string) {
+  function verify(kind: string, index: number, fragment: string) {
     const value = fragments.get(kind)
-    check(kind === "accessibilityLabel" ? matchesLabel(fragment, value) : fragment === value)
+    // 微信正文同时标在脚本原值和视图引用处。脚本只有这一项，引用名由生成器决定。
+    if (kind === "text" && !web && index > 0) return
+    check(kind === "accessibilityLabel" || kind === "text" ? matchesLabel(fragment, value) : fragment === value)
   }
   function meaning(image: Record<string, unknown>, hidden: string) {
     if (image.decorative !== undefined) return site("decorative", image.decorative, hidden)
@@ -80,7 +84,7 @@ function positions(web: boolean) {
   return { site, verify, meaning }
 }
 
-function imageFiles(image: Record<string, unknown>, approval: ImageApproval,
+function imageFiles(image: Record<string, unknown>, stack: Record<string, unknown> | undefined, approval: ImageApproval,
   originals: ReadonlyMap<string, Uint8Array>, generated: ReadonlyMap<string, Uint8Array>) {
   const web = approval.target === "browser"
   const { site, verify, meaning } = positions(web)
@@ -107,7 +111,7 @@ function imageFiles(image: Record<string, unknown>, approval: ImageApproval,
     paths.set(path, [])
     urls.push(site(role, use.span, web ? JSON.stringify(url) : url))
   }
-  const sites = [tag, ...sizes, label, ...urls]
+  let sites = [tag, ...sizes, label, ...urls]
   if (web) {
     for (const path of ["app/base.css", "app/layout.jsx", "app/page.jsx"]) paths.set(path, [])
     paths.set(image.fallback ? "app/Picture.jsx" : "app/page.jsx", sites)
@@ -118,6 +122,16 @@ function imageFiles(image: Record<string, unknown>, approval: ImageApproval,
     paths.set("pages/home/index.wxml", decorative ? [label, tag, ...urls] : [tag, ...urls])
     paths.set("pages/home/index.wxss", sizes)
   }
+  if (stack) {
+    const layer = site("stack", stack.tagSpan, "stack")
+    const caption = record(stack.text), value = text(caption.value)
+    check(!value.includes("\0"))
+    const content = site("text", caption.valueSpan, value)
+    const view = web ? "app/page.jsx" : "pages/home/index.wxml"
+    paths.set(view, [layer, ...paths.get(view)!, content])
+    if (!web) paths.set("pages/home/index.js", [content])
+    sites = [layer, ...sites, content]
+  }
   return { sites, files: paths, complete: true, layout: false, verify }
 }
 
@@ -127,10 +141,10 @@ export function imageGenerated(graph: SourceGraph, files: ImageFiles & { generat
   return bindArtifact(current, (basis, guard, query: GeneratedQuery) => {
     const web = basis.target === "browser"
     check(web || basis.target === "wechat")
-    const { image, originals } = imageInput(graph, files, basis, guard, web)
+    const { image, stack, originals } = imageInput(graph, files, basis, guard, web)
     return matchGenerated(basis, read(files.sourceMap), files.generated,
-      imageFiles(image, basis.approval, originals, files.generated), query)
-  })
+      imageFiles(image, stack, basis.approval, originals, files.generated), query)
+  }, graph)
 }
 
 type BrowserMask = { width: number; height: number }
