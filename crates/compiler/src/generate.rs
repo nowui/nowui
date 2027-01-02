@@ -138,6 +138,12 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 Plan::WebDocument { document, .. } => &document.body,
                 Plan::AppNavigation { root, .. } => &root.content,
             };
+            if let Some(dialog) = &content.dialog {
+                return Err(Failure::from(static_page::Error {
+                    span: &dialog.panel.tag_span,
+                    reason: "原生目标尚不支持受控弹窗",
+                }));
+            }
             if let Some(picker) = &content.picker_input {
                 if t != Target::MacOs || !matches!(plan.plan(), Plan::WebDocument { .. }) {
                     return Err(Failure::from(static_page::Error {

@@ -4,7 +4,7 @@ use nowui_ir::{
     SourceSpan,
     client::{
         ChoiceInput, ChoiceKind, DirectInput, MemberUpdate, NumberInput, PickerInput, PickerType,
-        StateButton, StateInput, StateText, StringState, SwitchDisabled, SwitchInput,
+        StateButton, StateInput, StateText, StateUpdate, StringState, SwitchDisabled, SwitchInput,
     },
 };
 
@@ -35,8 +35,18 @@ pub(super) fn member_read(update: &MemberUpdate, name: &str) -> bool {
         && width(&update.member_span, name)
 }
 
+pub(super) fn state_write<T>(owner: &SourceSpan, update: &StateUpdate<T>) -> bool {
+    inside(owner, &update.span)
+        && owner.start < update.span.start
+        && inside(&update.span, &update.setter_span)
+        && update.span.start == update.setter_span.start
+        && update.setter_span.end < update.value_span.start
+        && inside(&update.span, &update.value_span)
+        && update.value_span.end < update.span.end
+}
+
 impl Input {
-    fn valid_initializer(
+    pub(super) fn valid_initializer(
         &self,
         span: &SourceSpan,
         import: &SourceSpan,
@@ -87,7 +97,11 @@ impl Input {
             (&state.initial, &state.initial_span),
             &state.text,
         ) && match (&state.button, &state.input, &state.form) {
-            (Some(button), None, None) => self.valid_state_button(state, button),
+            (Some(button), None, None) => {
+                state.text.span.end <= button.span.start
+                    && self.valid_state_button(button)
+                    && quoted(&button.update.value_span, &button.update.value)
+            }
             (None, Some(editor), None) => self.valid_state_input(state, editor),
             (None, None, Some(form)) => self.valid_form(state, form),
             _ => false,
@@ -418,12 +432,9 @@ impl Input {
             && update.argument_span.end < update.span.end
     }
 
-    fn valid_state_button(&self, state: &StringState, button: &StateButton) -> bool {
+    pub(super) fn valid_state_button<T>(&self, button: &StateButton<T>) -> bool {
         let root = &self.page.root;
-        let text = &state.text;
-        let update = &button.update;
-        let click = text.span.end <= button.span.start
-            && inside(&root.span, &button.span)
+        inside(&root.span, &button.span)
             && inside(&button.span, &button.tag_span)
             && self.imported(&button.span, &button.import_span)
             && button.tag_span.end < button.click_span.start
@@ -432,16 +443,8 @@ impl Input {
             && button.click_span.start < button.handler_span.start
             && button.handler_span.end < button.click_span.end
             && button.click_span.end < button.value_span.start
-            && literal(&button.span, &button.value_span, &button.value);
-        let write = inside(&button.handler_span, &update.span)
-            && update.span.end == button.handler_span.end
-            && update.span.start > button.handler_span.start
-            && inside(&update.span, &update.setter_span)
-            && update.span.start == update.setter_span.start
-            && update.setter_span.end < update.value_span.start
-            && inside(&update.span, &update.value_span)
-            && update.value_span.end < update.span.end
-            && quoted(&update.value_span, &update.value);
-        click && write
+            && literal(&button.span, &button.value_span, &button.value)
+            && state_write(&button.handler_span, &button.update)
+            && button.update.span.end == button.handler_span.end
     }
 }

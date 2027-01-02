@@ -60,11 +60,11 @@ export function verbatimString(node: ts.StringLiteral | ts.NoSubstitutionTemplat
 }
 
 // 编写时可保留动态名称。静态生成只接收能原样还原的字符串字面量。
-export function staticLabel(label: ts.JsxAttribute | undefined, element: Element) {
+export function staticLabel(label: ts.JsxAttribute | undefined, element: Element, message = "须明确非空静态辅助名称") {
   const init = label?.initializer
   const value = init && ts.isJsxExpression(init) ? init.expression : init
   check(label && value && ts.isStringLiteral(value) && value.text.isWellFormed() && hasLabel(value.text) &&
-    verbatimString(value), value ?? label ?? element, "须明确非空静态辅助名称")
+    verbatimString(value), value ?? label ?? element, message)
   return { value: value.text, span: location(label), valueSpan: location(value) }
 }
 
