@@ -2982,22 +2982,105 @@ function inputFixture(target) {
   const body = { ...parent, texts: [], state }
   const ir = { kind: web ? "webDocument" : "appNavigation", buildId: "", origin: { application, entry, sdk, theme, sources },
     ...(web ? { document: { address: "/", page, body } } : { root: { route: "/", page, content: body } }) }
-  const hash = bytes => createHash("sha256").update(bytes).digest("hex")
-  const encode = value => Buffer.from(JSON.stringify(value))
-  function project(entries) {
-    const generated = new Map(), files = []
-    for (const [path, code = "", sites = []] of entries) {
-      const bytes = Buffer.from(code)
-      generated.set(path, bytes)
-      files.push({ path, sha256: hash(bytes), sites })
-    }
-    const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId })
-    const sourceMap = encode({ target, buildId, files })
-    return { basis: { target, revision, buildId, sources, sourceMapSha256: hash(sourceMap) },
-      files: { plan, sourceMap, generated } }
-  }
+  const project = entries => editorProject(ir, target, revision, entries)
   return { graph: new SourceGraph(facts), revision, coverage, uses, attribute, state, project }
 }
+
+function editorProject(ir, target, revision, entries) {
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex")
+  const encode = value => Buffer.from(JSON.stringify(value))
+  const generated = new Map(), files = []
+  for (const [path, code = "", sites = []] of entries) {
+    const bytes = Buffer.from(code)
+    generated.set(path, bytes)
+    files.push({ path, sha256: hash(bytes), sites })
+  }
+  const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId })
+  const sourceMap = encode({ target, buildId, files })
+  return { basis: { target, revision, buildId, sources: ir.origin.sources, sourceMapSha256: hash(sourceMap) },
+    files: { plan, sourceMap, generated } }
+}
+
+test("独立数值页按原路由核完整文件，读取和直接传入的更新函数必须属于同一状态", () => {
+  const facts = clientFacts(), { client, revision } = facts
+  const { application, entry, sdk, theme } = client, page = client.pages[0]
+  const at = (start, end) => ({ file: page.span.file, start, end })
+  const control = at(30, 49), importSpan = sdk.references[1].span
+  sdk.references.push({ ...sdk.references[1], span: control })
+  const bindingSpan = at(110, 111), setterSpan = at(113, 116), span = at(119, 142), initialSpan = at(136, 140)
+  const readSpan = at(173, 174), handlerSpan = at(189, 192), labelSpan = at(216, 221)
+  facts.declarations.push({ id: "value", name: "x", span: bindingSpan }, { id: "setter", name: "set", span: setterSpan })
+  const refs = [{ target: "value", span: readSpan }, { target: "setter", span: handlerSpan }]
+  facts.references.push(...refs)
+  const coverage = facts.coverage[1]
+  coverage.referenceCount = 2
+  client.states = [{ owner: page.declaration, span, initialSpan, bindings: [bindingSpan, setterSpan] }]
+  const input = { span: at(153, 231), tagSpan: at(154, 165), importSpan: control, readSpan, handlerSpan, labelSpan,
+    label: "A&B", valueSpan: at(166, 175), changeSpan: at(179, 193) }
+  const parent = { span: at(143, 286), tagSpan: at(144, 148), importSpan }
+  const prop = (name, span, valueSpan) => ({ kind: "property", name, span,
+    nameSpan: at(span.start, span.start + name.length), value: "dynamic", valueSpan })
+  client.components = [
+    { ...parent, origin: { kind: "sdk", importSpan }, name: "Page", attributes: [],
+      children: [{ kind: "element", span: input.span }] },
+    { span: input.span, tagSpan: input.tagSpan, name: "InputNumber", origin: { kind: "sdk", importSpan: control },
+      children: [], attributes: [prop("value", input.valueSpan, readSpan), prop("onChange", input.changeSpan, handlerSpan),
+        prop("accessibilityLabel", at(197, 221), labelSpan)] },
+  ]
+  const graph = new SourceGraph(facts), path = "app/Editor.jsx"
+  const numberInput = { span, initialSpan, importSpan, bindingSpan, setterSpan, input, coreDigest: "a".repeat(64),
+    coreSpan: at(0, 13), typeSpan: at(122, 133), decimalSpan: at(122, 128) }
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: "c".repeat(64) }))
+  const body = { ...parent, texts: [], numberInput }
+  const document = { address: "/", page: { ...page, pathSpan: page.route.pathSpan }, body }
+  const ir = { kind: "webDocument", buildId: "", origin: { application, entry, sdk, theme, sources }, document }
+  // 使用另一种局部命名与属性顺序，事件只标直接引用。
+  const code = 'const [x, save] = init(null); bind({change:save, value:x, label:"A\\u0026B"}); <input />'
+  function mark(kind, span, word) {
+    const start = code.lastIndexOf(word)
+    return { kind, span, start, end: start + word.length }
+  }
+  const sites = [mark("state", span, "init"), mark("initial", initialSpan, "null"), mark("event", handlerSpan, "save"),
+    mark("read", readSpan, "x"), mark("accessibilityLabel", labelSpan, '"A\\u0026B"'), mark("input", input.tagSpan, "input")]
+  const rest = ["app/layout.jsx", "app/base.css", "app/core/dist/decimal.js", "app/core/dist/parse.js",
+    "app/web/number.mjs", "app/ui/number.mjs", "app/ui/editor.mjs", "package.json", "next.config.mjs",
+    "pnpm-lock.yaml", "pnpm-workspace.yaml"]
+  const build = (route, marks = sites, files = rest) => editorProject(ir, "browser", revision,
+    [[path, code, marks], [route], ...files.map(name => [name])])
+  function lookup({ basis, files }, query = { span: handlerSpan }) {
+    return locateGenerated(graph, basis, files, query)
+  }
+  const home = build("app/page.jsx")
+  for (const site of sites) {
+    assert.deepEqual(lookup(home, { span: site.span }), [{ ...site, path }])
+    assert.deepEqual(lookup(home, { path, offset: site.start }), [{ ...site, path }])
+  }
+  assert.throws(() => lookup(build("app/page.jsx", sites.slice(1))))
+  assert.throws(() => lookup(build("app/page.jsx", sites.with(2, { ...sites[2], span: readSpan }))))
+  assert.throws(() => lookup(build("app/page.jsx", sites, rest.with(2, "app/other.js"))))
+  assert.throws(() => clientArtifact(graph, { ...home.basis, target: "macOS" }, true, home.files))
+  assert.throws(() => lookup({ ...home, basis: { ...home.basis, target: "wechat" } }))
+  body.state = {}
+  assert.throws(() => lookup(build("app/page.jsx")))
+  delete body.state
+  input.parameterSpan = handlerSpan
+  assert.throws(() => lookup(build("app/page.jsx")))
+  delete input.parameterSpan
+  for (const route of ["app", "aux", "com1", "a/b", "a%2fb", "a".repeat(64)]) {
+    document.address = "/" + route
+    assert.throws(() => lookup(build("app/" + route + "/page.jsx")))
+  }
+  document.address = "/sample"
+  assert.throws(() => lookup(build("app/page.jsx")))
+  const nested = build("app/sample/page.jsx")
+  assert.equal(lookup(nested).length, 1)
+  const replace = (version, references) => assert(graph.update(revision, { revision, declarations: [], references,
+    coverage: [{ ...coverage, replaces: version - 1, version, referenceCount: references.length }] }))
+  replace(2, refs.with(1, { ...refs[1], target: "value" }))
+  assert.throws(() => lookup(nested))
+  replace(3, refs)
+  assert.equal(lookup(nested).length, 1)
+})
 
 test("浏览器输入名称须回到原属性，输入与回显共用状态，事件两处保留同一回调和原实参", () => {
   const { graph, revision, coverage, uses, attribute, state, project: build } = inputFixture("browser")

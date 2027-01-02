@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
-import { clientArtifact, hash, parameterRead, stateRead, stateSources, visitLayout, type SourceBasis } from "./artifact.js"
+import { clientArtifact, hash, parameterRead, stateBinding, stateRead, stateSources, visitLayout, type SourceBasis } from "./artifact.js"
 import { moduleFile } from "./assembly.js"
 import { count, list, location, only, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
@@ -33,15 +33,10 @@ export function matchesLabel(fragment: string, value: string | undefined) {
   try { return JSON.parse(fragment) === value } catch { return false }
 }
 
-// 输入与回显读取同一状态。写入的实参另指本次回调形参，即使它与外层状态同名。
-export function inputSources(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
-  state: Record<string, unknown>) {
-  const input = record(state.input), update = record(input.update)
-  const { init, initial, read, readBound, elements, component, bound, same, site, setter } =
-    stateRead(artifact, page, body, state, 1)
-  const editor = component(input, "Input")
-  check(state.button === undefined && state.initial === "" && initial.span.end === initial.span.start + 2 &&
-    elements.length === 2 && same(elements[0]!.span, editor.span) && !editor.key &&
+function editorSites({ elements, component, same, site }: ReturnType<typeof stateBinding>,
+  input: Record<string, unknown>, name: "Input" | "InputNumber") {
+  const editor = component(input, name)
+  check(elements[0] && same(elements[0].span, editor.span) && !editor.key &&
     !editor.children.length && editor.attributes.length === 3)
   const tag = site("input", input.tagSpan), field = site("read", input.readSpan), event = site("event", input.handlerSpan)
   const label = site("accessibilityLabel", input.labelSpan), labelText = text(input.label)
@@ -57,6 +52,18 @@ export function inputSources(artifact: Artifact, page: Record<string, unknown>, 
   const labelAttr = attribute("accessibilityLabel", label.span)
   check(labelAttr.nameSpan.start === labelAttr.span.start && labelAttr.nameSpan.end < label.span.start &&
     labelAttr.nameSpan.end - labelAttr.nameSpan.start === labelAttr.name.length)
+  return { input: tag, field, event, label }
+}
+
+// 输入与回显读取同一状态。写入的实参另指本次回调形参，即使它与外层状态同名。
+export function inputSources(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
+  state: Record<string, unknown>) {
+  const input = record(state.input), update = record(input.update)
+  const binding = stateRead(artifact, page, body, state, 1)
+  const { init, initial, read, readBound, elements, bound, same, site, setter } = binding
+  check(state.button === undefined && state.initial === "" && initial.span.end === initial.span.start + 2 &&
+    elements.length === 2)
+  const { input: tag, field, event, label } = editorSites(binding, input, "Input")
   const parameter = site("parameter", input.parameterSpan), argument = site("argument", update.argumentSpan)
   const write = setter(event.span, update, argument.span)
   check(event.span.file === parameter.span.file && event.span.start <= parameter.span.start &&
@@ -65,6 +72,12 @@ export function inputSources(artifact: Artifact, page: Record<string, unknown>, 
   check(declaration && same(declaration.span, parameter.span) && readBound &&
     bound(field.span, state.bindingSpan) && bound(write.span, state.setterSpan))
   return { init, initial, input: tag, label, field, event, parameter, write, argument, read }
+}
+
+function uses(entries: Site[]) {
+  const counts = new Map<Site, number>()
+  for (const site of entries) counts.set(site, (counts.get(site) ?? 0) + 1)
+  return counts
 }
 
 function inputFiles(artifact: Artifact, web: boolean, page: Record<string, unknown>, body: Record<string, unknown>,
@@ -76,11 +89,6 @@ function inputFiles(artifact: Artifact, web: boolean, page: Record<string, unkno
   const script = [init, initial, label, event, parameter, write, argument]
   const view = [input, field, event, read]
   const sites = [...new Set([...script, ...view])]
-  function uses(entries: Site[]) {
-    const counts = new Map<Site, number>()
-    for (const site of entries) counts.set(site, (counts.get(site) ?? 0) + 1)
-    return counts
-  }
   const files = new Map<string, FileSites>()
   if (web) {
     files.set("app/Editor.jsx", uses([...script, ...view]))
@@ -94,6 +102,38 @@ function inputFiles(artifact: Artifact, web: boolean, page: Record<string, unkno
     verify(kind, _index, fragment) {
       if (kind === "accessibilityLabel") check(matchesLabel(fragment, labelText))
     } }
+}
+
+// 对齐生成器 navigation::segment。只用计划的入口路由选择一份页面文件。
+function browserPage(address: string) {
+  if (address === "/") return "app/page.jsx"
+  check(/^\/[a-z][a-z0-9]{0,62}$/u.test(address) &&
+    !/^\/(?:api|app|pages|page|route|layout|action|index|public|static|con|prn|aux|nul|(?:com|lpt)[1-9])$/u.test(address))
+  return "app" + address + "/page.jsx"
+}
+
+// 数值输入直接使用 setter，只有引用，没有额外的回调形参、调用或正文回显。
+function numberFiles(artifact: Artifact, root: Record<string, unknown>, body: Record<string, unknown>): Expected {
+  const state = record(body.numberInput), input = record(state.input), page = record(root.page)
+  const binding = stateBinding(artifact, page, body, state)
+  const { init, initial, bound, same } = binding
+  const { input: tag, field, event, label } = editorSites(binding, input, "InputNumber")
+  check(binding.elements.length === 1 && initial.span.end - initial.span.start === 4 &&
+    input.update === undefined && input.parameterSpan === undefined &&
+    bound(field.span, state.bindingSpan) && bound(event.span, state.setterSpan))
+  check(artifact.bindings(location(page.pathSpan)).some(b => b.kind === "clientPage" && b.page.route &&
+    same(b.page.declaration, page.declaration) && same(b.page.route.pathSpan, page.pathSpan)))
+  // 实现清单由同次编译和受信装配核准。这里只核计划中的来源和本次文件映射。
+  check(/^[a-f0-9]{64}$/u.test(text(state.coreDigest)))
+  for (const span of [state.coreSpan, state.typeSpan, state.decimalSpan]) artifact.checkSpan(location(span))
+  const sites = [init, initial, label, field, event, tag]
+  const files = new Map<string, FileSites>([["app/Editor.jsx", uses(sites)]])
+  for (const path of [browserPage(text(root.address)), "app/layout.jsx", "app/base.css", "app/core/dist/parse.js",
+    "app/core/dist/decimal.js", "app/ui/editor.mjs", "app/ui/number.mjs", "app/web/number.mjs"]) files.set(path, [])
+  return { sites, files, layout: false, complete: true, verify(kind, _index, fragment) {
+    if (kind === "accessibilityLabel") check(matchesLabel(fragment, text(input.label)))
+    if (kind === "initial") check(fragment === "null")
+  } }
 }
 
 function stateFiles(artifact: Artifact, web: boolean, page: Record<string, unknown>, body: Record<string, unknown>) {
@@ -138,6 +178,7 @@ function sources(artifact: Artifact, web: boolean) {
   const { plan, bindings } = artifact
   const root = record(web ? plan.document : plan.root)
   const body = record(web ? root.body : root.content)
+  if (body.numberInput !== undefined) return numberFiles(artifact, root, body)
   if (body.state !== undefined) return stateFiles(artifact, web, record(root.page), body)
   const result: Site[] = []
   function component(kind: string, source: unknown, node: Record<string, unknown>, name: string) {
