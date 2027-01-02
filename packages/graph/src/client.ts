@@ -192,7 +192,11 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     const { origin } = raw
     const source = origin.kind === "source"
     check(source || origin.kind === "sdk")
-    if (source) check(selected.has(origin.declaration.file) && resolve(origin.declaration)?.name === raw.name)
+    if (source) {
+      check(selected.has(origin.declaration.file) && resolve(origin.declaration)?.name === raw.name)
+      // 标签可经局部别名指向组件，只复核原处引用，不用改绑后的目标重建组件。
+      if (!currentBinding(raw.tagSpan)) continue
+    }
     if (origin.importSpan) {
       const kind = source ? "clientImport" : "clientSdk"
       check(sites.get(spanKey(origin.importSpan))?.[0]?.kind === kind)

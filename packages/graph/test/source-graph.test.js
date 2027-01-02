@@ -417,6 +417,42 @@ test("组件按原位置关联展开、覆盖、实例键和子项，共用导�
   assert.equal(query(c.origin.importSpan, "next").bindings.length, 1)
 })
 
+test("同一源码组件的标签改绑时只撤该使用点，保留普通引用，不补推新组件", () => {
+  const facts = clientFacts()
+  const { client, revision } = facts
+  const report = facts.coverage[1]
+  const at = (start, end) => ({ file: report.file, start, end })
+  const original = { id: "original", name: "View", span: at(31, 35) }
+  const other = { id: "other", name: "View", span: { file: client.entry.file, start: 34, end: 38 } }
+  facts.declarations.push(original, other)
+  for (const start of [130, 180]) {
+    const tagSpan = at(start + 1, start + 5)
+    client.components.push({ name: original.name, origin: { kind: "source", declaration: original.span },
+      span: at(start, start + 8), tagSpan, children: [], attributes: [] })
+    facts.references.push({ span: tagSpan, target: original.id })
+  }
+  report.referenceCount = 2
+  const [, first, second] = facts.references
+  const changed = { ...first, target: other.id }
+  const graph = new SourceGraph(facts)
+  const sites = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+  const uses = d => sites(d.span).filter(b => b.kind === "clientComponentUse").map(b => b.tagSpan)
+  let version = report.version
+  function update(...references) {
+    assert.ok(graph.update(revision, { revision, declarations: [], references,
+      coverage: [{ ...report, replaces: version, version: ++version, referenceCount: references.length }] }))
+  }
+  assert.deepEqual(uses(original), [first.span, second.span])
+  for (const refs of [[], [changed], [first, changed], [changed, first]]) {
+    update(...refs, second)
+    assert.deepEqual(uses(original), [second.span])
+    assert.deepEqual(uses(other), [])
+    assert.deepEqual(sites(first.span).map(b => b.kind), refs.map(() => "reference"))
+  }
+  update(first, second)
+  assert.deepEqual(uses(original), [first.span, second.span])
+})
+
 test("同名源码组件按声明反查，拒绝错导入、原文值、串属性覆盖和错位实例键", () => {
   const facts = componentFacts()
   const { client, revision } = facts
