@@ -16,8 +16,11 @@ pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 63 && !name.contains('\0')
 }
 
-fn valid_page(page: &Page) -> bool {
-    (1..=100).contains(&page.max_page_size)
+fn valid_page(op: &Operation, page: &Page) -> bool {
+    op.service_calls.is_empty()
+        && page.span == op.execute
+        && op.span.file == op.execute.file
+        && (1..=100).contains(&page.max_page_size)
         && (1..=page.max_page_size).contains(&page.default_page_size)
 }
 
@@ -699,9 +702,7 @@ fn validate_members(
             Action::Query(q) => {
                 let parent = action_model(plan, op, &q.model)?;
                 let last = &q.order_by.last().ok_or(Error::Plan)?.field;
-                if !op.service_calls.is_empty()
-                    || q.page.span != op.execute
-                    || !valid_page(&q.page)
+                if !valid_page(op, &q.page)
                     || !valid_projection(&q.projection, &[])
                     || q.order_by.len() > 32
                     || last.via.is_some()
@@ -758,9 +759,7 @@ fn validate_members(
                     &q.preview.items_name,
                     &q.preview.has_more_name,
                 ];
-                // 分组游标只支持声明中的固定默认页长和上限。普通分页保留原合同。
-                if q.page.default_page_size != 20
-                    || q.page.max_page_size != 100
+                if !valid_page(op, &q.page)
                     || !valid_projection(&q.projection, &extra)
                     || !valid_projection(&q.preview.projection, &[])
                     || !(1..=100).contains(&q.preview.limit)
@@ -1122,6 +1121,27 @@ impl Api {
 mod tests {
     use super::*;
     use nowui_ir::{InputConstraint, SourceSpan};
+
+    #[test]
+    fn page_limits_belong_to_the_executing_call() {
+        let site = serde_json::json!({"file":"query.ts","start":10,"end":14});
+        let mut op: Operation = serde_json::from_value(serde_json::json!({
+            "moduleId":"m","id":"q","name":"list",
+            "span":{"file":"query.ts","start":0,"end":4},"execute":site,
+            "action":{"kind":"query","model":"T","projection":[],"orderBy":[],"filters":[],
+                "page":{"defaultPageSize":1,"maxPageSize":2,"span":site}}
+        }))
+        .unwrap();
+        let Action::Query(query) = &op.action else {
+            unreachable!()
+        };
+        assert!(valid_page(&op, &query.page));
+        op.execute.start += 1;
+        assert!(!valid_page(&op, &query.page));
+        op.execute.start -= 1;
+        op.span.file = "other.ts".into();
+        assert!(!valid_page(&op, &query.page));
+    }
 
     fn counter() -> Field {
         Field {
