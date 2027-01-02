@@ -23,6 +23,24 @@ test("同一段内读已捕获的值，按前值连续更新，提交后才切�
   assert.equal(slots.current().number, 4)
 })
 
+test("显示同文时，提交前后分别调用原动作和新动作", () => {
+  const slots = stateSlots(new AbortController().signal)
+  const opened = []
+  function render(useState) {
+    const [id, select] = useState("A")
+    return { text: "查看", select, open: () => opened.push(id) }
+  }
+  assert(slots.prepare(render)())
+  const first = slots.current()
+  first.select("B")
+  const commit = slots.prepare(render)
+  slots.current().open()
+  assert(commit())
+  assert.equal(slots.current().text, first.text)
+  slots.current().open()
+  assert.deepEqual(opened, ["A", "B"])
+})
+
 test("已开始动作等待后保留原捕获，前值函数读取最新状态", async () => {
   const slots = stateSlots(new AbortController().signal)
   assert(slots.prepare(screen)())
