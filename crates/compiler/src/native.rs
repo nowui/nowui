@@ -89,6 +89,12 @@ pub enum Source<'a> {
     SubmitButton(&'a SubmitButton),
     SubmitType(&'a SubmitButton),
     SubmitText(&'a SubmitButton),
+    PickerState(&'a PickerInput),
+    PickerInitial(&'a PickerInput),
+    PickerInput(&'a DirectInput),
+    PickerRead(&'a DirectInput),
+    PickerLabel(&'a DirectInput),
+    PickerEvent(&'a DirectInput),
     NumberState(&'a NumberInput),
     NumberInitial(&'a NumberInput),
     NumberInput(&'a NumberField),
@@ -155,10 +161,13 @@ pub enum Source<'a> {
 impl<'a> Source<'a> {
     fn kind(&self) -> &'static str {
         match self {
-            Self::State(_) | Self::NumberState(_) | Self::SwitchState(_) | Self::ChoiceState(_) => {
-                "state"
-            }
+            Self::State(_)
+            | Self::PickerState(_)
+            | Self::NumberState(_)
+            | Self::SwitchState(_)
+            | Self::ChoiceState(_) => "state",
             Self::Initial(_)
+            | Self::PickerInitial(_)
             | Self::NumberInitial(_)
             | Self::SwitchInitial(_)
             | Self::ChoiceInitial(_) => "initial",
@@ -173,6 +182,7 @@ impl<'a> Source<'a> {
             Self::Field(_) => "field",
             Self::Label(_) => "label",
             Self::SubmitType(_) => "submitType",
+            Self::PickerInput(_) => "pickerInput",
             Self::NumberInput(_) => "numberInput",
             Self::SwitchInput(_) | Self::FormSwitch(_) => "switchInput",
             Self::ChoiceInput(_) => "choiceInput",
@@ -181,6 +191,7 @@ impl<'a> Source<'a> {
             Self::Event(_)
             | Self::InputEvent(_)
             | Self::FormEvent(_)
+            | Self::PickerEvent(_)
             | Self::NumberEvent(_)
             | Self::SwitchEvent(_)
             | Self::ChoiceEvent(_) => "event",
@@ -198,6 +209,7 @@ impl<'a> Source<'a> {
             Self::Decorative(_) => "decorative",
             Self::AccessibilityLabel(_)
             | Self::InputLabel(_)
+            | Self::PickerLabel(_)
             | Self::NumberLabel(_)
             | Self::SwitchLabel(_)
             | Self::ChoiceLabel(_) => "accessibilityLabel",
@@ -227,6 +239,7 @@ impl<'a> Source<'a> {
             Self::Read(_)
             | Self::StateRead(_)
             | Self::InputRead(_)
+            | Self::PickerRead(_)
             | Self::NumberRead(_)
             | Self::SwitchRead(_)
             | Self::ChoiceRead(_) => "read",
@@ -263,12 +276,14 @@ impl<'a> Source<'a> {
             Self::SubmitButton(b) => &b.tag_span,
             Self::SubmitType(b) => &b.type_span,
             Self::SubmitText(b) => &b.value_span,
+            Self::PickerState(s) => &s.span,
+            Self::PickerInitial(s) => &s.initial_span,
             Self::NumberState(s) => &s.span,
             Self::NumberInitial(s) => &s.initial_span,
-            Self::NumberInput(s) => &s.tag_span,
-            Self::NumberRead(s) => &s.read_span,
-            Self::NumberLabel(s) => &s.label_span,
-            Self::NumberEvent(s) => &s.handler_span,
+            Self::PickerInput(s) | Self::NumberInput(s) => &s.tag_span,
+            Self::PickerRead(s) | Self::NumberRead(s) => &s.read_span,
+            Self::PickerLabel(s) | Self::NumberLabel(s) => &s.label_span,
+            Self::PickerEvent(s) | Self::NumberEvent(s) => &s.handler_span,
             Self::SwitchState(s) => &s.span,
             Self::SwitchInitial(s) => &s.initial_span,
             Self::SwitchInput(s) => &s.tag_span,
@@ -405,7 +420,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         };
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
-        if content.picker_input.is_some()
+        if (content.picker_input.is_some() && target != Target::MacOs)
             || content.show_list.is_some()
             || (target != Target::MacOs && content.state.as_ref().is_some_and(|s| s.form.is_some()))
             || (content.number_input.is_some() && target != Target::Android)
@@ -462,6 +477,26 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
                     reference: assign(Source::SwitchDisabled(flag)),
                     value: flag.value,
                 }),
+            })
+        } else if let Some(state) = &content.picker_input {
+            let input = &state.input;
+            codec::Body::PickerInput(codec::PickerInput {
+                state: assign(Source::PickerState(state)),
+                initial: codec::Text {
+                    reference: assign(Source::PickerInitial(state)),
+                    value: state.initial.clone(),
+                },
+                kind: match state.parse.name {
+                    PickerType::DateOnly => codec::PickerType::DateOnly,
+                    PickerType::TimeOnly => codec::PickerType::TimeOnly,
+                },
+                input: assign(Source::PickerInput(input)),
+                read: assign(Source::PickerRead(input)),
+                label: codec::Text {
+                    reference: assign(Source::PickerLabel(input)),
+                    value: input.label.clone(),
+                },
+                event: assign(Source::PickerEvent(input)),
             })
         } else if let Some(state) = &content.number_input {
             let input = &state.input;
