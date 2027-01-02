@@ -259,13 +259,24 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                         reason: "原生目标尚不支持固定树",
                     });
                 }
+                // 按编码顺序找首个无法显示的原值。只有显式入列的行键才参与正文检查。
                 if let Some(table) = &content.table
-                    && error.reason == nowui_client::native::Reason::Capability
+                    && error.reason == nowui_client::native::Reason::Encoding
                 {
-                    return Failure::from(static_page::Error {
-                        span: &table.tag_span,
-                        reason: "当前只支持浏览器静态表格",
-                    });
+                    let titles = table.columns.iter().map(|c| (&c.title, &c.title_span));
+                    let cells = table
+                        .rows
+                        .iter()
+                        .flat_map(|row| &row.cells)
+                        .map(|c| (&c.text, &c.text_span));
+                    if let Some((_, span)) =
+                        titles.chain(cells).find(|(value, _)| value.contains('\0'))
+                    {
+                        return Failure::from(static_page::Error {
+                            span,
+                            reason: "原生表格的列标题和单元格正文不能含空字符",
+                        });
+                    }
                 }
                 if let Some(icon) = &content.icon
                     && error.reason == nowui_client::native::Reason::Capability

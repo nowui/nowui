@@ -130,6 +130,10 @@ pub enum Source<'a> {
     IndexSection(&'a IndexSection),
     List(&'a StaticList),
     ListRow(&'a ListRow),
+    Table(&'a StaticTable),
+    TableColumn(&'a TableColumn),
+    TableRow(&'a TableRow),
+    TableCell(&'a TableCell),
     Row(&'a Container),
     Column(&'a Container),
     Wrap(&'a Container),
@@ -199,6 +203,10 @@ impl<'a> Source<'a> {
             Self::IndexSection(_) => "indexSection",
             Self::List(_) => "list",
             Self::ListRow(_) => "listRow",
+            Self::Table(_) => "table",
+            Self::TableColumn(_) => "tableColumn",
+            Self::TableRow(_) => "tableRow",
+            Self::TableCell(_) => "tableCell",
             Self::Row(_) => "row",
             Self::Column(_) | Self::FormColumn(_) => "column",
             Self::Wrap(_) => "wrap",
@@ -289,6 +297,10 @@ impl<'a> Source<'a> {
             Self::IndexSection(section) => &section.tag_span,
             Self::List(list) => &list.tag_span,
             Self::ListRow(row) => &row.span,
+            Self::Table(table) => &table.tag_span,
+            Self::TableColumn(column) => &column.col_key_span,
+            Self::TableRow(row) => &row.span,
+            Self::TableCell(cell) => &cell.text_span,
             Self::Row(c) | Self::Column(c) | Self::Wrap(c) | Self::Expanded(c) => &c.tag_span,
             Self::Text(t) => &t.value_span,
             Self::Button(b) => &b.tag_span,
@@ -391,7 +403,6 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
             || (target != Target::MacOs && content.state.as_ref().is_some_and(|s| s.form.is_some()))
             || (content.number_input.is_some() && target != Target::Android)
             || (content.index_list.is_some() && target != Target::Ios)
-            || content.table.is_some()
             || content.tree.is_some()
             || content.show.is_some()
             || content.stack.is_some()
@@ -406,6 +417,8 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         }
         let body = if let Some(list) = &content.list {
             codec::Body::List(lower_list(list, &mut assign))
+        } else if let Some(table) = &content.table {
+            codec::Body::Table(lower_table(table, &mut assign))
         } else if let Some(index) = &content.index_list {
             codec::Body::IndexList(codec::IndexList {
                 reference: assign(Source::IndexList(index)),
@@ -540,6 +553,40 @@ fn lower_choice<'a>(
                 reference: assign(Source::ChoiceOption(option)),
                 key: option.key.clone(),
                 label: option.label.clone(),
+            })
+            .collect(),
+    }
+}
+
+// 列与每行单元格在计划中已按同一列序核对。同文仍逐项分配来源。
+fn lower_table<'a>(
+    table: &'a StaticTable,
+    assign: &mut impl FnMut(Source<'a>) -> u32,
+) -> codec::Table {
+    codec::Table {
+        reference: assign(Source::Table(table)),
+        columns: table
+            .columns
+            .iter()
+            .map(|column| codec::Text {
+                reference: assign(Source::TableColumn(column)),
+                value: column.title.clone(),
+            })
+            .collect(),
+        rows: table
+            .rows
+            .iter()
+            .map(|row| codec::TableRow {
+                reference: assign(Source::TableRow(row)),
+                key: row.key.clone(),
+                cells: row
+                    .cells
+                    .iter()
+                    .map(|cell| codec::Text {
+                        reference: assign(Source::TableCell(cell)),
+                        value: cell.text.clone(),
+                    })
+                    .collect(),
             })
             .collect(),
     }
