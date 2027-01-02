@@ -383,10 +383,36 @@ test("消费赋值须同一更新的已选字段和原项范围，缺件仍保�
   const plain = (coverage, references = []) =>
     read({}, { client: undefined, declarations: [declaration], coverage, references }).calls
   assert.deepEqual(plain([report]), [{ ...direct, assignments: [item] }])
+  assert.deepEqual(read({}, { coverage: [report], declarations: [], references: [] }).calls, plain([report]))
   const linked = { ...report, referenceCount: 1 }
   const ref = { target: declaration.id, span: item.itemSpan }
   assert.deepEqual(plain([linked], [ref]), [{ ...direct, assignments: [item] }])
   assert.deepEqual(plain([linked], [{ ...ref, target: "unknown" }]), [direct])
+  const other = { ...declaration, id: "other", name: "other" }
+  for (const declarations of [[declaration, other], [other, declaration]]) {
+    assert.throws(() => read({}, { declarations, coverage: [report], references: [] }), /声明名称冲突/)
+  }
+  const twice = { ...report, referenceCount: 2 }
+  assert.deepEqual(plain([twice], [ref, structuredClone(ref)]), [direct])
+  assert.deepEqual(plain([twice], [ref, { ...ref, span: item.valueSpan }]), plain([report]))
+  const outer = { id: "outer", name: "value", span: at(1, 6) }
+  const shorthand = { ...item, valueSpan: item.nameSpan }
+  const local = { declarations: [declaration, outer], coverage: [linked],
+    references: [{ target: outer.id, span: item.nameSpan }] }
+  assert.deepEqual(read({ assignments: [shorthand] }, local).calls[0].assignments, [shorthand])
+  assert.deepEqual(read({}, { ...local, coverage: [twice],
+    references: [ref, { ...ref, target: outer.id }] }).calls, plain([report]))
+  const cross = (d, r) => read({}, { declarations: [d], references: [r],
+    coverage: [report, { ...linked, file: "entry.ts" }] }).calls
+  const use = { ...ref, span: { file: "entry.ts", start: 5, end: 10 } }
+  assert.deepEqual(cross(declaration, use), plain([report]))
+  for (const id of [undefined, null, "", " "]) {
+    assert.throws(() => cross({ ...declaration, id }, { ...use, target: id }), /标识/)
+    assert.throws(() => cross(declaration, { ...use, target: id }), /标识/)
+  }
+  assert.throws(() => cross({ ...declaration, name: null }, use), /声明名称/)
+  assert.throws(() => cross({ ...declaration, span: at(2, 2) }, use), /源码位置/)
+  assert.throws(() => cross(declaration, { ...use, span: { ...use.span, end: 5 } }), /源码位置/)
   for (const change of [{ revision: "old" }, { file: "elsewhere.ts" }, { producer: "other" },
     { status: "incomplete" }, { status: "pending" }, { version: 2, replaces: 1 }, linked]) {
     assert.deepEqual(plain([{ ...report, ...change }]), [direct])
