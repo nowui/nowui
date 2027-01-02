@@ -66,6 +66,8 @@ pub struct Capabilities {
     pub number_input: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wrap: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stack: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -80,6 +82,11 @@ pub enum View<'a> {
     List(List<&'a str>),
     IndexList(IndexList<&'a str>),
     Image(Box<Image<&'a str>>),
+    Stack {
+        reference: u32,
+        image: Box<Image<&'a str>>,
+        text: Label<'a>,
+    },
     Icon(Box<Icon<&'a str>>),
     State(State<Label<'a>>),
     Input(Input<Label<'a>>),
@@ -112,6 +119,12 @@ pub enum Body {
     List(List<String>),
     IndexList(IndexList<String>),
     Image(Box<Image>),
+    /// 根内容只含固定框装饰图和上层静态正文，顺序也用于还原原引用。
+    Stack {
+        reference: u32,
+        image: Box<Image>,
+        text: Text,
+    },
     Icon(Box<Icon>),
     State(State),
     Input(Input),

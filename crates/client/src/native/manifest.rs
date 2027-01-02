@@ -257,7 +257,7 @@ impl Admitted<'_> {
             .collect::<Vec<_>>();
         let (_, view) = codec::inspect(current.host, self.manifest.target, &blocks, Some(index))?;
         let view = view.ok_or_else(|| error(Reason::Instruction))?;
-        if matches!(view, View::Image(_) | View::Icon(_)) {
+        if self.stats.required.image || self.stats.required.icon {
             let pin = self.image_pin.ok_or_else(|| error(Reason::Installation))?;
             view.check_image(current, Some(pin))?;
         }

@@ -206,3 +206,4 @@ fn altered_member_instructions_point_to_the_original_reference() {
 
 mod icon;
 mod install;
+mod stack;
