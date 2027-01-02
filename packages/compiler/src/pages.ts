@@ -8,7 +8,7 @@ import type { PageSite } from "./facts.js"
 import { checkNavigations } from "./navigation.js"
 import { collectIterations, standardStatic } from "./iterations.js"
 import { collectTimeArguments, type TimeArgument } from "./time.js"
-import { batches, iterationBinding, memberName, ungroup, wrapped } from "./symbols.js"
+import { ProjectFiles, batches, iterationBinding, memberName, ungroup, wrapped } from "./symbols.js"
 
 // 类型导入参与类型检查，但不会把另一份页面声明注册到当前应用。
 export function importsValues(statement: ts.ImportDeclaration | ts.ExportDeclaration) {
@@ -218,11 +218,13 @@ function collectSetters(calls: readonly ts.CallExpression[], names: ReadonlyMap<
   }
 }
 
-export async function checkClientCalls(project: Project, sdk: string, files: Iterable<ts.SourceFile>, entries?: ControlFiles) {
+export async function checkClientCalls(project: Project, sdk: string, files: Iterable<ts.SourceFile>,
+  entries?: ControlFiles, resolved = new ProjectFiles(project.checker)) {
   const escaped = new Set<Binding>()
   const indirect = new Map<Binding, ts.Node>()
   const aliases = new Set<ts.Identifier>()
   const references = new Map<Binding, ts.Node[]>()
+  const constants = new Map<ts.VariableDeclaration, Binding>()
   const translations: ts.CallExpression[] = []
   const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
   const iterations = new Set<ts.Node>()
@@ -279,7 +281,10 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
           !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node &&
             node.parent.name.text === "fields" && ts.isPropertyAccessExpression(node.parent.parent) &&
             node.parent.parent.expression === node.parent)) indirect.set(symbol, node)
-        const target = symbol.flags & SymbolFlags.Alias ? await project.checker.getAliasedSymbol(symbol) : symbol
+        const target = symbol.flags & SymbolFlags.Alias ? await resolved.original(symbol) : symbol
+        if (ts.isVariableDeclaration(node.parent) && node.parent.name === node &&
+          ts.isVariableDeclarationList(node.parent.parent) && node.parent.parent.flags & ts.NodeFlags.Const)
+          constants.set(node.parent, target)
         if (ts.isPropertyAccessExpression(node.parent) && node.parent.name.text === "parse")
           parseBindings.set(node, { symbol, target })
         if ((target.flags & SymbolFlags.ValueModule) && !ts.isNamespaceImport(node.parent) &&
@@ -347,7 +352,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
       if (next) aliases.add(next)
     }
   }
-  const { navigations, finishes, calls, waits } = await checkNavigations(project, navigation, references, owners, pages)
+  const { navigations, finishes, calls, waits } = await checkNavigations(project, navigation, constants, references, owners, pages)
   return { pages, pageSites, navigations, finishes, calls, waits, setters, iterations, aggregates, callbacks, renders, lifecycle, stateCalls,
     timeArguments, parseBindings, owners, translations, escaped, indirect, references }
 }
