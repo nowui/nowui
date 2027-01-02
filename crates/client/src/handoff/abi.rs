@@ -17,6 +17,8 @@ mod number;
 mod state;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod switch;
+#[cfg(target_os = "macos")]
+mod table;
 mod texts;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},

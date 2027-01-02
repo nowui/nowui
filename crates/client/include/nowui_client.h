@@ -194,6 +194,22 @@ uint32_t nowui_input_index(const NowuiProducer *, NowuiTarget target,
     NowuiInputIndex *out, uint32_t index_size);
 
 #if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+/* macOS 固定只读表格。原窗生产端创建线程同步调用，不入队、不持有指针。
+ * size、index_size、row_size、label_size 为各自结构的 sizeof。容量按项计，
+ * 两组均可用 NOWUI_MAX_LABELS。失败不写输出。区间为本次 page 的 UTF-8 字节。
+ * C 列 R 行，rows[0..R) 的原键仅用于身份，按原字节比较，不作为显示或辅助名称。
+ * labels 共 (R+1)*C 项。下标从 0 起，labels[c] 是表头，labels[(r+1)*C+c]
+ * 是第 r 行第 c 列的正文，按原声明顺序。挂载和使用前宿主重核原窗与当前安装。 */
+typedef struct { uint32_t reference, column_count, row_count; } NowuiTableIndex;
+typedef struct { uint32_t reference, key_offset, key_length; } NowuiTableRow;
+uint32_t nowui_table_index(const NowuiProducer *, NowuiTarget target,
+    const NowuiInstallation *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length,
+    NowuiTableIndex *out, uint32_t index_size,
+    NowuiTableRow *rows, uint32_t row_size, uint32_t row_capacity,
+    NowuiLabel *labels, uint32_t label_size, uint32_t label_capacity);
+
 /* macOS 单字段文本表单。原窗生产端创建线程同步读取，不入队、不持有指针。
  * index 清零后填入当前受信 installation、target、非零展示期 display 及本窗不复用的
  * mount。size 为整个 index 的 sizeof。失败不改写。宿主在挂载和交付前重新核同
