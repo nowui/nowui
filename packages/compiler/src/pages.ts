@@ -31,12 +31,16 @@ export async function original(project: Project, node: ts.Identifier) {
   return target?.valueDeclaration?.resolve()
 }
 
-async function checkSetup(project: Project, property: ts.ObjectLiteralElementLike, lifecycle: ts.Node[]) {
+async function checkSetup(project: Project, property: ts.ObjectLiteralElementLike, lifecycle: Set<ts.Node>) {
   let fn: ts.Node | undefined = property
   if (ts.isPropertyAssignment(property)) fn = property.initializer
   if (ts.isShorthandPropertyAssignment(property)) fn = property.name
+  let setupReference: PageSite["setupReference"]
   if (ts.isIdentifier(fn)) {
+    const span = location(fn)
     fn = await original(project, fn)
+    if (fn && (ts.isFunctionDeclaration(fn) || ts.isVariableDeclaration(fn)) && fn.name && ts.isIdentifier(fn.name) &&
+      sourcePaths.has(fn.getSourceFile())) setupReference = { span, declaration: location(fn.name) }
     if (fn && ts.isVariableDeclaration(fn)) {
       check(ts.isVariableDeclarationList(fn.parent) && (fn.parent.flags & ts.NodeFlags.Const), property, "setup 必须绑定到确定的函数")
       fn = fn.initializer
@@ -63,14 +67,14 @@ async function checkSetup(project: Project, property: ts.ObjectLiteralElementLik
       const name = item.name.text
       if (name === "render") render.push(item)
       if (name === "onLoad" || name === "onShow" || name === "onHide" || name === "onDispose") {
-        lifecycle.push(item)
+        lifecycle.add(item)
         hooks.push({ name, span: location(item) })
       }
     }
   }
   if (ts.isBlock(fn.body)) collect(fn.body)
   else result(fn.body)
-  return { fn, hooks, render }
+  return { fn, hooks, render, setupReference }
 }
 
 // 只认 setup 直接返回的唯一 render。其他钩子和分支可能改变首次展示或在动作后卸载页面。
@@ -122,7 +126,7 @@ function checkRoute(route: ts.Expression) {
   } }
 }
 
-async function checkPage(project: Project, call: ts.CallExpression, lifecycle: ts.Node[]) {
+async function checkPage(project: Project, call: ts.CallExpression, lifecycle: Set<ts.Node>) {
   const declaration = call.parent
   check(ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name) &&
     ts.isVariableDeclarationList(declaration.parent) && (declaration.parent.flags & ts.NodeFlags.Const) &&
@@ -144,7 +148,7 @@ async function checkPage(project: Project, call: ts.CallExpression, lifecycle: t
     }
   }
   check(setup, options, "请声明 setup")
-  const { fn, hooks, render } = await checkSetup(project, setup, lifecycle)
+  const { fn, hooks, render, setupReference } = await checkSetup(project, setup, lifecycle)
   const parameter = fn.parameters[0]?.name
   const parameterBindings = []
   if (route?.params && parameter && ts.isObjectBindingPattern(parameter)) {
@@ -155,7 +159,7 @@ async function checkPage(project: Project, call: ts.CallExpression, lifecycle: t
     }
   }
   const site: PageSite = { declaration: location(declaration.name), span: location(call),
-    setupSpan: location(fn), hooks, ...(route && { route: route.site }),
+    setupSpan: location(fn), ...(setupReference && { setupReference }), hooks, ...(route && { route: route.site }),
     ...(parameterBindings.length && { parameterBindings }) }
   return { declaration, route, fn, site, render }
 }
@@ -239,7 +243,8 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const iterations = new Set<ts.Node>()
   const aggregates = new Set<ts.CallExpression>()
   const callbacks = new Map<ts.Node, ts.ParameterDeclaration>()
-  const lifecycle: ts.Node[] = []
+  // 多个页面可共用一个 setup。每页保留自己的钩子，求值只按原节点检查一次。
+  const lifecycle = new Set<ts.Node>()
   const renders: ts.Node[] = []
   const pageSites: PageSite[] = []
   const owners = new Map<ts.Node, PageSite | undefined>()
@@ -362,6 +367,6 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     }
   }
   const { navigations, finishes, calls, waits } = await checkNavigations(project, navigation, constants, references, owners, pages)
-  return { pages, pageSites, navigations, finishes, calls, waits, setters, iterations, aggregates, callbacks, renders, lifecycle, stateCalls,
-    timeArguments, parseBindings, owners, translations, escaped, indirect, references }
+  return { pages, pageSites, navigations, finishes, calls, waits, setters, iterations, aggregates, callbacks, renders,
+    lifecycle: [...lifecycle], stateCalls, timeArguments, parseBindings, owners, translations, escaped, indirect, references }
 }
