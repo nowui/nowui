@@ -234,7 +234,7 @@ unsafe extern "C" fn nowui_state_begin(
     })
 }
 
-fn changes(p: &diff::Patch<'_>, index: usize) -> u32 {
+pub(super) fn changes(p: &diff::Patch<'_>, index: usize) -> u32 {
     let Some(u) = p.updates.iter().find(|u| u.index == index) else {
         return 0;
     };
