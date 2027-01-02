@@ -67,7 +67,7 @@ export function bindSourceQuery(graph: SourceGraph, revision: string, change: ()
     let cursor: string | undefined, next: string | undefined
     let positions: Position[] = query.roots.map((_, index) => ({ index })), following: Position[] = []
     let pending: Pending | undefined
-    let retry = false
+    let delivered = false
     function read({ roots }: SourceQuery) {
       const stamp = change()
       if (stamp === undefined || !turns || !remaining || !positions.length) return
@@ -81,7 +81,7 @@ export function bindSourceQuery(graph: SourceGraph, revision: string, change: ()
       for (const [i, result] of answer.results.entries()) {
         const { index, offset } = positions[i]!
         if (result.kind === "gap") {
-          if (retry || offset || result.reason === "revision-mismatch" || result.reason === "stale-offset") return
+          if (delivered || offset || result.reason === "revision-mismatch" || result.reason === "stale-offset") return
           results.push({ index, ...result })
         } else {
           if (offset && offset !== result.offset) return
@@ -101,9 +101,9 @@ export function bindSourceQuery(graph: SourceGraph, revision: string, change: ()
         delete page.next
         bytes = Buffer.byteLength(JSON.stringify(page))
       }
-      if (bytes > remaining || retry && page.next !== next) return
+      // 尚未交付的页可耗尽最后一次额度并标明剩余位置。已交付的页不能改答。
+      if (bytes > remaining || delivered && page.next !== next) return
       next = page.next
-      retry = true
       return { handle: pending?.handle ?? Object.freeze({}), page, bytes, change: stamp }
     }
 
@@ -119,7 +119,7 @@ export function bindSourceQuery(graph: SourceGraph, revision: string, change: ()
           cursor = next
           next = undefined
           positions = following
-          retry = false
+          delivered = false
         }
         return ready()?.handle
       },
@@ -127,6 +127,7 @@ export function bindSourceQuery(graph: SourceGraph, revision: string, change: ()
         if (!pending || handle !== pending.handle) return null
         const result = ready()
         if (!result) return
+        delivered = true
         remaining -= result.bytes
         pending = undefined
         return result.page

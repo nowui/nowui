@@ -121,3 +121,20 @@ test("原信号、范围、期限和读者均在送出前核准，异常或重�
     assert.equal(h.call.prepare(), undefined)
   }
 })
+
+test("无关更正恰用完末次额度时，未交付的首页和中间页仍保留原位置", () => {
+  for (const middle of [false, true]) {
+    const graph = new SourceGraph(facts)
+    const h = start(graph, { roots: [roots[1]], maxPages: middle ? 3 : 2 })
+    const key = middle ? h.read().next : undefined
+    const pending = h.call.prepare(key)
+    assert(graph.update(revision, { revision, declarations: [], references: [],
+      coverage: [{ ...report, version: 2, replaces: 1 }] }))
+    const page = h.call.deliver(pending)
+    const startAt = middle ? 32 : 0
+    assert.deepEqual(page.results[0].references, hits.slice(startAt, startAt + 32).map(h => h.span))
+    assert.deepEqual(page.unfinished, [0])
+    assert.equal(page.next, undefined)
+    assert.equal(h.call.prepare(key), undefined)
+  }
+})
