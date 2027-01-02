@@ -199,6 +199,7 @@ export function readOperation(reader: Reader, statement: ts.VariableStatement, n
   if (isQuery) check(response && !recovery, invocation, "查询须声明 response 且不允许 recovery")
   const errors = config.get("errors")?.value
   const root = { id: identity(statement), name, span: location(statement.declarationList.declarations[0]!.name) }
+  if (isQuery && request) reader.pages?.requests.set(root.id, request)
   const locks = config.get("locks")?.value
   const access = config.get("access")?.value
   if (callsAuthentication(reader, execute.body)) {

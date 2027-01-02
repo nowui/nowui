@@ -1,6 +1,7 @@
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
-import type { SourceSpan } from "../facts.js"
+import type { ApiPageSite, SourceSpan } from "../facts.js"
+import type { projectFiles } from "../symbols.js"
 import { Bindings, type Declaration } from "./bindings.js"
 import { protectedUse, withoutDetails } from "./diagnostic-context.js"
 import { readClass, readLink } from "./declarations.js"
@@ -40,8 +41,11 @@ function selection(reader: Reader, entry: ts.ExportAssignment) {
   return selected
 }
 
-async function moduleInput(bindings: Bindings, declarations: Declaration[], selected: Map<string, ts.Identifier>) {
-  const reader = new Reader(bindings)
+export type SelectedPages = { order: number, site: ApiPageSite }[]
+
+async function moduleInput(bindings: Bindings, declarations: Declaration[], selected: Map<string, ts.Identifier>,
+  pages?: SelectedPages) {
+  const reader = new Reader(bindings, !!pages)
   const classes = []
   const locks = []
   const sets = []
@@ -94,25 +98,40 @@ async function moduleInput(bindings: Bindings, declarations: Declaration[], sele
     const use = selected.get(key)
     if (use) bindings.workspace.checkGroupImport(use, name)
     selected.delete(key)
+    const selectedAt = use ? location(use) : null
     const members = references.map(item => {
       const operation = byName.get(bindings.local(item))
       check(operation, item, "集合只能直接引用本模块的操作")
+      const kind = operation.action.kind
+      if (selectedAt && pages && reader.pages && (kind === "query" || kind === "groupedQuery")) {
+        // 具名请求沿本次 TS 绑定回到原类，内联请求直接使用原调用节点。
+        const request = reader.pages.requests.get(operation.id)
+        const named = request && ts.isIdentifier(request)
+        const original = named ? bindings.declaration(request) : request
+        const site = original && reader.pages.declarations.get(original)
+        if (site) pages.push({ order: selectedAt.start, site: {
+          operationId: operation.id, operationSpan: operation.span, executeSpan: operation.execute,
+          kind: kind === "groupedQuery" ? "cursorPage" : "page",
+          ...site, ...(named && { requestReferenceSpan: location(request) }),
+        } })
+      }
       return { id: operation.id, name: operation.name, declaration: operation.span, span: location(item) }
     })
     check(members.length, name, "操作集合不能为空")
     return {
       name: name.text, span: location(name), moduleId: bindings.workspace.owner(name).identity.id,
-      selectedAt: use ? location(use) : null, members,
+      selectedAt, members,
     }
   })
   return { groups, models, operations, contracts, locks }
 }
 
-export async function readApplication(project: Project, root: string, entry: string) {
+export async function readApplication(project: Project, root: string, entry: string,
+  sources?: { files: Awaited<ReturnType<typeof projectFiles>>, pages: SelectedPages }) {
   const bindings = new Bindings(project, root)
-  const input = await bindings.read(entry)
+  const input = await bindings.read(entry, sources?.files)
   try {
-    return await assemble(bindings, input)
+    return await assemble(bindings, input, sources?.pages)
   } catch (error) {
     if (!(error instanceof ApiError) || !protectedUse(bindings)) throw error
     const { span, message, suggestion, related } = withoutDetails(error.diagnostic)
@@ -120,14 +139,14 @@ export async function readApplication(project: Project, root: string, entry: str
   }
 }
 
-async function assemble(bindings: Bindings, input: Awaited<ReturnType<Bindings["read"]>>) {
+async function assemble(bindings: Bindings, input: Awaited<ReturnType<Bindings["read"]>>, pages?: SelectedPages) {
   const { scopes, application, assembly, lineStarts, revision } = input
   const selected = selection(new Reader(bindings), application)
   const modules = []
   const groups = []
   for (const [directory, declarations] of scopes) {
     const owner = bindings.workspace.packages.get(directory)!
-    const { groups: declared, ...scope } = await moduleInput(bindings, declarations, selected)
+    const { groups: declared, ...scope } = await moduleInput(bindings, declarations, selected, pages)
     groups.push(...declared)
     modules.push({ moduleId: owner.identity.id, ...scope })
   }

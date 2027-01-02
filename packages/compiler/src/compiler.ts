@@ -124,12 +124,13 @@ export class Compiler {
           const safe = await safeTypeDiagnostics(project, this.#root, this.#entry, diagnostics)
           const files = await projectFiles(this.#root, project)
           let checked: Awaited<ReturnType<typeof checkClient>> | undefined
+          let apiPages: SourceFacts["apiPages"]
           if (!safe.some(item => item.severity === "error")) {
             if (clientEntry(project, this.#root, this.#entry)) {
               checked = await checkClient(api, revision, project, this.#root, this.#entry, files, next.catalogEdits)
               safe.push(...checked.diagnostics)
             } else {
-              safe.push(...await checkApplication(project, this.#root, this.#entry))
+              apiPages = await checkApplication(project, this.#root, this.#entry, files, revision, safe)
             }
           }
           const standalone = !checked && /\.[cm]?ts$/i.test(this.#entry) && !safe.some(d => d.severity === "error")
@@ -142,11 +143,12 @@ export class Compiler {
             sources = { ...sources, consumer: { revision, status: "incomplete", installation: null, calls: [] } }
           }
           const client = !changed && checked?.client
-          const facts = client ? { ...sources, client: { revision, ...client } } : sources
+          if (client) sources = { ...sources, client: { revision, ...client } }
+          if (apiPages && !safe.some(item => item.severity === "error")) sources = { ...sources, apiPages }
           if (this.#closed) throw new Error("编译器会话已关闭")
           this.#current = next
           this.#published.add(revision)
-          return { facts, diagnostics: safe }
+          return { facts: sources, diagnostics: safe }
         } finally {
           // 读取失败时保留上一版，避免把半成品当成下一次编辑的基线。
           if (this.#current === next) await previous?.snapshot.dispose()
