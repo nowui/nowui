@@ -217,6 +217,12 @@ fn render<'a>(
     }
     let form = state.and_then(|s| s.form.as_deref().map(|f| (s, f)));
     let submitter = form.and_then(|(_, f)| f.submitter.as_deref());
+    if let Some(control) = form.and_then(|(_, f)| f.item.switch.as_deref()) {
+        return Err(Error {
+            span: &control.tag_span,
+            reason: "当前目标尚不支持提交开关字段",
+        });
+    }
     if let Some((_, form)) = form
         && target != Target::Browser
     {

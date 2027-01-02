@@ -3,6 +3,7 @@ import type { Project } from "typescript/async"
 import { ApiError, check, location } from "./api/source.js"
 import { onlyChild, staticLabel } from "./components.js"
 import type { FormSite, SourceSpan } from "./facts.js"
+import { booleanLiteral } from "./literals.js"
 import { fieldBinding, formInputs } from "./forms.js"
 import { fixedAttributes } from "./lower-list.js"
 import { children } from "./lower-navigation.js"
@@ -19,13 +20,19 @@ export async function lowerForm(project: Project, form: ts.JsxElement, site: For
   fixedAttributes(form, ["initialValues", "onSubmit"], "表单只支持直接初值和提交处理器")
   const { initial, submit, fn } = formInputs(form)
   const [column, extra] = site.fields
-  if (extra) throw new ApiError(extra.nameSpan, "仅支持一个文本字段")
-  check(column?.kind === "text" && column.binding?.editor === "Input", initial, "需要绑定单个文本输入框")
+  if (extra) throw new ApiError(extra.nameSpan, "仅支持一个字段")
+  const toggle = column?.kind === "boolean"
+  check(column?.binding?.editor === (toggle ? "Switch" : "Input"), initial, "字段与编辑器不符")
   const field = ts.isObjectLiteralExpression(initial) && initial.properties[0]
   check(field && ts.isPropertyAssignment(field), initial, "需要直接声明字段初值")
   const entry = field.initializer
-  check(ts.isStringLiteral(entry) && entry.text.isWellFormed() && !/[\r\n]/.test(entry.text),
-    entry, "字段初值须为单行字符串字面量")
+  let original: string | boolean
+  if (toggle) original = booleanLiteral(entry)
+  else {
+    check(ts.isStringLiteral(entry) && entry.text.isWellFormed() && !/[\r\n]/.test(entry.text),
+      entry, "字段初值须为单行字符串字面量")
+    original = entry.text
+  }
   at(field.name, column.nameSpan)
   at(entry, column.valueSpan)
 
@@ -49,6 +56,7 @@ export async function lowerForm(project: Project, form: ts.JsxElement, site: For
     submitter = { column: root, button, typeSpan: site.submitter.typeSpan }
     item = first
   }
+  check(!toggle || submitter, root.openingElement.tagName, "开关表单须在字段项后显式声明提交按钮")
   at(item, column.binding.itemSpan, "请直接返回字段项，或在 Column 内依次声明字段项和提交按钮")
   fixedAttributes(item, ["field", "label"], "字段项只支持直接字段和标签")
   const { receiver, member } = fieldBinding(item)
@@ -56,8 +64,9 @@ export async function lowerForm(project: Project, form: ts.JsxElement, site: For
     (a): a is ts.JsxAttribute => ts.isJsxAttribute(a) && a.name.getText() === "label"), item)
   const editor = onlyChild(item)
   at(editor, column.binding.editorSpan)
-  check(ts.isJsxSelfClosingElement(editor) && !editor.attributes.properties.length,
-    editor, "表单输入框须直接使用字段的值和名称，不支持附加属性")
+  check(ts.isJsxSelfClosingElement(editor), editor, "请直接使用自闭合的表单编辑器")
+  const prop = editor.attributes.properties[0]
+  check(!prop, prop ?? editor, "表单编辑器直接使用字段的值和名称，不支持附加属性")
 
   check(ts.isArrowFunction(submit) && !submit.modifiers?.length && submit.parameters.length === 1,
     submit, "提交须用同步单参箭头函数")
@@ -67,7 +76,18 @@ export async function lowerForm(project: Project, form: ts.JsxElement, site: For
   const call = submit.body
   check(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments?.length &&
     ts.isIdentifier(call.expression) && call.arguments.length === 1, call, "提交时须直接调用一次状态更新函数")
-  const arg = call.arguments[0]!
+  const argument = call.arguments[0]!
+  let arg = argument
+  let branches
+  if (toggle) {
+    check(ts.isConditionalExpression(argument), argument, "请用本次快照字段选择两份直接正文")
+    arg = argument.condition
+    const branch = (node: ts.Expression) => {
+      check(ts.isStringLiteral(node) && node.text.isWellFormed(), node, "两支须为字符串字面量")
+      return { value: node.text, valueSpan: location(node) }
+    }
+    branches = { whenTrue: branch(argument.whenTrue), whenFalse: branch(argument.whenFalse) }
+  }
   check(ts.isPropertyAccessExpression(arg) && !arg.questionDotToken && ts.isIdentifier(arg.name) &&
     ts.isIdentifier(arg.expression), arg, "请直接读取本次提交快照的字段")
   const [bound, shown, write, invoked, parameter, source, draftField, submittedField] =
@@ -81,11 +101,12 @@ export async function lowerForm(project: Project, form: ts.JsxElement, site: For
       node, "须读取本次表单的原字段")
   }
 
-  return { form, item, editor, submitter, fields: {
+  return { form, item, editor, submitter, toggle, fields: {
     initialSpan: site.initialSpan, name: column.name, nameSpan: column.nameSpan,
-    initial: entry.text, valueSpan: column.valueSpan, submitSpan: site.submitSpan, parameterSpan: location(param.name),
-    update: { span: location(call), setterSpan: location(call.expression), argumentSpan: location(arg),
+    initial: original, valueSpan: column.valueSpan, submitSpan: site.submitSpan, parameterSpan: location(param.name),
+    update: { span: location(call), setterSpan: location(call.expression), argumentSpan: location(argument),
       receiverSpan: location(arg.expression), memberSpan: location(arg.name) },
+    ...(branches && { branches }),
     callbackSpan: site.callbackSpan, draftSpan: site.draftSpan,
   }, itemFields: {
     fieldSpan: column.binding.fieldSpan, receiverSpan: location(receiver), memberSpan: location(member),

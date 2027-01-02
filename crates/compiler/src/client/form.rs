@@ -1,14 +1,14 @@
 //! 同一字段的两次读取分属草稿和提交参数。正文读取仍由外层状态核对。
 use super::{
     Input, has_label, inside,
-    list::row_field,
+    list::row_property,
     literal,
-    state::{member_update, quoted},
+    state::{boolean, member_read, member_update, quoted},
     width,
 };
 use nowui_ir::{
     SourceSpan,
-    client::{FormSubmitter, StateForm, StringState},
+    client::{FormBranches, FormEditor, FormSubmitter, StateForm, StringState},
 };
 
 // 属性可换序。原值前要留出属性名和赋值符号，不能与另一个属性或直接子项重叠。
@@ -27,6 +27,21 @@ fn attributes<const N: usize>(
         end = span.end;
     }
     end < child.start
+}
+
+fn conditional(form: &StateForm, branches: &FormBranches) -> bool {
+    let update = &form.update;
+    let arg = &update.argument_span;
+    let yes = &branches.when_true;
+    let no = &branches.when_false;
+    member_read(update, &form.name)
+        && inside(arg, &yes.value_span)
+        && inside(arg, &no.value_span)
+        && update.member_span.end < yes.value_span.start
+        && yes.value_span.end < no.value_span.start
+        && no.value_span.end == arg.end
+        && quoted(&yes.value_span, &yes.value)
+        && quoted(&no.value_span, &no.value)
 }
 
 impl Input {
@@ -63,7 +78,21 @@ impl Input {
     pub(super) fn valid_form(&self, state: &StringState, form: &StateForm) -> bool {
         let root = &self.page.root;
         let item = &form.item;
-        let input = &item.input;
+        let input = match form.editor() {
+            Some(FormEditor::Input(input, value))
+                if !value.contains(['\r', '\n'])
+                    && quoted(&form.value_span, value)
+                    && member_update(&form.update, &form.name) =>
+            {
+                input
+            }
+            Some(FormEditor::Switch(control, value, branches))
+                if boolean(&form.value_span, value) && conditional(form, branches) =>
+            {
+                control
+            }
+            _ => return false,
+        };
         self.component_tag(&root.span, &form.span, &form.tag_span, &form.import_span)
             && root.tag_span.end < form.span.start
             && form.span.end <= state.text.span.start
@@ -77,19 +106,16 @@ impl Input {
             )
             && has_label(&form.name)
             && form.name != "__proto__"
-            && !form.initial.contains(['\r', '\n'])
-            && row_field(
+            && row_property(
                 &form.initial_span,
                 &form.name,
                 &form.name_span,
-                &form.initial,
                 &form.value_span,
             )
             && inside(&form.submit_span, &form.parameter_span)
             && form.parameter_span.end < form.update.span.start
             && inside(&form.submit_span, &form.update.span)
             && form.update.span.end == form.submit_span.end
-            && member_update(&form.update, &form.name)
             && inside(&form.span, &form.callback_span)
             && form.callback_span.end < form.span.end
             && inside(&form.callback_span, &form.draft_span)

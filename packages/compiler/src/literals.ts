@@ -1,4 +1,11 @@
 import * as ts from "typescript/ast"
+import { check } from "./api/source.js"
+
+export function booleanLiteral(node: ts.Node) {
+  check(node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword,
+    node, "开关初值和禁用状态只支持布尔字面量")
+  return node.kind === ts.SyntaxKind.TrueKeyword
+}
 
 // 这些外壳在运行时不改变原值的身份，原节点仍用于定位。
 export function wrapped(node: ts.Node) {

@@ -5,6 +5,7 @@ import { isChoiceGroup, staticLabel } from "./components.js"
 import { corePackage } from "./consumer.js"
 import { children, imported, inlineAction } from "./lower-navigation.js"
 import type { FormSite, StateSite } from "./facts.js"
+import { booleanLiteral } from "./literals.js"
 import { lowerForm } from "./lower-form.js"
 
 // 只承接同一页面实例的一个状态，初值由各自的展示形状核对。
@@ -106,12 +107,6 @@ export async function directInput(project: Project, root: ts.JsxElement, name: D
   check(bound && shown === bound, read, "输入值未绑定本次状态")
   check(write && change === write, handler, "更新函数未绑定本次状态")
   return { input, fields, disabled, symbol, options }
-}
-
-function booleanLiteral(node: ts.Node) {
-  check(node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword,
-    node, "开关初值和禁用状态只支持布尔字面量")
-  return node.kind === ts.SyntaxKind.TrueKeyword
 }
 
 export async function lowerSwitch(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
