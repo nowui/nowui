@@ -132,13 +132,24 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 }
             }
             let bundle = native::compile(&plan, t).map_err(|error| {
+                // 固定引用 1–8 后，只有显式 disabled 另占一项。按编码器退回的原引用定位。
                 if let Some(choice) = &content.choice_input
-                    && error.reason == nowui_client::native::Reason::Capability
+                    && let Some(reference) = error.reference
+                    && let Some(index) =
+                        reference.checked_sub(9 + u32::from(choice.input.disabled.is_some()))
+                    && let Some(option) = choice.input.options.get(index as usize)
                 {
-                    return Failure::from(static_page::Error {
-                        span: &choice.input.tag_span,
-                        reason: "原生目标尚不支持独立选择组",
-                    });
+                    let (span, reason) = match error.reason {
+                        nowui_client::native::Reason::Budget => (
+                            &option.span,
+                            "原生选择组最多支持 504 项，显式声明 disabled 时最多 503 项",
+                        ),
+                        nowui_client::native::Reason::Encoding if option.label.contains('\0') => {
+                            (&option.label_span, "原生选项名称不能含空字符")
+                        }
+                        _ => return block_error(error),
+                    };
+                    return Failure::from(static_page::Error { span, reason });
                 }
                 // 单页 Wrap 的前三个引用固定为页面、Page、Wrap。同文项仍各占一个引用。
                 if let Some(Layout::Wrap(wrap)) = content.layout.as_deref()
@@ -167,6 +178,12 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                     .or_else(|| {
                         content
                             .switch_input
+                            .as_ref()
+                            .map(|s| (&s.input.label, &s.input.label_span))
+                    })
+                    .or_else(|| {
+                        content
+                            .choice_input
                             .as_ref()
                             .map(|s| (&s.input.label, &s.input.label_span))
                     })

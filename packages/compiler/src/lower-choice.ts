@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
-import { check, location } from "./api/source.js"
+import { ApiError, check, location } from "./api/source.js"
 import { selectedKey } from "./choices.js"
 import { checkLiteralLabel } from "./components.js"
 import type { SourceSpan, StateSite } from "./facts.js"
@@ -24,7 +24,7 @@ export async function lowerChoice(project: Project, root: ts.JsxElement, prefix:
   // 页、Page 和选择组各占一项。组名、候选和初值均按计划保存的原值计量。
   check(array.elements.length <= 509, array.elements[509] ?? array, "选择组超过 509 项")
   let bytes = Buffer.byteLength(props.label)
-  check(bytes <= 49_152, input, "选择组名称超过 49152 个 UTF-8 字节")
+  if (bytes > 49_152) throw new ApiError(props.labelSpan, "选择组名称超过 49152 个 UTF-8 字节")
   function text(node: ts.StringLiteral) {
     bytes += Buffer.byteLength(node.text)
     check(bytes <= 49_152, node, "选择组名称、选项和初值合计超过 49152 个 UTF-8 字节")
