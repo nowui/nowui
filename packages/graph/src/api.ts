@@ -19,7 +19,7 @@ import { count, list, location, only, permanentId, record, text } from "./eviden
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import type { SourceGraph } from "./index.js"
-import { pagePlans } from "./api-pages.js"
+import { sourcePlans } from "./source-links.js"
 import { groupSet, type KeyGroup } from "./keys.js"
 import { digest, maxRoots, ordered, page, readerKey, spanKey, type Page } from "./locations.js"
 import { loginSessionReader, type BindLoginSession, type LoginSessionScope } from "./login-session.js"
@@ -646,7 +646,13 @@ export class ApiGraph {
       this.#consumer = consumerIndex(consumer, this.#buildId, this.#candidate, this.#operations, this.#views, this)
     }
     if (this.#verifiedBuild && !this.#candidate) {
-      pagePlans.set(this, { revision: this.#revision, buildId: this.#buildId, operations: this.#operations })
+      sourcePlans.set(this, {
+        revision: this.#revision, buildId: this.#buildId, operations: this.#operations,
+        moduleAt: span => {
+          const sites = this.#positions.get(spanKey(span))?.filter(s => s.role === "import")
+          return sites?.length === 1 ? sites[0] : undefined
+        },
+      })
     }
   }
 

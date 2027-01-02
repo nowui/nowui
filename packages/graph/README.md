@@ -535,9 +535,17 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --r
 
 普通源码查询使用 `graph --facts facts.json --query '{"revision":"输入版本","roots":[{"id":"快照内声明标识"}]}'`。facts.json 取自 `Compiler.analyze` 的 facts，也支持上面的 span 起点。快照内标识不能跨版本使用。
 
+### 追踪具名导入的类
+
+从使用处、接收者或已核字段的 `span` 查询。`reference` 给出本次快照的最终声明。`importBinding` 的 `binding.span` 指向实际使用的本地名，`originalSpan` 保留改名前的位置，`moduleSpan` 指向模块字符串。沿 `binding.viaSpan` 逐跳查具名转出。同一位置可能同时列出当前绑定和指向它的上一跳，按 `binding.span` 区分。反查本地名时，每条 `use` 只给一次使用位置和能证明的 `fieldSpan`，多处使用按原规则续页。
+
+没有 `facts.importBindings` 的旧快照仍能查普通引用。缺跳、更正后引用不再唯一或缺少覆盖依据时，保留能独立定位的声明和引用。不能从同名、相同终点或缺少路径推断直接导入、零使用或实际执行。
+
 ### 核对文件里的引用
 
-声明起点可加 `file`，指定要检查的引用文件。只有该文件的引用已查完、交付数量相符、目标都能定位并且零匹配时，`verifiedZero` 才是 true。其他文件和调用方不可见的范围没有这项结论。未限定文件时只列出已知引用。
+声明起点可加 `file`，指定要检查的引用文件。只有该文件的引用已查完、交付数量相符、目标都能定位并且零匹配时，`verifiedZero` 才是 true。这个结论只对已分析快照中的指定文件成立。未限定文件时只列出已知引用。
+
+调用方应固定工作区原文件、候选成员和草稿。新增文件或更换导出后，仅换修订号并传 `edits: []` 不能证明已重查磁盘。若漏收变更通知，应重取基线并重放获准的草稿，再查询新快照。
 
 `Compiler.analyze` 在 facts 的 `coverage` 数组中按文件交付检查记录。下例只展示结构。实际核对以获准的输入清单和编译器记录为准。部分解析的文件为 incomplete，保留已知位置、生产方和修订。pending 暂不交付引用。未收到记录时标为 unrecorded。三者都不能证明零引用。没有文件筛选时若存在待核文件，结果中会有 `pending: true`。
 
