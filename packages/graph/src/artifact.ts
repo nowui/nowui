@@ -170,7 +170,7 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
   }
   check(bindings(location(origin.entry)).some(b => b.kind === "clientEntry" &&
     b.target === (web ? "web" : "app") && b.applicationId === record(origin.application).id &&
-    b.sdk.abi === record(origin.sdk).abi && b.theme.digest === record(origin.theme).digest))
+    b.sdk.abi === record(origin.sdk).abi && isDeepStrictEqual(b.theme, origin.theme)))
   function target(at: SourceSpan) {
     const declaration = referenced(bindings(at))
     if (!declaration) return

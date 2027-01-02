@@ -2504,6 +2504,21 @@ test("首显只返回位置和用途，查询、安装及回填任一处失效�
   assert.ok(graph.query({ revision, roots: [{ span: call.span }] }).results[0].bindings.some(b => b.kind === "clientCall"))
 })
 
+test("首显产物须核同一主题来源，色表相同仍区分算法、品牌和显式位置", () => {
+  const { facts, api, files, basis, call } = showFixture()
+  for (const change of [
+    { source: "a".repeat(64) }, { algorithm: "other" }, { brand: "#123457" },
+    { span: { ...facts.client.entry, start: 139, end: 148 } }, { digest: "b".repeat(64) },
+  ]) {
+    const changed = structuredClone(facts)
+    Object.assign(changed.client.theme, change)
+    const graph = new SourceGraph(changed)
+    const [result] = graph.query({ revision: facts.revision, roots: [{ span: call.span }] }).results
+    assert.ok(result.bindings.some(b => b.kind === "clientCall"))
+    assert.equal(showSources(graph, api, files, () => basis)(), undefined)
+  }
+})
+
 function listShowFixture() {
   const { facts, show, call, basis, api, files, encode, hash, projection } = showFixture()
   const { client } = facts, { file } = client.entry
