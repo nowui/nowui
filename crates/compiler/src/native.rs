@@ -1002,6 +1002,7 @@ impl Bundle<'_> {
                 input: true,
                 number_input: self.target == Target::Android,
                 picker_input: self.target == Target::MacOs,
+                dialog: self.target == Target::MacOs,
                 switch_input: true,
                 choice_input: true,
                 text_form: self.target == Target::MacOs,

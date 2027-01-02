@@ -160,6 +160,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
             w.count(1)?;
             w.state(state)?;
         }
+        Body::Dialog(dialog) => {
+            w.count(1)?;
+            w.dialog(dialog)?;
+        }
         Body::Input(input) => {
             w.count(1)?;
             w.input(input)?;

@@ -16,10 +16,6 @@ fn valid_name(name: &str) -> bool {
     name != "__proto__" && has_label(name)
 }
 
-fn valid_caption(text: &str) -> bool {
-    has_label(text) && !text.contains(['&', '\r', '\n', '\u{2028}', '\u{2029}'])
-}
-
 impl<'a> Writer<'a> {
     fn form_header(
         &mut self,
@@ -58,11 +54,7 @@ impl<'a> Writer<'a> {
     fn submit_button(&mut self, button: &'a FormSubmitter, remaining: &mut usize) -> Result<()> {
         self.op(BUTTON, button.button)?;
         self.op(SUBMIT_TYPE, button.kind)?;
-        self.literal(TEXT, &button.text, remaining)?;
-        if !valid_caption(&button.text.value) {
-            return Err(self.fail(E::Encoding));
-        }
-        Ok(())
+        self.caption(&button.text, remaining)
     }
 
     pub(in super::super) fn text_form(&mut self, s: &'a TextForm) -> Result<()> {
@@ -142,15 +134,11 @@ impl<'a> Reader<'a> {
         let button = self.expect(BUTTON)?;
         self.require(&mut required.button, host.capabilities.button)?;
         let kind = self.expect(SUBMIT_TYPE)?;
-        let text = self.literal(TEXT, remaining)?;
-        if !valid_caption(text.value) {
-            return Err(self.fail(E::Encoding));
-        }
         Ok(FormSubmitter {
             column,
             button,
             kind,
-            text,
+            text: self.caption(remaining)?,
         })
     }
 
