@@ -177,8 +177,20 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts) {
   for (const entry of byId.values()) arrange(entry, files)
   // 同版只更正引用。保留本次编译的客户端依据，避免重新关联时读取调用方后来改过的对象。
   const source = facts.client && structuredClone({ client: facts.client, consumer: facts.consumer })
-  function linkClient() {
+  // 赋值只提供终点，没有中间常量和展开的完整依赖。文件引用变化后保留调用，直到原绑定恢复。
+  const assignmentFiles = new Map<string, string>()
+  const changed = new Set<string>()
+  const stamp = (refs: readonly Reference[]) => digest(refs.map(r => [r.span.start, r.span.end, r.target]))
+  for (const { span, assignments } of source?.consumer?.calls ?? []) {
+    if (assignments && !assignmentFiles.has(span.file)) assignmentFiles.set(span.file, stamp(inputs.get(span.file) ?? []))
+  }
+  function linkClient(change?: SourceFacts) {
     if (!source) return
+    const file = change?.coverage?.[0]?.file
+    if (change && file && assignmentFiles.has(file)) {
+      if (assignmentFiles.get(file) === stamp(change.references)) changed.delete(file)
+      else changed.add(file)
+    }
     const consumer = source.consumer && [...files.values()].every(part => part.scope.status === "checked")
       ? source.consumer : undefined
     const sites = clientSites(source.client, revision,
@@ -197,7 +209,7 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts) {
         const ref = refs?.[0]
         return refs?.length === 1 && ref?.kind === "reference" && (target === undefined || ref.declaration.id === target)
       },
-      triggers.matches, consumer)
+      triggers.matches, consumer, changed)
     // 调用与触发点可能分属不同文件，联合查询依赖本次消费入口的完整覆盖。
     const coverage = consumer && digest(Array.from(files.values(), part => part.report))
     return { sites, coverage }
@@ -230,7 +242,7 @@ function correct(index: Index, facts: SourceFacts) {
     arrange(entry, index.files)
   }
   try {
-    index.client = index.linkClient()
+    index.client = index.linkClient(facts)
   } catch {
     // 更正后可能不再有原路由等必需引用。独立声明和引用仍可查，旧关联不能继续使用。
     index.client = undefined
@@ -286,7 +298,8 @@ export class SourceGraph {
       const key = spanKey(root.span)
       const file = index.files.get(root.span.file)
       const client = index.client?.sites.get(key) ?? []
-      const coverage = client.some(b => b.kind === "clientCall" || b.kind === "clientRequest" || b.kind === "clientListUpdate")
+      const coverage = client.some(b => b.kind === "clientCall" || b.kind === "clientAssignment" ||
+        b.kind === "clientRequest" || b.kind === "clientListUpdate")
         ? index.client?.coverage : undefined
       const bindings = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? []), ...client]
       const result = page(this, bindings, root.offset, [revision, "bindings", key, file?.report, coverage, bindings])

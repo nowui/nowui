@@ -1917,6 +1917,45 @@ test("同次已核消费调用按四处原位置反查，失败或局部缺证�
   assert.ok(graph.query({ revision: "failed", roots }).results.every(r => r.kind === "gap"))
 })
 
+test("赋值按原项反查同一处简写，更正转交引用后只撤下失去依据的关联", () => {
+  const facts = callFacts()
+  const { revision, consumer, coverage } = facts
+  const [call] = consumer.calls
+  const at = (start, end) => ({ file: call.span.file, start, end })
+  const shared = at(168, 175)
+  const first = { inputIndex: 0, fieldPath: "items.value", itemSpan: at(189, 190), nameSpan: shared, valueSpan: shared }
+  const last = { ...first, inputIndex: 2, itemSpan: at(195, 196) }
+  call.assignments = [first, last]
+  facts.declarations.push({ id: "a", name: "a", span: at(160, 161) }, { id: "b", name: "b", span: at(162, 163) })
+  facts.references.push({ target: "a", span: at(181, 182) })
+  coverage[0].referenceCount++
+  const graph = new SourceGraph(facts)
+  const query = (span, offset) => graph.query({ revision, roots: [{ span, offset }] }).results[0]
+  const found = query(shared)
+  assert.deepEqual(found.bindings.map(b => [b.kind, b.span, b.assignment]),
+    [first, last].map(a => ["clientAssignment", call.span, a]))
+  assert.deepEqual(query(last.itemSpan).bindings.map(b => b.assignment), [last])
+  assert.deepEqual(query(call.span).bindings[0].call, call)
+  function correct(version, references) {
+    assert.ok(graph.update(revision, { revision, declarations: [], references,
+      coverage: [{ ...coverage[0], version, replaces: version - 1, referenceCount: references.length }] }))
+  }
+  correct(2, [facts.references[0], { ...facts.references[1], target: "b" }])
+  assert.equal(query(shared).reason, "span-not-found")
+  const direct = query(call.inputSpan).bindings[0].call
+  assert.equal(direct.assignments, undefined)
+  assert.deepEqual(direct.span, call.span)
+  correct(3, facts.references)
+  assert.equal(query(shared, found.offset).reason, "stale-offset")
+  assert.deepEqual(query(call.inputSpan).bindings[0].call.assignments, [first, last])
+  for (const invalid of [[], null, [last, first], [first, first], [{ ...first, inputIndex: -1 }],
+    [{ ...first, nameSpan: at(198, 199) }], [{ ...first, valueSpan: { ...shared, file: "other.ts" } }],
+    [{ ...first, itemSpan: call.requestSpan }], [{ ...first, value: true }]]) {
+    call.assignments = invalid
+    assert.throws(() => new SourceGraph(facts))
+  }
+})
+
 function requestFacts() {
   const facts = callFacts()
   const { client } = facts

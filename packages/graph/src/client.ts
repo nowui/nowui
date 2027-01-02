@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import type { ClientFacts, ConsumerCall, ConsumerFacts, Declaration, ListUpdateSite, SourceSpan } from "@nowui/compiler"
 import { requestSites, type MatchOrigin, type RequestBinding } from "./requests.js"
-import { consumerCalls } from "./consumer.js"
+import { consumerCalls, withoutAssignments } from "./consumer.js"
 import { componentSite, type ComponentBinding } from "./components.js"
 import { catalogSites, type CatalogBinding } from "./localization.js"
 import { resourceSites, type ResourceBinding } from "./resources.js"
@@ -21,6 +21,7 @@ type Context = {
 }
 export type ClientBinding = Context & (
   | { kind: "clientCall"; call: ConsumerCall }
+  | { kind: "clientAssignment"; span: SourceSpan; assignment: NonNullable<ConsumerCall["assignments"]>[number] }
   | { kind: "clientListUpdate"; update: ListUpdateSite }
   | RequestBinding
   | StateBinding
@@ -54,7 +55,8 @@ export function singleCallInstalled(call: ConsumerCall, expected: NonNullable<Co
 // 只有编译器掌握实际解析及声明字节。这里按同一快照核对关联，不按包名猜测类型或运行状态。
 export function clientSites(client: ClientFacts, revision: string, checked: (file: string) => boolean,
   resolve: (span: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
-  uniqueReference: (span: SourceSpan, target?: string) => boolean, matches: MatchOrigin, consumer?: ConsumerFacts) {
+  uniqueReference: (span: SourceSpan, target?: string) => boolean, matches: MatchOrigin, consumer: ConsumerFacts | undefined,
+  changed: ReadonlySet<string>) {
   const { target, entry, application, sdk } = client
   check(client.revision === revision && (target === "web" || target === "app") &&
     entry.file === "src/main.tsx" && application.manifest === "package.json")
@@ -211,7 +213,8 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
   if (consumer?.status === "checked" && consumer.revision === revision && consumer.installation?.files?.length) {
     check(consumer.installation.consumerProjectId === application.id)
     const calls = new Map<string, ConsumerCall>()
-    for (const call of consumerCalls(consumer.calls)) {
+    for (const original of consumerCalls(consumer.calls, span => resolve(span)?.name)) {
+      const call = changed.has(original.span.file) ? withoutAssignments(original) : original
       check(owners.get(call.span.file) === application.id && permanentId.test(call.operationId))
       calls.set(spanKey(call.span), call)
       if (consumer.calls.length === 1 && client.requests?.length === 1 && client.requests[0]?.origins.length === 1) {
@@ -219,6 +222,12 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
       }
       const binding = Object.freeze({ ...context, kind: "clientCall" as const, call })
       for (const span of [call.span, call.requestSpan, call.operationSpan, call.inputSpan]) link(spanKey(span), binding)
+      // 从原项和属性反查只给命中的赋值与调用位置，避免批量查询反复返回整组。
+      for (const assignment of call.assignments ?? []) {
+        const { itemSpan, nameSpan, valueSpan } = assignment
+        const row = Object.freeze({ ...context, kind: "clientAssignment" as const, span: call.span, assignment })
+        for (const key of new Set([itemSpan, nameSpan, valueSpan].map(spanKey))) link(key, row)
+      }
     }
     requestSites(client, selected, calls, matches, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
     if (client.listUpdates) {
