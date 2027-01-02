@@ -653,6 +653,7 @@ impl Bundle<'_> {
                 input: true,
                 number_input: self.target == Target::Android,
                 switch_input: true,
+                choice_input: false,
                 index_list: true,
             },
             limits: codec::MAX,

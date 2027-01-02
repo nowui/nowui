@@ -3,8 +3,8 @@ use super::*;
 
 pub(super) const STATE: u8 = 14;
 const INITIAL: u8 = 15;
-const STATE_READ: u8 = 16;
-const EVENT: u8 = 17;
+pub(super) const STATE_READ: u8 = 16;
+pub(super) const EVENT: u8 = 17;
 const UPDATE: u8 = 18;
 const VALUE: u8 = 19;
 const INPUT: u8 = 30;
@@ -15,9 +15,13 @@ const NUMBER_INPUT: u8 = 36;
 const BOOL_INITIAL: u8 = 39;
 const SWITCH_INPUT: u8 = 40;
 
+pub(super) fn has_label(value: &str) -> bool {
+    value.chars().any(|c| !c.is_whitespace() && c != '\u{feff}')
+}
+
 fn charge_literal(tag: u8, value: &str, remaining: &mut usize) -> std::result::Result<(), E> {
     charge(remaining, value)?;
-    if tag == LABEL && !value.chars().any(|c| !c.is_whitespace() && c != '\u{feff}') {
+    if tag == LABEL && !has_label(value) {
         return Err(E::Encoding);
     }
     Ok(())
@@ -72,14 +76,18 @@ impl<'a> Writer<'a> {
         self.op(STATE_READ, s.read)?;
         self.literal(LABEL, &s.label, &mut remaining)?;
         self.op(EVENT, s.event)?;
-        if let Some(disabled) = s.disabled {
+        self.disabled(s.disabled)
+    }
+
+    pub(super) fn disabled(&mut self, flag: Option<Flag>) -> Result<()> {
+        if let Some(disabled) = flag {
             self.op(DISABLED, disabled.reference)?;
             self.code.push(disabled.value.into());
         }
         Ok(())
     }
 
-    fn literal(&mut self, tag: u8, text: &'a Text, remaining: &mut usize) -> Result<()> {
+    pub(super) fn literal(&mut self, tag: u8, text: &'a Text, remaining: &mut usize) -> Result<()> {
         self.op(tag, text.reference)?;
         charge_literal(tag, &text.value, remaining).map_err(|e| self.fail(e))?;
         self.string(&text.value, tag != TEXT)
@@ -90,7 +98,6 @@ impl<'a> Reader<'a> {
     pub(super) fn state(&mut self, host: &Host, required: &mut Capabilities) -> Result<View<'a>> {
         let cap = host.capabilities;
         let mut remaining = host.limits.text_bytes.min(MAX.text_bytes);
-        self.require(&mut required.state, cap.state)?;
         let state = self.reference;
         if self.input.first() == Some(&BOOL_INITIAL) {
             let initial = Flag {
@@ -106,12 +113,7 @@ impl<'a> Reader<'a> {
             let disabled = if self.refs.is_empty() {
                 None
             } else {
-                let reference = self.expect(DISABLED)?;
-                self.require(&mut required.disabled, cap.disabled)?;
-                Some(Flag {
-                    reference,
-                    value: self.flag()?,
-                })
+                Some(self.disabled(host, required)?)
             };
             return Ok(View::SwitchInput(SwitchInput {
                 state,
@@ -187,7 +189,16 @@ impl<'a> Reader<'a> {
         }))
     }
 
-    fn literal(&mut self, tag: u8, remaining: &mut usize) -> Result<Label<'a>> {
+    pub(super) fn disabled(&mut self, host: &Host, required: &mut Capabilities) -> Result<Flag> {
+        let reference = self.expect(DISABLED)?;
+        self.require(&mut required.disabled, host.capabilities.disabled)?;
+        Ok(Flag {
+            reference,
+            value: self.flag()?,
+        })
+    }
+
+    pub(super) fn literal(&mut self, tag: u8, remaining: &mut usize) -> Result<Label<'a>> {
         self.expect(tag)?;
         let value = self.string(tag != TEXT)?;
         charge_literal(tag, value, remaining).map_err(|e| self.fail(e))?;

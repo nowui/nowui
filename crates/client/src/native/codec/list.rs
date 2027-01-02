@@ -8,7 +8,7 @@ pub(super) const INDEX_LIST: u8 = 33;
 const SECTION: u8 = 34;
 
 // 只排序临时键切片，引用与正文仍按原序读写。
-fn insert_key<'a>(keys: &mut Vec<&'a str>, key: &'a str) -> bool {
+pub(super) fn insert_key<'a>(keys: &mut Vec<&'a str>, key: &'a str) -> bool {
     if key.is_empty() {
         return false;
     }
@@ -75,7 +75,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn pair(&mut self, key: &str, text: &str, remaining: &mut usize) -> Result<()> {
+    pub(super) fn pair(&mut self, key: &str, text: &str, remaining: &mut usize) -> Result<()> {
         for value in [key, text] {
             *remaining = remaining
                 .checked_sub(value.len())
@@ -176,7 +176,7 @@ impl<'a> Reader<'a> {
         Ok(bytes)
     }
 
-    fn buffer<T>(&self, count: usize) -> Result<Vec<T>> {
+    pub(super) fn buffer<T>(&self, count: usize) -> Result<Vec<T>> {
         let mut items = Vec::new();
         items
             .try_reserve_exact(count)

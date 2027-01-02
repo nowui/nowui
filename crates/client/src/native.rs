@@ -74,6 +74,12 @@ pub struct Capabilities {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub switch_input: bool,
+    #[serde(
+        default,
+        rename = "choiceInput",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub choice_input: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -98,6 +104,7 @@ pub enum View<'a> {
     Input(Input<Label<'a>>),
     NumberInput(NumberInput<Label<'a>>),
     SwitchInput(SwitchInput<Label<'a>>),
+    ChoiceInput(ChoiceInput<Label<'a>, &'a str>),
     Layout(Layout<Label<'a>>),
     Button {
         label: Label<'a>,
@@ -137,6 +144,7 @@ pub enum Body {
     Input(Input),
     NumberInput(NumberInput),
     SwitchInput(SwitchInput),
+    ChoiceInput(ChoiceInput),
     Layout(Layout),
     Button(Button),
     Parameter {
@@ -227,6 +235,35 @@ pub struct SwitchInput<T = Text> {
     pub label: T,
     pub event: u32,
     pub disabled: Option<Flag>,
+}
+
+/// 单选取一个候选键，多选保留初值原序，空数组表示已知未选。
+/// initial 定位完整初值表达式。每个选项的引用定位原项，身份取原键。
+#[derive(Debug)]
+pub struct ChoiceInput<T = Text, S = String> {
+    pub state: u32,
+    pub initial: u32,
+    pub selected: Vec<S>,
+    pub input: u32,
+    pub kind: ChoiceKind,
+    pub read: u32,
+    pub label: T,
+    pub event: u32,
+    pub disabled: Option<Flag>,
+    pub options: Vec<ChoiceOption<S>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChoiceKind {
+    Radio,
+    Checkbox,
+}
+
+#[derive(Debug)]
+pub struct ChoiceOption<S = String> {
+    pub reference: u32,
+    pub key: S,
+    pub label: S,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
