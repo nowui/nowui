@@ -263,7 +263,13 @@ export interface PageSite {
   readonly route?: {
     readonly span: SourceSpan
     readonly pathSpan: SourceSpan
-    readonly result?: readonly { readonly name: string, readonly span: SourceSpan }[]
+    readonly result?: readonly {
+      readonly name: string
+      readonly span: SourceSpan
+      readonly nameSpan: SourceSpan
+      // 原标识符含转义时保留声明中的拼写。字段匹配仍使用 TS 解析后的 name。
+      readonly rawName?: string
+    }[]
     readonly params: readonly { readonly name: string, readonly span: SourceSpan }[]
   }
   readonly hooks: readonly {
