@@ -5,6 +5,7 @@ import {
   isAssignmentOperator,
   isBinaryExpression,
   isCallExpression,
+  isConstTypeReference,
   isElementAccessExpression,
   isIfStatement,
   isPrefixUnaryExpression,
@@ -80,6 +81,8 @@ const batchSize = 128
 function* names(node: Node, gap?: () => void): Generator<Node> {
   const parent = node.parent
   if (isIdentifier(node) || isPrivateIdentifier(node)) {
+    // 断言中的 const 没有声明。对象属性和成员访问仍按真实符号收集。
+    if (isConstTypeReference(parent) && isAssertionExpression(parent.parent) && parent.parent.type === parent) return
     // 导入和重导出中的 “a as b” 只在别名 b 处记录一次。
     if ((isImportSpecifier(parent) || isExportSpecifier(parent)) && parent.propertyName === node) return
     yield node
