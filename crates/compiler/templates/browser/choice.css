@@ -1,0 +1,14 @@
+label{display:flex;align-items:center;gap:8px;min-block-size:40px;padding-inline:8px;cursor:pointer}
+label>.leaf{min-inline-size:0}
+input{display:grid;flex:none;inline-size:20px;block-size:20px;margin:0;cursor:inherit}
+[aria-disabled=true] label{cursor:not-allowed}
+@media (forced-colors:none){
+  input{appearance:none}
+  input::before,input:checked::after{content:"";grid-area:1/1;box-sizing:border-box}
+  input::before{border:2px solid currentColor;border-radius:4px}
+  input:checked::after{place-self:center}
+  input[type=radio]::before{border-radius:50%}
+  input[type=radio]:checked::after{border:5px solid currentColor;border-radius:50%}
+  input[type=checkbox]:checked::after{width:7px;height:12px;border:solid currentColor;border-width:0 3px 3px 0;transform:translateY(-1px) rotate(45deg)}
+  input:disabled::before{border-style:dashed}
+}

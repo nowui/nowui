@@ -1,4 +1,5 @@
 //! 生成静态页、单状态页或带一个参数的两页导航。路径只取自生成器固定部分与已核单段，不读取工程文件或运行工程脚本。
+mod choice;
 mod form;
 pub mod image;
 mod layout;
@@ -196,10 +197,13 @@ fn render<'a>(
         }
     };
     let state = content.state.as_deref();
-    if let Some(choice) = &content.choice_input {
+    let choice = content.choice_input.as_deref();
+    if let Some(choice) = choice
+        && target != Target::Browser
+    {
         return Err(Error {
             span: &choice.input.tag_span,
-            reason: "当前目标尚不支持独立选择组",
+            reason: "微信目标尚不支持独立选择组",
         });
     }
     let switch = content.switch_input.as_deref();
@@ -299,6 +303,7 @@ fn render<'a>(
     let label = editor
         .map(|(_, input)| (&input.label, &input.label_span))
         .or_else(|| switch.map(|s| (&s.input.label, &s.input.label_span)))
+        .or_else(|| choice.map(|s| (&s.input.label, &s.input.label_span)))
         .or_else(|| number.map(|field| (&field.input.label, &field.input.label_span)))
         .or_else(|| form.map(|(_, form)| (&form.item.label, &form.item.label_span)));
     if let Some((text, span)) = label
@@ -333,6 +338,8 @@ fn render<'a>(
         Control::Button
     } else if switch.is_some() {
         Control::Switch
+    } else if choice.is_some() {
+        Control::Choice
     } else if label.is_some() {
         Control::Input
     } else if content.icon.is_some() {
@@ -404,6 +411,10 @@ export default function Root({children}){return <html><body>{children}</body></h
                 return Ok(Project::new(plan, files));
             }
             files.push(File::new("app/base.css", css));
+            if let Some(choice) = choice {
+                choice::browser(choice, &mut files)?;
+                return Ok(Project::new(plan, files));
+            }
             if let Some(switch) = switch {
                 state::switch(switch, &mut files);
                 return Ok(Project::new(plan, files));
@@ -520,6 +531,7 @@ enum Control {
     Icon,
     Input,
     Switch,
+    Choice,
 }
 
 fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Option<String> {
@@ -605,7 +617,10 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
             "{selector}{{background-color:{bg};color:{ink};--brand:{};}}",
             p.brand
         );
-        if matches!(control, Control::Icon | Control::Input | Control::Switch) {
+        if matches!(
+            control,
+            Control::Icon | Control::Input | Control::Switch | Control::Choice
+        ) {
             let boundary = mode.boundary?;
             let contrasted = |background: &str| {
                 boundary.checks.iter().any(|check| {
@@ -622,7 +637,7 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
             }
             if control == Control::Icon {
                 css.push_str(&format!(".icon{{color:{}}}", boundary.base));
-            } else if control == Control::Switch {
+            } else if matches!(control, Control::Switch | Control::Choice) {
                 let selection = mode.selection?;
                 if !color(selection) || !contrasted(selection) {
                     return None;
@@ -660,7 +675,10 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
             ));
         }
         if target == Target::Browser
-            && matches!(control, Control::Button | Control::Input | Control::Switch)
+            && matches!(
+                control,
+                Control::Button | Control::Input | Control::Switch | Control::Choice
+            )
         {
             // 主题按页面底色核对焦点环，两侧都要留出底色。系统强制配色仍可覆盖。
             let ring = mode.focus.base;
@@ -688,6 +706,9 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
     }
     if control == Control::Switch {
         css.push_str(include_str!("../templates/browser/switch.css"));
+    }
+    if control == Control::Choice {
+        css.push_str(include_str!("../templates/browser/choice.css"));
     }
     if control == Control::Button && matches!(target, Target::Browser) {
         css.push_str("button+[role=alert]{display:block;margin-block-start:6px}");
