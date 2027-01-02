@@ -28,6 +28,11 @@ func hiddenWindows() async throws {
             let editor = try #require(host.editor)
             #expect(throws: TextFailure.self) { try host.mountTexts(manifest: [], page: []) }
             #expect(throws: TextFailure.self) {
+                _ = try host.mountSwitch(manifest: [], page: [], display: 1) { _ in
+                    Issue.record("未获准的开关不应派发动作")
+                }
+            }
+            #expect(throws: TextFailure.self) {
                 _ = try host.mountImage(manifest: [], page: [], current: { nil }, reserve: { _ in
                     Issue.record("未核准图片不得预留解码空间")
                     return nil
