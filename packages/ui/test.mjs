@@ -431,12 +431,14 @@ declare const foreign: ForeignElement
 // @ts-expect-error 经变量传入也须拒绝
 const mixed = <Page>{foreign}</Page>
 `)
-    // 原页面无需 Core。只有选用时间控件时，才由应用提供同一份值类型。
+    // 原页面无需 Core。选用时间或数值控件时由应用提供同一份值类型。
     install("core")
     check(`
 import { useState } from "${sdk}"
 import { DatePicker, TimePicker } from "${sdk}/time"
-import type { DateOnly, TimeOnly } from "@nowui/core"
+import { InputNumber } from "${sdk}/number"
+import { InputNumber as ForeignNumber } from "@nowui/${other}/number"
+import type { DateOnly, TimeOnly, Decimal } from "@nowui/core"
 // @ts-expect-error 根入口不转导时间控件
 import { DatePicker as RootPicker } from "${sdk}"
 declare const day: DateOnly, time: TimeOnly
@@ -451,6 +453,22 @@ const wrongSetter = <TimePicker value={time} onChange={setDate} />
 const formatted = <DatePicker value={day.toString()} onChange={setDate} />
 // @ts-expect-error 受控值与变更回调要成对
 const unbound = <DatePicker value={date} />
+
+const [value, setValue] = useState<Decimal | null>(null)
+const input = <InputNumber accessibilityLabel="数值" value={value} onChange={setValue} />
+const empty = <InputNumber accessibilityLabel="数值" value={null} onChange={next => next?.toString()} disabled readOnly />
+// @ts-expect-error 根入口不转导数值控件
+import { InputNumber as RootNumber } from "${sdk}"
+// @ts-expect-error 独立数值输入需要名称
+const unnamed = <InputNumber value={value} onChange={setValue} />
+// @ts-expect-error 回调必须处理清空
+const narrow = <InputNumber accessibilityLabel="数值" value={value} onChange={(next: Decimal) => setValue(next)} />
+// @ts-expect-error 不能用浮点数代替 Decimal
+const approximate = <InputNumber accessibilityLabel="数值" value={0} onChange={setValue} />
+// @ts-expect-error 数值输入没有无参绑定分支
+const missing = <InputNumber />
+// @ts-expect-error 必须使用本端控件
+const foreign = <ForeignNumber accessibilityLabel="数值" value={value} onChange={setValue} />
 `)
   } finally {
     dir.remove()

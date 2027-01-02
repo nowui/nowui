@@ -3,11 +3,12 @@
   "version": "0.0.1",
   "license": "Apache-2.0",
   "type": "module",
-  "files": ["dist/index.d.ts", "dist/jsx-runtime.d.ts", "dist/time.d.ts", "dist/theme.json", "dist/field-slots.txt"],
+  "files": ["dist/index.d.ts", "dist/jsx-runtime.d.ts", "dist/time.d.ts", "dist/number.d.ts", "dist/theme.json", "dist/field-slots.txt"],
   "exports": {
     ".": { "types": "./dist/index.d.ts" },
     "./jsx-runtime": { "types": "./dist/jsx-runtime.d.ts" },
-    "./time": { "types": "./dist/time.d.ts" }
+    "./time": { "types": "./dist/time.d.ts" },
+    "./number": { "types": "./dist/number.d.ts" }
   },
   "peerDependencies": {
     "@nowui/core": "workspace:0.0.1"
