@@ -31,7 +31,7 @@ fn valid_scalar(column: &Field, nullable_path: bool, value: &Value) -> bool {
             .as_i64()
             .is_some_and(|n| input::integer_range(column).contains(&n)),
         FieldKind::Boolean => value.is_boolean(),
-        // 其余关联标量沿用目标列的字符串编码，包括 UUID、版本和时间。
+        // 其余标量按数据库投影的字符串编码交付，包括 UUID、版本、小数和时间。
         _ => value.is_string(),
     }
 }
@@ -44,14 +44,16 @@ pub(super) fn check_scalars<'a>(
     rows: impl Iterator<Item = &'a Value> + Clone,
 ) -> Result<()> {
     let base = model(plan, source)?;
+    // 装载时已核公开名唯一。行宽相等且逐键命中，才能排除未声明的返回值。
+    if rows.clone().any(|row| {
+        row.as_object()
+            .is_none_or(|fields| fields.len() != projection.len())
+    }) {
+        return Err(Error::Database);
+    }
     for output in projection {
         let table = model(plan, &output.field.model)?;
         let column = field(table, &output.field.field)?;
-        if output.field.via.is_none()
-            && !matches!(column.kind, FieldKind::Integer | FieldKind::Boolean)
-        {
-            continue;
-        }
         let nullable_path = super::read::relation(base, table, output.field.via.as_deref())?
             .is_some_and(|fk| fk.nullable);
         for row in rows.clone() {
@@ -116,6 +118,42 @@ pub fn encode(value: &Value) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn direct_projection_requires_exact_keys_even_for_nullable_text() {
+        let span = json!({"file":"model.ts","start":0,"end":1});
+        let plan: ApiPlan = serde_json::from_value(json!({
+            "buildId":"b","revision":"r","maxRequestBytes":1024,"operations":[],
+            "assembly":{
+                "project":{"id":"p","name":"p","version":"1","manifest":"package.json"},
+                "application":{"id":"a","span":span},"modules":[],"imports":[],"groups":[],
+                "sdkVersion":"1","sdkAbi":"abi"
+            },
+            "models":[{"moduleId":"m","id":"t","name":"T","table":"t","span":span,
+                "fields":[{"id":"f","name":"source","column":"source","kind":"text",
+                    "nullable":true,"maxLength":32,"span":span}]}]
+        }))
+        .unwrap();
+        let projection: Projection = serde_json::from_value(json!({
+            "name":"value","field":{"model":"T","field":"source","span":span},"span":span
+        }))
+        .unwrap();
+        let check = |last: Value| {
+            let rows = [json!({"value":null}), last];
+            check_scalars(&plan, "T", std::slice::from_ref(&projection), rows.iter())
+        };
+        assert_eq!(check(json!({"value":"null"})), Ok(()));
+        for invalid in [
+            json!({}),
+            json!({"source":null}),
+            json!({"value":false}),
+            json!({"value":null,"extra":"x"}),
+            json!(null),
+        ] {
+            assert_eq!(check(invalid), Err(Error::Database));
+        }
+    }
+
     #[test]
     fn limits_all_arrays_and_encoded_utf8_bytes() {
         let mut page = json!({"list":[{"items":vec![0;1023]}]});
