@@ -71,7 +71,7 @@ import { application, page, navigate, useState, Page, Text, Button, type Element
 import { RadioGroup, CheckboxGroup, Dialog } from "${sdk}"
 import { Icon, Image, Input, Switch, Form, FormItem, List, type Resource } from "${sdk}"
 import { type Resource as ForeignResource } from "@nowui/${other}"
-import { PageSection, Row, Column, Expanded, ScrollView, Divider } from "${sdk}"
+import { PageSection, Row, Column, Wrap, Expanded, ScrollView, Divider } from "${sdk}"
 import { Text as ForeignText, type Element as ForeignElement, type Message as ForeignMessage } from "@nowui/${other}"
 
 declare const messages: {
@@ -308,6 +308,7 @@ const plain = <List items={rows} rowKey="id">{row => row.id}</List>
 const layout = <ScrollView>
   <Column>
     <PageSection><Row><Expanded>{content}</Expanded>{blocked}</Row></PageSection>
+    <Wrap>{caption}{blocked}</Wrap>
     <Divider />
   </Column>
 </ScrollView>
@@ -432,6 +433,8 @@ const wrong = <ForeignText>text</ForeignText>
 declare const foreign: ForeignElement
 // @ts-expect-error 经变量传入也须拒绝
 const mixed = <Page>{foreign}</Page>
+// @ts-expect-error 换行布局中的每个元素都须来自本端
+const mixedWrap = <Wrap>{caption}{foreign}</Wrap>
 `)
     // 原页面无需 Core。选用时间或数值控件时由应用提供同一份值类型。
     install("core")
