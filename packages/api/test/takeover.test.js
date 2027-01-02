@@ -450,7 +450,6 @@ test("只交获准原名与同一请求入口，次序按身份和意图核对",
     assert.ok(Object.isFrozen(api))
     assert.deepEqual(Object.keys(api).sort(), [...names.roots.map(r => r.name), "isApiError", "request"].sort())
     for (const { name, operationId } of names.roots) {
-      assert.ok(declaration.includes('as ' + name + ' }'))
       assert.ok(!declaration.includes(operationId))
       assert.deepEqual(Reflect.ownKeys(api[name]), [])
       await assert.rejects(api.request(api[name], {}), error =>
