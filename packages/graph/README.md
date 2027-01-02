@@ -226,6 +226,8 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
 
 在有权读取提供方源码的工具中，将同次编写的 `facts` 和原计划一起装入 `new SourceGraph(facts, new ApiGraph(plan))`。调用 `graph.query({ revision: facts.revision, roots: [{ span }] })`，可从入选操作的声明、执行点、请求工厂或显式页长表达式反查 `apiPage`。具名请求还可从原声明或操作的实际实参查起。共享工厂会列出多个操作，用 `nextOffset` 续查。
 
+命令行使用 `nowui graph --facts facts.json --plan plan.json --query "$query"`。`query` 沿用源码查询的 JSON，`revision` 取编写修订，`span` 可取 `facts.apiPages.pages` 中的 `requestSpan`。仅提供 `--facts` 时查独立源码关系。提供方联查不混入消费候选、生成目录或执行记录。
+
 `page` 保留编译器给出的原位置，`effective` 给出该操作在计划中的有效默认页长和上限。缺少某个选项的位置不能证明沿用了公共默认值。表达式原文由同版编译器和宿主核对，Graph 不重新解析。没有同版依据时仍可独立查询声明和引用。
 
 换稿时调用 `graph.update(previousRevision, facts, new ApiGraph(plan))`。同版更正只传原文件的引用替代事实。具名实参或页长常量的引用失效会撤下对应关联，受影响的位置须从首页重查。

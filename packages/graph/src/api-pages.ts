@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util"
-import type { ApiPageSite, Declaration, SourceFacts, SourceSpan } from "@nowui/compiler"
+import type { ApiPageSite, Declaration, ReferenceCoverage, SourceFacts, SourceSpan } from "@nowui/compiler"
 import type { ApiGraph } from "./api.js"
 import type { Binding } from "./index.js"
 import type { operation } from "./operation.js"
-import { ordered, spanKey } from "./locations.js"
+import { digest, ordered, spanKey } from "./locations.js"
 
 // 仅借用提供方已核构建的根索引。编写图只保留用到的位置和页长。
 export const pagePlans = new WeakMap<ApiGraph, {
@@ -22,9 +22,8 @@ export interface ApiPageBinding {
 }
 
 type Site = {
-  links: { binding: ApiPageBinding; current: () => boolean }[]
-  version: number
-  bindings?: Binding[]
+  links: { binding: ApiPageBinding; current: () => ReferenceCoverage[] | undefined }[]
+  snapshot?: { bindings: Binding[]; stamp: string }
 }
 
 function copy({ file, start, end }: SourceSpan) {
@@ -32,7 +31,7 @@ function copy({ file, start, end }: SourceSpan) {
 }
 
 export function apiPageSites(facts: SourceFacts, api: ApiGraph | undefined,
-  available: (file: string) => boolean, declaration: (span: SourceSpan) => Declaration | null | undefined,
+  available: (file: string) => ReferenceCoverage | undefined, declaration: (span: SourceSpan) => Declaration | null | undefined,
   reference: (span: SourceSpan) => Declaration | null | undefined) {
   const source = facts.apiPages
   const plan = api && pagePlans.get(api)
@@ -98,14 +97,19 @@ export function apiPageSites(facts: SourceFacts, api: ApiGraph | undefined,
     }
     const files = new Set(positions.map(span => span.file))
     function current() {
-      if (group?.conflict) return false
-      for (const file of files) if (!available(file)) return false
-      for (const [span, target] of targets) if (reference(span) !== target) return false
-      return true
+      if (group?.conflict) return
+      for (const [span, target] of targets) if (reference(span) !== target) return
+      const reports = []
+      for (const file of files) {
+        const report = available(file)
+        if (!report) return
+        reports.push(report)
+      }
+      return reports
     }
     const link = { binding, current }
     for (const key of new Set(positions.map(spanKey))) {
-      const site = sites.get(key) ?? { links: [], version: 0 }
+      const site: Site = sites.get(key) ?? { links: [] }
       site.links.push(link)
       sites.set(key, site)
       for (const file of files) {
@@ -119,17 +123,20 @@ export function apiPageSites(facts: SourceFacts, api: ApiGraph | undefined,
     // 共享工厂的多个根只在首次读取和相关文件更正后重连，续页不重算全部根。
     at(key: string, base: Binding[]) {
       const site = sites.get(key)
-      if (site && !site.bindings) {
-        for (const link of site.links) if (link.current()) base.push(link.binding)
-        site.bindings = base
+      if (site && !site.snapshot) {
+        const coverage = new Set<ReferenceCoverage>()
+        for (const link of site.links) {
+          const reports = link.current()
+          if (!reports) continue
+          base.push(link.binding)
+          for (const report of reports) coverage.add(report)
+        }
+        site.snapshot = { bindings: base, stamp: digest([base, ...coverage]) }
       }
-      return site
+      return site?.snapshot
     },
     replace(file: string) {
-      for (const site of affected.get(file) ?? []) {
-        delete site.bindings
-        site.version++
-      }
+      for (const site of affected.get(file) ?? []) delete site.snapshot
     },
   }
 }
