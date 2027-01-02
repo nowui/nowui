@@ -10,6 +10,14 @@
 
 `Page`、`PageSection`、`Row` 和 `Column` 接受本端元素或元素序列。`ScrollView` 和 `Expanded` 各接一个元素。`Divider` 不接子项。`key` 只标识 JSX 实例。滚动方向和剩余空间须在实际布局时核对。
 
+### 等待页面结果
+
+普通 `navigate` 返回 `void`。需要返回选择时，在目标页的 `route` 内声明非空的 `result: { memberId: "string" }`。结果页不能作为启动页或登录页。目标页在自己的确认动作中调用本端 `finishRoute({ memberId })`，字段必须与该页的声明一致。
+
+来源动作必须等待 `const answer = await navigate(ChooseMemberPage.route, { organizationId })`，外层处理器也要等待或返回这次异步动作。只有 `answer.outcome === "confirmed"` 时可读 `answer.value.memberId`。普通退栈为 `cancelled`，打开失败为 `failed`。取消返回预览时继续等待。结果只交给本次发起且实际恢复的原来源一次。
+
+本阶段支持双端编写与来源检查。结果页尚未开放成品生成和平台交互。
+
 ## 布局与状态
 
 两端与编译器从同一份[表单插槽](field-slots.txt)取得阅读顺序。[Rust 布局计算](../../crates/client/src/layout.rs)按父容器给出的逻辑宽度、最小可读宽度、列间距和上限选择等宽列。单列仍放不下时，宿主需要按允许的模式重新测量。方向在放置时处理，缩放后统一量化绝对边界。

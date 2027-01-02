@@ -2,7 +2,10 @@
 declare class LocalElement { private readonly element: void }
 declare class Application { private readonly application: void }
 declare class PageDefinition { private readonly page: void }
-declare class Route<P> { private readonly params: (input: P) => P }
+declare class Route<P, R = void> {
+  private readonly params: (input: P) => P
+  private readonly result: (value: R) => R
+}
 
 export type Element = LocalElement
 type Lifecycle = () => void | Promise<void>
@@ -25,6 +28,7 @@ export declare function useState<T>(
 
 type Fields = Readonly<Record<string, "string">>
 type NamedFields<F extends Fields> = keyof F extends never ? never : string extends keyof F ? never : F
+type ResultFields<F extends Fields> = keyof F extends string ? "" extends keyof F ? never : NamedFields<F> : never
 type Params<F extends Fields> = { readonly [K in keyof F]: string }
 
 export declare function application(options: {
@@ -35,18 +39,40 @@ export declare function application(options: {
 }): Application
 
 export declare function page<const F extends Fields>(options: {
-  route: { path: `/${string}`, params: F & NamedFields<F> }
+  route: { path: `/${string}`, params: F & NamedFields<F>, result?: never }
   setup: Setup<Params<F>>
 }): PageDefinition & { readonly route: Route<Params<F>> }
 
 export declare function page(options: {
-  route: { path: `/${string}`, params?: never }
+  route: { path: `/${string}`, params?: never, result?: never }
   setup: Setup<object>
 }): PageDefinition & { readonly route: Route<void> }
 
+export declare function page<const F extends Fields, const R extends Fields>(options: {
+  route: { path: `/${string}`, params: F & NamedFields<F>, result: R & ResultFields<R> }
+  setup: Setup<Params<F>>
+}): PageDefinition & { readonly route: Route<Params<F>, Params<R>> }
+
+export declare function page<const R extends Fields>(options: {
+  route: { path: `/${string}`, params?: never, result: R & ResultFields<R> }
+  setup: Setup<object>
+}): PageDefinition & { readonly route: Route<void, Params<R>> }
+
 export declare function page(options: { route?: never, setup: Setup<object> }): PageDefinition
 
-export declare function navigate<P>(route: Route<P>, ...args: [P] extends [void] ? [] : [NoInfer<P>]): void
+type RouteOutcome<R> =
+  | { readonly outcome: "confirmed", readonly value: R }
+  | { readonly outcome: "cancelled" }
+  | { readonly outcome: "failed" }
+
+export declare function navigate<P, R = void>(
+  route: Route<P, R>, ...args: [P] extends [void] ? [] : [NoInfer<P>]
+): [R] extends [void] ? void : Promise<RouteOutcome<R>>
+
+type ResultValues<K extends string> = [K] extends [never] ? never : "" extends K ? never : Readonly<Record<string, string>>
+
+/** 仅从声明了结果的当前目标完成。归属和结果字段由编译器按该页核对。 */
+export declare function finishRoute<const K extends string>(value: Readonly<Record<K, string>> & ResultValues<K>): void
 
 /** 布局子项仅接受本端元素。 */
 export declare function Page(props: { children: Element | readonly Element[] }): Element
