@@ -115,6 +115,7 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
     if (body.numberInput !== undefined) {
       check(web ? basis.target === "browser" && page === plan.document : basis.target === "android" && page === plan.root)
     }
+    if (body.switchInput !== undefined) check(web && basis.target === "browser" && page === plan.document)
     if (body.state !== undefined && record(body.state).form !== undefined) {
       check(web && basis.target === "browser" && page === plan.document)
       only(body, ["span", "tagSpan", "importSpan", "texts", "state"])
@@ -208,9 +209,9 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
   const artifact = { plan, origin, bindings, prepare, checkSpan, target, component }
   const root = record(web ? plan.document : plan.root)
   const body = record(web ? root.body : root.content)
-  if (body.numberInput !== undefined) {
+  if (body.numberInput !== undefined || body.switchInput !== undefined) {
     check(plan.destination === undefined && plan.pushTarget === undefined)
-    only(body, ["span", "tagSpan", "importSpan", "texts", "numberInput"])
+    only(body, ["span", "tagSpan", "importSpan", "texts", body.switchInput === undefined ? "numberInput" : "switchInput"])
   }
   if (body.table !== undefined || body.tree !== undefined) {
     check(web && plan.destination === undefined && plan.pushTarget === undefined)
