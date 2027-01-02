@@ -127,3 +127,67 @@ test("报告可同步触发原回调，核验必须先绑定当时的写入", as
   await slot.uncertain(original, assert.fail)
   assert.equal(observed, original)
 })
+
+test("换挂载时正文和清空分别核销，同步释放可重入，不报告或代确认", async () => {
+  const value = ticket(), clear = ticket(), page = {}, checked = [], events = []
+  const proof = Promise.withResolvers()
+  const slot = withDrain(() => ({ show: () => events.push("show"), dispose() {} }), {
+    report: kind => events.push(kind),
+    drained(owner, t) {
+      checked.push([owner, t])
+      return t === value ? t : proof.promise
+    }
+  })("build", page)
+  const release = t => events.push(t)
+  let pending
+  slot.handoff(value, t => {
+    release(t)
+    pending = slot.handoff(clear, release)
+  })
+  assert.equal(events[0], value)
+  await slot.handoff(value, release)
+  await slot.handoff(clear, release)
+  assert.equal(events.length, 1)
+  proof.resolve(clear)
+  await pending
+  assert.equal(checked.length, 2)
+  assert(checked.every(([owner]) => owner === page))
+  assert.equal(checked[0][1], value)
+  assert.equal(checked[1][1], clear)
+  assert.equal(events.length, 2)
+  assert.equal(events[1], clear)
+})
+
+test("静默询证与抛错共用原票和待核写入，迟到、错票和卸载均不释放", async () => {
+  const value = ticket(), clear = ticket(), wrong = ticket(), last = ticket()
+  const old = Promise.withResolvers(), late = Promise.withResolvers()
+  const reports = [], released = [], checked = []
+  const mount = withDrain(() => ({ dispose() {} }), {
+    report: kind => reports.push(kind),
+    drained(_, t) {
+      checked.push(t)
+      if (t === value) return old.promise
+      if (t === clear) return t
+      if (t === last) return late.promise
+      return ticket()
+    }
+  })
+  const slot = mount("build", {}), release = t => released.push(t)
+  const pending = slot.handoff(value, release)
+  await slot.uncertain(clear, release)
+  old.resolve(value)
+  await pending
+  await slot.handoff(clear, release)
+  await slot.handoff({}, release)
+  await slot.handoff(Object.freeze({ value: 1 }), release)
+  await slot.handoff(wrong, release)
+  const gone = slot.handoff(last, release)
+  slot.dispose()
+  await mount("build", {}).handoff(last, release)
+  late.resolve(last)
+  await gone
+  assert.equal(checked.length, 4)
+  assert.deepEqual(reports, ["setData"])
+  assert.equal(released.length, 1)
+  assert.equal(released[0], clear)
+})

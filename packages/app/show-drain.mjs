@@ -12,7 +12,7 @@ export function withDrain(attach, host) {
     if (!slot) return
     let disposed = false, pending
 
-    async function uncertain(ticket, release) {
+    async function check(ticket, release, failed) {
       try {
         if (disposed || !ticket || typeof ticket !== "object" || !Object.isFrozen(ticket) ||
             Reflect.ownKeys(ticket).length || seen.has(ticket) || typeof release !== "function") return
@@ -23,9 +23,11 @@ export function withDrain(attach, host) {
         try {
           proof = drained.call(host, owner, ticket)
         } finally {
-          try {
-            report.call(host, "setData", new Error("展示写入未确认"))
-          } catch { /* 报告失败不改变原写状态 */ }
+          if (failed) {
+            try {
+              report.call(host, "setData", new Error("展示写入未确认"))
+            } catch { /* 报告失败不改变原写状态 */ }
+          }
         }
         if (proof !== ticket) proof = await proof
         // 原回调可能已释放旧写并同步发出下一笔。生成端再按 writing 核同原票。
@@ -39,7 +41,9 @@ export function withDrain(attach, host) {
     }
 
     return Object.freeze({
-      ...slot, uncertain,
+      ...slot,
+      uncertain: (ticket, release) => check(ticket, release, true),
+      handoff: (ticket, release) => check(ticket, release, false),
       dispose() {
         if (disposed) return
         disposed = true
