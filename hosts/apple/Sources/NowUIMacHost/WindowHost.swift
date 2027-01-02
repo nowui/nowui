@@ -37,6 +37,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var lifetime: ControlLifetime?
     private let installation: @MainActor () -> TextInstallation?
     private var mounting = false
+    private var switchMount: UInt64 = 0
     private let imageReaders = NSHashTable<ImageReader>.weakObjects()
     private var drawingImage: ImageReader?
     private var state: StatePage?
@@ -133,6 +134,27 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         return { [weak root] in root?.stop() }
     }
 
+    /// 仅供原展示期的受信宿主。回填不派发用户操作，换绑或撤权时立即停用本次挂载。
+    public func mountSwitch(manifest: [UInt8], page: [UInt8], display: UInt64,
+                            report: @escaping @MainActor (Error) -> Void) throws
+        -> (publish: @MainActor (Bool) throws -> Void, stop: @MainActor () -> Void) {
+        let root: SwitchRoot = try mountStatic { approved, _, lifetime in
+            guard display != 0, switchMount < .max, let window = controller.window else {
+                throw TextFailure.unavailable
+            }
+            switchMount += 1
+            return try SwitchRoot(manifest, page, approved, lifetime, display: display, mount: switchMount,
+                                  report: report) { [weak self, weak window] in
+                guard let self, let window, !closed, installation() == approved else { return false }
+                return !closed && controller.window === window
+            }
+        }
+        return ({ [weak root] checked in
+            guard let root else { throw TextFailure.unavailable }
+            try root.publish(checked)
+        }, { [weak root] in root?.stop() })
+    }
+
     /// 只读列表。宿主在资格失效时同步调用返回的停止动作，只撤下这次挂载。
     public func mountList(manifest: [UInt8], page: [UInt8]) throws -> @MainActor () -> Void {
         let root = try mountStatic { approved, _, lifetime in
@@ -193,6 +215,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         func withdraw() -> TextFailure {
             (root as? ListRoot)?.stop()
             (root as? ImageRoot)?.stop()
+            (root as? SwitchRoot)?.stop()
             if !closed, window.contentView === root {
                 // 安装资格已经不明，不能重新展示此前安装的页面。
                 window.contentView = original === editor ? original : nil
@@ -207,6 +230,10 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard ready() else { throw withdraw() }
         root.isHidden = false
         guard ready(), !root.isHidden else { throw withdraw() }
+        if let control = root as? SwitchRoot {
+            do { try control.start() }
+            catch { _ = withdraw(); throw error }
+        }
         editor?.delegate = nil
         editor = nil
         return root
@@ -380,6 +407,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard !closed, let window = controller.window, notification.object as? NSWindow === window else { return }
         closed = true
         input?.stop()
+        (window.contentView as? SwitchRoot)?.stop()
         for reader in imageReaders.allObjects { reader.cancel() }
         cancelDecision()
         endState()

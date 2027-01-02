@@ -1,5 +1,6 @@
 #if os(macOS)
 import CNowUI
+import Darwin
 
 /// 本窗两个端点均在主线程串行使用。交接的字节没有页面准入能力。
 @MainActor
@@ -60,12 +61,21 @@ final class Channel {
 
     /// 同步动作独占本次收发。已有消息仍交给原处理者，不从队首试取。
     func click(source: UInt64, mount: UInt64, micros: Int64) throws -> (NowuiMessage, UInt64) {
+        let input = try action(source: source, mount: mount, micros: micros, bytes: [])
+        return (input.message, input.sequence)
+    }
+
+    private func action(source: UInt64, mount: UInt64, micros: Int64, bytes: [UInt8]) throws
+        -> (message: NowuiMessage, bytes: [UInt8], sequence: UInt64) {
         guard outstanding.isEmpty else { throw Failure(status: UInt32(NOWUI_LIMIT)) }
-        let sequence = try post(source: source, mount: mount, micros: micros, bytes: [])
+        let sequence = try post(source: source, mount: mount, micros: micros, bytes: bytes)
         let input = try take()
         try reclaim()
-        guard sequence == input.sequence else { throw Failure(status: UInt32(NOWUI_STALE)) }
-        return (input.message, sequence)
+        guard sequence == input.sequence, input.message.source == source, input.message.mount == mount,
+              input.message.motion == 0, input.bytes == bytes, returned.count == 1,
+              returned[0].sequence == sequence, returned[0].end == NOWUI_USED
+        else { throw Failure(status: UInt32(NOWUI_STALE)) }
+        return input
     }
 
     /// 使用本次实际取件的序号。发送后可能仍有前序动作排队。
@@ -124,6 +134,40 @@ final class Channel {
         } else {
             failure = Failure(status: status)
         }
+    }
+}
+
+extension Channel {
+    private static let switchSize = UInt32(MemoryLayout<NowuiSwitchFrame>.stride)
+
+    func openSwitch(_ manifest: [UInt8], _ page: [UInt8], frame: inout NowuiSwitchFrame) throws -> OpaquePointer {
+        guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
+        else { throw TextFailure.unavailable }
+        var handle: OpaquePointer?
+        try Self.check(nowui_switch_open(producer, &frame, Self.switchSize, manifest, m, page, p, &handle))
+        guard let handle else { throw TextFailure.unavailable }
+        return handle
+    }
+
+    func proposeSwitch(_ handle: OpaquePointer, frame: inout NowuiSwitchFrame,
+                       checked: Bool, user: Bool) throws {
+        guard !stopped else { throw TextFailure.unavailable }
+        if user {
+            let micros = Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000)
+            var input = try action(source: UInt64(frame.event), mount: frame.mount,
+                                   micros: micros, bytes: [checked ? 1 : 0])
+            try Self.check(nowui_switch_propose(producer, handle, &frame, Self.switchSize,
+                                                UInt32(input.bytes[0]), &input.message, input.sequence))
+        } else {
+            try Self.check(nowui_switch_propose(producer, handle, &frame, Self.switchSize,
+                                                checked ? 1 : 0, nil, 0))
+        }
+    }
+
+    func confirmSwitch(_ handle: OpaquePointer, frame: NowuiSwitchFrame) throws {
+        guard !stopped else { throw TextFailure.unavailable }
+        var issued = frame
+        try Self.check(nowui_switch_finish(producer, handle, &issued, Self.switchSize, 1))
     }
 }
 #endif
