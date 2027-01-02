@@ -750,7 +750,48 @@ test("图标固有宽高相等时，来源和计划一起交换位置仍须与�
   assert.throws(() => clientInput(graph, basis, files))
 })
 
-test("普通页面的清单不能额外声明图标能力", () => {
+test("Stack 按整组核装饰图和正文，同文的尺寸原位不能代替正文", () => {
+  const { facts, files, basis, plan, encode, hash } = imageFixture()
+  const { body } = plan.document
+  const { image, importSpan } = body
+  const at = (start, end) => ({ file: body.span.file, start, end })
+  image.span.end = 301
+  const text = { span: at(302, 316), tagSpan: at(303, 307), importSpan, value: "1", valueSpan: at(308, 309) }
+  const stack = { span: at(176, 324), tagSpan: at(177, 182), importSpan, image, text }
+  delete body.image
+  body.stack = stack
+  const [page] = facts.client.components
+  const child = ({ span }) => ({ kind: "element", span })
+  page.children = [child(stack)]
+  const tag = (name, { span, tagSpan }, children) => ({ name, span, tagSpan, origin: page.origin, attributes: [], children })
+  facts.client.components.splice(1, 0, tag("Stack", stack, [child(image), child(text)]))
+  facts.client.components.push(tag("Text", text, [{ kind: "text", span: text.valueSpan }]))
+  const graph = new SourceGraph(facts)
+  const input = JSON.parse(files.input)
+  input.page.root = body
+  const seal = () => {
+    files.input = encode(input)
+    plan.origin.revision = hash(files.input)
+    plan.buildId = ""
+    basis.buildId = plan.buildId = hash(encode(plan))
+    files.plan = encode(plan)
+  }
+  seal()
+  assert.throws(() => clientInput(graph, basis, files))
+  input.imageSource.binding = hash(encode([input.application.id, input.sdk.abi, input.sources, stack]))
+  seal()
+  assert.deepEqual(clientInput(graph, basis, files).body.stack, stack)
+  let requested = false
+  assert.throws(() => clientInput(graph, basis, { ...files, originals() { requested = true } }))
+  assert.equal(requested, false)
+  const sourceMap = encode({})
+  assert.throws(() => clientArtifact(graph, { ...basis, sourceMapSha256: hash(sourceMap) }, true, { ...files, sourceMap }))
+  text.valueSpan = image.width.valueSpan
+  seal()
+  assert.throws(() => clientPlan(graph, basis, true, files.plan))
+})
+
+test("普通页面的清单不能额外声明图标或叠放能力", () => {
   const facts = clientFacts(), graph = new SourceGraph(facts)
   const { application, entry, sdk, theme, pages: [page] } = facts.client
   const encode = x => Buffer.from(JSON.stringify(x))
@@ -773,6 +814,7 @@ test("普通页面的清单不能额外声明图标能力", () => {
     navigate: false, parameter: false }
   assert.equal(locate(required).kind, "page")
   assert.throws(() => locate({ ...required, icon: true }))
+  assert.throws(() => locate({ ...required, stack: true }))
 })
 
 test("原生图标按单色用途逐个核引用，普通批准、相同摘要和重新授权均不能补证", () => {

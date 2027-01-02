@@ -241,7 +241,8 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     } else if (manifest.required !== undefined) {
       const required = record(manifest.required)
       check(required.state === undefined && required.input === undefined && required.list === undefined && required.indexList === undefined &&
-        required.image === undefined && required.icon === undefined && required.numberInput === undefined && required.wrap === undefined)
+        required.image === undefined && required.icon === undefined && required.numberInput === undefined &&
+        required.wrap === undefined && required.stack === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
     const refs = list(entry.references)
