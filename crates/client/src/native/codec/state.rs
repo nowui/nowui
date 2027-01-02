@@ -1,4 +1,4 @@
-//! 状态与初值之后，按钮页先读正文，输入页先声明输入框。两种更新不可混用。
+//! 按钮与文本输入都用字符串初值。独立数值输入的 null 初值没有字符串下标。
 use super::*;
 
 pub(super) const STATE: u8 = 14;
@@ -10,6 +10,8 @@ const VALUE: u8 = 19;
 const INPUT: u8 = 30;
 const INPUT_PARAMETER: u8 = 31;
 const INPUT_ARGUMENT: u8 = 32;
+const NULL_INITIAL: u8 = 35;
+const NUMBER_INPUT: u8 = 36;
 
 fn charge_literal(tag: u8, value: &str, remaining: &mut usize) -> std::result::Result<(), E> {
     charge(remaining, value)?;
@@ -49,6 +51,16 @@ impl<'a> Writer<'a> {
         self.op(STATE_READ, s.echo)
     }
 
+    pub(super) fn number_input(&mut self, s: &'a NumberInput) -> Result<()> {
+        let mut remaining = MAX.text_bytes;
+        self.op(STATE, s.state)?;
+        self.op(NULL_INITIAL, s.initial)?;
+        self.op(NUMBER_INPUT, s.input)?;
+        self.op(STATE_READ, s.read)?;
+        self.literal(LABEL, &s.label, &mut remaining)?;
+        self.op(EVENT, s.event)
+    }
+
     fn literal(&mut self, tag: u8, text: &'a Text, remaining: &mut usize) -> Result<()> {
         self.op(tag, text.reference)?;
         charge_literal(tag, &text.value, remaining).map_err(|e| self.fail(e))?;
@@ -62,6 +74,22 @@ impl<'a> Reader<'a> {
         let mut remaining = host.limits.text_bytes.min(MAX.text_bytes);
         self.require(&mut required.state, cap.state)?;
         let state = self.reference;
+        if self.input.first() == Some(&NULL_INITIAL) {
+            let initial = self.expect(NULL_INITIAL)?;
+            let input = self.expect(NUMBER_INPUT)?;
+            self.require(
+                &mut required.number_input,
+                host.target == Target::Android && cap.number_input,
+            )?;
+            return Ok(View::NumberInput(NumberInput {
+                state,
+                initial,
+                input,
+                read: self.expect(STATE_READ)?,
+                label: self.literal(LABEL, &mut remaining)?,
+                event: self.expect(EVENT)?,
+            }));
+        }
         let initial = self.literal(INITIAL, &mut remaining)?;
         if self.input.first() == Some(&INPUT) {
             if !initial.value.is_empty() {

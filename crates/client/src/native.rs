@@ -58,6 +58,12 @@ pub struct Capabilities {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub index_list: bool,
+    #[serde(
+        default,
+        rename = "numberInput",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub number_input: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -75,6 +81,7 @@ pub enum View<'a> {
     Icon(Box<Icon<&'a str>>),
     State(State<Label<'a>>),
     Input(Input<Label<'a>>),
+    NumberInput(NumberInput<Label<'a>>),
     Layout(Layout<Label<'a>>),
     Button {
         label: Label<'a>,
@@ -106,6 +113,7 @@ pub enum Body {
     Icon(Box<Icon>),
     State(State),
     Input(Input),
+    NumberInput(NumberInput),
     Layout(Layout),
     Button(Button),
     Parameter {
@@ -172,6 +180,17 @@ pub struct Input<T = Text> {
     pub update: u32,
     pub argument: u32,
     pub echo: u32,
+}
+
+/// 独立数值输入。initial 只引用 null，event 直接引用本次状态的 setter。
+#[derive(Debug)]
+pub struct NumberInput<T = Text> {
+    pub state: u32,
+    pub initial: u32,
+    pub input: u32,
+    pub read: u32,
+    pub label: T,
+    pub event: u32,
 }
 
 /// 编译时持有正文，打开时借用局部字符串表。两处共用同一种树结构。
