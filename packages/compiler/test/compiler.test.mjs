@@ -705,6 +705,12 @@ test("提交按钮只绑定当前草稿，普通按钮与旧声明中的多余�
   assert.equal(second.submitter.typeSpan.start, source.indexOf('"submit"'))
   assert.equal(second.submitter.buttonSpan.start, source.indexOf(button))
   assert.equal(second.submitter.columnSpan.start, source.lastIndexOf("<Column>"))
+  await inspect(source.replace(button, button.replace("{title}", "　 OK")))
+  for (const blank of ["　 ", "\ufeff"]) {
+    const text = source.replace(button, button.replace("{title}", blank))
+    await assert.rejects(inspect(text), ({ diagnostic: { span } }) =>
+      span.start === text.indexOf(blank) && span.end === span.start + blank.length)
+  }
   await assert.rejects(inspect(source, types.replace(', type?: "submit"', "")), /本端按钮声明/)
   await assert.rejects(inspect(source + "\nconst orphan = " + button), /当前表单草稿/)
   await assert.rejects(inspect(source.replace(button, button + button)), ({ diagnostic }) =>

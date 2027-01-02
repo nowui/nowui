@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import { IndexKind, isUnionType, TypeFlags, SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
-import { check, fail, location, paths } from "./api/source.js"
+import { ApiError, check, fail, location, paths } from "./api/source.js"
 import type { ComponentProperty, ComponentSite, ComponentSpread, SourceSpan } from "./facts.js"
 import { unwrap, wrapped } from "./literals.js"
 
@@ -47,7 +47,9 @@ export function hasLabel(text: string) {
 export function checkLiteralLabel(value: ts.Node, message = "辅助名称须为有效的非空白文字") {
   while (wrapped(value)) value = value.expression
   if (ts.isStringLiteralLikeNode(value) || ts.isJsxText(value)) {
-    check(value.text.isWellFormed() && hasLabel(value.text), value, message)
+    if (!value.text.isWellFormed() || !hasLabel(value.text)) {
+      throw new ApiError(ts.isJsxText(value) ? childSite(value).span : location(value), message)
+    }
     return value
   }
 }
