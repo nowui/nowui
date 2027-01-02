@@ -166,6 +166,18 @@ pub enum Source<'a> {
         property: &'a Property,
         spread: Option<&'a Attribute>,
     },
+    RouteCaption(&'a Button),
+    RouteEvent(&'a Button),
+    Await(&'a RouteAction),
+    Confirmed(&'a RouteAction),
+    ResultRead(&'a RouteAction),
+    RouteUpdate(&'a MemberUpdate),
+    ResultField(&'a RouteResult),
+    FinishButton(&'a FinishButton),
+    FinishRead(&'a RouteLabel),
+    FinishEvent(&'a FinishButton),
+    FinishRoute(&'a FinishCall),
+    ArgumentValue(&'a Argument),
     Navigation(&'a Navigation),
     Argument(&'a Argument),
     Read(&'a TextReference),
@@ -207,6 +219,8 @@ impl<'a> Source<'a> {
             Self::ChoiceOption(_) => "choiceOption",
             Self::SwitchDisabled(_) | Self::ChoiceDisabled(_) => "disabled",
             Self::Event(_)
+            | Self::RouteEvent(_)
+            | Self::FinishEvent(_)
             | Self::DialogEvent(_)
             | Self::InputEvent(_)
             | Self::FormEvent(_)
@@ -214,10 +228,12 @@ impl<'a> Source<'a> {
             | Self::NumberEvent(_)
             | Self::SwitchEvent(_)
             | Self::ChoiceEvent(_) => "event",
-            Self::Update(_) | Self::FlagUpdate(_) | Self::InputUpdate(_) | Self::FormUpdate(_) => {
-                "update"
-            }
-            Self::Value(_) | Self::FlagValue(_) => "value",
+            Self::Update(_)
+            | Self::RouteUpdate(_)
+            | Self::FlagUpdate(_)
+            | Self::InputUpdate(_)
+            | Self::FormUpdate(_) => "update",
+            Self::Value(_) | Self::ArgumentValue(_) | Self::FlagValue(_) => "value",
             Self::Dialog(_) => "dialog",
             Self::DialogTitle(_) => "title",
             Self::Confirm(_) => "confirm",
@@ -252,10 +268,13 @@ impl<'a> Source<'a> {
             Self::Column(_) | Self::FormColumn(_) => "column",
             Self::Wrap(_) => "wrap",
             Self::Expanded(_) => "expanded",
-            Self::Text(_) | Self::Caption(_) | Self::DialogCaption(_) | Self::SubmitText(_) => {
-                "text"
-            }
+            Self::Text(_)
+            | Self::Caption(_)
+            | Self::RouteCaption(_)
+            | Self::DialogCaption(_)
+            | Self::SubmitText(_) => "text",
             Self::Button(_)
+            | Self::FinishButton(_)
             | Self::StateButton(_)
             | Self::DialogButton(_)
             | Self::SubmitButton(_) => "button",
@@ -264,9 +283,15 @@ impl<'a> Source<'a> {
                 "loading" => "loading",
                 _ => unreachable!("已核按钮设置"),
             },
+            Self::Await(_) => "await",
+            Self::Confirmed(_) => "confirmed",
+            Self::ResultRead(_) => "resultRead",
+            Self::ResultField(_) => "resultField",
+            Self::FinishRoute(_) => "finishRoute",
             Self::Navigation(_) => "navigation",
             Self::Argument(_) | Self::InputArgument(_) | Self::FormArgument(_) => "argument",
             Self::Read(_)
+            | Self::FinishRead(_)
             | Self::StateRead(_)
             | Self::DialogRead(_)
             | Self::InputRead(_)
@@ -308,7 +333,7 @@ impl<'a> Source<'a> {
             Self::FieldInitial(f) => &f.value_span,
             Self::FormEvent(f) => &f.submit_span,
             Self::FormParameter(f) => &f.parameter_span,
-            Self::FormUpdate(u) => &u.setter_span,
+            Self::FormUpdate(u) | Self::RouteUpdate(u) => &u.setter_span,
             Self::FormReceiver(u) => &u.receiver_span,
             Self::FormArgument(u) => &u.member_span,
             Self::WhenTrue(b) | Self::WhenFalse(b) => &b.value_span,
@@ -370,6 +395,17 @@ impl<'a> Source<'a> {
             Self::Text(t) => &t.value_span,
             Self::Button(b) => &b.tag_span,
             Self::Setting { property, .. } => &property.name_span,
+            Self::RouteCaption(b) => &b.value_span,
+            Self::RouteEvent(b) => &b.handler_span,
+            Self::Await(a) => &a.await_span,
+            Self::Confirmed(a) => &a.guard_span,
+            Self::ResultRead(a) => &a.field_span,
+            Self::ResultField(r) => &r.name_span,
+            Self::FinishButton(b) => &b.tag_span,
+            Self::FinishRead(r) => &r.expression_span,
+            Self::FinishEvent(b) => &b.handler_span,
+            Self::FinishRoute(c) => &c.span,
+            Self::ArgumentValue(a) => &a.value_span,
             Self::Navigation(n) => &n.span,
             Self::Argument(a) => &a.span,
             Self::Read(r) => &r.expression_span,
@@ -464,15 +500,20 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         };
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
-        if content
-            .state
-            .as_ref()
-            .is_some_and(|s| s.route_action.is_some())
-            || content.finish.is_some()
-            || (content.picker_input.is_some() && target != Target::MacOs)
-            || (content.dialog.is_some() && target != Target::MacOs)
+        let unsupported = || Failure {
+            page,
+            reference: None,
+            reason: Reason::Capability,
+        };
+        let mac_only = content.finish.is_some()
+            || content.picker_input.is_some()
+            || content.dialog.is_some()
+            || content
+                .state
+                .as_ref()
+                .is_some_and(|s| s.route_action.is_some() || s.form.is_some());
+        if (mac_only && target != Target::MacOs)
             || content.show_list.is_some()
-            || (target != Target::MacOs && content.state.as_ref().is_some_and(|s| s.form.is_some()))
             || (content.number_input.is_some() && target != Target::Android)
             || (content.index_list.is_some() && target != Target::Ios)
             || content.show.is_some()
@@ -480,11 +521,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
             || content.image.is_some()
             || content.icon.is_some()
         {
-            return Err(Failure {
-                page,
-                reference: None,
-                reason: Reason::Capability,
-            });
+            return Err(unsupported());
         }
         let body = if let Some(list) = &content.list {
             codec::Body::List(lower_list(list, &mut assign))
@@ -564,11 +601,10 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         } else if let Some(dialog) = &content.dialog {
             codec::Body::Dialog(lower_dialog(dialog, &mut assign))
         } else if let Some(state) = &content.state {
-            lower_state(state, &mut assign).ok_or(Failure {
-                page,
-                reference: None,
-                reason: Reason::Capability,
-            })?
+            let result = second.and_then(|(_, page, _)| page.result.as_deref());
+            lower_state(state, result, &mut assign).ok_or_else(unsupported)?
+        } else if let Some(finish) = &content.finish {
+            lower_finish(site, finish, &mut assign).ok_or_else(unsupported)?
         } else if let Some(layout) = &content.layout {
             codec::Body::Layout(lower_layout(layout, &mut assign))
         } else if let Some(button) = &content.button {
@@ -775,6 +811,13 @@ fn lower_layout<'a>(
     }
 }
 
+fn text(reference: u32, value: &str) -> codec::Text {
+    codec::Text {
+        reference,
+        value: value.to_owned(),
+    }
+}
+
 // 两个状态按用途，两个决定按确认、取消分配引用，声明和属性的先后不改变角色。
 fn lower_dialog<'a>(
     dialog: &'a Dialog,
@@ -786,10 +829,6 @@ fn lower_dialog<'a>(
     let no = &panel.cancel;
     let update = yes.update.as_ref().expect("已核确认先更新结果");
     let flag = |reference, value| codec::Flag { reference, value };
-    let text = |reference, value: &str| codec::Text {
-        reference,
-        value: value.to_owned(),
-    };
     codec::Dialog {
         open: assign(Source::DialogOpen(&dialog.open)),
         open_initial: flag(
@@ -827,13 +866,42 @@ fn lower_dialog<'a>(
 
 fn lower_state<'a>(
     state: &'a StringState,
+    result: Option<&RouteResult>,
     assign: &mut impl FnMut(Source<'a>) -> u32,
 ) -> Option<codec::Body> {
     let reference = assign(Source::State(state));
-    let initial = codec::Text {
-        reference: assign(Source::Initial(state)),
-        value: state.initial.clone(),
-    };
+    let initial = text(assign(Source::Initial(state)), &state.initial);
+    if let Some(action) = &state.route_action {
+        let result = result?;
+        let b = &action.button;
+        let button = assign(Source::Button(b));
+        let label = text(assign(Source::RouteCaption(b)), &b.value);
+        let event = assign(Source::RouteEvent(b));
+        let wait = assign(Source::Await(action));
+        let navigation = assign(Source::Navigation(&b.navigation));
+        let (argument, value) = route_argument(&b.navigation.parameter, assign);
+        let confirmed = assign(Source::Confirmed(action));
+        let result_read = text(assign(Source::ResultRead(action)), &result.name);
+        let update = assign(Source::RouteUpdate(&action.update));
+        let read = assign(Source::StateRead(&state.text));
+        return Some(codec::Body::RouteWait(codec::RouteWait {
+            state: reference,
+            initial,
+            button,
+            label,
+            event,
+            wait,
+            navigation,
+            // 本页最后一条是原状态读取，目标页首引用紧随其后。
+            target: read + 1,
+            argument,
+            value,
+            confirmed,
+            result_read,
+            update,
+            read,
+        }));
+    }
     // 输入值和正文共用状态，但每次读取都要能回到自己的表达式。
     if let Some(input) = &state.input {
         return Some(codec::Body::Input(codec::Input {
@@ -875,6 +943,43 @@ fn lower_state<'a>(
     }))
 }
 
+// 输入和返回可同名同值，分别沿原调用分配字段与值的位置。
+fn route_argument<'a>(
+    argument: &'a Argument,
+    assign: &mut impl FnMut(Source<'a>) -> u32,
+) -> (codec::Text, codec::Text) {
+    (
+        text(assign(Source::Argument(argument)), &argument.name),
+        text(assign(Source::ArgumentValue(argument)), &argument.value),
+    )
+}
+
+fn lower_finish<'a>(
+    page: &'a PageSite,
+    finish: &'a FinishButton,
+    assign: &mut impl FnMut(Source<'a>) -> u32,
+) -> Option<codec::Body> {
+    let parameter = page.parameter.as_ref()?;
+    let result = page.result.as_ref()?;
+    let parameter = text(assign(Source::Parameter(parameter)), &parameter.name);
+    let result_field = text(assign(Source::ResultField(result)), &result.name);
+    let button = assign(Source::FinishButton(finish));
+    let read = assign(Source::FinishRead(&finish.label));
+    let event = assign(Source::FinishEvent(finish));
+    let call = assign(Source::FinishRoute(&finish.call));
+    let (argument, value) = route_argument(&finish.call.argument, assign);
+    Some(codec::Body::RouteFinish(codec::RouteFinish {
+        parameter,
+        result_field,
+        button,
+        read,
+        event,
+        finish: call,
+        argument,
+        value,
+    }))
+}
+
 fn lower_form<'a>(
     state: u32,
     initial: codec::Text,
@@ -884,10 +989,6 @@ fn lower_form<'a>(
 ) -> Option<codec::Body> {
     let editor = form.editor()?;
     let item = &form.item;
-    let text = |reference, value: &str| codec::Text {
-        reference,
-        value: value.to_owned(),
-    };
     let form_site = assign(Source::Form(form));
     let name = text(assign(Source::FieldName(form)), &form.name);
     let field_initial = assign(Source::FieldInitial(form));
@@ -1105,7 +1206,7 @@ impl Bundle<'_> {
                 number_input: self.target == Target::Android,
                 picker_input: self.target == Target::MacOs,
                 dialog: self.target == Target::MacOs,
-                route_result: false,
+                route_result: self.target == Target::MacOs,
                 switch_input: true,
                 choice_input: true,
                 text_form: self.target == Target::MacOs,

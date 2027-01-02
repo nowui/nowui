@@ -94,7 +94,7 @@ Flutter OHOS `a82fc2f1` 的 macOS `FlutterTextInputPlugin.mm` 在 `setMarkedText
 
 Rust 的 `native::admit` 和 `Admitted::open` 支持核对一组 `RouteWait` 与 `RouteFinish`。两页共同要求 `content`、`text`、`button`、`state`、`navigate`、`parameter` 和 `routeResult`。每次打开都会重查两页及当次安装。引用和总字节按整组限制，文本按页限额，重复使用同一字符串也逐次计入。
 
-入口实参用于目标按钮标题。目标交付的值保留自己的来源和原始 UTF-8，允许空串。静态读取不产生等待或确认，现有无结果导航入口不接收这组页块。编译目标与宿主交互仍关闭。
+编译器可从同次受检的 Web 计划生成这两个 macOS 页块。入口实参用于目标按钮标题。目标交付的值保留自己的来源和原始 UTF-8，允许空串。现有无结果导航入口不接收这组页块。宿主尚未接入结果导航，读取页块不会发起等待、确认返回或写回状态。
 
 ## 在 macOS 窗口显示状态页
 
