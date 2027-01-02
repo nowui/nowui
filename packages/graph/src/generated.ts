@@ -192,16 +192,16 @@ function switchFiles(artifact: Artifact, root: Record<string, unknown>, body: Re
   } }
 }
 
-// 候选按数组原序发射，初值按自身顺序发射。相同标签和相同键的不同用途都保留各自原位。
-function choiceFiles(artifact: Artifact, root: Record<string, unknown>, body: Record<string, unknown>): Expected {
-  const page = record(root.page), state = record(body.choiceInput), input = record(state.input)
+// 原键只用来连接本组的候选与初值。两者各有自己的顺序和位置。
+export function choiceSources(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>) {
+  const state = record(body.choiceInput), input = record(state.input)
   only(state, ["span", "importSpan", "initial", "initialSpan", "bindingSpan", "setterSpan", "input"])
   only(input, ["span", "tagSpan", "importSpan", "kind", "label", "labelSpan", "valueSpan", "readSpan",
     "changeSpan", "handlerSpan", "disabled", "optionsSpan", "optionsBindingSpan", "arraySpan", "options"])
   const radio = input.kind === "radio"
-  check(root.address === "/" && (radio || input.kind === "checkbox"))
-  const { init, initial, input: tag, field, event, label, disabled } =
-    directEditor(artifact, page, body, state, radio ? "RadioGroup" : "CheckboxGroup")
+  check(radio || input.kind === "checkbox")
+  const editor = directEditor(artifact, page, body, state, radio ? "RadioGroup" : "CheckboxGroup")
+  const { init, initial } = editor
   function inside(outer: SourceSpan, inner: SourceSpan) {
     return outer.file === inner.file && outer.start < inner.start && inner.start < inner.end && inner.end < outer.end
   }
@@ -219,40 +219,61 @@ function choiceFiles(artifact: Artifact, root: Record<string, unknown>, body: Re
   const items = list(input.options), chosen = list(state.initial)
   check(array.end - array.start >= 2 && initial.span.end - initial.span.start >= 2)
   check(items.length <= 509 && chosen.length <= items.length && (!radio || chosen.length === 1))
-  const sites = [tag, label], keys = new Set<string>()
-  const values = new Map<Site, string>()
-  function literal(kind: string, span: SourceSpan, value: unknown) {
+  const keys = new Set<string>(), selected = new Map<string, SourceSpan>()
+  let bytes = Buffer.byteLength(text(input.label))
+  function literal(span: SourceSpan, value: unknown) {
     check(typeof value === "string" && value.length && value.isWellFormed() && value.length + 2 <= span.end - span.start)
-    const site = { kind, span }
-    sites.push(site)
-    values.set(site, value)
+    bytes += Buffer.byteLength(value)
     return value
   }
   let end = array.start
-  for (const raw of items) {
+  const choices = items.map(raw => {
     const item = record(raw)
     only(item, ["span", "key", "keySpan", "label", "labelSpan"])
     const span = location(item.span), key = location(item.keySpan), name = location(item.labelSpan)
     check(end < span.start && inside(array, span) && inside(span, key) && inside(span, name) &&
       (ordered(key, name) || ordered(name, key)))
     end = span.end
-    const value = literal("optionKey", key, item.key)
+    const value = literal(key, item.key)
     check(!keys.has(value))
     keys.add(value)
-    const caption = literal("optionLabel", name, text(item.label))
-    check(!/[\0\r]/u.test(caption))
-  }
-  sites.push(init)
-  if (!chosen.length) sites.push(initial)
+    const caption = literal(name, text(item.label))
+    check(!caption.includes("\0"))
+    return { span, key: value, keySpan: key, label: caption, labelSpan: name }
+  })
   end = initial.span.start
   for (const raw of chosen) {
     const item = record(raw), span = location(item.span)
     only(item, ["key", "span"])
     check(radio ? spanKey(span) === spanKey(initial.span) : end < span.start && inside(initial.span, span))
-    const key = literal("initial", span, item.key)
+    const key = literal(span, item.key)
     check(keys.delete(key))
+    selected.set(key, span)
     end = span.end
   }
+  check(bytes <= 49152)
+  return { ...editor, options, choices, selected }
+}
+
+function choiceFiles(artifact: Artifact, root: Record<string, unknown>, body: Record<string, unknown>): Expected {
+  check(root.address === "/")
+  const input = record(record(body.choiceInput).input)
+  const { init, initial, input: tag, field, event, label, disabled, options, choices, selected } =
+    choiceSources(artifact, record(root.page), body)
+  const sites = [tag, label], values = new Map<Site, string>()
+  function mark(kind: string, span: SourceSpan, value: string) {
+    const site = { kind, span }
+    sites.push(site)
+    values.set(site, value)
+  }
+  for (const item of choices) {
+    check(!item.label.includes("\r"))
+    mark("optionKey", item.keySpan, item.key)
+    mark("optionLabel", item.labelSpan, item.label)
+  }
+  sites.push(init)
+  if (!selected.size) sites.push(initial)
+  for (const [key, span] of selected) mark("initial", span, key)
   if (disabled) sites.push(disabled)
   sites.push(field, options, event)
 
@@ -264,7 +285,7 @@ function choiceFiles(artifact: Artifact, root: Record<string, unknown>, body: Re
     if (kind === "input") check(matchesLabel(fragment, text(input.kind)))
     if (kind === "accessibilityLabel") checkEditorLabel(fragment, text(input.label))
     if (kind === "disabled") check(fragment === String(record(input.disabled).value))
-    if (kind === "initial" && !chosen.length) check(fragment === "[]")
+    if (kind === "initial" && !selected.size) check(fragment === "[]")
     const value = values.get(sites[index]!)
     if (value !== undefined) check(matchesLabel(fragment, value))
   } }

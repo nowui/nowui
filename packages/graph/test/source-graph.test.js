@@ -3877,6 +3877,30 @@ test("普通原生定位遇到未知内容时不能只交付页面和容器", ()
   for (const reference of [1, 2]) assert.throws(() => locate(reference), /客户端产物/)
 })
 
+test("原生选择组按候选原序定位同文项，反序初值按键关联", () => {
+  const { graph, revision, origin, page, body } = directEditorFixture("app", "CheckboxGroup")
+  const { span, initialSpan, initial, input } = body.choiceInput
+  const ir = { kind: "appNavigation", buildId: "", origin, root: { route: "/", page, content: body } }
+  const project = editorProject(ir, "android", revision, [])
+  const rows = [
+    ["page", page.declaration], ["content", body.tagSpan], ["state", span], ["initial", initialSpan],
+    ["choiceInput", input.tagSpan], ["read", input.readSpan], ["accessibilityLabel", input.labelSpan],
+    ["event", input.handlerSpan], ...input.options.map(item => ["choiceOption", item.span]),
+  ].map(([kind, span]) => ({ kind, span }))
+  const required = { content: true, text: false, button: false, disabled: false, loading: false,
+    navigate: false, parameter: false, state: true, choiceInput: true }
+  const locate = nativeEditor(graph, project, rows, required)
+  assert.deepEqual(locate(4).span, initialSpan)
+  for (const [i, item] of input.options.entries()) {
+    assert.deepEqual(locate(9 + i), { scope: "site", reason: "Capability", kind: "choiceOption", direct: false,
+      span: item.span, keySpan: item.keySpan, labelSpan: item.labelSpan, initialSpan: initial[1 - i].span })
+  }
+  assert.throws(() => locate(5, rows, { ...required, choiceInput: undefined }))
+  assert.throws(() => locate(1, [...rows.slice(0, 8), rows[9], rows[8]]))
+  assert.throws(() => nativeEditor(graph, project, rows.slice(0, 2), required)(1))
+  assert.throws(() => clientArtifact(graph, { ...project.basis, target: "wechat" }, false, project.files))
+})
+
 test("原生开关按页块次序回指状态、标签与更新引用，仅显式禁用占第九项", () => {
   for (const disabled of [undefined, false, true]) {
     const { graph, revision, origin, page, body, coverage, refs } = directEditorFixture("app", "Switch", disabled)
