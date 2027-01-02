@@ -368,9 +368,58 @@ func borrowedImage() throws {
         return reader
     }
 
+    // 同窗同一位置的两个使用者独立登记，即使位图和许可代次相同。
+    @MainActor final class Loan {
+        var current: Reader.Current?
+        var checks = 0
+        var returns = 0
+
+        func revoke() {
+            let reader = current?.reader
+            current = nil
+            reader?.cancel()
+        }
+    }
+    func share(_ loan: Loan, revokeAt: Int? = nil) -> Reader {
+        let reader = Reader(image: image, target: plain, member: "image", slot: .source,
+                            purpose: .image, permission: 3, current: {
+            let original = loan.current
+            loan.checks += 1
+            if loan.checks == revokeAt {
+                loan.revoke()
+                #expect(loan.returns == 0)
+            }
+            return original
+        }, release: { loan.returns += 1 })
+        loan.current = .init(reader: reader, permission: 3, environment: 1)
+        return reader
+    }
+
     var completed = false
     view.paint = {
         guard NSGraphicsContext.current?.cgContext === buffer else { return }
+        let expected = try #require(image.dataProvider?.data) as Data
+        for point in 0...2 {
+            buffer.clear(rect)
+            let a = Loan(), b = Loan()
+            let first = share(a, revokeAt: point)
+            let second = share(b)
+            if point == 0 {
+                a.revoke()
+                #expect(a.returns == 1)
+            }
+            #expect(throws: TextFailure.self) { try host.drawBorrowed(first, scratchBytes: bytes) }
+            #expect(a.checks == point && a.returns == 1 && b.checks == 0 && b.returns == 0)
+            first.cancel()
+            let untouched = try #require(buffer.makeImage()?.dataProvider?.data) as Data
+            #expect(untouched == Data(count: bytes))
+            try host.drawBorrowed(second, scratchBytes: bytes)
+            let drawn = try #require(buffer.makeImage()?.dataProvider?.data) as Data
+            #expect(drawn == expected && b.checks == 2 && b.returns == 1)
+            second.cancel()
+            #expect(a.returns == 1 && b.returns == 1)
+        }
+        buffer.clear(rect)
         for (item, mirror) in [(plain, false), (fixed, false), (arrow, true)] {
             checks = 0
             let reader = borrow(image, item)
