@@ -1,8 +1,10 @@
-import { bindArtifact, clientArtifact, clientInput, hash, parameterRead, read, stateSources, visitLayout, type SourceBasis } from "./artifact.js"
+import {
+  bindArtifact, clientArtifact, clientInput, hash, parameterRead, read, stateRead, stateSources, visitLayout, type SourceBasis,
+} from "./artifact.js"
 import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
-import { count, list, location, record, text } from "./evidence.js"
+import { count, list, location, only, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 import { sourceChanges } from "./source-links.js"
 import { imageInput, type ImageApproval, type ImageFiles } from "./image-generated.js"
@@ -60,6 +62,87 @@ function sites(page: Record<string, unknown>, body: Record<string, unknown>) {
     add("parameter", record(page.parameter).span)
   }
   return rows
+}
+
+// 先核两页，再按本次分配的引用定位。入参和结果即使同名，也各自对应不同声明。
+function routeSources(artifact: ReturnType<typeof clientArtifact>) {
+  const { plan, bindings, component, target } = artifact
+  const home = record(plan.document), destination = record(plan.destination)
+  const entry = record(home.page), page = record(destination.page), body = record(home.body)
+  const state = record(body.state), action = record(state.routeAction), update = record(action.update)
+  const open = record(action.button), navigation = record(open.navigation), arg = record(navigation.parameter)
+  const parameter = record(page.parameter), result = record(page.result), content = record(destination.body)
+  const finish = record(content.finish), call = record(finish.call), output = record(call.argument)
+  const label = record(finish.label)
+  only(state, ["span", "importSpan", "bindingSpan", "setterSpan", "initial", "initialSpan", "routeAction", "text"])
+  check(!list(content.texts).length && open.named === undefined && home.address !== destination.address)
+  artifact.prepare([entry.declaration, body.tagSpan, state.importSpan, state.span, record(state.text).tagSpan,
+    record(state.text).expressionSpan, open.tagSpan, open.handlerSpan, navigation.importSpan, navigation.targetImportSpan,
+    navigation.span, action.guardReceiverSpan, update.receiverSpan, action.fieldSpan, update.setterSpan,
+    result.nameSpan, content.tagSpan, parameter.span, finish.tagSpan, finish.handlerSpan, label.fieldSpan,
+    call.importSpan, call.span, ...(label.receiverSpan ? [label.receiverSpan] : [])].map(location))
+  const { init, initial, elements, bound, same, site, read, readBound } = stateRead(artifact, entry, body, state, 1)
+  const first = location(entry.declaration), second = location(page.declaration)
+  const children = component(content, "Page").children.filter(c => c.kind === "element")
+  check(first.file !== second.file && elements.length === 2 && same(elements[0]!.span, open.span) &&
+    children.length === 1 && same(children[0]!.span, finish.span))
+  function button(control: Record<string, unknown>, name: unknown) {
+    const { attributes, children } = component(control, "Button")
+    const event = site("event", control.handlerSpan), attr = attributes[0]
+    const fn = target(event.span)
+    check(attributes.length === 1 && attr?.kind === "property" && attr.name === "onClick" &&
+      !attr.overriddenBy && !attr.uncertain && same(attr.span, control.clickSpan) && same(attr.valueSpan, event.span) &&
+      fn && same(fn.span, name) && children.length === 1)
+    return { tag: site("button", control.tagSpan), event, child: children[0]! }
+  }
+  const start = button(open, action.actionNameSpan), end = button(finish, finish.actionNameSpan)
+  const display = site("read", label.expressionSpan), use = parameterRead(artifact, page, label)
+  check(start.child.kind === "text" && same(start.child.span, open.valueSpan) && use &&
+    end.child.kind === "expression" && end.child.span.file === display.span.file &&
+    end.child.span.start < display.span.start && display.span.end < end.child.span.end)
+  check(bindings(first).some(b => b.kind === "clientRoute" && isDeepStrictEqual(b.route, artifact.origin.initialRoute)) &&
+    bindings(first).some(b => b.kind === "clientPage" && b.page.route && same(b.page.route.pathSpan, entry.pathSpan)))
+  // 键上只有声明原标记也唯一吻合时才有页面关联，整项或页面位置不能替代。
+  check(bindings(location(result.nameSpan)).some(b => b.kind === "clientPage" && same(b.page.declaration, second) &&
+    same(b.page.span, page.span) && same(b.page.setupSpan, page.setupSpan) && b.page.route &&
+    same(b.page.route.pathSpan, page.pathSpan) && isDeepStrictEqual(b.page.route.result, [result]) &&
+    isDeepStrictEqual(b.page.route.params, [{ name: parameter.name, span: parameter.span }])))
+  for (const operation of [navigation, call]) {
+    const sdk = location(operation.importSpan)
+    check(sdk.file === location(operation.span).file && bindings(sdk).some(b => b.kind === "clientSdk" && !b.reexport))
+  }
+  const supplied = ({ name, span, valueSpan }: Record<string, unknown>) => [{ name, span, valueSpan }]
+  check(bindings(location(navigation.targetImportSpan)).some(b => b.kind === "clientImport" && !b.site.reexport))
+  check(bindings(location(navigation.span)).some(b => b.kind === "clientNavigation" && isDeepStrictEqual(b.navigation, {
+    source: first, target: second, span: navigation.span, routeSpan: navigation.routeSpan,
+    awaitSpan: action.awaitSpan, params: supplied(arg),
+  })))
+  check(bindings(location(call.span)).some(b => b.kind === "clientFinish" && isDeepStrictEqual(b.finish, {
+    source: second, span: call.span, fields: supplied(output),
+  })))
+  // 守卫整段只在受检计划中。两次读取须仍指向同一等待结果，写入和显示须仍属同一状态。
+  for (const receiver of [action.guardReceiverSpan, update.receiverSpan]) {
+    const answer = target(location(receiver))
+    check(answer && same(answer.span, action.bindingSpan))
+  }
+  const field = target(location(action.fieldSpan))
+  check(field && same(field.span, result.nameSpan) && readBound && bound(location(update.setterSpan), state.setterSpan))
+  function budget(...values: unknown[]) {
+    let cost = 0
+    for (const value of values) {
+      check(typeof value === "string" && value.isWellFormed() && !value.includes("\0"))
+      cost += Buffer.byteLength(value)
+    }
+    check(cost <= 49152)
+  }
+  budget(state.initial, text(open.value), text(arg.name), text(arg.value), text(result.name))
+  budget(parameter.name, result.name, output.name, output.value)
+  const wait = [init, initial, start.tag, site("text", open.valueSpan), start.event, site("await", action.awaitSpan),
+    site("navigation", navigation.span), site("argument", arg.span), site("value", arg.valueSpan),
+    site("confirmed", action.guardSpan), site("resultRead", action.fieldSpan), site("update", update.setterSpan), read]
+  const done = [site("parameter", parameter.span), site("resultField", result.nameSpan), end.tag, display, end.event,
+    site("finishRoute", call.span), site("argument", output.span), site("value", output.valueSpan)]
+  return { wait, done, use }
 }
 
 function checkedManifest(basis: Snapshot, bytes: Uint8Array) {
@@ -242,6 +325,12 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
   if (pages[1] === undefined) pages.pop()
   const entries = list(manifest.pages), mappings = list(map.pages)
   check(entries.length === pages.length && mappings.length === pages.length)
+  const route = web && plan.destination !== undefined && record(record(plan.destination).page).result !== undefined
+    ? routeSources(artifact) : undefined
+  if (route) check(!special && basis.target === "macOS" && isDeepStrictEqual(manifest.required, {
+    content: true, text: true, button: true, disabled: false, loading: false,
+    navigate: true, parameter: true, state: true, routeResult: true,
+  }))
   let next = 1
   const index = pages.map((raw, i) => {
     const item = record(raw), entry = record(entries[i])
@@ -252,18 +341,20 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     const editor = body.numberInput !== undefined ? numberSources(artifact, source, body, record(body.numberInput))
       : body.switchInput !== undefined ? switchSources(artifact, source, body) : picker ?? group
     const rawState = body.state === undefined ? undefined : record(body.state)
-    const state = rawState?.form !== undefined ? formSources(artifact, source, body, rawState)
+    const state = route ? undefined : rawState?.form !== undefined ? formSources(artifact, source, body, rawState)
       : rawState?.input !== undefined ? inputSources(artifact, source, body, rawState)
       : rawState && stateSources(artifact, source, body)
     const rows = sites(source, body)
     const ranges: { firstRow: number; list: ListSources; part?: IndexSources["sections"][number] }[] = []
     const wrap = body.layout && record(body.layout).kind === "wrap"
-    if (special || editor || body.dialog !== undefined || wrap || state && "input" in state) {
+    if (special || route || editor || body.dialog !== undefined || wrap || state && "input" in state) {
       const size = count(entry.bytes)
       check(size > 0 && size <= 65536 && /^[0-9a-f]{64}$/u.test(text(entry.sha256)))
     }
     let selected
-    if (special && ("table" in special || "tree" in special)) {
+    if (route) {
+      rows.push(...(i === 0 ? route.wait : route.done))
+    } else if (special && ("table" in special || "tree" in special)) {
       const kind = "tree" in special ? "tree" : "table"
       check(web && isDeepStrictEqual(manifest.required, { content: true, text: true, button: false, disabled: false,
         loading: false, navigate: false, parameter: false, [kind]: true }))
@@ -347,7 +438,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
         required.image === undefined && required.icon === undefined && required.numberInput === undefined &&
         required.pickerInput === undefined &&
         required.switchInput === undefined && required.choiceInput === undefined && required.textForm === undefined &&
-        required.switchForm === undefined && required.dialog === undefined &&
+        required.switchForm === undefined && required.dialog === undefined && required.routeResult === undefined &&
         required.wrap === undefined && required.stack === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
@@ -365,6 +456,11 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
   const indexInPage = page.refs.indexOf(count(reference))
   const site = page.rows[indexInPage]
   check(site)
+  if (route) {
+    if (site.kind === "page") return { scope: "page" as const, reason, ...site, direct: true }
+    const proof = page.body.finish && site.kind === "read" ? route.use : { direct: site.kind !== "confirmed" }
+    return { scope: "site" as const, reason, ...site, ...proof }
+  }
   if (page.selected) return { scope: "site" as const, reason, ...site, ...page.selected }
   if (site.kind === "choiceOption") {
     // 页末各项按原数组排列。初值另按键关联，未选中的项没有对应初值位置。
