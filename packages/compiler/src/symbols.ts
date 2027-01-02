@@ -64,7 +64,7 @@ export function memberName(node: Node) {
 // 只保留回调、计数变量与可能的数组成员，来源仍须沿本次标准库声明确认。
 export function iterationBinding(node: Node, symbol: TypeScriptSymbol) {
   return !!(symbol.flags & (SymbolFlags.BlockScopedVariable | SymbolFlags.FunctionScopedVariable)) ||
-    symbol.name === "length" || (arrayCallbacks.has(symbol.name) && memberName(node.parent) === node)
+    symbol.name === "length" || ((arrayCallbacks.has(symbol.name) || symbol.name === "from") && memberName(node.parent) === node)
 }
 
 export async function isArrayCallback(project: Project, symbol: TypeScriptSymbol) {

@@ -3,7 +3,7 @@ import type { Project } from "typescript/async"
 import { ApiError, location, paths } from "./api/source.js"
 import type { RequestSite, SourceSpan } from "./facts.js"
 import { original } from "./pages.js"
-import { ungroup, wrapped } from "./symbols.js"
+import { memberName, ungroup, wrapped } from "./symbols.js"
 
 type Origin = RequestSite["origins"][number]
 type Roots = Record<Origin["kind"], Iterable<ts.Node>> | { consumer: Iterable<ts.Node> }
@@ -62,7 +62,10 @@ function steps(block: ts.Node, iterations: Set<ts.Node>) {
     if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return
     if (ts.isCallExpression(node)) {
       const method = ungroup(node.expression)
-      const callback = iterations.has(method) && node.arguments[0]
+      const first = node.arguments[0]
+      // 已核的 Array.from 在第二个实参接收映射函数。展开参数无法确定位置。
+      const callback = iterations.has(method) && first && !ts.isSpreadElement(first) &&
+        (memberName(method)?.text === "from" ? node.arguments[1] : first)
       if (callback) calls.push({ call: node, target: callback, row: method })
       else calls.push({ call: node, target: node.expression, ...(row && { row }) })
     }
