@@ -66,23 +66,27 @@ export function webDialogWindow(document, current) {
 
     function update(next) {
       if (signal.aborted) return
-      const show = next.open === true && bound(next)
       const restore = allowed(trigger)
-      if (!restore || !show || !mounted()) return close(restore)
+      if (!restore || !mounted() || next.open !== true || !bound(next)) return close(restore)
       props = next
     }
 
+    // 核权时可能同步撤下或禁用按钮。决定前复核本次来源，不让失效动作占票。
+    const enabled = button => button && !button.disabled && box.contains(button)
+    let deciding
     function bind(node, event, button, decide) {
       node.addEventListener(event, e => {
         if (e.defaultPrevented || (event === "cancel" && e.target !== box)) return
         // 受控弹窗由 open 决定关闭，脚本点击也不能借默认动作提前关窗。
         e.preventDefault()
         if (e.isTrusted !== true) return
-        if (mounted() && button && !button.disabled && box.contains(button)) decide()
+        if (deciding || !mounted() || !enabled(button)) return
+        deciding = button
+        try { decide() } finally { deciding = undefined }
       }, { signal })
     }
     // beforetoggle 中关停时浏览器还可能继续进场。等 showModal 返回再结算本次挂载。
-    active = { mounted }
+    active = { mounted: () => mounted() && (!deciding || enabled(deciding)) }
     try {
       box.showModal()
     } catch (error) {
@@ -91,7 +95,7 @@ export function webDialogWindow(document, current) {
       throw error
     }
     const restore = allowed(trigger)
-    if (!restore || !mounted()) {
+    if (!restore || !mounted() || !bound(props)) {
       close(restore)
       return
     }
