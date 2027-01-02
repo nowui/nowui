@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import CNowUI
+import CryptoKit
 import Testing
 @testable import NowUIMacHost
 
@@ -161,6 +162,64 @@ func revokingWindowAccessInvalidatesOnlyTheOriginalBindings() throws {
     WindowHost.revoke([left, renewed, right])
     #expect(a.access == nil && b.access == nil && !b.focus() && peer.menu == nil)
     #expect(!app.isActive && app.keyWindow == nil)
+}
+
+@Test @MainActor
+func focusPreservesResponderChangesDuringApproval() throws {
+    let app = NSApplication.shared
+    try #require(app.activationPolicy() == .prohibited && !app.isActive && app.keyWindow == nil)
+    // 普通输入和回显的单页产物，走实际安装与挂载入口。
+    let page = Array(try #require(Data(base64Encoded:
+        "AQACAAAADADovpPlhaXmlofmnKwBAQAAAAICAAAAAQAOAwAAAA8EAAAAAAAeBQAAABAGAAAAHAcAAAABABEIAAAAHwkAAAASCgAAACALAAAAEAwAAAA=")))
+    let id = String(repeating: "a", count: 64)
+    let manifest = Array(#"""
+    {"version":1,"target":"macOS","buildId":"\#(id)","sdkAbi":"\#(id)","theme":"\#(id)","entry":1,\#
+    "required":{"content":true,"text":true,"button":false,"disabled":false,"loading":false,\#
+    "navigate":false,"parameter":false,"state":true,"input":true},\#
+    "pages":[{"route":"/","bytes":86,"sha256":"f27febfb2e72a07ad6e25b63c88bda7ef7fd757aa94a6fad6d9bf540ec7a644e",\#
+    "references":[1,2,3,4,5,6,7,8,9,10,11,12]}]}
+    """#.utf8)
+    @MainActor final class Installation {
+        var approved: TextInstallation?
+        var duringCheck: (@MainActor () -> Void)?
+        func read() -> TextInstallation? {
+            let action = duringCheck
+            duringCheck = nil
+            action?()
+            return approved
+        }
+    }
+    let installation = Installation()
+    installation.approved = TextInstallation(generation: 1, manifestSHA256: Array(SHA256.hash(data: manifest)),
+                                              buildID: id, sdkABI: id, theme: id)
+    let frame = NSRect(x: -18000, y: -18000, width: 360, height: 200)
+    let host = try WindowHost(windowID: 71, generation: 1, frame: frame, slots: 1, bytes: 1,
+                              installation: installation.read)
+    defer { host.requestClose() }
+    let window = try #require(host.controller.window)
+    try #require(!window.isVisible && !window.isKeyWindow)
+    let stop = try host.mountInput(manifest: manifest, page: page)
+    let first = try #require(window.contentView as? InputRoot)
+    try #require(host.focus() && window.firstResponder === first.editor)
+    installation.duringCheck = {
+        #expect(window.makeFirstResponder(nil) && window.firstResponder === window)
+    }
+    #expect(!host.focus())
+    #expect(window.firstResponder === window && first.active)
+    try #require(host.focus() && window.firstResponder === first.editor)
+
+    try #require(window.makeFirstResponder(nil))
+    installation.duringCheck = {
+        do { _ = try host.mountInput(manifest: manifest, page: page) }
+        catch { Issue.record(error) }
+    }
+    #expect(!host.focus())
+    let second = try #require(window.contentView as? InputRoot)
+    stop()
+    try #require(first !== second && !first.active && second.active && window.firstResponder === window)
+    installation.approved = nil
+    #expect(!host.focus() && !second.active && window.firstResponder === window)
+    #expect(!app.isActive && app.keyWindow == nil && !window.isVisible)
 }
 
 @Test @MainActor
