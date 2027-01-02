@@ -187,4 +187,49 @@ extension Channel {
         try Self.check(nowui_switch_finish(producer, handle, &issued, Self.switchSize, 1))
     }
 }
+
+extension Channel {
+    private static let choiceSize = UInt32(MemoryLayout<NowuiChoiceFrame>.stride)
+    private static let markSize = UInt32(MemoryLayout<NowuiChoiceMark>.stride)
+
+    func openChoice(_ manifest: [UInt8], _ page: [UInt8], _ state: inout ChoiceSnapshot,
+                    _ rows: inout [NowuiListRow]) throws -> OpaquePointer {
+        guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count),
+              rows.count == state.marks.count, let capacity = UInt32(exactly: rows.count)
+        else { throw TextFailure.unavailable }
+        var handle: OpaquePointer?
+        try Self.check(nowui_choice_open(producer, &state.frame, Self.choiceSize, manifest, m, page, p,
+                                         &rows, UInt32(MemoryLayout<NowuiListRow>.stride),
+                                         &state.marks, Self.markSize, capacity, &handle))
+        guard let handle else { throw TextFailure.unavailable }
+        return handle
+    }
+
+    func proposeChoice(_ handle: OpaquePointer, _ state: inout ChoiceSnapshot,
+                       _ change: ChoiceChange) throws {
+        guard !stopped else { throw TextFailure.unavailable }
+        let count = UInt32(state.marks.count)
+        switch change {
+        case .user(let reference, let checked):
+            // source 是被操作的原项，整组处理器仍由 Rust 持有的原帧核实。
+            var input = try action(source: UInt64(reference), mount: state.frame.mount,
+                                   micros: Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000),
+                                   bytes: [checked ? 1 : 0])
+            try Self.check(nowui_choice_propose(producer, handle, &state.frame, Self.choiceSize,
+                                                &input.message, input.sequence, UInt32(input.bytes[0]),
+                                                nil, 0, &state.marks, Self.markSize, count))
+        case .publish(let refs):
+            try Self.check(nowui_choice_propose(producer, handle, &state.frame, Self.choiceSize,
+                                                nil, 0, 0, refs, UInt32(refs.count),
+                                                &state.marks, Self.markSize, count))
+        }
+    }
+
+    func confirmChoice(_ handle: OpaquePointer, _ state: ChoiceSnapshot, _ checked: [UInt8]) throws {
+        guard !stopped, checked.count == state.marks.count else { throw TextFailure.unavailable }
+        var frame = state.frame
+        try Self.check(nowui_choice_finish(producer, handle, &frame, Self.choiceSize, state.marks,
+                                           Self.markSize, checked, UInt32(checked.count), 1))
+    }
+}
 #endif

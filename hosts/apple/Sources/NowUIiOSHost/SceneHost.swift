@@ -5,7 +5,22 @@ import CNowUI
 import NowUITexts
 
 public typealias TextInstallation = NowUITexts.TextInstallation
+public typealias ChoiceValue = NowUITexts.ChoiceValue
 public typealias UTCInstant = NowUITexts.UTCInstant
+
+@MainActor
+private protocol SceneControl: AnyObject {
+    associatedtype Value
+    var applying: Bool { get }
+    var stopped: Bool { get }
+    func start(_ current: @escaping @MainActor () -> Bool,
+               visible: @escaping @MainActor (Bool) -> Bool) throws
+    func publish(_ value: Value) throws
+    func stop()
+}
+
+extension SwitchRoot: SceneControl {}
+extension ChoiceRoot: SceneControl {}
 
 /// 由所属 Scene 持有，每个根窗口一个。断开时调用 disconnect，重连须新建宿主。
 @MainActor
@@ -19,9 +34,9 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     private var busy = false
     private var content: UIScrollView?
     private weak var input: InputRoot?
-    private weak var switchRoot: SwitchRoot?
-    private var switchLifetime: ControlLifetime?
-    private var switchMount: UInt64 = 0
+    private weak var control: (any SceneControl)?
+    private var controlLifetime: ControlLifetime?
+    private var controlMount: UInt64 = 0
 
     public init?(window: UIWindow, root: UIViewController,
                  installation: @escaping @MainActor () -> TextInstallation?,
@@ -82,35 +97,54 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
                             windowGeneration: UInt64, display: UInt64,
                             report: @escaping @MainActor (Error) -> Void) throws
         -> (publish: @MainActor (Bool) throws -> Void, stop: @MainActor () -> Void) {
+        try mountControl(windowID, windowGeneration, display) { approved, owner, mount -> SwitchRoot in
+            let binding = try SwitchBinding(manifest, page, approved, owner.channel, display: display, mount: mount)
+            return SwitchRoot.make(binding, owner, report)
+        }
+    }
+
+    /// 与开关共用原窗身份、通道及挂载序号。父级仅按选中顺序回填完整值。
+    public func mountChoice(manifest: [UInt8], page: [UInt8], windowID: UInt64,
+                            windowGeneration: UInt64, display: UInt64,
+                            report: @escaping @MainActor (Error) -> Void) throws
+        -> (publish: @MainActor (ChoiceValue) throws -> Void, stop: @MainActor () -> Void) {
+        try mountControl(windowID, windowGeneration, display) { approved, owner, mount -> ChoiceRoot in
+            let binding = try ChoiceBinding(manifest, page, approved, owner.channel, display: display, mount: mount)
+            return ChoiceRoot(binding, owner, report)
+        }
+    }
+
+    private func mountControl<Body: UIView & SceneControl>(
+        _ windowID: UInt64, _ windowGeneration: UInt64, _ display: UInt64,
+        _ make: (TextInstallation, ControlLifetime, UInt64) throws -> Body
+    ) throws -> (publish: @MainActor (Body.Value) throws -> Void, stop: @MainActor () -> Void) {
         var candidate: ControlLifetime?
         defer { candidate?.channel.stop() }
-        let toggle: SwitchRoot = try mount { approved, _ in
-            guard display != 0, switchMount < .max else { throw TextFailure.unavailable }
+        let mounted: Body = try mount { approved, _ in
+            guard display != 0, controlMount < .max else { throw TextFailure.unavailable }
             let owner: ControlLifetime
-            if let switchLifetime {
-                let target = switchLifetime.channel.target
+            if let controlLifetime {
+                let target = controlLifetime.channel.target
                 guard target.window == windowID, target.generation == windowGeneration
                 else { throw TextFailure.unavailable }
-                owner = switchLifetime
+                owner = controlLifetime
             } else {
                 let target = NowuiTarget(window: windowID, generation: windowGeneration)
                 owner = ControlLifetime(try Channel(target: target, slots: 1, bytes: 1))
                 candidate = owner
             }
-            switchMount += 1
-            let binding = try SwitchBinding(manifest, page, approved, owner.channel,
-                                            display: display, mount: switchMount)
-            return SwitchRoot.make(binding, owner, report)
+            controlMount += 1
+            return try make(approved, owner, controlMount)
         }
         if let owner = candidate {
-            switchLifetime = owner
+            controlLifetime = owner
             candidate = nil
         }
-        return ({ [weak self, weak toggle] checked in
-            guard let self, let toggle, switchRoot === toggle, !busy else { throw TextFailure.unavailable }
-            try toggle.publish(checked)
-        }, { [weak self, weak toggle] in
-            guard let self, let toggle, switchRoot === toggle else { return }
+        return ({ [weak self, weak mounted] value in
+            guard let self, let mounted, control === mounted, !busy else { throw TextFailure.unavailable }
+            try mounted.publish(value)
+        }, { [weak self, weak mounted] in
+            guard let self, let mounted, control === mounted else { return }
             unmount()
         })
     }
@@ -146,7 +180,7 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     private func mount<Body: UIView>(
         _ make: (TextInstallation, @MainActor () -> TextInstallation?) throws -> Body
     ) throws -> Body {
-        guard !busy, picker == nil, input?.canReplace != false, switchRoot?.applying != true,
+        guard !busy, picker == nil, input?.canReplace != false, control?.applying != true,
               let controller = root, let view = controller.viewIfLoaded
         else { throw TextFailure.unavailable }
         busy = true
@@ -178,8 +212,8 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
             scroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
         ])
         let table = body as? IndexListRoot
-        let toggle = body as? SwitchRoot
-        guard current() == approved, table?.stopped != true, toggle?.stopped != true, scroll.superview === view,
+        let mounted = body as? any SceneControl
+        guard current() == approved, table?.stopped != true, mounted?.stopped != true, scroll.superview === view,
               body === scroll || body.superview === scroll else {
             scroll.removeFromSuperview()
             throw TextFailure.unavailable
@@ -194,11 +228,11 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         }
         let exposed: @MainActor () -> Bool = { [weak self] in self?.visible == true }
         let attached: @MainActor () -> Bool = { installed() && exposed() }
-        let oldSwitch = switchRoot
+        let oldControl = control
         content = scroll
         input = body as? InputRoot
-        switchRoot = toggle
-        oldSwitch?.stop()
+        control = mounted
+        oldControl?.stop()
         previous?.removeFromSuperview()
         guard attached() else {
             if content === scroll { unmount() }
@@ -210,10 +244,10 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
             throw TextFailure.unavailable
         }
         input?.start(installed, visible: exposed)
-        if let toggle {
+        if let mounted {
             view.layoutIfNeeded()
             do {
-                try toggle.start(installed) { [weak self] first in
+                try mounted.start(installed) { [weak self] first in
                     guard let self else { return false }
                     // 首帧仍在 mount 内。换页、选择器进场期间不能重入派发。
                     return (first || !busy) && picker == nil && visible
@@ -236,11 +270,11 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     private func unmount() {
         let old = content
         let editor = input
-        let toggle = switchRoot
+        let mounted = control
         content = nil
         input = nil
-        switchRoot = nil
-        toggle?.stop()
+        control = nil
+        mounted?.stop()
         editor?.stop()
         old?.removeFromSuperview()
     }
@@ -274,7 +308,7 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
     /// 读取、解码与上传须另核资格和预算。静态正文没有选择权限。
     public func selectPhoto(from sender: UIControl,
                             finish: @escaping @MainActor (PhotoTicket, PhotoReference?) -> Void) -> PhotoTicket? {
-        guard !busy, picker == nil, switchRoot?.applying != true, let controller = root else { return nil }
+        guard !busy, picker == nil, control?.applying != true, let controller = root else { return nil }
         busy = true
         defer { busy = false }
         guard let origin = origin(sender) else { return nil }
@@ -372,8 +406,8 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         scene = nil
         window = nil
         root = nil
-        switchLifetime?.channel.stop()
-        switchLifetime = nil
+        controlLifetime?.channel.stop()
+        controlLifetime = nil
         clearPicker()
         selection.close()
         if let owned, Self.owns(owned, from: controller) { owned.dismiss(animated: false) }
