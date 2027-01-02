@@ -1,6 +1,10 @@
 import { invalid } from "./wire.js"
 
-type Access = { signal: AbortSignal, active(): boolean }
+type Access = {
+  signal: AbortSignal, active(): boolean
+  /** @internal 取消等待与底层流归还分开核算。 */
+  drain?(done: Promise<void>): void
+}
 
 export async function readBody(
   response: Response, maxBytes: number, parseBody: (text: string) => unknown, access?: Access
@@ -13,7 +17,13 @@ export async function readBody(
   let size = 0
   let text = ""
   const reader = response.body.getReader()
-  const cancel = () => { void reader.cancel().catch(() => {}) }
+  let cancelling = false
+  function cancel() {
+    if (cancelling) return
+    cancelling = true
+    const done = reader.cancel().catch(() => {})
+    access?.drain?.(done)
+  }
   access?.signal.addEventListener("abort", cancel, { once: true })
   try {
     if (access && !access.active()) invalid("body", "读取资格失效")
