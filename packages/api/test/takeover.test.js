@@ -149,6 +149,92 @@ test("较新登录先接管后，较早的已提交响应不得覆盖", async ()
   assert.deepEqual(s.adopted, [s.attempts[1]])
 })
 
+test("同一装配核准新动作后，旧登录不能抢回次序或交付成功", async () => {
+  for (const stage of ["installation", "authorize", "action", "register", "send", "adopt", "deliver"]) {
+    let next, step = "register", armed = false
+    function replace(at) {
+      if (armed && stage === at) {
+        armed = false
+        next = start()
+      }
+    }
+    const s = setup({
+      authorize(ticket) {
+        if (ticket.operationId === roots[0].operationId) replace("authorize")
+        return { ticket, signal: s.generation.signal, current: () => true }
+      },
+      action(ticket) {
+        if (ticket.operationId === roots[0].operationId) replace("action")
+        return { ...action, actionId: ticket.operationId }
+      },
+      current(attempt) {
+        if (attempt.intent === "loginWithPassword") replace(step)
+        return true
+      },
+      async register(_, attempt) { s.attempts.push(attempt); step = "send"; return attempt },
+      async send(_, attempt) { s.sent.push(attempt); step = "adopt"; return reply(attempt) },
+      applies(attempt) { step = "deliver"; return s.adopted.at(-1) === attempt }
+    }, { current() { replace("installation"); return true } })
+    const first = s.request("loginWithPassword")
+    const start = s.request("loginWithSms")
+    armed = true
+    const committed = stage === "adopt" || stage === "deliver"
+    await assert.rejects(first(), committed
+      ? { code: "EXECUTION_FAILED", outcome: "committed" } : { code: "FORBIDDEN" })
+    assert.equal(await next, undefined)
+    const intents = list => list.map(a => a.intent)
+    const both = ["loginWithPassword", "loginWithSms"], latest = ["loginWithSms"]
+    assert.deepEqual(intents(s.attempts), stage === "send" || committed ? both : latest)
+    assert.deepEqual(intents(s.sent), committed ? both : latest)
+    assert.deepEqual(intents(s.adopted), stage === "deliver" ? both : latest)
+  }
+})
+
+test("申请核准期间的新申请或登录阻止旧发码，已登记的登录不被发码替换", async () => {
+  for (const intent of ["sendLoginCode", "loginWithSms"]) {
+    let next, started = false
+    const s = setup({ action() {
+      if (!started) {
+        started = true
+        next = s.request(intent)()
+      }
+      return action
+    } })
+    await assert.rejects(s.request("sendLoginCode")(), { code: "FORBIDDEN" })
+    await next
+    assert.deepEqual(s.sent.map(a => a.intent), [intent])
+  }
+  const s = setup()
+  const login = s.request("loginWithPassword")()
+  await s.request("sendLoginCode")()
+  await login
+  assert.deepEqual(s.adopted, s.attempts)
+})
+
+test("未获准的新尝试不能挤掉已经登记的有效登录", async () => {
+  const s = setup({ current: attempt => attempt.intent === "loginWithPassword" })
+  const original = s.request("loginWithPassword")()
+  await assert.rejects(s.request("loginWithSms")(), { code: "FORBIDDEN" })
+  await original
+  assert.equal(s.attempts.length, 1)
+  assert.deepEqual(s.adopted, s.attempts)
+})
+
+test("接管后核对原证明时撤权，保留提交事实且不再读取设备状态", async () => {
+  for (const intent of ["loginWithPassword", "loginWithSms"]) {
+    let reads = 0
+    const s = setup({
+      verified() {
+        if (s.adopted.length) s.generation.abort()
+        return true
+      },
+      applies() { reads++; return true }
+    })
+    await assert.rejects(s.request(intent)(), { code: "EXECUTION_FAILED", outcome: "committed" })
+    assert.equal(reads, 0)
+  }
+})
+
 test("退出、换代、存储失败或当前会话归属不符，不能抹去已确认的提交", async () => {
   for (const mode of ["logout", "switch", "storage", "other", "proof"]) {
     let current = true, proof = true
@@ -280,6 +366,22 @@ test("重启核对分别保留受理、拒绝、已提交与本机已生效的�
   assert.equal(await check({ applies: () => false }), "committed")
   assert.equal(await check({ applies: () => { throw new Error() } }), "committed")
   assert.equal(await check({}), "adopted")
+})
+
+test("重启核对的最终核权中发起新登录，旧证明不得确认本机接管", async () => {
+  const { record } = restart()
+  let applied = false, next
+  const s = setup({
+    applies(attempt) { if (attempt === record) applied = true; return true },
+    current(attempt) {
+      if (attempt === record && applied) next = s.request("loginWithPassword")()
+      return true
+    }
+  })
+  assert.equal(await s.calls.check(record), "stale")
+  await next
+  assert.deepEqual(s.checked, [record])
+  assert.deepEqual(s.adopted, s.attempts)
 })
 
 test("重启核对等待时撤权或接管确认期间失去原证明，均不交付成功", async () => {
