@@ -185,28 +185,11 @@ impl<A: Authority> Store<A> {
         let trace = Uuid::new_v4();
         let (_, original) = self
             .run(proof, request, async |tx, approval| {
-                let Principal::Login { appointment, .. } = approval.current.context.principal
-                else {
-                    return Err(Error::Forbidden);
-                };
                 let initial = Snapshot::load(tx, &seeds(changes)?, true).await?;
                 initial.check_sources(approval)?;
                 let keys: Vec<_> = initial.identities.iter().map(|a| a.id).collect();
-                let locked = tx
-                    .query_one(
-                        "SELECT __nowui_lock_appointments($1,$2,$3,$4)",
-                        &[
-                            &self.installation.graph,
-                            &self.installation.epoch,
-                            &keys,
-                            &appointment,
-                        ],
-                    )
+                self.lock_appointments(tx, proof, request, approval, &keys)
                     .await?;
-                self.authorize(proof, request, Some(approval))?;
-                if !locked.try_get::<_, bool>(0)? {
-                    return Err(Error::Conflict);
-                }
                 // READ COMMITTED：取得全部锁后必须另发新语句，沿原锁域重读每份任职及其完整出边。
                 let fresh = Snapshot::load(tx, &keys, false).await?;
                 let order = initial.recheck(&fresh, changes)?;

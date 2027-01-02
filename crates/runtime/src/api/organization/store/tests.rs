@@ -158,3 +158,49 @@ fn a_late_denial_withholds_the_trace_but_keeps_the_confirmation() {
     next.current.expires_at = SystemTime::UNIX_EPOCH;
     assert_eq!(check(&next), Err(Error::Forbidden));
 }
+
+#[test]
+fn end_needs_its_own_ordered_versions_and_cannot_deliver_by_the_ended_post() {
+    let changes = [
+        Ending {
+            appointment: item(11).id,
+            expected_version: 3,
+        },
+        Ending {
+            appointment: item(12).id,
+            expected_version: 1,
+        },
+    ];
+    let request = Request::End(&changes);
+    request.bytes().unwrap();
+    let mut a = approval();
+    assert_eq!(
+        a.check(&a.installation, request, None),
+        Err(Error::Forbidden)
+    );
+    a.action = Action::End(changes.to_vec());
+    a.check(&a.installation, request, None).unwrap();
+    a.check_delivery().unwrap();
+    let wrong = Ending {
+        expected_version: 2,
+        ..changes[0]
+    };
+    assert_eq!(
+        Request::End(&[wrong, changes[0]]).bytes(),
+        Err(Error::Input)
+    );
+    for batch in [[wrong, changes[1]], [changes[1], changes[0]]] {
+        assert_eq!(
+            a.check(&a.installation, Request::End(&batch), None),
+            Err(Error::Forbidden)
+        );
+    }
+    if let Principal::Login { appointment, .. } = &mut a.current.context.principal {
+        *appointment = Some(item(12).id);
+    }
+    a.check(&a.installation, request, None).unwrap();
+    assert!(matches!(
+        AppointmentOutcome::confirmed(Uuid::new_v4(), a.check_delivery()),
+        AppointmentOutcome::CommittedUndelivered
+    ));
+}

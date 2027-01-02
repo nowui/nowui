@@ -7,8 +7,8 @@ mod store;
 pub use super::commit::CommitPermit;
 #[cfg(feature = "security-openssl")]
 pub use store::{
-    Action, Appointment, AppointmentOutcome, Approval, Authority, Installation, ReportingApproval,
-    State, Store,
+    Action, Appointment, AppointmentOutcome, Approval, Authority, Ending, Installation,
+    ReportingApproval, State, Store,
 };
 
 use super::{Error, Result, access::MAX_KEYS, input::MAX_ITEMS};

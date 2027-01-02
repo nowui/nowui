@@ -1,5 +1,5 @@
 -- 每个原项保留实际旧、新集合及其版本。建立审计留在原任职行，核对入口不读审计。
-CREATE TABLE @schema.__nowui_reporting_audit (
+CREATE TABLE @schema.__nowui_appointment_audit (
     trace_id uuid NOT NULL,
     item_index smallint NOT NULL CHECK (item_index BETWEEN 0 AND 99),
     appointment_id uuid NOT NULL REFERENCES @schema.__nowui_appointment(id),
@@ -7,6 +7,8 @@ CREATE TABLE @schema.__nowui_reporting_audit (
     next_version bigint NOT NULL,
     previous_managers uuid[] NOT NULL,
     next_managers uuid[] NOT NULL,
+    ended_at timestamptz CHECK (ended_at IS NULL OR
+        (cardinality(previous_managers)=0 AND cardinality(next_managers)=0)),
     subject_id uuid NOT NULL,
     acting_id uuid REFERENCES @schema.__nowui_appointment(id),
     revision uuid NOT NULL,
@@ -23,7 +25,7 @@ CREATE TABLE @schema.__nowui_reporting_audit (
     CHECK (NOT ('00000000-0000-0000-0000-000000000000'::uuid = ANY(ARRAY[
         trace_id,subject_id,revision,path_id,environment_id,application_id,domain_id,operation_id])))
 );
-REVOKE ALL ON @schema.__nowui_reporting_audit FROM PUBLIC, @writer;
+REVOKE ALL ON @schema.__nowui_appointment_audit FROM PUBLIC, @writer;
 
 -- 任职行是共同锚点，包括空集合与本次操作者任职。所有应用按同一物理键顺序取锁。
 CREATE FUNCTION @schema.__nowui_lock_appointments(
@@ -41,7 +43,7 @@ BEGIN
     IF actor IS NOT NULL AND NOT actor=ANY(nodes) THEN
         keys := array_append(keys,actor);
     END IF;
-    LOCK TABLE @schema.__nowui_reporting_audit IN ACCESS SHARE MODE;
+    LOCK TABLE @schema.__nowui_appointment_audit IN ACCESS SHARE MODE;
     PERFORM a.id FROM @schema.__nowui_appointment a
         WHERE a.id=ANY(keys) ORDER BY a.id FOR UPDATE;
     GET DIAGNOSTICS locked = ROW_COUNT;
@@ -102,7 +104,7 @@ BEGIN
         LEFT JOIN previous p ON p.appointment_id=s.id
         LEFT JOIN wanted w ON w.i=s.pos-1
     )
-    INSERT INTO @schema.__nowui_reporting_audit (
+    INSERT INTO @schema.__nowui_appointment_audit (
         trace_id,item_index,appointment_id,previous_version,next_version,previous_managers,next_managers,
         subject_id,acting_id,revision,path_id,environment_id,application_id,domain_id,operation_id,build_id)
     SELECT trace,idx,id,version,version+(before_ids<>after_ids)::int,before_ids,after_ids,
@@ -110,14 +112,14 @@ BEGIN
     GET DIAGNOSTICS total = ROW_COUNT;
     IF total<>cardinality(sources) THEN RAISE EXCEPTION 'invalid previous graph' USING ERRCODE='NU001'; END IF;
 
-    DELETE FROM @schema.__nowui_reporting r USING @schema.__nowui_reporting_audit x
+    DELETE FROM @schema.__nowui_reporting r USING @schema.__nowui_appointment_audit x
     WHERE x.trace_id=trace AND r.appointment_id=x.appointment_id AND NOT r.manager_id=ANY(x.next_managers);
     INSERT INTO @schema.__nowui_reporting(appointment_id,manager_id)
-    SELECT x.appointment_id,t.id FROM @schema.__nowui_reporting_audit x,
+    SELECT x.appointment_id,t.id FROM @schema.__nowui_appointment_audit x,
         LATERAL unnest(x.next_managers) AS t(id)
     WHERE x.trace_id=trace AND NOT t.id=ANY(x.previous_managers);
     UPDATE @schema.__nowui_appointment a SET version=x.next_version
-    FROM @schema.__nowui_reporting_audit x
+    FROM @schema.__nowui_appointment_audit x
     WHERE x.trace_id=trace AND x.appointment_id=a.id AND x.previous_version<>x.next_version;
 
     -- Rust 交来的完成顺序仅作检验依据，逐条核实库内最终边。缺目标、成环或超限都整批回滚。
@@ -131,7 +133,7 @@ BEGIN
     )
     SELECT count(*)<=4096 AND count(*) FILTER (WHERE m.pos<s.pos)=count(*)
         AND NOT EXISTS (
-            SELECT FROM @schema.__nowui_reporting_audit x
+            SELECT FROM @schema.__nowui_appointment_audit x
             LEFT JOIN @schema.__nowui_appointment a ON a.id=x.appointment_id
             LEFT JOIN actual b ON b.appointment_id=x.appointment_id
             WHERE x.trace_id=trace AND (x.next_version IS DISTINCT FROM a.version

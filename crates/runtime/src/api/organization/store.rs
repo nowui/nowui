@@ -32,6 +32,13 @@ pub struct Appointment {
     pub post: Uuid,
 }
 
+/// 仅在原任职已无上下级关系时终止，版本指最后一次明确的上级集合。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Ending {
+    pub appointment: Uuid,
+    pub expected_version: i64,
+}
+
 pub struct State {
     pub started_at: SystemTime,
     pub ended_at: Option<SystemTime>,
@@ -44,6 +51,8 @@ pub enum Action {
     Inspect,
     /// 与 Approval.items 同序，每份任职须由该项路径同时批准原集合和目标集合。
     ChangeReporting(Vec<ReportingApproval>),
+    /// 按原序核准每份待终止的任职及其空集合版本。
+    End(Vec<Ending>),
 }
 
 #[derive(Clone, Copy)]
@@ -51,6 +60,7 @@ enum Request<'a> {
     Appoint(&'a [Appointment]),
     Inspect(&'a [Appointment]),
     ChangeReporting(&'a [ReportingChange]),
+    End(&'a [Ending]),
 }
 
 impl Request<'_> {
@@ -61,6 +71,21 @@ impl Request<'_> {
                 Ok(size_of_val(items))
             }
             Self::ChangeReporting(changes) => reporting::bytes(changes),
+            Self::End(items) => {
+                if items.is_empty() {
+                    return Err(Error::Input);
+                }
+                if items.len() > MAX_ITEMS {
+                    return Err(Error::Limit);
+                }
+                let mut ids = HashSet::new();
+                if items.iter().any(|e| {
+                    e.appointment.is_nil() || e.expected_version < 1 || !ids.insert(e.appointment)
+                }) {
+                    return Err(Error::Input);
+                }
+                Ok(size_of_val(items))
+            }
         }
     }
 }
@@ -136,6 +161,22 @@ fn check_items(items: &[Appointment]) -> Result<()> {
 }
 
 impl Approval {
+    // 本批终止了操作身份时，即使外部授权尚未刷新，也不能借这份旧任职交付。
+    fn check_delivery(&self) -> Result<()> {
+        if let (
+            Action::End(items),
+            Principal::Login {
+                appointment: Some(actor),
+                ..
+            },
+        ) = (&self.action, self.current.context.principal)
+            && items.iter().any(|e| e.appointment == actor)
+        {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
+    }
+
     fn check(
         &self,
         installation: &Installation,
@@ -159,6 +200,7 @@ impl Approval {
             || self.current.expires_at <= now
             || &self.installation != installation
             || self.items.len() > MAX_ITEMS
+            || matches!(&self.action, Action::End(items) if items.len() > MAX_ITEMS)
             || self.items.iter().any(|(_, path)| path.is_nil())
             || original.is_some_and(|old| {
                 old.current.expires_at <= now
@@ -178,6 +220,16 @@ impl Approval {
             }
             (Action::ChangeReporting(approved), Request::ChangeReporting(items)) => {
                 reporting::check_approval(&self.items, approved, items)
+            }
+            (Action::End(approved), Request::End(items))
+                if approved == items
+                    && self
+                        .items
+                        .iter()
+                        .map(|(a, _)| a.id)
+                        .eq(items.iter().map(|e| e.appointment)) =>
+            {
+                Ok(())
             }
             _ => Err(Error::Forbidden),
         }
@@ -225,9 +277,23 @@ impl<A: Authority> Store<A> {
         proof: &A::Proof,
         items: &[Appointment],
     ) -> Result<AppointmentOutcome> {
+        self.write_appointments(proof, Request::Appoint(items))
+            .await
+    }
+
+    /// 先用独立获准的改派清空入边和出边。终止不删除原身份，重聘须另行建立。
+    pub async fn end(&self, proof: &A::Proof, items: &[Ending]) -> Result<AppointmentOutcome> {
+        self.write_appointments(proof, Request::End(items)).await
+    }
+
+    async fn write_appointments(
+        &self,
+        proof: &A::Proof,
+        request: Request<'_>,
+    ) -> Result<AppointmentOutcome> {
         let trace = Uuid::new_v4();
         let (_, original) = self
-            .run(proof, Request::Appoint(items), async |tx, approval| {
+            .run(proof, request, async |tx, approval| {
                 let context = approval.current.context;
                 let Principal::Login {
                     subject,
@@ -240,46 +306,59 @@ impl<A: Authority> Store<A> {
                 let root = context.root;
                 let scope = root.scope;
                 let build = std::str::from_utf8(&root.build_id).map_err(|_| Error::Protection)?;
-                let ids: Vec<_> = items.iter().map(|v| v.id).collect();
-                let people: Vec<_> = items.iter().map(|v| v.person).collect();
-                let units: Vec<_> = items.iter().map(|v| v.unit).collect();
-                let posts: Vec<_> = items.iter().map(|v| v.post).collect();
+                let ids: Vec<_> = approval.items.iter().map(|(v, _)| v.id).collect();
+                let people: Vec<_> = approval.items.iter().map(|(v, _)| v.person).collect();
+                let units: Vec<_> = approval.items.iter().map(|(v, _)| v.unit).collect();
+                let posts: Vec<_> = approval.items.iter().map(|(v, _)| v.post).collect();
                 let paths: Vec<_> = approval.items.iter().map(|(_, path)| *path).collect();
-                let sql = "SELECT __nowui_appoint($1,$2,$3,$4,$5,$6,$7,$8,
-                    $9,$10,$11,$12,$13,$14,$15,$16)";
-                let row = tx
-                    .query_one(
-                        sql,
-                        &[
-                            &self.installation.graph,
-                            &self.installation.epoch,
-                            &ids,
-                            &people,
-                            &units,
-                            &posts,
-                            &paths,
-                            &trace,
-                            &subject,
-                            &appointment,
-                            &context.revision,
-                            &scope.environment,
-                            &scope.application,
-                            &scope.domain,
-                            &root.operation,
-                            &build,
-                        ],
-                    )
-                    .await?;
+                let mut args: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![
+                    &self.installation.graph,
+                    &self.installation.epoch,
+                    &ids,
+                    &people,
+                    &units,
+                    &posts,
+                    &paths,
+                    &trace,
+                    &subject,
+                    &appointment,
+                    &context.revision,
+                    &scope.environment,
+                    &scope.application,
+                    &scope.domain,
+                    &root.operation,
+                    &build,
+                ];
+                let versions;
+                let sql = match request {
+                    Request::Appoint(_) => {
+                        "SELECT __nowui_appoint($1,$2,$3,$4,$5,$6,$7,$8,
+                        $9,$10,$11,$12,$13,$14,$15,$16)"
+                    }
+                    Request::End(items) => {
+                        self.lock_appointments(tx, proof, request, approval, &ids)
+                            .await?;
+                        versions = items.iter().map(|e| e.expected_version).collect::<Vec<_>>();
+                        args.push(&versions);
+                        "SELECT __nowui_end_appointments($1,$2,$3,$4,$5,$6,$7,$8,
+                            $9,$10,$11,$12,$13,$14,$15,$16,$17)"
+                    }
+                    _ => return Err(Error::Protection),
+                };
+                let row = tx.query_one(sql, &args).await?;
                 match row.try_get::<_, i64>(0)? {
+                    0 if matches!(request, Request::End(_)) => Err(Error::Conflict),
                     0 => Err(Error::Forbidden),
-                    n if n == items.len() as i64 => Ok(()),
+                    n if n == ids.len() as i64 => Ok(()),
                     _ => Err(Error::Protection),
                 }
             })
             .await?;
         // 只在收到 COMMIT 确认后才到这里，末次拒交不能抹去已知事实。
-        let delivery = self.authorize(proof, Request::Appoint(items), Some(&original));
-        Ok(AppointmentOutcome::confirmed(trace, delivery.map(|_| ())))
+        let delivery = self
+            .authorize(proof, request, Some(&original))
+            .and_then(|a| a.check_delivery());
+        Ok(AppointmentOutcome::confirmed(trace, delivery))
     }
 
     /// 按原顺序核对现状。只有查无返回 None，归属不符整批拒交。查无不证明原提交已回滚。
@@ -341,6 +420,36 @@ impl<A: Authority> Store<A> {
             .await?;
         self.authorize(proof, Request::Inspect(items), Some(&original))?;
         Ok(result)
+    }
+
+    // 改派与终止共用同一批物理任职锁。函数按键排序，等待结束后重新核权。
+    async fn lock_appointments(
+        &self,
+        tx: &Transaction<'_>,
+        proof: &A::Proof,
+        request: Request<'_>,
+        approval: &Approval,
+        keys: &[Uuid],
+    ) -> Result<()> {
+        let Principal::Login { appointment, .. } = approval.current.context.principal else {
+            return Err(Error::Forbidden);
+        };
+        let locked = tx
+            .query_one(
+                "SELECT __nowui_lock_appointments($1,$2,$3,$4)",
+                &[
+                    &self.installation.graph,
+                    &self.installation.epoch,
+                    &keys,
+                    &appointment,
+                ],
+            )
+            .await?;
+        self.authorize(proof, request, Some(approval))?;
+        if !locked.try_get::<_, bool>(0)? {
+            return Err(Error::Conflict);
+        }
+        Ok(())
     }
 
     async fn run<T>(
