@@ -177,7 +177,10 @@ test("传输层按字节读取，超限停止，保留跨分块的 UTF-8 字符"
   const bytes = new TextEncoder().encode('{"name":"甲","version":"9007199254740993"}')
   const split = new ReadableStream({
     start(controller) {
+      controller.enqueue(new Uint8Array())
       controller.enqueue(bytes.slice(0, 10))
+      controller.enqueue(new Uint8Array())
+      controller.enqueue(new Uint8Array())
       controller.enqueue(bytes.slice(10))
       controller.close()
     }
