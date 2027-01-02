@@ -297,7 +297,11 @@ export interface RequestSite {
     // 每跳保留完整调用。起点不能标识被调符号时另给其引用，只有实际转交的具名回调才给实参来源。
     readonly via: readonly (SourceSpan & {
       readonly calleeSpan?: SourceSpan
+      // 被调函数经别名转交时，从本次被调标识符起依次列出各处原引用。
+      readonly calleeReferences?: readonly SourceSpan[]
       readonly argumentSpan?: SourceSpan
+      // 回调实参经别名转交时，从 argumentSpan 起沿实参自己的绑定取原引用。
+      readonly argumentReferences?: readonly SourceSpan[]
     })[]
   }[]
 }
