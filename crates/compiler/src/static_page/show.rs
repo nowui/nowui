@@ -224,23 +224,23 @@ pub(super) fn wechat(show: &Show, build: &str, files: &mut Vec<File>) {
         "pages/home/index.js",
         r#"const pages = new WeakMap()
 function connect(page, state, attach) {
-  let writing, queued
   function live(next) {
     try { return typeof next.live === "function" && next.live() === true }
     catch { return false }
   }
   function flush(released = false) {
-    if (writing || !queued || pages.get(page) !== state) return
-    const next = queued
-    queued = undefined
-    if (released && next.confirmed && !live(next)) return
+    if (state.writing || !state.queued || pages.get(page) !== state) return
+    const next = state.queued
+    state.queued = undefined
+    if (released && next.confirmed && (!live(next) || next.display !== state.display)) return
     const ticket = Object.freeze({})
-    writing = ticket
+    state.writing = ticket
     function finish(applied) {
-      if (pages.get(page) !== state || writing !== ticket) return
-      writing = undefined
-      if (applied && !queued && state.visible && next.confirmed) next.confirmed()
+      if (pages.get(page) !== state || state.writing !== ticket) return
+      state.writing = undefined
+      if (applied && !state.queued && next.display === state.display && next.confirmed) next.confirmed()
       flush(true)
+      if (!state.writing) state.display?.resume?.()
     }
     try {
       "#,
@@ -249,7 +249,7 @@ function connect(page, state, attach) {
     js.contents.push_str(
         r#"({value: next.value}, () => finish(true))
     } catch {
-      if (pages.get(page) !== state || writing !== ticket) return
+      if (pages.get(page) !== state || state.writing !== ticket) return
       // 抛错也可能已受理。排空只能释放原票，不能代替本帧的显示确认。
       try {
         state.slot?.uncertain?.(ticket, proof => {
@@ -259,12 +259,13 @@ function connect(page, state, attach) {
     }
   }
   function paint(value, confirmed, live) {
-    if (pages.get(page) !== state) return false
-    if (confirmed && (!state.visible || typeof confirmed !== "function" || typeof live !== "function")) return false
-    queued = {value, confirmed, live}
+    if (pages.get(page) !== state || !state.slot || state.paint !== paint) return false
+    if (confirmed && (!state.display || typeof confirmed !== "function" || typeof live !== "function")) return false
+    state.queued = {value, confirmed, live, display: state.display}
     flush()
     return true
   }
+  state.paint = paint
   return "#,
     );
     js.mark("operation", &show.query.operation_span, "attach");
@@ -283,7 +284,7 @@ Page({
     js.contents.push_str(
         r#" },
   onLoad() {
-    if (!pages.has(this)) pages.set(this, {visible: false})
+    if (!pages.has(this)) pages.set(this, {})
   },
   "#,
     );
@@ -291,22 +292,44 @@ Page({
     js.contents.push_str(
         r#"() {
     const state = pages.get(this)
-    if (!state || state.visible) return
-    state.visible = true
-    if (!state.slot) {
-      const attach = getApp().showHost
-      if (typeof attach === "function") state.slot = connect(this, state, attach)
-    }
-    if (pages.get(this) === state && state.visible) "#,
+    if (!state || state.display) return
+    const display = {}
+    state.display = display
+    const attach = getApp().showHost
+    const current = () => pages.get(this) === state && state.display === display
+    const start = () => {
+      display.resume = undefined
+      if (!current()) return
+      if (state.slot && state.attach !== attach) {
+        const old = state.slot
+        state.slot = undefined
+        state.paint = undefined
+        old.dispose()
+        if (!current()) return
+      }
+      if (!state.slot && typeof attach === "function") {
+        const slot = connect(this, state, attach)
+        if (!current()) return slot?.dispose()
+        state.attach = attach
+        state.slot = slot
+      }
+      "#,
     );
     js.mark("query", &show.query.span, "state.slot?.show()");
     js.contents.push_str(
         r#"
+    }
+    // 排空证明属于原挂载。换挂载须先等原写及遮蔽清空终止，再释放原槽。
+    if (state.writing && state.attach !== attach) {
+      display.resume = () => {
+        if (getApp().showHost === attach) start()
+      }
+    } else start()
   },
   onHide() {
     const state = pages.get(this)
     if (!state) return
-    state.visible = false
+    state.display = undefined
     state.slot?.hide()
   },
   onUnload() {
@@ -319,14 +342,14 @@ Page({
     files.extend([js, view]);
 }
 
-#[test]
-fn browser_tracks_history_while_host_is_absent() {
+#[cfg(test)]
+fn test_show() -> Show {
     use serde_json::{from_value, json};
 
     // 仅供生成模板。原始位置和批准由编译入口独立核对。
     let s = json!({"file":"main.tsx","start":0,"end":1});
     let import = json!({"importSpan":s,"bindingSpan":s});
-    let show = from_value(json!({
+    from_value(json!({
         "span":s,"importSpan":s,"initial":"","initialSpan":s,"bindingSpan":s,"setterSpan":s,"hookSpan":s,
         "query":{"providerApplicationId":"","buildId":"","candidateId":"","operationId":"","name":"",
             "span":s,"requestSpan":s,"operationSpan":s,"requestImport":import,"operationImport":import,
@@ -334,9 +357,13 @@ fn browser_tracks_history_while_host_is_absent() {
         "update":{"span":s,"setterSpan":s,"expressionSpan":s,"receiverSpan":s,"object":"","objectSpan":s,
             "field":"","fieldSpan":s,"kind":"text","fallback":"","fallbackSpan":s},
         "text":{"span":s,"tagSpan":s,"importSpan":s,"expressionSpan":s}
-    })).unwrap();
+    })).unwrap()
+}
+
+#[test]
+fn browser_tracks_history_while_host_is_absent() {
     let mut files = vec![];
-    browser(View::Text(&show), "build", &mut files);
+    browser(View::Text(&test_show()), "build", &mut files);
     let (_, rest) = files[1].contents.split_once("  useLayoutEffect(").unwrap();
     let (effect, _) = rest.split_once(", [attach])").unwrap();
     let test = r#"
@@ -381,6 +408,72 @@ cleanup()
             "--input-type=module",
             "--eval",
             &test.replace("EFFECT", effect),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn wechat_changes_mount_after_the_original_write_drains() {
+    let mut files = vec![];
+    wechat(&test_show(), "build", &mut files);
+    let page = files
+        .iter()
+        .find(|f| f.path == "pages/home/index.js")
+        .unwrap();
+    let test = r#"
+import assert from "node:assert/strict"
+const app = {}, writes = [], events = []
+let page, oldPaint, drain
+function Page(options) { page = options }
+function getApp() { return app }
+PAGE_SOURCE
+page.setData = (_, done) => {
+  writes.push(done)
+  if (writes.length === 1) throw Error("unknown")
+}
+function mount(_, owner, paint) {
+  oldPaint = paint
+  return {
+    show() { paint("a", () => events.push("old"), () => true) },
+    hide() { paint("") },
+    dispose() { events.push("dispose") },
+    uncertain(ticket, release) { drain = valid => release(valid ? ticket : {}) }
+  }
+}
+app.showHost = mount
+page.onLoad()
+page.onShow()
+page.onHide()
+app.showHost = () => {
+  page.onHide()
+  app.showHost = (_, owner, paint) => ({
+    show() { events.push("show"); paint("b", () => events.push("new"), () => true) },
+    hide() { events.push("hide") }
+  })
+  page.onShow()
+}
+page.onShow()
+page.onShow()
+drain(false)
+assert.equal(writes.length, 1)
+drain(true)
+assert.deepEqual(events, [])
+writes[1]()
+assert.deepEqual(events, ["dispose", "show"])
+writes[0]()
+writes[2]()
+assert.equal(oldPaint(""), false)
+page.onHide()
+assert.deepEqual(events, ["dispose", "show", "new", "hide"])
+assert.equal(writes.length, 3)
+"#;
+    let status = std::process::Command::new("node")
+        .args([
+            "--input-type=module",
+            "--eval",
+            &test.replace("PAGE_SOURCE", &page.contents),
         ])
         .status()
         .unwrap();
