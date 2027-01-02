@@ -1,11 +1,14 @@
+function validLabel(label) {
+  return typeof label === "string" && label.isWellFormed() && /[^\s\u0085]/u.test(label)
+}
+
 // 只接受宿主已核准的完整本地候选，按原键比较，不以标签或位置代替键。
 function candidateKeys(options) {
   if (!Array.isArray(options)) return
   const keys = new Set()
   for (const option of options) {
     const key = option?.key
-    if (typeof key !== "string" || !key || keys.has(key) ||
-        typeof option.label !== "string" || !option.label.trim()) return
+    if (typeof key !== "string" || !key || keys.has(key) || !validLabel(option.label)) return
     keys.add(key)
   }
   return keys
@@ -29,8 +32,8 @@ export function choiceGroup(multiple, signal) {
     const token = Symbol()
     current = token
     if (signal.aborted || "field" in props || "defaultValue" in props || "checked" in props) return
-    const { options, value, disabled = false, onChange } = props
-    if (typeof disabled !== "boolean" || typeof onChange !== "function") return
+    const { options, value, accessibilityLabel, disabled = false, onChange } = props
+    if (!validLabel(accessibilityLabel) || typeof disabled !== "boolean" || typeof onChange !== "function") return
     const keys = candidateKeys(options)
     if (!keys) return
     const before = selection(keys, value, multiple)

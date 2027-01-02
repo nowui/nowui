@@ -8,6 +8,7 @@ test("平台确认焦点后才可选择，方向移动不改值，确认仅消�
   const changes = []
   const keys = ["a", "b"]
   const change = choiceGroup(false, signal)({
+    accessibilityLabel: "级别",
     options: keys.map(key => ({ key, label: key })), value: "a", onChange: key => changes.push(key)
   })
   const view = keyboardFocus(signal)(keys, change)
