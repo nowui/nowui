@@ -177,9 +177,8 @@ return {
 
 - `Text` 使用字符串正文。`Button` 有正文时用正文命名，可另给 `icon`。纯图标按钮同时给出图标引用和 `accessibilityLabel`。按钮默认可用且不显示进度，`disabled` 阻断激活，`loading` 只表达进度。平台应在取消、失焦或实例重绑时清除按下态，每次激活只交付一次无参 `onClick`。提交资格由动作单独核对。
 - `Icon` 和 `Image` 通过 `source` 引用本端资源。装饰项标记 `decorative`，有独立含义的项提供 `accessibilityLabel`。图像用 `width` 和 `height` 或单独的 `aspectRatio` 确定占位。回退图 `fallback` 沿用同一占位。
-- 独立 `Input` 用 `value` 和 `onChange` 传递字符串，`Switch` 用 `checked` 和 `onChange` 传递布尔值。只读文本允许阅读和选择。禁用时阻断操作。父级回填不应触发用户变更。
-
-- 独立的 `RadioGroup` 和 `CheckboxGroup` 从 `options` 的 `key` 和 `label` 取得选项。`value` 分别为一个键和只读键数组。`onChange` 收到完整的新值。重复键、无效键和失效的控件绑定均不能交付变更。
+- 独立的 `Input` 和 `Switch` 必须提供非空的 `accessibilityLabel`。`Input` 用 `value` 和 `onChange` 传递字符串，`Switch` 用 `checked` 和 `onChange` 传递布尔值。只读文本允许阅读和选择。禁用时阻断操作。父级回填不应触发用户变更。
+- 独立的 `RadioGroup` 和 `CheckboxGroup` 必须用非空的 `accessibilityLabel` 命名整组。`options` 中每个选项用 `key` 标识，用 `label` 命名。组名和选项标签不能互相替代。`value` 分别为一个键和只读键数组。`onChange` 收到完整的新值。重复键、无效键和失效的控件绑定均不能交付变更。
 
 ## 窗口语言
 
@@ -189,7 +188,7 @@ return {
 
 ## 文本和布尔表单
 
-独立的 `Input` 必须同时提供 `value`、`accessibilityLabel` 和 `onChange`，独立的 `Switch` 同时接收 `checked` 和 `onChange`。`Form` 从 `initialValues` 的具名文本和布尔字段推导草稿，唯一子函数接收 `draft`。`FormItem` 通过 `field={draft.fields.text}` 绑定当前表单的字段，并给出 `label`。直接子项只放一个匹配的 `<Input />` 或 `<Switch />`。绑定的 `Input` 只用该标签命名，不能再提供 `accessibilityLabel`。`onSubmit` 只接收合法值的只读快照。
+`Form` 从 `initialValues` 的具名文本和布尔字段推导草稿，唯一子函数接收 `draft`。`FormItem` 通过 `field={draft.fields.text}` 绑定当前表单的字段，并给出 `label`。直接子项只放一个匹配的 `<Input />` 或 `<Switch />`。两者都只用 `FormItem.label` 命名，不能再提供 `accessibilityLabel`。`onSubmit` 只接收合法值的只读快照。
 
 JSX 类型无法判断无参控件的父项。交付前必须由配套编译器检查独立控件、草稿归属、字段类型和重复绑定。仅通过 TypeScript 检查不足以证明这些条件。
 
