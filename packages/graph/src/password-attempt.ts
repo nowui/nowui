@@ -27,7 +27,8 @@ export function passwordReader(scope: PasswordScope, applicationId: string, buil
   let sessionObserved = false
   return attemptReader(ticket, applicationId, buildId, auth, stages, bind, (result, verified) => {
     if (result.admission === "denied" && result.decision !== "unknown") return false
-    const session = result.adoption === "granted" || result.takeover === "confirmed" || result.renewal === "renewed"
+    const session = result.adoption === "granted" || result.takeover === "confirmed" ||
+      result.renewal === "renewed" || result.logout === "revoked"
     if (session && (result.decision === "pending" || result.decision === "rejected" ||
       result.admission === "denied")) return false
     if (result.adoption === "denied" && result.takeover === "confirmed") return false
