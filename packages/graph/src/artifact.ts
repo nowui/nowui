@@ -92,7 +92,9 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
   for (const page of web ? [plan.document, plan.destination] : [plan.root, plan.pushTarget]) {
     if (page === undefined) continue
     const body = record(web ? record(page).body : record(page).content)
-    if (body.numberInput !== undefined) check(basis.target === "browser" && page === plan.document)
+    if (body.numberInput !== undefined) {
+      check(web ? basis.target === "browser" && page === plan.document : basis.target === "android" && page === plan.root)
+    }
     check(body.show === undefined && body.showList === undefined && body.list === undefined &&
       body.indexList === undefined && body.table === undefined && body.tree === undefined &&
       body.image === undefined && body.icon === undefined)
