@@ -57,3 +57,12 @@ test("只接受已选键和精确实参，拒绝隐式类型转换", () => {
     assert.throws(() => format("total", params))
   }
 })
+
+test("无参消息须含有效正文，保留原译文中的空白", () => {
+  const translated = label => windowLanguage({
+    ...source, catalogs: new Map([["en", { label }]])
+  }, "en").format("label")
+  for (const label of ["\u0085", "\ufeff\u0085\u3000"]) assert.throws(() => translated(label), TypeError)
+  const original = "\u0085Open\ufeff"
+  assert.equal(translated(original), original)
+})

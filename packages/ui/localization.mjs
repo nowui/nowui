@@ -30,7 +30,7 @@ export function windowLanguage({ locales, fallback, catalogs }, requested) {
         key === "__proto__" || !Object.hasOwn(table, key)) invalid()
     const message = table[key]
     if (typeof message === "string") {
-      if (args.length || !message.trim() || /[{}]/.test(message)) invalid()
+      if (args.length || !/[^\s\u0085]/u.test(message) || /[{}]/.test(message)) invalid()
       return message
     }
     const params = args[0]
