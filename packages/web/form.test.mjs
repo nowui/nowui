@@ -7,14 +7,15 @@ import { mountSwitchForm, mountTextForm } from "./form.mjs"
 class Target {
   isConnected = true
   listeners = new Map()
-  addEventListener(type, fn, { signal }) {
-    this.listeners.set(type, fn)
+  addEventListener(type, fn, { signal, capture }) {
+    this.listeners.set(type, { fn, capture })
     signal.addEventListener("abort", () => this.listeners.delete(type), { once: true })
   }
   fire(type, props) {
     const event = { type, target: this, isTrusted: true, defaultPrevented: false,
       preventDefault() { this.defaultPrevented = true }, ...props }
-    this.listeners.get(type)?.(event)
+    const listener = this.listeners.get(type)
+    if (listener && (type !== "blur" || event.target === this || listener.capture)) listener.fn(event)
     return event
   }
 }
@@ -97,6 +98,27 @@ test("开关的旧提交不能越过改回原值、缺少原点击、换表单�
     await drain()
     assert.deepEqual(s.calls, [])
   }
+})
+
+test("开关转焦不拆散原点击和输入，提交后转焦再返回只接受下一次激活", async t => {
+  const { node, form, button, click, calls } = setup(t, false, true)
+  const doc = node.ownerDocument
+  function focus(next) {
+    doc.defaultView.fire("blur", { target: doc.activeElement, relatedTarget: next })
+    doc.activeElement = next
+  }
+  node.checked = true
+  form.fire("click", { target: node })
+  focus(button)
+  node.fire("input")
+  click()
+  focus(new Button())
+  focus(button)
+  await drain()
+  assert.deepEqual(calls, [])
+  click()
+  await drain()
+  assert.deepEqual(calls, [{ title: true }])
 })
 
 test("接管不确认原文。独立回车松键后回显原修订一次，撤展恢复禁用", async t => {

@@ -221,10 +221,11 @@ export function mountSwitchForm(node, submitter, signal, name, initial, onSubmit
   }, { signal })
   form.addEventListener("submit", event => event.preventDefault(), { signal })
   form.addEventListener("reset", event => event.preventDefault(), { signal })
-  win.addEventListener("blur", () => {
-    toggle = undefined
+  // 窗内转焦只撤销等待中的提交，窗口本身失焦还要丢弃未配对的开关点击。
+  win.addEventListener("blur", event => {
+    if (event.target === win) toggle = undefined
     if (pending) pending.cancelled = true
-  }, { signal })
+  }, { signal, capture: true })
   signal.addEventListener("abort", () => {
     node.disabled = true
     submitter.disabled = true
