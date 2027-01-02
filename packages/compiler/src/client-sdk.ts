@@ -18,7 +18,8 @@ const fieldSlots = readFileSync(new URL("./field-slots.txt", import.meta.url))
 
 export async function checkClientSdk(target: "web" | "app", sdk: ts.SourceFile,
   loaded: ReadonlyMap<string, ts.SourceFile>, links: ReadonlyMap<string, string>,
-  entry: SourceSpan, color?: ts.StringLiteral, time?: { at: ts.StringLiteral, version: string }) {
+  entry: SourceSpan, color: ts.StringLiteral | undefined,
+  extensions: ReadonlyMap<string, { at: ts.StringLiteral }>, version: string) {
   const span = color && location(color)
   const origin = span ?? entry
   const expected = JSON.stringify({ target, algorithm, source, types: digest(sdk.text) }) + "\n"
@@ -26,7 +27,10 @@ export async function checkClientSdk(target: "web" | "app", sdk: ts.SourceFile,
   const mismatch = new ApiError(origin, "无法核实本端 SDK 的主题算法和声明", "请安装与编译工具同版的本端 SDK。")
   const layout = join(dirname(sdk.fileName), "field-slots.txt")
   const slots = new ApiError(entry, "无法核实本端 SDK 的表单插槽顺序", "请安装与编译工具同版的本端 SDK。")
-  const picker = time && new ApiError(location(time.at), "无法核实本端 SDK 的时间选择器声明和 Core 依赖")
+  const controls = Array.from(extensions, ([part, { at }]) => ({
+    part, file: "dist/" + part + ".d.ts",
+    error: new ApiError(location(at), "无法核实本端 SDK 的 " + part + " 控件声明和 Core 依赖"),
+  }))
   async function metadata() {
     try {
       if (await readFile(path, "utf8") !== expected) return mismatch
@@ -34,15 +38,18 @@ export async function checkClientSdk(target: "web" | "app", sdk: ts.SourceFile,
     try {
       if (!fieldSlots.equals(await readFile(layout))) return slots
     } catch { return slots }
-    if (time && picker) {
+    const first = controls[0]
+    if (first) {
       try {
         const pkg = JSON.parse(await readFile(join(dirname(sdk.fileName), "../package.json"), "utf8"))
         const peer = pkg.peerDependencies?.["@nowui/core"]
-        if (pkg.name !== "@nowui/" + target || pkg.version !== time.version || pkg.type !== "module" ||
-          JSON.stringify(pkg.exports?.["./time"]) !== '{"types":"./dist/time.d.ts"}' ||
-          (peer !== time.version && peer !== "workspace:" + time.version) || pkg.peerDependenciesMeta?.["@nowui/core"]?.optional !== true)
-          return picker
-      } catch { return picker }
+        if (pkg.name !== "@nowui/" + target || pkg.version !== version || pkg.type !== "module" ||
+          (peer !== version && peer !== "workspace:" + version) || pkg.peerDependenciesMeta?.["@nowui/core"]?.optional !== true)
+          return first.error
+        for (const { part, file, error } of controls) {
+          if (JSON.stringify(pkg.exports?.["./" + part]) !== JSON.stringify({ types: "./" + file })) return error
+        }
+      } catch { return first.error }
     }
   }
   const failure = await metadata()
@@ -57,7 +64,7 @@ export async function checkClientSdk(target: "web" | "app", sdk: ts.SourceFile,
       }
     } catch { return mismatch.diagnostic }
     for (const [name, file] of loaded) {
-      const error = name === "dist/time.d.ts" && picker ? picker : mismatch
+      const error = controls.find(control => control.file === name)?.error ?? mismatch
       try {
         if (await realpath(file.fileName) !== normalize(file.fileName) ||
           !Buffer.from(file.text).equals(await readFile(file.fileName))) return error.diagnostic

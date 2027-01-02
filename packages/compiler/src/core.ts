@@ -16,14 +16,14 @@ export interface CoreSelection {
   peerVersion?: string
 }
 
-// 仅在应用直引 Core 或选用时间选择器时加载同版源码派生的依据。
+// 仅在应用直引 Core 或选用依赖 Core 的控件时加载同版源码派生的依据。
 const built = JSON.parse(readFileSync(new URL("./core.json", import.meta.url), "utf8"))
 const files = Object.entries(built.files as Record<string, string>)
 const digest = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 
-export function pickerPeer(project: Project, picker: ts.SourceFile, at: ts.StringLiteral) {
-  check(digest(picker.text) === built.picker, at, "请安装与编译工具同版的时间选择器声明")
-  return corePeer(project, picker)
+export function controlPeer(project: Project, part: string, control: ts.SourceFile, at: ts.StringLiteral) {
+  check(digest(control.text) === built.controls[part], at, "请安装与编译工具同版的 " + part + " 控件声明")
+  return corePeer(project, control)
 }
 
 // 按真实引用目录核对 Node 选用的包。TS 会合并同版符号，但另一份 JS 的私有字段身份并不相同。

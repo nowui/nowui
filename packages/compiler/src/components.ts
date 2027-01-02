@@ -8,16 +8,28 @@ export type Element = ts.JsxElement | ts.JsxSelfClosingElement
 type Mark = { overriddenBy?: SourceSpan, uncertain?: true }
 type Key = NonNullable<ComponentSite["key"]>
 
-export function isTimePicker(name: string) {
-  return name === "DatePicker" || name === "TimePicker"
+export function controlEntry(name: string) {
+  if (name === "DatePicker" || name === "TimePicker") return "time"
+  if (name === "InputNumber") return "number"
+}
+
+export type ControlFiles = ReadonlyMap<string, { file: string }>
+
+export function componentFile(name: string, sdk: string, entries?: ControlFiles) {
+  const entry = controlEntry(name)
+  return entry ? entries?.get(entry)?.file : sdk
+}
+
+export function isInput(name: string) {
+  return name === "Input" || name === "InputNumber"
 }
 
 export function isChoice(name: string) {
-  return name === "RadioGroup" || name === "CheckboxGroup" || isTimePicker(name)
+  return name === "RadioGroup" || name === "CheckboxGroup" || controlEntry(name) === "time"
 }
 
 export function isControl(name: string) {
-  return name === "Form" || name === "FormItem" || name === "Input" || name === "Switch" ||
+  return name === "Form" || name === "FormItem" || isInput(name) || name === "Switch" ||
     name === "List" || name === "Table" || name === "Tree" ||
     name === "IndexList" || name === "IndexSection" || name === "Dialog" || isChoice(name)
 }
@@ -86,7 +98,7 @@ function moduleSite(node: ts.Node) {
 
 // 只追具名导入、重导出或直接 const 别名，不执行组件及其初始化代码。
 async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpression,
-  functions: Map<ts.Node, SourceSpan>, time?: string) {
+  functions: Map<ts.Node, SourceSpan>, entries?: ControlFiles) {
   const { checker } = project
   const name = ts.isPropertyAccessExpression(tag) ? tag.name : tag
   let symbol = await checker.getSymbolAtLocation(name)
@@ -130,7 +142,7 @@ async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpres
         }
       }
     }
-    if (declaration.getSourceFile().fileName === (isTimePicker(symbol.name) ? time : sdk)) {
+    if (declaration.getSourceFile().fileName === componentFile(symbol.name, sdk, entries)) {
       const importSpan = sdkImport ?? imported
       check(importSpan, tag, "无法定位本端组件的公开导入")
       return { name: symbol.name, origin: { kind: "sdk", importSpan } } as const
@@ -219,7 +231,7 @@ function childSite(node: ts.JsxChild): ComponentSite["children"][number] {
   return { kind, span: kind === "text" ? { ...span, start: node.getFullStart() } : span }
 }
 
-export async function componentSites(project: Project, sdk: string, files: ts.SourceFile[], escaped: Set<Binding>, time?: string) {
+export async function componentSites(project: Project, sdk: string, files: ts.SourceFile[], escaped: Set<Binding>, entries?: ControlFiles) {
   const elements: Element[] = []
   const objects = new Map<ts.Node, ts.ObjectLiteralExpression>()
   function visit(node: ts.Node) {
@@ -250,7 +262,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
       }
     }
     const children = ts.isJsxElement(element) ? element.children.map(childSite) : []
-    const binding = await component(project, sdk, open.tagName, functions, time)
+    const binding = await component(project, sdk, open.tagName, functions, entries)
     const display = binding.origin.kind === "sdk" && ["Icon", "Image", "Button"].includes(binding.name)
     if (display && binding.name === "Button" && ts.isJsxElement(element) && element.children.length === 1) {
       const child = element.children[0]!
