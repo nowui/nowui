@@ -17,7 +17,7 @@ function check(ok: unknown): asserts ok {
 // 只索引同版目录的技术位置。语言选择、复数命中和窗口实际显示须另有证据。
 export function catalogSites(catalog: LocalizationFacts, selected: ReadonlySet<string>,
   resolve: (span: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
-  link: (key: string, binding: CatalogBinding) => void) {
+  uniqueReference: (span: SourceSpan) => boolean, link: (key: string, binding: CatalogBinding) => void) {
   const { digest } = catalog
   check(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest))
   const directory = "src/localization/"
@@ -106,6 +106,8 @@ export function catalogSites(catalog: LocalizationFacts, selected: ReadonlySet<s
     check(plural === !!argumentSpan && plural === !!countSpan)
     if (argumentSpan && countSpan) check(ordered(keySpan, argumentSpan) && argumentSpan.end < span.end &&
       argumentSpan.start < countSpan.start && countSpan.end < argumentSpan.end)
+    // 声明的反向引用只证明它是目标之一。同一键位置有多个目标时，保留其他调用。
+    if (!uniqueReference(ref)) continue
     const call = Object.freeze({ name, span, calleeSpan, keySpan, ...(argumentSpan && countSpan && { argumentSpan, countSpan }) })
     const usage = Object.freeze({ digest, manifest, kind: "clientMessageCall" as const, declaration, call })
     for (const position of [span, calleeSpan, keySpan, ref, declaration, argumentSpan, countSpan]) {
