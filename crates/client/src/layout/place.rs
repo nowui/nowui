@@ -2,7 +2,10 @@
 //! 每个逻辑节点都有一份位置，重复正文和弹性包装也不折叠。
 use super::{Axis, Basis, Leaf, MeasureError, Track, allocate};
 use crate::native::{Container, Label, Layout, MAX, View};
-use crate::text::{Current, Paragraph, Ticket, Window};
+use crate::text::{Current, Metrics, Origin, Paragraph, Ticket, Window};
+
+mod pair;
+pub use pair::{PairMetrics, TextPair};
 
 #[derive(Clone, Copy)]
 pub struct ContentArea {
@@ -343,6 +346,40 @@ pub fn place(
     Ok(frames)
 }
 
+/// 采用同窗按原宽度排好的完整段落。更宽也可能改变行数。
+fn paragraph<P: Paragraph>(
+    label: &Label<'_>,
+    area: ContentArea,
+    width: f64,
+    window: &Window<P>,
+    ticket: &Ticket,
+    current: &Current<'_>,
+) -> Result<(Origin, Metrics)> {
+    use PlacementError::*;
+    let site = label.reference;
+    let (origin, input, measured) = window.measurement(ticket, current).ok_or(Stale(site))?;
+    if origin.node != u64::from(site)
+        || input.raw.as_ref() != label.value
+        || input.environment != area.environment
+        || input.rtl != area.rtl
+        || input.link.is_some()
+        || !input.inline.is_empty()
+    {
+        return Err(Stale(site));
+    }
+    if input.max_width != width {
+        return Err(Remeasure {
+            reference: site,
+            width,
+        });
+    }
+    let metrics = measured.metrics();
+    if metrics.truncated || metrics.width == 0. || metrics.height == 0. {
+        return Err(Invalid(site));
+    }
+    Ok((origin, metrics))
+}
+
 /// 传入本次打开的页，依次返回根、固定装饰图和完整正文框。
 /// 用正文引用作 Origin.node，按父可用宽度登记 max_width，以实际排字宽度测出完整高度。
 /// current 核同一窗口、页面、挂载、修订和展示资格。宿主绘制前复核原段落、
@@ -376,31 +413,11 @@ pub fn place_stack<P: Paragraph>(
             });
         }
     }
-    let site = text.reference;
-    let (origin, input, measured) = window.measurement(ticket, current).ok_or(Stale(site))?;
-    if origin.node != u64::from(site)
-        || input.raw.as_ref() != text.value
-        || input.environment != area.environment
-        || input.rtl != area.rtl
-        || input.link.is_some()
-        || !input.inline.is_empty()
-    {
-        return Err(Stale(site));
-    }
-    // 父宽放大也可能改变换行。不能把原来的多行高度带到新宽度。
-    if input.max_width != area.size[0] {
-        return Err(Remeasure {
-            reference: site,
-            width: area.size[0],
-        });
-    }
-    let size = measured.leaf().intrinsic;
-    if measured.metrics().truncated || size.contains(&0.) {
-        return Err(Invalid(site));
-    }
+    let (_, metrics) = paragraph(text, area, area.size[0], window, ticket, current)?;
+    let size = [metrics.width, metrics.height];
     if size[1] > area.size[1] {
         return Err(Insufficient {
-            reference: site,
+            reference: text.reference,
             axis: 1,
             available: area.size[1],
             required: size[1],
@@ -414,7 +431,7 @@ pub fn place_stack<P: Paragraph>(
     let mut frames = [
         frame(*reference, [fixed[0].max(size[0]), fixed[1].max(size[1])]),
         frame(image.reference, fixed),
-        frame(site, size),
+        frame(text.reference, size),
     ];
     area.mirror_rtl(&mut frames);
     Ok(frames)
