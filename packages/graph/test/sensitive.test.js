@@ -695,8 +695,17 @@ test("口令核对只接受本次宿主绑定，单独确认持久裁决，送�
   facts.decision = "committed"
   assert.equal(reject(), undefined)
   assert.equal(reject(), undefined)
-  for (const session of [{ adoption: "granted" }, { takeover: "confirmed" }, { renewal: "renewed" }]) {
+  facts = { decision: "rejected", logout: "denied" }
+  assert.equal(graph.bindPasswordAttempt(scope, bind)().decision, "rejected")
+  const history = graph.bindPasswordAttempt(scope, bind)
+  facts = { decision: "committed" }
+  assert.equal(history().decision, "committed")
+  facts = { logout: "revoked", inspection: "denied" }
+  assert.deepEqual(history(), { ...unknown, admission: "unknown", ...facts })
+  for (const session of [{ adoption: "granted" }, { takeover: "confirmed" }, { renewal: "renewed" }, { logout: "revoked" }]) {
     const denied = { decision: "rejected" }
+    facts = { ...denied, ...session }
+    assert.equal(graph.bindPasswordAttempt(scope, bind)(), undefined)
     for (const [first, next] of [[denied, session], [session, denied]]) {
       const same = graph.bindPasswordAttempt(scope, bind)
       facts = first
