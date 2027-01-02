@@ -454,20 +454,33 @@ function inspectExecution(target: ReturnType<typeof operation>, buildId: string,
   const { branchIndex, invalidInputIndex } = trace
   const branch = recordedBranch(target, branchIndex)
   if (typeof branch === "string") return gap(branch)
-  if (!target.variant) {
-    if (invalidInputIndex !== undefined) return gap("unexpected-branch")
-  } else if (!branch) {
-    if (sqlCount || driverCallCount || protectionCheckCount || invalidInputIndex !== undefined ||
-      outcome === "committed") return gap("branch-unrecorded")
-  } else {
-    if (driverCallCount !== null && driverCallCount !== sqlCount) return gap("driver-count-mismatch")
-  }
-  if (invalidInputIndex !== undefined && (typeof invalidInputIndex !== "number" ||
-    !Number.isSafeInteger(invalidInputIndex) || invalidInputIndex < 0 || invalidInputIndex >= inputCount ||
-    outcome !== "rejected" || sqlCount || driverCallCount || protectionCheckCount)) return gap("invalid-rejection-index")
+  if (target.variant && !branch && (sqlCount || driverCallCount || protectionCheckCount ||
+    invalidInputIndex !== undefined || outcome === "committed")) return gap("branch-unrecorded")
+  if (branch && driverCallCount !== null && driverCallCount !== sqlCount) return gap("driver-count-mismatch")
   const batch = branch?.batch ?? target.batch
-  if (batch && sqlCount && (inputCount < batch.minItems || inputCount > batch.maxItems)) {
+  if (batch && (sqlCount || invalidInputIndex !== undefined) &&
+    (inputCount < batch.minItems || inputCount > batch.maxItems)) {
     return gap("input-count-mismatch")
+  }
+  let rejectedInput
+  if (invalidInputIndex !== undefined) {
+    if (!batch || !branch && target.origin.kind !== "command") return gap("unexpected-branch")
+    if (typeof invalidInputIndex !== "number" || !Number.isSafeInteger(invalidInputIndex) ||
+      invalidInputIndex < 0 || invalidInputIndex >= inputCount || outcome !== "rejected" ||
+      connection || groupCount !== null || protectionFailure ||
+      capacity && capacity.decision !== "admitted") return gap("invalid-rejection-index")
+    if (branch) {
+      // 早期分支记录可能没有准入与驱动计数。
+      if (driverCallCount || protectionCheckCount ||
+        check.verificationStatus && !check.verificationAllowed) return gap("invalid-rejection-index")
+    } else {
+      // 普通更新在数据库准入后逐项校验，受控更新在准入前校验。
+      const ordinary = check.verificationAllowed && batch.recovery !== "receipt"
+      const controlled = check.verificationStatus === "notReached" && !hasAccessExceptions && controlledUpdate(target)
+      if (driverCallCount !== 0 || protectionCheckCount !== 0 || !ordinary && !controlled) return gap("invalid-rejection-index")
+    }
+    const prefix = target.variant ? target.variant.source + "." : ""
+    rejectedInput = { invalidInputIndex, invalidInputPath: `${prefix}${batch.items}[${invalidInputIndex}]` }
   }
   let locked: LockStages | undefined
   if (target.lock) {
@@ -653,9 +666,7 @@ function inspectExecution(target: ReturnType<typeof operation>, buildId: string,
     ...summary, inputCount, ...(processedOnly && { inputCountScope: "processed" as const }), ...evidence,
     ...(declaredError !== undefined && { declaredError }),
     ...(target.variant && { branchIndex: branch?.index ?? null }),
-    ...(target.variant && branch && invalidInputIndex !== undefined && {
-      invalidInputIndex, invalidInputPath: `${target.variant.source}.${branch.batch.items}[${invalidInputIndex}]`,
-    }),
+    ...rejectedInput,
     ...(originals && { inputPaths: originals }), ...(item && { item: row ? { ...item, result: row } : item }),
     statements: [...preliminary, ...linked],
   }

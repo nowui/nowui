@@ -280,6 +280,47 @@ test("更新和删除早拒时保留超限项数，零项或缺少计数不能�
   }
 })
 
+test("逐项校验拒绝只定位原更新数组的已记下标，与查询下标和响应字节无关", () => {
+  const batch = { items: "rows", minItems: 2, maxItems: 100, recovery: null }
+  const direct = { ...target, batch }
+  const service = { ...direct, serviceCalls: [{}] }
+  const receipt = { ...target, batch: { ...batch, recovery: "receipt", recoverySpan: {} } }
+  const rejected = {
+    buildId: "build", operationId: "op", traceId: "t", outcome: "rejected", inputCount: 100,
+    invalidInputIndex: 99, sqlCount: 0, driverCallCount: 0, protectionCheckCount: 0, statements: [],
+    capacity: { role: "online", decision: "admitted" }, verificationStatus: "notReached",
+  }
+  const checked = { verificationStatus: "checked", verificationId: "v", verificationAllowed: true }
+  const read = (op, patch) => execution(op, "build", { ...rejected, ...patch }, [0])
+  for (const found of [read(direct, checked), read(service, { ...checked, responseBytes: 30 }),
+    read(direct), read(receipt)]) {
+    assert.equal(found.invalidInputIndex, 99)
+    assert.equal(found.invalidInputPath, "rows[99]")
+    assert.deepEqual(found.item, { kind: "not-executed", inputIndex: 0 })
+  }
+  const old = read(direct, { invalidInputIndex: undefined })
+  assert.equal(old.kind, "execution")
+  assert.equal("invalidInputPath" in old, false)
+  assert.equal(read(service).reason, "invalid-rejection-index")
+  assert.equal(read(receipt, checked).reason, "invalid-rejection-index")
+  const lookup = { ...rejected, receiptLookup: true, inputCount: 0, capacity: { role: "recovery", decision: "admitted" } }
+  assert.equal(execution(receipt, "build", lookup).reason, "receipt-lookup-conflict")
+  assert.equal(read({ ...direct, origin: { ...target.origin, kind: "delete" } }, checked).kind, "gap")
+  for (const patch of [
+    { invalidInputIndex: -1 }, { invalidInputIndex: 100 }, { invalidInputIndex: 1.5 }, { invalidInputIndex: "1" },
+    { inputCount: 1, invalidInputIndex: 0 }, { inputCount: 101 }, { branchIndex: 0 }, { operationId: "other" },
+    { ...checked, verificationAllowed: false }, { outcome: "rolledBack" }, { ...checked, driverCallCount: 1 },
+    { driverCallCount: undefined }, { protectionCheckCount: undefined }, { ...checked, protectionCheckCount: 1 },
+    { groupCount: 1 }, { ...checked, connection: { waitMicros: 0, heldMicros: 1, disposition: "returned" } },
+    { capacity: { role: "online", decision: "hot" } }, { sqlCount: 1, statements: [{}] },
+  ]) assert.equal(read(direct, patch).kind, "gap")
+  const variant = { ...target, origin: { ...target.origin, kind: "variantCommand" },
+    variant: { source: "choice", branches: [{ index: 0, batch }] } }
+  const legacy = { verificationStatus: undefined, driverCallCount: undefined, protectionCheckCount: undefined }
+  assert.equal(read(variant, legacy).reason, "branch-unrecorded")
+  assert.equal(read(variant, { ...legacy, branchIndex: 0 }).invalidInputPath, "choice.rows[99]")
+})
+
 test("业务连接的等待和占用只取本次记录，连接去向不能代替提交结果", () => {
   const check = (connection, changes) => execution(target, "build", { ...rollback, connection, ...changes })
   assert.equal(check().connection, null)
