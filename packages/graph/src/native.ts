@@ -6,7 +6,7 @@ import { count, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 import { imageInput, type ImageApproval, type ImageFiles } from "./image-generated.js"
 import { indexListSources, listSources } from "./list-generated.js"
-import { choiceSources, inputSources, numberSources, switchSources } from "./generated.js"
+import { choiceSources, formSources, inputSources, numberSources, switchSources } from "./generated.js"
 
 type Target = "macOS" | "windows" | "linux" | "iOS" | "android" | "harmonyOS"
 type Site = { kind: string; span: SourceSpan }
@@ -197,7 +197,8 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     const editor = body.numberInput !== undefined ? numberSources(artifact, source, body, record(body.numberInput))
       : body.switchInput !== undefined ? switchSources(artifact, source, body) : group
     const rawState = body.state === undefined ? undefined : record(body.state)
-    const state = rawState?.input !== undefined ? inputSources(artifact, source, body, rawState)
+    const state = rawState?.form !== undefined ? formSources(artifact, source, body, rawState)
+      : rawState?.input !== undefined ? inputSources(artifact, source, body, rawState)
       : rawState && stateSources(artifact, source, body)
     const rows = sites(source, body)
     const ranges: { firstRow: number; list: ListSources; part?: IndexSources["sections"][number] }[] = []
@@ -236,6 +237,18 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
         check(rows.length + group.choices.length <= 512)
         for (const { span } of group.choices) rows.push({ kind: "choiceOption", span })
       }
+    } else if (state && "form" in state) {
+      const action = state.submitter
+      check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: !!action, disabled: false,
+        loading: false, navigate: false, parameter: false, state: true, input: true, textForm: true,
+        ...(action && { column: true }) }))
+      // 页块为表单的 onSubmit 和草稿字段各保留一次引用。按钮只提供显式提交的原位。
+      rows.push(state.init, state.initial, state.form, state.fieldName, state.fieldInitial, state.event,
+        state.parameter, state.write, state.receiver, state.argument)
+      if (action) rows.push(action.column)
+      rows.push(state.item, state.draftField, state.label, state.input)
+      if (action) rows.push(action.button, action.type, action.caption)
+      rows.push(state.read)
     } else if (state) {
       const input = "input" in state
       check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: !input, disabled: false,
@@ -254,7 +267,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       const required = record(manifest.required)
       check(required.state === undefined && required.input === undefined && required.list === undefined && required.indexList === undefined &&
         required.image === undefined && required.icon === undefined && required.numberInput === undefined &&
-        required.switchInput === undefined && required.choiceInput === undefined &&
+        required.switchInput === undefined && required.choiceInput === undefined && required.textForm === undefined &&
         required.wrap === undefined && required.stack === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
