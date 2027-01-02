@@ -463,9 +463,30 @@ fn render<'a>(
         if submitter.is_some() {
             css.push_str(concat!(
                 "form.column{display:flex;flex-direction:column;gap:8px}",
-                "form.column>button{align-self:flex-start;max-inline-size:100%}",
-                "form.column input,form.column button{font:inherit;box-sizing:border-box;min-block-size:40px}",
-                "@media (pointer:coarse){form.column input,form.column button{min-block-size:48px}}"
+                "form.column>button{align-self:flex-start;max-inline-size:100%}"
+            ));
+        }
+    }
+    if target == Target::Browser {
+        // 选项以整行标签响应点击。开关和选项已有 40px 操作区，内部图形保持原尺寸。
+        let hit = match control {
+            Control::Choice => Some("label"),
+            Control::Switch => Some("input[role=switch]"),
+            Control::Input => Some("input"),
+            Control::Button if state_button.is_some() => Some("button"),
+            Control::SubmitForm | Control::SwitchForm => {
+                Some("form.column input,form.column button")
+            }
+            _ => None,
+        };
+        if let Some(selector) = hit {
+            if !matches!(control, Control::Choice | Control::Switch) {
+                css.push_str(&format!(
+                    "{selector}{{font:inherit;box-sizing:border-box;min-block-size:40px}}"
+                ));
+            }
+            css.push_str(&format!(
+                "@media (pointer:coarse){{{selector}{{min-block-size:48px}}}}"
             ));
         }
     }
