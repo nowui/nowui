@@ -1,5 +1,6 @@
 use nowui_client::native::{Failure as BlockError, Target};
 use nowui_compiler::{Failure, client, native, static_page};
+use nowui_ir::client::Plan;
 use serde::Deserialize;
 use std::{
     ffi::{OsStr, OsString},
@@ -74,7 +75,30 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
             let input: PageInput = serde_json::from_slice(&raw)
                 .map_err(|_| Failure::tool("前端没有交付同版调色板和客户端输入"))?;
             let plan = client::compile(input.source.as_bytes())?;
-            let project = static_page::generate(&plan, t, input.palette.as_bytes())?;
+            let palette = input.palette.as_bytes();
+            let project = if t == static_page::Target::Browser
+                && matches!(plan.plan(), Plan::WebDocument { document, .. } if document.body.number_input.is_some())
+            {
+                // 只从已选工具前端的同一安装中取实现，不执行消费工程的脚本。
+                let entry = super::frontend()?;
+                let dist = entry
+                    .ancestors()
+                    .nth(2)
+                    .ok_or_else(|| Failure::tool("找不到编译器目录"))?;
+                let read = |name: &str| {
+                    super::read_file(dist.join(name).as_os_str())
+                        .map_err(|_| Failure::tool("编译工具缺少同版数值模块"))
+                };
+                static_page::generate_number(
+                    &plan,
+                    palette,
+                    &read("core.json")?,
+                    read("number/decimal.js")?,
+                    read("number/parse.js")?,
+                )?
+            } else {
+                static_page::generate(&plan, t, palette)?
+            };
             let sources = project.source_map().map_err(Failure::tool)?;
             create()?;
             save(root, "source-map.json", &sources).map_err(write_error)?;
@@ -87,7 +111,6 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
         Output::Bundle(t) => {
             let plan = client::compile(&raw)?;
             let bundle = native::compile(&plan, t).map_err(|error| {
-                use nowui_ir::client::Plan;
                 let content = match plan.plan() {
                     Plan::WebDocument { document, .. } => &document.body,
                     Plan::AppNavigation { root, .. } => &root.content,

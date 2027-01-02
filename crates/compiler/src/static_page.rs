@@ -4,12 +4,14 @@ mod layout;
 pub(crate) mod list;
 mod map;
 mod navigation;
+mod number;
 mod picture;
 mod show;
 mod state;
 mod table;
 mod tree;
 pub use map::Project;
+pub use number::generate_number;
 pub use show::{Capability, ShowHost, View};
 
 use crate::client::{CheckedPlan, CurrentShow};
@@ -129,6 +131,7 @@ pub(super) fn prepare_show<T>(
 }
 
 enum Binding<'a> {
+    Number { decimal: String, parse: String },
     Icon(image::BrowserMask, image::Originals<'a>),
     Image(image::Originals<'a>),
     Show(&'a str, View<'a>),
@@ -191,11 +194,23 @@ fn render<'a>(
             });
         }
     };
-    if let Some(number) = &content.number_input {
-        return Err(Error {
-            span: &number.input.tag_span,
-            reason: "当前目标尚不支持生成独立数值输入",
-        });
+    let number = content.number_input.as_deref();
+    if let Some(field) = number {
+        if !matches!(binding, Some(Binding::Number { .. })) {
+            return Err(Error {
+                span: &field.input.tag_span,
+                reason: match target {
+                    Target::Browser => "独立数值输入需要本次构建的 Core 实现",
+                    Target::WeChat => "微信目标尚不支持独立数值输入",
+                },
+            });
+        }
+        if route != "/" && navigation::segment(route).is_none() {
+            return Err(Error {
+                span: &site.path_span,
+                reason: "数值输入页须使用根路径或受支持的单段路径",
+            });
+        }
     }
     if let Some(icon) = &content.icon
         && !matches!(binding, Some(Binding::Icon(..)))
@@ -249,11 +264,14 @@ fn render<'a>(
     }
     let state = content.state.as_deref();
     let editor = state.and_then(|s| s.input.as_deref().map(|input| (s, input)));
-    if let Some((_, input)) = editor
-        && input.label.contains(['\0', '\r'])
+    let label = editor
+        .map(|(_, input)| (&input.label, &input.label_span))
+        .or_else(|| number.map(|field| (&field.input.label, &field.input.label_span)));
+    if let Some((text, span)) = label
+        && text.contains(['\0', '\r'])
     {
         return Err(Error {
-            span: &input.label_span,
+            span,
             reason: match target {
                 Target::Browser => "HTML 首屏不能原样保留辅助名称中的空字符或回车符",
                 Target::WeChat => "微信首屏不能原样保留辅助名称中的空字符或回车符",
@@ -264,7 +282,7 @@ fn render<'a>(
     if let Some((s, button)) = state_button {
         state::check(s, button, target)?;
     }
-    if route != "/" {
+    if route != "/" && number.is_none() {
         return Err(Error {
             span: &site.path_span,
             reason: "静态生成仅支持根路径 /",
@@ -279,7 +297,7 @@ fn render<'a>(
     let theme = &origin.theme;
     let control = if button.is_some() || state_button.is_some() {
         Control::Button
-    } else if editor.is_some() {
+    } else if label.is_some() {
         Control::Input
     } else if content.icon.is_some() {
         Control::Icon
@@ -330,6 +348,10 @@ export default function Root({children}){return <html><body>{children}</body></h
                 return Ok(Project::new(plan, files));
             }
             files.push(File::new("app/base.css", css));
+            if let (Some(field), Some(Binding::Number { decimal, parse })) = (number, &binding) {
+                number::browser(route, field, decimal, parse, &mut files);
+                return Ok(Project::new(plan, files));
+            }
             if let (Some(image), Some(Binding::Image(originals))) = (&content.image, &binding) {
                 picture::browser(image, originals, &mut files)?;
                 return Ok(Project::new(plan, files));

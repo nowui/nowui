@@ -18,7 +18,7 @@ pub(super) struct Action<'a> {
 }
 
 // 两端共享普通单段。排除框架入口、主包目录和保留设备名，不解码或改写路径。
-fn segment(path: &str) -> Option<&str> {
+pub(super) fn segment(path: &str) -> Option<&str> {
     let name = path.strip_prefix('/')?;
     if name.len() > 63
         || !name.as_bytes().first()?.is_ascii_lowercase()
