@@ -4,7 +4,7 @@ import type { SourceGraph } from "./index.js"
 import { clientArtifact, hash, parameterRead, stateBinding, stateRead, stateSources, visitLayout, type SourceBasis } from "./artifact.js"
 import { moduleFile } from "./assembly.js"
 import { count, flag, list, location, only, record, text } from "./evidence.js"
-import { spanKey } from "./locations.js"
+import { ordered, spanKey } from "./locations.js"
 
 type Basis = SourceBasis & { target: "browser" | "wechat" }
 type Site = { kind: string; span: SourceSpan; field?: SourceSpan; readSpan?: SourceSpan }
@@ -38,13 +38,16 @@ function checkEditorLabel(fragment: string, value: string) {
   check(!value.includes("\r") && matchesLabel(fragment, value))
 }
 
+type DirectEditor = "InputNumber" | "Switch" | "RadioGroup" | "CheckboxGroup"
+
 function editorSites({ elements, component, same, site }: ReturnType<typeof stateBinding>,
-  input: Record<string, unknown>, name: "Input" | "InputNumber" | "Switch") {
+  input: Record<string, unknown>, name: "Input" | DirectEditor) {
   const editor = component(input, name)
   const toggle = name === "Switch"
-  const setting = toggle && input.disabled !== undefined ? record(input.disabled) : undefined
+  const choice = name === "RadioGroup" || name === "CheckboxGroup"
+  const setting = (toggle || choice) && input.disabled !== undefined ? record(input.disabled) : undefined
   check(elements[0] && same(elements[0].span, editor.span) && !editor.key &&
-    !editor.children.length && editor.attributes.length === (setting ? 4 : 3))
+    !editor.children.length && editor.attributes.length === (choice ? 4 : 3) + (setting ? 1 : 0))
   const tag = site("input", input.tagSpan), field = site("read", input.readSpan), event = site("event", input.handlerSpan)
   const label = site("accessibilityLabel", input.labelSpan), labelText = text(input.label)
   check(labelText.isWellFormed() && !labelText.includes("\0") && labelText.length + 2 <= label.span.end - label.span.start)
@@ -56,6 +59,7 @@ function editorSites({ elements, component, same, site }: ReturnType<typeof stat
   }
   check(same(attribute(toggle ? "checked" : "value", field.span).span, toggle ? input.checkedSpan : input.valueSpan) &&
     same(attribute("onChange", event.span).span, input.changeSpan))
+  if (choice) attribute("options", location(input.optionsSpan))
   const labelAttr = attribute("accessibilityLabel", label.span)
   check(labelAttr.nameSpan.start === labelAttr.span.start && labelAttr.nameSpan.end < label.span.start &&
     labelAttr.nameSpan.end - labelAttr.nameSpan.start === labelAttr.name.length)
@@ -127,12 +131,12 @@ function browserPage(address: string) {
 
 // 直接使用 setter 的控件没有额外的回调形参、调用或正文回显。
 function directEditor(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
-  state: Record<string, unknown>, name: "InputNumber" | "Switch", literal: string) {
+  state: Record<string, unknown>, name: DirectEditor, literal?: string) {
   const input = record(state.input)
   const binding = stateBinding(artifact, page, body, state)
   const { init, initial, bound, same } = binding
   const editor = editorSites(binding, input, name)
-  check(binding.elements.length === 1 && initial.span.end - initial.span.start === literal.length &&
+  check(binding.elements.length === 1 && (literal === undefined || initial.span.end - initial.span.start === literal.length) &&
     input.update === undefined && input.parameterSpan === undefined &&
     bound(editor.field.span, state.bindingSpan) && bound(editor.event.span, state.setterSpan))
   check(artifact.bindings(location(page.pathSpan)).some(b => b.kind === "clientPage" && b.page.route &&
@@ -185,6 +189,84 @@ function switchFiles(artifact: Artifact, root: Record<string, unknown>, body: Re
     if (kind === "accessibilityLabel") checkEditorLabel(fragment, text(input.label))
     if (kind === "initial") check(fragment === String(state.initial))
     if (kind === "disabled") check(fragment === String(record(input.disabled).value))
+  } }
+}
+
+// 候选按数组原序发射，初值按自身顺序发射。相同标签和相同键的不同用途都保留各自原位。
+function choiceFiles(artifact: Artifact, root: Record<string, unknown>, body: Record<string, unknown>): Expected {
+  const page = record(root.page), state = record(body.choiceInput), input = record(state.input)
+  only(state, ["span", "importSpan", "initial", "initialSpan", "bindingSpan", "setterSpan", "input"])
+  only(input, ["span", "tagSpan", "importSpan", "kind", "label", "labelSpan", "valueSpan", "readSpan",
+    "changeSpan", "handlerSpan", "disabled", "optionsSpan", "optionsBindingSpan", "arraySpan", "options"])
+  const radio = input.kind === "radio"
+  check(root.address === "/" && (radio || input.kind === "checkbox"))
+  const { init, initial, input: tag, field, event, label, disabled } =
+    directEditor(artifact, page, body, state, radio ? "RadioGroup" : "CheckboxGroup")
+  function inside(outer: SourceSpan, inner: SourceSpan) {
+    return outer.file === inner.file && outer.start < inner.start && inner.start < inner.end && inner.end < outer.end
+  }
+  const options = { kind: "options", span: location(input.optionsSpan) }
+  const array = location(input.arraySpan)
+  artifact.checkSpan(array)
+  if (input.optionsBindingSpan === undefined) check(spanKey(options.span) === spanKey(array))
+  else {
+    const decl = artifact.target(options.span)
+    check(decl && spanKey(decl.span) === spanKey(location(input.optionsBindingSpan)) &&
+      inside(location(page.setupSpan), decl.span) && ordered(decl.span, array, location(page.renderSpan)) &&
+      (array.end < location(state.bindingSpan).start || init.span.end < decl.span.start))
+  }
+
+  const items = list(input.options), chosen = list(state.initial)
+  check(array.end - array.start >= 2 && initial.span.end - initial.span.start >= 2)
+  check(items.length <= 509 && chosen.length <= items.length && (!radio || chosen.length === 1))
+  const sites = [tag, label], keys = new Set<string>()
+  const values = new Map<Site, string>()
+  function literal(kind: string, span: SourceSpan, value: unknown) {
+    check(typeof value === "string" && value.length && value.isWellFormed() && value.length + 2 <= span.end - span.start)
+    const site = { kind, span }
+    sites.push(site)
+    values.set(site, value)
+    return value
+  }
+  let end = array.start
+  for (const raw of items) {
+    const item = record(raw)
+    only(item, ["span", "key", "keySpan", "label", "labelSpan"])
+    const span = location(item.span), key = location(item.keySpan), name = location(item.labelSpan)
+    check(end < span.start && inside(array, span) && inside(span, key) && inside(span, name) &&
+      (ordered(key, name) || ordered(name, key)))
+    end = span.end
+    const value = literal("optionKey", key, item.key)
+    check(!keys.has(value))
+    keys.add(value)
+    const caption = literal("optionLabel", name, text(item.label))
+    check(!/[\0\r]/u.test(caption))
+  }
+  sites.push(init)
+  if (!chosen.length) sites.push(initial)
+  end = initial.span.start
+  for (const raw of chosen) {
+    const item = record(raw), span = location(item.span)
+    only(item, ["key", "span"])
+    check(radio ? spanKey(span) === spanKey(initial.span) : end < span.start && inside(initial.span, span))
+    const key = literal("initial", span, item.key)
+    check(keys.delete(key))
+    end = span.end
+  }
+  if (disabled) sites.push(disabled)
+  sites.push(field, options, event)
+
+  const files = new Map<string, FileSites>([["app/Editor.jsx", sites]])
+  for (const path of ["app/page.jsx", "app/layout.jsx", "app/base.css", "app/Choices.jsx", "app/ui/selection.mjs"]) {
+    files.set(path, [])
+  }
+  return { sites, files, layout: false, complete: true, verify(kind, index, fragment) {
+    if (kind === "input") check(matchesLabel(fragment, text(input.kind)))
+    if (kind === "accessibilityLabel") checkEditorLabel(fragment, text(input.label))
+    if (kind === "disabled") check(fragment === String(record(input.disabled).value))
+    if (kind === "initial" && !chosen.length) check(fragment === "[]")
+    const value = values.get(sites[index]!)
+    if (value !== undefined) check(matchesLabel(fragment, value))
   } }
 }
 
@@ -297,6 +379,7 @@ function sources(artifact: Artifact, web: boolean) {
   const body = record(web ? root.body : root.content)
   if (body.numberInput !== undefined) return numberFiles(artifact, root, body)
   if (body.switchInput !== undefined) return switchFiles(artifact, root, body)
+  if (body.choiceInput !== undefined) return choiceFiles(artifact, root, body)
   if (body.state !== undefined) return stateFiles(artifact, web, record(root.page), body)
   const result: Site[] = []
   function component(kind: string, source: unknown, node: Record<string, unknown>, name: string) {

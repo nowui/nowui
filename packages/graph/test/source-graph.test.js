@@ -590,6 +590,8 @@ test("主题双向定位独立输入和双端单色图标，表单编辑器和�
     check(number.graph, number.revision, number.body.numberInput.input.tagSpan, target === "web")
     const toggle = directEditorFixture(target, "Switch")
     check(toggle.graph, toggle.revision, toggle.body.switchInput.input.tagSpan, target === "web")
+    const group = directEditorFixture(target, "CheckboxGroup")
+    check(group.graph, group.revision, group.body.choiceInput.input.tagSpan, target === "web")
     for (const icon of [false, true]) {
       const facts = resourceFacts(target, icon)
       check(new SourceGraph(facts), facts.revision, facts.client.components[0].tagSpan, icon)
@@ -3549,8 +3551,10 @@ function directEditorFixture(target, name, disabled) {
   const at = (start, end) => ({ file: page.span.file, start, end })
   const control = at(30, 49), importSpan = sdk.references[1].span
   sdk.references.push({ ...sdk.references[1], span: control })
-  const bindingSpan = at(110, 111), setterSpan = at(113, 116), span = at(119, 142), initialSpan = at(136, 140)
-  const readSpan = at(173, 174), handlerSpan = at(189, 192), labelSpan = at(216, 221)
+  const group = name === "CheckboxGroup"
+  const bindingSpan = at(110, 111), setterSpan = at(113, 116), span = at(119, 142)
+  const initialSpan = group ? at(132, 141) : at(136, 140)
+  const readSpan = group ? at(175, 176) : at(173, 174), handlerSpan = at(189, 192), labelSpan = at(216, 221)
   facts.declarations.push({ id: "value", name: "x", span: bindingSpan }, { id: "setter", name: "set", span: setterSpan })
   const refs = [{ target: "value", span: readSpan }, { target: "setter", span: handlerSpan }]
   facts.references.push(...refs)
@@ -3558,8 +3562,9 @@ function directEditorFixture(target, name, disabled) {
   coverage.referenceCount = 2
   client.states = [{ owner: page.declaration, span, initialSpan, bindings: [bindingSpan, setterSpan] }]
   const toggle = name === "Switch"
-  const input = { span: at(153, 241), tagSpan: at(154, 154 + name.length), importSpan: control, readSpan, handlerSpan,
-    labelSpan, label: "A&B", changeSpan: at(179, 193), ...(toggle ? { checkedSpan: at(161, 175) } : { valueSpan: at(166, 175) }) }
+  const input = { span: at(153, group ? 276 : 241), tagSpan: at(154, 154 + name.length), importSpan: control, readSpan, handlerSpan,
+    labelSpan, label: "A&B", changeSpan: at(179, 193),
+    ...(toggle ? { checkedSpan: at(161, 175) } : { valueSpan: at(readSpan.start - 7, readSpan.end + 1) }) }
   const parent = { span: at(143, 286), tagSpan: at(144, 148), importSpan }
   const prop = (name, span, valueSpan) => ({ kind: "property", name, span,
     nameSpan: at(span.start, span.start + name.length), value: "dynamic", valueSpan })
@@ -3578,7 +3583,17 @@ function directEditorFixture(target, name, disabled) {
   const state = { span, initialSpan, importSpan, bindingSpan, setterSpan, input }
   const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: "c".repeat(64) }))
   const body = { ...parent, texts: [] }
-  if (toggle) body.switchInput = { ...state, initial: true }
+  if (group) {
+    const arraySpan = at(231, 272)
+    attributes.push(prop("options", at(222, 273), arraySpan))
+    const options = ["a", "b"].map((key, i) => {
+      const start = 232 + 20 * i
+      return { span: at(start, start + 19), key, keySpan: at(start + 5, start + 8),
+        label: "X", labelSpan: at(start + 15, start + 18) }
+    })
+    body.choiceInput = { ...state, initial: [{ key: "b", span: at(133, 136) }, { key: "a", span: at(137, 140) }],
+      input: { ...input, kind: "checkbox", optionsSpan: arraySpan, arraySpan, options } }
+  } else if (toggle) body.switchInput = { ...state, initial: true }
   else body.numberInput = { ...state, coreDigest: "a".repeat(64),
     coreSpan: at(0, 13), typeSpan: at(122, 133), decimalSpan: at(122, 128) }
   return { graph: new SourceGraph(facts), coverage, revision, refs, origin: { application, entry, sdk, theme, sources },
@@ -3624,6 +3639,48 @@ test("独立开关区分禁用简写、显式假和省略，读取与更新只�
       coverage: [{ ...coverage, replaces: 1, version: 2 }] }))
     assert.throws(() => locate(project))
   }
+})
+
+test("浏览器选择组分别核对同文候选和反序初值，不能换位或改键", () => {
+  const { graph, origin, page, body, revision } = directEditorFixture("web", "CheckboxGroup")
+  const ir = { kind: "webDocument", buildId: "", origin, document: { address: "/", page, body } }
+  const { span, initial, input } = body.choiceInput
+  const path = "app/Editor.jsx", sites = []
+  let code = ""
+  function mark(kind, span, value) {
+    const start = code.length
+    code += value
+    sites.push({ kind, span, start, end: code.length })
+    code += " "
+  }
+  mark("input", input.tagSpan, '"checkbox"')
+  mark("accessibilityLabel", input.labelSpan, '"A\\u0026B"')
+  for (const option of input.options) {
+    mark("optionKey", option.keySpan, JSON.stringify(option.key))
+    mark("optionLabel", option.labelSpan, '"X"')
+  }
+  mark("state", span, "init")
+  for (const item of initial) mark("initial", item.span, JSON.stringify(item.key))
+  mark("read", input.readSpan, "current")
+  mark("options", input.optionsSpan, "choices")
+  mark("event", input.handlerSpan, "update")
+  function locate(marks, bytes = code) {
+    const { basis, files } = editorProject(ir, "browser", revision, [[path, bytes, marks], ["app/Choices.jsx"],
+      ["app/ui/selection.mjs"], ["app/page.jsx"], ["app/base.css"], ["app/layout.jsx"], ["package.json"],
+      ["next.config.mjs"], ["pnpm-lock.yaml"], ["pnpm-workspace.yaml"]])
+    return locateGenerated(graph, basis, files, { span: input.options[1].labelSpan })
+  }
+  assert.deepEqual(locate(sites), [{ ...sites[5], path }])
+  for (const kind of ["optionLabel", "initial"]) {
+    const swapped = structuredClone(sites)
+    const [a, b] = swapped.filter(site => site.kind === kind)
+    const first = a.span
+    a.span = b.span
+    b.span = first
+    assert.throws(() => locate(swapped))
+  }
+  assert.throws(() => locate(sites, code.replace('"a"', '"c"')))
+  assert.throws(() => locate(sites, code.replace('"b" "a"', '"a" "b"')))
 })
 
 test("独立数值页按原路由核完整文件，读取和直接传入的更新函数必须属于同一状态", () => {
