@@ -331,12 +331,16 @@ function standaloneCoverage(facts: SourceFacts, calls: readonly ConsumerCall[]) 
   }
   const ids = new Set<string>()
   for (const d of facts.declarations) {
-    if (!remaining.has(d.span.file) || ids.has(d.id)) return false
-    ids.add(d.id)
+    const id = text(d.id)
+    if (typeof d.name !== "string") throw new TypeError("声明名称应为字符串")
+    if (!remaining.has(d.span.file) || ids.has(id)) return false
+    ids.add(id)
   }
   for (const ref of facts.references) {
+    const target = text(ref.target)
+    spanKey(ref.span)
     const left = remaining.get(ref.span.file)
-    if (!left || !ids.has(ref.target)) return false
+    if (!left || !ids.has(target)) return false
     remaining.set(ref.span.file, left - 1)
   }
   for (const left of remaining.values()) if (left !== 0) return false
