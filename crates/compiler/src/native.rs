@@ -134,6 +134,8 @@ pub enum Source<'a> {
     TableColumn(&'a TableColumn),
     TableRow(&'a TableRow),
     TableCell(&'a TableCell),
+    Tree(&'a StaticTree),
+    TreeNode(&'a TreeNode),
     Row(&'a Container),
     Column(&'a Container),
     Wrap(&'a Container),
@@ -207,6 +209,8 @@ impl<'a> Source<'a> {
             Self::TableColumn(_) => "tableColumn",
             Self::TableRow(_) => "tableRow",
             Self::TableCell(_) => "tableCell",
+            Self::Tree(_) => "tree",
+            Self::TreeNode(_) => "treeNode",
             Self::Row(_) => "row",
             Self::Column(_) | Self::FormColumn(_) => "column",
             Self::Wrap(_) => "wrap",
@@ -301,6 +305,8 @@ impl<'a> Source<'a> {
             Self::TableColumn(column) => &column.col_key_span,
             Self::TableRow(row) => &row.span,
             Self::TableCell(cell) => &cell.text_span,
+            Self::Tree(tree) => &tree.tag_span,
+            Self::TreeNode(node) => &node.key_span,
             Self::Row(c) | Self::Column(c) | Self::Wrap(c) | Self::Expanded(c) => &c.tag_span,
             Self::Text(t) => &t.value_span,
             Self::Button(b) => &b.tag_span,
@@ -403,7 +409,6 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
             || (target != Target::MacOs && content.state.as_ref().is_some_and(|s| s.form.is_some()))
             || (content.number_input.is_some() && target != Target::Android)
             || (content.index_list.is_some() && target != Target::Ios)
-            || content.tree.is_some()
             || content.show.is_some()
             || content.stack.is_some()
             || content.image.is_some()
@@ -419,6 +424,8 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
             codec::Body::List(lower_list(list, &mut assign))
         } else if let Some(table) = &content.table {
             codec::Body::Table(lower_table(table, &mut assign))
+        } else if let Some(tree) = &content.tree {
+            codec::Body::Tree(lower_tree(tree, &mut assign, page)?)
         } else if let Some(index) = &content.index_list {
             codec::Body::IndexList(codec::IndexList {
                 reference: assign(Source::IndexList(index)),
@@ -590,6 +597,46 @@ fn lower_table<'a>(
             })
             .collect(),
     }
+}
+
+fn lower_tree<'a>(
+    tree: &'a StaticTree,
+    assign: &mut impl FnMut(Source<'a>) -> u32,
+    page: usize,
+) -> Result<codec::Tree, Failure> {
+    let reference = assign(Source::Tree(tree));
+    let mut path = Vec::with_capacity(codec::MAX.depth);
+    let mut nodes = Vec::with_capacity(tree.nodes.len());
+    for node in &tree.nodes {
+        // 已核前序只需退回到直接父键的原位。根项没有父键，会退出整条路径。
+        while path
+            .last()
+            .is_some_and(|&key| Some(key) != node.parent_key_span.as_ref())
+        {
+            path.pop();
+        }
+        path.push(&node.key_span);
+        let reference = assign(Source::TreeNode(node));
+        // Page 和 Tree 占前两层，先核深度再将层级写成一个字节。
+        if path.len() + 2 > codec::MAX.depth {
+            return Err(Failure {
+                page,
+                reference: Some(reference),
+                reason: Reason::Budget,
+            });
+        }
+        nodes.push(codec::TreeNode {
+            reference,
+            level: path.len() as u8,
+            key: node.key.clone(),
+            text: node.text.clone(),
+        });
+    }
+    Ok(codec::Tree {
+        reference,
+        label: tree.label.clone(),
+        nodes,
+    })
 }
 
 fn lower_list<'a>(
