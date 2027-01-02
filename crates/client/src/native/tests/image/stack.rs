@@ -101,3 +101,121 @@ fn text_reusing_a_member_name_still_counts_against_the_same_budget() {
     let err = verify(&h, h.target, &[entry(&bytes)]).unwrap_err();
     assert_eq!((err.reason, err.reference), (Reason::Budget, Some(10)));
 }
+
+#[test]
+fn complete_paragraph_and_picture_share_the_origin_but_keep_their_sizes() {
+    use crate::layout::{ContentArea, PlacementError::*, place_stack};
+    use crate::text::{self, Metrics, Mode, Origin, Overflow, Paragraph, Window};
+
+    struct Lines(bool);
+    impl Paragraph for Lines {
+        fn metrics(&self) -> Metrics {
+            Metrics {
+                width: 5.,
+                height: 6.,
+                first: 2.,
+                last: 5.,
+                lines: 2,
+                truncated: self.0,
+            }
+        }
+        fn bytes(&self) -> usize {
+            1
+        }
+        fn visible_cluster(&self, _: [f64; 2]) -> Option<std::ops::Range<usize>> {
+            unreachable!()
+        }
+    }
+    let view = View::Stack {
+        reference: 3,
+        image: Box::new(picture()),
+        text: Label {
+            reference: 10,
+            value: "ab",
+        },
+    };
+    let area = ContentArea {
+        size: [5., 6.],
+        rtl: true,
+        environment: 1,
+    };
+    let current = |_: Origin, _: &text::Input| true;
+    let input = text::Input {
+        engine: 1,
+        environment: 1,
+        raw: "ab".into(),
+        rich: 0,
+        font: 1,
+        fallback: 1,
+        scale: 1.,
+        weight: 400,
+        spacing: 0.,
+        language: "und".into(),
+        rtl: true,
+        max_width: 5.,
+        width: 5.,
+        height: 6.,
+        width_mode: Mode::Max,
+        height_mode: Mode::Max,
+        lines: 2,
+        overflow: Overflow::Clip,
+        inline: Box::new([]),
+        sensitive: false,
+        link: None,
+    };
+    let origin = Origin {
+        page: 1,
+        node: 10,
+        mount: 2,
+        revision: 3,
+    };
+    let mut w = Window::new(1, 128);
+    let ticket = w.request(origin, input.clone(), Box::new([])).unwrap();
+    w.accept(&ticket, Lines(false), &current).unwrap();
+    let place = |a| place_stack(&view, a, &w, &ticket, &current);
+    let [root, image, text] = place(area).unwrap();
+    assert_eq!(
+        (root.reference, image.reference, text.reference),
+        (3, 4, 10)
+    );
+    assert_eq!(root.size, [5., 6.]);
+    assert_eq!((image.origin, image.size), ([1., 0.], [4., 5.]));
+    assert_eq!((text.origin, text.size), ([0., 0.], [5., 6.]));
+    assert_eq!(
+        place(ContentArea {
+            size: [5., 5.],
+            ..area
+        }),
+        Err(Insufficient {
+            reference: 10,
+            axis: 1,
+            available: 5.,
+            required: 6.
+        })
+    );
+    assert_eq!(
+        place(ContentArea {
+            size: [6., 6.],
+            ..area
+        }),
+        Err(Remeasure {
+            reference: 10,
+            width: 6.
+        })
+    );
+    assert_eq!(place(ContentArea { rtl: false, ..area }), Err(Stale(10)));
+    assert_eq!(
+        place_stack(&view, area, &w, &ticket, &|_, _| false),
+        Err(Stale(10))
+    );
+    let cut = w.request(origin, input, Box::new([])).unwrap();
+    w.accept(&cut, Lines(true), &current).unwrap();
+    assert_eq!(
+        place_stack(&view, area, &w, &ticket, &current),
+        Err(Stale(10))
+    );
+    assert_eq!(
+        place_stack(&view, area, &w, &cut, &current),
+        Err(Invalid(10))
+    );
+}
