@@ -53,13 +53,28 @@ package final class Channel {
     #if os(macOS)
     package func navigationIndex(_ manifest: [UInt8], _ entry: [UInt8], _ detail: [UInt8],
                                  _ approved: TextInstallation) throws -> NowuiNavigationIndex {
+        try readPages(manifest, entry, detail, approved, NowuiNavigationIndex(), nowui_navigation_index)
+    }
+
+    package func routeResultIndex(_ manifest: [UInt8], _ entry: [UInt8], _ detail: [UInt8],
+                                  _ approved: TextInstallation) throws -> NowuiRouteResultIndex {
+        try readPages(manifest, entry, detail, approved, NowuiRouteResultIndex(), nowui_route_result_index)
+    }
+
+    private func readPages<Index: BitwiseCopyable>(
+        _ manifest: [UInt8], _ entry: [UInt8], _ detail: [UInt8], _ approved: TextInstallation,
+        _ empty: Index,
+        _ read: (OpaquePointer?, NowuiTarget, UnsafePointer<NowuiInstallation>?, UInt32,
+                 UnsafePointer<UInt8>?, UInt32, UnsafePointer<UInt8>?, UInt32, UnsafePointer<UInt8>?, UInt32,
+                 UnsafeMutablePointer<Index>?, UInt32) -> UInt32
+    ) throws -> Index {
         guard !stopped, let m = UInt32(exactly: manifest.count), let a = UInt32(exactly: entry.count),
               let b = UInt32(exactly: detail.count) else { throw TextFailure.unavailable }
         var record = approved.record
         let size = record.size
-        var index = NowuiNavigationIndex()
-        try Self.check(nowui_navigation_index(producer, target, &record, size, manifest, m,
-            entry, a, detail, b, &index, UInt32(MemoryLayout<NowuiNavigationIndex>.stride)))
+        var index = empty
+        try Self.check(read(producer, target, &record, size, manifest, m, entry, a, detail, b,
+                            &index, UInt32(MemoryLayout<Index>.stride)))
         return index
     }
 

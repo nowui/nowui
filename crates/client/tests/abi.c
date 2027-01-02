@@ -68,6 +68,22 @@ int main(void) {
     assert(nowui_input_index(producer, cfg.target, &frame.installation, sizeof(frame.installation),
                              bytes, sizeof(bytes), NULL, 0, &index, sizeof(index)) == NOWUI_UNVERIFIED);
 #if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+    _Static_assert(sizeof(NowuiNavigationIndex) == 56 && _Alignof(NowuiNavigationIndex) == 4,
+                   "navigation index layout");
+    _Static_assert(sizeof(NowuiRouteResultIndex) == 120 && _Alignof(NowuiRouteResultIndex) == 4,
+                   "route result index layout");
+    NowuiNavigationIndex navigation = {.read = 42};
+    NowuiRouteResultIndex result = {.state = 42, .finish_argument = 17};
+    NowuiRouteResultIndex unchanged = result;
+    assert(nowui_navigation_index(producer, cfg.target, &frame.installation, sizeof(frame.installation),
+                                  bytes, sizeof(bytes), NULL, 0, NULL, 0, &navigation, sizeof(result)) == NOWUI_SIZE_ERROR);
+    assert(nowui_route_result_index(producer, cfg.target, &frame.installation, sizeof(frame.installation),
+                                    bytes, sizeof(bytes), NULL, 0, NULL, 0, &result, sizeof(navigation)) == NOWUI_SIZE_ERROR);
+    assert(nowui_route_result_index(producer, stale, &frame.installation, sizeof(frame.installation),
+                                    bytes, sizeof(bytes), NULL, 0, NULL, 0, &result, sizeof(result)) == NOWUI_STALE);
+    assert(nowui_route_result_index(producer, cfg.target, &frame.installation, sizeof(frame.installation),
+                                    bytes, sizeof(bytes), NULL, 0, NULL, 0, &result, sizeof(result)) == NOWUI_UNVERIFIED);
+    assert(navigation.read == 42 && !memcmp(&unchanged, &result, sizeof(result)));
     NowuiDialogIndex dialog = {.installation = frame.installation, .target = stale,
                                .display = 1, .mount = 1, .confirm = 42};
     assert(nowui_dialog_index(producer, &dialog, sizeof(dialog), bytes, sizeof(bytes), NULL, 0) == NOWUI_STALE);
