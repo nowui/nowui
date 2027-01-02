@@ -33,6 +33,7 @@ import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
 import { readConsumer, type ClientInstallation } from "./consumer.js"
 import type { standaloneConsumer } from "./standalone.js"
 import { updateInputs } from "./update-inputs.js"
+import { classImports } from "./import-bindings.js"
 import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "./facts.js"
 
 const arrayCallbacks = new Set(["map", "flatMap", "forEach", "filter", "some", "every",
@@ -137,8 +138,26 @@ async function excluded(program: Program, name: string) {
   return metadata?.isDefaultLibrary || (metadata?.isFromExternalLibrary && name.endsWith(".d.ts"))
 }
 
-export async function projectFiles(root: string, { program }: Project) {
-  const files = new Map<string, { file: string, source: SourceFile }>()
+// 声明检查和引用收集共享同一快照解析出的模块与别名，下一次编辑另取。
+class ProjectFiles extends Map<string, { file: string, source: SourceFile }> {
+  readonly modules = new Map<Expression, string>()
+  readonly #aliases = new Map<TypeScriptSymbol, Promise<TypeScriptSymbol>>()
+
+  constructor(readonly checker: Project["checker"]) { super() }
+
+  original(symbol: TypeScriptSymbol) {
+    if (!(symbol.flags & SymbolFlags.Alias)) return symbol
+    let target = this.#aliases.get(symbol)
+    if (!target) {
+      target = this.checker.getAliasedSymbol(symbol)
+      this.#aliases.set(symbol, target)
+    }
+    return target
+  }
+}
+
+export async function projectFiles(root: string, { program, checker }: Project) {
+  const files = new ProjectFiles(checker)
   for (const name of [...await program.getSourceFileNames()].sort()) {
     if (await excluded(program, name)) continue
     const source = await program.getSourceFile(name)
@@ -153,6 +172,7 @@ interface Targets {
   declarations: Declaration[]
   complete: boolean
   consumerExport?: string
+  declaration?: Node
 }
 
 export async function readFacts(root: string, project: Project, revision: string,
@@ -163,6 +183,7 @@ export async function readFacts(root: string, project: Project, revision: string
   const consumer = await readConsumer(root, project, files.values(), installation)
   const standalone = consumer?.api && context && "collect" in context ? context : undefined
   const inputs = installation && updateInputs(installation)
+  const imports = classImports(project, files.modules)
   const declarations = new Map<string, Declaration>()
   const references: Reference[] = []
   const coverage: ReferenceCoverage[] = []
@@ -183,7 +204,7 @@ export async function readFacts(root: string, project: Project, revision: string
 
   async function resolveSymbol(symbol: TypeScriptSymbol): Promise<Targets> {
     if (symbol.flags & SymbolFlags.Alias) {
-      const original = await checker.getAliasedSymbol(symbol)
+      const original = await files.original(symbol)
       // 命名空间本身指向整个文件，保留本地名称。访问成员时再定位原声明。
       if (original === symbol) return { declarations: [], complete: false }
       if (!original.declarations.some(handle => handle.kind === SyntaxKind.SourceFile)) {
@@ -196,6 +217,7 @@ export async function readFacts(root: string, project: Project, revision: string
     }
 
     const result: Declaration[] = []
+    let single: Node | undefined
     // 内建 undefined 没有声明节点。按本次检查器的符号身份确认，局部同名仍回到原声明。
     let complete = symbol.declarations.length > 0 || await checker.isUndefinedSymbol(symbol)
     for (const handle of symbol.declarations) {
@@ -215,10 +237,11 @@ export async function readFacts(root: string, project: Project, revision: string
       const id = position(location)
       const target = { id, name: name.getText(), span: location }
       declarations.set(id, target)
+      if (symbol.declarations.length === 1) single = declaration
       if (inputs && declaration && isVariableDeclaration(declaration)) inputs.declare(id, declaration)
       result.push(target)
     }
-    return { declarations: result.sort(byLocation), complete }
+    return { declarations: result.sort(byLocation), complete, ...(single && { declaration: single }) }
   }
 
   for (const { file, source } of files.values()) {
@@ -248,6 +271,7 @@ export async function readFacts(root: string, project: Project, revision: string
         const items = resolved?.declarations ?? []
         const id = position(location)
         if (items.some(item => item.id === id)) continue
+        if (symbol && resolved?.declaration) imports.use(node, symbol, location, resolved.declaration)
         if (inputs && items.length === 1) inputs.use(items[0]!.id, node)
         for (const item of items) {
           references.push({ target: item.id, span: location })
@@ -266,8 +290,10 @@ export async function readFacts(root: string, project: Project, revision: string
 
   if (standalone && consumer && !await standalone.check()) consumer.complete = false
   const consumed = consumer?.facts(revision, coverage.every(c => c.status === "checked"))
+  const importBindings = await imports.finish(batchSize)
   return {
     revision, declarations: [...declarations.values()].sort(byLocation), references, coverage,
+    ...(importBindings.length && { importBindings }),
     ...(consumed && { consumer: inputs && consumed.status === "checked" ? inputs.attach(consumed) : consumed }),
   }
 }

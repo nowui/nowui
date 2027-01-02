@@ -122,8 +122,8 @@ export class Compiler {
           const project = next.snapshot.getProject(next.id)
           if (!project) throw new Error("TypeScript 快照缺少入口工程")
           const diagnostics = await readDiagnostics(this.#root, project.program)
-          const safe = await safeTypeDiagnostics(project, this.#root, this.#entry, diagnostics)
           const files = await projectFiles(this.#root, project)
+          const safe = await safeTypeDiagnostics(project, this.#root, this.#entry, diagnostics, files)
           let checked: Awaited<ReturnType<typeof checkClient>> | undefined
           let apiPages: SourceFacts["apiPages"]
           if (!safe.some(item => item.severity === "error")) {

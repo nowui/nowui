@@ -120,7 +120,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const workspace = new Workspace(root, program)
   const graph = new Map<string, Edge[]>()
   const dependencies = new Map<string, string[]>()
-  const modules = new Map<ts.Expression, string>()
+  const modules = files.modules
   const identities = new Map<string, string>()
   for (const { source, file } of files.values()) {
     paths.set(source, file)

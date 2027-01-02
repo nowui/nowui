@@ -80,7 +80,7 @@ export class Workspace {
       "选用的集合须来自模块的公开 API 入口，其他导入不能代替本次绑定")
   }
 
-  async dependency(statement: ts.ImportDeclaration | ts.ExportDeclaration) {
+  async dependency(statement: ts.ImportDeclaration | ts.ExportDeclaration, modules: Map<ts.Expression, string>) {
     const specifier = statement.moduleSpecifier
     if (!specifier) return
     check(ts.isStringLiteral(specifier) && !statement.attributes, statement, "不支持导入属性")
@@ -98,6 +98,7 @@ export class Workspace {
       return { file: resolved.resolvedFileName, specifier, version }
     }
     this.link(statement, specifier, resolved, "api")
+    modules.set(specifier, resolved.resolvedFileName)
   }
 
   // 复用官方实际解析结果。客户端采用 Bundler，允许同包省略文件扩展名。

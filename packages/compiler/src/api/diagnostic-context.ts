@@ -46,9 +46,10 @@ export function withoutDetails(item: Diagnostic, sources?: ReadonlySet<string>):
     ...(item.related && { related: item.related.map(info => withoutDetails(info, sources)) }) }
 }
 
-export async function safeTypeDiagnostics(project: Project, root: string, entry: string, diagnostics: Diagnostic[]) {
+export async function safeTypeDiagnostics(project: Project, root: string, entry: string, diagnostics: Diagnostic[],
+  loaded?: Awaited<ReturnType<typeof projectFiles>>) {
   if (!diagnostics.length) return diagnostics
-  const files = await projectFiles(root, project)
+  const files = loaded ?? await projectFiles(root, project)
   const sdk = (await project.program.getSourceFileNames()).some(name => name.includes("/node_modules/@nowui/api/"))
   const sources = new Set<string>()
   let importsSdk = false
