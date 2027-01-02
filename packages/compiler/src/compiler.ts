@@ -10,6 +10,7 @@ import { TypeScriptSession } from "./session.js"
 import { catalogFile, type CatalogEdits } from "./localization.js"
 import { resourceFile } from "./resources.js"
 import { checkClient, clientEntry } from "./client.js"
+import { standaloneConsumer } from "./standalone.js"
 import { projectFiles, readFacts } from "./symbols.js"
 
 export interface CompilerOptions {
@@ -131,7 +132,9 @@ export class Compiler {
               safe.push(...await checkApplication(project, this.#root, this.#entry))
             }
           }
-          let sources = checked?.sources ?? await readFacts(this.#root, project, revision, safe, files)
+          const standalone = !checked && /\.[cm]?ts$/i.test(this.#entry) && !safe.some(d => d.severity === "error")
+            ? standaloneConsumer(project, this.#entry, safe) : undefined
+          let sources = checked?.sources ?? await readFacts(this.#root, project, revision, safe, files, standalone)
           const changed = await checked?.verify?.()
           if (changed) {
             safe.push(changed)

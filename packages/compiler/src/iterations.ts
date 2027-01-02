@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import type { Project, Symbol as Binding } from "typescript/async"
-import { isArrayMember, memberName, readOnly, ungroup } from "./symbols.js"
+import { isArrayCallback, isArrayMember, memberName, readOnly, ungroup } from "./symbols.js"
 
 const K = ts.SyntaxKind
 type Bindings = ReadonlyMap<ts.Node, Binding>
@@ -123,9 +123,38 @@ async function traverses(project: Project, names: Bindings, loop: Loop, node: ts
   return !!initial && await boundOf(project, names, initial) === "array"
 }
 
-export async function collectCountedLoops(project: Project, names: Bindings, iterations: Set<ts.Node>) {
+// 回调身份只沿原形参及具名常量传播。判空和读取不改绑；有写入的形参不能靠初值推断。
+function collectCallbacks(names: Bindings, callbacks: Map<ts.Node, ts.ParameterDeclaration>) {
+  const params = new Map<Binding, ts.ParameterDeclaration>()
+  for (const [name, symbol] of names) {
+    const owner = name.parent
+    if (ts.isParameterDeclaration(owner) && owner.name === name && !owner.dotDotDotToken) {
+      params.set(symbol, owner)
+    } else if (params.has(symbol) && !readOnly(name)) params.delete(symbol)
+  }
+  for (const [name, symbol] of names) {
+    const param = params.get(symbol)
+    if (!param) continue
+    let value = name
+    while (ts.isParenthesizedExpression(value.parent)) value = value.parent
+    const alias = value.parent
+    if (ts.isCallExpression(alias)) {
+      callbacks.set(param.name, param)
+      callbacks.set(name, param)
+    } else if (ts.isVariableDeclaration(alias) && alias.initializer === value && ts.isIdentifier(alias.name) &&
+      ts.isVariableDeclarationList(alias.parent) && alias.parent.flags & ts.NodeFlags.Const) {
+      const binding = names.get(alias.name)
+      if (binding) params.set(binding, param)
+    }
+  }
+}
+
+export async function collectIterations(project: Project, names: Bindings, iterations: Set<ts.Node>,
+  callbacks: Map<ts.Node, ts.ParameterDeclaration>) {
+  collectCallbacks(names, callbacks)
   const writes = new Map<Binding, ts.Node | undefined>()
   for (const [node, symbol] of names) {
+    if (memberName(node.parent) === node && await isArrayCallback(project, symbol)) iterations.add(node.parent)
     if (!readOnly(node)) writes.set(symbol, writes.has(symbol) ? undefined : node)
   }
   for (const [node, symbol] of names) {

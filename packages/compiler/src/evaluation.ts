@@ -6,6 +6,7 @@ import { original } from "./pages.js"
 import { ungroup, wrapped } from "./symbols.js"
 
 type Origin = RequestSite["origins"][number]
+type Roots = Record<Origin["kind"], Iterable<ts.Node>> | { consumer: Iterable<ts.Node> }
 type Step = { call: ts.CallExpression, target: ts.Expression, row?: ts.Node }
 type Callbacks = ReadonlyMap<ts.Node, ts.ParameterDeclaration>
 type Edge = { call: ts.CallExpression, from?: Edge, argument?: ts.Expression }
@@ -90,7 +91,7 @@ function* argumentPairs(call: ts.CallExpression, block: ts.Node, callbacks: Call
 }
 
 export async function checkEvaluation(project: Project, navigations: Set<ts.Node>, iterations: Set<ts.Node>,
-  callbacks: Callbacks, requests: Map<ts.CallExpression, SourceSpan>, roots: Record<Origin["kind"], Iterable<ts.Node>>,
+  callbacks: Callbacks, requests: Map<ts.CallExpression, SourceSpan>, roots: Roots,
   setters?: ReadonlySet<ts.Node>) {
   const sites = new Map([...requests].map(([call, span]) => [call, { span, origins: [] as Origin[] }]))
   const bodies = new Map<ts.Node, ts.Node | undefined>()
@@ -99,7 +100,7 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
   const repeated = new Set<ts.Node>()
   // 在原有的符号解析中保留事件入口的绑定，不再为每个下游请求逐个查询。
   const handlers = new Map<ts.Node, SourceSpan[]>()
-  if (sites.size) for (const root of roots.event) handlers.set(root, [])
+  if (sites.size && "event" in roots) for (const root of roots.event) handlers.set(root, [])
 
   async function resolve(node: ts.Node) {
     if (!bodies.has(node)) bodies.set(node, await body(project, node, handlers.get(node)))
@@ -155,21 +156,22 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
   function reject(call: ts.CallExpression, from: Edge | undefined, reason: string, origin?: ts.Node, perRow = false) {
     const via = trace(from).map(step => location(step.call))
     if (origin) via.unshift(location(origin))
-    const hint = perRow ? "在共同加载动作中批量取得数据，再按行使用结果。" :
+    const hint = perRow ? "请先汇集同一批输入，再发起一次请求。" :
       "请将操作放入事件或生命周期回调，不要在求值时立即调用。"
     throw new ApiError(location(call), reason, hint, via.map(span =>
       new ApiError(span, "经此处触发调用").diagnostic))
   }
 
-  async function walk(kind: Origin["kind"], root: ts.Node) {
-    const evaluating = kind !== "event" && kind !== "lifecycle"
-    const visited = evaluating ? eager : new Set<ts.Node>()
+  async function walk(kind: Origin["kind"] | "consumer", root: ts.Node) {
+    const triggered = kind === "event" || kind === "lifecycle"
+    const evaluating = !triggered && kind !== "consumer"
+    const visited = triggered ? new Set<ts.Node>() : eager
     const pending: Work[] = [{ node: root }]
     for (const { node, from, row } of pending) {
       // 传递更新函数不算写入。只有真正调用它的路径才会把它加入队列。
       if (evaluating && from && setters?.has(node))
         reject(from.call, from.from, "页面或组件求值时不能更新状态")
-      const block = await resolve(node)
+      const block = ts.isSourceFile(node) ? node : await resolve(node)
       if (!block) continue
       const seen = row ? repeated : visited
       if (from && from.call.expression === node && !seen.has(node)) {
@@ -190,6 +192,7 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
         if (site) {
           if (loop || kind === "row") reject(call, from, "不能按行分别发起请求", loop ?? root, true)
           if (evaluating) reject(call, from, "页面或组件求值时不能发起请求", root)
+          if (kind === "consumer") continue
           const refs = kind === "event" && handlers.get(root)
           const origin = { kind, span: location(root), via: trace(from).map(callSite) }
           site.origins.push(refs && refs.length && (refs.length > 1 || refs[0]!.end !== root.end)
@@ -201,7 +204,9 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
       }
     }
   }
-  for (const kind of ["row", "setup", "render", "lifecycle", "event"] as const) {
+  if ("consumer" in roots) {
+    for (const root of roots.consumer) await walk("consumer", root)
+  } else for (const kind of ["row", "setup", "render", "lifecycle", "event"] as const) {
     if (!sites.size && (kind === "event" || kind === "lifecycle")) continue
     for (const root of kind === "event" ? handlers.keys() : roots[kind]) await walk(kind, root)
   }

@@ -31,6 +31,7 @@ import {
 import { SymbolFlags, type Program, type Project, type Symbol as TypeScriptSymbol } from "typescript/async"
 import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
 import { readConsumer, type ClientInstallation } from "./consumer.js"
+import type { standaloneConsumer } from "./standalone.js"
 import { updateInputs } from "./update-inputs.js"
 import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "./facts.js"
 
@@ -63,6 +64,12 @@ export function readOnly(node: Node) {
 export function memberName(node: Node) {
   if (isPropertyAccessExpression(node)) return node.name
   if (isElementAccessExpression(node) && isStringLiteral(node.argumentExpression)) return node.argumentExpression
+}
+
+// 只保留回调、计数变量与可能的数组成员，来源仍须沿本次标准库声明确认。
+export function iterationBinding(node: Node, symbol: TypeScriptSymbol) {
+  return !!(symbol.flags & (SymbolFlags.BlockScopedVariable | SymbolFlags.FunctionScopedVariable)) ||
+    symbol.name === "length" || (arrayCallbacks.has(symbol.name) && memberName(node.parent) === node)
 }
 
 export async function isArrayCallback(project: Project, symbol: TypeScriptSymbol) {
@@ -150,9 +157,11 @@ interface Targets {
 
 export async function readFacts(root: string, project: Project, revision: string,
   diagnostics: readonly Diagnostic[], files: Awaited<ReturnType<typeof projectFiles>>,
-  client?: ClientInstallation): Promise<SourceFacts> {
+  context?: ClientInstallation | ReturnType<typeof standaloneConsumer>): Promise<SourceFacts> {
   const { checker } = project
+  const client = context && "api" in context ? context : undefined
   const consumer = await readConsumer(root, project, files.values(), client)
+  const standalone = consumer?.api && context && "collect" in context ? context : undefined
   const inputs = client && updateInputs(client)
   const declarations = new Map<string, Declaration>()
   const references: Reference[] = []
@@ -216,23 +225,25 @@ export async function readFacts(root: string, project: Project, revision: string
     const usable = !globalError && !errors.has(file) && !suppressedCheck(source, file)
     let complete = usable
     const uses = consumer?.api && usable ? new Map<Node, string>() : undefined
+    const names = standalone && usable ? new Map<Node, TypeScriptSymbol>() : undefined
     let referenceCount = 0
     for (const nodes of batches(source, () => { complete = false })) {
       const symbols = await checker.getSymbolAtLocation(nodes)
       if (symbols.length !== nodes.length) complete = false
       const bindings = await Promise.all(nodes.map(async (node, index) => {
-        const symbol = symbols[index]
+        let symbol = symbols[index]
         const property = symbol && await targets(symbol)
         let resolved = property
         // { value } 同时定义对象属性并读取外层变量。
         if (isShorthandPropertyAssignment(node.parent)) {
-          const value = await checker.getShorthandAssignmentValueSymbol(node.parent)
-          resolved = value && await targets(value)
+          symbol = await checker.getShorthandAssignmentValueSymbol(node.parent)
+          resolved = symbol && await targets(symbol)
         }
         if (!property?.complete || !resolved?.complete) complete = false
-        return { node, location: span(file, node), resolved }
+        return { node, symbol, location: span(file, node), resolved }
       }))
-      for (const { node, location, resolved } of bindings) {
+      for (const { node, symbol, location, resolved } of bindings) {
+        if (names && symbol && (symbol.flags & SymbolFlags.Alias || iterationBinding(node, symbol))) names.set(node, symbol)
         if (resolved?.consumerExport) uses?.set(node, resolved.consumerExport)
         const items = resolved?.declarations ?? []
         const id = position(location)
@@ -244,7 +255,8 @@ export async function readFacts(root: string, project: Project, revision: string
         }
       }
     }
-    if (uses) consumer?.collect(file, uses, client?.requests)
+    if (uses) consumer?.collect(file, uses, context?.requests)
+    if (names) await standalone?.collect(source, file, names)
     // 完成遍历不等于已查全。即使有缺口，也保留可定位的引用和本次修订。
     coverage.push({
       revision, producer: "@nowui/compiler", file, version: 1, referenceCount,
@@ -252,6 +264,7 @@ export async function readFacts(root: string, project: Project, revision: string
     })
   }
 
+  if (standalone && consumer && !await standalone.check()) consumer.complete = false
   const consumed = consumer?.facts(revision, coverage.every(c => c.status === "checked"))
   return {
     revision, declarations: [...declarations.values()].sort(byLocation), references, coverage,

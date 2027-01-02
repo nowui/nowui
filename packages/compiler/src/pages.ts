@@ -5,9 +5,9 @@ import { object } from "./api/syntax.js"
 import { checkControlUse, componentFile, isControl, type ControlFiles } from "./components.js"
 import type { PageSite } from "./facts.js"
 import { checkNavigations } from "./navigation.js"
-import { collectCountedLoops } from "./iterations.js"
+import { collectIterations } from "./iterations.js"
 import { collectTimeArguments, type TimeArgument } from "./time.js"
-import { batches, isArrayCallback, memberName, readOnly, ungroup, wrapped } from "./symbols.js"
+import { batches, iterationBinding, memberName, ungroup, wrapped } from "./symbols.js"
 
 // 类型导入参与类型检查，但不会把另一份页面声明注册到当前应用。
 export function importsValues(statement: ts.ImportDeclaration | ts.ExportDeclaration) {
@@ -117,32 +117,6 @@ async function checkPage(project: Project, call: ts.CallExpression, lifecycle: t
   return { declaration, route, fn, site, render }
 }
 
-// 回调身份只沿原形参及具名常量传播。判空和读取不改绑；有写入的形参不能靠初值推断。
-function collectCallbacks(names: ReadonlyMap<ts.Node, Binding>, callbacks: Map<ts.Node, ts.ParameterDeclaration>) {
-  const params = new Map<Binding, ts.ParameterDeclaration>()
-  for (const [name, symbol] of names) {
-    const owner = name.parent
-    if (ts.isParameterDeclaration(owner) && owner.name === name && !owner.dotDotDotToken) {
-      params.set(symbol, owner)
-    } else if (params.has(symbol) && !readOnly(name)) params.delete(symbol)
-  }
-  for (const [name, symbol] of names) {
-    const param = params.get(symbol)
-    if (!param) continue
-    let value = name
-    while (ts.isParenthesizedExpression(value.parent)) value = value.parent
-    const alias = value.parent
-    if (ts.isCallExpression(alias)) {
-      callbacks.set(param.name, param)
-      callbacks.set(name, param)
-    } else if (ts.isVariableDeclaration(alias) && alias.initializer === value && ts.isIdentifier(alias.name) &&
-      ts.isVariableDeclarationList(alias.parent) && alias.parent.flags & ts.NodeFlags.Const) {
-      const binding = names.get(alias.name)
-      if (binding) params.set(binding, param)
-    }
-  }
-}
-
 function outer(value: ts.Node) {
   while (wrapped(value.parent) && value.parent.expression === value) value = value.parent
   return value
@@ -242,7 +216,6 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
         const symbol = ts.isShorthandPropertyAssignment(node.parent)
           ? await project.checker.getShorthandAssignmentValueSymbol(node.parent) : symbols[index]
         if (!symbol) continue
-        if (memberName(node.parent) === node && await isArrayCallback(project, symbol)) iterations.add(node.parent)
         if (symbol.name === "compare" && (ts.isPropertyAccessExpression(node.parent) ||
           ts.isElementAccessExpression(node.parent)) && memberName(node.parent) === node) {
           const target = outer(node.parent)
@@ -252,8 +225,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
             comparisons.set(call.arguments[0]!, symbol)
           }
         }
-        if (symbol.name === "length" || (symbol.flags & (SymbolFlags.BlockScopedVariable | SymbolFlags.FunctionScopedVariable)))
-          bindings.set(node, symbol)
+        if (iterationBinding(node, symbol)) bindings.set(node, symbol)
         if (!ts.isIdentifier(node)) continue
         // const 对象仍可被改写。只对除了初始化和 JSX 展开外没有其他使用的绑定展开属性。
         if ((symbol.flags & SymbolFlags.BlockScopedVariable) && !ts.isJsxSpreadAttribute(node.parent) &&
@@ -315,9 +287,8 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
         pages.set(declaration, route)
       }
     }
-    await collectCountedLoops(project, bindings, iterations)
+    await collectIterations(project, bindings, iterations, callbacks)
     if (comparisons.size) collectTimeArguments(comparisons, bindings, timeArguments)
-    collectCallbacks(bindings, callbacks)
     if (firstState < stateCalls.length) collectSetters(stateCalls.slice(firstState), bindings, references, setters)
   }
   // 别名可能在另一文件中先被引用。按绑定查所有用处，不能经别名绕过 JSX 的父子核对。
