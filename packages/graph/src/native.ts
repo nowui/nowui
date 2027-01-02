@@ -239,7 +239,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       }
     } else if (state && "form" in state) {
       const action = state.submitter
-      check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: !!action, disabled: false,
+      check(!state.branches && isDeepStrictEqual(manifest.required, { content: true, text: true, button: !!action, disabled: false,
         loading: false, navigate: false, parameter: false, state: true, input: true, textForm: true,
         ...(action && { column: true }) }))
       // 页块为表单的 onSubmit 和草稿字段各保留一次引用。按钮只提供显式提交的原位。

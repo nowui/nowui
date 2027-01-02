@@ -294,27 +294,30 @@ function choiceFiles(artifact: Artifact, root: Record<string, unknown>, body: Re
 // 草稿和已交正文各有自己的初值。两次成员读取指向同一字段，接收者分别属于草稿和提交参数。
 export function formSources(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
   state: Record<string, unknown>) {
-  const form = record(state.form), update = record(form.update), item = record(form.item), input = record(item.input)
+  const form = record(state.form), update = record(form.update), item = record(form.item)
+  const toggle = form.branches !== undefined, editorName = toggle ? "Switch" : "Input"
+  const input = record(toggle ? item.switch : item.input)
   const tag = ["span", "tagSpan", "importSpan"]
   only(state, ["span", "importSpan", "initial", "initialSpan", "bindingSpan", "setterSpan", "text", "form"])
   only(record(state.text), [...tag, "expressionSpan"])
   only(form, [...tag, "initialSpan", "name", "nameSpan", "initial", "valueSpan", "submitSpan",
-    "parameterSpan", "update", "callbackSpan", "draftSpan", "item", "submitter"])
+    "parameterSpan", "update", "callbackSpan", "draftSpan", "item", "submitter", "branches"])
   only(update, ["span", "setterSpan", "argumentSpan", "receiverSpan", "memberSpan"])
-  only(item, [...tag, "fieldSpan", "receiverSpan", "memberSpan", "label", "labelSpan", "input"])
+  only(item, [...tag, "fieldSpan", "receiverSpan", "memberSpan", "label", "labelSpan", toggle ? "switch" : "input"])
   only(input, tag)
   const { init, initial, read, readBound, elements, component, same, bound, site, setter } =
     stateRead(artifact, page, body, state, 1)
-  const group = component(form, "Form"), entry = component(item, "FormItem"), editor = component(input, "Input")
+  const group = component(form, "Form"), entry = component(item, "FormItem"), editor = component(input, editorName)
   check(readBound && elements.length === 2 && same(elements[0]!.span, group.span) &&
     !group.key && !entry.key && !editor.key && group.attributes.length === 2 && entry.attributes.length === 2 &&
     !editor.attributes.length && !editor.children.length)
   const fields = artifact.bindings(group.tagSpan).filter(b => b.kind === "clientFormField")
   const selected = fields[0]
-  check(fields.length === 1 && selected && selected.field.kind === "text" && selected.field.name === form.name)
+  check(fields.length === 1 && selected && selected.field.name === form.name &&
+    selected.field.kind === (toggle ? "boolean" : "text"))
   const { field, form: owner } = selected
   const binding = field.binding
-  check(binding?.editor === "Input" && same(binding.itemSpan, entry.span) && same(binding.editorSpan, editor.span) &&
+  check(binding?.editor === editorName && same(binding.itemSpan, entry.span) && same(binding.editorSpan, editor.span) &&
     same(binding.fieldSpan, item.fieldSpan) && same(field.nameSpan, form.nameSpan) && same(field.valueSpan, form.valueSpan) &&
     same(owner.span, group.span) && same(owner.initialSpan, form.initialSpan) && same(owner.submitSpan, form.submitSpan) &&
     same(owner.callbackSpan, form.callbackSpan) && same(owner.draftSpan, form.draftSpan))
@@ -330,17 +333,34 @@ export function formSources(artifact: Artifact, page: Record<string, unknown>, b
     const from = artifact.target(receiver), to = artifact.target(member)
     check(from && to && same(from.span, declaration) && same(to.span, field.nameSpan) &&
       outer.file === receiver.file && outer.file === member.file && outer.start === receiver.start &&
-      receiver.end < member.start && member.end === outer.end)
+      receiver.end < member.start)
+    return member.end
   }
-  access(item, binding.fieldSpan, owner.draftSpan)
-  access(update, argument, parameter.span)
+  check(access(item, binding.fieldSpan, owner.draftSpan) === binding.fieldSpan.end)
+  const memberEnd = access(update, argument, parameter.span)
   function quoted(value: unknown, span: SourceSpan) {
     check(typeof value === "string" && value.isWellFormed() && !value.includes("\0") &&
       value.length + 2 <= span.end - span.start)
     return value
   }
-  const draft = quoted(form.initial, field.valueSpan)
-  check(!/[\r\n]/u.test(draft))
+  // 开关只在提交时按该字段选取正文。即使两支同文，仍须保留各自的原位。
+  function branch(kind: "whenTrue" | "whenFalse", raw: unknown) {
+    const part = record(raw), source = site(kind, part.valueSpan)
+    only(part, ["value", "valueSpan"])
+    return { source, value: quoted(part.value, source.span) }
+  }
+  let branches
+  const draft = toggle ? flag(form.initial) : quoted(form.initial, field.valueSpan)
+  if (typeof draft === "boolean") {
+    check(owner.submitter && field.valueSpan.end - field.valueSpan.start === String(draft).length)
+    const pair = record(form.branches)
+    only(pair, ["whenTrue", "whenFalse"])
+    const yes = branch("whenTrue", pair.whenTrue), no = branch("whenFalse", pair.whenFalse)
+    const a = yes.source.span, b = no.source.span
+    check(a.file === argument.file && b.file === argument.file && memberEnd < a.start &&
+      a.end < b.start && b.end === argument.end)
+    branches = [yes, no]
+  } else check(memberEnd === argument.end && !/[\r\n]/u.test(draft))
   // 旧表单的隐藏按钮没有源码位置。只有本表单明确选用时，才核对同列的字段项与提交按钮。
   check((form.submitter !== undefined) === (owner.submitter !== undefined))
   let actionSites
@@ -368,18 +388,23 @@ export function formSources(artifact: Artifact, page: Record<string, unknown>, b
     fieldInitial: site("fieldInitial", field.valueSpan), event: site("event", owner.submitSpan), parameter, write,
     receiver: site("receiver", update.receiverSpan), argument: site("argument", update.memberSpan),
     item: site("item", entry.tagSpan), draftField: site("field", binding.fieldSpan), label, input: site("input", editor.tagSpan),
-    submitter: actionSites, read, name: field.name, draft, initialText: quoted(state.initial, initial.span),
+    submitter: actionSites, read, name: field.name, draft, branches, initialText: quoted(state.initial, initial.span),
     labelText: quoted(text(item.label), label.span) }
 }
 
 function formFiles(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
   state: Record<string, unknown>): Expected {
   const f = formSources(artifact, page, body, state), action = f.submitter
-  const sites = [f.fieldName, f.fieldInitial, f.init, f.initial, f.parameter, f.write, f.receiver, f.argument, f.form]
+  const sites = [f.fieldName, f.fieldInitial, f.init, f.initial, f.parameter, f.write, f.receiver, f.argument]
+  const literals = new Map<string, string | boolean>([["fieldName", f.name], ["argument", f.name], ["initial", f.initialText],
+    ["fieldInitial", f.draft], ["label", f.labelText]])
+  for (const { source, value } of f.branches ?? []) {
+    sites.push(source)
+    literals.set(source.kind, value)
+  }
+  sites.push(f.form)
   if (action) sites.push(action.column)
   sites.push(f.item, f.label, f.input)
-  const literals = new Map([["fieldName", f.name], ["argument", f.name], ["initial", f.initialText],
-    ["fieldInitial", f.draft], ["label", f.labelText]])
   if (action) {
     sites.push(action.button, action.type, action.caption)
     literals.set("submitType", "submit")
@@ -391,7 +416,10 @@ function formFiles(artifact: Artifact, page: Record<string, unknown>, body: Reco
     "app/ui/number.mjs", "app/web/form.mjs"]) files.set(path, [])
   return { sites, files, layout: false, complete: true, verify(kind, _index, fragment) {
     const value = literals.get(kind)
-    if (value !== undefined) checkEditorLabel(fragment, value)
+    // 两支只出现在提交函数的 JS 字符串中，首屏的 HTML 换行规则不适用。
+    if (typeof value === "boolean") check(fragment === String(value))
+    else if (kind === "whenTrue" || kind === "whenFalse") check(matchesLabel(fragment, value))
+    else if (value !== undefined) checkEditorLabel(fragment, value)
   } }
 }
 
