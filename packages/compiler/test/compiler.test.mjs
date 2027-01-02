@@ -870,7 +870,7 @@ test("选择组按生效选项核名称和键，同文异键可共用，重复�
   await inspect(direct.replace('value={["a","a"]}', '{...{value:["a","a"]}} value={[]}'))
 })
 
-test("弹窗按本端真实绑定分别保留确认和取消的事件来源，只拦同一决定的重复入口", async () => {
+test("弹窗按本端真实绑定分别保留确认和取消的事件来源，拦截同一决定的重复入口", async () => {
   const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
   const sdk = projectPaths(tsconfig, "source.ts").entry
   const types = `
@@ -897,9 +897,10 @@ test("弹窗按本端真实绑定分别保留确认和取消的事件来源，�
     const project = snapshot.getProject(current.id)
     const file = await project.program.getSourceFile(entry)
     paths.set(file, "view.tsx")
-    const { setters, iterations, callbacks, escaped, stateCalls } = await checkClientCalls(project, sdk, [file])
+    const bindings = await checkClientCalls(project, sdk, [file])
+    const { iterations, callbacks, escaped, stateCalls } = bindings
     const sites = await componentSites(project, sdk, [file], escaped)
-    const event = await checkEvents(project, sites, setters, new Set(stateCalls))
+    const event = await checkEvents(project, sites, bindings, new Set(stateCalls))
     const [, , accept, close] = file.statements[1].body.statements
     const calls = new Map([accept, close].map(fn => {
       const call = fn.body.statements[0].expression
@@ -925,6 +926,58 @@ test("弹窗按本端真实绑定分别保留确认和取消的事件来源，�
   await assert.rejects(inspect(source.replace("open={open}", "open={true}")), /始终开启/)
   await assert.rejects(inspect(source.replace('title="X"', 'title="  "')), /非空白/)
   await assert.rejects(inspect(source.replace("onCancel={close} onConfirm={accept}", "onCancel={() => {}}")), /空动作/)
+})
+
+test("弹窗的每个决定都只交付一次，按同一展示状态的末次写入检查出口", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const types = `
+    export declare function Dialog(p: any): any
+    export declare function Button(p: any): any
+    export declare function Text(p: any): any
+    export declare function Page(p: any): any
+    export declare function page(p: any): any
+    export declare function useState<T>(v: T): readonly [T, (next: T) => void]
+  `
+  const source = `
+    import { page, Page, Button, Text, Dialog as Prompt, useState } from "./source.js"
+    export const Example = page({ setup() {
+      const [visible, show] = useState(true)
+      const [result, store] = useState("")
+      function save() { store("ok"); show(false) }
+      function leave() { show(false) }
+      return { render: () => <Page>
+        <Prompt title="确定" open={visible} onConfirm={save} onCancel={leave}><Text>{result}</Text></Prompt>
+      </Page> }
+    } })
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  async function inspect(text) {
+    const layer = createFileSystemLayer([[entry, text], [sdk, types]])
+    const { snapshot, id } = await createProject(api, config, entry, layer)
+    await using current = snapshot
+    const project = current.getProject(id)
+    const file = await project.program.getSourceFile(entry)
+    paths.set(file, "view.tsx")
+    const bindings = await checkClientCalls(project, sdk, [file])
+    const sites = await componentSites(project, sdk, [file], bindings.escaped)
+    await checkEvents(project, sites, bindings, new Set(bindings.stateCalls))
+  }
+  await inspect(source)
+  const stuck = source.replace('; show(false)', '')
+  for (const [text, handler, write] of [
+    [stuck.replace(" onCancel={leave}", ""), "save", 'store("ok")'],
+    [source.replace("show(false)", "show(false); show(true)"), "save", "show(true)"],
+    [source.replace("leave() { show(false)", "leave() { show(true)"), "leave", "show(true)"],
+  ]) {
+    await assert.rejects(inspect(text), ({ diagnostic: { span, related } }) =>
+      span.start === text.indexOf(handler + "}") && related[0].span.start === text.indexOf("visible}") &&
+      related[1].span.start === text.indexOf(write))
+  }
+  await inspect(source.replace("show(false)", "show(true); show(false)"))
+  await inspect(stuck.replace("<Page>", "<Page key={result}>"))
+  await inspect(stuck.replace("<Text>{result}</Text></Prompt>", "<Button onClick={leave}>X</Button></Prompt>"))
+  await inspect(stuck.replace("function save()", "async function save()").replace('store("ok")', "await Promise.resolve(); leave()"))
 })
 
 test("时间选择器和独立数值输入按子路径的实际声明识别别名与事件，区分同名本地组件", async () => {
@@ -957,9 +1010,10 @@ test("时间选择器和独立数值输入按子路径的实际声明识别别�
     const file = await project.program.getSourceFile(entry)
     paths.set(file, "view.tsx")
     const entries = new Map([["number", { file: number }], ["time", { file: time }]])
-    const { escaped, setters, references } = await checkClientCalls(project, "", [file], entries)
+    const bindings = await checkClientCalls(project, "", [file], entries)
+    const { escaped, references } = bindings
     const sites = await componentSites(project, "", [file], escaped, entries)
-    const handlers = await checkEvents(project, sites, setters, new Set())
+    const handlers = await checkEvents(project, sites, bindings, new Set())
     await checkResources(project, root, "web", sites.components, sites.values, references)
     return { components: sites.components, handlers: handlers.map(node => node.getStart()) }
   }

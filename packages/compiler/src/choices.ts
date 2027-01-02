@@ -4,6 +4,7 @@ import { ApiError, check, location } from "./api/source.js"
 import { checkLiteralLabel, verbatimString } from "./components.js"
 import type { SourceSpan } from "./facts.js"
 import { properties, unwrap } from "./literals.js"
+import { directPages } from "./pages.js"
 
 export type Choice = { multiple: boolean, options?: ts.Expression, value?: ts.Expression, onChange?: ts.Expression }
 export type ChoiceScope = {
@@ -45,29 +46,6 @@ export function selectedKey(node: ts.StringLiteral | ts.NoSubstitutionTemplateLi
   return span
 }
 
-// 只认 setup 直接返回的唯一 render。其他钩子、分支或间接调用可能先换掉状态。
-function firstPages(scope: ChoiceScope) {
-  const pages = new Map<ts.Node, ts.Node>()
-  for (const render of scope.renders) {
-    const result = render.parent
-    if (!ts.isObjectLiteralExpression(result) || result.properties.length !== 1 ||
-      !ts.isReturnStatement(result.parent) || !ts.isBlock(result.parent.parent)) continue
-    const block = result.parent.parent
-    if (block.statements.some(s => s !== result.parent && !ts.isVariableStatement(s))) continue
-    const fn = ts.isPropertyAssignment(render) ? render.initializer : render
-    if (!(ts.isArrowFunction(fn) || ts.isMethodDeclaration(fn) || ts.isFunctionExpression(fn)) || !fn.body) continue
-    let body = fn.body
-    if (ts.isBlock(body)) {
-      const [first, extra] = body.statements
-      if (!first || extra || !ts.isReturnStatement(first) || !first.expression) continue
-      body = first.expression
-    }
-    const root = unwrap(body)
-    if (scope.pageRoots.has(root)) pages.set(block, root)
-  }
-  return pages
-}
-
 export async function checkChoices(groups: readonly Choice[], references: ReadonlyMap<Binding, readonly ts.Node[]>,
   scope?: ChoiceScope) {
   const options = new Map<ts.Node, ReturnType<typeof checkOptions>>()
@@ -92,7 +70,7 @@ export async function checkChoices(groups: readonly Choice[], references: Readon
       if (ts.isBindingElement(ref.parent) && ref.parent.name === ref) bindings.set(refs[1 - i]!, ref.parent)
     }
   }
-  const pages = scope && bindings.size ? firstPages(scope) : undefined
+  const pages = scope && bindings.size ? directPages(scope.renders, scope.pageRoots, ts.isVariableStatement) : undefined
   for (const group of groups) {
     let value = group.value
     if (!value) continue
