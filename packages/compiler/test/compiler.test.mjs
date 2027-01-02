@@ -9,6 +9,7 @@ import { createFileSystemLayer } from "typescript/fs"
 import { location, paths } from "../dist/api/source.js"
 import { componentSites } from "../dist/components.js"
 import { checkEvaluation } from "../dist/evaluation.js"
+import { checkForms } from "../dist/forms.js"
 import { checkIndexLists } from "../dist/index-lists.js"
 import { checkClientCalls } from "../dist/pages.js"
 import { checkResources } from "../dist/resources.js"
@@ -666,6 +667,49 @@ test("Wrap 只拒绝本端直接放入的 Expanded，别名和同名组件按实
   const invalid = source + "const bad = <Flow><Flex /></Flow>"
   await assert.rejects(inspect(invalid), ({ diagnostic }) =>
     diagnostic.span.start === invalid.lastIndexOf("Flex") && diagnostic.message.includes("Expanded"))
+})
+
+test("提交按钮只绑定当前草稿，普通按钮与旧声明中的多余展开属性不能充当提交入口", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const types = `
+    export declare function Form(p: any): any
+    export declare function FormItem(p: any): any
+    export declare function Input(p: any): any
+    export declare function Column(p: any): any
+    export declare function Button(p: { disabled?: boolean, type?: "submit" }): any
+  `
+  const button = '<Action {...{ type: "submit" as const, disabled: false }}>{title}</Action>'
+  const source = `
+    import { Form, FormItem, Input, Column, Button as Action } from "./source.js"
+    const title = "OK"
+    const first = <Form initialValues={{ x: "" }} onSubmit={() => {}}>
+      {d => <Column><FormItem field={d.fields.x}><Input /></FormItem><Action>{title}</Action></Column>}
+    </Form>
+    const second = <Form initialValues={{ x: "" }} onSubmit={() => {}}>
+      {d => <Column><FormItem field={d.fields.x}><Input /></FormItem>${button}</Column>}
+    </Form>`
+  await using api = new API({ cwd: root, runExternalCode: false })
+  async function inspect(text, declaration = types) {
+    const layer = createFileSystemLayer([[entry, text], [sdk, declaration]])
+    const { snapshot, id } = await createProject(api, config, entry, layer)
+    await using current = snapshot
+    const project = snapshot.getProject(id)
+    const file = await project.program.getSourceFile(entry)
+    paths.set(file, "view.tsx")
+    const { controls, values } = await componentSites(project, sdk, [file], new Set())
+    return await checkForms(project, controls, new Map(), values)
+  }
+  const [first, second] = await inspect(source)
+  assert.equal(first.submitter, undefined)
+  assert.equal(second.submitter.typeSpan.start, source.indexOf('"submit"'))
+  assert.equal(second.submitter.buttonSpan.start, source.indexOf(button))
+  assert.equal(second.submitter.columnSpan.start, source.lastIndexOf("<Column>"))
+  await assert.rejects(inspect(source, types.replace(', type?: "submit"', "")), /本端按钮声明/)
+  await assert.rejects(inspect(source + "\nconst orphan = " + button), /当前表单草稿/)
+  await assert.rejects(inspect(source.replace(button, button + button)), ({ diagnostic }) =>
+    diagnostic.span.start === second.submitter.typeSpan.start + button.length &&
+    diagnostic.related[0].span.start === second.submitter.typeSpan.start)
 })
 
 test("开关分别核对 checked 右值与本次 setter，禁用简写和省略保留区别", async () => {

@@ -1,12 +1,14 @@
 import * as ts from "typescript/ast"
-import { TypeFlags, type Project, type Symbol as Binding } from "typescript/async"
+import { isUnionType, TypeFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { ApiError, check, location } from "./api/source.js"
-import { isInput, onlyChild, type Element } from "./components.js"
-import type { ComponentSite, FormSite, SourceSpan } from "./facts.js"
+import { isInput, onlyChild, verbatimString, type Element } from "./components.js"
+import type { ComponentProperty, ComponentSite, FormSite, SourceSpan } from "./facts.js"
+import { wrapped } from "./literals.js"
 
 type Field = FormSite["fields"][number]
 type Column = Omit<Field, "binding"> & { binding?: NonNullable<Field["binding"]> }
-type Scope = { symbol: Binding, fields: Map<string, Column> }
+type Scope = { symbol: Binding, fields: Map<string, Column>, site: FormSite, body: ts.ConciseBody }
+type Values = ReadonlyMap<ComponentSite["attributes"][number], ts.Node>
 
 function attribute(element: Element, name: string) {
   const open = ts.isJsxElement(element) ? element.openingElement : element
@@ -63,13 +65,47 @@ async function form(project: Project, element: Element, indirect: ReadonlyMap<Bi
   }
   const site: FormSite = { span: location(element), initialSpan: location(initial), submitSpan: location(submit),
     callbackSpan: location(fn), draftSpan: location(draft), fields: [...fields.values()] }
-  return { fn, scope: { symbol, fields }, site }
+  return { fn, scope: { symbol, fields, site, body: fn.body } }
 }
 
 function owner(element: Element, scopes: ReadonlyMap<ts.Node, Scope>) {
   for (let node = element.parent; node; node = node.parent) {
     if (ts.isFunctionLikeDeclaration(node)) return scopes.get(node)
   }
+}
+
+async function submitType(project: Project, element: Element, site: ComponentSite, values: Values) {
+  let type: ComponentProperty | undefined, click: ComponentProperty | undefined
+  for (const attr of site.attributes) {
+    for (const prop of attr.kind === "spread" ? attr.properties ?? [] : [attr]) {
+      if (prop.overriddenBy) continue
+      if (prop.name === "type") type = prop
+      if (prop.name === "onClick") click = prop
+    }
+  }
+  if (!type) {
+    // 普通按钮的 type?: never 不会提供提交标记。联合类型中任一支能提供时，不能假定为普通按钮。
+    for (const attr of site.attributes) if (attr.kind === "spread" && attr.dynamic) {
+      const node = values.get(attr)!
+      const spread = await project.checker.getTypeAtLocation(node)
+      for (const part of isUnionType(spread) ? await spread.getTypes() : [spread]) {
+        const slot = await project.checker.getPropertyOfType(part, "type")
+        if (slot) check((await project.checker.getTypeOfSymbolAtLocation(slot, node)).flags &
+          (TypeFlags.Never | TypeFlags.Undefined), node, "无法核实展开中的按钮提交类型")
+      }
+    }
+    return
+  }
+  let node = values.get(type)!
+  while (wrapped(node)) node = node.expression
+  check(!type.uncertain && ts.isStringLiteralLikeNode(node) && verbatimString(node) && node.text === "submit",
+    node, "请明确声明提交按钮的 type")
+  if (click) throw new ApiError(click.nameSpan, "提交按钮不能另行绑定 onClick")
+  // 旧版按钮仍可通过展开接收多余的属性。须有本次 SDK 声明的提交槽。
+  const open = ts.isJsxElement(element) ? element.openingElement : element
+  const props = await project.checker.getContextualType(open.attributes)
+  check(props && await project.checker.getPropertyOfType(props, "type"), node, "本端按钮声明不支持表单提交")
+  return type.valueSpan
 }
 
 function checkEditor(site: ComponentSite, field?: SourceSpan) {
@@ -100,15 +136,31 @@ function checkEditor(site: ComponentSite, field?: SourceSpan) {
 
 // 只消费已核实的本端 SDK 组件，按源码前序为每次 Form 建立独立草稿范围。
 export async function checkForms(project: Project, controls: ReadonlyMap<Element, ComponentSite>,
-  indirect: ReadonlyMap<Binding, ts.Node>) {
-  const forms: FormSite[] = []
+  indirect: ReadonlyMap<Binding, ts.Node>, values: Values) {
   const scopes = new Map<ts.Node, Scope>()
   const bound = new Map<Element, SourceSpan>()
   for (const [element, site] of controls) {
     if (site.name === "Form") {
-      const { fn, scope, site } = await form(project, element, indirect)
+      const { fn, scope } = await form(project, element, indirect)
       scopes.set(fn, scope)
-      forms.push(site)
+      continue
+    }
+    if (site.name === "Column") continue
+    if (site.name === "Button") {
+      const typeSpan = await submitType(project, element, site, values)
+      if (!typeSpan) continue
+      const scope = owner(element, scopes)
+      const parent = element.parent
+      let body = scope?.body
+      while (body && ts.isParenthesizedExpression(body)) body = body.expression
+      check(scope && ts.isJsxElement(parent) && parent === body && controls.get(parent)?.name === "Column" &&
+        parent.children.some(c => ts.isJsxElement(c) && controls.get(c)?.name === "FormItem"),
+        element, "提交按钮须直接属于当前表单草稿返回的 Column，并与字段项同层")
+      const prior = scope.site.submitter
+      if (prior) throw new ApiError(typeSpan, "同一表单重复声明提交按钮", "请保留一个明确的提交入口。", [
+        new ApiError(prior.typeSpan, "首次声明在这里").diagnostic,
+      ])
+      scope.site = { ...scope.site, submitter: { columnSpan: location(parent), buttonSpan: site.span, typeSpan } }
       continue
     }
     if (site.name !== "FormItem") {
@@ -134,5 +186,5 @@ export async function checkForms(project: Project, controls: ReadonlyMap<Element
     bound.set(child, fieldSpan)
     column.binding = { itemSpan: site.span, fieldSpan, editor, editorSpan: location(child) }
   }
-  return forms
+  return Array.from(scopes.values(), scope => scope.site)
 }
