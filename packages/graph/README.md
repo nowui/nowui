@@ -129,6 +129,8 @@ node packages/graph/dist/cli.js graph --plan plan.json \
 
 集合更新用根操作的追踪号和 `inputPath: [i]` 查原项。静态 `uses[].permission` 说明主键与旧版本需要 filter，用于赋值的字段需要 write。实际写入列看该项所在语句的 `paths`。缺省列不参与赋值。行范围、实际缺少哪项权限及冲突原因仍须独立证据。
 
+逐项校验拒绝且尚未执行时，`execution.invalidInputIndex` 取本次提交数组中从零开始的下标，`invalidInputPath` 按同版声明还原。普通更新和 Service 更新在数据库准入后校验，受控更新在准入前校验。缺少下标时不从查询位置、项数或零 SQL 推断错项。定位到原项也不能确定出错字段或界面重排后的位置。
+
 `batch.recovery` 为 `null` 表示普通集合更新，`receipt` 表示声明了回执要求。按 `batch.recoverySpan` 或 `creation.recoverySpan` 查找原字面量，也可用该处源码位置反查 `role` 为 `recovery` 的根操作。计划中缺少必要声明或错用执行点时拒绝核对。按根事务的 `outcome` 核对实际结果。声明不能证明已收到回执或具备恢复能力，提交未知时不得重发。
 
 直接分页可由受信宿主通过 `bindPageObservation` 核对同次轨迹、输入存在性、准入与交付。独立批准的访问模式要与根声明一致。关联分页由 `bindRelatedPageObservation` 沿实际外键核对两端用途，并区分等待期间的配对变化与最终交付。缺少同次授权范围证据时保留未知，不能用两端各自的授权总数推断哪些行允许配对。
