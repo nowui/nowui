@@ -2702,6 +2702,73 @@ test("事件表达式内的实际引用和常量转交逐处反查，改绑只�
   }
 })
 
+test("箭头回调分别核对被调函数与实参的常量转交，改绑不影响独立按钮和展示读取", () => {
+  const facts = requestFacts()
+  const { client, revision } = facts
+  const [hook, event] = client.requests[0].origins
+  const { file } = event.span
+  const at = (start, end) => ({ file, start, end })
+  const direct = { kind: "event", span: at(319, 322), via: [] }
+  client.requests[0].origins.push(direct)
+  client.components.push({ ...client.components.at(-1), span: at(300, 330), tagSpan: at(301, 307),
+    attributes: [{ kind: "property", name: "onClick", value: "dynamic",
+      span: at(309, 323), nameSpan: at(309, 316), valueSpan: direct.span }] })
+  // 只有这条箭头回调经两次转交。被调函数和回调实参各自经过不同的常量。
+  const step = event.via[0]
+  const chain = [at(178, 181), at(221, 224), at(208, 211)]
+  const args = [at(182, 185), at(267, 270), at(280, 283)]
+  step.end = 186
+  step.calleeReferences = chain
+  step.argumentSpan = args[0]
+  step.argumentReferences = args
+  facts.declarations.push({ id: "relay", name: "run", span: at(214, 217) },
+    { id: "arg", name: "arg", span: at(261, 264) }, { id: "via", name: "via", span: at(274, 277) })
+  facts.references.push({ target: "relay", span: chain[1] }, { target: "first", span: chain[2] },
+    { target: "arg", span: args[0] }, { target: "via", span: args[1] }, { target: "first", span: args[2] },
+    { target: "first", span: direct.span })
+  const coverage = facts.coverage[1]
+  coverage.referenceCount += 6
+  const refs = facts.references.filter(r => r.span.file === file)
+  const graph = new SourceGraph(facts)
+  const call = facts.consumer.calls[0].span
+  const query = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+  const origins = span => query(span).filter(b => b.kind === "clientRequest").map(b => b.origin)
+  let version = coverage.version
+  function replace(references) {
+    assert.ok(graph.update(revision, { revision, declarations: [], references, coverage: [
+      { ...coverage, replaces: version, version: ++version, referenceCount: references.length }] }))
+  }
+  const sites = [event.span, step, ...chain, ...args]
+  for (const site of sites) assert.deepEqual(origins(site), [event])
+  for (const span of [...chain, ...args]) {
+    const old = refs.find(r => r.span.start === span.start)
+    const wrong = { ...old, target: old.target === "first" ? "second" : "first" }
+    const shorter = { ...old, span: { ...span, end: span.end - 1 } }
+    for (const patch of [[], [wrong], [shorter], [old, wrong], [wrong, old]]) {
+      replace(refs.flatMap(r => r === old ? patch : [r]))
+      assert.deepEqual(origins(call), [hook, direct])
+      assert.ok(query(call).some(b => b.kind === "clientCall"))
+      for (const site of sites) assert.deepEqual(origins(site), [])
+      replace(refs)
+      assert.deepEqual(origins(call), [hook, event, direct])
+    }
+  }
+  for (const invalid of [[], [chain[0]], chain.slice(1), [chain[0], { ...chain[1], file: "unknown.ts" }]]) {
+    step.calleeReferences = invalid
+    assert.throws(() => new SourceGraph(facts), /请求来源/)
+  }
+  step.calleeReferences = chain
+  for (const invalid of [{ argumentReferences: chain }, { argumentSpan: undefined },
+    { argumentReferences: [at(182, 184), args[1]] }]) {
+    event.via[0] = { ...step, ...invalid }
+    assert.throws(() => new SourceGraph(facts), /请求来源/)
+  }
+  event.via[0] = { ...step, start: 177, calleeSpan: chain[0] }
+  assert.doesNotThrow(() => new SourceGraph(facts))
+  event.via[0].calleeSpan = at(178, 180)
+  assert.throws(() => new SourceGraph(facts), /请求来源/)
+})
+
 test("同版逐跳复核函数引用，撤掉、同名改绑或歧义只使当条请求来源失效", () => {
   const facts = requestFacts()
   const { revision, client } = facts
