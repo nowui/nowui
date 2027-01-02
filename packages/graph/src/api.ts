@@ -287,7 +287,7 @@ export class ApiGraph {
       }
       if (this.#operations.has(op.id)) throw new Error("计划中的操作身份重复")
       if (calls.length) {
-        if (op.kind === "query") throw new Error("分页须由根操作直接执行")
+        if (entry.paging) throw new Error("分页须由根操作直接执行")
         if (entry.variant) throw new Error("互斥命令不支持服务转调")
         if (entry.bounded && entry.bounded.bound.kind !== "keySet") throw new Error("服务转调只支持按主键集合读取")
         if (entry.uses.some(use => use.nulls)) throw new Error("服务转调不支持可空排序")

@@ -29,13 +29,37 @@ test("直接更新与转调更新均核对批界、键版本和不重复的实�
   assert.throws(() => inspect({ ...update, recovery: "receipt" }, service), /回执/)
 })
 
-test("装入时拒绝改动分组页长和越界预览，不能等到生成候选再检查", () => {
-  const page = { span: span(50), defaultPageSize: 20, maxPageSize: 100 }
-  const query = { kind: "groupedQuery", model: "Row", childModel: "Row", page, aggregate: {} }
-  for (const change of [{ defaultPageSize: 1 }, { maxPageSize: 99 }]) {
-    assert.throws(() => inspect({ ...query, page: { ...page, ...change } }), /页长/)
+test("分组游标按根执行点核页长，每组预览单独限量", () => {
+  const parent = { ...owner, key: fields.get("primaryKey") }
+  const child = { ...parent, origin: { name: "Child" }, fields: new Map(fields) }
+  child.fields.set("owner", { kind: "reference", references: "Row" })
+  const scope = new Map([["Row", parent], ["Child", child]])
+  const ref = (field, start, model = "Child") => ({ model, field, via: null, span: span(start) })
+  const row = (model, start) => ({
+    projection: [{ name: "id", span: span(start), field: ref("primaryKey", start + 1, model) }],
+    orderBy: [{ direction: "asc", span: span(start + 2), field: ref("primaryKey", start + 3, model) }],
+  })
+  const sites = ["exists", "collectKeys", "inPage", "aggregateWhere", "previewWhere", "index",
+    "lookupTotal", "lookupPreview", "fail", "result"]
+  const check = (page, limit = 2) => operation({
+    id: "query", name: "query", moduleId: "root", span: span(1), execute: span(80),
+    action: {
+      kind: "groupedQuery", model: "Row", childModel: "Child", ...row("Row", 10),
+      key: ref("primaryKey", 2, "Row"), foreignKey: ref("owner", 3), page,
+      conditions: [{ field: ref("boolean", 4), comparison: "equal", value: true, span: span(4) }],
+      aggregate: { key: ref("owner", 81), sum: ref("integer", 82), countName: "count", sumName: "sum", span: span(83) },
+      preview: { key: ref("owner", 84), ...row("Child", 85), limit, itemsName: "rows", hasMoreName: "more", span: span(90) },
+      sites: Object.fromEntries(sites.map((name, i) => [name, span(100 + i)])), missingError: "MISSING",
+    },
+  }, scope)
+  const page = { span: span(80), defaultPageSize: 10, maxPageSize: 20 }
+  assert.deepEqual(check(page).paging, page)
+  assert.equal(check({ ...page, defaultPageSize: 1, maxPageSize: 1 }).grouped.preview.limit, 2)
+  assert.throws(() => check({ ...page, span: span(79) }), /执行点/)
+  for (const change of [{ defaultPageSize: 0 }, { maxPageSize: 9 }, { maxPageSize: 101 }]) {
+    assert.throws(() => check({ ...page, ...change }), /页长/)
   }
-  for (const limit of [0, 101]) assert.throws(() => inspect({ ...query, preview: { limit } }), /每组预览上限/)
+  for (const limit of [0, 101]) assert.throws(() => check(page, limit), /每组预览上限/)
 })
 
 test("同一次谓词内逐项核对原列，两个存在判断可以各自调用同一外部函数", () => {
