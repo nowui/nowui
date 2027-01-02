@@ -196,10 +196,13 @@ fn render<'a>(
         }
     };
     let state = content.state.as_deref();
-    if let Some(switch) = &content.switch_input {
+    let switch = content.switch_input.as_deref();
+    if let Some(switch) = switch
+        && target != Target::Browser
+    {
         return Err(Error {
             span: &switch.input.tag_span,
-            reason: "当前目标尚不支持独立开关",
+            reason: "微信目标尚不支持独立开关",
         });
     }
     let form = state.and_then(|s| s.form.as_deref().map(|f| (s, f)));
@@ -289,6 +292,7 @@ fn render<'a>(
     let editor = state.and_then(|s| s.input.as_deref().map(|input| (s, input)));
     let label = editor
         .map(|(_, input)| (&input.label, &input.label_span))
+        .or_else(|| switch.map(|s| (&s.input.label, &s.input.label_span)))
         .or_else(|| number.map(|field| (&field.input.label, &field.input.label_span)))
         .or_else(|| form.map(|(_, form)| (&form.item.label, &form.item.label_span)));
     if let Some((text, span)) = label
@@ -321,6 +325,8 @@ fn render<'a>(
     let theme = &origin.theme;
     let control = if button.is_some() || state_button.is_some() {
         Control::Button
+    } else if switch.is_some() {
+        Control::Switch
     } else if label.is_some() {
         Control::Input
     } else if content.icon.is_some() {
@@ -392,6 +398,10 @@ export default function Root({children}){return <html><body>{children}</body></h
                 return Ok(Project::new(plan, files));
             }
             files.push(File::new("app/base.css", css));
+            if let Some(switch) = switch {
+                state::switch(switch, &mut files);
+                return Ok(Project::new(plan, files));
+            }
             if let (Some(field), Some(Binding::Number { decimal, parse })) = (number, &binding) {
                 number::browser(route, field, decimal, parse, &mut files);
                 return Ok(Project::new(plan, files));
@@ -503,6 +513,7 @@ enum Control {
     Button,
     Icon,
     Input,
+    Switch,
 }
 
 fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Option<String> {
@@ -518,6 +529,7 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
     #[derive(Deserialize)]
     struct Mode<'a> {
         surface: &'a str,
+        selection: Option<&'a str>,
         #[serde(borrow)]
         text: Ink<'a>,
         #[serde(borrow)]
@@ -587,22 +599,32 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
             "{selector}{{background-color:{bg};color:{ink};--brand:{};}}",
             p.brand
         );
-        if matches!(control, Control::Icon | Control::Input) {
+        if matches!(control, Control::Icon | Control::Input | Control::Switch) {
             let boundary = mode.boundary?;
-            if !color(boundary.base)
-                || !boundary.checks.iter().any(|check| {
+            let contrasted = |background: &str| {
+                boundary.checks.iter().any(|check| {
                     check.foreground == boundary.base
-                        && check.background == bg
+                        && check.background == background
                         && check.usage == "boundary"
                         && check.minimum == 3
                         && check.passed
                         && check.ratio >= 3.0
                 })
-            {
+            };
+            if !color(boundary.base) || !contrasted(bg) {
                 return None;
             }
             if control == Control::Icon {
                 css.push_str(&format!(".icon{{color:{}}}", boundary.base));
+            } else if control == Control::Switch {
+                let selection = mode.selection?;
+                if !color(selection) || !contrasted(selection) {
+                    return None;
+                }
+                css.push_str(&format!(
+                    "input{{color:{}}}input:checked::before{{background-color:{selection}}}",
+                    boundary.base
+                ));
             } else {
                 css.push_str(&format!(
                     "input{{font:inherit;background-color:inherit;color:inherit;border:1px solid {};box-sizing:border-box;max-inline-size:100%}}",
@@ -631,7 +653,9 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
                 b.normal, b.hover, b.pressed, b.disabled
             ));
         }
-        if target == Target::Browser && matches!(control, Control::Button | Control::Input) {
+        if target == Target::Browser
+            && matches!(control, Control::Button | Control::Input | Control::Switch)
+        {
             // 主题按页面底色核对焦点环，两侧都要留出底色。系统强制配色仍可覆盖。
             let ring = mode.focus.base;
             if !color(ring) {
@@ -655,6 +679,9 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
     );
     if control == Control::Input {
         css.push_str("input+.leaf{display:block;margin-block-start:6px}");
+    }
+    if control == Control::Switch {
+        css.push_str(include_str!("../templates/browser/switch.css"));
     }
     if control == Control::Button && matches!(target, Target::Browser) {
         css.push_str("button+[role=alert]{display:block;margin-block-start:6px}");
