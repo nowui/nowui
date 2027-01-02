@@ -149,7 +149,7 @@ const ambiguous = <Image source={image} width={24} height={24} aspectRatio={1} d
 // @ts-expect-error 回退只接受图片引用
 const fallback = <Image source={image} fallback={icon} aspectRatio={1} decorative />
 const editor = <Input value="" disabled={false} readOnly accessibilityLabel={title} onChange={value => value.trim()} />
-const toggle = <Switch checked={false} disabled onChange={checked => { const next: boolean = checked }} />
+const toggle = <Switch checked={false} disabled accessibilityLabel={title} onChange={checked => { const next: boolean = checked }} />
 // @ts-expect-error 独立输入须提供辅助名称
 const unnamedInput = <Input value={title} onChange={() => {}} />
 // @ts-expect-error 独立文本输入缺少值
@@ -160,39 +160,47 @@ const missingChange = <Input value={title} readOnly accessibilityLabel={title} /
 const nullText = <Input value={null} accessibilityLabel={title} onChange={() => {}} />
 // @ts-expect-error 变更交付文本，不能接收平台事件
 const systemEvent = <Input value="" accessibilityLabel={title} onChange={(event: { target: string }) => {}} />
+// @ts-expect-error 独立开关须提供辅助名称
+const unnamedSwitch = <Switch checked={false} onChange={() => {}} />
 // @ts-expect-error 开关要求 checked
-const wrongValue = <Switch value={false} onChange={() => {}} />
+const wrongValue = <Switch value={false} accessibilityLabel={title} onChange={() => {}} />
 // @ts-expect-error 开关必须有变更回调
-const missingHandler = <Switch checked={false} />
+const missingHandler = <Switch checked={false} accessibilityLabel={title} />
 // @ts-expect-error 开关交付布尔值
-const wrongChange = <Switch checked onChange={(text: string) => {}} />
+const wrongChange = <Switch checked accessibilityLabel={title} onChange={(text: string) => {}} />
 // @ts-expect-error 进度与禁用分开
-const busy = <Switch checked loading onChange={() => {}} />
+const busy = <Switch checked loading accessibilityLabel={title} onChange={() => {}} />
 // @ts-expect-error 表单提交不属于文本变更
 const submit = <Input value="" accessibilityLabel={title} onChange={() => {}} onSubmit={() => {}} />
 // @ts-expect-error 显式 undefined 不能代替省略
 const unset = <Input value="" disabled={undefined} accessibilityLabel={title} onChange={() => {}} />
 const choices = [{ key: "a", label: "A" }, { key: "b", label: "B" }] as const
-const radio = <RadioGroup options={choices} value="a" onChange={key => {
+const radio = <RadioGroup accessibilityLabel={title} options={choices} value="a" onChange={key => {
   const selected: "a" | "b" = key
 }} />
-const checks = <CheckboxGroup options={choices} value={[]} onChange={keys => {
+const checks = <CheckboxGroup accessibilityLabel={title} options={choices} value={[]} onChange={keys => {
   const selected: readonly ("a" | "b")[] = keys
   // @ts-expect-error 交付的键集只读
   keys.push("a")
 }} />
+// @ts-expect-error 选项标签不能代替单选组名称
+const unnamedRadio = <RadioGroup options={choices} value="a" onChange={() => {}} />
+// @ts-expect-error 选项标签不能代替多选组名称
+const unnamedChecks = <CheckboxGroup options={choices} value={[]} onChange={() => {}} />
+// @ts-expect-error 组名不能代替选项标签
+const unnamedOption = <RadioGroup accessibilityLabel={title} options={[{ key: "a" }]} value="a" onChange={() => {}} />
 // @ts-expect-error 选中值不能扩大候选范围
-const unknownChoice = <RadioGroup options={choices} value="c" onChange={() => {}} />
+const unknownChoice = <RadioGroup accessibilityLabel={title} options={choices} value="c" onChange={() => {}} />
 // @ts-expect-error 单选不能传数组
-const many = <RadioGroup options={choices} value={["a"]} onChange={() => {}} />
+const many = <RadioGroup accessibilityLabel={title} options={choices} value={["a"]} onChange={() => {}} />
 // @ts-expect-error 多选不能传单键
-const one = <CheckboxGroup options={choices} value="a" onChange={() => {}} />
+const one = <CheckboxGroup accessibilityLabel={title} options={choices} value="a" onChange={() => {}} />
 // @ts-expect-error 选择组不使用布尔绑定
-const booleanChoice = <CheckboxGroup options={choices} checked onChange={() => {}} />
+const booleanChoice = <CheckboxGroup accessibilityLabel={title} options={choices} value={[]} checked onChange={() => {}} />
 // @ts-expect-error 不接受子项重复绑定
-const duplicateChoice = <RadioGroup options={choices} value="a" onChange={() => {}}>{caption}</RadioGroup>
+const duplicateChoice = <RadioGroup accessibilityLabel={title} options={choices} value="a" onChange={() => {}}>{caption}</RadioGroup>
 // @ts-expect-error 当前选择组只支持独立受控模式
-const noBinding = <CheckboxGroup options={choices} />
+const noBinding = <CheckboxGroup accessibilityLabel={title} options={choices} />
 const form = <Form initialValues={{ text: "", enabled: false }} onSubmit={values => {
   const text: string = values.text
   const enabled: boolean = values.enabled
@@ -208,6 +216,10 @@ const twoNames = <Form initialValues={{ text: "" }} onSubmit={() => {}}>{draft =
   // @ts-expect-error 绑定的输入只使用 FormItem 的标签
   <FormItem field={draft.fields.text} label="Text"><Input accessibilityLabel={title} /></FormItem>
 }</Form>
+const twoSwitchNames = <Form initialValues={{ enabled: false }} onSubmit={() => {}}>{draft =>
+  // @ts-expect-error 绑定的开关只使用 FormItem 的标签
+  <FormItem field={draft.fields.enabled} label="Enabled"><Switch accessibilityLabel={title} /></FormItem>
+}</Form>
 // @ts-expect-error 缺少具名初值
 const emptyForm = <Form initialValues={{}} onSubmit={() => {}}>{() => caption}</Form>
 // @ts-expect-error 不接受数字初值
@@ -216,10 +228,10 @@ const numeric = <Form initialValues={{ text: 0 }} onSubmit={() => {}}>{() => cap
 const unknownField = <Form initialValues={{ text: "" }} onSubmit={() => {}}>{draft => <FormItem field={draft.fields.enabled} label={title}><Switch /></FormItem>}</Form>
 // @ts-expect-error 子项必须是草稿回调
 const noDraft = <Form initialValues={{ text: "" }} onSubmit={() => {}}>{caption}</Form>
-// @ts-expect-error 不能只传开关回调
-const lonelyChange = <Switch onChange={() => {}} />
+// @ts-expect-error 独立开关缺少 checked
+const lonelyChange = <Switch accessibilityLabel={title} onChange={() => {}} />
 // @ts-expect-error 文本控件不能绑定 checked
-const checkedText = <Input checked />
+const checkedText = <Input value="" accessibilityLabel={title} onChange={() => {}} checked />
 const defaults = { defaultValue: title }
 // @ts-expect-error 展开不能提供第二个初值
 const conflicting = <Input {...defaults} value={title} accessibilityLabel={title} onChange={() => {}} />

@@ -146,19 +146,20 @@ export declare function FormItem(props: {
 }): Element
 
 // JSX 类型无法判断父项。无受控值的分支仅允许编译器核实的 FormItem 子项。
-type BoundOnly = { value?: never, checked?: never, onChange?: never }
+type BoundOnly = { value?: never, checked?: never, onChange?: never, accessibilityLabel?: never }
 type Editor = { disabled?: boolean, defaultValue?: never, field?: never }
 
 /** 只读保留阅读和选择。独立输入只交付用户变更，不传平台事件。表单输入沿用 FormItem 的标签。 */
 export declare function Input(props: Editor & { readOnly?: boolean } & (
-  | (BoundOnly & { accessibilityLabel?: never })
+  | BoundOnly
   | { value: string, checked?: never, accessibilityLabel: string, onChange: (value: string) => void }
 )): Element
 
-/** 独立开关由 checked 和 onChange 共同控制。父级回填不触发变更。 */
+/** 独立开关由 checked 和 onChange 共同控制。表单开关沿用 FormItem 的标签。父级回填不触发变更。 */
 export declare function Switch(props: Editor & (BoundOnly | {
   checked: boolean
   value?: never
+  accessibilityLabel: string
   onChange: (checked: boolean) => void
 })): Element
 
@@ -181,6 +182,7 @@ export declare function List<R extends object, Render extends (row: Readonly<NoI
 // 选项决定允许的键。值和回调不能扩大候选范围。
 type Option = { readonly key: string, readonly label: string }
 type Selection<O extends readonly Option[], V> = Editor & {
+  accessibilityLabel: string
   options: O
   checked?: never
   children?: never
