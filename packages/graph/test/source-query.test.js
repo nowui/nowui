@@ -100,6 +100,39 @@ test("页和字节计入本次领取，末页并发只占一次，缺证重试�
   assert.equal(retry.read(), undefined)
 })
 
+test("余量放不下各未读起点的必要信息时不发续页，恰够时可重试再读完", () => {
+  let reads = 0
+  class Count extends SourceGraph {
+    query(query) { reads++; return super.query(query) }
+  }
+  const span = hits[0].span
+  const declarations = Array.from({ length: 32 }, (_, i) => ({ id: String(i), name: "键", span }))
+  const graph = new Count({ ...facts, declarations: [declaration, ...declarations], references: hits.slice(0, 33) })
+  const options = { roots: [roots[0], { span }, roots[1]], maxPages: 3 }
+  const size = page => Buffer.byteLength(JSON.stringify(page))
+  const full = start(graph, options)
+  const first = full.read()
+  const last = full.read(first.next)
+  assert.deepEqual(first.unfinished, [1, 2])
+  assert.deepEqual(last.results.map(r => r.index), [1, 2])
+  const [bindings, references] = last.results
+  const minimum = size({ ...last, results: [{ ...bindings, bindings: [] }, { ...references, references: [] }] })
+  for (const left of [1, 16, minimum - 1]) {
+    const limited = start(graph, { ...options, maxBytes: size(first) + left })
+    reads = 0
+    const page = limited.read()
+    assert.deepEqual(page.results, first.results)
+    assert.deepEqual(page.unfinished, [1, 2])
+    assert.equal(page.next, undefined)
+    assert.equal(limited.call.prepare(), undefined)
+    assert.equal(reads, 1)
+  }
+  const exact = start(graph, { ...options, maxBytes: 2 * size(first) + size(last) })
+  const head = exact.read()
+  assert.deepEqual(exact.read(), head)
+  assert.deepEqual(exact.read(head.next), last)
+})
+
 test("原信号、范围、期限和读者均在送出前核准，异常或重入时收回在途页", () => {
   const graph = new SourceGraph(facts)
   for (const change of [

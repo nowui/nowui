@@ -36,6 +36,10 @@ type Pending = { handle: object; page: SourcePage; bytes: number; change: number
 // 调用身份由宿主在首次派发前签发。丢失原读取器不能重新受理同一调用。
 const accepted = new WeakSet<object>()
 
+function jsonBytes(value: object) {
+  return Buffer.byteLength(JSON.stringify(value))
+}
+
 export function bindSourceQuery(graph: SourceGraph, revision: string, change: () => number | undefined,
   current: CurrentSourceQuery, now: () => number): SourceReader | undefined {
   try {
@@ -78,6 +82,7 @@ export function bindSourceQuery(graph: SourceGraph, revision: string, change: ()
         offset === undefined ? roots[index]! : { ...roots[index]!, offset }) })
       const results: Result<SourceResult>[] = []
       const offsets: Position[] = [], tail: Position[] = []
+      const minimum = []
       for (const [i, result] of answer.results.entries()) {
         const { index, offset } = positions[i]!
         if (result.kind === "gap") {
@@ -86,20 +91,27 @@ export function bindSourceQuery(graph: SourceGraph, revision: string, change: ()
         } else {
           if (offset && offset !== result.offset) return
           offsets.push({ index, offset: result.offset })
-          if (result.nextOffset) tail.push({ index, offset: result.nextOffset })
           const { offset: _at, nextOffset: _next, ...item } = result
+          if (result.nextOffset) {
+            tail.push({ index, offset: result.nextOffset })
+            // 续页每个未读起点至少有一项。只计必需结构与固定信息，不预读下一页。
+            minimum.push(item.kind === "bindings"
+              ? { index, kind: item.kind, bindings: [{ kind: "" }] }
+              : { index, ...item, references: [{ file: item.scope?.file ?? "", start: 0, end: 1 }] })
+          }
           results.push({ index, ...item })
         }
       }
       // 只有整页都有原位才允许重取。缺证项不因重试或交付前更正变成新答案。
       positions = offsets.length === positions.length ? offsets : []
       following = tail
-      const page: SourcePage = { revision, coverage: answer.coverage, results, unfinished: tail.map(p => p.index) }
+      const base = { revision, coverage: answer.coverage }
+      const page: SourcePage = { ...base, results, unfinished: tail.map(p => p.index) }
       if (tail.length && turns) page.next = next ?? randomUUID()
-      let bytes = Buffer.byteLength(JSON.stringify(page))
-      if (page.next && bytes >= remaining) {
+      let bytes = jsonBytes(page)
+      if (page.next && remaining - bytes < jsonBytes({ ...base, results: minimum, unfinished: [] })) {
         delete page.next
-        bytes = Buffer.byteLength(JSON.stringify(page))
+        bytes = jsonBytes(page)
       }
       // 尚未交付的页可耗尽最后一次额度并标明剩余位置。已交付的页不能改答。
       if (bytes > remaining || delivered && page.next !== next) return
@@ -129,6 +141,8 @@ export function bindSourceQuery(graph: SourceGraph, revision: string, change: ()
         if (!result) return
         delivered = true
         remaining -= result.bytes
+        // 同页重试必须原样交付。余量不足时仍可凭已发游标前进。
+        if (remaining < result.bytes) positions = []
         pending = undefined
         return result.page
       },
