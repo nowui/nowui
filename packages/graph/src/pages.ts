@@ -54,7 +54,10 @@ export function pageSites(client: ClientFacts, selected: ReadonlySet<string>,
         }
       }
       fields(route.params)
-      const params = Object.freeze(route.params.map(({ name, span }) => Object.freeze({ name, span: copy(span) })))
+      const params = Object.freeze(route.params.map(({ name, span, rawName }) => {
+        check(rawName === undefined || (typeof rawName === "string" && rawName.length > 0))
+        return Object.freeze({ name, span: copy(span), ...(rawName && { rawName }) })
+      }))
       let result: Route["result"]
       if (route.result !== undefined) {
         fields(route.result)
@@ -71,8 +74,14 @@ export function pageSites(client: ClientFacts, selected: ReadonlySet<string>,
       address = Object.freeze({ span: copy(route.span), pathSpan: copy(route.pathSpan),
         params, ...(result && { result }) })
     }
+    const parameterBindings = raw.parameterBindings?.map(({ keySpan, bindingSpan }, i, all) => {
+      check(address && inside(setupSpan, keySpan) && inside(setupSpan, bindingSpan) &&
+        ordered(keySpan, bindingSpan) && (!i || ordered(all[i - 1]!.bindingSpan, keySpan)))
+      return Object.freeze({ keySpan: copy(keySpan), bindingSpan: copy(bindingSpan) })
+    })
     const page = Object.freeze({ declaration: copy(declaration), span: copy(span), setupSpan: copy(setupSpan),
-      hooks: Object.freeze(hooks), ...(address && { route: address }) })
+      hooks: Object.freeze(hooks), ...(address && { route: address }),
+      ...(parameterBindings?.length && { parameterBindings: Object.freeze(parameterBindings) }) })
     pages.set(key, page)
     // 多页可复用同一 setup，不能据此给闭包指定唯一来源。
     const setup = spanKey(setupSpan)

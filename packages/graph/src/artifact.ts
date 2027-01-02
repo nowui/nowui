@@ -319,24 +319,34 @@ export function parameterRead({ bindings, target }: ReturnType<typeof clientArti
   const span = location(reference.expressionSpan), owner = location(page.declaration)
   const same = (a: SourceSpan, b: SourceSpan) => spanKey(a) === spanKey(b)
   const inside = (a: SourceSpan, b: SourceSpan) => a.file === b.file && a.start < b.start && b.end < a.end
-  const declared = bindings(property).some(b => b.kind === "clientPage" && same(b.page.declaration, owner) &&
-    inside(b.page.setupSpan, binding) && b.page.route?.params.some(p => p.name === parameter.name && same(p.span, property)))
-  if (!declared) return
+  const declared = bindings(property).find(b => b.kind === "clientPage" && same(b.page.declaration, owner))
+  if (declared?.kind !== "clientPage" || !inside(declared.page.setupSpan, binding)) return
+  const param = declared.page.route?.params.find(p => p.name === parameter.name && same(p.span, property))
+  if (!param) return
+  // 属性位置覆盖整项。普通引用必须指向本项起点的声明，转义时核原标记。
+  const readsParam = (ref: ReturnType<typeof target>) => ref && ref.name === (param.rawName ?? param.name) &&
+    ref.span.file === property.file && ref.span.start === property.start && ref.span.end <= property.end
 
   const use = target(field)
   if (!use) return
+  const aliases = declared.page.parameterBindings
   if (parameter.destructureSpan !== undefined) {
-    if (reference.receiverSpan === undefined && inside(location(parameter.destructureSpan), binding) &&
-      same(span, field) && same(use.span, binding)) return { direct: true as const }
-    return
+    const pattern = location(parameter.destructureSpan)
+    if (reference.receiverSpan !== undefined || !inside(pattern, binding) ||
+      !same(span, field) || !same(use.span, binding)) return
+    // 显式解构即使同名也有独立的原键引用。简写和未记录此项的旧事实只核局部读取。
+    if (aliases) {
+      const pair = aliases.find(a => same(a.bindingSpan, binding))
+      if (!pair || !inside(pattern, pair.keySpan) || !readsParam(target(pair.keySpan))) return
+    }
+    return { direct: true as const }
   }
+  if (aliases) return
   const receiver = location(reference.receiverSpan)
   const source = target(receiver)
-  // 属性位置覆盖整个声明，当前引用必须指向该声明起点的字段标识符。
   if (source && same(source.span, binding) && receiver.file === span.file && receiver.start === span.start &&
-    receiver.end <= field.start && field.file === span.file && field.end === span.end &&
-    use.name === parameter.name && use.span.file === property.file && use.span.start === property.start &&
-    use.span.end <= property.end) return { direct: false as const, field }
+    receiver.end <= field.start && field.file === span.file && field.end === span.end && readsParam(use))
+    return { direct: false as const, field }
 }
 
 // 状态的读取和更新必须分别指向同一次解构的两个绑定。
