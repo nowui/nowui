@@ -5,7 +5,7 @@ import type { SourceGraph } from "./index.js"
 import { count, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 import { imageInput, type ImageApproval, type ImageFiles } from "./image-generated.js"
-import { indexListSources, listSources } from "./list-generated.js"
+import { indexListSources, listSources, tableSources } from "./list-generated.js"
 import { choiceSources, formSources, inputSources, numberSources, switchSources } from "./generated.js"
 
 type Target = "macOS" | "windows" | "linux" | "iOS" | "android" | "harmonyOS"
@@ -14,6 +14,7 @@ type Snapshot = SourceBasis & { target: Target; manifestSha256: string }
 type Files = { plan: Uint8Array; manifest: Uint8Array; sourceMap: Uint8Array }
 type Failure = { page: number; reference?: number | null; reason: string }
 type ListSources = ReturnType<typeof listSources>
+type TableSources = ReturnType<typeof tableSources>
 type IndexSources = ReturnType<typeof indexListSources>
 
 function desktop(target: Target) {
@@ -73,7 +74,7 @@ export function locateNativeFailure(graph: SourceGraph, basis: Snapshot, files: 
   return locate(clientArtifact(graph, basis, desktop(basis.target), files), basis, manifest, failure)
 }
 
-// 列表另核本次输入和有效安装。引用只定位已核页块的源码，不是行键或显示记录。
+// 集合另核本次输入和有效安装。引用只定位已核页块的源码，不是行键或显示记录。
 export function nativeListFailure(graph: SourceGraph, files: Files & { input: Uint8Array },
   current: () => (Snapshot & { signal: AbortSignal }) | undefined) {
   return bindArtifact(current, (basis, _guard, failure: Failure) => {
@@ -81,8 +82,9 @@ export function nativeListFailure(graph: SourceGraph, files: Files & { input: Ui
     check(hash(files.sourceMap) === basis.sourceMapSha256)
     const target = desktop(basis.target) ? "web" : "app"
     const input = clientInput(graph, { ...basis, target }, files)
-    const list = input.body.indexList === undefined ? listSources(input) : indexListSources(input, graph, basis.revision)
-    return locate({ ...input, map: read(files.sourceMap) }, basis, manifest, failure, { list })
+    const collection = input.body.table !== undefined ? { table: tableSources(input, graph, basis.revision) }
+      : { list: input.body.indexList === undefined ? listSources(input) : indexListSources(input, graph, basis.revision) }
+    return locate({ ...input, map: read(files.sourceMap) }, basis, manifest, failure, collection)
   }, graph)
 }
 
@@ -174,9 +176,33 @@ function imageRows(image: Record<string, unknown>, icon: boolean): Site[] {
   return rows
 }
 
+// 固定表只占一页。按同一次分配的引用保留命中项的关联，不把键值、标题或正文交给查询方。
+function tableRows(rows: Site[], table: TableSources, reference: Failure["reference"]) {
+  let selected
+  rows.push(table.tag)
+  for (const column of table.columns) {
+    if (rows.push({ kind: "tableColumn", span: column.colKeySpan }) === reference) {
+      selected = { direct: true, titleSpan: column.titleSpan }
+    }
+  }
+  for (const { span, keyFieldSpan, keySpan, cells } of table.rows) {
+    if (rows.push({ kind: "tableRow", span }) === reference) {
+      selected = { direct: false, rowKeySpan: table.rowKeySpan, keyFieldSpan, keySpan }
+    }
+    for (const [i, cell] of cells.entries()) {
+      if (rows.push({ kind: "tableCell", span: cell.textSpan }) === reference) {
+        const { colKeySpan, titleSpan } = table.columns[i]!
+        selected = { direct: false, rowSpan: span, keySpan, colKeySpan, titleSpan, fieldSpan: cell.fieldSpan }
+      }
+    }
+  }
+  return selected
+}
+
 function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, manifest: Record<string, unknown>,
-  failure: Failure, special?: { list: ListSources | IndexSources } |
+  failure: Failure, special?: { list: ListSources | IndexSources } | { table: TableSources } |
     { image: Record<string, unknown> } | { icon: Record<string, unknown> }) {
+  const { reference } = failure
   const collection = special && "list" in special ? special.list : undefined
   const icon = special && "icon" in special ? special.icon : undefined
   const image = special && "image" in special ? special.image : icon
@@ -207,7 +233,12 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       const size = count(entry.bytes)
       check(size > 0 && size <= 65536 && /^[0-9a-f]{64}$/u.test(text(entry.sha256)))
     }
-    if (image) {
+    let selected
+    if (special && "table" in special) {
+      check(web && isDeepStrictEqual(manifest.required, { content: true, text: true, button: false, disabled: false,
+        loading: false, navigate: false, parameter: false, table: true }))
+      selected = tableRows(rows, special.table, reference)
+    } else if (image) {
       const stack = body.stack === undefined ? undefined : record(body.stack)
       if (stack) rows.push({ kind: "stack", span: location(stack.tagSpan) })
       rows.push(...imageRows(image, !!icon))
@@ -267,7 +298,8 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
         loading: false, navigate: false, parameter: false, wrap: true }))
     } else if (manifest.required !== undefined) {
       const required = record(manifest.required)
-      check(required.state === undefined && required.input === undefined && required.list === undefined && required.indexList === undefined &&
+      check(required.state === undefined && required.input === undefined && required.list === undefined &&
+        required.table === undefined && required.indexList === undefined &&
         required.image === undefined && required.icon === undefined && required.numberInput === undefined &&
         required.switchInput === undefined && required.choiceInput === undefined && required.textForm === undefined &&
         required.switchForm === undefined && required.wrap === undefined && required.stack === undefined)
@@ -276,17 +308,18 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     const refs = list(entry.references)
     check(refs.length === rows.length && refs.every(r => r === next++))
     for (const { span } of rows) checkSpan(span)
-    return { refs, rows, body, source, state: editor ?? state, group, ranges }
+    return { refs, rows, body, source, state: editor ?? state, group, ranges, selected }
   })
   const reason = text(failure.reason)
   check(["Manifest", "Installation", "Digest", "Version", "Target", "Size", "Budget", "Encoding",
     "Instruction", "Capability", "Reference", "Navigation", "Options"].includes(reason))
   const page = index[count(failure.page)]
   check(page)
-  if (failure.reference == null) return { scope: "unknown" as const, reason }
-  const indexInPage = page.refs.indexOf(count(failure.reference))
+  if (reference == null) return { scope: "unknown" as const, reason }
+  const indexInPage = page.refs.indexOf(count(reference))
   const site = page.rows[indexInPage]
   check(site)
+  if (page.selected) return { scope: "site" as const, reason, ...site, ...page.selected }
   if (site.kind === "choiceOption") {
     // 页末各项按原数组排列。初值另按键关联，未选中的项没有对应初值位置。
     const { group } = page

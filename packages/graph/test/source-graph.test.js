@@ -1763,7 +1763,7 @@ function collectionFixture(target, facts, root) {
   return { graph, facts, files, basis, sites, rows, js, view, map, hash, query: { span: label?.expressionSpan ?? spec.tagSpan } }
 }
 
-test("浏览器表格按列和原项核生成区间，同标题、同文不能互换", () => {
+function tableFixture() {
   const { facts, table, columns, at } = tableFacts()
   const { span, tagSpan, origin } = facts.client.components[0]
   const { importSpan } = origin
@@ -1779,6 +1779,11 @@ test("浏览器表格按列和原项核生成区间，同标题、同文不能�
       columns: columns.map(({ declarations, ...c }) => ({ ...c, title: "乙" })) } }
   facts.client.components.unshift({ name: "Page", span: root.span, tagSpan: root.tagSpan, origin,
     attributes: [], children: [{ kind: "element", span }] })
+  return { facts, root, rows, at }
+}
+
+test("浏览器表格按列和原项核生成区间，同标题、同文不能互换", () => {
+  const { facts, root, rows, at } = tableFixture()
   const { graph, files, basis, view, sites, query, map, hash } = collectionFixture("browser", facts, root)
   const read = listGenerated(graph, files, () => basis)
   for (const entry of sites.get(view)) {
@@ -2025,6 +2030,50 @@ test("iOS 空索引段保留直属列表、标题与类型原位，不能借用�
     coverage: [{ ...report, version: 3, replaces: 2 }] }))
   assert.equal(locate(5), undefined)
   assert.deepEqual(open()(5).emptyTypeSpan, type)
+})
+
+test("桌面表格从引用定位同项原键、原列和单元格，不能借用列表能力或交换同文", () => {
+  const { facts, root, rows } = tableFixture()
+  const { graph, hash, encode, sources, input, plan, buildId, revision } = collectionPlan("browser", facts, root)
+  const { columns, tagSpan, keySpan: rowKeySpan } = root.table
+  const sites = [{ kind: "page", span: plan.document.page.declaration }, { kind: "content", span: root.tagSpan },
+    { kind: "table", span: tagSpan }, ...columns.map(c => ({ kind: "tableColumn", span: c.colKeySpan })),
+    ...rows.flatMap(row => [{ kind: "tableRow", span: row.span },
+      ...row.cells.map(cell => ({ kind: "tableCell", span: cell.textSpan }))])]
+  const page = { route: "/", references: sites.map((_, i) => i + 1), bytes: 101, sha256: "a".repeat(64) }
+  const required = { content: true, text: true, button: false, disabled: false, loading: false,
+    navigate: false, parameter: false, table: true }
+  const reason = "Reference"
+  function open(target = "macOS", mapped = sites) {
+    const manifest = encode({ version: 1, target, entry: 1, buildId, sdkAbi: plan.origin.sdk.abi,
+      theme: plan.origin.theme.digest, required, pages: [page] })
+    const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages: [mapped] })
+    const basis = { revision, target, buildId, sources, manifestSha256, sourceMapSha256: hash(sourceMap),
+      signal: new AbortController().signal }
+    const files = { input, plan: encode(plan), manifest, sourceMap }
+    const locate = nativeListFailure(graph, files, () => basis)
+    return reference => locate({ page: 0, reference, reason })
+  }
+  const lookup = open()
+  assert.equal(lookup(3).direct, true)
+  assert.deepEqual(lookup(4).titleSpan, columns[0].titleSpan)
+  const { span, keySpan, keyFieldSpan, cells } = rows[1]
+  assert.deepEqual(lookup(9), { scope: "site", reason, kind: "tableRow", span, direct: false, rowKeySpan, keyFieldSpan, keySpan })
+  assert.deepEqual(lookup(10), { scope: "site", reason, kind: "tableCell", span: cells[0].textSpan, direct: false,
+    rowSpan: span, keySpan, colKeySpan: columns[0].colKeySpan, titleSpan: columns[0].titleSpan, fieldSpan: cells[0].fieldSpan })
+  assert.equal(open("iOS")(3), undefined)
+  for (const [a, b] of [[3, 4], [6, 7], [6, 9]]) {
+    const changed = sites.slice()
+    changed[a] = sites[b]
+    changed[b] = sites[a]
+    assert.equal(open("linux", changed)(3), undefined)
+  }
+  required.text = false
+  assert.equal(open("windows")(4), undefined)
+  required.text = true
+  delete required.table
+  required.list = true
+  assert.equal(open()(3), undefined)
 })
 
 test("原生只读列表按清单逐行定位，同文不共用原项，改绑与撤权使旧定位失效", () => {
