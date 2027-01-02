@@ -342,9 +342,12 @@ fn render<'a>(
         });
     }
     if form.is_some() {
-        css.push_str(
-            "form>label{display:grid;gap:.25em}form+.leaf{display:block;margin-block-start:.5em}",
-        );
+        // 只给标签和编辑器排位。最小列宽随字号增长，单列可收至父内容宽。
+        css.push_str(concat!(
+            "form>label{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17.5em),1fr));",
+            "gap:8px;align-items:baseline}form>label>input{min-inline-size:0;inline-size:100%}",
+            "form+.leaf{display:block;margin-block-start:.5em}"
+        ));
     }
     if state_button.is_some() && matches!(target, Target::Browser) {
         // 正文换行时也要给按钮的键盘焦点环留出页面底色。
