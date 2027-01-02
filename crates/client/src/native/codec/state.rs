@@ -143,6 +143,11 @@ impl<'a> Reader<'a> {
             }));
         }
         let initial = self.literal(INITIAL, &mut remaining)?;
+        if self.input.first() == Some(&form::SWITCH_FORM) {
+            return self
+                .switch_form(host, required, state, initial, &mut remaining)
+                .map(View::SwitchForm);
+        }
         if self.input.first() == Some(&form::FORM) {
             return self
                 .text_form(host, required, state, initial, &mut remaining)

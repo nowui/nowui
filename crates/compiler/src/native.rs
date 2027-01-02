@@ -830,6 +830,7 @@ impl Bundle<'_> {
                 switch_input: true,
                 choice_input: true,
                 text_form: self.target == Target::MacOs,
+                switch_form: false,
                 index_list: true,
             },
             limits: codec::MAX,

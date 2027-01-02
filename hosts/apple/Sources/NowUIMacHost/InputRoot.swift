@@ -2,10 +2,11 @@
 import AppKit
 import CNowUI
 
-/// 原窗口的单行编辑器保管选区、撤销和组字。只更新下方的只读正文。
+/// 普通输入即时回显。表单由原控件编辑草稿，保留原正文。
 final class InputRoot: NSStackView, NSTextFieldDelegate {
     let field = NSTextField(string: "")
     let echo = NSTextField(labelWithString: "")
+    private(set) var form: FormEditor?
     private var lifetime: ControlLifetime?
     private var authorized: (@MainActor () -> Bool)?
     private var edited: (@MainActor () -> Void)?
@@ -14,22 +15,42 @@ final class InputRoot: NSStackView, NSTextFieldDelegate {
                      _ lifetime: ControlLifetime, authorized: @escaping @MainActor () -> Bool,
                      edited: @escaping @MainActor () -> Void) throws -> InputRoot {
         let index = try lifetime.channel.inputIndex(manifest, page, approved)
-        let start = Int(index.label.offset)
-        let end = start + Int(index.label.length)
-        guard index.initial.length == 0, end <= page.count,
-              let name = String(bytes: page[start..<end], encoding: .utf8)
+        guard index.initial.length == 0 else { throw TextFailure.invalid }
+        return try make(index.input, index.echo, string(index.label, page), lifetime, authorized, edited)
+    }
+
+    static func formEditor(_ index: NowuiTextFormIndex, _ page: [UInt8], _ lifetime: ControlLifetime,
+                           authorized: @escaping @MainActor () -> Bool,
+                           edited: @escaping @MainActor () -> Void) throws -> InputRoot {
+        let name = try string(index.label, page)
+        let root = make(index.input, index.echo, name, lifetime, authorized, edited)
+        root.echo.stringValue = try string(index.initial, page)
+        let draft = try string(index.draft, page)
+        root.form = FormEditor.bind(root, draft: draft)
+        return root
+    }
+
+    private static func string(_ s: NowuiLabel, _ page: [UInt8]) throws -> String {
+        let start = Int(s.offset), end = start + Int(s.length)
+        guard end <= page.count, let text = String(bytes: page[start..<end], encoding: .utf8)
         else { throw TextFailure.invalid }
+        return text
+    }
+
+    private static func make(_ input: UInt32, _ output: UInt32, _ name: String, _ lifetime: ControlLifetime,
+                             _ authorized: @escaping @MainActor () -> Bool,
+                             _ edited: @escaping @MainActor () -> Void) -> InputRoot {
         let root = InputRoot()
         root.lifetime = lifetime
         root.authorized = authorized
         root.edited = edited
         root.orientation = .vertical
         root.alignment = .leading
-        root.field.identifier = .init(String(index.input))
+        root.field.identifier = .init(String(input))
         root.field.usesSingleLineMode = true
         root.field.setAccessibilityLabel(name)
         root.field.delegate = root
-        root.echo.identifier = .init(String(index.echo))
+        root.echo.identifier = .init(String(output))
         root.echo.lineBreakMode = .byTruncatingTail
         root.addArrangedSubview(root.field)
         root.addArrangedSubview(root.echo)
@@ -40,6 +61,7 @@ final class InputRoot: NSStackView, NSTextFieldDelegate {
 
     // AppKit 可在同窗多个输入框间共用 field editor，每次都向原控件取。
     var editor: NSTextView? { field.currentEditor() as? NSTextView }
+    var active: Bool { authorized != nil }
 
     func current() -> Bool {
         guard let window, window.contentView === self, authorized?() == true,
@@ -51,9 +73,38 @@ final class InputRoot: NSStackView, NSTextFieldDelegate {
         return true
     }
 
+    // 部分撤销只更新编辑存储。按原字段当次编辑期核对原撤销管理器。
+    func controlTextDidBeginEditing(_ note: Notification) {
+        guard note.object as? NSTextField === field, let form, editor === form,
+              let manager = form.undoManager else { return }
+        stopObserving()
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(historyChanged), name: name, object: manager)
+        }
+    }
+
+    func controlTextDidEndEditing(_ note: Notification) {
+        if note.object as? NSTextField === field { stopObserving() }
+    }
+
+    private func stopObserving() {
+        guard form != nil else { return }
+        NotificationCenter.default.removeObserver(self, name: .NSUndoManagerDidUndoChange, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .NSUndoManagerDidRedoChange, object: nil)
+    }
+
+    @objc private func historyChanged(_ note: Notification) {
+        if let form, note.object as? UndoManager === form.undoManager { form.changed() }
+    }
+
     func controlTextDidChange(_ notification: Notification) {
         guard notification.object as? NSTextField === field, window?.contentView === self,
-              authorized != nil, editor?.hasMarkedText() != true else { return }
+              authorized != nil else { return }
+        if let form {
+            form.changed()
+            return
+        }
+        guard editor?.hasMarkedText() != true else { return }
         let value = field.stringValue
         // Swift 的字符串相等会把不同编码的组合字符视为相同，回显须保留原文。
         guard !echo.stringValue.utf8.elementsEqual(value.utf8) else { return }
@@ -64,6 +115,8 @@ final class InputRoot: NSStackView, NSTextFieldDelegate {
         echo.stringValue = value
     }
 
+    func editedDraft() { edited?() }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil { stop() }
@@ -73,9 +126,13 @@ final class InputRoot: NSStackView, NSTextFieldDelegate {
         guard authorized != nil else { return }
         authorized = nil
         edited = nil
+        stopObserving()
         field.delegate = nil
+        // 隐藏或结束编辑都可能同步通知文字存储。先撤销原框的历史。
+        form?.stop()
         isHidden = true
         field.abortEditing()
+        form = nil
         field.isEnabled = false
         field.stringValue = ""
         echo.stringValue = ""

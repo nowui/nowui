@@ -86,6 +86,12 @@ pub struct Capabilities {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub text_form: bool,
+    #[serde(
+        default,
+        rename = "switchForm",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub switch_form: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -109,6 +115,7 @@ pub enum View<'a> {
     State(State<Label<'a>>),
     Input(Input<Label<'a>>),
     TextForm(TextForm<Label<'a>>),
+    SwitchForm(SwitchForm<Label<'a>>),
     NumberInput(NumberInput<Label<'a>>),
     SwitchInput(SwitchInput<Label<'a>>),
     ChoiceInput(ChoiceInput<Label<'a>, &'a str>),
@@ -150,6 +157,7 @@ pub enum Body {
     State(State),
     Input(Input),
     TextForm(TextForm),
+    SwitchForm(SwitchForm),
     NumberInput(NumberInput),
     SwitchInput(SwitchInput),
     ChoiceInput(ChoiceInput),
@@ -240,6 +248,29 @@ pub struct TextForm<T = Text> {
     pub label: T,
     pub input: u32,
     pub submitter: Option<FormSubmitter<T>>,
+    pub echo: u32,
+}
+
+/// 单开关表单。外部正文和布尔草稿独立，提交后才按原布尔值选取正文。
+#[derive(Debug)]
+pub struct SwitchForm<T = Text> {
+    pub state: u32,
+    pub initial: T,
+    pub form: u32,
+    pub name: T,
+    pub value: Flag,
+    pub event: u32,
+    pub parameter: u32,
+    pub update: u32,
+    pub receiver: u32,
+    pub argument: u32,
+    pub when_true: T,
+    pub when_false: T,
+    pub item: u32,
+    pub field: u32,
+    pub label: T,
+    pub input: u32,
+    pub submitter: FormSubmitter<T>,
     pub echo: u32,
 }
 
