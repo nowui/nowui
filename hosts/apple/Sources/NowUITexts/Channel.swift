@@ -107,6 +107,22 @@ package final class Channel {
         return index
     }
 
+    package func pickerIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation,
+                             display: UInt64, mount: UInt64,
+                             current: @MainActor () -> TextInstallation?) throws -> NowuiPickerIndex {
+        guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
+        else { throw TextFailure.unavailable }
+        var index = NowuiPickerIndex()
+        index.installation = approved.record
+        index.target = target
+        index.display = display
+        index.mount = mount
+        let size = UInt32(MemoryLayout<NowuiPickerIndex>.stride)
+        try Self.check(nowui_picker_index(producer, &index, size, manifest, m, page, p))
+        guard current() == approved, !stopped else { throw TextFailure.unavailable }
+        return index
+    }
+
     package func textFormIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation,
                                display: UInt64, mount: UInt64) throws -> NowuiTextFormIndex {
         guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)

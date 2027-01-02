@@ -16,6 +16,8 @@ mod list;
 mod navigation;
 #[cfg(any(target_os = "android", test))]
 mod number;
+#[cfg(target_os = "macos")]
+mod picker;
 mod state;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod switch;
