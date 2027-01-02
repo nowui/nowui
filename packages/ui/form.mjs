@@ -1,4 +1,5 @@
 import { sourceEditor } from "./editor.mjs"
+import { bindNumber } from "./number.mjs"
 
 // 一个已绑定的表单实例和提交目的使用一份草稿。换记录时关闭旧实例。
 // 宿主保管编辑资格、编辑器和命令回执，业务 onSubmit 只接收值快照。
@@ -12,6 +13,9 @@ export function formDraft(initial, host) {
   }
   if (!fields.size) throw new TypeError("表单需要初值")
 
+  const numbers = Object.entries(host.numbers ?? {}).map(([name, binding]) =>
+    bindNumber(name, fields.get(name), binding))
+
   const lifetime = new AbortController()
   // 宿主在撤权或换绑时同步中止原代，重新授权必须新建实例。
   const signal = AbortSignal.any([host.signal, lifetime.signal])
@@ -20,6 +24,7 @@ export function formDraft(initial, host) {
 
   function clear() {
     fields.clear()
+    numbers.length = 0
     composition = undefined
   }
   if (signal.aborted) clear()
@@ -41,6 +46,7 @@ export function formDraft(initial, host) {
     field.value = value
     field.revision = applied
     revision = applied
+    // changed 通知宿主草稿原文变化，数值可能尚未完成。
     if (notify) host.changed(name, value)
     // 通知已发生。若同一字段又被回填，原输入事件不能再发布选区。
     return field.revision === applied
@@ -90,10 +96,16 @@ export function formDraft(initial, host) {
 
   async function submit(signal) {
     if (signal.aborted || pending || composition) return false
+    if (numbers.length) {
+      if (numbers.some(({ source }) => !source.editor)) return false
+      signal = AbortSignal.any([signal, ...numbers.map(({ source }) => source.owner)])
+      if (signal.aborted) return false
+    }
     const attempt = Symbol()
     const start = revision
     pending = attempt
-    const valid = () => active(signal) && !composition && revision === start
+    const unchanged = () => !signal.aborted && !composition && revision === start
+    const valid = () => active(signal) && unchanged()
     const stopped = Promise.withResolvers()
     const stop = () => stopped.resolve(false)
     signal.addEventListener("abort", stop, { once: true })
@@ -102,11 +114,23 @@ export function formDraft(initial, host) {
       if (!valid()) return false
       const confirmed = await Promise.race([host.confirm(signal), stopped.promise])
       if (confirmed !== true || !valid()) return false
-      const values = Object.freeze(Object.fromEntries(
+      const values = Object.fromEntries(
         Array.from(fields, ([name, field]) => [name, field.value])
-      ))
+      )
+      for (const number of numbers) {
+        const parsed = number.parse()
+        if (!unchanged()) return false
+        if (!parsed.ok) {
+          host.invalid?.(number.name, parsed.reason)
+          return false
+        }
+        values[number.name] = parsed.value
+      }
+      Object.freeze(values)
       const accepted = await Promise.race([host.validate(values, signal), stopped.promise])
       if (accepted !== true || !valid()) return false
+      // 等待期间原生文字可能已变而事件未到。编辑器先核权再回读，随后只查本地修订。
+      for (const number of numbers) if (!number.current() || !unchanged()) return false
       // 先转交结算权。正常返回、抛错或确认丢失都不能自行释放已发命令。
       dispatched = true
       const delivery = host.dispatch(values, outcome => {
@@ -137,7 +161,10 @@ export function formDraft(initial, host) {
       active: () => active(owner), submit: () => submit(owner),
       compose: unchanged => compose(name, owner, unchanged), edit: text => change(name, text, true)
     })
-    if (next) field.editor = next
+    if (next) {
+      field.editor = next
+      field.owner = owner
+    }
     return next
   }
 
