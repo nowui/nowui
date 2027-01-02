@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer"
+import { isDeepStrictEqual } from "node:util"
 import type { SourceSpan } from "@nowui/compiler"
 import type { SourceGraph } from "./index.js"
 import { clientArtifact, hash, parameterRead, stateBinding, stateRead, stateSources, visitLayout, type SourceBasis } from "./artifact.js"
@@ -38,7 +39,7 @@ function checkEditorLabel(fragment: string, value: string) {
   check(!value.includes("\r") && matchesLabel(fragment, value))
 }
 
-type DirectEditor = "InputNumber" | "Switch" | "RadioGroup" | "CheckboxGroup"
+type DirectEditor = "InputNumber" | "DatePicker" | "TimePicker" | "Switch" | "RadioGroup" | "CheckboxGroup"
 
 function editorSites({ elements, component, same, site }: ReturnType<typeof stateBinding>,
   input: Record<string, unknown>, name: "Input" | DirectEditor) {
@@ -163,6 +164,41 @@ function numberFiles(artifact: Artifact, root: Record<string, unknown>, body: Re
   return { sites, files, layout: false, complete: true, verify(kind, _index, fragment) {
     if (kind === "accessibilityLabel") checkEditorLabel(fragment, labelText)
     if (kind === "initial") check(fragment === "null")
+  } }
+}
+
+// 规范值由本次受检计划给出。编写事实只证明调用来源，守卫和初值必须仍指向同一解析结果。
+function pickerFiles(artifact: Artifact, root: Record<string, unknown>, body: Record<string, unknown>): Expected {
+  const state = record(body.pickerInput), parse = record(state.parse)
+  const { name, span, receiverSpan, methodSpan, via } = parse
+  check(name === "DateOnly" || name === "TimeOnly")
+  const call = artifact.bindings(location(span)).find(b => b.kind === "clientCoreParse")
+  check(call && call.digest === state.coreDigest && call.parse.via.length === 1 &&
+    isDeepStrictEqual(call.parse, { name, span, receiverSpan, methodSpan, via }))
+  const page = record(root.page), setup = location(page.setupSpan)
+  const { init, initial, input, field, event, label } = directEditor(artifact, page, body, state,
+    name === "DateOnly" ? "DatePicker" : "TimePicker")
+  const result = location(parse.resultSpan), guard = location(parse.guardSpan)
+  const test = location(parse.guardReceiverSpan), value = location(parse.initialReceiverSpan)
+  const literal = { kind: "literal", span: location(parse.literalSpan) }
+  check(setup.file === result.file && setup.start < result.start && init.span.end < setup.end &&
+    ordered(result, call.parse.span, guard, location(state.bindingSpan), init.span) &&
+    ordered(call.parse.methodSpan, literal.span) && literal.span.end < call.parse.span.end &&
+    guard.file === test.file && guard.start < test.start && test.end < guard.end &&
+    initial.span.file === value.file && initial.span.start === value.start && value.end < initial.span.end)
+  const checked = artifact.target(test), read = artifact.target(value)
+  check(checked && checked.id === read?.id && spanKey(checked.span) === spanKey(result))
+
+  const sites = [label, literal, initial, init, field, event, input]
+  const files = new Map<string, FileSites>([["app/Editor.jsx", sites]])
+  for (const path of [browserPage(text(root.address)), "app/layout.jsx", "app/base.css", "app/core/dist/parse.js",
+    "app/core/dist/time.js", "app/ui/dialog.mjs", "app/ui/time.mjs", "app/web/dialog.mjs", "app/web/picker.mjs"]) {
+    files.set(path, [])
+  }
+  return { sites, files, layout: false, complete: true, verify(kind, _index, fragment) {
+    if (kind === "accessibilityLabel") checkEditorLabel(fragment, text(record(state.input).label))
+    if (kind === "literal") check(matchesLabel(fragment, text(parse.literal)))
+    if (kind === "initial") check(matchesLabel(fragment, text(state.initial)))
   } }
 }
 
@@ -467,6 +503,7 @@ function sources(artifact: Artifact, web: boolean) {
   const root = record(web ? plan.document : plan.root)
   const body = record(web ? root.body : root.content)
   if (body.numberInput !== undefined) return numberFiles(artifact, root, body)
+  if (body.pickerInput !== undefined) return pickerFiles(artifact, root, body)
   if (body.switchInput !== undefined) return switchFiles(artifact, root, body)
   if (body.choiceInput !== undefined) return choiceFiles(artifact, root, body)
   if (body.state !== undefined) return stateFiles(artifact, web, record(root.page), body)

@@ -96,7 +96,7 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
     if (page === undefined) continue
     const body = record(web ? record(page).body : record(page).content)
     only(body, ["span", "tagSpan", "importSpan", "texts", "layout", "button", "reference",
-      "state", "numberInput", "switchInput", "choiceInput"], "客户端产物包含普通定位不支持的页面内容")
+      "state", "numberInput", "pickerInput", "switchInput", "choiceInput"], "客户端产物包含普通定位不支持的页面内容")
     if (body.layout && record(body.layout).kind === "wrap") {
       check(plan.destination === undefined && plan.pushTarget === undefined && !list(body.texts).length)
       only(body, ["span", "tagSpan", "importSpan", "texts", "layout"])
@@ -117,6 +117,7 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
     if (body.numberInput !== undefined) {
       check(web ? basis.target === "browser" && page === plan.document : basis.target === "android" && page === plan.root)
     }
+    if (body.pickerInput !== undefined) check(web && basis.target === "browser" && page === plan.document)
     if (body.switchInput !== undefined || body.choiceInput !== undefined) {
       check(web ? page === plan.document && ["browser", "macOS", "windows", "linux"].includes(basis.target) :
         page === plan.root && ["iOS", "android", "harmonyOS"].includes(basis.target))
@@ -212,7 +213,7 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
   const artifact = { plan, origin, bindings, prepare, checkSpan, target, component }
   const root = record(web ? plan.document : plan.root)
   const body = record(web ? root.body : root.content)
-  const editor = ["numberInput", "switchInput", "choiceInput"].find(key => body[key] !== undefined)
+  const editor = ["numberInput", "pickerInput", "switchInput", "choiceInput"].find(key => body[key] !== undefined)
   if (editor) {
     check(plan.destination === undefined && plan.pushTarget === undefined)
     only(body, ["span", "tagSpan", "importSpan", "texts", editor])
