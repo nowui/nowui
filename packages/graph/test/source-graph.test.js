@@ -4078,8 +4078,10 @@ for (const [title, explicit, toggle] of formCases) test(title +
     code += token + " "
     sites.push({ kind, span, start, end: start + Buffer.byteLength(token) })
   }
-  const rest = ["app/page.jsx", "app/layout.jsx", "app/base.css", "app/ui/form.mjs", "app/ui/editor.mjs",
-    "app/ui/number.mjs", "app/web/form.mjs", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"]
+  const common = ["app/page.jsx", "app/layout.jsx", "app/base.css", "app/ui/editor.mjs", "app/web/form.mjs",
+    "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"]
+  const legacy = ["app/ui/form.mjs", "app/ui/number.mjs"]
+  const rest = [...common, "app/ui/draft.mjs"]
   function locate(root, marks = sites, bytes = code, files = rest) {
     const { basis, files: generated } = editorProject(ir, "browser", revision, [[path, bytes, marks], ...files.map(p => [p])])
     return locateGenerated(graph, basis, generated, root)
@@ -4089,6 +4091,14 @@ for (const [title, explicit, toggle] of formCases) test(title +
     assert.deepEqual(locate({ path, offset: site.start }), [{ path, ...site }])
   }
   const root = { span: input.tagSpan }
+  assert.deepEqual(locate(root, sites, code, [...common, ...legacy]), locate(root))
+  // 即使重新生成映射与摘要，也要拒绝缺件和混装。
+  assert.throws(() => locate(root, sites, code, common))
+  for (const file of legacy) {
+    assert.throws(() => locate(root, sites, code, [...common, file]))
+    assert.throws(() => locate(root, sites, code, [...rest, file]))
+    assert.throws(() => locate(root, sites, code, [...rest.slice(1), file]))
+  }
   if (toggle) {
     const flip = sites.map(s => s.kind === "whenTrue" ? { ...s, span: branches.whenFalse.valueSpan } :
       s.kind === "whenFalse" ? { ...s, span: branches.whenTrue.valueSpan } : s)
