@@ -167,32 +167,40 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 {
                     use nowui_client::native::Reason;
                     use nowui_ir::client::FormEditor;
-                    let draft = match form.editor() {
-                        Some(FormEditor::Input(_, value)) => value,
-                        Some(FormEditor::Switch(control, ..)) => {
-                            return Failure::from(static_page::Error {
-                                span: &control.tag_span,
-                                reason: "原生目标尚不支持提交开关字段",
-                            });
-                        }
-                        None => return block_error(error),
+                    let Some(editor) = form.editor() else {
+                        return block_error(error);
                     };
                     let button = form.submitter.as_ref().map(|s| &s.button);
                     if error.reason == Reason::Capability {
-                        return Failure::from(static_page::Error {
-                            span: button.map_or(&form.tag_span, |b| &b.tag_span),
-                            reason: "单文本表单的原生页块目前只支持 macOS",
-                        });
+                        let (span, reason) = match editor {
+                            FormEditor::Input(..) => (
+                                button.map_or(&form.tag_span, |b| &b.tag_span),
+                                "单文本表单的原生页块目前只支持 macOS",
+                            ),
+                            FormEditor::Switch(control, ..) => {
+                                (&control.tag_span, "单开关表单的原生页块目前只支持 macOS")
+                            }
+                        };
+                        return Failure::from(static_page::Error { span, reason });
                     }
-                    // 取编码器首次拒绝的原引用。显式列使字段标签顺延一位。
-                    let (value, span): (&str, _) = match (error.reference, button) {
-                        (Some(4), _) => (&state.initial, &state.initial_span),
-                        (Some(6), _) => (&form.name, &form.name_span),
-                        (Some(7), _) => (draft, &form.value_span),
-                        (Some(15), None) | (Some(16), Some(_)) => {
+                    // 以编码器首次拒绝的引用定位。开关初值不占字符串，提交时的两支各占一次。
+                    let (value, span): (&str, _) = match (error.reference, editor, button) {
+                        (Some(4), ..) => (&state.initial, &state.initial_span),
+                        (Some(6), ..) => (&form.name, &form.name_span),
+                        (Some(7), FormEditor::Input(_, draft), _) => (draft, &form.value_span),
+                        (Some(13), FormEditor::Switch(_, _, b), _) => {
+                            (&b.when_true.value, &b.when_true.value_span)
+                        }
+                        (Some(14), FormEditor::Switch(_, _, b), _) => {
+                            (&b.when_false.value, &b.when_false.value_span)
+                        }
+                        (Some(15), FormEditor::Input(..), None)
+                        | (Some(16), FormEditor::Input(..), Some(_))
+                        | (Some(18), FormEditor::Switch(..), Some(_)) => {
                             (&form.item.label, &form.item.label_span)
                         }
-                        (Some(20), Some(b)) => (&b.value, &b.value_span),
+                        (Some(20), FormEditor::Input(..), Some(b))
+                        | (Some(22), FormEditor::Switch(..), Some(b)) => (&b.value, &b.value_span),
                         _ => return block_error(error),
                     };
                     let reason = match error.reason {
