@@ -1,7 +1,7 @@
 //! 按本次构建和独立目标核对静态图片原件。工程清单不能签发许可。
 use super::{Binding, CheckedPlan, Error, Plan, Project, Target, render};
 use crate::{Failure, valid_digest};
-use nowui_ir::client::{ImageEntry, ImageResources, ImageUse, StaticIcon, StaticImage};
+use nowui_ir::client::{Content, ImageEntry, ImageResources, ImageUse, StaticIcon, StaticImage};
 
 /// 由独立安装记录固定的逻辑成员。即使两份素材同字节，也要分别核对。
 #[derive(PartialEq, Eq)]
@@ -71,6 +71,13 @@ fn selected<'a>(
         .ok_or_else(unavailable)
 }
 
+pub(crate) fn picture(content: &Content) -> Option<&StaticImage> {
+    content
+        .image
+        .as_deref()
+        .or_else(|| content.stack.as_ref().map(|s| &s.image))
+}
+
 /// 只准备未发布的工程。安装端实际投用时仍须核对原批准及当前代次。
 pub fn prepare(
     plan: &CheckedPlan,
@@ -88,17 +95,7 @@ pub fn prepare(
         (Plan::AppNavigation { build_id, root, .. }, Target::WeChat) => (build_id, &root.content),
         _ => return Err(Failure::configuration("静态图片批准与本次生成目标不符")),
     };
-    if let Some(stack) = &content.stack {
-        return Err(Error {
-            span: &stack.tag_span,
-            reason: "当前目标尚不支持 Stack 图文叠放",
-        }
-        .into());
-    }
-    let image = content
-        .image
-        .as_deref()
-        .ok_or_else(|| Failure::configuration("页面没有静态图片"))?;
+    let image = picture(content).ok_or_else(|| Failure::configuration("页面没有静态图片"))?;
 
     with_originals(
         build_id,
