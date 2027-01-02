@@ -2,7 +2,7 @@ import * as ts from "typescript/ast"
 import { IndexKind, isUnionType, TypeFlags, SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { check, fail, location, paths } from "./api/source.js"
 import type { ComponentProperty, ComponentSite, ComponentSpread, SourceSpan } from "./facts.js"
-import { wrapped } from "./symbols.js"
+import { unwrap, wrapped } from "./literals.js"
 
 export type Element = ts.JsxElement | ts.JsxSelfClosingElement
 type Mark = { overriddenBy?: SourceSpan, uncertain?: true }
@@ -161,13 +161,30 @@ async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpres
   fail(tag, "无法核实组件的原始声明")
 }
 
+// 两支都直接列出属性时，只能覆盖其中出现的键。变量的结构类型不能证明没有其他自有属性。
+function conditionalKeys(value: ts.Expression) {
+  const choice = unwrap(value)
+  if (!ts.isConditionalExpression(choice)) return
+  const keys = new Set<string>()
+  for (const branch of [choice.whenTrue, choice.whenFalse]) {
+    const object = unwrap(branch)
+    if (!ts.isObjectLiteralExpression(object)) return
+    for (const field of object.properties) {
+      if (!(ts.isPropertyAssignment(field) || ts.isShorthandPropertyAssignment(field)) ||
+        !(ts.isIdentifier(field.name) || ts.isStringLiteral(field.name))) return
+      keys.add(field.name.text)
+    }
+  }
+  return keys
+}
+
 function properties(element: ts.JsxOpeningElement | ts.JsxSelfClosingElement, objects: Map<ts.Node, ts.ObjectLiteralExpression>,
   values?: Map<ComponentProperty | ComponentSpread, ts.Node>) {
   const attributes: (ComponentProperty | ComponentSpread)[] = []
   const keys: Key[] = []
   const last = new Map<string, Mark>()
-  function unknown() {
-    for (const previous of last.values()) previous.uncertain = true
+  function unknown(possible?: ReadonlySet<string>) {
+    for (const [name, previous] of last) if (!possible || possible.has(name)) previous.uncertain = true
   }
   function property(index: number, node: ts.Node, name: ts.Identifier | ts.StringLiteral, value?: ts.Node) {
     const site = { span: location(node), nameSpan: location(name), valueSpan: location(value ?? name) }
@@ -201,9 +218,10 @@ function properties(element: ts.JsxOpeningElement | ts.JsxSelfClosingElement, ob
     }
     const value = attr.expression
     const object = ts.isObjectLiteralExpression(value) ? value : objects.get(value)
+    const possible = object ? undefined : conditionalKeys(value)
     const items: ComponentProperty[] = []
     let dynamic = !object
-    if (!object) unknown()
+    if (!object) unknown(possible)
     for (const field of object?.properties ?? []) {
       if (!("name" in field) || !field.name || !(ts.isIdentifier(field.name) || ts.isStringLiteral(field.name))) {
         dynamic = true
@@ -214,8 +232,9 @@ function properties(element: ts.JsxOpeningElement | ts.JsxSelfClosingElement, ob
       const item = property(index, field, field.name, ts.isPropertyAssignment(field) ? field.initializer : field)
       if (item) items.push(item)
     }
+    // 条件展开仍是动态的。属性列表为空表示没有可单独交付的确定赋值，省略列表才表示覆盖范围未知。
     const spread: ComponentSpread = { kind: "spread", span: location(attr), valueSpan: location(value), dynamic,
-      ...(object && { properties: items }) }
+      ...(object || possible ? { properties: items } : {}) }
     values?.set(spread, value)
     attributes.push(spread)
   }

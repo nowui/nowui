@@ -142,6 +142,7 @@ function checkOptions(array: ts.Expression) {
     const field = fields.get("key")
     const key = field && unwrap(field.value)
     if (!key || !ts.isStringLiteralLikeNode(key)) continue
+    check(key.text.length, key, "选项键不能为空串")
     const prior = keys.get(key.text)
     if (prior) throw new ApiError(location(key), "选项键重复", "请为同组的每个选项指定不同的 key",
       [new ApiError(prior, "首次声明于此").diagnostic])

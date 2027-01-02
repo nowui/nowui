@@ -672,6 +672,7 @@ test("选择组按生效选项核名称和键，同文异键可共用，重复�
   const types = "export declare function RadioGroup(p: unknown): unknown"
   const source = `
     import { RadioGroup as Pick } from "./source.js"
+    declare const flag: boolean, other: {accessibilityLabel?: string}
     const options = [{key:"a", label:"X"}, {...{key:"a", label:" "}, key:"b", label:"X"}]
     const first = <Pick options={options} accessibilityLabel="A" />
     const next = <Pick {...{options:[{key:"a",label:" "}]}} options={options} accessibilityLabel="B" />
@@ -687,15 +688,28 @@ test("选择组按生效选项核名称和键，同文异键可共用，重复�
     const { escaped, references } = await checkClientCalls(project, sdk, [file])
     const { components, values } = await componentSites(project, sdk, [file], escaped)
     await checkResources(project, root, "web", components, values, references)
+    return components
   }
   await inspect(source)
   const blank = source.replace('"X"', '"　" as const')
   await assert.rejects(inspect(blank), ({ diagnostic }) => diagnostic.span.start === blank.indexOf('"　"'))
+  const emptyKey = source.replace('"b"', '""')
+  await assert.rejects(inspect(emptyKey), ({ diagnostic }) => diagnostic.span.start === emptyKey.indexOf('""'))
+  await inspect(source.replace('"b"', '" "'))
   const duplicate = source.replace('"b"', '"\\u0061"')
   await assert.rejects(inspect(duplicate), ({ diagnostic }) =>
     diagnostic.span.start === duplicate.indexOf('"\\u0061"') &&
     diagnostic.related[0].span.start === duplicate.indexOf('"a"'))
   await inspect(duplicate.replace("const first", 'options[1].key = "b"; const first'))
+  const spread = source.replace('accessibilityLabel="A"',
+    'key="x" accessibilityLabel="A" {...(flag ? {disabled:true} : {key:"y"})}')
+  const [first] = await inspect(spread)
+  assert.equal(first.key.uncertain, true)
+  assert.equal(first.attributes.find(a => a.name === "accessibilityLabel").uncertain, undefined)
+  const empty = spread.replace('"A"', '"　"')
+  await assert.rejects(inspect(empty), ({ diagnostic }) => diagnostic.span.start === empty.indexOf('"　"'))
+  await inspect(empty.replace("{disabled:true}", '{accessibilityLabel:"A"}'))
+  await inspect(empty.replace("{...(flag", "{...other} {...(flag"))
 })
 
 test("弹窗按本端真实绑定分别保留确认和取消的事件来源，只拦同一决定的重复入口", async () => {
