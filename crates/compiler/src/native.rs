@@ -83,6 +83,14 @@ pub enum Source<'a> {
     SwitchLabel(&'a SwitchField),
     SwitchEvent(&'a SwitchField),
     SwitchDisabled(&'a SwitchDisabled),
+    ChoiceState(&'a ChoiceInput),
+    ChoiceInitial(&'a ChoiceInput),
+    ChoiceInput(&'a ChoiceGroup),
+    ChoiceRead(&'a ChoiceGroup),
+    ChoiceLabel(&'a ChoiceGroup),
+    ChoiceEvent(&'a ChoiceGroup),
+    ChoiceDisabled(&'a SwitchDisabled),
+    ChoiceOption(&'a ChoiceOption),
     StateButton(&'a StateButton),
     Caption(&'a StateButton),
     Event(&'a StateButton),
@@ -122,15 +130,24 @@ pub enum Source<'a> {
 impl<'a> Source<'a> {
     fn kind(&self) -> &'static str {
         match self {
-            Self::State(_) | Self::NumberState(_) | Self::SwitchState(_) => "state",
-            Self::Initial(_) | Self::NumberInitial(_) | Self::SwitchInitial(_) => "initial",
+            Self::State(_) | Self::NumberState(_) | Self::SwitchState(_) | Self::ChoiceState(_) => {
+                "state"
+            }
+            Self::Initial(_)
+            | Self::NumberInitial(_)
+            | Self::SwitchInitial(_)
+            | Self::ChoiceInitial(_) => "initial",
             Self::StateInput(_) => "input",
             Self::NumberInput(_) => "numberInput",
             Self::SwitchInput(_) => "switchInput",
-            Self::SwitchDisabled(_) => "disabled",
-            Self::Event(_) | Self::InputEvent(_) | Self::NumberEvent(_) | Self::SwitchEvent(_) => {
-                "event"
-            }
+            Self::ChoiceInput(_) => "choiceInput",
+            Self::ChoiceOption(_) => "choiceOption",
+            Self::SwitchDisabled(_) | Self::ChoiceDisabled(_) => "disabled",
+            Self::Event(_)
+            | Self::InputEvent(_)
+            | Self::NumberEvent(_)
+            | Self::SwitchEvent(_)
+            | Self::ChoiceEvent(_) => "event",
             Self::Update(_) | Self::InputUpdate(_) => "update",
             Self::Value(_) => "value",
             Self::Page(_) => "page",
@@ -146,7 +163,8 @@ impl<'a> Source<'a> {
             Self::AccessibilityLabel(_)
             | Self::InputLabel(_)
             | Self::NumberLabel(_)
-            | Self::SwitchLabel(_) => "accessibilityLabel",
+            | Self::SwitchLabel(_)
+            | Self::ChoiceLabel(_) => "accessibilityLabel",
             Self::IndexList(_) => "indexList",
             Self::IndexSection(_) => "indexSection",
             Self::List(_) => "list",
@@ -168,7 +186,8 @@ impl<'a> Source<'a> {
             | Self::StateRead(_)
             | Self::InputRead(_)
             | Self::NumberRead(_)
-            | Self::SwitchRead(_) => "read",
+            | Self::SwitchRead(_)
+            | Self::ChoiceRead(_) => "read",
             Self::Parameter(_) | Self::InputParameter(_) => "parameter",
         }
     }
@@ -197,7 +216,14 @@ impl<'a> Source<'a> {
             Self::SwitchRead(s) => &s.read_span,
             Self::SwitchLabel(s) => &s.label_span,
             Self::SwitchEvent(s) => &s.handler_span,
-            Self::SwitchDisabled(s) => &s.value_span,
+            Self::SwitchDisabled(s) | Self::ChoiceDisabled(s) => &s.value_span,
+            Self::ChoiceState(s) => &s.span,
+            Self::ChoiceInitial(s) => &s.initial_span,
+            Self::ChoiceInput(s) => &s.tag_span,
+            Self::ChoiceRead(s) => &s.read_span,
+            Self::ChoiceLabel(s) => &s.label_span,
+            Self::ChoiceEvent(s) => &s.handler_span,
+            Self::ChoiceOption(option) => &option.span,
             Self::StateButton(s) => &s.tag_span,
             Self::Caption(s) => &s.value_span,
             Self::Event(s) => &s.handler_span,
@@ -315,7 +341,6 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
         if content.show_list.is_some()
-            || content.choice_input.is_some()
             || content.state.as_ref().is_some_and(|s| s.form.is_some())
             || (content.number_input.is_some() && target != Target::Android)
             || (content.index_list.is_some() && target != Target::Ios)
@@ -348,6 +373,8 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
                     })
                     .collect(),
             })
+        } else if let Some(state) = &content.choice_input {
+            codec::Body::ChoiceInput(lower_choice(state, &mut assign))
         } else if let Some(state) = &content.switch_input {
             let input = &state.input;
             codec::Body::SwitchInput(codec::SwitchInput {
@@ -428,6 +455,43 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         target,
         pages,
     })
+}
+
+fn lower_choice<'a>(
+    state: &'a ChoiceInput,
+    assign: &mut impl FnMut(Source<'a>) -> u32,
+) -> codec::ChoiceInput {
+    let input = &state.input;
+    codec::ChoiceInput {
+        state: assign(Source::ChoiceState(state)),
+        initial: assign(Source::ChoiceInitial(state)),
+        // 初值和候选各自保留原序。由编码器按键建立二者的对应关系。
+        selected: state.initial.iter().map(|item| item.key.clone()).collect(),
+        input: assign(Source::ChoiceInput(input)),
+        kind: match input.kind {
+            ChoiceKind::Radio => codec::ChoiceKind::Radio,
+            ChoiceKind::Checkbox => codec::ChoiceKind::Checkbox,
+        },
+        read: assign(Source::ChoiceRead(input)),
+        label: codec::Text {
+            reference: assign(Source::ChoiceLabel(input)),
+            value: input.label.clone(),
+        },
+        event: assign(Source::ChoiceEvent(input)),
+        disabled: input.disabled.as_ref().map(|flag| codec::Flag {
+            reference: assign(Source::ChoiceDisabled(flag)),
+            value: flag.value,
+        }),
+        options: input
+            .options
+            .iter()
+            .map(|option| codec::ChoiceOption {
+                reference: assign(Source::ChoiceOption(option)),
+                key: option.key.clone(),
+                label: option.label.clone(),
+            })
+            .collect(),
+    }
 }
 
 fn lower_list<'a>(
@@ -653,7 +717,7 @@ impl Bundle<'_> {
                 input: true,
                 number_input: self.target == Target::Android,
                 switch_input: true,
-                choice_input: false,
+                choice_input: true,
                 index_list: true,
             },
             limits: codec::MAX,
