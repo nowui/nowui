@@ -3483,7 +3483,7 @@ function editorProject(ir, target, revision, entries) {
     files: { plan, sourceMap, generated } }
 }
 
-function textFormFixture(explicit) {
+function formFixture(explicit, toggle = false) {
   const facts = clientFacts(), { client, revision } = facts
   const { application, entry, sdk, theme, pages: [page] } = client, importSpan = sdk.references[1].span
   const at = (start, end = start + 1) => ({ file: page.span.file, start, end })
@@ -3497,30 +3497,34 @@ function textFormFixture(explicit) {
   const prop = (name, start, valueSpan) => ({ kind: "property", name, nameSpan: at(start, start + name.length),
     span: at(start, valueSpan.end + 1), value: "dynamic", valueSpan })
   const body = node("Page", 140, 390)
-  const form = { span: at(150, 356), initialSpan: at(173, 183), submitSpan: at(195, 209),
+  const form = { span: at(150, 356), initialSpan: at(173, 183), submitSpan: at(195, toggle ? 214 : 209),
     callbackSpan: at(216, 347), draftSpan: at(216) }
   const tag = node("Form", 150, 356, [prop("initialValues", 156, form.initialSpan), prop("onSubmit", 184, form.submitSpan)],
     [{ kind: "expression", span: at(215, 348) }])
   const itemSpan = at(229, explicit ? 305 : 347)
-  const binding = { itemSpan, fieldSpan: at(246, 256), editor: "Input", editorSpan: at(285, 294) }
-  const field = { name: "x", kind: "text", nameSpan: at(175), valueSpan: at(178, 182), binding }
+  const binding = { itemSpan, fieldSpan: at(246, 256), editor: toggle ? "Switch" : "Input", editorSpan: at(285, 294) }
+  const field = { name: "x", kind: toggle ? "boolean" : "text", nameSpan: at(175), valueSpan: at(178, 182), binding }
   client.forms = [{ ...form, fields: [field] }]
   const labelSpan = at(265, 269)
   const column = explicit && node("Column", 221, 347, [], [itemSpan, at(305, 338)].map(span => ({ kind: "element", span })))
   const item = node("FormItem", itemSpan.start, itemSpan.end, [prop("field", 239, binding.fieldSpan), prop("label", 258, labelSpan)],
     [{ kind: "element", span: binding.editorSpan }])
-  const input = node("Input", 285, 294), read = at(366)
+  const input = node(binding.editor, 285, 294), read = at(366)
   const typeSpan = at(318, 326), valueSpan = at(327, 329)
   const button = explicit && node("Button", 305, 338, [prop("type", 313, typeSpan)], [{ kind: "text", span: valueSpan }])
   const display = node("Text", 358, 376, [], [{ kind: "expression", span: at(365, 368) }])
   client.components[0].children = [tag, display].map(({ span }) => ({ kind: "element", span }))
   const parameterSpan = at(195), bindingSpan = at(110), setterSpan = at(113)
-  const update = { span: at(201, 209), setterSpan: at(201), argumentSpan: at(205, 208),
-    receiverSpan: at(205), memberSpan: at(207) }
+  const update = toggle ? { span: at(198, 214), setterSpan: at(198), argumentSpan: at(200, 213),
+    receiverSpan: at(200), memberSpan: at(202) } : { span: at(201, 209), setterSpan: at(201),
+    argumentSpan: at(205, 208), receiverSpan: at(205), memberSpan: at(207) }
   const state = { span: at(120, 133), initialSpan: at(128, 132), initial: "🌱", importSpan, bindingSpan, setterSpan,
     text: { ...display, expressionSpan: read }, form: { ...tag, ...form, name: field.name, nameSpan: field.nameSpan,
-      valueSpan: field.valueSpan, initial: "🌱", parameterSpan, update, item: { ...item, fieldSpan: binding.fieldSpan,
-        receiverSpan: at(246), memberSpan: at(255), label: "🌱", labelSpan, input } } }
+      valueSpan: field.valueSpan, initial: toggle ? true : "🌱", parameterSpan, update, item: { ...item, fieldSpan: binding.fieldSpan,
+        receiverSpan: at(246), memberSpan: at(255), label: "🌱", labelSpan, [toggle ? "switch" : "input"]: input } } }
+  if (toggle) state.form.branches = {
+    whenTrue: { value: "🌱", valueSpan: at(204, 208) }, whenFalse: { value: "🌱", valueSpan: at(209, 213) },
+  }
   if (explicit) {
     client.forms[0].submitter = { columnSpan: column.span, buttonSpan: button.span, typeSpan }
     state.form.submitter = { column, button: { ...button, typeSpan, value: "🌱", valueSpan } }
@@ -3548,19 +3552,23 @@ function textFormFixture(explicit) {
   return { graph, ir, revision, refs, replace }
 }
 
-for (const explicit of [false, true]) test((explicit ? "显式提交" : "直属字段") +
+const formCases = [["直属字段", false, false], ["显式提交", true, false], ["开关字段", true, true]]
+for (const [title, explicit, toggle] of formCases) test(title +
   "的浏览器表单区分同文位置，提交成员和草稿成员分别核对原绑定", () => {
-  const { graph, ir, revision, refs, replace } = textFormFixture(explicit)
+  const { graph, ir, revision, refs, replace } = formFixture(explicit, toggle)
   const { state } = ir.document.body, { form, text } = state
-  const { parameterSpan, update, item, submitter } = form
+  const { parameterSpan, update, item, submitter, branches } = form
+  const input = item.input ?? item.switch
   const path = "app/Editor.jsx", sites = []
   let code = ""
   for (const [kind, span, token = kind] of [
-    ["fieldName", form.nameSpan, '"x"'], ["fieldInitial", form.valueSpan, '"🌱"'], ["state", state.span],
+    ["fieldName", form.nameSpan, '"x"'], ["fieldInitial", form.valueSpan, toggle ? "true" : '"🌱"'], ["state", state.span],
     ["initial", state.initialSpan, '"🌱"'], ["parameter", parameterSpan], ["update", update.setterSpan],
-    ["receiver", update.receiverSpan], ["argument", update.memberSpan, '"x"'], ["form", form.tagSpan],
+    ["receiver", update.receiverSpan], ["argument", update.memberSpan, '"x"'],
+    ...(toggle ? [["whenTrue", branches.whenTrue.valueSpan, '"🌱"'], ["whenFalse", branches.whenFalse.valueSpan, '"🌱"']] : []),
+    ["form", form.tagSpan],
     ...(explicit ? [["column", submitter.column.tagSpan]] : []),
-    ["item", item.tagSpan], ["label", item.labelSpan, '"🌱"'], ["input", item.input.tagSpan],
+    ["item", item.tagSpan], ["label", item.labelSpan, '"🌱"'], ["input", input.tagSpan],
     ...(explicit ? [["button", submitter.button.tagSpan], ["submitType", submitter.button.typeSpan, '"submit"'],
       ["text", submitter.button.valueSpan, '"🌱"']] : []),
     ["read", text.expressionSpan],
@@ -3579,7 +3587,16 @@ for (const explicit of [false, true]) test((explicit ? "显式提交" : "直属�
     assert.deepEqual(locate({ span: site.span }), [{ path, ...site }])
     assert.deepEqual(locate({ path, offset: site.start }), [{ path, ...site }])
   }
-  const root = { span: item.input.tagSpan }
+  const root = { span: input.tagSpan }
+  if (toggle) {
+    const flip = sites.map(s => s.kind === "whenTrue" ? { ...s, span: branches.whenFalse.valueSpan } :
+      s.kind === "whenFalse" ? { ...s, span: branches.whenTrue.valueSpan } : s)
+    assert.throws(() => locate(root, flip))
+    assert.throws(() => locate(root, sites, code.replace("true", "null")))
+    form.branches = { whenTrue: branches.whenFalse, whenFalse: branches.whenTrue }
+    assert.throws(() => locate(root, flip))
+    form.branches = branches
+  }
   const swapped = sites.map((e, i) => i === 0 || i === 7 ? { ...sites[7 - i], start: e.start, end: e.end } : e)
   assert.throws(() => locate(root, swapped))
   assert.throws(() => locate(root, sites.with(7, { ...sites[7], span: state.form.item.memberSpan })))
@@ -4024,9 +4041,9 @@ test("Android 数值页按八处引用核原绑定，不能借用普通文本输
   assert.throws(() => locate(8))
 })
 
-for (const explicit of [false, true]) test((explicit ? "显式提交" : "直属字段") +
-  "的 macOS 表单按引用区分同文初值、字段、提交事件和回显", () => {
-  const { graph, ir, revision, refs, replace } = textFormFixture(explicit)
+for (const [title, explicit, toggle] of formCases) test(title +
+  (toggle ? "不能借用 macOS 文本表单" : "的 macOS 表单按引用区分同文初值、字段、提交事件和回显"), () => {
+  const { graph, ir, revision, refs, replace } = formFixture(explicit, toggle)
   const { page, body } = ir.document, { state } = body, { form } = state
   const { item, update, submitter } = form
   const rows = [
@@ -4034,13 +4051,14 @@ for (const explicit of [false, true]) test((explicit ? "显式提交" : "直属�
     ["form", form.tagSpan], ["fieldName", form.nameSpan], ["fieldInitial", form.valueSpan], ["event", form.submitSpan],
     ["parameter", form.parameterSpan], ["update", update.setterSpan], ["receiver", update.receiverSpan],
     ["argument", update.memberSpan], ...(explicit ? [["column", submitter.column.tagSpan]] : []),
-    ["item", item.tagSpan], ["field", item.fieldSpan], ["label", item.labelSpan], ["input", item.input.tagSpan],
+    ["item", item.tagSpan], ["field", item.fieldSpan], ["label", item.labelSpan], ["input", (item.input ?? item.switch).tagSpan],
     ...(explicit ? [["button", submitter.button.tagSpan], ["submitType", submitter.button.typeSpan],
       ["text", submitter.button.valueSpan]] : []), ["read", state.text.expressionSpan],
   ].map(([kind, span]) => ({ kind, span }))
   const required = { content: true, text: true, button: explicit, disabled: false, loading: false,
     navigate: false, parameter: false, state: true, input: true, textForm: true, ...(explicit && { column: true }) }
   const locate = nativeEditor(graph, editorProject(ir, "macOS", revision, []), rows, required)
+  if (toggle) return assert.throws(() => locate(5, rows, required, "macOS"))
   for (const [i, site] of rows.entries()) {
     assert.deepEqual(locate(i + 1, rows, required, "macOS"),
       { scope: i ? "site" : "page", reason: "Capability", ...site, direct: true })
