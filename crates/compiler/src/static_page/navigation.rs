@@ -185,17 +185,19 @@ export default function Action() {
   useEffect(() => { if (!pending) active.current = false }, [pending])
   function "#,
     );
-    js.mark("event", &button.handler_span, "navigate");
-    js.contents.push_str(&format!(
-        r#"(event) {{
-    if ({disabled} || !ready || active.current || event.currentTarget.disabled) return
-    if (!event.isTrusted || event.defaultPrevented || event.nativeEvent.defaultPrevented) return
-    active.current = true
+    super::button_handler(
+        &mut js,
+        &button.handler_span,
+        "navigate",
+        &format!("{disabled} || !ready || active.current"),
+    );
+    js.contents.push_str(
+        r#"active.current = true
     setFailed(false)
-    start(() => {{
-      try {{
-        "#
-    ));
+    start(() => {
+      try {
+        "#,
+    );
     action.call(&mut js, "router.push", &format!(r#"("/{segment}?" + "#));
     js.contents.push_str(&format!(r#")
       }} catch {{
