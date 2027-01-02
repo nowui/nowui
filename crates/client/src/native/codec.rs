@@ -160,6 +160,14 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
             w.count(1)?;
             w.state(state)?;
         }
+        Body::RouteWait(route) => {
+            w.count(1)?;
+            w.route_wait(route)?;
+        }
+        Body::RouteFinish(route) => {
+            w.count(1)?;
+            w.route_finish(route)?;
+        }
         Body::Dialog(dialog) => {
             w.count(1)?;
             w.dialog(dialog)?;
@@ -246,6 +254,12 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
         }
     }
     w.finish()
+}
+
+// 只有第一块能指定下一块的形状。两种导航不能按相同参数名互换目标。
+enum Destination<'a> {
+    Plain(&'a str),
+    Result { parameter: &'a str, field: &'a str },
 }
 
 struct Reader<'a> {
@@ -363,10 +377,10 @@ impl<'a> Reader<'a> {
         &mut self,
         host: &Host,
         next: Option<u32>,
-        parameter: Option<&str>,
+        destination: Option<Destination<'_>>,
         stats: &mut Verified,
         view: Option<&mut Option<View<'a>>>,
-    ) -> Result<(Option<&'a str>, usize)> {
+    ) -> Result<(Option<Destination<'a>>, usize)> {
         let cap = host.capabilities;
         let required = &mut stats.required;
         self.expect(PAGE)?;
@@ -376,7 +390,7 @@ impl<'a> Reader<'a> {
         if n == 0 || n > self.refs.len() {
             return Err(self.fail(E::Instruction));
         }
-        let (name, depth) = match self.op()? {
+        let (link, depth) = match self.op()? {
             image::ICON if n == 1 && self.page == 0 && next.is_none() => {
                 self.require(&mut required.icon, cap.icon)?;
                 let icon = self.icon(host.limits)?;
@@ -424,7 +438,7 @@ impl<'a> Reader<'a> {
                 }
                 (None, 4)
             }
-            list::LIST if n == 1 && next.is_none() && parameter.is_none() => {
+            list::LIST if n == 1 && next.is_none() && destination.is_none() => {
                 let scratch = self.list(host, required, view)?;
                 stats.scratch_bytes = stats.scratch_bytes.max(scratch);
                 (None, 3)
@@ -444,7 +458,28 @@ impl<'a> Reader<'a> {
                 stats.scratch_bytes = stats.scratch_bytes.max(scratch);
                 (None, 5)
             }
-            state::STATE if n == 1 && next.is_none() && parameter.is_none() => {
+            state::STATE if n == 1 && next.is_some() && destination.is_none() => {
+                let route = self.route_wait(host, required, next)?;
+                let link = Destination::Result {
+                    parameter: route.argument.value,
+                    field: route.result_read.value,
+                };
+                if let Some(out) = view {
+                    *out = Some(View::RouteWait(route));
+                }
+                (Some(link), 5)
+            }
+            PARAMETER if n == 1 && next.is_none() => {
+                let Some(Destination::Result { parameter, field }) = destination else {
+                    return Err(self.fail(E::Navigation));
+                };
+                let route = self.route_finish(host, parameter, field)?;
+                if let Some(out) = view {
+                    *out = Some(View::RouteFinish(route));
+                }
+                (None, 5)
+            }
+            state::STATE if n == 1 && next.is_none() && destination.is_none() => {
                 self.require(&mut required.state, cap.state)?;
                 let mut depth = 4;
                 if self.input.first() == Some(&choice::INITIAL) {
@@ -463,11 +498,11 @@ impl<'a> Reader<'a> {
                 }
                 (None, depth)
             }
-            tag @ (ROW | COLUMN | WRAP) if n == 1 && next.is_none() && parameter.is_none() => {
+            tag @ (ROW | COLUMN | WRAP) if n == 1 && next.is_none() && destination.is_none() => {
                 let depth = self.layout(tag, host, required, view)?;
                 (None, depth)
             }
-            TEXT if next.is_none() && parameter.is_none() => {
+            TEXT if next.is_none() && destination.is_none() => {
                 self.require(&mut required.text, cap.text)?;
                 let mut labels = Vec::new();
                 if view.is_some() {
@@ -492,7 +527,7 @@ impl<'a> Reader<'a> {
                 }
                 (None, 2)
             }
-            BUTTON if n == 1 && next.is_some() && parameter.is_none() => {
+            BUTTON if n == 1 && next.is_some() && destination.is_none() => {
                 self.require(&mut required.button, cap.button)?;
                 let reference = self.reference;
                 let title = self.string(false)?;
@@ -544,15 +579,18 @@ impl<'a> Reader<'a> {
                         value,
                     });
                 }
-                (Some(name), 4)
+                (Some(Destination::Plain(name)), 4)
             }
-            READ if n == 1 && parameter.is_some() && next.is_none() => {
+            READ if n == 1 && destination.is_some() && next.is_none() => {
+                let Some(Destination::Plain(parameter)) = destination else {
+                    return Err(self.fail(E::Navigation));
+                };
                 self.require(&mut required.text, cap.text)?;
                 let reference = self.reference;
                 self.expect(PARAMETER)?;
                 self.require(&mut required.parameter, cap.parameter)?;
                 let name = self.string(false)?;
-                if Some(name) != parameter {
+                if name != parameter {
                     return Err(self.fail(E::Navigation));
                 }
                 if let Some(out) = view {
@@ -575,7 +613,7 @@ impl<'a> Reader<'a> {
         if !self.input.is_empty() || self.used != self.strings.len() {
             return Err(self.fail(E::Encoding));
         }
-        Ok((name, depth))
+        Ok((link, depth))
     }
 }
 
@@ -649,7 +687,7 @@ pub(super) fn inspect_pages<'a>(
         stats.nodes += refs.len();
         stats.bytes += block.bytes.len();
     }
-    let mut parameter = None;
+    let mut destination = None;
     let mut views = [None, None];
     for (i, block) in blocks.iter().enumerate() {
         let mut r = Reader {
@@ -662,14 +700,14 @@ pub(super) fn inspect_pages<'a>(
         };
         stats.scratch_bytes = stats.scratch_bytes.max(r.string_table(b)?);
         let next = blocks.get(i + 1).map(|p| p.references[0]);
-        let (arg, depth) = r.body(
+        let (link, depth) = r.body(
             host,
             next,
-            parameter,
+            destination,
             &mut stats,
             open[i].then_some(&mut views[i]),
         )?;
-        parameter = arg;
+        destination = link;
         stats.pages += 1;
         stats.depth = stats.depth.max(depth);
     }

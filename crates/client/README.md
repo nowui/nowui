@@ -90,6 +90,12 @@ Flutter OHOS `a82fc2f1` 的 macOS `FlutterTextInputPlugin.mm` 在 `setMarkedText
 
 安装、展示或操作资格失效时立即调用该挂载的 `stop`，重新获准后重新挂载。当前路径仅供内部核对，未注册系统激活或返回手势。控件挂载不能单独证明用户已看到页面。
 
+## 核对 macOS 结果导航页块
+
+Rust 的 `native::admit` 和 `Admitted::open` 支持核对一组 `RouteWait` 与 `RouteFinish`。两页共同要求 `content`、`text`、`button`、`state`、`navigate`、`parameter` 和 `routeResult`。每次打开都会重查两页及当次安装。引用和总字节按整组限制，文本按页限额，重复使用同一字符串也逐次计入。
+
+入口实参用于目标按钮标题。目标交付的值保留自己的来源和原始 UTF-8，允许空串。静态读取不产生等待或确认，现有无结果导航入口不接收这组页块。编译目标与宿主交互仍关闭。
+
 ## 在 macOS 窗口显示状态页
 
 在主线程为每次展示分配新的 `display`，通过 [WindowHost](../../hosts/apple/Sources/NowUIMacHost/WindowHost.swift) 的 `mountState` 传入已核实的清单与单页内容。宿主在 `installation` 中提供本次安装依据，在 `environment` 中核准展示并返回当前测量环境的非零代次。窗口回调若需要访问宿主，请使用弱引用。
