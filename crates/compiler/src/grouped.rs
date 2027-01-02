@@ -6,13 +6,9 @@ use crate::{
     query,
 };
 use nowui_ir::{
-    Aggregate, Field, FieldKind, FieldRef, GroupedQuery, Model, OrderBy, Page, Preview, Projection,
+    Aggregate, Field, FieldKind, FieldRef, GroupedQuery, Model, OrderBy, Preview, Projection,
     SourceSpan,
 };
-
-// 当前游标合同不接受自定义页长。重读和生成计划共用相同的默认值与上限。
-const DEFAULT_PAGE_SIZE: u32 = 20;
-const MAX_PAGE_SIZE: u32 = 100;
 
 fn check_preview(limit: u32, site: &SourceSpan) -> Result<()> {
     if !(1..=100).contains(&limit) {
@@ -77,13 +73,8 @@ fn order(model: &Model, terms: &[OrderBy], site: &SourceSpan) -> Result<()> {
     Ok(())
 }
 
-pub fn check_bounds(q: &GroupedQuery) -> Result<()> {
-    if q.page.default_page_size != DEFAULT_PAGE_SIZE || q.page.max_page_size != MAX_PAGE_SIZE {
-        return Err(error(
-            &q.page.span,
-            "游标页长须与分组声明的默认值及上限一致",
-        ));
-    }
+pub fn check_bounds(op: &nowui_ir::Operation, q: &GroupedQuery) -> Result<()> {
+    query::check_page_plan(op, &q.page)?;
     check_preview(q.preview.limit, &q.preview.span)
 }
 
@@ -258,11 +249,7 @@ pub fn compile(
         key,
         projection,
         order_by: q.order_by.clone(),
-        page: Page {
-            default_page_size: DEFAULT_PAGE_SIZE,
-            max_page_size: MAX_PAGE_SIZE,
-            span: op.execute.clone(),
-        },
+        page: query::compile_page(&q.inline_page, &op.execute)?,
         child_model: child.name.clone(),
         foreign_key: q.foreign_key.clone(),
         conditions: q.conditions.clone(),

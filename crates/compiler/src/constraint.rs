@@ -145,7 +145,7 @@ pub fn check_plan(plan: &ApiPlan) -> Result<()> {
     for op in &plan.operations {
         let mut parameters = filter_and_create_inputs(&op.action);
         match &op.action {
-            Action::GroupedQuery(q) => crate::grouped::check_bounds(q)?,
+            Action::GroupedQuery(q) => crate::grouped::check_bounds(op, q)?,
             Action::Command(c) => {
                 command::check_plan(plan, op, c)?;
                 parameters.extend(update_inputs(c, None));

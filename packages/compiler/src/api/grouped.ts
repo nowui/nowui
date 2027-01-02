@@ -1,5 +1,6 @@
 import * as ts from "typescript/ast"
 import { align, emptyPage, indexTotals } from "./alignment.js"
+import { pageOptions } from "./declarations.js"
 import { existence } from "./predicate.js"
 import { constant, key, member, ordered, select, Statements, typedFunction } from "./group-syntax.js"
 import { check, location } from "./source.js"
@@ -48,10 +49,11 @@ function children(reader: Reader, node: ts.Node, predicate: ts.Identifier, model
   return { row: child.row, span: where.span }
 }
 
-export function grouped(reader: Reader, input: ts.Identifier, body: ts.Block, request: ts.Node,
+export function grouped(reader: Reader, input: ts.Identifier, body: ts.Block, request: ts.CallExpression,
   response: ts.Node, errors: ts.Node) {
-  const args = reader.sdkCall(request, "Request.cursorPage", 1)
-  object(args[0]!, [])
+  check(reader.bindings.sdk(request.expression) === "Request.cursorPage", request.expression, "需要 Request.cursorPage")
+  const inlinePage = pageOptions(reader, request)
+  object(request.arguments[0]!, [])
   const output = reader.bindings.local(reader.sdkCall(response, "Response.cursorPage", 1)[0]!)
   const declared = declaredError(errors)
   const missingError = declared.text
@@ -77,7 +79,7 @@ export function grouped(reader: Reader, input: ts.Identifier, body: ts.Block, re
   return {
     execute: page.span,
     action: {
-      kind: "groupedQuery", model: page.model, header: page.header, output, key: scope.parentKey,
+      kind: "groupedQuery", model: page.model, header: page.header, output, key: scope.parentKey, inlinePage,
       orderBy: page.orderBy, foreignKey: page.group.foreignKey, conditions: page.group.conditions,
       aggregate: aggregate.row, aggregateKey: key(reader, groupBy.args[0]!, child), aggregateSpan: list.span,
       indexKey: index.field, preview: preview.row, previewKey: key(reader, take.args[0]!, child),
