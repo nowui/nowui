@@ -96,10 +96,22 @@ function inputs(input: Input | CommandInput | CreateInput) {
   return [input.name]
 }
 
-function errorType({ kind, errors }: Candidate["operations"][number]) {
-  const codes = errors.map(code => JSON.stringify(code)).join(" | ")
-  if (kind === "query") return `{ readonly code: ${codes} }`
-  return `{ readonly code: ${codes}; readonly outcome?: never } | { readonly code: "EXECUTION_FAILED"; readonly outcome: "committed" }`
+function branchPaths(name: string, batch: Batch) {
+  return inputs(batch).map(path => name + "." + path)
+}
+
+function errorType({ kind, input, errors }: Candidate["operations"][number]) {
+  const literals = (names: string[]) => names.map(name => JSON.stringify(name)).join(" | ")
+  if (kind === "query") return `{ readonly code: ${literals(errors)} }`
+  let located = ""
+  if (input.kind !== "batchCreate") {
+    const paths = input.kind === "variantUpdate"
+      ? input.branches.flatMap(branch => branchPaths(input.name, branch.input))
+      : inputs(input)
+    located = `{ readonly code: "INVALID_INPUT"; readonly outcome?: never; readonly inputIndex?: number; readonly fieldPath?: ${literals([...new Set(paths)])} } | `
+    errors = errors.filter(code => code !== "INVALID_INPUT")
+  }
+  return located + `{ readonly code: ${literals(errors)}; readonly outcome?: never } | { readonly code: "EXECUTION_FAILED"; readonly outcome: "committed" }`
 }
 
 function declarations({ operations }: Candidate) {
@@ -277,7 +289,7 @@ async function generate(destination: string, projection: Candidate, recheck: () 
     if (input.kind !== "variantUpdate") return operation
     const branches = input.branches.map(branch => ({
       name: branch.name,
-      input: inputs(branch.input).map(path => input.name + "." + path)
+      input: branchPaths(input.name, branch.input)
     }))
     return { ...operation, branches }
   })

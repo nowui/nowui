@@ -16,6 +16,50 @@ function grant(ticket, signal) {
   return { ticket, signal, current: () => true }
 }
 
+test("更新只定位本次原项与获准字段，互斥分支不串列，撤权不带位置", async () => {
+  const client = createClient()
+  const controller = new AbortController()
+  let sent = 0
+  const bind = commands(context, {
+    authorize: ticket => grant(ticket, controller.signal),
+    submit() { sent++ }
+  })
+  const batch = (name, optional) => ({
+    ...command.input, kind: "batchUpdate", maxItems: 100,
+    fields: [...command.input.fields, { name, kind: "boolean", optional }]
+  })
+  const update = client.operation(bind({ ...command, input: batch("flag", true) }))
+  const variant = client.operation(bind({ ...command, input: {
+    kind: "variantUpdate", name: "edit", tag: "kind",
+    branches: ["flag", "other"].map(name => ({ name, input: batch(name, false) }))
+  } }))
+  const row = input.items[0]
+  const next = { ...row, id: row.id.slice(0, -1) + "2" }
+  async function check(op, value, expected, code = "INVALID_INPUT") {
+    await assert.rejects(client.request(op, value), error => {
+      assert(client.isApiError(op, error))
+      assert(Object.isFrozen(error))
+      assert.equal(error.message, code)
+      assert.deepEqual({ ...error }, { code, ...expected })
+      return true
+    })
+  }
+  const first = { ...row, flag: false }
+  await check(client.operation(bind(command)), { items: [{ ...row, version: 0n }] },
+    { inputIndex: 0, fieldPath: "items.version" })
+  await check(update, { items: Array(1) }, { inputIndex: 0 })
+  await check(update, { items: [first, next] }, { inputIndex: 1 })
+  await check(update, { items: [{ ...first, extra: 1 }] }, { inputIndex: 0 })
+  await check(update, { items: [first, { ...next, flag: undefined }] }, { inputIndex: 1, fieldPath: "items.flag" })
+  await check(variant, { edit: { kind: "other", items: [first] } }, { inputIndex: 0, fieldPath: "edit.items.other" })
+  const broken = new Proxy(row, { getPrototypeOf() { throw new TypeError("private") } })
+  await check(update, { items: [broken] }, {})
+  await check(update, { items: [new Proxy(first, {
+    getOwnPropertyDescriptor() { controller.abort(); return undefined }
+  })] }, {}, "FORBIDDEN")
+  assert.equal(sent, 0)
+})
+
 test("缺资格或借用其他调用的票据，在读取输入前拒绝", async () => {
   const client = createClient()
   const signal = new AbortController().signal

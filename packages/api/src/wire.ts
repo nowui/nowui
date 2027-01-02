@@ -4,8 +4,18 @@ export const queryErrors = {
   DATABASE_UNVERIFIED: 503, OVERLOADED: 503, EXECUTION_FAILED: 500
 }
 
+// 只认编码器自己的校验失败，不能从外部异常的消息或属性提取路径。
+const validationPaths = new WeakMap<object, string>()
+
+/** @internal */
+export function validationPath(error: unknown) {
+  return error !== null && typeof error === "object" ? validationPaths.get(error) : undefined
+}
+
 export function invalid(path: string, reason: string): never {
-  throw new TypeError(path + " " + reason)
+  const error = new TypeError(path + " " + reason)
+  validationPaths.set(error, path)
+  throw error
 }
 
 export function plain(value: unknown, path: string): asserts value is object {
@@ -16,6 +26,7 @@ export function plain(value: unknown, path: string): asserts value is object {
 
 export function data(value: object, key: string, path: string): unknown {
   const property = Object.getOwnPropertyDescriptor(value, key)
+  if (!property && Array.isArray(value)) invalid(path, "数组不能有空洞")
   if (!property?.enumerable || !("value" in property) || property.value === undefined) {
     invalid(path, "需要明确的值，缺项请省略该属性")
   }
