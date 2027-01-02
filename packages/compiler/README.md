@@ -73,6 +73,25 @@ Web 输出 `webDocument`，在 `document` 查看文档地址和正文。App 输�
 
 同版 Core 核对通过后，`facts.client.core.digest` 标识编译工具所用的整份 `core.json`。`parses` 记录能沿具名导入和重导出追到包根的直接 `parse` 调用。每项保留公开名称、接收者、方法和调用位置，`via` 从使用处逐跳回指原名与别名。空列表不能证明没有使用。解析结果、常量折叠和目标是否采用须另核。
 
+### 编译独立日期或时间选择器
+
+Web 从 `@nowui/web/time`、App 从 `@nowui/app/time` 具名导入选择器。日历日用 `DatePicker` 和 `DateOnly`，钟点用 `TimePicker` 和 `TimeOnly`。两种类型都从 `@nowui/core` 根入口直接导入，可以改名。
+
+例如在页面的 `setup` 中先检查解析结果，再用成功值初始化本页唯一的状态。
+
+```tsx
+const parsed = TimeOnly.parse("09:30")
+if (!parsed.ok) throw new Error("无效时间")
+const [time, setTime] = useState(parsed.value)
+return {
+  render: () => <Page>
+    <TimePicker value={time} accessibilityLabel="开始时间" onChange={setTime} />
+  </Page>
+}
+```
+
+编写时可以检查动态值和名称的类型。编译计划时，`Page` 只放一个选择器，初值和非空白名称直接写字符串字面量。解析失败分支只抛出带静态消息的 `Error`。编译工具用同版 Core 实现核对初值，不执行工程脚本。无效的 `24:00` 在初值处报错。`pickerInput` 保留原值 `09:30`、规范值 `09:30:00.000000` 及解析、状态和控件的源码位置。当前只交付受检计划，`generate` 仍在选择器标签处报告目标尚未接入。
+
 ### 区分逐行请求与点击注册
 
 一次展示要读取多行数据时，在共同加载动作中批量取得结果，再按行展示。逐行调用读取函数，即使放进 `Promise.all` 也会拆成多次请求。诊断指向请求原行，关联位置给出遍历和调用路径。仅为每行注册点击处理器不会立即读取数据。

@@ -18,13 +18,15 @@ const emitted = await session.run(async api => {
 })
 const files = [...emitted].map(([path, text]) => [path, createHash("sha256").update(text).digest("hex")]).sort()
 
-// 数值输入只需这两个模块。交给目标生成器的原件和上面的摘要来自同一次发射。
-const number = new URL("./dist/number/", import.meta.url)
-await mkdir(number, { recursive: true })
-for (const file of ["decimal.js", "parse.js"]) {
-  const text = emitted.get("dist/" + file)
-  if (!text) throw new Error("未生成 Core 数值模块 " + file)
-  await writeFile(new URL(file, number), text)
+// 两个入口的原实现和清单摘要来自同一次发射。
+for (const [part, main] of [["number", "decimal.js"], ["time", "time.js"]]) {
+  const target = new URL("./dist/" + part + "/", import.meta.url)
+  await mkdir(target, { recursive: true })
+  for (const file of [main, "parse.js"]) {
+    const text = emitted.get("dist/" + file)
+    if (!text) throw new Error("未生成 Core 模块 " + file)
+    await writeFile(new URL(file, target), text)
+  }
 }
 
 const controls = {}

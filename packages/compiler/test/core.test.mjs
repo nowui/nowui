@@ -6,7 +6,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { API } from "typescript/async"
 import { paths } from "../dist/api/source.js"
-import { checkCore, coreDigest, coreParses } from "../dist/core.js"
+import { checkCore, coreDigest, coreParses, pickerValue } from "../dist/core.js"
 import { checkClientCalls } from "../dist/pages.js"
 import { createProject } from "../dist/project.js"
 
@@ -31,7 +31,8 @@ test("同一 Core 声明可按别名读取，交付前替换 JS 须在根导入�
 import { Clock as Watch } from "./clock.js"
 Int64.parse("1")
 Watch.parse("24:00")
-function read(Watch: typeof Int64) { return Watch.parse("2") }`)
+function read(Watch: typeof Int64) { return Watch.parse("2") }
+const values = ["00:00", "12:30:01.025", "2000-02-29"]`)
   const options = fileURLToPath(new URL("../fixtures/tsconfig.json", import.meta.url))
   const { snapshot, id } = await createProject(api, options, entry)
   const project = snapshot.getProject(id)
@@ -55,6 +56,14 @@ function read(Watch: typeof Int64) { return Watch.parse("2") }`)
   assert.deepEqual([site.span, site.receiverSpan, site.methodSpan].map(text), ['Watch.parse("24:00")', "Watch", "parse"])
   assert.deepEqual(site.via.map(h => [h.reexport, text(h.originalSpan), text(h.span), text(h.moduleSpan)]),
     [[false, "Clock", "Watch", '"./clock.js"'], [true, "TimeOnly", "Clock", '"@nowui/core"']])
+  // 能定位 parse 调用并不保证字面量可作初值。
+  const invalid = source.statements[3].expression.arguments[0]
+  await assert.rejects(pickerValue("TimeOnly", invalid), error =>
+    error.diagnostic.code === "NUI1001" && text(error.diagnostic.span) === '"24:00"')
+  const [short, precise, day] = source.statements[5].declarationList.declarations[0].initializer.elements
+  assert.equal(await pickerValue("TimeOnly", short), "00:00:00.000000")
+  assert.equal(await pickerValue("TimeOnly", precise), "12:30:01.025000")
+  assert.equal(await pickerValue("DateOnly", day), "2000-02-29")
   await writeFile(join(installed, "dist/time.js"), "export {}")
   assert.deepEqual((await verify()).span, { file: "main.ts", start: at.getStart(), end: at.end })
 })
