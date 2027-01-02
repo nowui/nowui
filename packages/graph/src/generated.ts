@@ -33,6 +33,11 @@ export function matchesLabel(fragment: string, value: string | undefined) {
   try { return JSON.parse(fragment) === value } catch { return false }
 }
 
+// 浏览器与微信首屏不能原样保留回车。原生页块用字符串表保留该字符。
+function checkEditorLabel(fragment: string, value: string) {
+  check(!value.includes("\r") && matchesLabel(fragment, value))
+}
+
 function editorSites({ elements, component, same, site }: ReturnType<typeof stateBinding>,
   input: Record<string, unknown>, name: "Input" | "InputNumber" | "Switch") {
   const editor = component(input, name)
@@ -42,7 +47,7 @@ function editorSites({ elements, component, same, site }: ReturnType<typeof stat
     !editor.children.length && editor.attributes.length === (setting ? 4 : 3))
   const tag = site("input", input.tagSpan), field = site("read", input.readSpan), event = site("event", input.handlerSpan)
   const label = site("accessibilityLabel", input.labelSpan), labelText = text(input.label)
-  check(labelText.isWellFormed() && !/[\0\r]/u.test(labelText) && labelText.length + 2 <= label.span.end - label.span.start)
+  check(labelText.isWellFormed() && !labelText.includes("\0") && labelText.length + 2 <= label.span.end - label.span.start)
   function attribute(name: string, value: SourceSpan, expected: boolean | "dynamic" = "dynamic") {
     const attr = editor.attributes.find(a => a.kind === "property" && a.name === name)
     check(attr?.kind === "property" && attr.value === expected && !attr.uncertain && !attr.overriddenBy &&
@@ -54,12 +59,13 @@ function editorSites({ elements, component, same, site }: ReturnType<typeof stat
   const labelAttr = attribute("accessibilityLabel", label.span)
   check(labelAttr.nameSpan.start === labelAttr.span.start && labelAttr.nameSpan.end < label.span.start &&
     labelAttr.nameSpan.end - labelAttr.nameSpan.start === labelAttr.name.length)
-  const sites = { input: tag, field, event, label }
-  if (!setting) return sites
-  only(setting, ["value", "span", "valueSpan"])
-  const disabled = site("disabled", setting.valueSpan)
-  check(same(attribute("disabled", disabled.span, flag(setting.value)).span, setting.span))
-  return { ...sites, disabled }
+  let disabled
+  if (setting) {
+    only(setting, ["value", "span", "valueSpan"])
+    disabled = site("disabled", setting.valueSpan)
+    check(same(attribute("disabled", disabled.span, flag(setting.value)).span, setting.span))
+  }
+  return { input: tag, field, event, label, disabled }
 }
 
 // 输入与回显读取同一状态。写入的实参另指本次回调形参，即使它与外层状态同名。
@@ -107,7 +113,7 @@ function inputFiles(artifact: Artifact, web: boolean, page: Record<string, unkno
   }
   return { sites, files, layout: false, complete: true,
     verify(kind, _index, fragment) {
-      if (kind === "accessibilityLabel") check(matchesLabel(fragment, labelText))
+      if (kind === "accessibilityLabel") checkEditorLabel(fragment, labelText)
     } }
 }
 
@@ -151,29 +157,33 @@ function numberFiles(artifact: Artifact, root: Record<string, unknown>, body: Re
   for (const path of [browserPage(text(root.address)), "app/layout.jsx", "app/base.css", "app/core/dist/parse.js",
     "app/core/dist/decimal.js", "app/ui/editor.mjs", "app/ui/number.mjs", "app/web/number.mjs"]) files.set(path, [])
   return { sites, files, layout: false, complete: true, verify(kind, _index, fragment) {
-    if (kind === "accessibilityLabel") check(matchesLabel(fragment, labelText))
+    if (kind === "accessibilityLabel") checkEditorLabel(fragment, labelText)
     if (kind === "initial") check(fragment === "null")
   } }
 }
 
 // 开关直接使用同次布尔状态的两个绑定。省略 disabled 时不补来源。
+export function switchSources(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>) {
+  const state = record(body.switchInput)
+  only(state, ["span", "importSpan", "initial", "initialSpan", "bindingSpan", "setterSpan", "input"])
+  only(record(state.input), ["span", "tagSpan", "importSpan", "label", "labelSpan", "checkedSpan", "readSpan",
+    "changeSpan", "handlerSpan", "disabled"])
+  return directEditor(artifact, page, body, state, "Switch", String(flag(state.initial)))
+}
+
 function switchFiles(artifact: Artifact, root: Record<string, unknown>, body: Record<string, unknown>): Expected {
   check(root.address === "/")
   const state = record(body.switchInput), input = record(state.input)
-  only(state, ["span", "importSpan", "initial", "initialSpan", "bindingSpan", "setterSpan", "input"])
-  only(input, ["span", "tagSpan", "importSpan", "label", "labelSpan", "checkedSpan", "readSpan",
-    "changeSpan", "handlerSpan", "disabled"])
-  const literal = String(flag(state.initial))
-  const editor = directEditor(artifact, record(root.page), body, state, "Switch", literal)
+  const editor = switchSources(artifact, record(root.page), body)
   const { init, initial, input: tag, field, event, label } = editor
   const sites = [init, initial, tag, label, field]
-  if ("disabled" in editor) sites.push(editor.disabled)
+  if (editor.disabled) sites.push(editor.disabled)
   sites.push(event)
   const files = new Map<string, FileSites>([["app/Editor.jsx", uses(sites)]])
   for (const path of ["app/page.jsx", "app/layout.jsx", "app/base.css"]) files.set(path, [])
   return { sites, files, layout: false, complete: true, verify(kind, _index, fragment) {
-    if (kind === "accessibilityLabel") check(matchesLabel(fragment, text(input.label)))
-    if (kind === "initial") check(fragment === literal)
+    if (kind === "accessibilityLabel") checkEditorLabel(fragment, text(input.label))
+    if (kind === "initial") check(fragment === String(state.initial))
     if (kind === "disabled") check(fragment === String(record(input.disabled).value))
   } }
 }

@@ -3599,7 +3599,7 @@ test("独立开关区分禁用简写、显式假和省略，读取与更新只�
       mark("read", input.readSpan, "checked")]
     if (input.disabled) sites.push(mark("disabled", input.disabled.valueSpan, String(disabled)))
     sites.push(mark("event", input.handlerSpan, "set"))
-    const build = marks => editorProject(ir, "browser", revision, [[path, code, marks], ["app/page.jsx"],
+    const build = (marks, bytes = code) => editorProject(ir, "browser", revision, [[path, bytes, marks], ["app/page.jsx"],
       ["app/base.css"], ["app/layout.jsx"], ["package.json"], ["next.config.mjs"], ["pnpm-lock.yaml"], ["pnpm-workspace.yaml"]])
     const project = build(sites)
     const locate = ({ basis, files }, query = { span }) => locateGenerated(graph, basis, files, query)
@@ -3614,7 +3614,10 @@ test("独立开关区分禁用简写、显式假和省略，读取与更新只�
     }
     const moved = build(sites.with(4, mark("read", input.readSpan, "checked", code.indexOf("checked="))))
     assert.throws(() => locate({ ...moved, basis: project.basis }))
-    assert.throws(() => clientArtifact(graph, { ...project.basis, target: "linux" }, true, project.files))
+    assert.throws(() => clientArtifact(graph, { ...project.basis, target: "android" }, true, project.files))
+    input.label = "A\rB"
+    assert.throws(() => locate(build(sites, code.replace("0026", "000d"))))
+    input.label = "A&B"
     ir.document.address = "/other"
     assert.throws(() => locate(build(sites)))
     assert.ok(graph.update(revision, { revision, declarations: [], references: refs.with(1, { ...refs[1], target: "value" }),
@@ -3805,6 +3808,37 @@ function nativeEditor(graph, { basis, files: { plan } }, rows, required) {
       { plan, manifest, sourceMap }, { page: 0, reference, reason: "Capability" })
   }
 }
+
+test("原生开关按页块次序回指状态、标签与更新引用，仅显式禁用占第九项", () => {
+  for (const disabled of [undefined, false, true]) {
+    const { graph, revision, origin, page, body, coverage, refs } = directEditorFixture("app", "Switch", disabled)
+    const { span, initialSpan, input } = body.switchInput
+    input.label = "a\r"
+    const ir = { kind: "appNavigation", buildId: "", origin, root: { route: "/", page, content: body } }
+    const rows = [
+      ["page", page.declaration], ["content", body.tagSpan], ["state", span], ["initial", initialSpan],
+      ["switchInput", input.tagSpan], ["read", input.readSpan], ["accessibilityLabel", input.labelSpan],
+      ["event", input.handlerSpan],
+    ].map(([kind, span]) => ({ kind, span }))
+    if (input.disabled) rows.push({ kind: "disabled", span: input.disabled.valueSpan })
+    const required = { content: true, text: false, button: false, disabled: disabled !== undefined, loading: false,
+      navigate: false, parameter: false, state: true, switchInput: true }
+    const project = editorProject(ir, "android", revision, [])
+    const locate = nativeEditor(graph, project, rows, required)
+    for (const [i, site] of rows.entries()) {
+      assert.deepEqual(locate(i + 1), { scope: i === 0 ? "page" : "site", reason: "Capability", ...site, direct: true })
+    }
+    assert.throws(() => locate(1, rows, { ...required, disabled: !required.disabled }))
+    assert.throws(() => locate(1, rows, { ...required, switchInput: undefined, numberInput: true }))
+    assert.throws(() => locate(1, rows.with(4, { ...rows[4], kind: "input" })))
+    assert.throws(() => locate(1, rows.with(7, { ...rows[7], span: input.readSpan })))
+    assert.throws(() => nativeEditor(graph, project, rows.slice(0, 2), { content: true })(1))
+    assert.throws(() => clientArtifact(graph, { ...project.basis, target: "wechat" }, false, project.files))
+    assert.ok(graph.update(revision, { revision, references: [refs[0]], declarations: [],
+      coverage: [{ ...coverage, replaces: 1, version: 2, referenceCount: 1 }] }))
+    assert.throws(() => locate(1))
+  }
+})
 
 test("Android 数值页按八处引用核原绑定，不能借用普通文本输入能力或跨端定位", () => {
   const { graph, revision, origin, page, body, coverage, refs } = directEditorFixture("app", "InputNumber")

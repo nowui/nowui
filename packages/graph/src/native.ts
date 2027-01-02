@@ -6,7 +6,7 @@ import { count, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 import { imageInput, type ImageApproval, type ImageFiles } from "./image-generated.js"
 import { indexListSources, listSources } from "./list-generated.js"
-import { inputSources, numberSources } from "./generated.js"
+import { inputSources, numberSources, switchSources } from "./generated.js"
 
 type Target = "macOS" | "windows" | "linux" | "iOS" | "android" | "harmonyOS"
 type Site = { kind: string; span: SourceSpan }
@@ -193,14 +193,15 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     const item = record(raw), entry = record(entries[i])
     const body = record(web ? item.body : item.content)
     const source = record(item.page)
-    const number = body.numberInput === undefined ? undefined : numberSources(artifact, source, body, record(body.numberInput))
+    const editor = body.numberInput !== undefined ? numberSources(artifact, source, body, record(body.numberInput))
+      : body.switchInput !== undefined ? switchSources(artifact, source, body) : undefined
     const rawState = body.state === undefined ? undefined : record(body.state)
     const state = rawState?.input !== undefined ? inputSources(artifact, source, body, rawState)
       : rawState && stateSources(artifact, source, body)
     const rows = sites(source, body)
     const ranges: { firstRow: number; list: ListSources; part?: IndexSources["sections"][number] }[] = []
     const wrap = body.layout && record(body.layout).kind === "wrap"
-    if (special || number || wrap || state && "input" in state) {
+    if (special || editor || wrap || state && "input" in state) {
       const size = count(entry.bytes)
       check(size > 0 && size <= 65536 && /^[0-9a-f]{64}$/u.test(text(entry.sha256)))
     }
@@ -223,11 +224,13 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
         rows.push(collection.tag)
         for (const part of collection.sections) append(part.list, part)
       } else append(collection)
-    } else if (number) {
-      check(isDeepStrictEqual(manifest.required, { content: true, text: false, button: false, disabled: false,
-        loading: false, navigate: false, parameter: false, state: true, numberInput: true }))
-      rows.push(number.init, number.initial, { kind: "numberInput", span: number.input.span },
-        number.field, number.label, number.event)
+    } else if (editor) {
+      const kind = body.switchInput === undefined ? "numberInput" : "switchInput"
+      const { disabled } = editor
+      check(isDeepStrictEqual(manifest.required, { content: true, text: false, button: false, disabled: !!disabled,
+        loading: false, navigate: false, parameter: false, state: true, [kind]: true }))
+      rows.push(editor.init, editor.initial, { kind, span: editor.input.span }, editor.field, editor.label, editor.event)
+      if (disabled) rows.push(disabled)
     } else if (state) {
       const input = "input" in state
       check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: !input, disabled: false,
@@ -246,13 +249,13 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       const required = record(manifest.required)
       check(required.state === undefined && required.input === undefined && required.list === undefined && required.indexList === undefined &&
         required.image === undefined && required.icon === undefined && required.numberInput === undefined &&
-        required.wrap === undefined && required.stack === undefined)
+        required.switchInput === undefined && required.wrap === undefined && required.stack === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
     const refs = list(entry.references)
     check(refs.length === rows.length && refs.every(r => r === next++))
     for (const { span } of rows) checkSpan(span)
-    return { refs, rows, body, source, state: number ?? state, ranges }
+    return { refs, rows, body, source, state: editor ?? state, ranges }
   })
   const reason = text(failure.reason)
   check(["Manifest", "Installation", "Digest", "Version", "Target", "Size", "Budget", "Encoding",
