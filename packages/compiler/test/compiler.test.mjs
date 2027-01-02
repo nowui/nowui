@@ -1220,6 +1220,34 @@ test("重复导航按实参位置批查，同一类型只核一次，先报前�
   assert.equal(checks.mock.callCount(), 1)
 })
 
+test("路由参数只为显式解构保留原键与局部绑定，同名及转义均取实际位置", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "main.ts")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const source = String.raw`
+    import { page } from "./source.js"
+    const Pick = page({
+      route: { path: "/pick", params: { \u0069d: "string", name: "string", key: "string" } },
+      setup({ id: id, n\u0061me: label, key }) {}
+    })
+    const Other = page({ route: { path: "/other", params: { id: "string" } }, setup(params) {} })
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const layer = createFileSystemLayer([[entry, source], [sdk, "export declare function page<T>(options: T): T"]])
+  const { snapshot, id } = await createProject(api, config, entry, layer)
+  const project = snapshot.getProject(id)
+  const file = await project.program.getSourceFile(entry)
+  paths.set(file, "main.ts")
+  const { pageSites: [pick, other] } = await checkClientCalls(project, sdk, [file])
+  const cut = span => source.slice(span.start, span.end)
+  assert.deepEqual(pick.route.params.map(p => [p.name, p.rawName]),
+    [["id", String.raw`\u0069d`], ["name", undefined], ["key", undefined]])
+  assert.deepEqual(pick.parameterBindings.map(b => [cut(b.keySpan), cut(b.bindingSpan)]),
+    [["id", "id"], [String.raw`n\u0061me`, "label"]])
+  const [same] = pick.parameterBindings
+  assert.ok(same.keySpan.end < same.bindingSpan.start)
+  assert.equal(other.parameterBindings, undefined)
+})
+
 test("两页计划只接受本次等待结果的声明，入参同名也不能替代", async () => {
   const { config, root, entry } = projectPaths(tsconfig, "home.tsx")
   const detail = projectPaths(tsconfig, "detail.tsx").entry
@@ -1267,6 +1295,7 @@ test("两页计划只接受本次等待结果的声明，入参同名也不能�
   const [home, destination] = owners.keys()
   const [state] = checkStates(stateCalls, owners, new Map())
   const { params, result } = owners.get(destination).route
+  assert.equal(owners.get(destination).parameterBindings, undefined)
   const wait = field => lowerWait(project, "./source.js", renders[0].initializer.body,
     home.body.statements.slice(0, -1), state, navigations[0], params[0].name, field)
   const { action } = await wait(result[0])

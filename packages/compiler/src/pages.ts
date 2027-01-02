@@ -103,7 +103,8 @@ function routeFields<T>(value: ts.Node, kind: "params" | "result", field: (name:
   return Array.from(entries, ([name, { node, value }]) => {
     check(ts.isPropertyAssignment(node) && ts.isStringLiteral(value) && value.text === "string", value,
       kind === "result" ? "路由结果须直接声明为 string" : "路由参数须直接声明为 string")
-    return field(name, node)
+    const rawName = node.name.getText()
+    return { ...field(name, node), ...(name !== rawName && { rawName }) }
   })
 }
 
@@ -116,10 +117,8 @@ function checkRoute(route: ts.Expression) {
   return { path, params, site: {
     span: location(route), pathSpan: location(path),
     params: params ? routeFields(params, "params", (name, node) => ({ name, span: location(node) })) : [],
-    ...(result && { result: routeFields(result, "result", (name, node) => {
-      const rawName = node.name.getText()
-      return { name, span: location(node), nameSpan: location(node.name), ...(name !== rawName && { rawName }) }
-    }) }),
+    ...(result && { result: routeFields(result, "result", (name, node) =>
+      ({ name, span: location(node), nameSpan: location(node.name) })) }),
   } }
 }
 
@@ -146,8 +145,18 @@ async function checkPage(project: Project, call: ts.CallExpression, lifecycle: t
   }
   check(setup, options, "请声明 setup")
   const { fn, hooks, render } = await checkSetup(project, setup, lifecycle)
+  const parameter = fn.parameters[0]?.name
+  const parameterBindings = []
+  if (route?.params && parameter && ts.isObjectBindingPattern(parameter)) {
+    for (const { propertyName, name, initializer } of parameter.elements) {
+      if (!initializer && propertyName && ts.isIdentifier(propertyName) && name && ts.isIdentifier(name)) {
+        parameterBindings.push({ keySpan: location(propertyName), bindingSpan: location(name) })
+      }
+    }
+  }
   const site: PageSite = { declaration: location(declaration.name), span: location(call),
-    setupSpan: location(fn), hooks, ...(route && { route: route.site }) }
+    setupSpan: location(fn), hooks, ...(route && { route: route.site }),
+    ...(parameterBindings.length && { parameterBindings }) }
   return { declaration, route, fn, site, render }
 }
 
