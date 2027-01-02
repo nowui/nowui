@@ -201,6 +201,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub state: Option<Box<StringState>>,
+    /// 直接受控的单个弹窗。展示和结果分别绑定本页的两个状态。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub dialog: Option<Box<Dialog>>,
     /// 独立的 Decimal | null 状态，初值为 null，直接把 setter 交给控件。
     #[serde(
         default,
@@ -987,7 +994,7 @@ pub struct StateText {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct StateButton {
+pub struct StateButton<T = String> {
     pub span: SourceSpan,
     pub tag_span: SourceSpan,
     pub import_span: SourceSpan,
@@ -995,14 +1002,68 @@ pub struct StateButton {
     pub value_span: SourceSpan,
     pub click_span: SourceSpan,
     pub handler_span: SourceSpan,
-    pub update: StateUpdate,
+    pub update: StateUpdate<T>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct StateUpdate {
+pub struct StateUpdate<T = String> {
     pub span: SourceSpan,
     pub setter_span: SourceSpan,
-    pub value: String,
+    pub value: T,
     pub value_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Dialog {
+    pub open: DialogState<bool>,
+    pub result: DialogState<String>,
+    pub button: StateButton<bool>,
+    pub text: StateText,
+    pub panel: DialogPanel,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DialogState<T> {
+    pub span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub initial: T,
+    pub initial_span: SourceSpan,
+    pub binding_span: SourceSpan,
+    pub setter_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DialogPanel {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub open_span: SourceSpan,
+    pub read_span: SourceSpan,
+    pub title: String,
+    pub title_span: SourceSpan,
+    pub confirm: DialogAction,
+    pub cancel: DialogAction,
+    pub text: Text,
+}
+
+/// span 与 handler_span 属于实际属性。声明和写入保留在该属性绑定的函数内。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DialogAction {
+    pub span: SourceSpan,
+    pub handler_span: SourceSpan,
+    pub declaration_span: SourceSpan,
+    pub name_span: SourceSpan,
+    /// 只有确认先写结果。取消仅关闭，不撤销上次结果。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub update: Option<StateUpdate>,
+    pub close: StateUpdate<bool>,
 }

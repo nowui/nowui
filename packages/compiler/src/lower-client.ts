@@ -9,6 +9,7 @@ import { lowerList } from "./lower-list.js"
 import { lowerIndexList } from "./lower-index-list.js"
 import { lowerTable } from "./lower-table.js"
 import { lowerTree } from "./lower-tree.js"
+import { lowerDialog } from "./lower-dialog.js"
 import { lowerPicker } from "./lower-picker.js"
 import { lowerChoice } from "./lower-choice.js"
 import { lowerNumberInput, lowerState, lowerSwitch } from "./lower-state.js"
@@ -17,7 +18,7 @@ import { ApiError, check, location } from "./api/source.js"
 import { safeTypeDiagnostics } from "./api/diagnostic-context.js"
 import { readDiagnostics } from "./diagnostics.js"
 import { checkClient, type ClientSource } from "./client.js"
-import { controlEntry, isChoiceGroup } from "./components.js"
+import { controlEntry, hasLabel, isChoiceGroup } from "./components.js"
 import { apiPackage, corePackage } from "./consumer.js"
 import { lowerShow, lowerShowList, showSource } from "./lower-show.js"
 import type { ShowProjection } from "./show.js"
@@ -85,7 +86,7 @@ function literal(child: ts.JsxElement) {
   // JSX 正文的前导空格也属于原值，getStart 会跳过它们。
   const value = text.getSourceFile().text.slice(text.pos, text.end)
   const valueSpan = { ...location(text), start: text.pos }
-  if (!value.trim() || /[&\r\n\u2028\u2029]/.test(value) || !value.isWellFormed()) {
+  if (!hasLabel(value) || /[&\r\n\u2028\u2029]/.test(value) || !value.isWellFormed()) {
     throw new ApiError(valueSpan, "仅支持不含实体的非空单行正文")
   }
   return { value, valueSpan }
@@ -160,10 +161,16 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   let foundEntry = false
   const [nav, extraNav] = client.navigations ?? []
   if (extraNav) throw new ApiError(extraNav.span, "仅支持一个导航动作")
-  const [state, secondState] = client.states ?? []
+  const [state, secondState, moreState] = client.states ?? []
+  const [dialog, extraDialog] = client.components.filter(c => c.name === "Dialog" && c.origin.kind === "sdk")
+  if (extraDialog) throw new ApiError(extraDialog.tagSpan, "只支持一个静态受控弹窗")
+  if (dialog && (!state || !secondState || moreState || control || nav || show || image || client.requests ||
+      client.forms || client.pages.length !== 1 || !same(secondState.owner, declaration))) {
+    throw new ApiError(moreState?.span ?? dialog.tagSpan, "只支持同页的展示与结果两个状态")
+  }
   const stateKind = picker ? "选择器" : choice ? "选择" : withCore ? "数值" : "布尔"
   if (control && !state) throw new ApiError(control.tagSpan, kind + "须直接绑定本页的" + stateKind + "状态")
-  if (secondState) throw new ApiError(secondState.span, control ? "仅支持一个" + stateKind + "状态" :
+  if (secondState && !dialog) throw new ApiError(secondState.span, control ? "仅支持一个" + stateKind + "状态" :
     show?.list ? "仅支持一个列表状态" : "仅支持一个字符串状态")
   if (state && (nav || !same(state.owner, declaration))) throw new ApiError(state.span, "只支持初始单页 setup 的状态")
   const dest = nav && client.pages.find(p => same(p.declaration, nav.target))
@@ -248,7 +255,7 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     check(site?.name === name && site.origin.kind === "sdk" && same(site.span, at),
       opening, "静态页须使用本端 " + name)
     const attribute = opening.attributes.properties[0]
-    check(name === "Button" || name === "List" || name === "IndexSection" || name === "Table" || name === "Tree" ||
+    check(name === "Dialog" || name === "Button" || name === "List" || name === "IndexSection" || name === "Table" || name === "Tree" ||
       name === "Input" || controlEntry(name) || name === "Switch" || isChoiceGroup(name) ||
       name === "Form" || name === "FormItem" || !attribute,
       attribute ?? element, "静态页暂不支持标签属性")
@@ -264,6 +271,14 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   const container = tag(root, "Page")
   const result = { kind: "client", sources, target, application: { ...application }, entry, sdk, theme, initialRoute } as const
   const home = { declaration, span, setupSpan, renderSpan, path, pathSpan }
+  if (dialog && state && secondState) {
+    const action = await lowerDialog(project, root, prefix, [state, secondState], sdk.name)
+    const body = { open: action.open, result: action.result,
+      button: { ...tag(action.button, "Button"), ...literal(action.button), ...action.trigger },
+      text: { ...tag(action.text, "Text"), expressionSpan: action.expressionSpan },
+      panel: { ...tag(action.panel, "Dialog"), ...action.fields, text: { ...tag(action.body, "Text"), ...literal(action.body) } } }
+    return { ...result, page: { ...home, root: { ...container, texts: [], dialog: body } } }
+  }
   if (choice && state) {
     const { init, input, fields } = await lowerChoice(project, root, prefix, state, sdk.name, choice)
     const choiceInput = { ...init, input: { ...tag(input, choice), ...fields } }

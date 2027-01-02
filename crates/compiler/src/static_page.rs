@@ -241,6 +241,12 @@ fn render<'a>(
             });
         }
     };
+    if let Some(dialog) = &content.dialog {
+        return Err(Error {
+            span: &dialog.panel.tag_span,
+            reason: "此目标尚不支持受控弹窗",
+        });
+    }
     let picker = content.picker_input.as_deref();
     if let Some(field) = picker {
         if !matches!(binding, Some(Binding::Picker { .. })) {

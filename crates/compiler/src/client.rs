@@ -1,5 +1,6 @@
 //! 只接收同版前端已经绑定的客户端源码。协议损坏属于工具故障，不能归咎于业务源码。
 mod button;
+mod dialog;
 mod form;
 mod image;
 mod layout;
@@ -87,6 +88,7 @@ fn single_content(root: &Content) -> bool {
         root.table.is_some(),
         root.tree.is_some(),
         root.state.is_some(),
+        root.dialog.is_some(),
         root.number_input.is_some(),
         root.picker_input.is_some(),
         root.switch_input.is_some(),
@@ -245,6 +247,9 @@ impl Input {
         if let Some(state) = &root.state {
             return self.valid_state(state);
         }
+        if let Some(dialog) = &root.dialog {
+            return self.valid_dialog(dialog);
+        }
         if let Some(picker) = &root.picker_input {
             return self.valid_picker(picker);
         }
@@ -282,7 +287,7 @@ impl Input {
 
 fn literal(tag: &SourceSpan, value_span: &SourceSpan, value: &str) -> bool {
     inside(tag, value_span)
-        && !value.trim().is_empty()
+        && has_label(value)
         && !value.contains(['&', '\r', '\n', '\u{2028}', '\u{2029}'])
         && value.encode_utf16().count() == (value_span.end - value_span.start) as usize
 }
