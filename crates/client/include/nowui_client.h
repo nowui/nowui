@@ -248,6 +248,25 @@ uint32_t nowui_navigation_index(const NowuiProducer *, NowuiTarget target,
     const uint8_t *detail, uint32_t detail_length,
     NowuiNavigationIndex *out, uint32_t index_size);
 
+/* macOS 结果导航静态索引。仅原窗生产端创建线程同步调用。size 和 index_size 分别传
+ * 安装和输出结构的 sizeof。按清单页序借用输入至返回，失败不改输出，不入队。
+ * initial、title 和 input 分别指向 entry 的初值、入口标题和目标按钮所显示的实参。
+ * value 指向 detail 的返回值。按所属块的 UTF-8 字节取区间，初值和返回值均可为空。
+ * 其余字段是各自的原引用。使用前重核安装、原窗、展示和挂载。读取不受理或交付结果。 */
+typedef struct {
+    NowuiLabel initial, title, input, value;
+    uint32_t state, button, event, wait, navigation, argument;
+    uint32_t confirmed, result_read, update, read, destination;
+    uint32_t parameter, result_field, finish_button, display_read;
+    uint32_t finish_event, finish, finish_argument;
+} NowuiRouteResultIndex;
+uint32_t nowui_route_result_index(const NowuiProducer *, NowuiTarget target,
+    const NowuiInstallation *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *entry, uint32_t entry_length,
+    const uint8_t *detail, uint32_t detail_length,
+    NowuiRouteResultIndex *out, uint32_t index_size);
+
 /* macOS 固定树。原窗生产端创建线程同步读取，不入队、不持有指针。
  * size、index_size、node_size 为各自结构的 sizeof。capacity 按节点数计，
  * 可用 NOWUI_MAX_LABELS。失败不写输出。label 为树引用及整树辅助名称。
