@@ -20,7 +20,7 @@ export type ServiceHistory = Readonly<{
 }>
 export type Installation = Readonly<{ context: Context, command: Command, service: ServiceHistory }>
 type History = ServiceHistory & Readonly<{
-  subject: string, appointment: string, scope: string, revision: string,
+  subject: string, appointment: string | null, scope: string, revision: string,
   actionId: string
 }>
 type Registration = Readonly<Context & History & { operationId: string, intentId: string, digest: string, parentCount?: number }>
@@ -104,20 +104,23 @@ function binding({ context, service, command }: Installation, type: ReceiptType,
   try {
     const history = host.history(access.ticket)
     if (!validHistory(history, command) || !sameService(history, service, command)) return
-    const { domain, environment, targetDigest, epoch, normalization, subject, appointment, scope, revision, actionId } = history
+    // 无任职是原登记的一部分，只有明确的 null 表示无任职。
+    const appointment = data(history, "appointment", "history")
+    if (appointment !== null && (typeof appointment !== "string" || !appointment)) return
+    const { domain, environment, targetDigest, epoch, normalization, subject, scope, revision, actionId } = history
     const { providerApplicationId, consumerProjectId, target, buildId, candidateId } = context
     const owner = { providerApplicationId, consumerProjectId, target, buildId, candidateId,
-      operationId: type.operationId, domain, environment, targetDigest, epoch, subject, appointment, scope, revision, actionId }
+      operationId: type.operationId, domain, environment, targetDigest, epoch, subject, scope, revision, actionId }
     if (Object.values(owner).some(value => typeof value !== "string" || !value) || !access.active()) return
     const capability = Object.freeze({ ...history.capability })
-    const snapshot = { ...owner, normalization, capability }
+    const snapshot = { ...owner, appointment, normalization, capability }
     let valid = true
     const active = () => {
       try {
         if (!valid || !access.active()) return false
         const current = host.history(access.ticket)
         valid = sameService(current, snapshot, command) &&
-          current.subject === subject && current.appointment === appointment && current.scope === scope &&
+          current.subject === subject && data(current, "appointment", "history") === appointment && current.scope === scope &&
           current.revision === revision && current.actionId === actionId && access.active()
       } catch {
         valid = false
