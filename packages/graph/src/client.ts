@@ -207,7 +207,8 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   resourceSites(client, selected, resolve, uses, uniqueReference,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
-  formSites(client, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
+  formSites(client, resolve, uses, uniqueReference,
+    (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   collectionSites(client, selected, resolve, uses, uniqueReference,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   stateSites(client, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
