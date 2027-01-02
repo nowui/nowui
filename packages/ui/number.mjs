@@ -119,12 +119,14 @@ export function numberInput(Decimal, signal) {
       if (!editor.update(previous, { text, composition, unit, anchor, focus })) return false
       if (field.value === before) return true
       const parsed = readNumber(Decimal, current())
+      source.problem = parsed.ok ? undefined : parsed.reason
       if (parsed.ok && !same(source.value, parsed.value)) {
         source.value = parsed.value
         onChange(parsed.value)
       }
       return true
     }
-    return Object.freeze({ current, update })
+    const problem = () => current()?.composition === "confirmed" ? source.problem : undefined
+    return Object.freeze({ current, update, problem })
   }
 }
