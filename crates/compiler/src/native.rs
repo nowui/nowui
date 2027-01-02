@@ -334,7 +334,11 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         } else if let Some(state) = &content.state {
             lower_state(state, &mut assign)
         } else if let Some(layout) = &content.layout {
-            codec::Body::Layout(lower_layout(layout, &mut assign))
+            codec::Body::Layout(lower_layout(layout, &mut assign).ok_or(Failure {
+                page,
+                reference: None,
+                reason: Reason::Capability,
+            })?)
         } else if let Some(button) = &content.button {
             codec::Body::Button(lower_button(button, &mut assign))
         } else if let (Some(read), Some(param)) = (&content.reference, &site.parameter) {
@@ -409,22 +413,25 @@ fn lower_text<'a>(text: &'a Text, assign: &mut impl FnMut(Source<'a>) -> u32) ->
 fn lower_layout<'a>(
     layout: &'a Layout,
     assign: &mut impl FnMut(Source<'a>) -> u32,
-) -> codec::Layout {
+) -> Option<codec::Layout> {
     // 先为容器定位，再沿源码顺序进入直接子项。相同正文也保留每次使用。
-    let mut container = |node: &'a Container, source| codec::Container {
-        reference: assign(source),
-        children: node
-            .children
-            .iter()
-            .map(|child| lower_layout(child, assign))
-            .collect(),
+    let mut container = |node: &'a Container, source| {
+        Some(codec::Container {
+            reference: assign(source),
+            children: node
+                .children
+                .iter()
+                .map(|child| lower_layout(child, assign))
+                .collect::<Option<_>>()?,
+        })
     };
-    match layout {
-        Layout::Row(c) => codec::Layout::Row(container(c, Source::Row(c))),
-        Layout::Column(c) => codec::Layout::Column(container(c, Source::Column(c))),
-        Layout::Expanded(c) => codec::Layout::Expanded(container(c, Source::Expanded(c))),
+    Some(match layout {
+        Layout::Row(c) => codec::Layout::Row(container(c, Source::Row(c))?),
+        Layout::Column(c) => codec::Layout::Column(container(c, Source::Column(c))?),
+        Layout::Expanded(c) => codec::Layout::Expanded(container(c, Source::Expanded(c))?),
+        Layout::Wrap(_) => return None,
         Layout::Text(t) => codec::Layout::Text(lower_text(t, assign)),
-    }
+    })
 }
 
 fn lower_state<'a>(

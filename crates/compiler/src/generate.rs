@@ -132,6 +132,14 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 }
             }
             let bundle = native::compile(&plan, t).map_err(|error| {
+                if let Some(nowui_ir::client::Layout::Wrap(wrap)) = content.layout.as_deref()
+                    && error.reason == nowui_client::native::Reason::Capability
+                {
+                    return Failure::from(static_page::Error {
+                        span: &wrap.tag_span,
+                        reason: "原生目标尚不支持 Wrap 布局",
+                    });
+                }
                 if let Some(form) = content.state.as_ref().and_then(|state| state.form.as_ref())
                     && error.reason == nowui_client::native::Reason::Capability
                 {

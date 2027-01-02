@@ -105,6 +105,12 @@ impl Writer<'_> {
             Layout::Text(t) => return self.text(t),
             Layout::Row(c) => ("row", c, bounds.width),
             Layout::Column(c) => ("column", c, bounds.height),
+            Layout::Wrap(c) => {
+                return Err(Error {
+                    span: &c.tag_span,
+                    reason: "当前目标尚不支持 Wrap 布局",
+                });
+            }
             Layout::Expanded(c) => ("expanded", c, true),
         };
         let (open, close) = if self.data.is_some() {
@@ -135,7 +141,7 @@ impl Writer<'_> {
                     height: grow,
                 },
                 Layout::Expanded(_) => bounds,
-                Layout::Text(_) => unreachable!(),
+                Layout::Text(_) | Layout::Wrap(_) => unreachable!(),
             };
             self.node(child, assigned)?;
         }

@@ -407,6 +407,7 @@ pub struct TableCell {
 pub enum Layout {
     Row(Container),
     Column(Container),
+    Wrap(Container),
     Expanded(Container),
     Text(Text),
 }

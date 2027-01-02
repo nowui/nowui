@@ -242,6 +242,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
   const components: ComponentSite[] = []
   const functions = new Map<ts.Node, SourceSpan>()
   const controls = new Map<Element, ComponentSite>()
+  const wraps = new Set<ts.Node>()
   const dialogs = new Map<Element, { site: ComponentSite, buttons: ComponentSite[] }>()
   const lists: Element[] = []
   const indexes = new Map<Element, "IndexList" | "IndexSection">()
@@ -263,6 +264,12 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
     }
     const children = ts.isJsxElement(element) ? element.children.map(childSite) : []
     const binding = await component(project, sdk, open.tagName, functions, entries)
+    if (binding.origin.kind === "sdk") {
+      if (binding.name === "Wrap") wraps.add(element)
+      if (binding.name === "Expanded") {
+        check(!wraps.has(element.parent), open.tagName, "Expanded 必须直接属于 Row 或 Column")
+      }
+    }
     const display = binding.origin.kind === "sdk" && ["Icon", "Image", "Button"].includes(binding.name)
     if (display && binding.name === "Button" && ts.isJsxElement(element) && element.children.length === 1) {
       const child = element.children[0]!
