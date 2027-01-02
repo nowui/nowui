@@ -211,7 +211,14 @@ const form = <Form initialValues={{ text: "", enabled: false }} onSubmit={values
 }}>{draft => <Column>
   <FormItem field={draft.fields.text} label="Text"><Input /></FormItem>
   <FormItem field={draft.fields.enabled} label="Enabled"><Switch /></FormItem>
+  <Button type="submit">保存</Button>
 </Column>}</Form>
+// @ts-expect-error 提交由表单接收
+const doubleAction = <Button type="submit" onClick={() => {}}>保存</Button>
+// @ts-expect-error 提交需要正文
+const iconSubmit = <Button type="submit" icon={icon} accessibilityLabel={title} />
+// @ts-expect-error 不增加重置动作
+const resetAction = <Button type="reset">重置</Button>
 const twoNames = <Form initialValues={{ text: "" }} onSubmit={() => {}}>{draft =>
   // @ts-expect-error 绑定的输入只使用 FormItem 的标签
   <FormItem field={draft.fields.text} label="Text"><Input accessibilityLabel={title} /></FormItem>

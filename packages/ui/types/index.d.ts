@@ -88,9 +88,12 @@ export declare function Button(props: ButtonContent & {
   disabled?: boolean
   /** 默认 false。只表示进度，提交准入须由动作独立控制。 */
   loading?: boolean
+} & (
   /** 每次语义激活只调用一次，不传平台事件。 */
-  onClick?: () => void
-}): Element
+  | { type?: never, onClick?: () => void }
+  /** 所属表单统一提交。编译器核对表单归属和按钮正文。 */
+  | { type: "submit", children: string, onClick?: never }
+)): Element
 
 // 键和参数由同一语言目录派生，业务只使用生成的 messages 成员。
 type Count = Readonly<{ count: number }>
