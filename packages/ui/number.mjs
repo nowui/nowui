@@ -3,7 +3,10 @@ export function readNumber(Decimal, snapshot, binding) {
   if (snapshot?.composition !== "confirmed" || typeof snapshot.text !== "string") {
     return { ok: false, reason: "unconfirmed" }
   }
-  const { text } = snapshot
+  return parseNumber(Decimal, snapshot.text, binding)
+}
+
+function parseNumber(Decimal, text, binding) {
   if (text === "") {
     if (binding && !binding.field.nullable) return { ok: false, reason: "required" }
     return { ok: true, value: null }
@@ -25,7 +28,7 @@ export function readNumber(Decimal, snapshot, binding) {
   return { ok: false, reason: "field" }
 }
 
-// 宿主按已核的原投影绑定。read 必须从该编辑器同步回读原生文字和组字状态。
+// 宿主按已核的原投影绑定。read 只同步回读原生文字和组字状态，不得重入或触发事件。
 export function bindNumber(name, source, { field, Decimal, encodeDecimal, read }) {
   if (typeof source?.value !== "string" || field?.kind !== "decimal" || field.name !== name ||
       typeof field.nullable !== "boolean" || !Number.isSafeInteger(field.precision) ||
@@ -34,12 +37,17 @@ export function bindNumber(name, source, { field, Decimal, encodeDecimal, read }
     throw new TypeError("数值输入须绑定原字段和编码器")
   }
   const binding = { field: Object.freeze({ ...field }), encodeDecimal }
+  // 从未挂载时，只信初值和按原修订确认的回填。直接编辑不能自行证明有效。
+  source.suppliedRevision = source.revision
   function current() {
-    const editor = source.editor
-    const snapshot = editor.current()
-    if (snapshot?.composition !== "confirmed" || snapshot.text !== source.value) return
-    const native = read(editor)
-    if (native?.composition === "confirmed" && native.text === snapshot.text) return snapshot
+    if (!source.editor) return source.suppliedRevision === source.revision
+    const snapshot = source.editor.current()
+    return snapshot?.composition === "confirmed" && snapshot.text === source.value
   }
-  return { name, source, current, parse: () => readNumber(Decimal, current(), binding) }
+  function matches() {
+    if (!source.editor) return true
+    const native = read(source.editor)
+    return native?.composition === "confirmed" && native.text === source.value
+  }
+  return { name, source, current, matches, parse: () => parseNumber(Decimal, source.value, binding) }
 }

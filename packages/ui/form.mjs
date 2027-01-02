@@ -41,10 +41,13 @@ export function formDraft(initial, host) {
     if (composition?.name === name) return false
     const field = fields.get(name)
     if (!field || typeof field.value !== typeof value) return false
-    if (field.value === value) return true
+    const supplied = !notify && field.suppliedRevision !== undefined
+    // 未挂载的直接编辑即使与回填同文，也要以这次确认的修订为准。
+    if (field.value === value && (!supplied || field.suppliedRevision === field.revision)) return true
     const applied = Symbol()
     field.value = value
     field.revision = applied
+    if (supplied) field.suppliedRevision = applied
     revision = applied
     // changed 通知宿主草稿原文变化，数值可能尚未完成。
     if (notify) host.changed(name, value)
@@ -97,8 +100,8 @@ export function formDraft(initial, host) {
   async function submit(signal) {
     if (signal.aborted || pending || composition) return false
     if (numbers.length) {
-      if (numbers.some(({ source }) => !source.editor)) return false
-      signal = AbortSignal.any([signal, ...numbers.map(({ source }) => source.owner)])
+      const owners = numbers.map(({ source }) => source.owner).filter(Boolean)
+      if (owners.length) signal = AbortSignal.any([signal, ...owners])
       if (signal.aborted) return false
     }
     const attempt = Symbol()
@@ -106,6 +109,14 @@ export function formDraft(initial, host) {
     pending = attempt
     const unchanged = () => !signal.aborted && !composition && revision === start
     const valid = () => active(signal) && unchanged()
+    // 核权可能令另一控件的原生文字先于事件改变。所有核权结束后才连续回读。
+    function confirmedNumbers() {
+      if (!numbers.length) return true
+      const failed = numbers.find(number => !number.current() || !unchanged()) ??
+        numbers.find(number => !number.matches() || !unchanged())
+      if (failed && unchanged()) host.invalid?.(failed.name, "unconfirmed")
+      return !failed
+    }
     const stopped = Promise.withResolvers()
     const stop = () => stopped.resolve(false)
     signal.addEventListener("abort", stop, { once: true })
@@ -113,7 +124,7 @@ export function formDraft(initial, host) {
     try {
       if (!valid()) return false
       const confirmed = await Promise.race([host.confirm(signal), stopped.promise])
-      if (confirmed !== true || !valid()) return false
+      if (confirmed !== true || !valid() || !confirmedNumbers()) return false
       const values = Object.fromEntries(
         Array.from(fields, ([name, field]) => [name, field.value])
       )
@@ -128,9 +139,7 @@ export function formDraft(initial, host) {
       }
       Object.freeze(values)
       const accepted = await Promise.race([host.validate(values, signal), stopped.promise])
-      if (accepted !== true || !valid()) return false
-      // 等待期间原生文字可能已变而事件未到。编辑器先核权再回读，随后只查本地修订。
-      for (const number of numbers) if (!number.current() || !unchanged()) return false
+      if (accepted !== true || !valid() || !confirmedNumbers()) return false
       // 先转交结算权。正常返回、抛错或确认丢失都不能自行释放已发命令。
       dispatched = true
       const delivery = host.dispatch(values, outcome => {
@@ -162,6 +171,11 @@ export function formDraft(initial, host) {
       compose: unchanged => compose(name, owner, unchanged), edit: text => change(name, text, true)
     })
     if (next) {
+      // 首次挂载改变数值来源。等待中的提交失效，撤展也不能退回未挂载路径。
+      if (field.suppliedRevision) {
+        field.suppliedRevision = undefined
+        revision = Symbol()
+      }
       field.editor = next
       field.owner = owner
     }

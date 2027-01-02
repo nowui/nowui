@@ -23,16 +23,16 @@ test("独立数值读取区分空、零、未完成、组字和核心上限，�
 
 const field = { kind: "decimal", name: "value", precision: 4, scale: 2, nullable: false, optional: true }
 
-function setup(validate = () => true) {
+function setup({ validate = () => true, confirm = () => true, mounted = true } = {}) {
   const display = new AbortController()
   const calls = [], errors = []
   let native = event("0"), checked, encodings = 0
   const draft = formDraft({ value: native.text, flag: false }, {
-    signal: new AbortController().signal, current: () => true, confirm: () => true, changed() {},
+    signal: new AbortController().signal, current: () => true, confirm, changed() {},
     numbers: { value: {
       field, Decimal,
       encodeDecimal(...args) { encodings++; return encodeDecimal(...args) },
-      read(editor) { assert.equal(editor, input); return native }
+      read(editor) { assert(input); assert.equal(editor, input); return native }
     } },
     invalid(name, reason) { errors.push([name, reason]) },
     validate(values) { checked = values; return validate() },
@@ -44,12 +44,70 @@ function setup(validate = () => true) {
       finish("notSent")
     }
   })
-  const input = draft.editor("value", display.signal, native)
-  return { draft, input, calls, errors, display, encodings: () => encodings,
+  let input
+  function mount() { input = draft.editor("value", display.signal, native) }
+  if (mounted) mount()
+  return { draft, get input() { return input }, mount, calls, errors, display, encodings: () => encodings,
     edit(text) { native = event(text); assert(input.update(input.current(), native)) },
     pending(text, state) { native = event(text, state) }
   }
 }
+
+test("未挂载的数值字段只按初值或已确认回填校验，错误仍定位原字段", async () => {
+  const { draft, calls, errors } = setup({ mounted: false })
+  const fill = text => assert(draft.watch(["value"]).fill("value", text))
+  assert(await draft.submit())
+  for (const [text, reason] of [["1.", "incomplete"], ["", "required"], ["100", "field"]]) {
+    fill(text)
+    assert(!await draft.submit())
+    assert.deepEqual(errors.pop(), ["value", reason])
+  }
+  assert(draft.edit("value", "2"))
+  assert(!await draft.submit())
+  fill("2")
+  assert(await draft.submit())
+  assert.deepEqual(calls, ["0", "2"])
+})
+
+test("等待中首次挂载阻断原提交，撤展后不能退回未挂载的初值", async () => {
+  for (const step of ["confirm", "validate"]) {
+    const started = Promise.withResolvers(), gate = Promise.withResolvers()
+    const s = setup({ mounted: false, [step]() { started.resolve(); return gate.promise } })
+    const pending = s.draft.submit()
+    await Promise.race([started.promise, pending.then(() => assert.fail("未进入等待"))])
+    s.mount()
+    gate.resolve(true)
+    assert(!await pending)
+    assert(await s.draft.submit())
+    s.display.abort()
+    assert(s.draft.watch(["value"]).fill("value", "3"))
+    assert(!await s.draft.submit())
+    assert.deepEqual(s.calls, ["0"])
+  }
+})
+
+test("多字段核权可能改变其他控件的原生文字，整批须在最后一次核权后回读", async () => {
+  const display = new AbortController()
+  const native = { first: event("1"), second: event("2") }
+  let reading = false, changed = false
+  const draft = formDraft({ first: "1", second: "2" }, {
+    signal: display.signal, confirm: () => true,
+    current() {
+      assert(!reading, "回读期间不能再触发核权回调")
+      if (changed) native.first = event("1.")
+      return true
+    },
+    numbers: Object.fromEntries(Object.keys(native).map(name => [name, {
+      Decimal, encodeDecimal, field: { ...field, name },
+      read() { reading = true; return native[name] }
+    }])),
+    validate() { reading = false; changed = true; return true },
+    dispatch: assert.fail
+  })
+  for (const name of Object.keys(native)) draft.editor(name, display.signal, native[name])
+  assert(!await draft.submit())
+  assert(changed && reading)
+})
 
 test("表单按字段精度核同一份提交，非法原文保留选区且不沿用旧值", async () => {
   const { draft, input, edit, calls, errors, encodings } = setup()
@@ -73,7 +131,7 @@ test("校验前后均须原编辑器确认，迟到事件、修订往返或撤�
     s => { s.edit("1."); s.edit("0") }, s => s.display.abort()
   ]) {
     const gate = Promise.withResolvers(), started = Promise.withResolvers()
-    const s = setup(() => { started.resolve(); return gate.promise })
+    const s = setup({ validate() { started.resolve(); return gate.promise } })
     s.pending("1.")
     assert(!await s.draft.submit())
     assert.equal(s.encodings(), 0)
