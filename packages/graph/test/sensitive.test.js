@@ -1530,7 +1530,7 @@ test("审计观察只关联当次受控更新，受理、尝试、登记、导�
   assert.equal(new ApiGraph(plan).bindAuditObservation({ ...scope, buildId: plan.buildId }, () => assert.fail()), undefined)
 })
 
-test("主键集缓存按原位置核对获准、命中、共享和回源，普通读取仍按原请求核语句", () => {
+function keySetPlan(minItems, maxItems, resultMaxItems, input = "keys") {
   const data = plan()
   const [op] = data.operations
   for (const field of data.models[0].fields) delete field.sensitive
@@ -1538,10 +1538,36 @@ test("主键集缓存按原位置核对获准、命中、共享和回源，普�
     delete output.masked
     output.span.end = output.field.span.end
   }
-  op.action.bound = { kind: "keySet", key: { field: "key", input: "keys", span: span(97, 99), inputSpan: span(97) },
-    minItems: 0, maxItems: 100 }
-  op.action.resultMaxItems = 100
+  op.action.bound = { kind: "keySet", key: { field: "key", input, span: span(97, 99), inputSpan: span(97) },
+    minItems, maxItems }
+  op.action.resultMaxItems = resultMaxItems
   data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
+  return data
+}
+
+test("未加载候选也要核对主键集合的输入范围和结果容量", () => {
+  for (const [min, max, capacity] of [[0, 1, 100], [1, 1, 1], [100, 100, 100]]) {
+    const data = keySetPlan(min, max, capacity)
+    const { revision, buildId, operations: [op] } = data
+    const roots = [{ operationId: op.id }, { span: op.action.bound.key.span }, { span: op.action.resultSpan }]
+    const [entry, where, result] = new ApiGraph(data).query({ revision, buildId, roots }).results
+    assert.deepEqual([entry.bounded.bound.minItems, entry.bounded.bound.maxItems, entry.bounded.resultMaxItems],
+      [min, max, capacity])
+    assert.ok(where.sites.some(s => s.role === "bound"))
+    assert.ok(result.sites.some(s => s.role === "result"))
+  }
+  assert.throws(() => new ApiGraph(keySetPlan(0, 1, 1, "a".repeat(64))), /主键输入名称无效/)
+  for (const [min, max] of [[0, 0], [2, 1], [0, 101]]) {
+    assert.throws(() => new ApiGraph(keySetPlan(min, max, 100)), /主键数组上限/)
+  }
+  for (const capacity of [null, 1, 101]) {
+    assert.throws(() => new ApiGraph(keySetPlan(0, 2, capacity)), /主键集合结果容量/)
+  }
+})
+
+test("主键集缓存按原位置核对获准、命中、共享和回源，普通读取仍按原请求核语句", () => {
+  const data = keySetPlan(0, 100, 100)
+  const [op] = data.operations
   const graph = new ApiGraph(data)
   const { buildId, revision } = data
   const operationId = op.id, traceId = randomUUID()

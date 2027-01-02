@@ -262,8 +262,8 @@ function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[],
   if (field.name !== key.field) throw new Error("有界查询的条件未指向当前模型主键")
   const span = location(key.span)
   const source = requestInput(field, key)
+  publicName(source.input.name, "主键输入")
   if (bound.kind === "one") {
-    publicName(source.input.name, "主键输入")
     const input = source.input.span
     if (Object.keys(bound).some(k => k !== "kind" && k !== "key") ||
       Object.keys(key).some(k => !["field", "input", "span", "inputSpan"].includes(k))) {
@@ -278,7 +278,11 @@ function readBound(raw: unknown, base: ReturnType<typeof model>, uses: ApiUse[],
     operator: bound.kind === "one" ? "equal" : "includes",
   })
   if (bound.kind === "one") return { kind: "one" as const, span }
-  return { kind: "keySet" as const, span, minItems: count(bound.minItems), maxItems: count(bound.maxItems) }
+  const minItems = count(bound.minItems), maxItems = count(bound.maxItems)
+  if (maxItems < 1 || maxItems > 100 || minItems > maxItems) {
+    throw new Error("主键数组上限须在 1 至 100 之间，且不得小于下限")
+  }
+  return { kind: "keySet" as const, span, minItems, maxItems }
 }
 
 export function model(value: Record<string, unknown>, index: number) {
@@ -532,6 +536,12 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
       resultMaxItems: action.resultMaxItems === null ? null : count(action.resultMaxItems),
       ...(singleWhere && { resultNullable: !onMissing }),
       ...(onMissing && { onMissing }),
+    }
+    if (bound.kind === "keySet") {
+      const capacity = bounded.resultMaxItems
+      if (capacity === null || capacity < bound.maxItems || capacity > 100) {
+        throw new Error("主键集合结果容量须覆盖全部请求项且不能超过 100")
+      }
     }
     if (bound.kind === "one" || "group" in bound) {
       const keys = ["kind", "model", "projection", "orderBy", "bound", "result", "resultSpan", "resultMaxItems", "onMissing"]
