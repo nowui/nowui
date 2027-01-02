@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { setImmediate as drain } from "node:timers/promises"
-import { mountTextForm } from "./form.mjs"
+import { mountSwitchForm, mountTextForm } from "./form.mjs"
 
 // 内存中逐个调用原监听。可信标记、默认激活及其顺序均为测试输入。
 class Target {
@@ -26,12 +26,15 @@ function setup(t, initial = "原文", explicit = false) {
   const win = Object.assign(new Target(), { HTMLInputElement: Input, HTMLButtonElement: Button })
   const doc = { defaultView: win, hasFocus: () => true }
   const form = Object.assign(new Target(), { ownerDocument: doc })
-  const node = Object.assign(new Input(), { ownerDocument: doc, form, type: "text",
-    value: initial, selectionStart: 0, selectionEnd: 0 })
+  const toggle = typeof initial === "boolean"
+  const node = Object.assign(new Input(), { ownerDocument: doc, form }, toggle ?
+    { type: "checkbox", checked: !initial, disabled: true } :
+    { type: "text", value: initial, selectionStart: 0, selectionEnd: 0 })
   const button = Object.assign(new Button(), { ownerDocument: doc, form, type: "submit", hidden: !explicit, disabled: true })
   form.elements = [node, button]
   doc.activeElement = node
-  const current = mountTextForm(node, button, owner.signal, "title", initial, values => calls.push(values), explicit)
+  const mount = toggle ? mountSwitchForm : mountTextForm
+  const current = mount(node, button, owner.signal, "title", initial, values => calls.push(values), explicit)
   const key = { key: "Enter", code: "Enter", repeat: false, isComposing: false }
   const down = props => node.fire("keydown", { ...key, ...props })
   const up = props => node.fire("keyup", { ...key, ...props })
@@ -40,6 +43,61 @@ function setup(t, initial = "原文", explicit = false) {
   function confirm() { node.fire("input", { isComposing: false }) }
   return { owner, calls, current, form, button, node, down, up, click, enter, confirm }
 }
+
+function switchClick({ node, form }, props) {
+  const before = node.checked
+  node.checked = !before
+  const activation = form.fire("click", { target: node, ...props })
+  if (activation.defaultPrevented) node.checked = before
+  else node.fire("input")
+}
+
+test("开关只改布尔草稿，显式提交才交付当前值一次", async t => {
+  for (const initial of [false, true]) {
+    const s = setup(t, initial, true)
+    assert.equal(s.node.checked, initial)
+    assert(!s.node.disabled && !s.button.disabled)
+    switchClick(s, { isTrusted: false })
+    switchClick(s, { defaultPrevented: true })
+    assert.equal(s.node.checked, initial)
+    s.click({ detail: 1, isTrusted: false })
+    s.click({ detail: 1, defaultPrevented: true })
+    assert(s.form.fire("submit", { submitter: s.button }).defaultPrevented)
+    await drain()
+    assert.deepEqual(s.calls, [])
+    s.click({ detail: 1 })
+    s.click({ detail: 1 })
+    await drain()
+    switchClick(s)
+    await drain()
+    assert.deepEqual(s.calls, [{ title: initial }])
+    s.node.ownerDocument.activeElement = s.button
+    s.click()
+    await drain()
+    assert.deepEqual(s.calls, [{ title: initial }, { title: !initial }])
+    assert(s.calls.every(Object.isFrozen))
+    s.owner.abort()
+    assert(s.node.disabled && s.button.disabled)
+  }
+})
+
+test("开关的旧提交不能越过改回原值、缺少原点击、换表单或撤展", async t => {
+  for (const change of [
+    s => { switchClick(s); switchClick(s) },
+    s => { s.node.checked = true; s.node.fire("input") },
+    s => { s.node.form = {} },
+    s => s.node.ownerDocument.defaultView.fire("blur"),
+    s => { s.node.disabled = true },
+    s => { s.node.indeterminate = true },
+    s => s.owner.abort()
+  ]) {
+    const s = setup(t, false, true)
+    s.click({ detail: 1 })
+    change(s)
+    await drain()
+    assert.deepEqual(s.calls, [])
+  }
+})
 
 test("接管不确认原文。独立回车松键后回显原修订一次，撤展恢复禁用", async t => {
   for (const text of ["", "中e\u0301😀文"]) {
