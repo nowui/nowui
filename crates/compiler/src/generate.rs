@@ -92,6 +92,12 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                     Plan::WebDocument { document, .. } => &document.body,
                     Plan::AppNavigation { root, .. } => &root.content,
                 };
+                if let Some(number) = &content.number_input {
+                    return Failure::from(static_page::Error {
+                        span: &number.input.tag_span,
+                        reason: "原生目标尚不支持独立数值输入",
+                    });
+                }
                 if let Some(input) = content.state.as_ref().and_then(|s| s.input.as_ref()) {
                     // 已核输入页的初值固定为空，唯一由源码提供的文本是辅助名称。
                     let reason = match error.reason {

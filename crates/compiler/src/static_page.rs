@@ -191,6 +191,12 @@ fn render<'a>(
             });
         }
     };
+    if let Some(number) = &content.number_input {
+        return Err(Error {
+            span: &number.input.tag_span,
+            reason: "当前目标尚不支持生成独立数值输入",
+        });
+    }
     if let Some(icon) = &content.icon
         && !matches!(binding, Some(Binding::Icon(..)))
     {

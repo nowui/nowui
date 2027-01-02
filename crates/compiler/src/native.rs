@@ -272,6 +272,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
         if content.show_list.is_some()
+            || content.number_input.is_some()
             || (content.index_list.is_some() && target != Target::Ios)
             || content.table.is_some()
             || content.tree.is_some()

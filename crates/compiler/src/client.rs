@@ -72,6 +72,27 @@ fn local(file: &str) -> bool {
         && file.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
+// 主页和导航目标共用同一条互斥规则。加入新内容时只需在此计入一次。
+fn single_content(root: &Content) -> bool {
+    let variants = [
+        !root.texts.is_empty(),
+        root.layout.is_some(),
+        root.list.is_some(),
+        root.index_list.is_some(),
+        root.table.is_some(),
+        root.tree.is_some(),
+        root.state.is_some(),
+        root.number_input.is_some(),
+        root.show.is_some(),
+        root.show_list.is_some(),
+        root.image.is_some(),
+        root.icon.is_some(),
+        root.button.is_some(),
+        root.reference.is_some(),
+    ];
+    variants.into_iter().filter(|selected| *selected).count() == 1
+}
+
 impl Input {
     fn valid_source(&self, span: &SourceSpan) -> bool {
         span.start < span.end
@@ -151,23 +172,15 @@ impl Input {
     fn valid_contents(&self, approved: Option<(&Candidate<'_>, &str)>) -> bool {
         let p = &self.page;
         let root = &p.root;
-        if !self.valid_page(p) || p.parameter.is_some() || root.reference.is_some() {
+        if !self.valid_page(p)
+            || p.parameter.is_some()
+            || root.reference.is_some()
+            || !single_content(root)
+        {
             return false;
         }
         if let Some((projection, operation_id)) = approved {
-            if p.destination.is_some()
-                || !root.texts.is_empty()
-                || root.state.is_some()
-                || root.layout.is_some()
-                || root.button.is_some()
-                || root.list.is_some()
-                || root.index_list.is_some()
-                || root.table.is_some()
-                || root.tree.is_some()
-                || self.image_source.is_some()
-                || root.image.is_some()
-                || root.icon.is_some()
-            {
+            if p.destination.is_some() || self.image_source.is_some() {
                 return false;
             }
             return match (&root.show, &root.show_list) {
@@ -185,64 +198,33 @@ impl Input {
             return false;
         }
         if self.image_source.is_some() || root.image.is_some() || root.icon.is_some() {
-            return p.destination.is_none()
-                && root.texts.is_empty()
-                && root.list.is_none()
-                && root.index_list.is_none()
-                && root.table.is_none()
-                && root.tree.is_none()
-                && root.state.is_none()
-                && root.layout.is_none()
-                && root.button.is_none()
-                && self.valid_image();
-        }
-        if root.table.is_some() || root.tree.is_some() || root.index_list.is_some() {
-            return p.destination.is_none()
-                && root.texts.is_empty()
-                && root.list.is_none()
-                && root.state.is_none()
-                && root.layout.is_none()
-                && root.button.is_none()
-                && match (&self.target, &root.table, &root.tree, &root.index_list) {
-                    (Target::Web, Some(table), None, None) => self.valid_table(table),
-                    (Target::Web, None, Some(tree), None) => self.valid_tree(tree),
-                    (Target::App, None, None, Some(index)) => self.valid_index_list(index),
-                    _ => false,
-                };
-        }
-        if let Some(list) = &root.list {
-            return p.destination.is_none()
-                && root.texts.is_empty()
-                && root.state.is_none()
-                && root.layout.is_none()
-                && root.button.is_none()
-                && self.valid_list(list);
+            return p.destination.is_none() && self.valid_image();
         }
         if let Some(target) = p.destination.as_deref() {
-            return root.state.is_none()
-                && target.root.list.is_none()
-                && target.root.index_list.is_none()
-                && target.root.table.is_none()
-                && target.root.tree.is_none()
-                && target.root.image.is_none()
-                && target.root.icon.is_none()
-                && target.root.state.is_none()
-                && target.root.show.is_none()
-                && target.root.show_list.is_none()
-                && root.layout.is_none()
-                && target.root.layout.is_none()
-                && self.valid_navigation(target);
+            return single_content(&target.root) && self.valid_navigation(target);
+        }
+        if let Some(table) = &root.table {
+            return matches!(self.target, Target::Web) && self.valid_table(table);
+        }
+        if let Some(tree) = &root.tree {
+            return matches!(self.target, Target::Web) && self.valid_tree(tree);
+        }
+        if let Some(index) = &root.index_list {
+            return matches!(self.target, Target::App) && self.valid_index_list(index);
+        }
+        if let Some(list) = &root.list {
+            return self.valid_list(list);
         }
         if let Some(state) = &root.state {
-            return root.texts.is_empty()
-                && root.button.is_none()
-                && root.layout.is_none()
-                && self.valid_state(state);
+            return self.valid_state(state);
+        }
+        if let Some(number) = &root.number_input {
+            return self.valid_number(number);
         }
         if let Some(layout) = &root.layout {
-            return root.texts.is_empty() && root.button.is_none() && self.valid_layout(layout);
+            return self.valid_layout(layout);
         }
-        if root.button.is_some() || root.texts.is_empty() {
+        if root.texts.is_empty() {
             return false;
         }
         let mut end = root.tag_span.end;

@@ -201,6 +201,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub state: Option<Box<StringState>>,
+    /// 独立的 Decimal | null 状态，初值为 null，直接把 setter 交给控件。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub number_input: Option<Box<NumberInput>>,
     /// 初始页 onShow 的读取与回填。保留静态来源，不表示已授权或已经执行。
     #[serde(
         default,
@@ -555,6 +562,36 @@ pub struct StringState {
         deserialize_with = "crate::protection::present"
     )]
     pub input: Option<Box<StateInput>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NumberInput {
+    pub span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub initial_span: SourceSpan,
+    pub binding_span: SourceSpan,
+    pub setter_span: SourceSpan,
+    pub type_span: SourceSpan,
+    pub decimal_span: SourceSpan,
+    pub core_span: SourceSpan,
+    /// 同次核验过的 Core 声明与实现清单摘要。
+    pub core_digest: String,
+    pub input: NumberField,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NumberField {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub label: String,
+    pub label_span: SourceSpan,
+    pub value_span: SourceSpan,
+    pub read_span: SourceSpan,
+    pub change_span: SourceSpan,
+    pub handler_span: SourceSpan,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -2,7 +2,7 @@
 use super::{Input, inside, literal};
 use nowui_ir::{
     SourceSpan,
-    client::{StateButton, StateInput, StateText, StringState},
+    client::{NumberInput, StateButton, StateInput, StateText, StringState},
 };
 
 // 允许字符串转义，源码中的引号及原文不可短于其解码结果。
@@ -57,42 +57,97 @@ impl Input {
         }
     }
 
-    fn valid_state_input(&self, state: &StringState, input: &StateInput) -> bool {
+    // 两种编辑器使用相同的命名、读取与事件属性。属性可以换序，不能重叠。
+    fn valid_editor(
+        &self,
+        (element, tag, import): (&SourceSpan, &SourceSpan, &SourceSpan),
+        (name, label): (&str, &SourceSpan),
+        (value, read): (&SourceSpan, &SourceSpan),
+        (change, handler): (&SourceSpan, &SourceSpan),
+    ) -> bool {
         let root = &self.page.root;
-        let update = &input.update;
         let attribute = |span: &SourceSpan| {
-            inside(&input.span, span)
-                && input.tag_span.end < span.start
-                && span.end < input.span.end
+            inside(element, span) && tag.end < span.start && span.end < element.end
         };
-        let label = &input.label_span;
-        // label_span 只含字符串原值，前面还须容纳属性名与等号。
         let label_start = label
             .start
             .saturating_sub("accessibilityLabel=".len() as u32);
-        let prop = |span: &SourceSpan, inner: &SourceSpan| {
+        let prop = |span: &SourceSpan, inner: &SourceSpan, prefix: &str| {
             attribute(span)
                 && (span.end <= label_start || label.end <= span.start)
                 && inside(span, inner)
-                && span.start < inner.start
+                && inner.start - span.start >= prefix.len() as u32
                 && inner.end < span.end
         };
+        root.tag_span.end < element.start
+            && inside(&root.span, element)
+            && inside(element, tag)
+            && element.start < tag.start
+            && self.imported(element, import)
+            && attribute(label)
+            && tag.end < label_start
+            && super::has_label(name)
+            && quoted(label, name)
+            && prop(value, read, "value={")
+            && prop(change, handler, "onChange={")
+            && (value.end <= change.start || change.end <= value.start)
+    }
+
+    pub(super) fn valid_number(&self, state: &NumberInput) -> bool {
+        let page = &self.page;
+        let input = &state.input;
+        let ty = &state.type_span;
+        let initial = &state.initial_span;
+        let core = &state.core_span;
+        // 联合类型可带前导 |。保留另一侧的 |null 或 null| 所需空间。
+        let decimal = &state.decimal_span;
+        inside(&page.setup_span, &state.binding_span)
+            && inside(&page.setup_span, &state.setter_span)
+            && inside(&page.setup_span, &state.span)
+            && state.binding_span.end < state.setter_span.start
+            && state.setter_span.end < state.span.start
+            && state.span.end <= page.render_span.start
+            && self.imported(&state.span, &state.import_span)
+            && state.span.start < ty.start
+            && inside(&state.span, ty)
+            && inside(ty, decimal)
+            && (ty.end - decimal.end >= 5
+                || (decimal.end == ty.end && decimal.start - ty.start >= 5))
+            && ty.end < initial.start
+            && inside(&state.span, initial)
+            && initial.end - initial.start == 4
+            && initial.end < state.span.end
+            // 此处只核摘要格式。目标取实现文件时再与同版工具清单逐字核对。
+            && super::valid_digest(&state.core_digest)
+            && self.valid_source(core)
+            && quoted(core, "@nowui/core")
+            && core.file == state.span.file
+            && (core.end <= page.declaration.start || page.span.end <= core.start)
+            && self.sdk.references.iter().all(|r| {
+                r.span.file != core.file || core.end <= r.span.start || r.span.end <= core.start
+            })
+            && input.import_span != state.import_span
+            && input.import_span != page.root.import_span
+            && quoted(&input.import_span, &format!("{}/number", self.sdk.name))
+            && self.valid_editor(
+                (&input.span, &input.tag_span, &input.import_span),
+                (&input.label, &input.label_span),
+                (&input.value_span, &input.read_span),
+                (&input.change_span, &input.handler_span),
+            )
+    }
+
+    fn valid_state_input(&self, state: &StringState, input: &StateInput) -> bool {
+        let update = &input.update;
         state.initial.is_empty()
             && state.initial_span.end.checked_sub(state.initial_span.start) == Some(2)
-            && root.tag_span.end < input.span.start
             && input.span.end <= state.text.span.start
-            && inside(&root.span, &input.span)
-            && inside(&input.span, &input.tag_span)
-            && input.span.start < input.tag_span.start
-            && self.imported(&input.span, &input.import_span)
-            && attribute(label)
-            && input.tag_span.end < label_start
-            && super::has_label(&input.label)
-            && quoted(label, &input.label)
-            && prop(&input.value_span, &input.read_span)
-            && prop(&input.change_span, &input.handler_span)
-            && (input.value_span.end <= input.change_span.start
-                || input.change_span.end <= input.value_span.start)
+            && self.valid_editor(
+                (&input.span, &input.tag_span, &input.import_span),
+                (&input.label, &input.label_span),
+                (&input.value_span, &input.read_span),
+                (&input.change_span, &input.handler_span),
+            )
             && inside(&input.handler_span, &input.parameter_span)
             && input.parameter_span.end < update.span.start
             && inside(&input.handler_span, &update.span)
