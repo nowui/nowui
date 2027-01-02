@@ -287,7 +287,7 @@ impl Input {
 
 fn literal(tag: &SourceSpan, value_span: &SourceSpan, value: &str) -> bool {
     inside(tag, value_span)
-        && !value.trim().is_empty()
+        && has_label(value)
         && !value.contains(['&', '\r', '\n', '\u{2028}', '\u{2029}'])
         && value.encode_utf16().count() == (value_span.end - value_span.start) as usize
 }

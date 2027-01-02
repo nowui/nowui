@@ -18,7 +18,7 @@ import { ApiError, check, location } from "./api/source.js"
 import { safeTypeDiagnostics } from "./api/diagnostic-context.js"
 import { readDiagnostics } from "./diagnostics.js"
 import { checkClient, type ClientSource } from "./client.js"
-import { controlEntry, isChoiceGroup } from "./components.js"
+import { controlEntry, hasLabel, isChoiceGroup } from "./components.js"
 import { apiPackage, corePackage } from "./consumer.js"
 import { lowerShow, lowerShowList, showSource } from "./lower-show.js"
 import type { ShowProjection } from "./show.js"
@@ -86,7 +86,7 @@ function literal(child: ts.JsxElement) {
   // JSX 正文的前导空格也属于原值，getStart 会跳过它们。
   const value = text.getSourceFile().text.slice(text.pos, text.end)
   const valueSpan = { ...location(text), start: text.pos }
-  if (!value.trim() || /[&\r\n\u2028\u2029]/.test(value) || !value.isWellFormed()) {
+  if (!hasLabel(value) || /[&\r\n\u2028\u2029]/.test(value) || !value.isWellFormed()) {
     throw new ApiError(valueSpan, "仅支持不含实体的非空单行正文")
   }
   return { value, valueSpan }
