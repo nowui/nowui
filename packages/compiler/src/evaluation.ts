@@ -1,12 +1,14 @@
 import * as ts from "typescript/ast"
-import type { Project } from "typescript/async"
+import type { Project, Symbol as Binding } from "typescript/async"
 import { ApiError, location, paths } from "./api/source.js"
 import type { RequestSite, SourceSpan } from "./facts.js"
 import { original, outer } from "./pages.js"
 import { memberName, ungroup, wrapped } from "./symbols.js"
 
 type Origin = RequestSite["origins"][number]
-type Roots = Record<Origin["kind"], Iterable<ts.Node>> & {
+export type EventHandler = ts.Node | { event: SourceSpan, references: SourceSpan[], argument: ts.Identifier, target: Binding }
+type Roots = Record<Exclude<Origin["kind"], "event">, Iterable<ts.Node>> & {
+  event: Iterable<EventHandler>
   aggregates?: ReadonlySet<ts.CallExpression>
   navigationWaits?: ReadonlyMap<ts.CallExpression, ts.AwaitExpression>
 } | { consumer: Iterable<ts.Node> }
@@ -151,19 +153,26 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
   const eager = new Set<ts.Node>()
   const repeated = new Set<ts.Node>()
   // 同一次解析分别保留被调函数与回调实参的转交引用，不为每个下游请求重复查符号。
-  const handlers = new Map<ts.Node, SourceSpan[]>()
+  const handlers = new Map<ts.Node, { event?: SourceSpan, references: SourceSpan[], target?: Binding }>()
   const aliases = new Map<ts.Node, SourceSpan[]>()
   const waits = "event" in roots ? roots.navigationWaits : undefined
   const track = (sites.size > 0 || !!waits?.size) && "event" in roots
   const aggregates = track ? roots.aggregates : undefined
   let unhandled: ApiError["diagnostic"] | undefined
   let navigationError: ApiError["diagnostic"] | undefined
-  if (track) for (const root of roots.event) handlers.set(root, [])
+  if (track) for (const root of roots.event) {
+    if ("event" in root) handlers.set(root.argument, {
+      event: root.event, references: [...root.references, location(root.argument)], target: root.target,
+    })
+    else handlers.set(root, { references: [] })
+  }
 
   async function resolve(node: ts.Node) {
     if (!bodies.has(node)) {
-      const refs = track && ts.isCallExpression(node.parent) ? [] : handlers.get(node)
-      bodies.set(node, await body(project, node, refs))
+      const handler = handlers.get(node)
+      const refs = track && ts.isCallExpression(node.parent) ? [] : handler?.references
+      const start = handler?.target ? await handler.target.valueDeclaration?.resolve() : node
+      bodies.set(node, start && await body(project, start, refs))
       if (refs && refs.length > 1) aliases.set(node, refs)
     }
     return bodies.get(node)
@@ -265,14 +274,15 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
           if (loop || kind === "row") reject(call, from, "不能按行分别发起请求", loop ?? root, true)
           if (evaluating) reject(call, from, "页面或组件求值时不能发起请求", root)
           if (kind === "consumer") continue
-          const refs = kind === "event" && handlers.get(root)
+          const handler = kind === "event" ? handlers.get(root) : undefined
+          const refs = handler?.references
           const path = trace(from)
           if (edge.lost) unhandled ??= missingWait(root, path, call, edge.lost)
           // 同一触发点的第二次调用也须核等待，但每处请求仍只交一条可达路径。
           if (reported.has(call)) continue
           reported.add(call)
           const via = path.map(step => callSite(step, aliases))
-          const origin = { kind, span: location(root), via }
+          const origin = { kind, span: handler?.event ?? location(root), via }
           site.origins.push(refs && refs.length && (refs.length > 1 || refs[0]!.end !== root.end)
             ? { ...origin, handlerReferences: refs } : origin)
           continue

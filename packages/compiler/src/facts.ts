@@ -109,8 +109,13 @@ export interface ComponentSite {
   readonly span: SourceSpan
   readonly tagSpan: SourceSpan
   readonly name: string
-  readonly origin: { readonly kind: "sdk", readonly importSpan: SourceSpan } |
-    { readonly kind: "source", readonly declaration: SourceSpan, readonly importSpan?: SourceSpan }
+  readonly origin: { readonly kind: "sdk", readonly importSpan: SourceSpan } | {
+    readonly kind: "source"
+    readonly declaration: SourceSpan
+    readonly importSpan?: SourceSpan
+    // 标签之外的常量右值依次取原引用。命名空间成员另取接收者与成员各自的引用。
+    readonly references?: readonly SourceSpan[]
+  }
   readonly attributes: readonly (ComponentProperty | ComponentSpread)[]
   readonly key?: InstanceKey & { readonly previous?: readonly InstanceKey[] }
   readonly children: readonly {
@@ -306,7 +311,8 @@ export interface RequestSite {
   readonly origins: readonly {
     readonly kind: "setup" | "render" | "row" | "lifecycle" | "event"
     readonly span: SourceSpan
-    // 事件表达式末端不足以定位实际处理器时，依次给出原引用和常量转交处的引用。
+    // 只有事件末端不足以定位处理器时才附原引用。组件直传依次包含形参使用、标签和别名、
+    // 影响赋值的后续具名展开、实参及其转交引用。
     readonly handlerReferences?: readonly SourceSpan[]
     // 每跳保留完整调用。起点不能标识被调符号时另给其引用，只有实际转交的具名回调才给实参来源。
     readonly via: readonly (SourceSpan & {

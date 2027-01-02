@@ -115,11 +115,16 @@ async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpres
   let symbol = await checker.getSymbolAtLocation(name)
   let imported: SourceSpan | undefined
   let sdkImport: SourceSpan | undefined
+  const references: SourceSpan[] = []
   if (ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression)) {
     const namespace = await checker.getSymbolAtLocation(tag.expression)
     const decl = await namespace?.declarations[0]?.resolve()
-    if (decl && ts.isNamespaceImport(decl)) imported = moduleSite(decl)
+    if (decl && ts.isNamespaceImport(decl)) {
+      imported = moduleSite(decl)
+      references.push(location(tag.expression), location(tag.name))
+    }
   }
+  const direct = ts.isIdentifier(tag) || !!imported
   const seen = new Set<Binding>()
   while (symbol && !seen.has(symbol)) {
     seen.add(symbol)
@@ -140,6 +145,7 @@ async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpres
       let value = declaration.initializer
       while (ts.isParenthesizedExpression(value)) value = value.expression
       if (ts.isIdentifier(value)) {
+        if (paths.has(value.getSourceFile())) references.push(location(value))
         symbol = await checker.getSymbolAtLocation(value)
         continue
       }
@@ -148,6 +154,7 @@ async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpres
         const decl = await namespace?.declarations[0]?.resolve()
         if (decl && ts.isNamespaceImport(decl)) {
           imported ??= moduleSite(decl)
+          if (paths.has(value.getSourceFile())) references.push(location(value.expression), location(value.name))
           symbol = await checker.getSymbolAtLocation(value.name)
           continue
         }
@@ -156,17 +163,22 @@ async function component(project: Project, sdk: string, tag: ts.JsxTagNameExpres
     if (declaration.getSourceFile().fileName === componentFile(symbol.name, sdk, entries)) {
       const importSpan = sdkImport ?? imported
       check(importSpan, tag, "无法定位本端组件的公开导入")
-      return { name: symbol.name, origin: { kind: "sdk", importSpan } } as const
+      return { name: symbol.name, origin: { kind: "sdk", importSpan }, instance: undefined } as const
     }
     const id = ts.getNameOfDeclaration(declaration)
     if (!id || !paths.has(declaration.getSourceFile())) break
-    if (ts.isFunctionDeclaration(declaration)) functions.set(declaration, location(id))
-    if (ts.isVariableDeclaration(declaration) && declaration.initializer &&
-      (ts.isArrowFunction(declaration.initializer) || ts.isFunctionExpression(declaration.initializer))) {
-      functions.set(declaration.initializer, location(id))
+    const span = location(id)
+    const fn = ts.isVariableDeclaration(declaration) ? declaration.initializer : declaration
+    let instance
+    if (fn && (ts.isFunctionDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
+      functions.set(fn, span)
+      if (direct && fn.parameters[0] && ts.isObjectBindingPattern(fn.parameters[0].name) &&
+        (!ts.isVariableDeclaration(declaration) || ts.isVariableDeclarationList(declaration.parent) &&
+          declaration.parent.flags & ts.NodeFlags.Const)) instance = fn
     }
-    return { name: symbol.name, origin: {
-      kind: "source", declaration: location(id), ...(imported && { importSpan: imported }),
+    return { instance, name: symbol.name, origin: {
+      kind: "source", declaration: span, ...(imported && { importSpan: imported }),
+      ...(references.length && { references }),
     } } as const
   }
   fail(tag, "无法核实组件的原始声明")
@@ -271,6 +283,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
   for (const file of files) visit(file)
   const components: ComponentSite[] = []
   const functions = new Map<ts.Node, SourceSpan>()
+  const instances = new Map<ts.Node, { attributes: ComponentSite["attributes"], references: readonly SourceSpan[] }[]>()
   const controls = new Map<Element, ComponentSite>()
   const pageRoots = new Set<ts.Node>()
   const nonFlexParents = new Set<ts.Node>()
@@ -294,7 +307,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
       }
     }
     const children = ts.isJsxElement(element) ? element.children.map(childSite) : []
-    const binding = await component(project, sdk, open.tagName, functions, entries)
+    const { instance, ...binding } = await component(project, sdk, open.tagName, functions, entries)
     if (binding.origin.kind === "sdk") {
       if (binding.name === "Page") pageRoots.add(element)
       if (binding.name === "Wrap" || binding.name === "Stack") nonFlexParents.add(element)
@@ -308,9 +321,16 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
       const text = ts.isJsxExpression(child) ? child.expression : child
       if (text) checkLiteralLabel(text, "按钮正文须为有效的非空白文字")
     }
+    const track = instance || display || binding.origin.kind === "sdk" && isControl(binding.name)
     const site = { span: location(element), tagSpan: location(open.tagName),
-      ...binding, ...properties(open, objects, display || binding.origin.kind === "sdk" && isControl(binding.name) ? values : undefined), children }
+      ...binding, ...properties(open, objects, track ? values : undefined), children }
     components.push(site)
+    if (instance && binding.origin.kind === "source") {
+      const refs = binding.origin.references ?? []
+      const uses = instances.get(instance) ?? []
+      uses.push({ attributes: site.attributes, references: ts.isIdentifier(open.tagName) ? [site.tagSpan, ...refs] : refs })
+      instances.set(instance, uses)
+    }
     if (binding.origin.kind === "sdk" && (binding.name === "Column" || binding.name === "Button")) {
       controls.set(element, site)
     }
@@ -334,5 +354,5 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
       else if (!isChoice(binding.name)) controls.set(element, site)
     }
   }
-  return { components, values, controls, dialogs, lists, indexes, tables, trees, functions, pageRoots }
+  return { components, values, controls, dialogs, lists, indexes, tables, trees, functions, instances, pageRoots }
 }
