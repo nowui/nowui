@@ -220,6 +220,10 @@ TypeScript 7.1.2 的 `dist/api/async/client.js` 在 `connectViaSpawn` 建立流�
 
 不存在记录表示没有覆盖证据。分析中断时不发布半份快照，不能由引用数组反推遍历过的文件。
 
+API 应用通过语义检查且选用了分页根时，`facts.apiPages.pages` 按集合选用顺序和成员原序列出每个根。用 `apiPages.revision` 核对本次编写修订，与计划联查时还须核对 `apiPages.planRevision` 和 `ApiPlan.revision` 相同。
+
+`operationSpan` 指向根声明，`executeSpan` 指向实际分页调用的方法名，`requestSpan` 覆盖原 `Request.page(...)` 或 `Request.cursorPage(...)`。具名请求另用 `requestReferenceSpan` 指向根操作内引用的标识符。`maxPageSize` 和 `defaultPageSize` 只记录显式提供的值及其表达式位置，省略时的生效值从同版计划读取。
+
 ## 核对访问要求和敏感来源
 
 普通根操作的 `access` 记录例外模式及字面量位置。缺省要求登录和操作授权。跨包执行时从根操作追到首次转调，内部 Service 不能自行设置访问例外。例外变化进入操作差异，须重新核准。

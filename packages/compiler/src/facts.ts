@@ -344,6 +344,18 @@ export interface ClientFacts {
   }
 }
 
+export interface ApiPageSite {
+  readonly operationId: string
+  readonly operationSpan: SourceSpan
+  readonly executeSpan: SourceSpan
+  readonly kind: "page" | "cursorPage"
+  readonly requestSpan: SourceSpan
+  // 具名请求在操作里的实际引用。内联请求只有工厂调用。
+  readonly requestReferenceSpan?: SourceSpan
+  readonly defaultPageSize?: { readonly value: number; readonly span: SourceSpan }
+  readonly maxPageSize?: { readonly value: number; readonly span: SourceSpan }
+}
+
 export interface SourceFacts {
   readonly revision: string
   readonly declarations: readonly Declaration[]
@@ -353,4 +365,10 @@ export interface SourceFacts {
   readonly consumer?: ConsumerFacts
   // 仅在本次客户端入口及其可达依赖核对通过时提供，不证明运行或交付。
   readonly client?: ClientFacts
+  // 仅含本次语义核对通过且已选用的分页根。页长只记录显式提供的值。
+  readonly apiPages?: {
+    readonly revision: string
+    readonly planRevision: string
+    readonly pages: readonly ApiPageSite[]
+  }
 }

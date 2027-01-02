@@ -292,19 +292,23 @@ function contractField(reader: Reader, name: string, node: ts.Node, value: ts.No
   return { ...field, source, optional: false }
 }
 
-export function pageOptions(reader: Reader, invocation: ts.CallExpression) {
+export function pageOptions(reader: Reader, invocation: ts.CallExpression, declaration: ts.Node = invocation) {
   const node = invocation.arguments[1]
   call(invocation, node ? 2 : 1)
-  if (!node) return { span: location(invocation) }
-  const options = object(node, ["defaultPageSize", "maxPageSize"])
-  const max = options.get("maxPageSize")
-  const initial = options.get("defaultPageSize")
-  check(max, node, "调整页长时须给出 maxPageSize")
-  return {
-    maxPageSize: reader.limit(max.value),
-    defaultPageSize: initial && reader.limit(initial.value),
-    span: location(node),
-  }
+  const options = node && object(node, ["defaultPageSize", "maxPageSize"])
+  const max = options?.get("maxPageSize")
+  const initial = options?.get("defaultPageSize")
+  if (node) check(max, node, "调整页长时须给出 maxPageSize")
+  const limit = (value: ts.Node) => ({ value: reader.limit(value), span: location(value) })
+  const maxPageSize = max && limit(max.value)
+  const defaultPageSize = initial && limit(initial.value)
+  const span = location(node ?? invocation)
+  reader.pages?.declarations.set(declaration, {
+    requestSpan: node ? location(invocation) : span,
+    ...(maxPageSize && { maxPageSize }),
+    ...(defaultPageSize && { defaultPageSize }),
+  })
+  return { maxPageSize: maxPageSize?.value, defaultPageSize: defaultPageSize?.value, span }
 }
 
 export async function readClass(reader: Reader, node: ts.ClassDeclaration) {
@@ -316,7 +320,7 @@ export async function readClass(reader: Reader, node: ts.ClassDeclaration) {
   check(ts.isExpressionWithTypeArguments(base) && !base.typeArguments, base, "不支持额外类型参数")
   const invocation = call(base.expression)
   const factory = reader.bindings.sdk(invocation.expression)
-  const page = factory === "Request.page" ? pageOptions(reader, invocation) : undefined
+  const page = factory === "Request.page" ? pageOptions(reader, invocation, node.name) : undefined
   const constraints = factory === "Model" ? invocation.arguments[1] : undefined
   if (!page) call(invocation, constraints ? 2 : 1)
   const members = object(invocation.arguments[0]!)

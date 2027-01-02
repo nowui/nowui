@@ -1,4 +1,5 @@
 import * as ts from "typescript/ast"
+import type { ApiPageSite } from "../facts.js"
 import type { Bindings } from "./bindings.js"
 import { check, fail, location } from "./source.js"
 
@@ -99,7 +100,14 @@ export interface Column {
 export class Reader {
   readonly links = new Map<string, Column>()
   readonly constants = new Map<string, number>()
-  constructor(readonly bindings: Bindings) {}
+  readonly pages?: {
+    declarations: Map<ts.Node, Pick<ApiPageSite, "requestSpan" | "maxPageSize" | "defaultPageSize">>
+    requests: Map<string, ts.Node>
+  }
+
+  constructor(readonly bindings: Bindings, collectPages = false) {
+    if (collectPages) this.pages = { declarations: new Map(), requests: new Map() }
+  }
 
   limit(node: ts.Node) {
     const value = ts.isIdentifier(node) ? this.constants.get(this.bindings.local(node)) : literal(node)

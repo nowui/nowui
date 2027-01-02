@@ -2,7 +2,9 @@ import { execFile } from "node:child_process"
 import { resolve } from "node:path"
 import type { Project } from "typescript/async"
 import type { Diagnostic } from "../diagnostics.js"
-import { readApplication } from "./application.js"
+import type { SourceFacts } from "../facts.js"
+import type { projectFiles } from "../symbols.js"
+import { readApplication, type SelectedPages } from "./application.js"
 import { ApiError } from "./source.js"
 import { compilerVersion } from "./version.js"
 
@@ -19,14 +21,22 @@ async function validate(input: string): Promise<Diagnostic[]> {
   return JSON.parse(response)
 }
 
-export async function checkApplication(project: Project, root: string, entry: string): Promise<Diagnostic[]> {
-  if (entry !== resolve(root, "src/main.ts")) return []
-  const files = await project.program.getSourceFileNames()
-  if (!files.some(name => name.includes("/node_modules/@nowui/api/"))) return []
+export async function checkApplication(project: Project, root: string, entry: string,
+  files: Awaited<ReturnType<typeof projectFiles>>, revision: string, diagnostics: Diagnostic[]): Promise<SourceFacts["apiPages"]> {
+  if (entry !== resolve(root, "src/main.ts")) return
+  const names = await project.program.getSourceFileNames()
+  if (!names.some(name => name.includes("/node_modules/@nowui/api/"))) return
   try {
-    return await validate(JSON.stringify(await readApplication(project, root, entry)))
+    const pages: SelectedPages = []
+    const input = await readApplication(project, root, entry, { files, pages })
+    const errors = await validate(JSON.stringify(input))
+    diagnostics.push(...errors)
+    if (!errors.length && pages.length) {
+      // 与计划一致，按应用选用集合的顺序排列，集合内保留成员原序。
+      return { revision, planRevision: input.revision, pages: pages.sort((a, b) => a.order - b.order).map(p => p.site) }
+    }
   } catch (error) {
     if (!(error instanceof ApiError)) throw error
-    return [error.diagnostic]
+    diagnostics.push(error.diagnostic)
   }
 }
