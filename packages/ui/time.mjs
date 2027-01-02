@@ -76,14 +76,33 @@ export function timeDraft(core, source, host) {
   return Object.freeze({ edit, resolve, choose, ready, confirm })
 }
 
-// source 取自已挂载的控件修订，不能按打开事件的值重建。宿主按 trigger 读取当前绑定，
-// commit 须同步复核同一入口和修订，才交给当下的 onChange。
-export function openTimePicker(core, dialogs, trigger, source, host) {
+// 选择器按本次控件明确交出的精度编辑。clock 仅供宿主同步最后一次合法的完整钟点。
+export function pickerDraft(core, source, host) {
   const clock = source?.kind === "TimePicker"
   const Type = clock ? core?.TimeOnly : source?.kind === "DatePicker" ? core?.DateOnly : undefined
   if (typeof Type !== "function" || !(source.value instanceof Type)) return
+  const draft = timeDraft(core, source, host)
+  if (!draft) return
+  let lastTime = clock ? source.value.toString() : undefined
+  // 宿主按控件精度交付时分、整秒或小数位。未编辑的尾段沿用上次有效值。
+  function edit(text) {
+    if (clock && typeof text === "string") {
+      const n = text.length
+      if (n === 5 || n === 8 || (n >= 10 && n < 15)) text += lastTime.slice(n)
+    }
+    if (!draft.edit(text)) return false
+    if (clock) lastTime = text
+    return true
+  }
+
+  return Object.freeze({ edit, ready: draft.ready, confirm: draft.confirm, get clock() { return lastTime } })
+}
+
+// source 取自已挂载的控件修订，不能按打开事件的值重建。宿主按 trigger 读取当前绑定，
+// commit 须同步复核同一入口和修订，才交给当下的 onChange。
+export function openTimePicker(core, dialogs, trigger, source, host) {
   let dialog
-  const draft = timeDraft(core, source, {
+  const draft = pickerDraft(core, source, {
     current() {
       const state = host.current(trigger)
       if (!dialog || dialog.active) return state
@@ -94,7 +113,6 @@ export function openTimePicker(core, dialogs, trigger, source, host) {
 
   let live = false
   let accepted = false
-  let lastTime = clock ? source.value.toString() : undefined
   dialog = dialogs.open(trigger, {
     onConfirm() {
       live = false
@@ -114,17 +132,6 @@ export function openTimePicker(core, dialogs, trigger, source, host) {
   }
   if (!live) return
 
-  // 宿主按控件精度交付时分、整秒或小数位。未编辑的尾段沿用上次有效值。
-  function edit(text) {
-    if (clock && typeof text === "string") {
-      const n = text.length
-      if (n === 5 || n === 8 || (n >= 10 && n < 15)) text += lastTime.slice(n)
-    }
-    if (!draft.edit(text) || !live) return false
-    if (clock) lastTime = text
-    return true
-  }
-
   // 读取字段修订时可能同步重入。先校验再交给原弹窗决定，非法输入仍可纠正或取消。
   let checking = false
   function check(action) {
@@ -137,7 +144,7 @@ export function openTimePicker(core, dialogs, trigger, source, host) {
     }
   }
   return Object.freeze({
-    edit: text => check(() => edit(text)),
+    edit: text => check(() => draft.edit(text) && live),
     confirm: () => check(() => draft.ready() && dialog.confirm() && accepted),
     cancel: dialog.cancel,
     closed: dialog.closed
