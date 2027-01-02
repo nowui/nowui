@@ -128,9 +128,10 @@ final class InputRoot: NSStackView, NSTextFieldDelegate {
         edited = nil
         stopObserving()
         field.delegate = nil
+        // 隐藏或结束编辑都可能同步通知文字存储。先撤销原框的历史。
+        form?.stop()
         isHidden = true
         field.abortEditing()
-        form?.stop()
         form = nil
         field.isEnabled = false
         field.stringValue = ""

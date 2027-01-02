@@ -8,6 +8,10 @@ private final class FormCell: NSTextFieldCell {
 }
 
 final class FormEditor: NSTextView {
+    // 只撤销本字段的原文。窗口的共享历史还可能属于其他控件。
+    private let history = UndoManager()
+    override var undoManager: UndoManager? { history }
+
     private weak var root: InputRoot?
     private(set) var draft = ""
     private var depth = 0
@@ -66,6 +70,9 @@ final class FormEditor: NSTextView {
         pending = false
         draft = ""
         breakUndoCoalescing()
+        history.removeAllActions()
+        history.disableUndoRegistration()
+        allowsUndo = false
         string = ""
     }
 }
