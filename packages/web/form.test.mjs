@@ -1,0 +1,126 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { setImmediate as drain } from "node:timers/promises"
+import { mountTextForm } from "./form.mjs"
+
+// 内存中逐个调用原监听。可信标记、默认激活及其顺序均为测试输入。
+class Target {
+  isConnected = true
+  listeners = new Map()
+  addEventListener(type, fn, { signal }) {
+    this.listeners.set(type, fn)
+    signal.addEventListener("abort", () => this.listeners.delete(type), { once: true })
+  }
+  fire(type, props) {
+    const event = { type, target: this, isTrusted: true, defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true }, ...props }
+    this.listeners.get(type)?.(event)
+    return event
+  }
+}
+class Input extends Target {}
+class Button extends Target {}
+function setup(t, initial = "原文") {
+  const owner = new AbortController(), calls = []
+  t.after(() => owner.abort())
+  const win = Object.assign(new Target(), { HTMLInputElement: Input, HTMLButtonElement: Button })
+  const doc = { defaultView: win, hasFocus: () => true }
+  const form = Object.assign(new Target(), { ownerDocument: doc })
+  const node = Object.assign(new Input(), { ownerDocument: doc, form, type: "text",
+    value: initial, selectionStart: 0, selectionEnd: 0 })
+  const button = Object.assign(new Button(), { ownerDocument: doc, form, type: "submit", hidden: true, disabled: true })
+  form.elements = [node, button]
+  doc.activeElement = node
+  const current = mountTextForm(node, button, owner.signal, "title", initial, values => calls.push(values))
+  const key = { key: "Enter", code: "Enter", repeat: false, isComposing: false }
+  const down = props => node.fire("keydown", { ...key, ...props })
+  const up = props => node.fire("keyup", { ...key, ...props })
+  const click = props => assert(button.fire("click", { detail: 0, button: 0, ...props }).defaultPrevented)
+  function enter() { down(); click(); up() }
+  function confirm() { node.fire("input", { isComposing: false }) }
+  return { owner, calls, current, form, button, node, down, up, click, enter, confirm }
+}
+
+test("接管不确认原文。独立回车松键后回显原修订一次，撤展恢复禁用", async t => {
+  for (const text of ["", "中e\u0301😀文"]) {
+    const s = setup(t, text)
+    assert(!s.button.disabled)
+    assert.equal(s.current().composition, "unknown")
+    s.enter()
+    await drain()
+    assert.deepEqual(s.calls, [])
+    s.confirm()
+    const before = s.current()
+    s.down()
+    s.node.fire("selectionchange")
+    assert.equal(s.current(), before)
+    s.click()
+    await drain()
+    assert.deepEqual(s.calls, [])
+    s.up()
+    await drain()
+    assert.deepEqual(s.calls, [{ title: text }])
+    assert(Object.isFrozen(s.calls[0]))
+    s.owner.abort()
+    assert(s.button.disabled)
+    assert.equal(s.current(), undefined)
+  }
+})
+
+test("同按钮 requestSubmit、脚本点击、组字键和不配对的键均不提交", async t => {
+  for (const attempt of [
+    s => { s.down(); assert(s.form.fire("submit", { submitter: s.button }).defaultPrevented); s.up() },
+    s => { s.down(); s.click({ isTrusted: false }); s.up() },
+    s => { s.down({ keyCode: 229 }); s.click(); s.up() },
+    s => { s.down(); s.click(); s.up({ code: "NumpadEnter" }) }
+  ]) {
+    const s = setup(t)
+    s.confirm()
+    attempt(s)
+    await drain()
+    assert.deepEqual(s.calls, [])
+  }
+})
+
+test("组字结束后拒绝同次选词回车，空格释放及独立回车分开处理", async t => {
+  for (const key of ["Enter", " "]) {
+    const s = setup(t)
+    s.node.fire("compositionstart")
+    s.node.value = "新文"
+    s.node.fire("compositionend")
+    s.confirm()
+    if (key === "Enter") s.enter()
+    else s.up({ key, code: "Space" })
+    await drain()
+    assert.deepEqual(s.calls, [])
+    s.enter()
+    await drain()
+    assert.deepEqual(s.calls, [{ title: "新文" }])
+  }
+})
+
+test("组字起点的选区切断代理对，恢复选区也不能复用旧确认", async t => {
+  const s = setup(t, "😀")
+  s.confirm()
+  s.node.selectionStart = s.node.selectionEnd = 1
+  s.node.fire("compositionstart")
+  s.node.selectionStart = s.node.selectionEnd = 0
+  s.confirm()
+  s.enter()
+  await drain()
+  assert.deepEqual(s.calls, [])
+})
+
+test("交付前复核原文、修订、选区和挂载，拒绝等待中的失效事件", async t => {
+  for (const change of [s => { s.node.value = "已改" }, s => s.confirm(), s => { s.node.selectionEnd = 1 },
+    s => { s.node.isConnected = false }, s => s.node.fire("blur"), s => s.owner.abort()]) {
+    const s = setup(t)
+    s.confirm()
+    s.enter()
+    await Promise.resolve()
+    await Promise.resolve()
+    change(s)
+    await drain()
+    assert.deepEqual(s.calls, [])
+  }
+})
