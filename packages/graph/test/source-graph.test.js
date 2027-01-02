@@ -586,8 +586,10 @@ test("主题双向定位独立输入和双端单色图标，表单编辑器和�
   for (const target of ["web", "app"]) {
     const input = inputFixture(target === "web" ? "browser" : "wechat")
     check(input.graph, input.revision, input.state.input.tagSpan, true)
-    const number = numberFixture(target)
+    const number = directEditorFixture(target, "InputNumber")
     check(number.graph, number.revision, number.body.numberInput.input.tagSpan, target === "web")
+    const toggle = directEditorFixture(target, "Switch")
+    check(toggle.graph, toggle.revision, toggle.body.switchInput.input.tagSpan, target === "web")
     for (const icon of [false, true]) {
       const facts = resourceFacts(target, icon)
       check(new SourceGraph(facts), facts.revision, facts.client.components[0].tagSpan, icon)
@@ -3541,7 +3543,7 @@ test("浏览器表单区分同文初值与标签，提交成员和草稿成员�
   }
 })
 
-function numberFixture(target) {
+function directEditorFixture(target, name, disabled) {
   const facts = clientFacts(target), { client, revision } = facts
   const { application, entry, sdk, theme } = client, page = client.pages[0]
   const at = (start, end) => ({ file: page.span.file, start, end })
@@ -3555,28 +3557,74 @@ function numberFixture(target) {
   const coverage = facts.coverage[1]
   coverage.referenceCount = 2
   client.states = [{ owner: page.declaration, span, initialSpan, bindings: [bindingSpan, setterSpan] }]
-  const input = { span: at(153, 231), tagSpan: at(154, 165), importSpan: control, readSpan, handlerSpan, labelSpan,
-    label: "A&B", valueSpan: at(166, 175), changeSpan: at(179, 193) }
+  const toggle = name === "Switch"
+  const input = { span: at(153, 241), tagSpan: at(154, 154 + name.length), importSpan: control, readSpan, handlerSpan,
+    labelSpan, label: "A&B", changeSpan: at(179, 193), ...(toggle ? { checkedSpan: at(161, 175) } : { valueSpan: at(166, 175) }) }
   const parent = { span: at(143, 286), tagSpan: at(144, 148), importSpan }
   const prop = (name, span, valueSpan) => ({ kind: "property", name, span,
     nameSpan: at(span.start, span.start + name.length), value: "dynamic", valueSpan })
+  const attributes = [toggle ? prop("checked", input.checkedSpan, readSpan) : prop("value", input.valueSpan, readSpan),
+    prop("onChange", input.changeSpan, handlerSpan), prop("accessibilityLabel", at(197, 221), labelSpan)]
+  if (disabled !== undefined) {
+    const span = at(222, disabled ? 230 : 238), valueSpan = disabled ? span : at(232, 237)
+    input.disabled = { span, valueSpan, value: disabled }
+    attributes.push({ ...prop("disabled", span, valueSpan), value: disabled })
+  }
   client.components = [
     { ...parent, origin: { kind: "sdk", importSpan }, name: "Page", attributes: [],
       children: [{ kind: "element", span: input.span }] },
-    { span: input.span, tagSpan: input.tagSpan, name: "InputNumber", origin: { kind: "sdk", importSpan: control },
-      children: [], attributes: [prop("value", input.valueSpan, readSpan), prop("onChange", input.changeSpan, handlerSpan),
-        prop("accessibilityLabel", at(197, 221), labelSpan)] },
+    { span: input.span, tagSpan: input.tagSpan, name, origin: { kind: "sdk", importSpan: control }, children: [], attributes },
   ]
-  const numberInput = { span, initialSpan, importSpan, bindingSpan, setterSpan, input, coreDigest: "a".repeat(64),
-    coreSpan: at(0, 13), typeSpan: at(122, 133), decimalSpan: at(122, 128) }
+  const state = { span, initialSpan, importSpan, bindingSpan, setterSpan, input }
   const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: "c".repeat(64) }))
-  const body = { ...parent, texts: [], numberInput }
+  const body = { ...parent, texts: [] }
+  if (toggle) body.switchInput = { ...state, initial: true }
+  else body.numberInput = { ...state, coreDigest: "a".repeat(64),
+    coreSpan: at(0, 13), typeSpan: at(122, 133), decimalSpan: at(122, 128) }
   return { graph: new SourceGraph(facts), coverage, revision, refs, origin: { application, entry, sdk, theme, sources },
     page: { ...page, pathSpan: page.route.pathSpan }, body }
 }
 
+test("独立开关区分禁用简写、显式假和省略，读取与更新只认同次状态的原引用", () => {
+  for (const disabled of [undefined, false, true]) {
+    const { graph, coverage, revision, refs, origin, page, body } = directEditorFixture("web", "Switch", disabled)
+    const { span, initialSpan, input } = body.switchInput
+    const ir = { kind: "webDocument", buildId: "", origin, document: { address: "/", page, body } }
+    const path = "app/Editor.jsx"
+    const code = 'const [checked, set] = init(true); <input aria-label={"A\\u0026B"} checked={checked}' +
+      (disabled === undefined ? "" : ` disabled={${disabled}}`) + ' onChange={e => set(e)} />'
+    const mark = (kind, span, word, start = code.lastIndexOf(word)) => ({ kind, span, start, end: start + word.length })
+    const sites = [mark("state", span, "init"), mark("initial", initialSpan, "true", code.indexOf("true")),
+      mark("input", input.tagSpan, "input"), mark("accessibilityLabel", input.labelSpan, '"A\\u0026B"'),
+      mark("read", input.readSpan, "checked")]
+    if (input.disabled) sites.push(mark("disabled", input.disabled.valueSpan, String(disabled)))
+    sites.push(mark("event", input.handlerSpan, "set"))
+    const build = marks => editorProject(ir, "browser", revision, [[path, code, marks], ["app/page.jsx"],
+      ["app/base.css"], ["app/layout.jsx"], ["package.json"], ["next.config.mjs"], ["pnpm-lock.yaml"], ["pnpm-workspace.yaml"]])
+    const project = build(sites)
+    const locate = ({ basis, files }, query = { span }) => locateGenerated(graph, basis, files, query)
+    for (const site of sites) {
+      assert.deepEqual(locate(project, { span: site.span }), [{ ...site, path }])
+      assert.deepEqual(locate(project, { path, offset: site.start }), [{ ...site, path }])
+    }
+    assert.throws(() => locate(build(sites.with(4, { ...sites[4], span: input.checkedSpan }))))
+    if (input.disabled) {
+      assert.throws(() => locate(build(sites.filter(site => site.kind !== "disabled"))))
+      assert.throws(() => locate(build(sites.with(5, { ...sites[5], span: initialSpan }))))
+    }
+    const moved = build(sites.with(4, mark("read", input.readSpan, "checked", code.indexOf("checked="))))
+    assert.throws(() => locate({ ...moved, basis: project.basis }))
+    assert.throws(() => clientArtifact(graph, { ...project.basis, target: "linux" }, true, project.files))
+    ir.document.address = "/other"
+    assert.throws(() => locate(build(sites)))
+    assert.ok(graph.update(revision, { revision, declarations: [], references: refs.with(1, { ...refs[1], target: "value" }),
+      coverage: [{ ...coverage, replaces: 1, version: 2 }] }))
+    assert.throws(() => locate(project))
+  }
+})
+
 test("独立数值页按原路由核完整文件，读取和直接传入的更新函数必须属于同一状态", () => {
-  const { graph, coverage, revision, refs, origin, page, body } = numberFixture("web")
+  const { graph, coverage, revision, refs, origin, page, body } = directEditorFixture("web", "InputNumber")
   const { span, initialSpan, input } = body.numberInput, { handlerSpan, readSpan, labelSpan } = input
   const document = { address: "/", page, body }, path = "app/Editor.jsx"
   const ir = { kind: "webDocument", buildId: "", origin, document }
@@ -3759,7 +3807,7 @@ function nativeEditor(graph, { basis, files: { plan } }, rows, required) {
 }
 
 test("Android 数值页按八处引用核原绑定，不能借用普通文本输入能力或跨端定位", () => {
-  const { graph, revision, origin, page, body, coverage, refs } = numberFixture("app")
+  const { graph, revision, origin, page, body, coverage, refs } = directEditorFixture("app", "InputNumber")
   const { span, initialSpan, input } = body.numberInput
   const ir = { kind: "appNavigation", buildId: "", origin, root: { route: "/", page, content: body } }
   const rows = [
