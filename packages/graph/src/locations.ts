@@ -2,7 +2,7 @@ import type { SourceSpan } from "@nowui/compiler"
 import { createHash, randomUUID } from "node:crypto"
 
 export const maxRoots = 32
-const pageSize = 32
+export const pageSize = 32
 
 export function ordered(first: SourceSpan, ...rest: SourceSpan[]) {
   let end = 0
@@ -53,9 +53,17 @@ export function bindFileReader(index: object, paths: readonly (string | undefine
   readers.set(index, digest(paths))
 }
 
+export function pageKey(reader: object, basis: unknown) {
+  return digest([readerKey(reader), basis])
+}
+
 export function page<T>(reader: object, items: readonly T[], offset: string | undefined, basis: unknown,
   start = 0, limit = items.length) {
-  const key = digest([readerKey(reader), basis])
+  return slicePage(pageKey(reader, basis), items, offset, start, limit)
+}
+
+export function slicePage<T>(key: string, items: readonly T[], offset: string | undefined,
+  start = 0, limit = items.length) {
   const token = (position: number) => position + "." + digest([key, position])
   let position = 0
   if (offset !== undefined) {
