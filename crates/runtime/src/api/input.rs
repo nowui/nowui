@@ -283,6 +283,10 @@ pub fn value(field: &Field, raw: &RawValue) -> Result<Value> {
     request_value(field, raw, None)
 }
 
+pub(super) fn valid_text(value: &str, max: u32) -> bool {
+    !value.contains('\0') && value.chars().count() <= max as usize
+}
+
 // 缺项由各用途决定。只校验实际传入的值，不把局部限制写回模型。
 pub(super) fn request_value(
     field: &Field,
@@ -337,7 +341,7 @@ pub(super) fn request_value(
                 .and_then(|r| r.max_length)
                 .or(field.max_length)
                 .ok_or(Error::Plan)?;
-            if s.contains('\0') || s.chars().count() > max as usize {
+            if !valid_text(&s, max) {
                 return Err(Error::Input);
             }
             Ok(s.into())

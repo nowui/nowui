@@ -468,12 +468,22 @@ fn validate_values(field: &Field) -> Result<()> {
     } else if field.min.is_some() || field.max.is_some() {
         return Err(Error::Plan);
     }
-    match field.default {
+    match &field.default {
         None => {}
         Some(FieldDefault::Null) if field.nullable && field.kind != FieldKind::Reference => {}
         Some(FieldDefault::Boolean(_)) if field.kind == FieldKind::Boolean => {}
         Some(FieldDefault::Integer(n))
-            if field.kind == FieldKind::Integer && input::integer_range(field).contains(&n) => {}
+            if field.kind == FieldKind::Integer && input::integer_range(field).contains(n) => {}
+        Some(FieldDefault::Text(value))
+            if field.kind == FieldKind::Text && field.sensitive.is_none() =>
+        {
+            let Some(max @ 1..=4096) = field.max_length else {
+                return Err(Error::Plan);
+            };
+            if !input::valid_text(value, max) {
+                return Err(Error::Plan);
+            }
+        }
         _ => return Err(Error::Plan),
     }
     if field.kind == FieldKind::Enum {
@@ -874,7 +884,12 @@ pub(super) fn definition(field: &Field) -> Result<String> {
         (_, Some(FieldDefault::Integer(n))) => format!(" DEFAULT {n}"),
         (_, Some(FieldDefault::Boolean(b))) => format!(" DEFAULT {b}"),
         (_, Some(FieldDefault::Null)) => " DEFAULT NULL".into(),
-        (_, Some(FieldDefault::Text(_))) => return Err(Error::Plan),
+        (_, Some(FieldDefault::Text(value))) => {
+            format!(
+                " DEFAULT {}",
+                postgres_protocol::escape::escape_literal(value)
+            )
+        }
         (_, None) => String::new(),
     };
     let required = if field.nullable { "" } else { " NOT NULL" };
@@ -1238,6 +1253,55 @@ mod tests {
         field.default = None;
         validate_values(&field).unwrap();
         assert!(!definition(&field).unwrap().contains("DEFAULT"));
+    }
+
+    #[test]
+    fn text_defaults_keep_literal_content_separate_from_null() {
+        let mut field = Field {
+            kind: FieldKind::Text,
+            max_length: Some(4),
+            min: None,
+            max: None,
+            default: Some(FieldDefault::Null),
+            ..counter()
+        };
+        validate_values(&field).unwrap();
+        assert!(definition(&field).unwrap().ends_with(" DEFAULT NULL"));
+        field.nullable = false;
+        for (value, literal) in [
+            ("", "''"),
+            ("null", "'null'"),
+            (" 𠮷e\u{301}", "' 𠮷e\u{301}'"),
+            ("a'b", "'a''b'"),
+            (r"a'\b", r" E'a''\\b'"),
+        ] {
+            field.default = Some(FieldDefault::Text(value.into()));
+            validate_values(&field).unwrap();
+            assert_eq!(
+                definition(&field).unwrap(),
+                format!(
+                    r#""counter" text CHECK (char_length("counter") <= 4) DEFAULT {literal} NOT NULL"#
+                )
+            );
+        }
+        for value in ["\0", " 𠮷e\u{301} "] {
+            field.default = Some(FieldDefault::Text(value.into()));
+            assert_eq!(validate_values(&field), Err(Error::Plan));
+        }
+        field.default = Some(FieldDefault::Text(String::new()));
+        for length in [None, Some(0), Some(4097)] {
+            field.max_length = length;
+            assert_eq!(validate_values(&field), Err(Error::Plan));
+        }
+        field.max_length = Some(1);
+        field.sensitive = Some(nowui_ir::Sensitive {
+            span: field.span.clone(),
+        });
+        assert_eq!(validate_values(&field), Err(Error::Plan));
+        field.sensitive = None;
+        field.kind = FieldKind::Boolean;
+        field.max_length = None;
+        assert_eq!(validate_values(&field), Err(Error::Plan));
     }
 
     #[test]

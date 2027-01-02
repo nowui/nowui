@@ -184,6 +184,7 @@ mod tests {
         reject(|fields| fields[1].max_length = Some(9));
         reject(|fields| fields[1].nullable = false);
         reject(|fields| fields[1].default = None);
+        reject(|fields| fields[1].default = Some(FieldDefault::Text("null".into())));
         reject(|fields| fields[0].column = "c".into());
         reject(|fields| fields.push(fields[1].clone()));
     }
