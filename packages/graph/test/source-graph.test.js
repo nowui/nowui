@@ -4399,7 +4399,7 @@ test("普通原生定位遇到未知内容时不能只交付页面和容器", ()
   for (const reference of [1, 2]) assert.throws(() => locate(reference), /客户端产物/)
   ir.root.content = content
   const ordinary = nativeEditor(graph, editorProject(ir, "android", revision, []), rows, { content: true })
-  for (const key of ["textForm", "switchForm", "pickerInput"]) {
+  for (const key of ["textForm", "switchForm", "pickerInput", "routeResult"]) {
     assert.throws(() => ordinary(1, rows, { content: true, [key]: true }), /原生引用/)
   }
 })
@@ -4704,6 +4704,133 @@ test("状态读写按同一声明核对，原生错误位置与生成代码区�
     facts.references[2].target = "read"
     assert.throws(() => locate(positions.text, files, new SourceGraph(facts)))
   }
+})
+
+test("macOS 两页结果导航分别核同名入参和结果，任一页改绑时不能交付另一页的旧位置", () => {
+  const facts = clientFacts(), { client, revision } = facts
+  const { application, entry, sdk, theme, pages: [page], routes: [initialRoute] } = client
+  const at = file => (start, end = start + 1) => ({ file, start, end })
+  const home = at(page.span.file), dest = at("../lib/web/end.tsx")
+  const { consumerId, span: first } = sdk.references[1], second = dest(15, 27)
+  const targetImportSpan = home(31, 38)
+  client.imports.push({ consumerId, providerId: consumerId, specifier: "./end",
+    target: second.file, span: targetImportSpan, reexport: false })
+  sdk.references.push({ consumerId, span: second, reexport: false })
+  sdk.jsxFiles.push(second.file)
+  const param = { name: "x", span: dest(90, 101) }
+  const result = { name: "x", span: dest(115, 126), nameSpan: dest(115) }
+  const end = { declaration: dest(60), span: dest(64, 324), setupSpan: dest(150, 320), hooks: [],
+    route: { span: dest(71, 145), pathSpan: dest(78, 84), params: [param], result: [result] } }
+  page.span.end = 390
+  page.setupSpan.end = 388
+  client.pages.push(end)
+  function element(name, span, children, attributes = []) {
+    const importSpan = span.file === first.file ? first : second
+    const tagSpan = at(span.file)(span.start + 1, span.start + 1 + name.length)
+    client.components.push({ name, span, tagSpan, children, attributes, origin: { kind: "sdk", importSpan } })
+    return { span, tagSpan, importSpan }
+  }
+  function button(span, handlerSpan, child) {
+    const start = span.start + 8, clickSpan = at(span.file)(start, handlerSpan.end + 1)
+    const click = { kind: "property", name: "onClick", value: "dynamic", span: clickSpan,
+      nameSpan: { ...clickSpan, end: start + 7 }, valueSpan: handlerSpan }
+    return { ...element("Button", span, [child], [click]), clickSpan, handlerSpan }
+  }
+  const field = (span, valueSpan) => ({ name: "x", span, valueSpan })
+  const input = field(home(181, 187), home(184, 187)), output = field(dest(194, 200), dest(197, 200))
+  const nav = { span: home(169, 191), routeSpan: home(171, 178), awaitSpan: home(163, 191),
+    source: page.declaration, target: end.declaration, params: [input] }
+  const call = { span: dest(185, 203), source: end.declaration, fields: [output] }
+  client.navigations = [nav]
+  client.finishes = [call]
+  const open = { ...button(home(270, 308), home(287, 291), { kind: "text", span: home(293) }),
+    value: "选", valueSpan: home(293), navigation: { span: nav.span, routeSpan: nav.routeSpan, importSpan: first,
+      targetImportSpan, parameter: { ...input, value: "甲" } } }
+  const update = { span: home(224, 236), setterSpan: home(224), argumentSpan: home(226, 235),
+    receiverSpan: home(226), memberSpan: home(228, 233) }
+  const action = { actionSpan: home(133, 245), actionNameSpan: home(146, 150), bindingSpan: home(159),
+    awaitSpan: nav.awaitSpan, guardSpan: home(197, 222), guardReceiverSpan: home(197), outcomeSpan: home(199, 206),
+    confirmedSpan: home(211, 222), fieldSpan: home(234), update, button: open }
+  const text = { ...element("Text", home(308, 324), [{ kind: "expression", span: home(314, 317) }]),
+    expressionSpan: home(315) }
+  const state = { span: home(120, 132), importSpan: first, bindingSpan: home(105), setterSpan: home(108),
+    initial: "", initialSpan: home(129, 131), routeAction: action, text }
+  client.states = [{ span: state.span, initialSpan: state.initialSpan, owner: page.declaration,
+    bindings: [state.bindingSpan, state.setterSpan] }]
+  const parameter = { ...param, bindingSpan: dest(157), destructureSpan: dest(156, 159) }
+  const finish = { ...button(dest(244, 285), dest(261, 265), { kind: "expression", span: dest(267, 270) }),
+    actionNameSpan: dest(176, 180), actionSpan: dest(166, 205), label: { fieldSpan: dest(268), expressionSpan: dest(268) },
+    call: { span: call.span, importSpan: second, argument: { ...output, value: "甲" } } }
+  const child = ({ span }) => ({ kind: "element", span })
+  const body = { ...element("Page", home(264, 331), [child(open), child(text)]), texts: [], state }
+  const target = { ...element("Page", dest(238, 302), [child(finish)]), texts: [], finish }
+  client.components.sort((a, b) => a.span.start - b.span.start)
+  for (const [id, span, ...uses] of [
+    ["state", state.bindingSpan, text.expressionSpan], ["setter", state.setterSpan, update.setterSpan],
+    ["open", action.actionNameSpan, open.handlerSpan], ["end", end.declaration, home(171)],
+    ["answer", action.bindingSpan, action.guardReceiverSpan, update.receiverSpan],
+    ["result", result.nameSpan, action.fieldSpan], ["parameter", parameter.bindingSpan, finish.label.fieldSpan],
+    ["finish", finish.actionNameSpan, finish.handlerSpan],
+  ]) {
+    facts.declarations.push({ id, name: id === "result" || id === "parameter" ? "x" : id, span })
+    for (const use of uses) facts.references.push({ target: id, span: use })
+  }
+  const coverage = facts.coverage[1]
+  coverage.referenceCount = 7
+  facts.coverage.push({ ...coverage, file: second.file, referenceCount: 2 })
+  const graph = new SourceGraph(facts)
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 400, sha256: "a".repeat(64) }))
+  const ir = { kind: "webDocument", buildId: "", origin: { application, entry, sdk, theme, sources, initialRoute },
+    document: { address: "/", page: { ...page, pathSpan: page.route.pathSpan }, body },
+    destination: { address: "/end", page: { ...end, pathSpan: end.route.pathSpan, parameter, result }, body: target } }
+  const { basis, files: { plan } } = editorProject(ir, "macOS", revision, [])
+  const rows = [
+    ["page", page.declaration], ["content", body.tagSpan], ["state", state.span], ["initial", state.initialSpan],
+    ["button", open.tagSpan], ["text", open.valueSpan], ["event", open.handlerSpan], ["await", nav.awaitSpan],
+    ["navigation", nav.span], ["argument", input.span], ["value", input.valueSpan], ["confirmed", action.guardSpan],
+    ["resultRead", action.fieldSpan], ["update", update.setterSpan], ["read", text.expressionSpan],
+    ["page", end.declaration], ["content", target.tagSpan], ["parameter", param.span], ["resultField", result.nameSpan],
+    ["button", finish.tagSpan], ["read", finish.label.expressionSpan], ["event", finish.handlerSpan],
+    ["finishRoute", call.span], ["argument", output.span], ["value", output.valueSpan],
+  ].map(([kind, span]) => ({ kind, span }))
+  const required = { content: true, text: true, button: true, disabled: false, loading: false,
+    navigate: true, parameter: true, state: true, routeResult: true }
+  function locate(page, reference, sites = rows, caps = required, target = "macOS", source = graph) {
+    const encode = data => Buffer.from(JSON.stringify(data))
+    const hash = data => createHash("sha256").update(data).digest("hex")
+    const pages = [sites.slice(0, 15), sites.slice(15)]
+    let next = 1
+    const manifest = encode({ version: 1, entry: 1, target, buildId: basis.buildId, sdkAbi: sdk.abi,
+      theme: theme.digest, required: caps, pages: pages.map((p, i) => ({ route: i ? "/end" : "/",
+        bytes: 100, sha256: "a".repeat(64), references: p.map(() => next++) })) })
+    const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages })
+    return locateNativeFailure(source, { ...basis, target, manifestSha256, sourceMapSha256: hash(sourceMap) },
+      { plan, manifest, sourceMap }, { page, reference, reason: "Capability" })
+  }
+  for (const [i, row] of rows.entries()) {
+    const result = locate(i < 15 ? 0 : 1, i + 1)
+    assert.deepEqual(result.span, row.span)
+    assert.equal(result.kind, row.kind)
+    assert.equal(result.direct, row.kind !== "confirmed")
+  }
+  assert.throws(() => locate(1, 9))
+  assert.throws(() => locate(0, 9, rows.with(10, rows[24]).with(24, rows[10])))
+  assert.throws(() => locate(0, 8, rows.with(18, { ...rows[18], span: result.span })))
+  assert.throws(() => locate(0, 8, rows, { ...required, routeResult: undefined }))
+  assert.throws(() => locate(1, 25, rows, required, "windows"))
+  const refs = facts.references.filter(r => r.span.file === first.file)
+  const correct = (version, references) => graph.update(revision, { revision, declarations: [], references,
+    coverage: [{ ...coverage, version, replaces: version - 1, referenceCount: references.length }] })
+  assert.ok(correct(2, refs.map(r => r.target === "result" ? { ...r, target: "parameter" } : r)))
+  assert.throws(() => locate(1, 25))
+  assert.ok(correct(3, refs.filter(r => r.span !== action.guardReceiverSpan)))
+  assert.throws(() => locate(0, 9))
+  assert.ok(correct(4, refs))
+  assert.deepEqual(locate(1, 25).span, output.valueSpan)
+  const mismatch = structuredClone(facts)
+  mismatch.declarations.find(d => d.id === "result").name = "y"
+  const stale = new SourceGraph(mismatch)
+  assert.throws(() => locate(1, 19, rows, required, "macOS", stale))
 })
 
 for (const destructured of [false, true]) test(`具名导航复核处理函数、目标路径和${destructured ? "解构" : "直接"}参数`, () => {
