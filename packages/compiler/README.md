@@ -531,7 +531,9 @@ target/debug/nowui-compiler diff previous.json candidate.json --evidence evidenc
 
 批准范围须覆盖游标、页长、父项投影、汇总、预览、组内后续标志及父页续读字段。
 
-输入和输出均为 `cursorPage`。页长默认 20，范围 1 至 100。输入的 `cursor` 和 `pageSize` 均可省略，不能传 `null`。客户端按最多 4096 个码点原样传回游标，服务负责核准。输出必须带 `next`，没有下一页时为 `null`，空页也一样。
+输入和输出均为 `cursorPage`。父页与普通分页共用页长规则。`Request.cursorPage({})` 默认每页 20 项，最多 100 项。可用 `Request.cursorPage({}, { maxPageSize: 20, defaultPageSize: 10 })` 收紧。上限低于 20 时，须同时指定不超过上限的正整数默认值。组内预览仍按各自的上限计算。
+
+输入的 `cursor` 和 `pageSize` 均可省略，不能传 `null`。客户端按最多 4096 个码点原样传回游标，服务负责核准。输出必须带 `next`，没有下一页时为 `null`，空页也一样。
 
 每组的计数为正 Int64，合计为有符号 Int64，两者均用十进制字符串传输。预览长度等于组内计数与 `preview.maxItems` 的较小值。仅当计数超过该上限时 `hasMore` 为真。主列表是否续读只看 `next`。本查询在通用错误之后追加本操作声明的缺项错误，其他操作不会继承。
 
