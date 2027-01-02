@@ -2,6 +2,8 @@
 use super::texts::{Record, installed};
 use super::{Status, boundary, input, page_offset, required};
 use crate::native::{self, Capabilities, Host, Installation, Target};
+#[cfg(target_os = "macos")]
+mod tree;
 
 #[repr(C)]
 pub(super) struct Row {
