@@ -748,7 +748,13 @@ test("选择组分别保留候选和初值的原序，按键核实每一项", as
 test("选择组按生效选项核名称和键，同文异键可共用，重复键回指两处原值", async () => {
   const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
   const sdk = projectPaths(tsconfig, "source.ts").entry
-  const types = "export declare function RadioGroup(p: unknown): unknown"
+  const types = `
+    export declare function RadioGroup(p: unknown): unknown
+    export declare function CheckboxGroup(p: unknown): unknown
+    export declare function Page(p: unknown): unknown
+    export declare function page(p: unknown): unknown
+    export declare function useState<T>(v: T): readonly [T, (v: T) => void]
+  `
   const source = `
     import { RadioGroup as Pick } from "./source.js"
     declare const flag: boolean, other: {accessibilityLabel?: string}
@@ -764,9 +770,10 @@ test("选择组按生效选项核名称和键，同文异键可共用，重复�
     const project = current.getProject(id)
     const file = await project.program.getSourceFile(entry)
     paths.set(file, "view.tsx")
-    const { escaped, references } = await checkClientCalls(project, sdk, [file])
-    const { components, values } = await componentSites(project, sdk, [file], escaped)
-    await checkResources(project, root, "web", components, values, references)
+    const { escaped, references, stateCalls, renders } = await checkClientCalls(project, sdk, [file])
+    const { components, values, pageRoots } = await componentSites(project, sdk, [file], escaped)
+    await checkResources(project, root, "web", components, values, references, undefined,
+      { states: new Set(stateCalls), renders, pageRoots })
     return components
   }
   await inspect(source)
@@ -789,6 +796,28 @@ test("选择组按生效选项核名称和键，同文异键可共用，重复�
   await assert.rejects(inspect(empty), ({ diagnostic }) => diagnostic.span.start === empty.indexOf('"　"'))
   await inspect(empty.replace("{disabled:true}", '{accessibilityLabel:"A"}'))
   await inspect(empty.replace("{...(flag", "{...other} {...(flag"))
+
+  const page = `
+    import { page, Page, CheckboxGroup as Pick, useState as state } from "./source.js"
+    const Home = page({setup() {
+      const [value, set] = state(["d"])
+      const options = [{key:"a", label:"X"}]
+      return {render: () => <Page>
+        <Pick value={value} options={options} accessibilityLabel="A" onChange={set} />
+      </Page>}
+    }})
+  `
+  await assert.rejects(inspect(page), ({diagnostic}) => diagnostic.span.start === page.indexOf('"d"'))
+  await inspect(page.replace('key:"a"', 'key:value[0]'))
+  await inspect(page.replace("return {render", 'options[0].key="d"; return {render'))
+  const repeated = page.replace('["d"]', '["a","a"]')
+  await assert.rejects(inspect(repeated), /多选初始键重复/)
+  await inspect(repeated.replace(/<Pick .*?\/>/, "{false && $&}"))
+  await inspect(repeated.replace("return {render", 'const send=set; return {render'))
+  const direct = page.replace("value={value}", 'value={["a","a"]}')
+  await assert.rejects(inspect(direct), ({diagnostic}) =>
+    diagnostic.span.start === direct.lastIndexOf('"a"') && diagnostic.related[0].span.start === direct.indexOf('["a"') + 1)
+  await inspect(direct.replace('value={["a","a"]}', '{...{value:["a","a"]}} value={[]}'))
 })
 
 test("弹窗按本端真实绑定分别保留确认和取消的事件来源，只拦同一决定的重复入口", async () => {

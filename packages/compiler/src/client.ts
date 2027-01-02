@@ -268,7 +268,8 @@ async function validate(api: API, revision: string, project: Project, root: stri
   const tables = await checkTables(project, target, tableElements, stateSet)
   const trees = await checkTrees(project, target, treeElements, bindings)
   const forms = await checkForms(project, controls, indirect)
-  const display = await checkResources(project, root, target, components, values, bindings.references, edits)
+  const display = await checkResources(project, root, target, components, values, bindings.references, edits,
+    { states: stateSet, renders, pageRoots: sites.pageRoots })
   const messages = await checkLocalization(project, root, target, translations, edits)
   const { color, ...entryFacts } = await checkRoot(project, main, sdkFile, pages)
   checkCycles(graph)
