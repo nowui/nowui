@@ -166,7 +166,10 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                     && error.reason == nowui_client::native::Reason::Capability
                 {
                     return Failure::from(static_page::Error {
-                        span: &form.tag_span,
+                        span: form
+                            .submitter
+                            .as_ref()
+                            .map_or(&form.tag_span, |s| &s.button.tag_span),
                         reason: "原生目标尚不支持提交表单并显示正文",
                     });
                 }

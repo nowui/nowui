@@ -2,16 +2,21 @@
 use super::{
     Input, has_label, inside,
     list::row_field,
+    literal,
     state::{member_update, quoted},
     width,
 };
 use nowui_ir::{
     SourceSpan,
-    client::{StateForm, StringState},
+    client::{FormSubmitter, StateForm, StringState},
 };
 
 // 属性可换序。原值前要留出属性名和赋值符号，不能与另一个属性或直接子项重叠。
-fn attributes(tag: &SourceSpan, child: &SourceSpan, mut props: [(&SourceSpan, &str); 2]) -> bool {
+fn attributes<const N: usize>(
+    tag: &SourceSpan,
+    child: &SourceSpan,
+    mut props: [(&SourceSpan, &str); N],
+) -> bool {
     props.sort_unstable_by_key(|(span, _)| span.start);
     // 标签名后需要分隔。前一属性的右引号可紧接后一属性。
     let mut end = tag.end.saturating_add(1);
@@ -25,6 +30,36 @@ fn attributes(tag: &SourceSpan, child: &SourceSpan, mut props: [(&SourceSpan, &s
 }
 
 impl Input {
+    fn valid_submitter(&self, form: &StateForm, submitter: &FormSubmitter) -> bool {
+        let column = &submitter.column;
+        let button = &submitter.button;
+        form.draft_span.end < column.span.start
+            && self.component_tag(
+                &form.callback_span,
+                &column.span,
+                &column.tag_span,
+                &column.import_span,
+            )
+            && column.tag_span.end < form.item.span.start
+            && form.item.span.end <= button.span.start
+            && self.component_tag(
+                &column.span,
+                &button.span,
+                &button.tag_span,
+                &button.import_span,
+            )
+            && button.span.end < column.span.end
+            && attributes(
+                &button.tag_span,
+                &button.value_span,
+                [(&button.type_span, "type=")],
+            )
+            && quoted(&button.type_span, "submit")
+            && has_label(&button.value)
+            && literal(&button.span, &button.value_span, &button.value)
+            && button.value_span.end < button.span.end
+    }
+
     pub(super) fn valid_form(&self, state: &StringState, form: &StateForm) -> bool {
         let root = &self.page.root;
         let item = &form.item;
@@ -59,6 +94,10 @@ impl Input {
             && form.callback_span.end < form.span.end
             && inside(&form.callback_span, &form.draft_span)
             && form.draft_span.end < item.span.start
+            && form
+                .submitter
+                .as_deref()
+                .is_none_or(|s| self.valid_submitter(form, s))
             && self.component_tag(
                 &form.callback_span,
                 &item.span,

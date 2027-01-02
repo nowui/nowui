@@ -358,6 +358,11 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     const control = "form" in action ? { form: {
       ...tag(action.form, "Form"), ...action.fields,
       item: { ...tag(action.item, "FormItem"), ...action.itemFields, input: tag(action.editor, "Input") },
+      ...(action.submitter && { submitter: {
+        column: tag(action.submitter.column, "Column"),
+        button: { ...tag(action.submitter.button, "Button"), typeSpan: action.submitter.typeSpan,
+          ...literal(action.submitter.button) },
+      } }),
     } } : action.input
       ? { input: { ...tag(action.input, "Input"), ...action.fields } }
       : { button: { ...tag(action.button, "Button"), ...literal(action.button), ...action.fields } }

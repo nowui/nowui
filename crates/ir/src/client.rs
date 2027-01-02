@@ -620,6 +620,39 @@ pub struct StateForm {
     pub callback_span: SourceSpan,
     pub draft_span: SourceSpan,
     pub item: FormItem,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub submitter: Option<Box<FormSubmitter>>,
+}
+
+/// 显式按钮与字段项同属本次草稿的 Column，提交仍只走表单的 onSubmit。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FormSubmitter {
+    pub column: FormColumn,
+    pub button: SubmitButton,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FormColumn {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SubmitButton {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub type_span: SourceSpan,
+    pub value: String,
+    pub value_span: SourceSpan,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
