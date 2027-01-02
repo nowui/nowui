@@ -10,7 +10,11 @@ use std::collections::BTreeMap;
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
-const DDL: &str = include_str!("install.sql");
+const DDL: &str = concat!(
+    include_str!("install.sql"),
+    "\n",
+    include_str!("reporting.sql")
+);
 
 fn render(sql: &str, target: &Target, graph: Uuid, epoch: Uuid) -> String {
     sql.replace("@graph", &graph.to_string())
@@ -76,7 +80,11 @@ async fn fingerprint(
     graph: Uuid,
     epoch: Uuid,
 ) -> Result<String> {
-    let tables = &["__nowui_appointment", "__nowui_reporting"][..];
+    let tables = &[
+        "__nowui_appointment",
+        "__nowui_reporting",
+        "__nowui_reporting_audit",
+    ][..];
     let mut facts = BTreeMap::new();
     for row in tx
         .query(
@@ -107,20 +115,30 @@ async fn fingerprint(
         return Err(Error::Protection);
     }
     // 只读核对也必须命中原图和安装代次，不靠下一次写入发现错绑。
-    let body = DDL.split("$appoint$").nth(1).ok_or(Error::Plan)?;
-    let expected = render(body, target, graph, epoch);
-    let row = tx
-        .query_opt(include_str!("permissions.sql"), &[&target.user, &expected])
-        .await?
-        .ok_or(Error::Protection)?;
-    let function: Value = row.try_get(0)?;
+    let expected = ["$appoint$", "$locks$", "$report$"]
+        .into_iter()
+        .map(|marker| {
+            let body = DDL.split(marker).nth(1).ok_or(Error::Plan)?;
+            Ok(render(body, target, graph, epoch))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let rows = tx
+        .query(include_str!("permissions.sql"), &[&target.user, &expected])
+        .await?;
+    if rows.len() != expected.len() {
+        return Err(Error::Protection);
+    }
+    let functions = rows
+        .iter()
+        .map(|row| row.try_get::<_, Value>(0))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     nowui_ir::digest(&(
         target.observed()?,
         graph.as_bytes(),
         epoch.as_bytes(),
         DDL,
         facts,
-        function,
+        functions,
     ))
     .map_err(|_| Error::Protection)
 }

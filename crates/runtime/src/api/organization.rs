@@ -7,7 +7,8 @@ mod store;
 pub use super::commit::CommitPermit;
 #[cfg(feature = "security-openssl")]
 pub use store::{
-    Action, Appointment, AppointmentOutcome, Approval, Authority, Installation, State, Store,
+    Action, Appointment, AppointmentOutcome, Approval, Authority, Installation, ReportingApproval,
+    State, Store,
 };
 
 use super::{Error, Result, access::MAX_KEYS, input::MAX_ITEMS};
@@ -15,6 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 /// 同一关系图、同一时刻的原件。版本覆盖整个直接上级集合，包括空集合。
+#[derive(PartialEq, Eq)]
 pub struct Reporting {
     pub appointment: Uuid,
     pub version: i64,
@@ -22,6 +24,7 @@ pub struct Reporting {
 }
 
 /// 按原版本整组替换一份任职的直接上级。空集合明确解除全部直接汇报关系。
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReportingChange {
     pub appointment: Uuid,
     pub expected_version: i64,
@@ -61,6 +64,11 @@ pub fn check_reporting(
     current: &[Reporting],
     changes: &[ReportingChange],
 ) -> Result<BTreeMap<Uuid, i64>> {
+    Ok(reporting_order(current, changes)?.into_iter().collect())
+}
+
+// DFS 完成顺序保证每条最终边的上级先于下级。库内可按同一顺序复核实际落行。
+fn reporting_order(current: &[Reporting], changes: &[ReportingChange]) -> Result<Vec<(Uuid, i64)>> {
     if changes.is_empty() {
         return Err(Error::Input);
     }
@@ -121,11 +129,12 @@ pub fn check_reporting(
 
     // 只有回到当前路径才成环。多条路径共享的上级完成一次即可。
     let mut visiting = HashSet::new();
-    let mut versions = BTreeMap::new();
+    let mut done = HashSet::new();
+    let mut versions = Vec::new();
     while let Some(step) = stack.pop() {
         match step {
             Step::Visit(id) => {
-                if versions.contains_key(&id) {
+                if done.contains(&id) {
                     continue;
                 }
                 if !visiting.insert(id) {
@@ -137,7 +146,8 @@ pub fn check_reporting(
             }
             Step::Finish(id, version) => {
                 visiting.remove(&id);
-                versions.insert(id, version);
+                done.insert(id);
+                versions.push((id, version));
             }
         }
     }

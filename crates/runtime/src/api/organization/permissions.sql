@@ -1,4 +1,4 @@
--- 新安装也须检查默认授权。两个表仅所有者有表级权限，执行角色只获指定列的 SELECT。
+-- 新安装也须检查默认授权。三个表仅所有者有表级权限，执行角色只获指定列的 SELECT。
 WITH ns AS (
     SELECT n.oid,n.nspowner,r.oid AS writer
     FROM pg_namespace n, pg_roles r
@@ -7,11 +7,13 @@ WITH ns AS (
       AND NOT has_schema_privilege(r.oid,n.oid,'CREATE')
 ), tables AS (
     SELECT c.*,n.nspowner,n.writer FROM pg_class c JOIN ns n ON c.relnamespace=n.oid
-    WHERE c.relname IN ('__nowui_appointment','__nowui_reporting')
+    WHERE c.relname IN ('__nowui_appointment','__nowui_reporting','__nowui_reporting_audit')
 )
 SELECT jsonb_build_array(p.oid,p.xmin::text,pg_get_functiondef(p.oid),p.proacl)
 FROM pg_proc p JOIN ns n ON n.oid=p.pronamespace
-WHERE p.proname='__nowui_appoint' AND p.proowner=n.nspowner AND p.prosecdef AND p.prosrc=$2
+JOIN unnest(ARRAY['__nowui_appoint','__nowui_lock_appointments','__nowui_change_reporting'], $2::text[])
+    AS expected(name,body) ON p.proname::text=expected.name AND p.prosrc=expected.body
+WHERE p.proowner=n.nspowner AND p.prosecdef
   AND (SELECT count(*) FROM pg_proc q
        WHERE q.pronamespace=n.oid AND q.proname=p.proname)=1
   AND p.proacl IS NOT NULL AND has_function_privilege(n.writer,p.oid,'EXECUTE')
@@ -24,4 +26,5 @@ WHERE p.proname='__nowui_appoint' AND p.proowner=n.nspowner AND p.prosecdef AND 
           LATERAL aclexplode(c.attacl) a
       WHERE c.attnum>0 AND a.grantee<>t.nspowner
         AND (a.grantee<>t.writer OR a.privilege_type<>'SELECT' OR a.is_grantable
-             OR c.attname LIKE 'audit%'))
+             OR t.relname='__nowui_reporting_audit' OR c.attname LIKE 'audit%'))
+ORDER BY p.proname

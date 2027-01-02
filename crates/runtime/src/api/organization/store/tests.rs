@@ -4,7 +4,7 @@ use crate::{
     security::authentication::Scope,
 };
 
-fn item(id: u128) -> Appointment {
+pub(super) fn item(id: u128) -> Appointment {
     Appointment {
         id: Uuid::from_u128(id),
         person: Uuid::from_u128(1000),
@@ -13,7 +13,7 @@ fn item(id: u128) -> Appointment {
     }
 }
 
-fn approval() -> Approval {
+pub(super) fn approval() -> Approval {
     let id = Uuid::from_u128;
     Approval {
         installation: Installation {
@@ -66,31 +66,33 @@ fn validates_distinct_permanent_ids_before_borrowing() {
 fn approval_binds_installation_action_order_and_each_affiliation() {
     let a = approval();
     let items = [item(11), item(12)];
-    let check = |installation: &Installation, action, items: &[Appointment]| {
-        a.check(installation, action, items, None)
-    };
-    check(&a.installation, Action::Appoint, &items).unwrap();
+    a.check(&a.installation, Request::Appoint(&items), None)
+        .unwrap();
     assert_eq!(
-        check(&a.installation, Action::Inspect, &items),
+        a.check(&a.installation, Request::Inspect(&items), None),
         Err(Error::Forbidden)
     );
     let mut reader = approval();
     reader.action = Action::Inspect;
     reader
-        .check(&a.installation, Action::Inspect, &items, None)
+        .check(&a.installation, Request::Inspect(&items), None)
         .unwrap();
     assert_eq!(
-        reader.check(&a.installation, Action::Appoint, &items, None),
+        reader.check(&a.installation, Request::Appoint(&items), None),
         Err(Error::Forbidden)
     );
     let mut other = a.installation.clone();
     other.epoch = Uuid::new_v4();
     assert_eq!(
-        check(&other, Action::Appoint, &items),
+        a.check(&other, Request::Appoint(&items), None),
         Err(Error::Forbidden)
     );
     assert_eq!(
-        check(&a.installation, Action::Appoint, &[items[1], items[0]]),
+        a.check(
+            &a.installation,
+            Request::Appoint(&[items[1], items[0]]),
+            None
+        ),
         Err(Error::Forbidden)
     );
     let changed = Uuid::new_v4();
@@ -110,7 +112,11 @@ fn approval_binds_installation_action_order_and_each_affiliation() {
         item(15),
     ] {
         assert_eq!(
-            check(&a.installation, Action::Appoint, &[items[0], replaced]),
+            a.check(
+                &a.installation,
+                Request::Appoint(&[items[0], replaced]),
+                None
+            ),
             Err(Error::Forbidden)
         );
     }
@@ -122,8 +128,7 @@ fn a_late_denial_withholds_the_trace_but_keeps_the_confirmation() {
     let check = |a: &Approval| {
         a.check(
             &old.installation,
-            Action::Appoint,
-            &[item(11), item(12)],
+            Request::Appoint(&[item(11), item(12)]),
             Some(&old),
         )
     };

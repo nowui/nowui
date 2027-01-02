@@ -1,5 +1,8 @@
 //! 仅受信宿主可调用。单一安装对应一张关系图，各应用必须共享同一份实际原件。
-use super::{CommitPermit, Reporting};
+mod reporting;
+pub use reporting::ReportingApproval;
+
+use super::{CommitPermit, Reporting, ReportingChange};
 use crate::api::{
     Database, Error, Result,
     access::MAX_KEYS,
@@ -35,10 +38,31 @@ pub struct State {
     pub reporting: Reporting,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Action {
     Appoint,
     Inspect,
+    /// 与 Approval.items 同序，每份任职须由该项路径同时批准原集合和目标集合。
+    ChangeReporting(Vec<ReportingApproval>),
+}
+
+#[derive(Clone, Copy)]
+enum Request<'a> {
+    Appoint(&'a [Appointment]),
+    Inspect(&'a [Appointment]),
+    ChangeReporting(&'a [ReportingChange]),
+}
+
+impl Request<'_> {
+    fn bytes(self) -> Result<usize> {
+        match self {
+            Self::Appoint(items) | Self::Inspect(items) => {
+                check_items(items)?;
+                Ok(size_of_val(items))
+            }
+            Self::ChangeReporting(changes) => reporting::bytes(changes),
+        }
+    }
 }
 
 /// 两种结果均已收到数据库提交确认，不可重发。拒交时不返回审计关联。
@@ -76,7 +100,7 @@ pub trait Authority: Send + Sync {
         Self: 'a;
     /// 从原证明定位当前批准，不能根据待执行请求补造批准。
     fn current(&self, proof: &Self::Proof) -> Option<Approval>;
-    /// 只为本次建立取得与撤权互斥的保护。持有期间仍须能同步核权。
+    /// 为本次写入取得与撤权互斥的保护。持有期间仍须能同步核权。
     fn try_commit(&self, proof: &Self::Proof, approval: &Approval) -> Option<Self::Permit<'_>>;
 }
 
@@ -115,8 +139,7 @@ impl Approval {
     fn check(
         &self,
         installation: &Installation,
-        action: Action,
-        items: &[Appointment],
+        request: Request<'_>,
         original: Option<&Self>,
     ) -> Result<()> {
         let context = self.current.context;
@@ -135,22 +158,29 @@ impl Approval {
             || !digest(&root.build_id)
             || self.current.expires_at <= now
             || &self.installation != installation
-            || self.action != action
-            || self.items.len() != items.len()
-            || self
-                .items
-                .iter()
-                .zip(items)
-                .any(|((approved, path), requested)| approved != requested || path.is_nil())
+            || self.items.len() > MAX_ITEMS
+            || self.items.iter().any(|(_, path)| path.is_nil())
             || original.is_some_and(|old| {
                 old.current.expires_at <= now
                     || old.current.context != context
                     || old.items != self.items
+                    || old.action != self.action
             })
         {
             return Err(Error::Forbidden);
         }
-        Ok(())
+        match (&self.action, request) {
+            (Action::Appoint, Request::Appoint(items))
+            | (Action::Inspect, Request::Inspect(items))
+                if self.items.iter().map(|(item, _)| item).eq(items) =>
+            {
+                Ok(())
+            }
+            (Action::ChangeReporting(approved), Request::ChangeReporting(items)) => {
+                reporting::check_approval(&self.items, approved, items)
+            }
+            _ => Err(Error::Forbidden),
+        }
     }
 }
 
@@ -175,12 +205,14 @@ impl<A: Authority> Store<A> {
     fn authorize(
         &self,
         proof: &A::Proof,
-        action: Action,
-        items: &[Appointment],
+        request: Request<'_>,
         previous: Option<&Approval>,
     ) -> Result<Approval> {
-        let next = self.authority.current(proof).ok_or(Error::Forbidden)?;
-        next.check(&self.installation, action, items, previous)?;
+        let mut next = self.authority.current(proof).ok_or(Error::Forbidden)?;
+        if let Action::ChangeReporting(rows) = &mut next.action {
+            reporting::prepare(rows)?;
+        }
+        next.check(&self.installation, request, previous)?;
         if self.target.changed() {
             return Err(Error::Protection);
         }
@@ -195,7 +227,7 @@ impl<A: Authority> Store<A> {
     ) -> Result<AppointmentOutcome> {
         let trace = Uuid::new_v4();
         let (_, original) = self
-            .run(proof, items, Action::Appoint, async |tx, approval| {
+            .run(proof, Request::Appoint(items), async |tx, approval| {
                 let context = approval.current.context;
                 let Principal::Login {
                     subject,
@@ -246,7 +278,7 @@ impl<A: Authority> Store<A> {
             })
             .await?;
         // 只在收到 COMMIT 确认后才到这里，末次拒交不能抹去已知事实。
-        let delivery = self.authorize(proof, Action::Appoint, items, Some(&original));
+        let delivery = self.authorize(proof, Request::Appoint(items), Some(&original));
         Ok(AppointmentOutcome::confirmed(trace, delivery.map(|_| ())))
     }
 
@@ -257,7 +289,7 @@ impl<A: Authority> Store<A> {
         items: &[Appointment],
     ) -> Result<Vec<Option<State>>> {
         let (result, original) = self
-            .run(proof, items, Action::Inspect, async |tx, approval| {
+            .run(proof, Request::Inspect(items), async |tx, approval| {
                 let Principal::Login { appointment, .. } = approval.current.context.principal
                 else {
                     return Err(Error::Forbidden);
@@ -307,20 +339,19 @@ impl<A: Authority> Store<A> {
                 Ok(result)
             })
             .await?;
-        self.authorize(proof, Action::Inspect, items, Some(&original))?;
+        self.authorize(proof, Request::Inspect(items), Some(&original))?;
         Ok(result)
     }
 
     async fn run<T>(
         &self,
         proof: &A::Proof,
-        items: &[Appointment],
-        action: Action,
+        request: Request<'_>,
         work: impl AsyncFnOnce(&Transaction<'_>, &Approval) -> Result<T>,
     ) -> Result<(T, Approval)> {
         Deadline::run(async |deadline| {
-            check_items(items)?;
-            let read = action == Action::Inspect;
+            let bytes = request.bytes()?;
+            let read = matches!(request, Request::Inspect(_));
             let capacity = capacity::process();
             let _permit = capacity::admit(
                 if read {
@@ -328,9 +359,9 @@ impl<A: Authority> Store<A> {
                 } else {
                     &capacity.online
                 },
-                size_of_val(items),
+                bytes,
             )?;
-            let authorize = |previous| self.authorize(proof, action, items, previous);
+            let authorize = |previous| self.authorize(proof, request, previous);
             let original = authorize(None)?;
             let mut conn = Lease::acquire(&self.pool).await?;
             let tx = conn
