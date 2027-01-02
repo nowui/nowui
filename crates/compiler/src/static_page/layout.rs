@@ -42,6 +42,19 @@ struct Writer<'a> {
     index: usize,
 }
 
+pub(super) fn caption<'a>(
+    text: &'a Text,
+    view: &mut File,
+    data: Option<&mut File>,
+) -> Result<(), Error<'a>> {
+    Writer {
+        view,
+        data,
+        index: 0,
+    }
+    .text(text)
+}
+
 pub(super) fn emit<'a>(
     content: &'a Content,
     view: &mut File,

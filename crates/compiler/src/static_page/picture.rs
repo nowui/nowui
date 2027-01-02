@@ -2,9 +2,9 @@
 use super::{
     Error, File, Target,
     image::{BrowserMask, Originals},
-    quoted,
+    layout, quoted,
 };
-use nowui_ir::client::{ImageUse, StaticIcon, StaticImage};
+use nowui_ir::client::{ImageUse, StaticIcon, StaticImage, StaticStack};
 
 struct Assets<'a, 'b> {
     primary: String,
@@ -41,8 +41,18 @@ fn assets<'a, 'b>(
     Ok(Assets { primary, backup })
 }
 
+fn begin_stack(stack: &StaticStack, view: &mut File, target: Target) {
+    view.contents.push_str(match target {
+        Target::Browser => r#"<div className=""#,
+        Target::WeChat => r#"<view class=""#,
+    });
+    view.mark("stack", &stack.tag_span, "stack");
+    view.contents.push_str(r#"">"#);
+}
+
 pub(super) fn browser<'a>(
     image: &'a StaticImage,
+    stack: Option<&'a StaticStack>,
     originals: &Originals<'_>,
     files: &mut Vec<File>,
 ) -> Result<(), Error<'a>> {
@@ -65,7 +75,19 @@ pub(super) fn browser<'a>(
         }
     };
 
-    let mut js = if backup.is_some() {
+    let mut page = File::new("app/page.jsx", "");
+    if backup.is_some() {
+        page.contents
+            .push_str("import Picture from \"./Picture\"\n");
+    }
+    page.contents.push_str(
+        r#"export default function Home() {
+  return <main className="root">"#,
+    );
+    if let Some(s) = stack {
+        begin_stack(s, &mut page, Target::Browser);
+    }
+    let mut picture = backup.as_ref().map(|_| {
         File::new(
             "app/Picture.jsx",
             r#""use client"
@@ -83,12 +105,13 @@ export default function Picture() {
   }
   return <"#,
         )
+    });
+    let js = if let Some(component) = &mut picture {
+        page.contents.push_str("<Picture />");
+        component
     } else {
-        File::new(
-            "app/page.jsx",
-            r#"export default function Home() {
-  return <main className="root"><"#,
-        )
+        page.contents.push('<');
+        &mut page
     };
     js.mark("image", &image.tag_span, "img");
     js.contents
@@ -116,13 +139,6 @@ export default function Picture() {
         if path != primary {
             files.push(File::new(format!("public{path}"), svg));
         }
-        files.push(File::new(
-            "app/page.jsx",
-            r#"import Picture from "./Picture"
-export default function Home() {
-  return <main className="root"><Picture /></main>
-}"#,
-        ));
         js.contents.push_str(
             r#"
     key={failed ? "fallback" : "primary"} ref={failed ? null : primary}
@@ -136,24 +152,31 @@ export default function Home() {
     }
     js.mark("source", &image.source.span, &quoted(&primary));
     js.contents.push_str("} />");
-    if originals.fallback().is_none() {
-        js.contents.push_str("</main>");
+    if let Some(mut component) = picture {
+        component.contents.push_str("\n}");
+        files.push(component);
     }
-    js.contents.push_str("\n}");
-    files.push(js);
+    if let Some(s) = stack {
+        layout::caption(&s.text, &mut page, None)?;
+        page.contents.push_str("</div>");
+    }
+    page.contents.push_str("</main>\n}");
+    files.push(page);
     Ok(())
 }
 
 pub(super) fn wechat<'a>(
     image: &'a StaticImage,
+    stack: Option<&'a StaticStack>,
     originals: &Originals<'_>,
     files: &mut Vec<File>,
 ) -> Result<(), Error<'a>> {
     let Assets { primary, backup } = assets(image, originals, Target::WeChat)?;
-    let mut wxml = File::new(
-        "pages/home/index.wxml",
-        r#"<view class="root"><view class="frame" "#,
-    );
+    let mut wxml = File::new("pages/home/index.wxml", r#"<view class="root">"#);
+    if let Some(s) = stack {
+        begin_stack(s, &mut wxml, Target::WeChat);
+    }
+    wxml.contents.push_str(r#"<view class="frame" "#);
     let mut js = File::new(
         "pages/home/index.js",
         if backup.is_some() {
@@ -217,11 +240,19 @@ pub(super) fn wechat<'a>(
         wxml.contents.push_str(ATTR);
         wxml.mark("fallback", &site.span, &path);
         wxml.contents.push_str("\"/>");
-        js.contents.push_str(" }\n})");
-    } else {
-        js.contents.push_str(" } })");
     }
-    wxml.contents.push_str("</view></view>");
+    // 正文与装饰图框同级，避免被 aria-hidden 隐藏或随主备图一起替换。
+    wxml.contents.push_str("</view>");
+    if let Some(s) = stack {
+        layout::caption(&s.text, &mut wxml, Some(&mut js))?;
+        wxml.contents.push_str("</view>");
+    }
+    wxml.contents.push_str("</view>");
+    js.contents.push_str(if originals.fallback().is_some() {
+        " }\n})"
+    } else {
+        " } })"
+    });
     files.extend([
         File::new("app.json", r#"{"pages":["pages/home/index"]}"#),
         File::new("pages/home/index.json", "{}"),

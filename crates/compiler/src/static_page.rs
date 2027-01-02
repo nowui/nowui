@@ -223,12 +223,6 @@ fn render<'a>(
             });
         }
     }
-    if let Some(stack) = &content.stack {
-        return Err(Error {
-            span: &stack.tag_span,
-            reason: "当前目标尚不支持 Stack 图文叠放",
-        });
-    }
     if let Some(icon) = &content.icon
         && !matches!(binding, Some(Binding::Icon(..)))
     {
@@ -237,9 +231,16 @@ fn render<'a>(
             reason: "独立图标尚未核实目标展示条件",
         });
     }
-    if let Some(image) = &content.image
+    let picture = image::picture(content);
+    if let Some(image) = picture
         && !matches!(binding, Some(Binding::Image(_)))
     {
+        if let Some(stack) = &content.stack {
+            return Err(Error {
+                span: &stack.tag_span,
+                reason: "Stack 需要本次构建与目标的图片批准及原件",
+            });
+        }
         return Err(Error {
             span: &image.tag_span,
             reason: "当前目标尚不支持静态图片",
@@ -328,6 +329,18 @@ fn render<'a>(
     if let Some(tree) = content.layout.as_deref() {
         layout::style(tree, target, &mut css);
     }
+    if content.stack.is_some() {
+        // 同一网格单元内按文档顺序绘制，正文按父宽折行，两项都参与外框计算。
+        css.push_str(concat!(
+            ".stack{display:grid;width:fit-content;max-width:100%;grid-template-columns:minmax(0,1fr);",
+            "align-items:start;justify-items:start;background-color:inherit}",
+            ".stack>.leaf{grid-area:1/1;min-width:0;max-width:100%;background-color:inherit}"
+        ));
+        css.push_str(match target {
+            Target::Browser => "body{margin:0}.stack>img{grid-area:1/1;pointer-events:none}",
+            Target::WeChat => ".stack>.frame{grid-area:1/1;pointer-events:none}",
+        });
+    }
     if form.is_some() {
         css.push_str(
             "form>label{display:grid;gap:.25em}form+.leaf{display:block;margin-block-start:.5em}",
@@ -374,8 +387,8 @@ export default function Root({children}){return <html><body>{children}</body></h
                 number::browser(route, field, decimal, parse, &mut files);
                 return Ok(Project::new(plan, files));
             }
-            if let (Some(image), Some(Binding::Image(originals))) = (&content.image, &binding) {
-                picture::browser(image, originals, &mut files)?;
+            if let (Some(image), Some(Binding::Image(originals))) = (picture, &binding) {
+                picture::browser(image, content.stack.as_deref(), originals, &mut files)?;
                 return Ok(Project::new(plan, files));
             }
             if let Some(Binding::Show(build, view)) = binding {
@@ -418,8 +431,8 @@ export default function Root({children}){return <html><body>{children}</body></h
                 css.push_str(".root>.leaf{display:block}");
             }
             files.push(File::new("app.wxss", css));
-            if let (Some(image), Some(Binding::Image(originals))) = (&content.image, &binding) {
-                picture::wechat(image, originals, &mut files)?;
+            if let (Some(image), Some(Binding::Image(originals))) = (picture, &binding) {
+                picture::wechat(image, content.stack.as_deref(), originals, &mut files)?;
                 return Ok(Project::new(plan, files));
             }
             if let (Some(list), Some(Binding::Rows { build, budget })) = (&content.list, &binding) {
