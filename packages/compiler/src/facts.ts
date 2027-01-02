@@ -273,6 +273,8 @@ export interface PageSite {
 }
 
 export interface NavigationSite {
+  // 先列被调函数的本地别名引用，再按实参及展开的顺序列出转交对象的引用。
+  readonly references?: readonly SourceSpan[]
   readonly awaitSpan?: SourceSpan
   readonly span: SourceSpan
   readonly routeSpan: SourceSpan
@@ -330,6 +332,7 @@ export interface ClientFacts {
   readonly pages: readonly PageSite[]
   readonly navigations?: readonly NavigationSite[]
   readonly finishes?: readonly {
+    readonly references?: readonly SourceSpan[]
     readonly span: SourceSpan
     readonly source: SourceSpan
     readonly fields: NavigationSite["params"]

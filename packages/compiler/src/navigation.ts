@@ -2,7 +2,7 @@ import * as ts from "typescript/ast"
 import { TypeFlags, SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { check, location, paths } from "./api/source.js"
 import { call } from "./api/syntax.js"
-import type { ClientFacts, NavigationSite, PageSite } from "./facts.js"
+import type { ClientFacts, NavigationSite, PageSite, SourceSpan } from "./facts.js"
 
 type References = Map<Binding, ts.Node[]>
 
@@ -18,7 +18,7 @@ function constBinding(node: ts.Node) {
 
 // 结构类型可以隐去多余字段。沿实际对象逐个核对，不能只看实参的目标类型。
 async function argumentsOf(project: Project, expression: ts.Expression, keys: readonly string[],
-  uses: Set<ts.Node>, objects: Set<Binding>, result = false) {
+  uses: Set<ts.Node>, objects: Set<Binding>, refs: SourceSpan[], result = false) {
   const kind = result ? "导航结果" : "导航参数"
   const params = new Map<string, NavigationSite["params"][number]>()
   const visited = new Set<ts.Node>()
@@ -31,6 +31,7 @@ async function argumentsOf(project: Project, expression: ts.Expression, keys: re
       const decl = await target?.valueDeclaration?.resolve()
       check(target && decl && ts.isVariableDeclaration(decl) && constBinding(decl) && decl.initializer &&
         paths.has(decl.getSourceFile()) && !visited.has(decl), node, `无法定位原${kind}对象`)
+      refs.push(location(node))
       uses.add(node)
       objects.add(target)
       visited.add(decl)
@@ -66,6 +67,7 @@ export async function checkNavigations(project: Project, navigation: Map<ts.Node
   const finishes: NonNullable<ClientFacts["finishes"]>[number][] = []
   const calls = new Set<ts.Node>()
   const waits = new Map<ts.CallExpression, ts.AwaitExpression>()
+  const aliases = new Map<ts.Node, ts.Node>()
   const uses = new Set<ts.Node>()
   const objects = new Set<Binding>()
   for (const [node, method] of navigation) {
@@ -74,7 +76,10 @@ export async function checkNavigations(project: Project, navigation: Map<ts.Node
     if (ts.isVariableDeclaration(parent) && constBinding(parent) && parent.initializer === use) {
       const alias = await project.checker.getSymbolAtLocation(parent.name)
       check(alias, parent, "无法确认导航函数别名")
-      for (const ref of references.get(alias) ?? []) navigation.set(ref, method)
+      for (const ref of references.get(alias) ?? []) {
+        aliases.set(ref, node)
+        navigation.set(ref, method)
+      }
       continue
     }
     check(ts.isCallExpression(parent) && parent.expression === use, use, "请直接调用本端导航函数")
@@ -89,11 +94,15 @@ export async function checkNavigations(project: Project, navigation: Map<ts.Node
       if (ts.isFunctionLike(cursor)) deferred = true
     }
     calls.add(parent)
+    // 只在具体调用处展开这一条链。SDK 直接导入没有工作区声明，不为其伪造引用。
+    const refs: SourceSpan[] = []
+    for (let ref = node; aliases.has(ref); ref = aliases.get(ref)!) refs.push(location(ref))
     if (method === "finishRoute") {
       const result = owner?.route?.result
       check(owner && result, parent, "finishRoute 须在声明了结果的本页动作中调用")
-      const fields = await argumentsOf(project, call(parent, 1).arguments[0]!, result.map(f => f.name), uses, objects, true)
-      finishes.push({ span: location(parent), source: owner.declaration, fields })
+      const fields = await argumentsOf(project, call(parent, 1).arguments[0]!, result.map(f => f.name), uses, objects, refs, true)
+      finishes.push({ span: location(parent), source: owner.declaration, fields,
+        ...(refs.length && { references: refs }) })
       continue
     }
     const [route, args] = call(parent).arguments
@@ -104,7 +113,7 @@ export async function checkNavigations(project: Project, navigation: Map<ts.Node
     check(target && ts.isVariableDeclaration(declaration), route, "导航目标须为本端可寻址页面")
     const keys = target.site.params.map(p => p.name)
     check(parent.arguments.length === (keys.length ? 2 : 1), parent, "请按目标路由提供参数")
-    const params = args ? await argumentsOf(project, args, keys, uses, objects) : []
+    const params = args ? await argumentsOf(project, args, keys, uses, objects, refs) : []
     let awaitSpan
     if (target.site.result) {
       check(owner, parent, "请在可确定来源页面的动作中等待导航结果")
@@ -115,7 +124,7 @@ export async function checkNavigations(project: Project, navigation: Map<ts.Node
       awaitSpan = location(expression.parent)
     }
     navigations.push({ span: location(parent), routeSpan: location(route), target: location(declaration.name),
-      ...(awaitSpan && { awaitSpan }),
+      ...(refs.length && { references: refs }), ...(awaitSpan && { awaitSpan }),
       ...(owner && { source: owner.declaration }), params })
   }
   for (const object of objects) {

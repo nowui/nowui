@@ -1133,7 +1133,9 @@ test("结果导航按页面确认交付字段，没有 API 调用也要检查外
     const Target = page({
       route: { path: "/pick", result: { id: "string" } },
       setup() {
-        function confirm() { finish({ id: "x" }) }
+        const send = finish, forward = send
+        const first = { id: "x" }, selected = first
+        function confirm() { forward({ ...selected }) }
         return { render: () => ({ onClick: confirm }) }
       }
     })
@@ -1164,6 +1166,8 @@ test("结果导航按页面确认交付字段，没有 API 调用也要检查外
   assert.equal(pageSites[1].route.result, undefined)
   assert.deepEqual(finishes[0].source, navigations[0].target)
   assert.equal(cut(finishes[0].fields[0].valueSpan), '"x"')
+  assert.deepEqual(finishes[0].references.map(cut), ["forward", "send", "selected", "first"])
+  assert.equal(navigations[0].references, undefined)
   assert.equal(cut(navigations[0].awaitSpan), "await open(Target.route)")
   const [, home] = owners.keys()
   const [, keep, drop] = home.body.statements
