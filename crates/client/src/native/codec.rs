@@ -154,6 +154,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
             w.count(1)?;
             w.input(input)?;
         }
+        Body::TextForm(form) => {
+            w.count(1)?;
+            w.text_form(form)?;
+        }
         Body::NumberInput(input) => {
             w.count(1)?;
             w.number_input(input)?;
@@ -410,16 +414,20 @@ impl<'a> Reader<'a> {
             }
             state::STATE if n == 1 && next.is_none() && parameter.is_none() => {
                 self.require(&mut required.state, cap.state)?;
+                let mut depth = 4;
                 if self.input.first() == Some(&choice::INITIAL) {
                     let scratch = self.choice_input(host, required, view)?;
                     stats.scratch_bytes = stats.scratch_bytes.max(scratch);
                 } else {
                     let state = self.state(host, required)?;
+                    if let View::TextForm(form) = &state {
+                        depth = 5 + usize::from(form.submitter.is_some());
+                    }
                     if let Some(out) = view {
                         *out = Some(state);
                     }
                 }
-                (None, 4)
+                (None, depth)
             }
             tag @ (ROW | COLUMN | WRAP) if n == 1 && next.is_none() && parameter.is_none() => {
                 let depth = self.layout(tag, host, required, view)?;

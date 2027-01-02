@@ -1,5 +1,6 @@
 //! 按钮与文本输入用字符串初值。独立数值输入的 null 和开关的布尔值不占字符串表。
 use super::*;
+mod form;
 
 pub(super) const STATE: u8 = 14;
 const INITIAL: u8 = 15;
@@ -142,6 +143,11 @@ impl<'a> Reader<'a> {
             }));
         }
         let initial = self.literal(INITIAL, &mut remaining)?;
+        if self.input.first() == Some(&form::FORM) {
+            return self
+                .text_form(host, required, state, initial, &mut remaining)
+                .map(View::TextForm);
+        }
         if self.input.first() == Some(&INPUT) {
             if !initial.value.is_empty() {
                 return Err(self.fail(E::Encoding));
