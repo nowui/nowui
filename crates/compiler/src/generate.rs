@@ -254,10 +254,25 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                     });
                 }
                 if let Some(tree) = &content.tree {
-                    return Failure::from(static_page::Error {
-                        span: &tree.tag_span,
-                        reason: "原生目标尚不支持固定树",
-                    });
+                    use nowui_client::native::Reason;
+                    // 引用 3 是树本身，后续每个前序项只占一个引用。
+                    let node = error
+                        .reference
+                        .and_then(|r| r.checked_sub(4))
+                        .and_then(|i| tree.nodes.get(i as usize));
+                    let (span, reason) = match (&error.reason, node) {
+                        (Reason::Budget, Some(node)) => {
+                            (&node.key_span, "原生树在 Page 和 Tree 下最多支持 14 层节点")
+                        }
+                        (Reason::Encoding, Some(node)) if node.text.contains('\0') => {
+                            (&node.text_span, "原生树的节点正文不能含空字符")
+                        }
+                        (Reason::Encoding, None) if tree.label.contains('\0') => {
+                            (&tree.label_span, "原生树名称不能含空字符")
+                        }
+                        _ => return block_error(error),
+                    };
+                    return Failure::from(static_page::Error { span, reason });
                 }
                 // 按编码顺序找首个无法显示的原值。只有显式入列的行键才参与正文检查。
                 if let Some(table) = &content.table
