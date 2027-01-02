@@ -869,11 +869,12 @@ pub(super) fn definition(field: &Field) -> Result<String> {
         FieldKind::Version => format!("bigint DEFAULT 1 CHECK ({name} > 0)"),
         FieldKind::Boolean => "boolean".to_owned(),
     };
-    let default = match (field.kind, field.default) {
+    let default = match (field.kind, &field.default) {
         (FieldKind::CreatedAt | FieldKind::UpdatedAt, _) => format!(" DEFAULT {TRANSACTION_TIME}"),
         (_, Some(FieldDefault::Integer(n))) => format!(" DEFAULT {n}"),
         (_, Some(FieldDefault::Boolean(b))) => format!(" DEFAULT {b}"),
         (_, Some(FieldDefault::Null)) => " DEFAULT NULL".into(),
+        (_, Some(FieldDefault::Text(_))) => return Err(Error::Plan),
         (_, None) => String::new(),
     };
     let required = if field.nullable { "" } else { " NOT NULL" };

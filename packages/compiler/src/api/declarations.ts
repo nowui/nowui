@@ -27,9 +27,18 @@ function allowsNull(settings: Properties) {
   return nullable
 }
 
-function nullableDefault(settings: Properties, node: ts.Node) {
+function nullableDefault(settings: Properties, node: ts.Node, textLimit?: number) {
   const nullable = allowsNull(settings)
   const initial = option(settings, "default")
+  if (textLimit !== undefined && typeof initial === "string") {
+    const site = settings.get("default")!.value
+    check(initial.isWellFormed() && !initial.includes("\0"), site, "文本创建默认值不能含孤立代理码元或 U+0000")
+    if (initial.length > textLimit) {
+      let length = 0
+      for (const _ of initial) if (++length > textLimit) fail(site, "文本创建默认值超出字段长度上限")
+    }
+    return { nullable, default: { text: initial } }
+  }
   check(initial === undefined || initial === null && nullable, node, "当前仅支持可空字段的 null 创建默认值")
   return { nullable, default: initial === null ? "null" : undefined }
 }
@@ -130,7 +139,7 @@ function modelField(reader: Reader, members: Properties, name: string, node: ts.
       }
       const sensitive = marker && { span: location(marker.node) }
       const maxLength = positive(option(settings, "maxLength"), value)
-      return { ...field, kind: "text", maxLength, sensitive, ...nullableDefault(settings, value) }
+      return { ...field, kind: "text", maxLength, sensitive, ...nullableDefault(settings, value, maxLength) }
     }
     case "Field.integer":
     case "Field.boolean": {
