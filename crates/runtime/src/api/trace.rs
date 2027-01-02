@@ -37,7 +37,7 @@ pub struct Trace {
     /// 同版互斥命令的分支下标。未知或缺失的判别值不能推断为 else。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_index: Option<usize>,
-    /// 仅在已定位分支内的原项输入错误时记录，不能由未命中或权限拒绝反推。
+    /// 直接更新或已选分支在执行前发现的原项输入错误。不能由未命中或权限拒绝反推。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invalid_input_index: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,7 +324,16 @@ impl Trace {
     }
 
     pub(super) fn item_error(&mut self, index: usize, error: &Error) {
-        if self.branch_index.is_some() && *error == Error::Input {
+        if *error == Error::Input
+            && self.input_count.is_some_and(|count| index < count)
+            && self.outcome == Outcome::Rejected
+            && self.group_count.is_none()
+            && self.statements.is_empty()
+            && self.sql_count == 0
+            && self.driver_call_count == 0
+            && self.protection_check_count == 0
+            && self.connection.is_empty()
+        {
             self.invalid_input_index = Some(index);
         }
     }
@@ -382,21 +391,39 @@ mod tests {
     }
 
     #[test]
-    fn only_invalid_items_in_a_known_branch_get_an_index() {
-        let mut trace = Trace::start("build", "operation");
-        trace.item_error(0, &Error::Input);
-        let unknown = serde_json::to_value(&trace).unwrap();
-        assert!(unknown.get("branchIndex").is_none());
-        assert!(unknown.get("invalidInputIndex").is_none());
+    fn update_input_errors_keep_the_original_index_with_or_without_a_branch() {
+        for branch in [None, Some(0)] {
+            let mut trace = Trace::start("build", "operation");
+            trace.input_count = Some(100);
+            trace.branch_index = branch;
+            trace.item_error(99, &Error::Input);
+            let rejected = serde_json::to_value(trace).unwrap();
+            assert_eq!(rejected["invalidInputIndex"], 99);
+            assert_eq!(
+                rejected.get("branchIndex"),
+                branch.map(serde_json::Value::from).as_ref()
+            );
+        }
+    }
 
-        trace.branch_index = Some(0);
-        trace.item_error(0, &Error::Forbidden);
-        trace.item_error(1, &Error::Conflict);
-        assert!(trace.invalid_input_index.is_none());
+    #[test]
+    fn unlocated_denied_conflicting_or_executed_items_have_no_rejection_index() {
+        let mut trace = Trace::start("build", "operation");
+        trace.input_count = None;
+        trace.item_error(0, &Error::Input);
+        trace.input_count = Some(1);
         trace.item_error(1, &Error::Input);
-        let rejected = serde_json::to_value(&trace).unwrap();
-        assert_eq!(rejected["branchIndex"], 0);
-        assert_eq!(rejected["invalidInputIndex"], 1);
+        trace.item_error(0, &Error::Forbidden);
+        trace.item_error(0, &Error::Conflict);
+        trace.record(Statement::read(
+            "updateLock",
+            vec![],
+            vec![0],
+            &Bindings::default(),
+        ));
+        trace.item_error(0, &Error::Input);
+        let record = serde_json::to_value(trace).unwrap();
+        assert!(record.get("invalidInputIndex").is_none());
     }
 
     #[test]
