@@ -217,6 +217,14 @@ fn render<'a>(
     }
     let form = state.and_then(|s| s.form.as_deref().map(|f| (s, f)));
     if let Some((_, form)) = form
+        && let Some(submitter) = &form.submitter
+    {
+        return Err(Error {
+            span: &submitter.button.tag_span,
+            reason: "当前目标尚不支持显式表单提交按钮",
+        });
+    }
+    if let Some((_, form)) = form
         && target != Target::Browser
     {
         return Err(Error {

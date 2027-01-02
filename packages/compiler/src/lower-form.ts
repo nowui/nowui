@@ -5,11 +5,11 @@ import { onlyChild, staticLabel } from "./components.js"
 import type { FormSite, SourceSpan } from "./facts.js"
 import { fieldBinding, formInputs } from "./forms.js"
 import { fixedAttributes } from "./lower-list.js"
+import { children } from "./lower-navigation.js"
 
-function at(node: ts.Node, span: SourceSpan) {
+function at(node: ts.Node, span: SourceSpan, message = "表单未绑定本次声明") {
   const actual = location(node)
-  check(actual.file === span.file && actual.start === span.start && actual.end === span.end,
-    node, "表单未绑定本次声明")
+  check(actual.file === span.file && actual.start === span.start && actual.end === span.end, node, message)
 }
 
 // 草稿归 Form 所有。正文只能接收本次 onSubmit 快照的原字段。
@@ -29,10 +29,27 @@ export async function lowerForm(project: Project, form: ts.JsxElement, site: For
   at(field.name, column.nameSpan)
   at(entry, column.valueSpan)
 
-  let item = fn.body
-  while (ts.isParenthesizedExpression(item)) item = item.expression
-  check(!fn.modifiers?.length && ts.isJsxElement(item), item, "草稿子函数须直接返回字段项")
-  at(item, column.binding.itemSpan)
+  let root = fn.body
+  while (ts.isParenthesizedExpression(root)) root = root.expression
+  check(!fn.modifiers?.length && ts.isJsxElement(root), root, "草稿子函数须直接返回字段项或带提交按钮的 Column")
+  let item = root
+  let submitter
+  if (site.submitter) {
+    at(root, site.submitter.columnSpan)
+    const [first, button, other] = children(root)
+    check(first && ts.isJsxElement(first) && button && ts.isJsxElement(button) && !other,
+      other ?? button ?? root, "请在 Column 内依次声明一个字段项和一个提交按钮")
+    at(button, site.submitter.buttonSpan, "请将本表单的提交按钮直接放在字段项之后")
+    fixedAttributes(button, ["type"], "提交按钮目前只支持显式 type 和静态正文")
+    const attr = button.openingElement.attributes.properties[0]!
+    const init = ts.isJsxAttribute(attr) && attr.initializer
+    const type = init && ts.isJsxExpression(init) ? init.expression : init
+    check(type && ts.isStringLiteral(type) && type.text === "submit", type || attr, "请直接使用提交类型字面量")
+    at(type, site.submitter.typeSpan)
+    submitter = { column: root, button, typeSpan: site.submitter.typeSpan }
+    item = first
+  }
+  at(item, column.binding.itemSpan, "请直接返回字段项，或在 Column 内依次声明字段项和提交按钮")
   fixedAttributes(item, ["field", "label"], "字段项只支持直接字段和标签")
   const { receiver, member } = fieldBinding(item)
   const label = staticLabel(item.openingElement.attributes.properties.find(
@@ -64,7 +81,7 @@ export async function lowerForm(project: Project, form: ts.JsxElement, site: For
       node, "须读取本次表单的原字段")
   }
 
-  return { form, item, editor, fields: {
+  return { form, item, editor, submitter, fields: {
     initialSpan: site.initialSpan, name: column.name, nameSpan: column.nameSpan,
     initial: entry.text, valueSpan: column.valueSpan, submitSpan: site.submitSpan, parameterSpan: location(param.name),
     update: { span: location(call), setterSpan: location(call.expression), argumentSpan: location(arg),
