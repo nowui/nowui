@@ -78,11 +78,14 @@ pub enum Source<'a> {
     FormUpdate(&'a MemberUpdate),
     FormReceiver(&'a MemberUpdate),
     FormArgument(&'a MemberUpdate),
+    WhenTrue(&'a FormBranch),
+    WhenFalse(&'a FormBranch),
     FormColumn(&'a FormColumn),
     FormItem(&'a FormItem),
     Field(&'a FormItem),
     Label(&'a FormItem),
     FormInput(&'a FormInput),
+    FormSwitch(&'a FormInput),
     SubmitButton(&'a SubmitButton),
     SubmitType(&'a SubmitButton),
     SubmitText(&'a SubmitButton),
@@ -158,12 +161,14 @@ impl<'a> Source<'a> {
             Self::FieldName(_) => "fieldName",
             Self::FieldInitial(_) => "fieldInitial",
             Self::FormReceiver(_) => "receiver",
+            Self::WhenTrue(_) => "whenTrue",
+            Self::WhenFalse(_) => "whenFalse",
             Self::FormItem(_) => "item",
             Self::Field(_) => "field",
             Self::Label(_) => "label",
             Self::SubmitType(_) => "submitType",
             Self::NumberInput(_) => "numberInput",
-            Self::SwitchInput(_) => "switchInput",
+            Self::SwitchInput(_) | Self::FormSwitch(_) => "switchInput",
             Self::ChoiceInput(_) => "choiceInput",
             Self::ChoiceOption(_) => "choiceOption",
             Self::SwitchDisabled(_) | Self::ChoiceDisabled(_) => "disabled",
@@ -237,11 +242,12 @@ impl<'a> Source<'a> {
             Self::FormUpdate(u) => &u.setter_span,
             Self::FormReceiver(u) => &u.receiver_span,
             Self::FormArgument(u) => &u.member_span,
+            Self::WhenTrue(b) | Self::WhenFalse(b) => &b.value_span,
             Self::FormColumn(c) => &c.tag_span,
             Self::FormItem(i) => &i.tag_span,
             Self::Field(i) => &i.field_span,
             Self::Label(i) => &i.label_span,
-            Self::FormInput(i) => &i.tag_span,
+            Self::FormInput(i) | Self::FormSwitch(i) => &i.tag_span,
             Self::SubmitButton(b) => &b.tag_span,
             Self::SubmitType(b) => &b.type_span,
             Self::SubmitText(b) => &b.value_span,
@@ -615,18 +621,7 @@ fn lower_state<'a>(
         }));
     }
     if let Some(form) = &state.form {
-        let FormEditor::Input(input, value) = form.editor()? else {
-            return None;
-        };
-        return Some(codec::Body::TextForm(lower_form(
-            reference,
-            initial,
-            form,
-            input,
-            value,
-            &state.text,
-            assign,
-        )));
+        return lower_form(reference, initial, form, &state.text, assign);
     }
     let button = state.button.as_deref()?;
     let update = &button.update;
@@ -652,11 +647,10 @@ fn lower_form<'a>(
     state: u32,
     initial: codec::Text,
     form: &'a StateForm,
-    input: &'a FormInput,
-    draft: &str,
     echo: &'a StateText,
     assign: &mut impl FnMut(Source<'a>) -> u32,
-) -> codec::TextForm {
+) -> Option<codec::Body> {
+    let editor = form.editor()?;
     let item = &form.item;
     let text = |reference, value: &str| codec::Text {
         reference,
@@ -664,40 +658,88 @@ fn lower_form<'a>(
     };
     let form_site = assign(Source::Form(form));
     let name = text(assign(Source::FieldName(form)), &form.name);
-    let value = text(assign(Source::FieldInitial(form)), draft);
+    let field_initial = assign(Source::FieldInitial(form));
     let event = assign(Source::FormEvent(form));
     let parameter = assign(Source::FormParameter(form));
     let update = assign(Source::FormUpdate(&form.update));
     let receiver = assign(Source::FormReceiver(&form.update));
     let argument = assign(Source::FormArgument(&form.update));
+    // 两支是提交表达式的一部分，按原序分别分配引用，不按初始开关值预选。
+    let (control, branches) = match editor {
+        FormEditor::Input(input, _) => (Source::FormInput(input), None),
+        FormEditor::Switch(input, _, b) => (
+            Source::FormSwitch(input),
+            Some((
+                text(assign(Source::WhenTrue(&b.when_true)), &b.when_true.value),
+                text(
+                    assign(Source::WhenFalse(&b.when_false)),
+                    &b.when_false.value,
+                ),
+            )),
+        ),
+    };
     // 显式列先于字段项，提交按钮紧随编辑器。直属项没有这两处来源。
     let submitter = form
         .submitter
         .as_deref()
         .map(|s| (assign(Source::FormColumn(&s.column)), &s.button));
-    codec::TextForm {
-        state,
-        initial,
-        form: form_site,
-        name,
-        value,
-        event,
-        parameter,
-        update,
-        receiver,
-        argument,
-        item: assign(Source::FormItem(item)),
-        field: assign(Source::Field(item)),
-        label: text(assign(Source::Label(item)), &item.label),
-        input: assign(Source::FormInput(input)),
-        submitter: submitter.map(|(column, button)| codec::FormSubmitter {
-            column,
-            button: assign(Source::SubmitButton(button)),
-            kind: assign(Source::SubmitType(button)),
-            text: text(assign(Source::SubmitText(button)), &button.value),
+    let field_item = assign(Source::FormItem(item));
+    let field = assign(Source::Field(item));
+    let label = text(assign(Source::Label(item)), &item.label);
+    let input = assign(control);
+    let submitter = submitter.map(|(column, button)| codec::FormSubmitter {
+        column,
+        button: assign(Source::SubmitButton(button)),
+        kind: assign(Source::SubmitType(button)),
+        text: text(assign(Source::SubmitText(button)), &button.value),
+    });
+    let echo = assign(Source::StateRead(echo));
+    Some(match editor {
+        FormEditor::Input(_, draft) => codec::Body::TextForm(codec::TextForm {
+            state,
+            initial,
+            form: form_site,
+            name,
+            value: text(field_initial, draft),
+            event,
+            parameter,
+            update,
+            receiver,
+            argument,
+            item: field_item,
+            field,
+            label,
+            input,
+            submitter,
+            echo,
         }),
-        echo: assign(Source::StateRead(echo)),
-    }
+        FormEditor::Switch(_, value, _) => {
+            let (when_true, when_false) = branches?;
+            codec::Body::SwitchForm(codec::SwitchForm {
+                state,
+                initial,
+                form: form_site,
+                name,
+                value: codec::Flag {
+                    reference: field_initial,
+                    value,
+                },
+                event,
+                parameter,
+                update,
+                receiver,
+                argument,
+                when_true,
+                when_false,
+                item: field_item,
+                field,
+                label,
+                input,
+                submitter: submitter?,
+                echo,
+            })
+        }
+    })
 }
 
 fn lower_button<'a>(
@@ -830,7 +872,7 @@ impl Bundle<'_> {
                 switch_input: true,
                 choice_input: true,
                 text_form: self.target == Target::MacOs,
-                switch_form: false,
+                switch_form: self.target == Target::MacOs,
                 index_list: true,
             },
             limits: codec::MAX,
