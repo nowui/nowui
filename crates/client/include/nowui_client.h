@@ -194,6 +194,24 @@ uint32_t nowui_input_index(const NowuiProducer *, NowuiTarget target,
     NowuiInputIndex *out, uint32_t index_size);
 
 #if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+/* macOS 单页独立选择器。原窗生产端创建线程同步读取，不入队、不持有指针。
+ * index 清零后填入当前受信 installation、target、非零展示期 display 和挂载 mount。
+ * size 为整个 index 的 sizeof。失败不改写。initial 和 label 分别为规范初值和
+ * 原辅助名称在本次 page 内的 UTF-8 区间，同文仍有独立引用。kind 按下列常量取值，
+ * 日期为 YYYY-MM-DD，钟点为 HH:mm:ss.ffffff。均不含时区。
+ * 采用前宿主重核本次安装、窗口、展示期与挂载。event 仅指向来源，不授予动作。 */
+enum { NOWUI_DATE_ONLY = 1, NOWUI_TIME_ONLY = 2 };
+typedef struct {
+    NowuiInstallation installation;
+    NowuiTarget target;
+    uint64_t display, mount;
+    uint32_t kind, state, input, read, event;
+    NowuiLabel initial, label;
+} NowuiPickerIndex;
+uint32_t nowui_picker_index(const NowuiProducer *, NowuiPickerIndex *index,
+    uint32_t size, const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length);
+
 /* macOS 只读双页索引。原窗生产端创建线程同步调用。size 和 index_size 分别传
  * 安装和输出结构的 sizeof。两块按清单顺序一次核验，失败不写输出，不留指针。
  * button 正文、argument 实参值（可空）指向 entry；parameter 参数名指向 detail，

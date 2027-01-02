@@ -67,6 +67,13 @@ int main(void) {
                              bytes, sizeof(bytes), NULL, 0, &index, sizeof(index) - 1) == NOWUI_SIZE_ERROR);
     assert(nowui_input_index(producer, cfg.target, &frame.installation, sizeof(frame.installation),
                              bytes, sizeof(bytes), NULL, 0, &index, sizeof(index)) == NOWUI_UNVERIFIED);
+#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+    NowuiPickerIndex picker = {.installation = frame.installation, .target = cfg.target, .display = 1};
+    assert(nowui_picker_index(producer, &picker, sizeof(picker), bytes, sizeof(bytes), NULL, 0) == NOWUI_STALE);
+    picker.mount = 1;
+    assert(nowui_picker_index(producer, &picker, sizeof(picker), bytes, sizeof(bytes), NULL, 0) == NOWUI_UNVERIFIED);
+    assert(picker.kind == 0 && picker.initial.reference == 0 && picker.label.reference == 0);
+#endif
     uint64_t id, replaced;
     assert(!nowui_post(producer, &msg, bytes, sizeof(bytes), &id, &replaced));
     assert(id == 1 && replaced == 0);
