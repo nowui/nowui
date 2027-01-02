@@ -1,7 +1,7 @@
 import { formDraft } from "../ui/form.mjs"
 
-// 只接本次表单的单行输入和隐藏默认按钮。提交仅同步回显，不发保存命令。
-export function mountTextForm(node, submitter, signal, name, initial, onSubmit) {
+// 同一个默认提交按钮供回车和显式激活共用。提交仅同步回显，不发保存命令。
+export function mountTextForm(node, submitter, signal, name, initial, onSubmit, explicit = false) {
   const form = node.form, doc = node.ownerDocument, win = doc.defaultView
   if (!form || !win || !(node instanceof win.HTMLInputElement) ||
       !(submitter instanceof win.HTMLButtonElement) || !submitter.disabled ||
@@ -13,7 +13,7 @@ export function mountTextForm(node, submitter, signal, name, initial, onSubmit) 
       node.isConnected && node.ownerDocument === doc && node.form === form &&
       node.type === "text" && !node.readOnly && !node.disabled &&
       submitter.isConnected && submitter.ownerDocument === doc && submitter.form === form &&
-      submitter.type === "submit" && submitter.hidden === true
+      submitter.type === "submit" && submitter.hidden === !explicit
   }
   if (!mounted()) return
 
@@ -73,11 +73,11 @@ export function mountTextForm(node, submitter, signal, name, initial, onSubmit) 
     return
   }
 
-  function sameEdit(snapshot) {
+  function sameEdit(snapshot, activeElement = node) {
     if (composition !== "confirmed" || snapshot?.composition !== "confirmed") return false
     const { text, anchor, focus } = read()
     return snapshot.text === text && snapshot.anchor === anchor && snapshot.focus === focus &&
-      !submitter.disabled && doc.activeElement === node && doc.hasFocus() && editor.current() === snapshot
+      !submitter.disabled && doc.activeElement === activeElement && doc.hasFocus() && editor.current() === snapshot
   }
   function ordinary(event) {
     return event.target === node && event.isTrusted === true && event.key === "Enter" &&
@@ -86,14 +86,18 @@ export function mountTextForm(node, submitter, signal, name, initial, onSubmit) 
       !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
   }
   function eligible(p) {
+    if (p?.activation) {
+      return p === press && p.activation.defaultPrevented && sameEdit(p.snapshot, p.activeElement)
+    }
     return !!p && !afterComposition && ordinary(p.down) && ordinary(p.up) &&
       p.down.code === p.up.code && p.down.location === p.up.location &&
       p.click?.isTrusted === true && p.click.target === submitter && p.click.defaultPrevented &&
       sameEdit(p.snapshot) && p === press
   }
   function keydown(down) {
+    if (pending) return
     cancel()
-    if (pending || afterComposition || !ordinary(down)) return
+    if (afterComposition || !ordinary(down)) return
     const snapshot = editor.current()
     if (sameEdit(snapshot)) press = { down, snapshot }
   }
@@ -101,13 +105,23 @@ export function mountTextForm(node, submitter, signal, name, initial, onSubmit) 
     const cancelled = event.defaultPrevented
     event.preventDefault()
     if (pending) return
+    // 明确激活发生在原按钮上。不能把点击留给稍后的 requestSubmit 当凭据。
+    if (explicit && !cancelled && event.defaultPrevented && event.isTrusted === true &&
+        event.target === submitter && event.button === 0 &&
+        (event.detail > 0 || doc.activeElement === submitter)) {
+      const snapshot = editor.current(), activeElement = doc.activeElement
+      if (!sameEdit(snapshot, activeElement)) return cancel()
+      press = { activation: event, snapshot, activeElement }
+      submit(press)
+      return
+    }
     const p = press
     if (!p || p.click || cancelled || !event.defaultPrevented || !ordinary(p.down) ||
         event.target !== submitter || event.isTrusted !== true || event.detail !== 0 ||
         event.button !== 0 || !sameEdit(p.snapshot)) return cancel()
     p.click = event
   }
-  async function keyup(up) {
+  function keyup(up) {
     // 选词键可能晚于 compositionend。空格或新字符的释放也能划清边界，尾随 input 不能。
     if (up.target === node && up.isTrusted === true &&
         (up.key === "Enter" || (up.key?.length === 1 && up.isComposing === false && up.keyCode !== 229))) {
@@ -116,9 +130,13 @@ export function mountTextForm(node, submitter, signal, name, initial, onSubmit) 
     if (pending || !press) return
     press.up = up
     if (!eligible(press)) return cancel()
-    pending = press
+    submit(press)
+  }
+  async function submit(action) {
+    pending = action
     try {
-      await editor.enter(pending.snapshot, false)
+      if (action.activation) await draft.submit()
+      else await editor.enter(action.snapshot, false)
     } catch (error) {
       win.reportError(error)
     } finally {
@@ -131,7 +149,7 @@ export function mountTextForm(node, submitter, signal, name, initial, onSubmit) 
   const listen = (target, type, fn) => target.addEventListener(type, fn, { signal, capture: true })
   listen(form, "submit", event => event.preventDefault())
   listen(form, "invalid", cancel)
-  listen(submitter, "click", click)
+  submitter.addEventListener("click", click, { signal })
   for (const type of ["input", "selectionchange", "compositionstart", "compositionend"]) listen(node, type, capture)
   listen(node, "keydown", keydown)
   listen(node, "keyup", keyup)

@@ -20,7 +20,7 @@ class Target {
 }
 class Input extends Target {}
 class Button extends Target {}
-function setup(t, initial = "原文") {
+function setup(t, initial = "原文", explicit = false) {
   const owner = new AbortController(), calls = []
   t.after(() => owner.abort())
   const win = Object.assign(new Target(), { HTMLInputElement: Input, HTMLButtonElement: Button })
@@ -28,10 +28,10 @@ function setup(t, initial = "原文") {
   const form = Object.assign(new Target(), { ownerDocument: doc })
   const node = Object.assign(new Input(), { ownerDocument: doc, form, type: "text",
     value: initial, selectionStart: 0, selectionEnd: 0 })
-  const button = Object.assign(new Button(), { ownerDocument: doc, form, type: "submit", hidden: true, disabled: true })
+  const button = Object.assign(new Button(), { ownerDocument: doc, form, type: "submit", hidden: !explicit, disabled: true })
   form.elements = [node, button]
   doc.activeElement = node
-  const current = mountTextForm(node, button, owner.signal, "title", initial, values => calls.push(values))
+  const current = mountTextForm(node, button, owner.signal, "title", initial, values => calls.push(values), explicit)
   const key = { key: "Enter", code: "Enter", repeat: false, isComposing: false }
   const down = props => node.fire("keydown", { ...key, ...props })
   const up = props => node.fire("keyup", { ...key, ...props })
@@ -64,6 +64,45 @@ test("接管不确认原文。独立回车松键后回显原修订一次，撤�
     s.owner.abort()
     assert(s.button.disabled)
     assert.equal(s.current(), undefined)
+  }
+})
+
+test("显式按钮与回车共用本次提交权，按钮获得焦点后可用键盘确认", async t => {
+  for (const first of ["键盘", "指针", "回车"]) {
+    const s = setup(t, "新文", true)
+    s.confirm()
+    if (first === "键盘") {
+      s.node.fire("blur")
+      s.node.ownerDocument.activeElement = s.button
+      s.click()
+    } else if (first === "指针") s.click({ detail: 1 })
+    else s.enter()
+    s.enter()
+    s.click({ detail: 1 })
+    await drain()
+    assert.deepEqual(s.calls, [{ title: "新文" }])
+  }
+})
+
+test("取消、组字、接管未确认和失效的点击不能交付，后续 submit 也不能借用", async t => {
+  for (const attempt of [
+    s => s.click({ detail: 1, defaultPrevented: true }),
+    s => s.click({ detail: 1, isTrusted: false }),
+    s => s.click(),
+    s => { s.node.fire("compositionstart"); s.click({ detail: 1 }) },
+    s => { s.click({ detail: 1 }); s.confirm() },
+    s => { s.click({ detail: 1 }); s.button.disabled = true }
+  ]) {
+    const s = setup(t, "", true)
+    s.click({ detail: 1 })
+    await drain()
+    s.confirm()
+    attempt(s)
+    await drain()
+    s.button.disabled = false
+    assert(s.form.fire("submit", { submitter: s.button }).defaultPrevented)
+    await drain()
+    assert.deepEqual(s.calls, [])
   }
 })
 
