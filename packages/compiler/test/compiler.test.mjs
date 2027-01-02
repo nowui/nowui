@@ -1125,6 +1125,56 @@ test("等候请求要检查每个调用处，保留返回、延后等待和仅�
   assert.equal((await inspect(local)).unhandled, undefined)
 })
 
+test("结果导航按页面确认交付字段，没有 API 调用也要检查外层动作是否丢弃等待", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "main.ts")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const source = `
+    import { page, navigate as open, finishRoute as finish } from "./source.js"
+    const Target = page({
+      route: { path: "/pick", result: { id: "string" } },
+      setup() {
+        function confirm() { finish({ id: "x" }) }
+        return { render: () => ({ onClick: confirm }) }
+      }
+    })
+    const Home = page({
+      route: { path: "/" },
+      setup() {
+        async function choose() { await open(Target.route) }
+        async function keep() { const task = choose(); await task; return choose() }
+        async function drop() { await choose(); choose() }
+        return { render: () => ({ onClick: drop }) }
+      }
+    })
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const layer = createFileSystemLayer([[entry, source], [sdk, `
+    export declare function page<T>(options: T): T
+    export declare function navigate(route: object): Promise<unknown>
+    export declare function finishRoute(value: Record<string, string>): void
+  `]])
+  const { snapshot, id } = await createProject(api, config, entry, layer)
+  const project = snapshot.getProject(id)
+  const file = await project.program.getSourceFile(entry)
+  paths.set(file, "main.ts")
+  const { pageSites, navigations, finishes, waits, owners, calls, iterations, callbacks } =
+    await checkClientCalls(project, sdk, [file])
+  const cut = span => source.slice(span.start, span.end)
+  assert.equal(cut(pageSites[0].route.result[0].span), 'id: "string"')
+  assert.equal(pageSites[1].route.result, undefined)
+  assert.deepEqual(finishes[0].source, navigations[0].target)
+  assert.equal(cut(finishes[0].fields[0].valueSpan), '"x"')
+  assert.equal(cut(navigations[0].awaitSpan), "await open(Target.route)")
+  const [, home] = owners.keys()
+  const [, keep, drop] = home.body.statements
+  const inspect = fn => checkEvaluation(project, calls, iterations, callbacks, new Map(),
+    { setup: [], row: [], render: [], lifecycle: [], event: [fn], navigationWaits: waits })
+  assert.equal((await inspect(keep)).navigationError, undefined)
+  const { navigationError } = await inspect(drop)
+  assert.equal(navigationError.span.start, source.lastIndexOf("choose()"))
+  assert.deepEqual(navigationError.related.at(-1).span, navigations[0].awaitSpan)
+})
+
 test("同一函数逐项调用不同的实参，区分注册、改绑和实际调用", async () => {
   const { config, root, entry } = projectPaths(tsconfig, "main.ts")
   const source = `

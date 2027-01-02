@@ -8,6 +8,7 @@ import { memberName, ungroup, wrapped } from "./symbols.js"
 type Origin = RequestSite["origins"][number]
 type Roots = Record<Origin["kind"], Iterable<ts.Node>> & {
   aggregates?: ReadonlySet<ts.CallExpression>
+  navigationWaits?: ReadonlyMap<ts.CallExpression, ts.AwaitExpression>
 } | { consumer: Iterable<ts.Node> }
 type Step = { call: ts.CallExpression, target: ts.Expression, row?: ts.Node }
 type Callbacks = ReadonlyMap<ts.Node, ts.ParameterDeclaration>
@@ -48,7 +49,7 @@ function unused(parent: ts.Node) {
   return ts.isExpressionStatement(parent) || ts.isVoidExpression(parent)
 }
 
-// 先记下丢弃点，只有沿真实调用抵达已核请求才报错。同步函数只有直接返回原值才能传递这项依据。
+// 先记下丢弃点，只有沿真实调用抵达已核请求或结果导航才报错。同步函数只有直接返回原值才能传递这项依据。
 function discarded(block: ts.Node, call: ts.CallExpression, from: Edge | undefined,
   aggregates?: ReadonlySet<ts.CallExpression>): Lost | undefined {
   let value = outer(call)
@@ -69,11 +70,17 @@ function discarded(block: ts.Node, call: ts.CallExpression, from: Edge | undefin
     ts.isFunctionLikeDeclaration(owner) && owner.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) return from.lost
 }
 
-function missingWait(root: ts.Node, path: Edge[], request: ts.CallExpression, lost: Lost) {
+function missingWait(root: ts.Node, path: Edge[], operation: ts.CallExpression | ts.AwaitExpression, lost: Lost) {
   const related = [new ApiError(location(root), "此处注册了动作").diagnostic]
   for (const step of path) if (step.call !== lost)
     related.push(new ApiError(location(step.call), "经此处触发调用").diagnostic)
-  if (lost !== request) related.push(new ApiError(location(request), "此处发起请求").diagnostic)
+  if (ts.isAwaitExpression(operation)) {
+    related.push(new ApiError(location(operation), "此处等待目标页返回结果").diagnostic)
+    return new ApiError(location(lost), ts.isAwaitExpression(lost)
+      ? "直接 await 数组不会等待其中的导航动作完成" : "动作丢弃了等待导航结果的异步调用",
+      "请用 await 等待导航动作完成，或将 Promise 返回给上层动作。", related).diagnostic
+  }
+  if (lost !== operation) related.push(new ApiError(location(operation), "此处发起请求").diagnostic)
   if (ts.isAwaitExpression(lost)) return new ApiError(location(lost), "直接 await 数组不会等待其中的异步请求完成",
     "请分别等待每次请求，或用 await Promise.all(...) 等待相互独立的操作。", related).diagnostic
   return new ApiError(location(lost), "动作丢弃了异步请求的返回结果",
@@ -146,9 +153,11 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
   // 同一次解析分别保留被调函数与回调实参的转交引用，不为每个下游请求重复查符号。
   const handlers = new Map<ts.Node, SourceSpan[]>()
   const aliases = new Map<ts.Node, SourceSpan[]>()
-  const track = sites.size > 0 && "event" in roots
+  const waits = "event" in roots ? roots.navigationWaits : undefined
+  const track = (sites.size > 0 || !!waits?.size) && "event" in roots
   const aggregates = track ? roots.aggregates : undefined
   let unhandled: ApiError["diagnostic"] | undefined
+  let navigationError: ApiError["diagnostic"] | undefined
   if (track) for (const root of roots.event) handlers.set(root, [])
 
   async function resolve(node: ts.Node) {
@@ -246,7 +255,12 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
         const loop = row ?? step.row
         const site = sites.get(call)
         const edge = { call, ...(from && { from }), lost: triggered ? discarded(block, call, from, aggregates) : undefined }
-        if (evaluating && navigations.has(call)) reject(call, from, "页面或组件求值时不能导航")
+        if (navigations.has(call)) {
+          if (evaluating) reject(call, from, "页面或组件求值时不能导航")
+          const wait = waits?.get(call)
+          if (wait && edge.lost) navigationError ??= missingWait(root, trace(from), wait, edge.lost)
+          continue
+        }
         if (site) {
           if (loop || kind === "row") reject(call, from, "不能按行分别发起请求", loop ?? root, true)
           if (evaluating) reject(call, from, "页面或组件求值时不能发起请求", root)
@@ -270,8 +284,8 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
   if ("consumer" in roots) {
     for (const root of roots.consumer) await walk("consumer", root)
   } else for (const kind of ["row", "setup", "render", "lifecycle", "event"] as const) {
-    if (!sites.size && (kind === "event" || kind === "lifecycle")) continue
+    if (!track && (kind === "event" || kind === "lifecycle")) continue
     for (const root of kind === "event" ? handlers.keys() : roots[kind]) await walk(kind, root)
   }
-  return { requests: [...sites.values()], unhandled }
+  return { requests: [...sites.values()], unhandled, navigationError }
 }

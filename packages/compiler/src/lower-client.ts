@@ -135,6 +135,9 @@ export async function extractShow(api: API, project: Project, root: string, entr
 async function lowerPage(project: Project, client: ClientSource, files: Awaited<ReturnType<typeof projectFiles>>,
   show?: ReturnType<typeof showSource>, image?: ImageInput) {
   const { target, application, entry, sdk, theme } = client
+  const resultAt = client.navigations?.find(n => n.awaitSpan)?.awaitSpan ?? client.finishes?.[0]?.span ??
+    client.pages.find(p => p.route?.result)?.route?.result?.[0]?.span
+  if (resultAt) throw new ApiError(resultAt, "当前目标暂不支持导航结果的等待与交付")
   const [control, otherControl] = client.components.filter(site => site.origin.kind === "sdk" &&
     (controlEntry(site.name) || isChoiceGroup(site.name) || site.name === "Switch" && !client.forms))
   const choice = control && isChoiceGroup(control.name) ? control.name : undefined

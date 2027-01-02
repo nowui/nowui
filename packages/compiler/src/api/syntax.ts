@@ -38,7 +38,8 @@ export function object(node: ts.Node, allowed?: string[]) {
   check(ts.isObjectLiteralExpression(node), node, "需要直接声明对象字面量")
   const values = new Map<string, { node: ts.ObjectLiteralElementLike, value: ts.Node }>()
   for (const item of node.properties) {
-    check("name" in item && item.name && ts.isIdentifier(item.name), item, "不支持计算属性或展开")
+    check("name" in item && item.name && ts.isIdentifier(item.name), item,
+      "请直接用标识符声明属性名，不支持引号键、计算属性或展开")
     const name = item.name.text
     check(!values.has(name) && (!allowed || allowed.includes(name)), item, `不支持重复或未知属性 ${name}`)
     if (ts.isPropertyAssignment(item)) values.set(name, { node: item, value: item.initializer })
