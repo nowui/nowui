@@ -695,6 +695,20 @@ test("口令核对只接受本次宿主绑定，单独确认持久裁决，送�
   facts.decision = "committed"
   assert.equal(reject(), undefined)
   assert.equal(reject(), undefined)
+  for (const session of [{ adoption: "granted" }, { takeover: "confirmed" }, { renewal: "renewed" }]) {
+    const denied = { decision: "rejected" }
+    for (const [first, next] of [[denied, session], [session, denied]]) {
+      const same = graph.bindPasswordAttempt(scope, bind)
+      facts = first
+      assert.ok(same())
+      facts = {}
+      assert.equal(same().decision, "unknown")
+      facts = next
+      assert.equal(same(), undefined)
+      facts = first
+      assert.equal(same(), undefined)
+    }
+  }
 })
 
 test("口令观察拒绝其他意图、过期票据、混入的回执和原文，读取期间撤销立即生效", () => {
@@ -1061,6 +1075,17 @@ test("短信申请、登录与只读复核分开绑定，入口拒绝不能证�
   verified = true
   assert.equal(request().issue, "committed")
   assert.equal(confirm(), undefined)
+  facts = { dispatch: "denied" }
+  assert.equal(request().dispatch, "denied")
+  const allowed = { dispatch: "allowed" }, rolledBack = { issue: "rolledBack" }
+  for (const [first, next] of [[allowed, rolledBack], [rolledBack, allowed]]) {
+    const same = graph.bindSmsAttempt({ ...scope, operationId: issue.id, purpose: "issue" }, bind)
+    facts = first
+    assert.ok(same())
+    facts = next
+    assert.equal(same(), undefined)
+    assert.equal(same(), undefined)
+  }
   facts = { admission: "denied", decision: "rejected" }
   assert.equal(confirm(), undefined)
   facts = { admission: "denied" }
@@ -1317,6 +1342,32 @@ test("同一次登录下的会话事务、服务交付与设备生效分别确�
   const revoked = graph.bindLoginSession(base, t => ({ ...bind(t), signal: controller.signal,
     confirmDecision: proof => { controller.abort(); return proof } }))
   assert.equal(revoked(), undefined)
+  for (const operationId of [password.id, sms.id]) {
+    const controller = new AbortController()
+    let devices = 0
+    facts = { ...success, delivery: "returned", device: "applied" }
+    const revoked = graph.bindLoginSession({ ...base, operationId }, t => ({ ...bind(t), signal: controller.signal,
+      confirmDecision: proof => { controller.abort(); return proof },
+      confirmDevice: ticket => { devices++; return ticket } }))
+    assert.equal(revoked(), undefined)
+    assert.equal(devices, 0)
+    const denied = { refusal: "denied" }
+    for (const [first, next] of [[denied, success], [success, denied]]) {
+      const logout = graph.bindLoginSession({ ...base, operationId, purpose: "logout" }, bind)
+      facts = first
+      assert.ok(logout())
+      facts = next
+      assert.equal(logout(), undefined)
+      assert.equal(logout(), undefined)
+    }
+    const partial = graph.bindLoginSession({ ...base, operationId }, bind)
+    facts = { ...success, delivery: "returned" }
+    assert.equal(partial().delivery, "returned")
+    facts = { original: "committed", ...denied }
+    confirmed = false
+    assert.equal(partial(), undefined)
+    confirmed = true
+  }
 })
 
 test("审计观察只关联当次受控更新，受理、尝试、登记、导出和交付各自取证", () => {

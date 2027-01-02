@@ -25,6 +25,7 @@ export function smsReader(scope: SmsScope, applicationId: string, buildId: strin
   const ticket: Ticket = Object.freeze({ applicationId: scope.applicationId, buildId: scope.buildId,
     operationId, environment, domain, intent, purpose })
   let terminal: "committed" | "rejected" | "rolledBack" | undefined
+  let dispatchAllowed = false
   return attemptReader(ticket, applicationId, buildId, auth, stages, bind, (result, verified) => {
     const { issue, dispatch, admission, finalization, decision, inspection } = result
     if (purpose === "issue") {
@@ -36,6 +37,9 @@ export function smsReader(scope: SmsScope, applicationId: string, buildId: strin
         else if (terminal && terminal !== issue) throw new Error("短信申请事务终态冲突")
         else terminal = issue
       }
+      // 申请与待发记录同事务。资格可能过期，但同一笔回滚的申请不可能曾获准派发。
+      dispatchAllowed ||= dispatch === "allowed"
+      if (terminal === "rolledBack" && dispatchAllowed) throw new Error("已回滚的申请与派发依据冲突")
       return true
     }
     if (issue !== "unknown" || dispatch !== "unknown") return false
