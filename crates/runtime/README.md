@@ -245,6 +245,29 @@ Unix 宿主可使用 [file](src/api/file/mod.rs)。每个绑定独占一个私�
 
 当前保留单进程授权来源，不自动接管未完成的尝试。恢复后须独立核实历史连续性。表与存储标识只能帮助发现变更，不能证明备份覆盖了全部提交。
 
+### 会签末票与单项更新
+
+`api::workflow::Snapshot::decide` 按历史决定的原序核对本轮席位。赞成席位数和不同签署人数都要达标。例如，三席中一人占两席，另一人占一席。若要求两席且至少两人，前一人投完两张赞成票后仍要等另一人签署。只按席位计票时将 `Quorum.people` 设为零。此调用只计算结果，不改变待办或原记录。
+
+需要把末票和原记录一起提交时，启用 `security-openssl`，使用 `api::authorization::receipt::workflow`。当前仅支持在独立空模式装入一份已核准的在办轮次，提交一张足以通过的赞成票，并执行一项符合上述回执要求的直接更新。
+
+1. 用 `Review::prepare` 构造候选。宿主须独立保存送审时的依据，不能从待装候选反推批准。`approved` 是由 `proposal`、`seats`、`votes` 组成的[送审原件](src/api/write/authorization/receipt/workflow.rs)的摘要。其中 `proposal.update.digest` 采用[原更新规则](src/api/write/authorization/intent.rs)。递归升序排列对象键，分别保留席位和决定的原序，将紧凑 UTF-8 JSON 的 SHA-256 写成小写十六进制。
+2. 独立所有者用 `workflow::initialize` 一次装入原件并保存安装标识。重开时 `WorkflowUpdate::bind` 仍须核对初装时的 `approved`。启用前须成功调用 `refresh`，并由独立安装宿主调用 `check_installation` 核对专用存储。普通回执安装不能混用。
+3. `approve` 须核准本次投票、原记录写入和回执核对三项资格。运行时先锁记录，再锁轮次，复核原件和当前资格。业务更新、末票、轮次完成、审计与成功回执在同一事务提交。
+4. 确认丢失时保留原键和原决定，用 `lookup` 只读核对。宿主须分别核准回执、原资源和决定的查阅资格。只有已提交且关联同一尝试时，`Resolution.accepted` 才给出决定身份和从零开始的决定序号。这个序号与席位下标、更新项下标分别计算。其余状态不能据此报告批准成功或重新发起决定。
+
+## 任职与汇报关系
+
+`api::organization::check_reporting` 按整批变更后的关系检查环。提供同一时刻的新旧上级链，包括顶层的空集合。每批至多变更 100 份任职，快照中的任职、变更前后的关系数分别不超过 4096。缺少上级的原件不能当作没有上级。
+
+启用 `security-openssl` 后，可信 Rust 宿主可在独立空模式调用 `Installation::initialize`。独立保存返回的关系图身份、安装代次与摘要，再用 `Store::bind` 绑定已核准的安装和授权来源。多个应用共用一张关系图时须使用同一份实际原件。跨进程还须共享授权和提交保护。
+
+- `appoint` 按原项核准新任职身份、人员、单元和岗位。重聘须分配新任职身份。
+- `change_reporting` 按原版本替换每份任职的完整上级集合。每项都要由同一条授权路径覆盖旧集合和新集合。等锁后重读并复核整批关系。传空集合表示明确解除该任职的直接上级。
+- `end` 要求直接上级集合的版本仍相符且已无上下级关系。`inspect` 按独立读取资格核对原任职及其关系。
+
+`AppointmentOutcome::Delivered` 返回审计关联。`CommittedUndelivered` 表示数据库已确认提交，当前调用不能交付关联。两种结果都不能重发。提交情况未知时先核对原身份和版本，不能仅凭当前值推断是哪次提交生效。
+
 ## 进程内密码操作
 
 可信 Rust 宿主可用 `security-openssl` 特性启用 `security::EphemeralKeys`。默认构建不引入 OpenSSL。启用时需要本机的 OpenSSL 开发库。以下命令在仓库根目录运行。
