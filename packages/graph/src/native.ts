@@ -5,7 +5,7 @@ import type { SourceGraph } from "./index.js"
 import { count, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 import { imageInput, type ImageApproval, type ImageFiles } from "./image-generated.js"
-import { indexListSources, listSources, tableSources } from "./list-generated.js"
+import { indexListSources, listSources, tableSources, treeSources } from "./list-generated.js"
 import { choiceSources, formSources, inputSources, numberSources, switchSources } from "./generated.js"
 
 type Target = "macOS" | "windows" | "linux" | "iOS" | "android" | "harmonyOS"
@@ -15,6 +15,7 @@ type Files = { plan: Uint8Array; manifest: Uint8Array; sourceMap: Uint8Array }
 type Failure = { page: number; reference?: number | null; reason: string }
 type ListSources = ReturnType<typeof listSources>
 type TableSources = ReturnType<typeof tableSources>
+type TreeSources = ReturnType<typeof treeSources>
 type IndexSources = ReturnType<typeof indexListSources>
 
 function desktop(target: Target) {
@@ -82,7 +83,8 @@ export function nativeListFailure(graph: SourceGraph, files: Files & { input: Ui
     check(hash(files.sourceMap) === basis.sourceMapSha256)
     const target = desktop(basis.target) ? "web" : "app"
     const input = clientInput(graph, { ...basis, target }, files)
-    const collection = input.body.table !== undefined ? { table: tableSources(input, graph, basis.revision) }
+    const collection = input.body.tree !== undefined ? { tree: treeSources(input, graph, basis.revision) }
+      : input.body.table !== undefined ? { table: tableSources(input, graph, basis.revision) }
       : { list: input.body.indexList === undefined ? listSources(input) : indexListSources(input, graph, basis.revision) }
     return locate({ ...input, map: read(files.sourceMap) }, basis, manifest, failure, collection)
   }, graph)
@@ -199,8 +201,28 @@ function tableRows(rows: Site[], table: TableSources, reference: Failure["refere
   return selected
 }
 
+// 直接父键已按原项和子数组核过。桌面只沿这些原键位置核深度，不使用浏览器的临时编号。
+function treeRows(rows: Site[], tree: TreeSources, reference: Failure["reference"]) {
+  check(!tree.label.includes("\0"))
+  let selected
+  if (rows.push(tree.tag) === reference) selected = { direct: true, labelSpan: tree.labelSpan }
+  const ancestors: string[] = []
+  for (const { node, text, textFieldSpan, textSpan } of tree.items) {
+    const parent = node.parentKeySpan && spanKey(node.parentKeySpan)
+    while (ancestors.length && ancestors.at(-1) !== parent) ancestors.pop()
+    check(ancestors.at(-1) === parent && ancestors.length + 3 <= 16 && !text.includes("\0"))
+    ancestors.push(spanKey(node.keySpan))
+    if (rows.push({ kind: "treeNode", span: node.keySpan }) === reference) {
+      const { span: nodeSpan, keyFieldSpan, childrenFieldSpan, childrenSpan, parentKeySpan } = node
+      selected = { direct: true, nodeSpan, keyFieldSpan, childrenFieldSpan, childrenSpan,
+        ...(parentKeySpan && { parentKeySpan }), textFieldSpan, textSpan, readSpan: tree.readSpan }
+    }
+  }
+  return selected
+}
+
 function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, manifest: Record<string, unknown>,
-  failure: Failure, special?: { list: ListSources | IndexSources } | { table: TableSources } |
+  failure: Failure, special?: { list: ListSources | IndexSources } | { table: TableSources } | { tree: TreeSources } |
     { image: Record<string, unknown> } | { icon: Record<string, unknown> }) {
   const { reference } = failure
   const collection = special && "list" in special ? special.list : undefined
@@ -234,10 +256,11 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       check(size > 0 && size <= 65536 && /^[0-9a-f]{64}$/u.test(text(entry.sha256)))
     }
     let selected
-    if (special && "table" in special) {
+    if (special && ("table" in special || "tree" in special)) {
+      const kind = "tree" in special ? "tree" : "table"
       check(web && isDeepStrictEqual(manifest.required, { content: true, text: true, button: false, disabled: false,
-        loading: false, navigate: false, parameter: false, table: true }))
-      selected = tableRows(rows, special.table, reference)
+        loading: false, navigate: false, parameter: false, [kind]: true }))
+      selected = "tree" in special ? treeRows(rows, special.tree, reference) : tableRows(rows, special.table, reference)
     } else if (image) {
       const stack = body.stack === undefined ? undefined : record(body.stack)
       if (stack) rows.push({ kind: "stack", span: location(stack.tagSpan) })
@@ -299,7 +322,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     } else if (manifest.required !== undefined) {
       const required = record(manifest.required)
       check(required.state === undefined && required.input === undefined && required.list === undefined &&
-        required.table === undefined && required.indexList === undefined &&
+        required.table === undefined && required.tree === undefined && required.indexList === undefined &&
         required.image === undefined && required.icon === undefined && required.numberInput === undefined &&
         required.switchInput === undefined && required.choiceInput === undefined && required.textForm === undefined &&
         required.switchForm === undefined && required.wrap === undefined && required.stack === undefined)
