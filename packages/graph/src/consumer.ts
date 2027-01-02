@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
-import type { ConsumerCall, SourceFacts } from "@nowui/compiler"
+import type { ConsumerCall, SourceFacts, SourceSpan } from "@nowui/compiler"
 import { branchesByName } from "./candidate-command.js"
 import type { candidateIndex } from "./candidate.js"
 import { queryErrors, commandErrors } from "./error-codes.js"
-import { checkReportKeys, exactNumber, list, location, only, record, text } from "./evidence.js"
+import { checkReportKeys, count, exactNumber, list, location, only, record, text } from "./evidence.js"
 import { digest, page, spanKey } from "./locations.js"
 
 /** 使用同次生成的原始文件。安装位置和摘要由编译器按消费工程实际解析结果确定。 */
@@ -241,8 +241,61 @@ function artifacts(candidate: Candidate, operations: Operations, installed: unkn
   return { kind: "matched" as const, files, views, examples: views && verifiedExamples(readme, views) }
 }
 
+type Assignment = NonNullable<ConsumerCall["assignments"]>[number]
+type NameAt = (span: SourceSpan) => string | undefined
+
+export function withoutAssignments(call: ConsumerCall): ConsumerCall {
+  if (!call.assignments) return call
+  const { assignments, ...direct } = call
+  return Object.freeze(direct)
+}
+
+// 原项按数组中的使用位置区分。赋值可以来自前面的常量或展开，简写属性的键和值同位。
+function assignments(raw: unknown, call: SourceSpan, input: SourceSpan, nameAt: NameAt) {
+  const result: Assignment[] = []
+  const paths = new Set<string>()
+  const values = new Map<string, string>()
+  for (const value of list(raw)) {
+    const item = record(value)
+    only(item, ["inputIndex", "fieldPath", "itemSpan", "nameSpan", "valueSpan"])
+    const inputIndex = count(item.inputIndex)
+    const fieldPath = text(item.fieldPath)
+    const itemSpan = Object.freeze(location(item.itemSpan))
+    const nameSpan = Object.freeze(location(item.nameSpan))
+    const valueSpan = Object.freeze(location(item.valueSpan))
+    const inline = input.start < itemSpan.start && itemSpan.end < input.end
+    const member = itemSpan.start < nameSpan.start && valueSpan.end < itemSpan.end
+    if ([itemSpan, nameSpan, valueSpan].some(s => s.file !== call.file || s.start >= s.end) ||
+      !inline && itemSpan.end > call.start || !member && valueSpan.end > itemSpan.start ||
+      nameSpan.end >= valueSpan.start && spanKey(nameSpan) !== spanKey(valueSpan)) {
+      throw new Error("消费赋值与原项或属性位置不符")
+    }
+    const previous = result.at(-1)
+    if (inputIndex !== previous?.inputIndex) {
+      if (inputIndex >= 100 || previous && (inputIndex < previous.inputIndex || itemSpan.start < previous.itemSpan.end)) {
+        throw new Error("消费赋值的原项越界或次序不符")
+      }
+      paths.clear()
+    } else if (spanKey(itemSpan) !== spanKey(previous.itemSpan)) throw new Error("同一原项的使用位置不一致")
+    // 字符串键可能没有独立的符号。已有声明时不得与字段路径冲突。
+    const [batch, field, extra] = fieldPath.split(".")
+    const name = nameAt(nameSpan)
+    const key = spanKey(valueSpan)
+    if (!batch || !field || extra !== undefined || paths.has(fieldPath) || paths.size >= 34 ||
+      field.length > nameSpan.end - nameSpan.start || name !== undefined && field !== name ||
+      values.has(key) && values.get(key) !== fieldPath) {
+      throw new Error("消费赋值的字段路径重复或与原属性不符")
+    }
+    values.set(key, fieldPath)
+    paths.add(fieldPath)
+    result.push(Object.freeze({ inputIndex, fieldPath, itemSpan, nameSpan, valueSpan }))
+  }
+  if (!result.length) throw new Error("缺少可定位的消费赋值")
+  return Object.freeze(result)
+}
+
 // 只接收编译器已绑定的直接调用，保留原导出名和各个本地位置，不读取参数值。
-export function* consumerCalls(raw: unknown): Generator<ConsumerCall> {
+export function* consumerCalls(raw: unknown, nameAt: NameAt): Generator<ConsumerCall> {
   const seen = new Set<string>()
   for (const value of list(raw)) {
     const call = record(value)
@@ -260,19 +313,40 @@ export function* consumerCalls(raw: unknown): Generator<ConsumerCall> {
     }
     seen.add(key)
     yield Object.freeze({ operationId, name, span: Object.freeze(span), requestSpan: Object.freeze(requestSpan),
-      operationSpan: Object.freeze(operationSpan), inputSpan: Object.freeze(inputSpan) })
+      operationSpan: Object.freeze(operationSpan), inputSpan: Object.freeze(inputSpan),
+      ...(call.assignments === undefined ? {} : { assignments: assignments(call.assignments, span, inputSpan, nameAt) }) })
   }
 }
 
-function indexCalls(raw: unknown, candidate: Candidate, operations: Operations) {
+function indexCalls(source: NonNullable<SourceFacts["consumer"]>, facts: SourceFacts, candidate: Candidate,
+  operations: Operations, verified: boolean) {
   const byOperation = new Map<string, ConsumerCall[]>()
-  for (const call of consumerCalls(raw)) {
+  const { client } = facts
+  const names = new Map<string, string>()
+  if (source.calls.some(call => call.assignments)) {
+    if (client && (client.revision !== facts.revision || client.target !== candidate.identity.target ||
+      client.application.id !== candidate.identity.consumerProjectId)) throw new Error("消费赋值与客户端修订、端或工程不符")
+    for (const d of facts.declarations ?? []) names.set(spanKey(d.span), d.name)
+  }
+  for (const call of consumerCalls(source.calls, span => names.get(spanKey(span)))) {
     const { operationId, name } = call
-    if (!candidate.links.has(operationId) || operations.get(operationId)?.origin.name !== name) {
+    const link = candidate.links.get(operationId)
+    if (!link || operations.get(operationId)?.origin.name !== name) {
       throw new Error("消费调用与同版候选的操作身份或原导出名不符")
     }
     const calls = byOperation.get(operationId) ?? []
-    calls.push(call)
+    if (call.assignments) {
+      const { input, kind } = link.contract
+      if (kind !== "command" || input.kind !== "batchUpdate") throw new Error("消费赋值须来自直接批量更新")
+      const maximum = count(input.maxItems)
+      // 候选按原操作核过整组输入路径，包含主键、旧版本和全部已选赋值。
+      const fields = new Set(link.input.map(member => member.path))
+      if (call.assignments.some(a => a.inputIndex >= maximum || !fields.has(a.fieldPath))) {
+        throw new Error("消费赋值与本次候选输入字段或批量上限不符")
+      }
+    }
+    // 纯 TS 工程也可独立定位直接调用，赋值来源另需本次客户端编写事实。
+    calls.push(client && verified ? call : withoutAssignments(call))
     byOperation.set(operationId, calls)
   }
   return byOperation
@@ -316,7 +390,7 @@ export function consumerIndex(evidence: ConsumerEvidence, buildId: string, candi
   // checked 的范围仅为本次入口加载的源码中的直接调用。
   const info = { kind: "installation", scope: "entry-direct-calls", revision, status: source.status, installation,
     artifacts: checked.kind === "gap" ? checked : { kind: checked.kind, files: checked.files } } as const
-  const calls = indexCalls(source.calls, candidate, operations)
+  const calls = indexCalls(source, evidence.facts, candidate, operations, source.status === "checked" && checked.kind === "matched")
   const stamps = new Map(Array.from(calls, ([id, sites]) => [id, digest(sites)]))
   return (operationId: string, offset?: string) => {
     const basis = [candidate.evidenceId, operationId, info, stamps.get(operationId)]

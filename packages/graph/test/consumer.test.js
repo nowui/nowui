@@ -355,6 +355,52 @@ function appendCommand(evidence, member, contract) {
   installation.files.find(f => f.name === file.name).sha256 = digest(file.bytes)
 }
 
+test("消费赋值须同一更新的已选字段和原项范围，缺件仍保留调用", () => {
+  const fields = ["uuid", "version", "decimal"].map((kind, i) =>
+    ({ name: ["id", "version", "value"][i], kind, optional: false, nullable: false }))
+  const input = { kind: "batchUpdate", name: "items", minItems: 1, maxItems: 2, fields }
+  const contract = { kind: "command", input, output: { kind: "void" }, errors: commandErrors }
+  const paths = fields.map(f => "items." + f.name)
+  const source = structuredClone(candidate)
+  source.links.set("u", { contract, input: paths.map(path => ({ path })), output: [] })
+  const entries = new Map(operations).set("u", { origin: { name: "update" } })
+  const evidence = withFiles()
+  appendCommand(evidence, { operationId: "u", name: "update", kind: "command", input: paths, output: [] },
+    { ...contract, input: { ...input, optional: false, nullable: false, uniqueBy: "id", maxColumnGroups: 16 } })
+  const at = (start, end) => ({ file: "use.ts", start, end })
+  const item = { inputIndex: 1, fieldPath: "items.value", itemSpan: at(40, 41),
+    nameSpan: at(25, 30), valueSpan: at(32, 34) }
+  const direct = { ...call(45), name: "update", operationId: "u" }
+  const read = (change = {}) => {
+    evidence.facts.consumer.calls = [{ ...direct, assignments: [item], ...change }]
+    return consumerIndex(evidence, "build", source, entries)("u")
+  }
+  assert.deepEqual(read().calls, [direct])
+  const client = { revision, application: { id: "app" }, target: identity.target }
+  evidence.facts.client = client
+  assert.deepEqual(read().calls, [{ ...direct, assignments: [item] }])
+  const guarded = paths.map((fieldPath, i) => ({ ...item, fieldPath,
+    nameSpan: at(i * 12, i * 12 + fields[i].name.length), valueSpan: at(i * 12 + 8, i * 12 + 9) }))
+  assert.deepEqual(read({ assignments: guarded }).calls[0].assignments, guarded)
+  for (const change of [{ inputIndex: 2 }, { fieldPath: "items.unknown" },
+    { fieldPath: "other.value" }]) assert.throws(() => read({ assignments: [{ ...item, ...change }] }), /消费赋值/)
+  assert.throws(() => read({ operationId: "w", name: "write" }), /直接批量更新/)
+  assert.throws(() => read({ operationId: "r", name: "read" }), /直接批量更新/)
+  evidence.facts.declarations = [{ name: "id", span: item.nameSpan }]
+  assert.throws(() => read(), /原属性/)
+  evidence.facts.declarations = []
+  for (const change of [{ revision: "old" }, { target: "app" }, { application: { id: "other" } }]) {
+    evidence.facts.client = { ...client, ...change }
+    assert.throws(() => read(), /修订、端或工程/)
+  }
+  evidence.facts.client = client
+  evidence.facts.consumer.status = "incomplete"
+  assert.deepEqual(read().calls, [direct])
+  evidence.facts.consumer.status = "checked"
+  evidence.files.pop()
+  assert.deepEqual(read().calls, [direct])
+})
+
 test("受信创建只接受两层必传数组、完整点路径和同版编解码文件", () => {
   const required = { optional: false, nullable: false }
   const field = { name: "value", kind: "boolean", ...required }
