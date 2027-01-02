@@ -120,7 +120,8 @@ function assignments(input: ts.Expression, batch: Batch, resolve: ReturnType<typ
 
 export function updateInputs(client: ConsumerInstallation) {
   const selected = batches(client)
-  if (!selected.size) return
+  const pages = client.projection && client.pages
+  if (!selected.size && !pages) return
   const locals = new Map<string, Local>()
   const uses = new Map<ts.Node, Local>()
   return {
@@ -139,17 +140,33 @@ export function updateInputs(client: ConsumerInstallation) {
     attach(consumer: ConsumerFacts): ConsumerFacts {
       const inputs = new Map<SourceSpan, ts.Expression>()
       for (const [call, span] of client.requests) inputs.set(span, call.arguments[1]!)
-      const requests = new Map<ConsumerCall, { batch: Batch, input: ts.Expression }>()
+      const requests = new Map<ConsumerCall, ts.Expression>()
       for (const call of consumer.calls) {
-        const batch = selected.get(call.operationId)
         const input = inputs.get(call.span)
-        if (batch && input) requests.set(call, { batch, input })
+        if (input && (selected.has(call.operationId) || pages?.has(call.operationId))) requests.set(call, input)
       }
       if (!requests.size) return consumer
-      const resolve = fixed(Array.from(requests.values(), r => r.input), uses)
+      const resolve = fixed(requests.values(), uses)
+      const size = new Set(["pageSize"])
+      if (pages) for (const [call, input] of requests) {
+        const max = pages.get(call.operationId)
+        if (!max) continue
+        const field = properties(input, resolve, size).get("pageSize")
+        const value = field && resolve(field.value)
+        if (!value || !ts.isNumericLiteral(value) || !(Number(value.text) > max)) continue
+        const suggestion = `请使用不大于 ${max} 的正整数，或省略 pageSize 使用该操作的默认页长。`
+        const errors = client.pageErrors ??= []
+        errors.push({
+          code: "NUI1001", severity: "error", span: location(value),
+          message: `pageSize 超出当前安装的 ${call.name} 页长上限 ${max}。`, suggestion,
+          related: [{ code: "NUI1001", severity: "message", span: call.operationSpan, message: "此处使用该查询。", suggestion }],
+        })
+      }
+      if (!selected.size) return consumer
       return { ...consumer, calls: consumer.calls.map(call => {
-        const r = requests.get(call)
-        const items = r && assignments(r.input, r.batch, resolve)
+        const input = requests.get(call)
+        const batch = selected.get(call.operationId)
+        const items = input && batch && assignments(input, batch, resolve)
         return items ? { ...call, assignments: items } : call
       }) }
     },

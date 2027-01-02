@@ -5,7 +5,8 @@ import { isDeepStrictEqual } from "node:util"
 import * as ts from "typescript/ast"
 import type { API, Project, Symbol as Binding } from "typescript/async"
 import type { CoreSelection } from "./core.js"
-import type { ConsumerCall, ConsumerFacts, SourceSpan } from "./facts.js"
+import type { Diagnostic } from "./diagnostics.js"
+import type { ConsumerCall, ConsumerFacts, SourceFacts, SourceSpan } from "./facts.js"
 
 export const apiPackage = "@project/api"
 export const corePackage = "@nowui/core"
@@ -16,12 +17,20 @@ function digest(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex")
 }
 
+// 实装在交付前变动时，只撤下依赖它的证据，不用新目录重新解释这份旧快照。
+export function invalidateConsumer(sources: SourceFacts): SourceFacts {
+  return { ...sources, consumer: { revision: sources.revision, status: "incomplete", installation: null, calls: [] } }
+}
+
 export type ConsumerInstallation = {
   api: API
   requests: Map<ts.CallExpression, SourceSpan>
   verify?: () => Promise<boolean>
   // 仅在本次前端核对。既不进入 SourceFacts，也不能用作独立批准。
   core?: CoreSelection
+  // 映射只选出须核对的操作。完成实装核对并取得 projection 后方能使用上限。
+  pages?: Map<string, number | undefined>
+  pageErrors?: Diagnostic[]
   projection?: { map: Mapping, operations: readonly InstalledOperation[] }
 }
 export type ClientInstallation = ConsumerInstallation & {
@@ -40,9 +49,11 @@ type InstalledOperation = {
   kind: string
   input: {
     name: string, kind: string, optional: boolean, nullable: boolean
-    minItems?: number, maxItems?: number, fields?: readonly { name: string }[]
+    minItems?: number, maxItems?: number, fields?: readonly {
+      name: string, kind: string, optional: boolean, nullable: boolean, min?: number, max?: number, default?: number
+    }[]
   }
-  output: { name: string, kind: string, fields: readonly { name: string, kind: string, nullable: boolean }[] }
+  output: { name: string, kind: string, maxItems?: number, fields: readonly { name: string, kind: string, nullable: boolean }[] }
 }
 
 // 未使用 Core 与引用了无法核实的 Core 是两种结果。
@@ -55,14 +66,69 @@ export async function corePeer({ program }: Project, declaration: ts.SourceFile)
   return resolved.resolvedFileName
 }
 
+type Projection = NonNullable<ConsumerInstallation["projection"]>
+
+// 新旧包可以有完全相同的声明。沿实际导出回到生成器写入的查询与上下文常量，
+// 不从导出名、局部变量名或数组序号推断限额。
+function pageLimits(source: ts.SourceFile, { map, operations }: Projection, pages: Map<string, number | undefined>) {
+  const locals = new Map<string, ts.CallExpression>()
+  const exports = new Map<string, string>()
+  for (const s of source.statements) {
+    if (ts.isVariableStatement(s) && s.declarationList.flags & ts.NodeFlags.Const) {
+      for (const d of s.declarationList.declarations) {
+        if (ts.isIdentifier(d.name) && d.initializer && ts.isCallExpression(d.initializer))
+          locals.set(d.name.text, d.initializer)
+      }
+    }
+    if (ts.isExportDeclaration(s) && !s.moduleSpecifier && s.exportClause && ts.isNamedExports(s.exportClause))
+      for (const e of s.exportClause.elements) exports.set(e.name.text, (e.propertyName ?? e.name).text)
+  }
+  const { operations: mapped, ...context } = map
+  const checked = new Set<ts.CallExpression>()
+  for (const [i, m] of mapped.entries()) {
+    if (!pages.has(m.operationId)) continue
+    const { input, output, kind } = operations[i]!
+    if (kind !== "query" || input?.kind !== (m.input.includes("cursor") ? "cursorPage" : "page") ||
+      output?.kind !== input.kind || !Array.isArray(input.fields) || input.fields.length !== m.input.length ||
+      input.fields.some((f, j) => f?.name !== m.input[j]) || new Set(m.input).size !== m.input.length) return false
+    const size = input.fields.find(field => field.name === "pageSize")
+    if (size?.kind !== "integer" || size.optional !== true || size.nullable !== false || size.min !== 1 ||
+      !Number.isInteger(size.default) || !Number.isInteger(size.max) || size.default < 1 || size.default > size.max ||
+      size.max > 100 || output.maxItems !== size.max) return false
+    const call = locals.get(exports.get(m.name) ?? "")
+    const query = call?.arguments[0]
+    if (!call || call.arguments.length !== 1 || !ts.isPropertyAccessExpression(call.expression) ||
+      call.expression.name.text !== "operation" || !query || !ts.isCallExpression(query) ||
+      query.arguments.length !== 1 || !ts.isIdentifier(query.expression)) return false
+    const factory = locals.get(query.expression.text)
+    if (!factory || !ts.isIdentifier(factory.expression) || factory.expression.text !== "queries") return false
+    if (!checked.has(factory)) {
+      const arg = factory.arguments[0]
+      const binding = arg && ts.isIdentifier(arg) ? locals.get(arg.text) : undefined
+      const value = binding?.arguments[0]
+      if (!value || !ts.isObjectLiteralExpression(value) || !isDeepStrictEqual(JSON.parse(value.getText()), context)) return false
+      checked.add(factory)
+    }
+    const arg = query.arguments[0]
+    if (!arg || !ts.isObjectLiteralExpression(arg)) return false
+    const actual = JSON.parse(arg.getText())
+    if (actual.operationId !== m.operationId || actual.input?.kind !== input.kind ||
+      actual.input.minPageSize !== size.min || actual.input.maxPageSize !== size.max ||
+      actual.input.defaultPageSize !== size.default || !isDeepStrictEqual(actual.output, output)) return false
+    pages.set(m.operationId, size.max)
+  }
+  return true
+}
+
 // 从实际安装入口核对本包静态依赖闭包。只解析代码，不执行导入或据此认定批准有效。
-async function completePackage(api: API, files: Map<string, Buffer>, core?: CoreSelection) {
+async function completePackage({ api, core, pages }: ConsumerInstallation, files: Map<string, Buffer>, projection: Projection) {
   const reached = new Set(["index.js"])
   let usesCore = false
   for (const name of reached) {
     const bytes = files.get(name)
     if (!bytes) return false
     await using parsed = await api.createSourceFile(name, new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+    if (name === "index.js" && pages && !pageLimits(parsed.sourceFile, projection, pages)) return false
     for (const statement of parsed.sourceFile.statements) {
       if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
       const path = statement.moduleSpecifier
@@ -125,7 +191,7 @@ async function installedFiles(directory: string, map: Mapping, client?: Consumer
   }
   if (client) {
     if (!projection || !["README.md", "package.json"].every(name => files.some(f => f.name === name)) ||
-      !await completePackage(client.api, scripts, client.core)) return
+      !await completePackage(client, scripts, projection)) return
     client.projection = projection
   }
   return files
@@ -163,11 +229,17 @@ async function installed(root: string, source: ts.SourceFile, selection?: Client
       typeof item.operationId !== "string" || !uuid.test(item.operationId) || ids.has(item.operationId)) return
     operations.set(item.name, item.operationId)
     ids.add(item.operationId)
-    if (item.kind === "command" && imported?.has(item.name)) importedCommand = true
+    if (!selection || !imported?.has("request") || !imported.has(item.name)) continue
+    if (identified && item.kind === "command") importedCommand = true
+    if (item.kind === undefined && Array.isArray(item.input) && item.input.includes("pageSize") &&
+      (item.input.includes("pageIndex") || item.input.includes("cursor"))) {
+      const pages = selection.pages ??= new Map()
+      pages.set(item.operationId, undefined)
+    }
   }
-  // 独立入口只为命令补核合同，不从映射推断本端或批准。旧映射仍保留调用位置。
-  const inspection = client ?? (identified && importedCommand && imported?.has("request") ? selection : undefined)
-  const files = await installedFiles(directory, map, inspection).catch(() => undefined)
+  // 独立入口只为命令和分页补核合同，不从映射推断本端或批准。旧映射仍保留调用位置。
+  const inspection = client ?? (importedCommand || selection?.pages ? selection : undefined)
+  const files = inspection && !identified ? undefined : await installedFiles(directory, map, inspection).catch(() => undefined)
   return {
     path: source.path, operations, directory, manifestDigest: digest(Buffer.from(manifest)),
     installation: { consumerProjectId, declarationSha256: digest(declaration), mapSha256: digest(mapping),
@@ -276,7 +348,7 @@ export async function readConsumer(root: string, { program }: Project, files: It
   }
   if (!path) return
   const client = selection && "target" in selection ? selection : undefined
-  const names = !client && selection ? new Set(Array.from(imports, i => (i.propertyName ?? i.name).text)) : undefined
+  const names = selection && new Set(Array.from(imports, i => (i.propertyName ?? i.name).text))
   const declaration = await program.getSourceFile(path)
   const api = declaration && await installed(root, declaration, selection, names).catch(() => undefined)
   if (selection?.projection && declaration && api?.installation.files) {
@@ -284,5 +356,5 @@ export async function readConsumer(root: string, { program }: Project, files: It
     // 交付前只复核来源、文件清单与摘要，不再解析安装的脚本。
     selection.verify = async () => isDeepStrictEqual(api, await installed(root, declaration).catch(() => undefined))
   }
-  return new Consumer(api, imports, complete && !!api && (!client || !!api.installation.files))
+  return new Consumer(api, imports, complete && !!api && (!(client || selection?.pages) || !!api.installation.files))
 }

@@ -20,7 +20,7 @@ import { checkTrees } from "./trees.js"
 import { listUpdates } from "./list-updates.js"
 import { checkForms } from "./forms.js"
 import { componentSites, controlEntry, onlyChild } from "./components.js"
-import { apiPackage, corePackage, type ClientInstallation } from "./consumer.js"
+import { apiPackage, corePackage, invalidateConsumer, type ClientInstallation } from "./consumer.js"
 import type { CoreSelection } from "./core.js"
 import { projectFiles, readFacts } from "./symbols.js"
 
@@ -344,12 +344,21 @@ type ClientCheck = {
   verify: () => Promise<Diagnostic | undefined>
   diagnostics: []
 } |
-  { sources?: never, client?: never, verify?: never, diagnostics: [Diagnostic] }
+  { sources?: SourceFacts, client?: never, verify?: never, diagnostics: [Diagnostic, ...Diagnostic[]] }
 
 export async function checkClient(api: API, revision: string, project: Project, root: string, entry: string,
   files?: Files, edits?: CatalogEdits): Promise<ClientCheck> {
   try {
-    return { ...await validate(api, revision, project, root, entry, files ?? await projectFiles(root, project), edits), diagnostics: [] }
+    const result = await validate(api, revision, project, root, entry, files ?? await projectFiles(root, project), edits)
+    // 在目标降低前报告分页合同问题。独立于生成能力的调用位置仍可供编写时使用。
+    const { sources, installation } = result
+    if (sources && installation?.pages && (!installation.projection || installation.pageErrors)) {
+      const changed = await result.verify()
+      if (changed) return { sources: installation.projection ? invalidateConsumer(sources) : sources, diagnostics: [changed] }
+      const [first, ...rest] = installation.pageErrors ?? []
+      if (first) return { sources, diagnostics: [first, ...rest] }
+    }
+    return { ...result, diagnostics: [] }
   } catch (error) {
     if (error instanceof ConfigurationError) return { diagnostics: [{
       code: "NUI9002", severity: "error", span: null, message: error.message,
