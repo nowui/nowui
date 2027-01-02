@@ -1,5 +1,6 @@
 use super::*;
 mod choice;
+mod fixed_tree;
 mod image;
 mod list;
 mod state;
@@ -146,6 +147,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
         Body::Table(table) => {
             w.count(1)?;
             w.table(table)?;
+        }
+        Body::Tree(tree) => {
+            w.count(1)?;
+            w.fixed_tree(tree)?;
         }
         Body::IndexList(index) => {
             w.count(1)?;
@@ -421,6 +426,11 @@ impl<'a> Reader<'a> {
                 stats.scratch_bytes = stats.scratch_bytes.max(scratch);
                 (None, 4)
             }
+            fixed_tree::TREE if n == 1 && self.page == 0 && next.is_none() => {
+                let (scratch, depth) = self.fixed_tree(host, required, view)?;
+                stats.scratch_bytes = stats.scratch_bytes.max(scratch);
+                (None, depth)
+            }
             list::INDEX_LIST if n == 1 && self.page == 0 && next.is_none() => {
                 let scratch = self.index_list(host, required, view)?;
                 stats.scratch_bytes = stats.scratch_bytes.max(scratch);
@@ -561,7 +571,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// 入口为单页正文、列表、表格、图片、图标、布局、状态，或按钮和唯一目标两页。首屏通过仍不得提前激活。
+/// 入口为单页正文、列表、表格、树、图片、图标、布局、状态，或按钮和唯一目标两页。首屏通过仍不得提前激活。
 pub fn verify(host: &Host, target: Target, blocks: &[Block<'_>]) -> Result<Verified> {
     inspect(host, target, blocks, None).map(|(stats, _)| stats)
 }
