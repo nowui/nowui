@@ -150,12 +150,18 @@ function declaration(value: Record<string, unknown>): Declaration {
   return { id: text(value.id), name: text(value.name), span: location(value.span) }
 }
 
-function paging(raw: unknown) {
+function paging(raw: unknown, origin: OperationOrigin) {
   const page = record(raw)
-  return {
-    span: location(page.span), defaultPageSize: count(page.defaultPageSize),
-    maxPageSize: count(page.maxPageSize),
+  const span = location(page.span)
+  const defaultPageSize = count(page.defaultPageSize)
+  const maxPageSize = count(page.maxPageSize)
+  if (origin.span.file !== origin.execute.file || spanKey(span) !== spanKey(origin.execute)) {
+    throw new Error("分页须指向根操作的执行点")
   }
+  if (defaultPageSize < 1 || defaultPageSize > maxPageSize || maxPageSize > 100) {
+    throw new Error("分页默认页长须为正数且不能超过页长上限，最多 100 项")
+  }
+  return { span, defaultPageSize, maxPageSize }
 }
 
 function pageFilter(use: ApiUse, { inputAlias, ...item }: Record<string, unknown>) {
@@ -184,13 +190,7 @@ function pageFilter(use: ApiUse, { inputAlias, ...item }: Record<string, unknown
   if (inputConstraint) use.inputConstraint = inputConstraint
 }
 
-function checkPage(origin: OperationOrigin, page: ReturnType<typeof paging>, uses: ApiUse[]) {
-  if (origin.span.file !== origin.execute.file || spanKey(page.span) !== spanKey(origin.execute)) {
-    throw new Error("分页须指向根操作的执行点")
-  }
-  if (page.defaultPageSize < 1 || page.defaultPageSize > page.maxPageSize || page.maxPageSize > 100) {
-    throw new Error("分页默认页长须为正数且不能超过页长上限，最多 100 项")
-  }
+function checkPageFilters(origin: OperationOrigin, page: ReturnType<typeof paging>, uses: ApiUse[]) {
   const names = new Set(["pageIndex", "pageSize", "cursor"])
   const firstOrder = uses.find(use => use.role === "order")?.span.start ?? page.span.start
   const aliases: NonNullable<ApiUse["inputAlias"]>[] = []
@@ -428,11 +428,7 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
   if (kind === "totalQuery") return { origin, ...totalQuery(action, base, origin.span, origin.execute) }
   if (kind === "groupedQuery") {
     const child = required(models.get(text(action.childModel)))
-    const page = paging(action.page)
-    if (page.defaultPageSize !== 20 || page.maxPageSize !== 100) {
-      throw new Error("分组游标页长须默认 20，最多 100")
-    }
-    return { origin, paging: page, ...grouped(action, base, child, origin.span) }
+    return { origin, paging: paging(action.page, origin), ...grouped(action, base, child, origin.span) }
   }
 
   // 展示、筛选和排序各保留一次使用，关联两侧的键都需要 join 权限。
@@ -575,8 +571,8 @@ export function operation(value: Record<string, unknown>, models: Map<string, Re
     }
     return { origin, uses, bounded }
   }
-  const page = paging(action.page)
+  const page = paging(action.page, origin)
   checkOrder(order, base.key, origin.span, page.span)
-  checkPage(origin, page, uses)
+  checkPageFilters(origin, page, uses)
   return { origin, uses, paging: page }
 }
