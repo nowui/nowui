@@ -378,6 +378,30 @@ test("品牌按入口与本端组件双向定位，显式同色保留原文位�
   assert.equal(query(local, literal).bindings.length, 1)
 })
 
+test("主题双向定位独立输入和双端单色图标，表单编辑器和平台默认色不借用", () => {
+  function check(graph, revision, span, expected) {
+    const query = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings
+    const control = query(span).find(b => b.kind === "clientComponent")
+    const entry = query(control.entry)
+    const theme = expected ? entry.find(b => b.kind === "clientEntry").theme : undefined
+    assert.deepEqual(control.theme, theme)
+    const uses = entry.filter(b => b.kind === "clientComponentUse" && b.name === control.component.name)
+    assert.deepEqual(uses.map(b => b.tagSpan), expected ? [control.component.tagSpan] : [])
+  }
+  for (const target of ["web", "app"]) {
+    const input = inputFixture(target === "web" ? "browser" : "wechat")
+    check(input.graph, input.revision, input.state.input.tagSpan, true)
+    const number = numberFixture(target)
+    check(number.graph, number.revision, number.body.numberInput.input.tagSpan, target === "web")
+    for (const icon of [false, true]) {
+      const facts = resourceFacts(target, icon)
+      check(new SourceGraph(facts), facts.revision, facts.client.components[0].tagSpan, icon)
+    }
+  }
+  const form = formFacts()
+  check(new SourceGraph(form), form.revision, form.client.forms[0].fields[0].binding.editorSpan, false)
+})
+
 test("拒绝脱离入口的主题、冒用路由的位置与不完整摘要", () => {
   for (const edit of [
     c => c.theme.span = c.routes[0].span,

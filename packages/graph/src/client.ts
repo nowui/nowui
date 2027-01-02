@@ -184,11 +184,13 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
       const kind = source ? "clientImport" : "clientSdk"
       check(sites.get(spanKey(origin.importSpan))?.[0]?.kind === kind)
     } else check(source)
-    const { component, locations } = componentSite(raw, Object.freeze(source
+    const { component, locations, hasValue } = componentSite(raw, Object.freeze(source
       ? { kind: "source", declaration: copy(origin.declaration), ...(origin.importSpan && { importSpan: copy(origin.importSpan) }) }
       : { kind: "sdk", importSpan: copy(origin.importSpan) }), selected)
-    // 只关联本端 SDK 已定义主题插槽的成员，同名源码组件不继承。
-    const themed = !source && ["Page", "Text", "Button"].includes(component.name)
+    // 只登记静态依赖。双端单色图标要求主题边界，实际用色由宿主另核。
+    // 独立输入有 value，表单主编辑器由字段托管。数值输入仅 Web 生成主题边界。
+    const input = component.name === "Input" || target === "web" && component.name === "InputNumber"
+    const themed = !source && (["Page", "Text", "Button", "Icon"].includes(component.name) || input && hasValue)
     const componentContext = themed ? { ...context, theme } : context
     const binding = Object.freeze({ ...componentContext, kind: "clientComponent" as const, component })
     for (const key of locations) link(key, binding)

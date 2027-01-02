@@ -99,5 +99,5 @@ export function componentSite(raw: ComponentSite, origin: Origin, selected: Read
   }))
   const component = Object.freeze({ name: text(raw.name), span, tagSpan, origin, attributes, children,
     ...(key && { key: Object.freeze({ ...key, ...(parts.length && { previous: Object.freeze(parts) }) }) }) })
-  return { component, locations }
+  return { component, locations, hasValue: last.has("value") }
 }
