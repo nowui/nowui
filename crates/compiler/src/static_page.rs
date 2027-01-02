@@ -1,4 +1,5 @@
 //! 生成静态页、单状态页或带一个参数的两页导航。路径只取自生成器固定部分与已核单段，不读取工程文件或运行工程脚本。
+mod form;
 pub mod image;
 mod layout;
 pub(crate) mod list;
@@ -194,7 +195,11 @@ fn render<'a>(
             });
         }
     };
-    if let Some(form) = content.state.as_ref().and_then(|state| state.form.as_ref()) {
+    let state = content.state.as_deref();
+    let form = state.and_then(|s| s.form.as_deref().map(|f| (s, f)));
+    if let Some((_, form)) = form
+        && target != Target::Browser
+    {
         return Err(Error {
             span: &form.tag_span,
             reason: "当前目标尚不支持提交表单并显示正文",
@@ -268,11 +273,11 @@ fn render<'a>(
             });
         }
     }
-    let state = content.state.as_deref();
     let editor = state.and_then(|s| s.input.as_deref().map(|input| (s, input)));
     let label = editor
         .map(|(_, input)| (&input.label, &input.label_span))
-        .or_else(|| number.map(|field| (&field.input.label, &field.input.label_span)));
+        .or_else(|| number.map(|field| (&field.input.label, &field.input.label_span)))
+        .or_else(|| form.map(|(_, form)| (&form.item.label, &form.item.label_span)));
     if let Some((text, span)) = label
         && text.contains(['\0', '\r'])
     {
@@ -316,6 +321,11 @@ fn render<'a>(
     })?;
     if let Some(tree) = content.layout.as_deref() {
         layout::style(tree, target, &mut css);
+    }
+    if form.is_some() {
+        css.push_str(
+            "form>label{display:grid;gap:.25em}form+.leaf{display:block;margin-block-start:.5em}",
+        );
     }
     if state_button.is_some() && matches!(target, Target::Browser) {
         // 正文换行时也要给按钮的键盘焦点环留出页面底色。
@@ -364,6 +374,10 @@ export default function Root({children}){return <html><body>{children}</body></h
             }
             if let Some(Binding::Show(build, view)) = binding {
                 show::browser(view, build, &mut files);
+                return Ok(Project::new(plan, files));
+            }
+            if let Some((state, form)) = form {
+                form::browser(state, form, &mut files)?;
                 return Ok(Project::new(plan, files));
             }
             if let Some((s, input)) = editor {

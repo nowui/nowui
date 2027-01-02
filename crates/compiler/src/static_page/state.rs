@@ -77,14 +77,18 @@ export default function Action() {
 }
 
 // 接管时只读原节点。重新赋写 value 或重建输入框会丢掉提前输入及选区。
-pub(super) fn editor(state: &StringState, input: &StateInput, files: &mut Vec<File>) {
-    files.push(File::new(
+pub(super) fn editor_page() -> File {
+    File::new(
         "app/page.jsx",
         r#"import Editor from "./Editor"
 export default function Home() {
   return <main className="root"><Editor /></main>
 }"#,
-    ));
+    )
+}
+
+pub(super) fn editor(state: &StringState, input: &StateInput, files: &mut Vec<File>) {
+    files.push(editor_page());
     let mut js = File::new(
         "app/Editor.jsx",
         r#""use client"
