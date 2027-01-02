@@ -76,6 +76,13 @@ pub enum Source<'a> {
     NumberRead(&'a NumberField),
     NumberLabel(&'a NumberField),
     NumberEvent(&'a NumberField),
+    SwitchState(&'a SwitchInput),
+    SwitchInitial(&'a SwitchInput),
+    SwitchInput(&'a SwitchField),
+    SwitchRead(&'a SwitchField),
+    SwitchLabel(&'a SwitchField),
+    SwitchEvent(&'a SwitchField),
+    SwitchDisabled(&'a SwitchDisabled),
     StateButton(&'a StateButton),
     Caption(&'a StateButton),
     Event(&'a StateButton),
@@ -115,11 +122,15 @@ pub enum Source<'a> {
 impl<'a> Source<'a> {
     fn kind(&self) -> &'static str {
         match self {
-            Self::State(_) | Self::NumberState(_) => "state",
-            Self::Initial(_) | Self::NumberInitial(_) => "initial",
+            Self::State(_) | Self::NumberState(_) | Self::SwitchState(_) => "state",
+            Self::Initial(_) | Self::NumberInitial(_) | Self::SwitchInitial(_) => "initial",
             Self::StateInput(_) => "input",
             Self::NumberInput(_) => "numberInput",
-            Self::Event(_) | Self::InputEvent(_) | Self::NumberEvent(_) => "event",
+            Self::SwitchInput(_) => "switchInput",
+            Self::SwitchDisabled(_) => "disabled",
+            Self::Event(_) | Self::InputEvent(_) | Self::NumberEvent(_) | Self::SwitchEvent(_) => {
+                "event"
+            }
             Self::Update(_) | Self::InputUpdate(_) => "update",
             Self::Value(_) => "value",
             Self::Page(_) => "page",
@@ -132,9 +143,10 @@ impl<'a> Source<'a> {
             Self::ImageWidth(_) => "width",
             Self::ImageHeight(_) => "height",
             Self::Decorative(_) => "decorative",
-            Self::AccessibilityLabel(_) | Self::InputLabel(_) | Self::NumberLabel(_) => {
-                "accessibilityLabel"
-            }
+            Self::AccessibilityLabel(_)
+            | Self::InputLabel(_)
+            | Self::NumberLabel(_)
+            | Self::SwitchLabel(_) => "accessibilityLabel",
             Self::IndexList(_) => "indexList",
             Self::IndexSection(_) => "indexSection",
             Self::List(_) => "list",
@@ -152,7 +164,11 @@ impl<'a> Source<'a> {
             },
             Self::Navigation(_) => "navigation",
             Self::Argument(_) | Self::InputArgument(_) => "argument",
-            Self::Read(_) | Self::StateRead(_) | Self::InputRead(_) | Self::NumberRead(_) => "read",
+            Self::Read(_)
+            | Self::StateRead(_)
+            | Self::InputRead(_)
+            | Self::NumberRead(_)
+            | Self::SwitchRead(_) => "read",
             Self::Parameter(_) | Self::InputParameter(_) => "parameter",
         }
     }
@@ -175,6 +191,13 @@ impl<'a> Source<'a> {
             Self::NumberRead(s) => &s.read_span,
             Self::NumberLabel(s) => &s.label_span,
             Self::NumberEvent(s) => &s.handler_span,
+            Self::SwitchState(s) => &s.span,
+            Self::SwitchInitial(s) => &s.initial_span,
+            Self::SwitchInput(s) => &s.tag_span,
+            Self::SwitchRead(s) => &s.read_span,
+            Self::SwitchLabel(s) => &s.label_span,
+            Self::SwitchEvent(s) => &s.handler_span,
+            Self::SwitchDisabled(s) => &s.value_span,
             Self::StateButton(s) => &s.tag_span,
             Self::Caption(s) => &s.value_span,
             Self::Event(s) => &s.handler_span,
@@ -293,7 +316,6 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         let root = assign(Source::Content(content));
         if content.show_list.is_some()
             || content.state.as_ref().is_some_and(|s| s.form.is_some())
-            || content.switch_input.is_some()
             || (content.number_input.is_some() && target != Target::Android)
             || (content.index_list.is_some() && target != Target::Ios)
             || content.table.is_some()
@@ -324,6 +346,26 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
                         list: lower_list(&section.list, &mut assign),
                     })
                     .collect(),
+            })
+        } else if let Some(state) = &content.switch_input {
+            let input = &state.input;
+            codec::Body::SwitchInput(codec::SwitchInput {
+                state: assign(Source::SwitchState(state)),
+                initial: codec::Flag {
+                    reference: assign(Source::SwitchInitial(state)),
+                    value: state.initial,
+                },
+                input: assign(Source::SwitchInput(input)),
+                read: assign(Source::SwitchRead(input)),
+                label: codec::Text {
+                    reference: assign(Source::SwitchLabel(input)),
+                    value: input.label.clone(),
+                },
+                event: assign(Source::SwitchEvent(input)),
+                disabled: input.disabled.as_ref().map(|flag| codec::Flag {
+                    reference: assign(Source::SwitchDisabled(flag)),
+                    value: flag.value,
+                }),
             })
         } else if let Some(state) = &content.number_input {
             let input = &state.input;

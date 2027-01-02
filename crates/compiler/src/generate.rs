@@ -132,14 +132,6 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 }
             }
             let bundle = native::compile(&plan, t).map_err(|error| {
-                if let Some(switch) = &content.switch_input
-                    && error.reason == nowui_client::native::Reason::Capability
-                {
-                    return Failure::from(static_page::Error {
-                        span: &switch.input.tag_span,
-                        reason: "原生目标尚不支持独立开关",
-                    });
-                }
                 // 单页 Wrap 的前三个引用固定为页面、Page、Wrap。同文项仍各占一个引用。
                 if let Some(Layout::Wrap(wrap)) = content.layout.as_deref()
                     && error.reason == nowui_client::native::Reason::Budget
@@ -166,6 +158,12 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                     .map(|input| (&input.label, &input.label_span))
                     .or_else(|| {
                         content
+                            .switch_input
+                            .as_ref()
+                            .map(|s| (&s.input.label, &s.input.label_span))
+                    })
+                    .or_else(|| {
+                        content
                             .number_input
                             .as_ref()
                             .map(|n| (&n.input.label, &n.input.label_span))
@@ -173,10 +171,10 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 if let Some((label, span)) = label {
                     let reason = match error.reason {
                         nowui_client::native::Reason::Budget => {
-                            "输入框的辅助名称超过原生页块文本上限"
+                            "输入控件的辅助名称超过原生页块文本上限"
                         }
                         nowui_client::native::Reason::Encoding if label.contains('\0') => {
-                            "原生输入框的辅助名称不能含空字符"
+                            "原生输入控件的辅助名称不能含空字符"
                         }
                         _ => return block_error(error),
                     };
