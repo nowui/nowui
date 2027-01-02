@@ -4,12 +4,29 @@ use super::{Status, boundary, input, page_offset, required};
 use crate::native::{self, Capabilities, Host, Installation, Target};
 
 #[repr(C)]
-struct Row {
+pub(super) struct Row {
     reference: u32,
     key_offset: u32,
     key_length: u32,
     text_offset: u32,
     text_length: u32,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl Row {
+    pub(super) fn from_page(
+        page: &[u8],
+        reference: u32,
+        key: &str,
+        text: &str,
+    ) -> Result<Self, Status> {
+        let row = native::ListRow {
+            reference,
+            key,
+            text,
+        };
+        Ok(output(&row, offsets(page, &row)?))
+    }
 }
 
 fn offsets(page: &[u8], row: &native::ListRow<&str>) -> Result<[u32; 2], Status> {

@@ -304,6 +304,41 @@ uint32_t nowui_switch_propose(const NowuiProducer *, NowuiSwitch *, NowuiSwitchF
 uint32_t nowui_switch_finish(const NowuiProducer *, NowuiSwitch *,
     const NowuiSwitchFrame *, uint32_t size, uint32_t applied);
 uint32_t nowui_switch_release(NowuiSwitch *);
+
+/* Apple 独立选择组。与开关同线程、同窗、同次展示和安装规则，另有独占句柄。
+ * rows 借用原页键和选项名的字节范围，名称可重复，键按 UTF-8 原字节比较。
+ * rows 和 marks 均按候选原序。rank 为 0 表示未选，正值为选中键在整组值中的
+ * 一基次序。multiple 和 disabled 均为 0 或 1，changes 沿用状态帧变化位。 */
+#define NOWUI_MAX_CHOICES 504u
+typedef struct NowuiChoice NowuiChoice;
+typedef struct {
+    NowuiInstallation installation;
+    NowuiTarget target;
+    uint64_t display, mount, revision;
+    uint32_t state, initial, input, read, event, disabled_ref;
+    NowuiLabel label;
+    uint32_t multiple, disabled, count;
+} NowuiChoiceFrame;
+typedef struct { uint32_t reference, rank, changes; } NowuiChoiceMark;
+/* 清零帧并填 installation、target、display、mount。capacity 为两个数组各自的
+ * 容量，成功写回 count 项，首次应用也须确认。size 等传对应结构的 sizeof。 */
+uint32_t nowui_choice_open(const NowuiProducer *, NowuiChoiceFrame *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length, const uint8_t *page, uint32_t page_length,
+    NowuiListRow *rows, uint32_t row_size, NowuiChoiceMark *marks, uint32_t mark_size,
+    uint32_t capacity, NowuiChoice **out);
+/* 传回派发时的原确认帧和整组 marks，成功原位换成待确认提案。用户操作传本窗
+ * 已取用归还的消息和原序号，source 是原选项引用，event 是整组处理器引用。
+ * checked 为消息中唯一字节 0/1，fill 为空。静默回填用空消息指针，sequence 和
+ * checked 置零，fill 传本次挂载中所有选中项的有序引用，length 为引用数。 */
+uint32_t nowui_choice_propose(const NowuiProducer *, NowuiChoice *, NowuiChoiceFrame *, uint32_t size,
+    const NowuiMessage *, uint64_t sequence, uint32_t checked, const uint32_t *fill, uint32_t length,
+    NowuiChoiceMark *marks, uint32_t mark_size, uint32_t capacity);
+/* 应用后核原资格和所有控件的身份、名称、禁用与绑定。传回原帧和 marks，checked
+ * 按候选原序交实际选中位，每项一字节。仅整组确认成功后发布。拒交时 applied=0
+ * 永久停用，亦可撤销动作后直接 release。count 为 0 时两个数组可为空指针。 */
+uint32_t nowui_choice_finish(const NowuiProducer *, NowuiChoice *, const NowuiChoiceFrame *, uint32_t size,
+    const NowuiChoiceMark *marks, uint32_t mark_size, const uint8_t *checked, uint32_t count, uint32_t applied);
+uint32_t nowui_choice_release(NowuiChoice *);
 #endif
 
 #ifdef __cplusplus

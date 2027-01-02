@@ -1,8 +1,9 @@
 //! 一个原窗挂载持有一份已核绑定。只保存值和来源，名称仍按原页偏移读取。
 //! 发送与确认分开，未确认的帧不能派发。拒交后停用本次挂载。
 use super::{
-    Message, Producer, SeqCst, Status, Target, ThreadId, Window, boundary, current, input, owner,
-    page_offset, required,
+    Message, Producer, Status, Target, ThreadId, Window, boundary,
+    control::{self, Phase},
+    current, input, page_offset, required,
     state::changes,
     texts::{Label, Record, installed},
 };
@@ -27,12 +28,6 @@ struct Frame {
     checked: u32,
     disabled: u32,
     changes: u32,
-}
-
-enum Phase {
-    Pending(diff::Pending),
-    Ready { after: u64 },
-    Closed,
 }
 
 struct Switch {
@@ -88,11 +83,7 @@ impl Switch {
         message: Option<Message>,
         sequence: u64,
     ) -> Result<Frame, Status> {
-        let after = match self.phase {
-            Phase::Ready { after } => after,
-            Phase::Pending(_) => return Err(Status::Busy),
-            Phase::Closed => return Err(Status::Closed),
-        };
+        let after = self.phase.after()?;
         if checked > 1 {
             return Err(Status::Argument);
         }
@@ -116,43 +107,12 @@ impl Switch {
     }
 
     fn finish(&mut self, window: &Window, applied: u32) -> Result<(), Status> {
-        if applied > 1 {
-            return Err(Status::Argument);
-        }
-        let previous = std::mem::replace(&mut self.phase, Phase::Closed);
-        let Phase::Pending(pending) = previous else {
-            self.phase = previous;
-            return Err(Status::Stale);
-        };
-        if applied == 1 {
-            self.tree.confirm(pending).map_err(|_| Status::Stale)?;
-            // 包括同值回填。此前已入队的动作不能在新帧下重新取票。
-            self.phase = Phase::Ready {
-                after: window.sequence.get(),
-            };
-        }
-        Ok(())
+        self.phase.finish(window, &self.tree, applied)
     }
 }
 
-unsafe fn context<'a>(
-    p: *const Producer,
-    f: *const Frame,
-    size: u32,
-) -> Result<(&'a Window, Frame), Status> {
-    if size != size_of::<Frame>() as u32 {
-        return Err(Status::Size);
-    }
-    let window = unsafe { owner(p)? };
-    required(f.cast_mut())?;
-    let frame = unsafe { f.read() };
-    if window.config.target != frame.target || frame.display == 0 || frame.mount == 0 {
-        return Err(Status::Stale);
-    }
-    if window.queue.closed.load(SeqCst) {
-        return Err(Status::Closed);
-    }
-    Ok((window, frame))
+fn identity(f: &Frame) -> (Target, u64, u64) {
+    (f.target, f.display, f.mount)
 }
 
 unsafe fn instance<'a>(handle: *mut Switch) -> Result<&'a mut Switch, Status> {
@@ -169,7 +129,7 @@ unsafe fn bound<'a>(
     f: *const Frame,
     size: u32,
 ) -> Result<(&'a Window, &'a mut Switch), Status> {
-    let (w, frame) = unsafe { context(p, f, size)? };
+    let (w, frame) = unsafe { control::context(p, f, size, identity)? };
     let s = unsafe { instance(handle)? };
     if !Rc::ptr_eq(&w.owner, &s.owner) || frame != s.frame {
         return Err(Status::Stale);
@@ -190,18 +150,14 @@ unsafe extern "C" fn nowui_switch_open(
 ) -> u32 {
     boundary(|| {
         required(out)?;
-        let (window, mut f) = unsafe { context(p, frame, size)? };
+        let (window, mut f) = unsafe { control::context(p, frame, size, identity)? };
         if f.revision != 0 {
             return Err(Status::Stale);
         }
         let manifest = unsafe { input(manifest, manifest_length)? };
         let page = unsafe { input(page, page_length)? };
         let read = |i: &native::Installation<'_>| {
-            #[cfg(target_os = "macos")]
-            let target = native::Target::MacOs;
-            #[cfg(target_os = "ios")]
-            let target = native::Target::Ios;
-            if i.host.target != target {
+            if i.host.target != control::TARGET {
                 return Err(Status::Unverified);
             }
             let host = native::Host {
