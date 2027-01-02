@@ -178,7 +178,8 @@ function assignments(graph: SourceGraph, revision: string) {
   return { field, verifyFields }
 }
 
-function tableSites(artifact: ReturnType<typeof clientInput>, graph: SourceGraph, revision: string) {
+// 标题和正文都可能重复。浏览器与桌面共用同一列序和逐行赋值位置。
+export function tableSources(artifact: ReturnType<typeof clientInput>, graph: SourceGraph, revision: string) {
   fixedPage(artifact)
   const { body, component, bindings, target, checkSpan } = artifact
   const spec = record(body.table), parent = component(body, "Page"), grid = component(spec, "Table")
@@ -195,7 +196,7 @@ function tableSites(artifact: ReturnType<typeof clientInput>, graph: SourceGraph
     parent.children.some(c => c.kind === "element" && equal(c.span, grid.span)) &&
     (equal(table.itemsSpan, table.sourceSpan) ? equal(table.sourceSpan, array) :
       equal(target(table.itemsSpan)?.span, table.sourceSpan) && ordered(table.sourceSpan, array, grid.span)) &&
-    headers.length === columns.length && rows.length > 0)
+    headers.length === columns.length && rows.length > 0 && 3 + columns.length + rows.length * (1 + columns.length) <= 512)
 
   // 显式行类型只有一处字段声明。实际单元格仍取同版原行赋值，不把类型声明当成首行。
   const typed = !inside(array, table.declarations[0]!)
@@ -207,40 +208,58 @@ function tableSites(artifact: ReturnType<typeof clientInput>, graph: SourceGraph
     field(span, name)
   }
 
-  const sites: Site[] = [], values: string[] = []
-  function mark(kind: string, span: SourceSpan, value: unknown) {
-    check(typeof value === "string")
-    sites.push({ kind, span })
-    values.push(value)
-  }
-  mark("table", grid.tagSpan, "table")
-  for (const [i, header] of headers.entries()) {
+  let bytes = 0
+  const headings = headers.map((header, i) => {
     const { column, table: owner } = columns[i]!
     check(owner === table && column.colKey === header.colKey && equal(column.span, header.span) &&
       equal(column.colKeySpan, header.colKeySpan) && equal(column.titleSpan, header.titleSpan))
-    mark("column", column.colKeySpan, "th")
-    mark("title", column.titleSpan, header.title)
-  }
+    const title = text(header.title)
+    bytes += Buffer.byteLength(title)
+    return { colKeySpan: column.colKeySpan, titleSpan: column.titleSpan, title }
+  })
+  const keys = new Set<string>()
   let previous = array.start
-  for (const [i, row] of rows.entries()) {
+  const items = rows.map((row, i) => {
     const span = location(row.span), key = location(row.keyFieldSpan), value = location(row.keySpan)
-    const cells = list(row.cells).map(record)
+    const cells = list(row.cells)
     check(inside(array, span) && previous < span.start && inside(span, key) && inside(span, value) &&
-      ordered(key, value) && cells.length === columns.length)
+      ordered(key, value) && cells.length === columns.length &&
+      typeof row.key === "string" && row.key.length && row.key.isWellFormed() && !keys.has(row.key))
     assignment(table.declarations, i, key, table.rowKey)
+    keys.add(row.key)
+    bytes += Buffer.byteLength(row.key)
     previous = span.end
-    mark("row", span, "tr")
-    for (const [j, cell] of cells.entries()) {
-      const { column } = columns[j]!
+    const values = cells.map((raw, j) => {
+      const cell = record(raw), { column } = columns[j]!
       const field = location(cell.fieldSpan), literal = location(cell.textSpan)
-      check(column.colKey === cell.field && inside(span, field) && inside(span, literal) && ordered(field, literal))
+      check(column.colKey === cell.field && inside(span, field) && inside(span, literal) && ordered(field, literal) &&
+        typeof cell.text === "string" && cell.text.isWellFormed())
       if (cell.field === table.rowKey) check(equal(field, key) && equal(literal, value) && cell.text === row.key)
       else assignment(column.declarations, i, field, column.colKey)
-      mark("cell", field, "td")
-      mark("text", literal, cell.text)
+      bytes += Buffer.byteLength(cell.text)
+      check(bytes <= 49152)
+      return { fieldSpan: field, textSpan: literal, text: cell.text }
+    })
+    return { span, keyFieldSpan: key, keySpan: value, cells: values }
+  })
+  verifyFields()
+  return { tag: { kind: "table", span: grid.tagSpan }, rowKeySpan: table.keySpan, columns: headings, rows: items }
+}
+
+function tableSites(table: ReturnType<typeof tableSources>) {
+  const sites: Site[] = [table.tag], values: string[] = ["table"]
+  for (const column of table.columns) {
+    sites.push({ kind: "column", span: column.colKeySpan }, { kind: "title", span: column.titleSpan })
+    values.push("th", column.title)
+  }
+  for (const row of table.rows) {
+    sites.push({ kind: "row", span: row.span })
+    values.push("tr")
+    for (const cell of row.cells) {
+      sites.push({ kind: "cell", span: cell.fieldSpan }, { kind: "text", span: cell.textSpan })
+      values.push("td", cell.text)
     }
   }
-  verifyFields()
   return browserSites(sites, (kind, index, fragment) => {
     const value = values[index]!
     check(kind === "text" || kind === "title" ? matchesLabel(fragment, value) : fragment === value)
@@ -374,7 +393,7 @@ export function listGenerated(graph: SourceGraph, files: Files,
     else check(basis.target === "wechat" && host?.target === basis.target && host.signal === signal &&
       host.clientBuild === basis.buildId && Buffer.compare(host.list, Buffer.from(JSON.stringify(artifact.body.list))) === 0)
     const sites = artifact.body.tree !== undefined ? treeSites(artifact, graph, basis.revision)
-      : artifact.body.table !== undefined ? tableSites(artifact, graph, basis.revision) : listSites(artifact, web)
+      : artifact.body.table !== undefined ? tableSites(tableSources(artifact, graph, basis.revision)) : listSites(artifact, web)
     return matchGenerated(basis, read(sourceMap), generated, sites, query)
   }, graph)
 }
