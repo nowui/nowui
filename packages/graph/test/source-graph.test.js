@@ -443,6 +443,47 @@ test("同名源码组件按声明反查，拒绝错导入、原文值、串属�
   }
 })
 
+test("更正常量展开只撤回失去原引用的组件，部分属性和仅含实例键时也核原绑定", () => {
+  for (const [onlyKey, missing] of [[false, false], [true, false], [false, true]]) {
+    const facts = componentFacts()
+    const { revision, client, coverage } = facts
+    const [first] = client.components
+    const spread = first.attributes[0]
+    if (onlyKey) spread.properties = []
+    else spread.dynamic = true
+    const file = spread.span.file
+    const at = (start, end) => ({ file, start, end })
+    facts.declarations.push({ id: "a", name: "one", span: at(28, 31) }, { id: "b", name: "two", span: at(35, 38) })
+    const other = { ...first, span: at(200, 230), tagSpan: at(201, 210), children: [],
+      attributes: [{ ...spread, span: at(211, 219), valueSpan: at(215, 218),
+        properties: spread.properties.map(({ overriddenBy, ...p }) => p) }],
+      key: { index: 0, span: at(85, 92), nameSpan: at(85, 88), valueSpan: at(89, 92) } }
+    client.components.push(other)
+    const kept = { target: "a", span: other.attributes[0].valueSpan }
+    const original = { target: "a", span: spread.valueSpan }, wrong = { ...original, target: "b" }
+    facts.references.push(kept)
+    if (missing) coverage[1].status = "incomplete"
+    else facts.references.push(original)
+    coverage[1].referenceCount = missing ? 1 : 2
+    const graph = new SourceGraph(facts)
+    const rows = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+    const tags = span => rows(span).filter(b => b.kind === "clientComponent").map(b => b.component.tagSpan)
+    const positions = [other.key.valueSpan, ...spread.properties.map(p => p.valueSpan)]
+    for (const pos of positions) assert.deepEqual(tags(pos), [first.tagSpan, other.tagSpan])
+    const changes = missing ? [[wrong], [original]] : [[], [wrong], [original, wrong], [original]]
+    for (const [i, refs] of changes.entries()) {
+      const references = [kept, ...refs]
+      assert.ok(graph.update(revision, { revision, declarations: [], references,
+        coverage: [{ ...coverage[1], status: "checked", replaces: i + 1, version: i + 2, referenceCount: references.length }] }))
+      const restored = !missing && refs.length === 1 && refs[0] === original
+      assert.deepEqual(rows(spread.valueSpan).filter(b => b.kind === "reference").map(b => b.declaration.id),
+        refs.map(r => r.target))
+      assert.deepEqual(tags(first.tagSpan), restored ? [first.tagSpan] : [])
+      for (const pos of positions) assert.deepEqual(tags(pos), restored ? [first.tagSpan, other.tagSpan] : [other.tagSpan])
+    }
+  }
+})
+
 function catalogFacts() {
   const facts = clientFacts()
   const { client, revision } = facts
@@ -2282,6 +2323,34 @@ function requestFacts() {
   facts.coverage[1].referenceCount = 3
   return facts
 }
+
+test("常量展开失效时撤下对应事件或资源使用，保留独立调用和资源声明", () => {
+  for (const facts of [requestFacts(), resourceFacts("web", true)]) {
+    const { client, revision } = facts
+    const [control] = client.components
+    const file = control.span.file
+    const at = (start, end) => ({ file, start, end })
+    const properties = control.attributes
+    const valueSpan = at(273, 279)
+    control.span = at(260, 290)
+    control.tagSpan = at(261, 267)
+    control.attributes = [{ kind: "spread", span: at(269, 280), valueSpan, dynamic: false, properties }]
+    facts.declarations.push({ id: "props", name: "values", span: facts.consumer ? at(142, 148) : at(165, 171) })
+    const report = facts.coverage.find(c => c.file === file)
+    const references = facts.references.filter(r => r.span.file === file)
+    facts.references.push({ target: "props", span: valueSpan })
+    report.referenceCount++
+    const graph = new SourceGraph(facts)
+    const kinds = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings?.map(b => b.kind) ?? []
+    const pos = properties[0].valueSpan
+    assert.deepEqual(kinds(pos), ["clientComponent", facts.consumer ? "clientRequest" : "clientResourceUse"])
+    assert.ok(graph.update(revision, { revision, declarations: [], references,
+      coverage: [{ ...report, version: 2, replaces: 1, referenceCount: references.length }] }))
+    assert.deepEqual(kinds(pos), [])
+    if (facts.consumer) assert.deepEqual(kinds(facts.consumer.calls[0].span), ["clientCall", "clientRequest"])
+    else assert.deepEqual(kinds(client.resources.entries[0].declaration), ["declaration", "clientResource"])
+  }
+})
 
 test("同版更正完成后重核入口与跨文件请求，拒绝旧游标、迟到及夹带的消费事实", () => {
   const facts = requestFacts()

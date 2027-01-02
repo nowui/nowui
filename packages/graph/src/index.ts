@@ -193,6 +193,7 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
   if (facts.importBindings) importSites(facts.importBindings, links.add, reference, same ? plan.moduleAt : undefined)
   // 同版只更正引用。保留本次编译的客户端依据，避免重新关联时读取调用方后来改过的对象。
   const source = facts.client && structuredClone({ client: facts.client, consumer: facts.consumer })
+  const spreadTargets = new Map<SourceSpan, Declaration | null>()
   // 赋值只提供终点，没有中间常量和展开的完整依赖。文件引用变化后保留调用，直到原绑定恢复。
   const assignmentFiles = new Map<string, string>()
   const changed = new Set<string>()
@@ -202,6 +203,13 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
   }
   function linkClient(change?: SourceFacts) {
     if (!source) return
+    // 只比较展开表达式本身。内联对象前后均无直接引用，首次补出的目标不能证明旧属性的来源。
+    function currentSpread(span: SourceSpan) {
+      const target = reference(span)
+      if (change) return target !== null && target === spreadTargets.get(span)
+      if (target !== undefined) spreadTargets.set(span, target)
+      return true
+    }
     const file = change?.coverage?.[0]?.file
     if (change && file && assignmentFiles.has(file)) {
       if (assignmentFiles.get(file) === stamp(change.references)) changed.delete(file)
@@ -219,7 +227,7 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
         return site?.kind === "declaration" ? site.declaration : undefined
       },
       id => byId.get(id)?.references ?? [],
-      reference, triggers.matches, consumer, withheld)
+      reference, currentSpread, triggers.matches, consumer, withheld)
     // 调用与触发点可能分属不同文件，联合查询依赖本次消费入口的完整覆盖。
     const coverage = consumer && digest(Array.from(files.values(), part => part.report))
     return { sites, coverage }
