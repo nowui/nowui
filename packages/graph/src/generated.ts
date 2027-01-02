@@ -292,8 +292,8 @@ function choiceFiles(artifact: Artifact, root: Record<string, unknown>, body: Re
 }
 
 // 草稿和已交正文各有自己的初值。两次成员读取指向同一字段，接收者分别属于草稿和提交参数。
-function formFiles(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
-  state: Record<string, unknown>): Expected {
+export function formSources(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
+  state: Record<string, unknown>) {
   const form = record(state.form), update = record(form.update), item = record(form.item), input = record(item.input)
   const tag = ["span", "tagSpan", "importSpan"]
   only(state, ["span", "importSpan", "initial", "initialSpan", "bindingSpan", "setterSpan", "text", "form"])
@@ -334,19 +334,16 @@ function formFiles(artifact: Artifact, page: Record<string, unknown>, body: Reco
   }
   access(item, binding.fieldSpan, owner.draftSpan)
   access(update, argument, parameter.span)
-  const sites = [site("fieldName", field.nameSpan), site("fieldInitial", field.valueSpan), init, initial, parameter,
-    write, site("receiver", update.receiverSpan), site("argument", update.memberSpan), site("form", group.tagSpan)]
-  const controls = [site("item", entry.tagSpan), label, site("input", editor.tagSpan)]
   function quoted(value: unknown, span: SourceSpan) {
-    check(typeof value === "string" && value.isWellFormed() && !/[\0\r]/u.test(value) &&
+    check(typeof value === "string" && value.isWellFormed() && !value.includes("\0") &&
       value.length + 2 <= span.end - span.start)
     return value
   }
-  const literals = new Map([["fieldName", field.name], ["argument", field.name],
-    ["initial", quoted(state.initial, initial.span)], ["fieldInitial", quoted(form.initial, field.valueSpan)],
-    ["label", quoted(text(item.label), label.span)]])
+  const draft = quoted(form.initial, field.valueSpan)
+  check(!/[\r\n]/u.test(draft))
   // 旧表单的隐藏按钮没有源码位置。只有本表单明确选用时，才核对同列的字段项与提交按钮。
   check((form.submitter !== undefined) === (owner.submitter !== undefined))
+  let actionSites
   if (owner.submitter) {
     const submitter = record(form.submitter), container = record(submitter.column), button = record(submitter.button)
     only(submitter, ["column", "button"])
@@ -364,19 +361,37 @@ function formFiles(artifact: Artifact, page: Record<string, unknown>, body: Reco
       same(caption.span, button.valueSpan))
     const value = text(button.value)
     check(value.isWellFormed() && !/[\0\r\n]/u.test(value) && value.length === caption.span.end - caption.span.start)
-    sites.push(site("column", column.tagSpan))
-    controls.push(site("button", action.tagSpan), site("submitType", type.valueSpan), site("text", caption.span))
-    literals.set("submitType", "submit")
-    literals.set("text", value)
+    actionSites = { column: site("column", column.tagSpan), button: site("button", action.tagSpan),
+      type: site("submitType", type.valueSpan), caption: site("text", caption.span), value }
   }
-  // 同文仍按原位和角色核对，提交处理器只沿表单的 onSubmit。
-  sites.push(...controls, read)
+  return { init, initial, form: site("form", group.tagSpan), fieldName: site("fieldName", field.nameSpan),
+    fieldInitial: site("fieldInitial", field.valueSpan), event: site("event", owner.submitSpan), parameter, write,
+    receiver: site("receiver", update.receiverSpan), argument: site("argument", update.memberSpan),
+    item: site("item", entry.tagSpan), draftField: site("field", binding.fieldSpan), label, input: site("input", editor.tagSpan),
+    submitter: actionSites, read, name: field.name, draft, initialText: quoted(state.initial, initial.span),
+    labelText: quoted(text(item.label), label.span) }
+}
+
+function formFiles(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
+  state: Record<string, unknown>): Expected {
+  const f = formSources(artifact, page, body, state), action = f.submitter
+  const sites = [f.fieldName, f.fieldInitial, f.init, f.initial, f.parameter, f.write, f.receiver, f.argument, f.form]
+  if (action) sites.push(action.column)
+  sites.push(f.item, f.label, f.input)
+  const literals = new Map([["fieldName", f.name], ["argument", f.name], ["initial", f.initialText],
+    ["fieldInitial", f.draft], ["label", f.labelText]])
+  if (action) {
+    sites.push(action.button, action.type, action.caption)
+    literals.set("submitType", "submit")
+    literals.set("text", action.value)
+  }
+  sites.push(f.read)
   const files = new Map<string, FileSites>([["app/Editor.jsx", sites]])
   for (const path of ["app/page.jsx", "app/layout.jsx", "app/base.css", "app/ui/form.mjs", "app/ui/editor.mjs",
     "app/ui/number.mjs", "app/web/form.mjs"]) files.set(path, [])
   return { sites, files, layout: false, complete: true, verify(kind, _index, fragment) {
     const value = literals.get(kind)
-    if (value !== undefined) check(matchesLabel(fragment, value))
+    if (value !== undefined) checkEditorLabel(fragment, value)
   } }
 }
 

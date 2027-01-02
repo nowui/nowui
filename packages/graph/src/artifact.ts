@@ -122,7 +122,8 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
         page === plan.root && ["iOS", "android", "harmonyOS"].includes(basis.target))
     }
     if (body.state !== undefined && record(body.state).form !== undefined) {
-      check(web && basis.target === "browser" && page === plan.document)
+      check(web && page === plan.document &&
+        (basis.target === "browser" || basis.target === "macOS" && "manifest" in files))
       only(body, ["span", "tagSpan", "importSpan", "texts", "state"])
     }
   }

@@ -3483,8 +3483,7 @@ function editorProject(ir, target, revision, entries) {
     files: { plan, sourceMap, generated } }
 }
 
-for (const explicit of [false, true]) test((explicit ? "显式提交" : "直属字段") +
-  "的浏览器表单区分同文位置，提交成员和草稿成员分别核对原绑定", () => {
+function textFormFixture(explicit) {
   const facts = clientFacts(), { client, revision } = facts
   const { application, entry, sdk, theme, pages: [page] } = client, importSpan = sdk.references[1].span
   const at = (start, end = start + 1) => ({ file: page.span.file, start, end })
@@ -3541,16 +3540,30 @@ for (const explicit of [false, true]) test((explicit ? "显式提交" : "直属�
   const sources = facts.coverage.map(({ file }) => ({ file, length: 400, sha256: "a".repeat(64) }))
   const ir = { kind: "webDocument", buildId: "", origin: { application, entry, sdk, theme, sources },
     document: { address: "/", page, body: { ...body, texts: [], state } } }
+  let version = 1
+  function replace(references) {
+    assert.ok(graph.update(revision, { revision, references, declarations: [],
+      coverage: [{ ...coverage, replaces: version, version: ++version }] }))
+  }
+  return { graph, ir, revision, refs, replace }
+}
+
+for (const explicit of [false, true]) test((explicit ? "显式提交" : "直属字段") +
+  "的浏览器表单区分同文位置，提交成员和草稿成员分别核对原绑定", () => {
+  const { graph, ir, revision, refs, replace } = textFormFixture(explicit)
+  const { state } = ir.document.body, { form, text } = state
+  const { parameterSpan, update, item, submitter } = form
   const path = "app/Editor.jsx", sites = []
   let code = ""
   for (const [kind, span, token = kind] of [
-    ["fieldName", field.nameSpan, '"x"'], ["fieldInitial", field.valueSpan, '"🌱"'], ["state", state.span],
+    ["fieldName", form.nameSpan, '"x"'], ["fieldInitial", form.valueSpan, '"🌱"'], ["state", state.span],
     ["initial", state.initialSpan, '"🌱"'], ["parameter", parameterSpan], ["update", update.setterSpan],
-    ["receiver", update.receiverSpan], ["argument", update.memberSpan, '"x"'], ["form", tag.tagSpan],
-    ...(explicit ? [["column", column.tagSpan]] : []),
-    ["item", item.tagSpan], ["label", labelSpan, '"🌱"'], ["input", input.tagSpan],
-    ...(explicit ? [["button", button.tagSpan], ["submitType", typeSpan, '"submit"'], ["text", valueSpan, '"🌱"']] : []),
-    ["read", read],
+    ["receiver", update.receiverSpan], ["argument", update.memberSpan, '"x"'], ["form", form.tagSpan],
+    ...(explicit ? [["column", submitter.column.tagSpan]] : []),
+    ["item", item.tagSpan], ["label", item.labelSpan, '"🌱"'], ["input", item.input.tagSpan],
+    ...(explicit ? [["button", submitter.button.tagSpan], ["submitType", submitter.button.typeSpan, '"submit"'],
+      ["text", submitter.button.valueSpan, '"🌱"']] : []),
+    ["read", text.expressionSpan],
   ]) {
     const start = Buffer.byteLength(code)
     code += token + " "
@@ -3566,17 +3579,16 @@ for (const explicit of [false, true]) test((explicit ? "显式提交" : "直属�
     assert.deepEqual(locate({ span: site.span }), [{ path, ...site }])
     assert.deepEqual(locate({ path, offset: site.start }), [{ path, ...site }])
   }
-  const root = { span: input.tagSpan }
+  const root = { span: item.input.tagSpan }
   const swapped = sites.map((e, i) => i === 0 || i === 7 ? { ...sites[7 - i], start: e.start, end: e.end } : e)
   assert.throws(() => locate(root, swapped))
   assert.throws(() => locate(root, sites.with(7, { ...sites[7], span: state.form.item.memberSpan })))
   const label = sites.findIndex(s => s.kind === "label")
-  assert.throws(() => locate(root, sites.with(label, { ...sites[label], span: field.valueSpan })))
+  assert.throws(() => locate(root, sites.with(label, { ...sites[label], span: form.valueSpan })))
   if (explicit) {
     assert.throws(() => locate(root, sites, code.replace('"submit"', '"button"')))
-    assert.throws(() => locate(root, sites.map(s => s.kind === "text" ? { ...s, span: labelSpan } : s)))
+    assert.throws(() => locate(root, sites.map(s => s.kind === "text" ? { ...s, span: item.labelSpan } : s)))
     const direct = sites.filter(s => !["column", "button", "submitType", "text"].includes(s.kind))
-    const { submitter } = state.form
     delete state.form.submitter
     assert.throws(() => locate(root, direct))
     state.form.submitter = submitter
@@ -3589,11 +3601,6 @@ for (const explicit of [false, true]) test((explicit ? "显式提交" : "直属�
     state[key] = {}
     assert.throws(() => locate(root))
     delete state[key]
-  }
-  let version = 1
-  function replace(references) {
-    assert.ok(graph.update(revision, { revision, references, declarations: [],
-      coverage: [{ ...coverage, replaces: version, version: ++version }] }))
   }
   for (const [index, target] of [[0, "param"], [1, "value"], [2, "draft"], [4, "value"]]) {
     replace(refs.with(index, { ...refs[index], target }))
@@ -3933,6 +3940,9 @@ test("普通原生定位遇到未知内容时不能只交付页面和容器", ()
   const rows = [{ kind: "page", span: page.declaration }, { kind: "content", span: body.tagSpan }]
   const locate = nativeEditor(graph, project, rows, { content: true })
   for (const reference of [1, 2]) assert.throws(() => locate(reference), /客户端产物/)
+  ir.root.content = content
+  const ordinary = nativeEditor(graph, editorProject(ir, "android", revision, []), rows, { content: true })
+  assert.throws(() => ordinary(1, rows, { content: true, textForm: true }), /原生引用/)
 })
 
 test("原生选择组按候选原序定位同文项，反序初值按键关联", () => {
@@ -4012,6 +4022,41 @@ test("Android 数值页按八处引用核原绑定，不能借用普通文本输
   assert.ok(graph.update(revision, { revision, references: refs.with(1, { ...refs[1], target: "value" }),
     declarations: [], coverage: [{ ...coverage, replaces: 1, version: 2 }] }))
   assert.throws(() => locate(8))
+})
+
+for (const explicit of [false, true]) test((explicit ? "显式提交" : "直属字段") +
+  "的 macOS 表单按引用区分同文初值、字段、提交事件和回显", () => {
+  const { graph, ir, revision, refs, replace } = textFormFixture(explicit)
+  const { page, body } = ir.document, { state } = body, { form } = state
+  const { item, update, submitter } = form
+  const rows = [
+    ["page", page.declaration], ["content", body.tagSpan], ["state", state.span], ["initial", state.initialSpan],
+    ["form", form.tagSpan], ["fieldName", form.nameSpan], ["fieldInitial", form.valueSpan], ["event", form.submitSpan],
+    ["parameter", form.parameterSpan], ["update", update.setterSpan], ["receiver", update.receiverSpan],
+    ["argument", update.memberSpan], ...(explicit ? [["column", submitter.column.tagSpan]] : []),
+    ["item", item.tagSpan], ["field", item.fieldSpan], ["label", item.labelSpan], ["input", item.input.tagSpan],
+    ...(explicit ? [["button", submitter.button.tagSpan], ["submitType", submitter.button.typeSpan],
+      ["text", submitter.button.valueSpan]] : []), ["read", state.text.expressionSpan],
+  ].map(([kind, span]) => ({ kind, span }))
+  const required = { content: true, text: true, button: explicit, disabled: false, loading: false,
+    navigate: false, parameter: false, state: true, input: true, textForm: true, ...(explicit && { column: true }) }
+  const locate = nativeEditor(graph, editorProject(ir, "macOS", revision, []), rows, required)
+  for (const [i, site] of rows.entries()) {
+    assert.deepEqual(locate(i + 1, rows, required, "macOS"),
+      { scope: i ? "site" : "page", reason: "Capability", ...site, direct: true })
+  }
+  const formAt = (sites = rows, caps = required) => locate(5, sites, caps, "macOS")
+  for (const key of ["textForm", "input", "button", "column"].filter(k => required[k])) {
+    assert.throws(() => formAt(rows, { ...required, [key]: undefined }))
+  }
+  assert.throws(() => locate(5, rows, required, "windows"))
+  assert.throws(() => formAt(rows.with(3, { ...rows[3], span: form.valueSpan })))
+  assert.throws(() => formAt(rows.with(11, { ...rows[11], span: item.memberSpan })))
+  if (explicit) assert.throws(() => formAt(rows.with(19, { ...rows[19], span: item.labelSpan })))
+  replace(refs.with(2, { ...refs[2], target: "draft" }))
+  assert.throws(() => formAt())
+  replace(refs)
+  assert.deepEqual(formAt().span, form.tagSpan)
 })
 
 test("原生输入缺能力可定位到控件，两处读和同名参数不能换位或改绑", () => {
