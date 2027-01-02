@@ -689,6 +689,7 @@ fn state_checks_each_literal_and_rejects_mixed_instructions() {
 }
 
 mod choice;
+mod form;
 mod image;
 mod index_list;
 mod input;

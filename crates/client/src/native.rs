@@ -80,6 +80,12 @@ pub struct Capabilities {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub choice_input: bool,
+    #[serde(
+        default,
+        rename = "textForm",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub text_form: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -102,6 +108,7 @@ pub enum View<'a> {
     Icon(Box<Icon<&'a str>>),
     State(State<Label<'a>>),
     Input(Input<Label<'a>>),
+    TextForm(TextForm<Label<'a>>),
     NumberInput(NumberInput<Label<'a>>),
     SwitchInput(SwitchInput<Label<'a>>),
     ChoiceInput(ChoiceInput<Label<'a>, &'a str>),
@@ -142,6 +149,7 @@ pub enum Body {
     Icon(Box<Icon>),
     State(State),
     Input(Input),
+    TextForm(TextForm),
     NumberInput(NumberInput),
     SwitchInput(SwitchInput),
     ChoiceInput(ChoiceInput),
@@ -211,6 +219,37 @@ pub struct Input<T = Text> {
     pub update: u32,
     pub argument: u32,
     pub echo: u32,
+}
+
+/// 单行表单。initial 是外层正文初值，value 是独立草稿初值。
+/// 提交只读取 name 对应的成员，回车和可选按钮共用 event。
+#[derive(Debug)]
+pub struct TextForm<T = Text> {
+    pub state: u32,
+    pub initial: T,
+    pub form: u32,
+    pub name: T,
+    pub value: T,
+    pub event: u32,
+    pub parameter: u32,
+    pub update: u32,
+    pub receiver: u32,
+    pub argument: u32,
+    pub item: u32,
+    pub field: u32,
+    pub label: T,
+    pub input: u32,
+    pub submitter: Option<FormSubmitter<T>>,
+    pub echo: u32,
+}
+
+/// 仅显式 Column 和提交按钮有这四处来源。kind 指向固定的 submit 类型值。
+#[derive(Debug)]
+pub struct FormSubmitter<T = Text> {
+    pub column: u32,
+    pub button: u32,
+    pub kind: u32,
+    pub text: T,
 }
 
 /// 独立数值输入。initial 只引用 null，event 直接引用本次状态的 setter。

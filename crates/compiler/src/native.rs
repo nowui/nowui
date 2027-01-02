@@ -718,6 +718,7 @@ impl Bundle<'_> {
                 number_input: self.target == Target::Android,
                 switch_input: true,
                 choice_input: true,
+                text_form: false,
                 index_list: true,
             },
             limits: codec::MAX,
