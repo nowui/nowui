@@ -5,6 +5,7 @@ import NowUITexts
 
 typealias Channel = NowUITexts.Channel
 typealias ControlLifetime = NowUITexts.ControlLifetime
+public typealias ChoiceValue = NowUITexts.ChoiceValue
 
 private final class Editor: NSTextView {
     var lifetime: ControlLifetime?
@@ -28,7 +29,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var lifetime: ControlLifetime?
     private let installation: @MainActor () -> TextInstallation?
     private var mounting = false
-    private var switchMount: UInt64 = 0
+    private var controlMount: UInt64 = 0
     private let imageReaders = NSHashTable<ImageReader>.weakObjects()
     private var drawingImage: ImageReader?
     private var state: StatePage?
@@ -130,11 +131,11 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
                             report: @escaping @MainActor (Error) -> Void) throws
         -> (publish: @MainActor (Bool) throws -> Void, stop: @MainActor () -> Void) {
         let root: SwitchRoot = try mountStatic { approved, _, lifetime in
-            guard display != 0, switchMount < .max, let window = controller.window else {
+            guard display != 0, controlMount < .max, let window = controller.window else {
                 throw TextFailure.unavailable
             }
-            switchMount += 1
-            return try SwitchRoot(manifest, page, approved, lifetime, display: display, mount: switchMount,
+            controlMount += 1
+            return try SwitchRoot(manifest, page, approved, lifetime, display: display, mount: controlMount,
                                   report: report) { [weak self, weak window] in
                 guard let self, let window, !closed, installation() == approved else { return false }
                 return !closed && controller.window === window
@@ -144,6 +145,28 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
             guard let root else { throw TextFailure.unavailable }
             try root.publish(checked)
         }, { [weak root] in root?.stop() })
+    }
+
+    /// 整组按原键回填，不触发用户动作。结束展示或撤权时同步停用本次挂载。
+    public func mountChoice(manifest: [UInt8], page: [UInt8], display: UInt64,
+                            report: @escaping @MainActor (Error) -> Void) throws
+        -> (publish: @MainActor (ChoiceValue) throws -> Void, stop: @MainActor () -> Void) {
+        let root: ChoiceRoot = try mountStatic { approved, _, lifetime in
+            guard display != 0, controlMount < .max, let window = controller.window else {
+                throw TextFailure.unavailable
+            }
+            controlMount += 1
+            let binding = try ChoiceBinding(manifest, page, approved, lifetime.channel,
+                                            display: display, mount: controlMount)
+            return ChoiceRoot(binding, lifetime, report: report) { [weak self, weak window] first in
+                guard let self, let window, !closed, installation() == approved else { return false }
+                return !closed && (first || !mounting) && controller.window === window
+            }
+        }
+        return ({ [weak root] value in
+            guard let root else { throw TextFailure.unavailable }
+            try root.binding.publish(value)
+        }, { [weak root] in root?.binding.stop() })
     }
 
     /// 只读列表。宿主在资格失效时同步调用返回的停止动作，只撤下这次挂载。
@@ -207,6 +230,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
             (root as? ListRoot)?.stop()
             (root as? ImageRoot)?.stop()
             (root as? SwitchRoot)?.stop()
+            (root as? ChoiceRoot)?.binding.stop()
             if !closed, window.contentView === root {
                 // 安装资格已经不明，不能重新展示此前安装的页面。
                 window.contentView = original === editor ? original : nil
@@ -221,10 +245,10 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard ready() else { throw withdraw() }
         root.isHidden = false
         guard ready(), !root.isHidden else { throw withdraw() }
-        if let control = root as? SwitchRoot {
-            do { try control.start() }
-            catch { _ = withdraw(); throw error }
-        }
+        do {
+            try (root as? SwitchRoot)?.start()
+            try (root as? ChoiceRoot)?.start()
+        } catch { _ = withdraw(); throw error }
         editor?.delegate = nil
         editor = nil
         return root
@@ -399,6 +423,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         closed = true
         input?.stop()
         (window.contentView as? SwitchRoot)?.stop()
+        (window.contentView as? ChoiceRoot)?.binding.stop()
         for reader in imageReaders.allObjects { reader.cancel() }
         cancelDecision()
         endState()

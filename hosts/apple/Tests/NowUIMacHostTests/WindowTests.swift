@@ -33,6 +33,11 @@ func hiddenWindows() async throws {
                 }
             }
             #expect(throws: TextFailure.self) {
+                _ = try host.mountChoice(manifest: [], page: [], display: 1) { _ in
+                    Issue.record("未获准的选择组不应派发动作")
+                }
+            }
+            #expect(throws: TextFailure.self) {
                 _ = try host.mountImage(manifest: [], page: [], current: { nil }, reserve: { _ in
                     Issue.record("未核准图片不得预留解码空间")
                     return nil
