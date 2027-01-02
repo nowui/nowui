@@ -124,8 +124,8 @@ test("接管在途或已就绪的原结果，撤销原票立即撤下已采纳�
   }
 })
 
-test("本地退出、共享撤销或换代，同步停止未领首显并清空已绘视图", async () => {
-  for (const change of ["logout", "shared", "renew"]) {
+test("退出、会话换代或仅撤销授权，同步停止未领首显并清空已绘视图", async () => {
+  for (const change of ["logout", "shared", "renew", "permission"]) {
     const local = new AbortController(), generation = new AbortController()
     const original = Object.freeze({ signal: generation.signal })
     const other = Object.freeze({ signal: new AbortController().signal })
@@ -137,14 +137,14 @@ test("本地退出、共享撤销或换代，同步停止未领首显并清空�
       query: s.query, approved: () => true, report: assert.fail,
       capture: (node, window, page, query) => Object.freeze({
         window, page, query, signal: node.signal ?? page.record, current: () => true,
-        request: async () => "A"
+        async request() { node.requests++; return "A" }
       }),
       confirm: (_, token) => token, cover: (_, token) => token,
       adopt(node, token) { node.adopted++; return token },
       mask(node, token) { node.masked++; return token }
     }
     function mount(scope, signal) {
-      const node = { adopted: 0, masked: 0, signal }
+      const node = { adopted: 0, masked: 0, requests: 0, signal }
       const slot = scope.showHost("build", s.query, host)("build", node, (text, confirm) => {
         node.text = text
         if (confirm) node.confirm = confirm
@@ -153,9 +153,10 @@ test("本地退出、共享撤销或换代，同步停止未领首显并清空�
       assert(slot.show())
       return { node, slot }
     }
-    // 共享退出时装配和读取由同一原信号撤销。
+    // 即使会话仍有效，原授权也可以同时撤销待领任务与两窗展示。
     const shared = change === "shared" ? local.signal : undefined
-    const a = mount(reads, shared), b = mount(reads, shared)
+    const signal = change === "permission" ? s.task.grant.signal : shared
+    const a = mount(reads, signal), b = mount(reads, signal)
     const c = mount(sessionReads(new AbortController().signal, other, () => other))
     await turn()
     a.node.confirm()
@@ -163,7 +164,10 @@ test("本地退出、共享撤销或换代，同步停止未领首显并清空�
     assert.equal(a.node.adopted, 1)
     assert.equal(b.node.text, "A")
     if (change === "renew") { current = other; generation.abort() }
-    else local.abort()
+    else if (change === "permission") {
+      b.node.confirm()
+      s.access.abort()
+    } else local.abort()
     assert(s.task.stop.signal.aborted)
     assert.equal(waiting.claim(s.query, s.scope, s.query.body, s.view), undefined)
     for (const { node, slot } of [a, b]) {
@@ -177,6 +181,23 @@ test("本地退出、共享撤销或换代，同步停止未领首显并清空�
     await turn()
     assert.deepEqual([a.node.adopted, b.node.adopted, c.node.adopted], [1, 0, 1])
     assert.equal(c.node.text, "A")
+    if (change === "permission") {
+      const next = new AbortController()
+      const old = b.node.confirm
+      b.slot.hide()
+      b.node.signal = next.signal
+      assert(b.slot.show())
+      await turn()
+      old()
+      await turn()
+      assert.deepEqual([b.node.requests, b.node.adopted], [2, 0])
+      b.node.confirm()
+      await turn()
+      assert.deepEqual([b.node.text, b.node.adopted], ["A", 1])
+      next.abort()
+      assert.equal(b.node.text, "")
+      local.abort()
+    }
     c.slot.dispose()
   }
 })
