@@ -588,6 +588,10 @@ test("主题双向定位独立输入和双端单色图标，平台默认色不�
     check(input.graph, input.revision, input.state.input.tagSpan, true)
     const number = directEditorFixture(target, "InputNumber")
     check(number.graph, number.revision, number.body.numberInput.input.tagSpan, target === "web")
+    for (const name of ["DatePicker", "TimePicker"]) {
+      const picker = directEditorFixture(target, name)
+      check(picker.graph, picker.revision, picker.body.pickerInput.input.tagSpan, target === "web")
+    }
     const toggle = directEditorFixture(target, "Switch")
     check(toggle.graph, toggle.revision, toggle.body.switchInput.input.tagSpan, target === "web")
     const group = directEditorFixture(target, "CheckboxGroup")
@@ -3756,28 +3760,31 @@ for (const [title, explicit, toggle] of formCases) test(title +
 function directEditorFixture(target, name, disabled) {
   const facts = clientFacts(target), { client, revision } = facts
   const { application, entry, sdk, theme } = client, page = client.pages[0]
-  const at = (start, end) => ({ file: page.span.file, start, end })
-  const control = at(30, 49), importSpan = sdk.references[1].span
+  const pos = (start, end) => ({ file: page.span.file, start, end })
+  const control = pos(30, 49), importSpan = sdk.references[1].span
   sdk.references.push({ ...sdk.references[1], span: control })
+  const picker = name === "DatePicker" || name === "TimePicker"
+  // 给解析和守卫留出空间，控件和状态的相对位置不变。
+  const prefix = picker ? 80 : 0
+  const at = (start, end) => pos(start + prefix, end + prefix)
   const group = name === "CheckboxGroup"
   const bindingSpan = at(110, 111), setterSpan = at(113, 116), span = at(119, 142)
-  const initialSpan = group ? at(132, 141) : at(136, 140)
-  const readSpan = group ? at(175, 176) : at(173, 174), handlerSpan = at(189, 192), labelSpan = at(216, 221)
+  const initialSpan = group ? at(132, 141) : picker ? at(133, 140) : at(136, 140)
+  const readSpan = group ? at(175, 176) : at(173, 174), handlerSpan = at(189, 192)
+  const label = picker ? "00:00" : "A&B", labelSpan = at(216, 218 + label.length)
   facts.declarations.push({ id: "value", name: "x", span: bindingSpan }, { id: "setter", name: "set", span: setterSpan })
   const refs = [{ target: "value", span: readSpan }, { target: "setter", span: handlerSpan }]
-  facts.references.push(...refs)
   const coverage = facts.coverage[1]
-  coverage.referenceCount = 2
   client.states = [{ owner: page.declaration, span, initialSpan, bindings: [bindingSpan, setterSpan] }]
   const toggle = name === "Switch"
   const input = { span: at(153, group ? 276 : 241), tagSpan: at(154, 154 + name.length), importSpan: control, readSpan, handlerSpan,
-    labelSpan, label: "A&B", changeSpan: at(179, 193),
-    ...(toggle ? { checkedSpan: at(161, 175) } : { valueSpan: at(readSpan.start - 7, readSpan.end + 1) }) }
+    labelSpan, label, changeSpan: at(179, 193),
+    ...(toggle ? { checkedSpan: at(161, 175) } : { valueSpan: pos(readSpan.start - 7, readSpan.end + 1) }) }
   const parent = { span: at(143, 286), tagSpan: at(144, 148), importSpan }
   const prop = (name, span, valueSpan) => ({ kind: "property", name, span,
-    nameSpan: at(span.start, span.start + name.length), value: "dynamic", valueSpan })
+    nameSpan: pos(span.start, span.start + name.length), value: "dynamic", valueSpan })
   const attributes = [toggle ? prop("checked", input.checkedSpan, readSpan) : prop("value", input.valueSpan, readSpan),
-    prop("onChange", input.changeSpan, handlerSpan), prop("accessibilityLabel", at(197, 221), labelSpan)]
+    prop("onChange", input.changeSpan, handlerSpan), prop("accessibilityLabel", at(197, 218 + label.length), labelSpan)]
   if (disabled !== undefined) {
     const span = at(222, disabled ? 230 : 238), valueSpan = disabled ? span : at(232, 237)
     input.disabled = { span, valueSpan, value: disabled }
@@ -3791,7 +3798,22 @@ function directEditorFixture(target, name, disabled) {
   const state = { span, initialSpan, importSpan, bindingSpan, setterSpan, input }
   const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: "c".repeat(64) }))
   const body = { ...parent, texts: [] }
-  if (group) {
+  if (picker) {
+    page.setupSpan.end += prefix
+    page.span.end += prefix
+    sources[1].length = 420
+    const date = name === "DatePicker", literal = date ? "2000-02-29" : label
+    const resultSpan = pos(106, 107), guardReceiverSpan = pos(145, 146), initialReceiverSpan = at(133, 134)
+    const parse = { name: date ? "DateOnly" : "TimeOnly", span: pos(110, 129 + literal.length),
+      receiverSpan: pos(110, 118), methodSpan: pos(119, 124),
+      via: [{ span: pos(382, 390), moduleSpan: pos(398, 411), reexport: false }] }
+    client.core = { digest: "b".repeat(64), parses: [parse] }
+    facts.declarations.push({ id: "parsed", name: "p", span: resultSpan })
+    for (const span of [guardReceiverSpan, initialReceiverSpan]) refs.push({ target: "parsed", span })
+    body.pickerInput = { ...state, initial: date ? literal : "00:00:00.000000", coreDigest: client.core.digest,
+      parse: { ...parse, literal, literalSpan: pos(125, 127 + literal.length),
+        resultSpan, guardSpan: pos(140, 169), guardReceiverSpan, initialReceiverSpan } }
+  } else if (group) {
     const arraySpan = at(231, 272)
     attributes.push(prop("options", at(222, 273), arraySpan))
     const options = ["a", "b"].map((key, i) => {
@@ -3804,9 +3826,59 @@ function directEditorFixture(target, name, disabled) {
   } else if (toggle) body.switchInput = { ...state, initial: true }
   else body.numberInput = { ...state, coreDigest: "a".repeat(64),
     coreSpan: at(0, 13), typeSpan: at(122, 133), decimalSpan: at(122, 128) }
+  facts.references.push(...refs)
+  coverage.referenceCount = refs.length
   return { graph: new SourceGraph(facts), coverage, revision, refs, origin: { application, entry, sdk, theme, sources },
     page: { ...page, pathSpan: page.route.pathSpan }, body }
 }
+
+test("浏览器选择器分开同文名称、解析原串和规范初值，守卫和读取须指向同一次解析", () => {
+  const { graph, coverage, revision, refs, origin, page, body } = directEditorFixture("web", "TimePicker")
+  const { input, parse, span, initialSpan } = body.pickerInput
+  const ir = { kind: "webDocument", buildId: "", origin, document: { address: "/clock", page, body } }
+  const path = "app/Editor.jsx", sites = []
+  let code = ""
+  function mark(kind, span, word) {
+    sites.push({ kind, span, start: code.length, end: code.length + word.length })
+    code += word + " "
+  }
+  mark("accessibilityLabel", input.labelSpan, '"00:00"')
+  mark("literal", parse.literalSpan, '"00:00"')
+  mark("initial", initialSpan, '"00:00:00.000000"')
+  mark("state", span, "init")
+  mark("read", input.readSpan, "x")
+  mark("event", input.handlerSpan, "set")
+  mark("input", input.tagSpan, "button")
+  const build = (marks = sites, bytes = code) => editorProject(ir, "browser", revision, [[path, bytes, marks],
+    ["app/clock/page.jsx"], ["app/base.css"], ["app/layout.jsx"], ["app/core/dist/parse.js"], ["app/core/dist/time.js"],
+    ["app/ui/dialog.mjs"], ["app/ui/time.mjs"], ["app/web/dialog.mjs"], ["app/web/picker.mjs"],
+    ["package.json"], ["next.config.mjs"], ["pnpm-lock.yaml"], ["pnpm-workspace.yaml"]])
+  const original = build()
+  const locate = ({ basis, files } = original, query = { span }) => locateGenerated(graph, basis, files, query)
+  for (const site of sites) {
+    assert.deepEqual(locate(original, { span: site.span }), [{ ...site, path }])
+    assert.deepEqual(locate(original, { path, offset: site.start }), [{ ...site, path }])
+  }
+  const moved = sites.with(0, { ...sites[0], span: parse.literalSpan }).with(1, { ...sites[1], span: input.labelSpan })
+  assert.throws(() => locate(build(moved)))
+  assert.throws(() => locate(build(sites, code.replace(".000000", ".000001"))))
+  assert.throws(() => clientArtifact(graph, { ...original.basis, target: "macOS" }, true, original.files))
+  body.pickerInput.coreDigest = "f".repeat(64)
+  assert.throws(() => locate(build()))
+  let version = coverage.version
+  function replace(references) {
+    assert.ok(graph.update(revision, { revision, declarations: [], references, coverage: [
+      { ...coverage, replaces: version, version: ++version, referenceCount: references.length }] }))
+  }
+  for (const ref of refs) {
+    replace(refs.filter(r => r !== ref))
+    assert.throws(() => locate())
+    replace(refs.map(r => r === ref ? { ...r, target: r.target === "value" ? "setter" : "value" } : r))
+    assert.throws(() => locate())
+    replace(refs)
+    assert.equal(locate().length, 1)
+  }
+})
 
 test("独立开关区分禁用简写、显式假和省略，读取与更新只认同次状态的原引用", () => {
   for (const disabled of [undefined, false, true]) {

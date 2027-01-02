@@ -70,7 +70,7 @@ nowui lint --api --tsconfig "$config" --entry "$entry"
 | 请求、操作、输入或触发处 | 同次消费调用、可定位的事件和生命周期路径 |
 | Core 的直接 `parse` 调用、接收者、方法或具名导入与转出 | `clientCoreParse` 给出本端已核的 Core 摘要、实际类型和各跳原名与别名的位置 |
 | SDK 导入、组件声明或标签 | 组件使用点、声明来源、实例键、展开和覆盖位置 |
-| 品牌色字面量或省略品牌色的入口 | 主题来源、算法、色表摘要及静态依赖。双端可反查 SDK 的 `Page`、`Text`、`Button`、单色 `Icon` 和独立 `Input`，Web 还包括独立 `InputNumber`、`Switch`、`RadioGroup`、`CheckboxGroup`，以及经草稿和字段引用核实的表单主编辑器 `Input` 与 `Switch`。窗口实际采用的颜色和系统覆盖须另核 |
+| 品牌色字面量或省略品牌色的入口 | 主题来源、算法、色表摘要及静态依赖。双端可反查 SDK 的 `Page`、`Text`、`Button`、单色 `Icon` 和独立 `Input`，Web 还包括独立 `InputNumber`、`DatePicker`、`TimePicker`、`Switch`、`RadioGroup`、`CheckboxGroup`，以及经草稿和字段引用核实的表单主编辑器 `Input` 与 `Switch`。窗口实际采用的颜色和系统覆盖须另核 |
 | 消息声明、译项、复数分支或调用 | 所选目录摘要、语言、声明和调用参数位置 |
 | 资源清单键、派生成员或组件属性 | 选用资源、文件摘要和具体引用位置 |
 
@@ -91,6 +91,8 @@ macOS、Windows 和 Linux 的固定表格须同时声明 `content`、`table` 和
 macOS、Windows 和 Linux 的固定树须同时声明 `content`、`tree` 和 `text`。第 3 个引用指向 `Tree` 标签，可查整树名称的 `labelSpan`。第 4 个起，每个 `treeNode` 按前序指向本项原键，`nodeSpan` 指向整项，`childrenSpan` 指向子数组，`textSpan` 指向本项正文，`readSpan` 指向共用的读取表达式。只有子项才有直接父键的 `parentKeySpan`。这些位置覆盖整棵树，无法判断节点是否已展开或可见。
 
 浏览器独立 `InputNumber` 页在 `app/Editor.jsx` 定位状态、初值、辅助名称、读取、更新函数引用和输入标签。读取和 `onChange` 必须分别指向同一次解构的值与更新函数。映射只证明生成来源，无法据此判断实际编辑、金额字段、请求或提交。
+
+浏览器独立 `DatePicker` 和 `TimePicker` 页在 `app/Editor.jsx` 分别定位名称、解析原串、规范初值、状态、读取、更新函数引用和触发按钮。即使名称与原串同文，`accessibilityLabel` 和 `literal` 也各指原位。`initial` 从同版计划的规范串回到状态初值表达式，守卫和初值须引用同一次 Core 解析的结果。仅凭编写事实无法确认规范值，生成位置也不能证明弹窗已打开或用户已确认。
 
 浏览器独立 `Switch` 页的 `read` 和 `event` 分别回到 `checked` 右值和同一状态的更新函数引用。简写 `disabled` 指向整个属性，显式布尔值指向原值，省略时没有该位置。接管前的临时禁用不计入原声明。生成文件里同文标识符的具体用途由生成端核实，查询须使用同次核准的映射摘要。
 

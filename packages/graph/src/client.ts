@@ -202,7 +202,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     const { component, locations, properties } = site
     // 只登记静态依赖。双端单色图标要求主题边界，实际用色由宿主另核。
     const input = properties.has("value") && (component.name === "Input" ||
-      target === "web" && ["InputNumber", "RadioGroup", "CheckboxGroup"].includes(component.name))
+      target === "web" && ["InputNumber", "RadioGroup", "CheckboxGroup", "DatePicker", "TimePicker"].includes(component.name))
     const toggle = target === "web" && component.name === "Switch" && properties.has("checked")
     const themed = !source && (["Page", "Text", "Button", "Icon"].includes(component.name) || input || toggle)
     const componentContext = themed ? { ...context, theme } : context
