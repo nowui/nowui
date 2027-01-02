@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { isAbsolute, resolve } from "node:path"
 import * as ts from "typescript/ast"
-import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
+import type { Project, Symbol as Binding } from "typescript/async"
 import { batches, projectFiles, isArrayCallback, memberName } from "../symbols.js"
 import { check, checkComments, fail, paths } from "./source.js"
 import { Workspace } from "./workspace.js"
@@ -19,7 +19,6 @@ export class Bindings {
   readonly #nodes = new Map<ts.Node, Binding>()
   readonly #sdk = new Map<string, string>()
   readonly #local = new Map<string, ts.Identifier>()
-  readonly #aliases = new Map<Binding, Promise<Binding>>()
   readonly #builtinSets = new Set<string>()
   readonly #builtinMaps = new Set<string>()
   readonly #arrayCallbacks = new Set<ts.Node>()
@@ -94,17 +93,7 @@ export class Bindings {
     return name
   }
 
-  #original(symbol: Binding) {
-    if (!(symbol.flags & SymbolFlags.Alias)) return symbol
-    let target = this.#aliases.get(symbol)
-    if (!target) {
-      target = this.project.checker.getAliasedSymbol(symbol)
-      this.#aliases.set(symbol, target)
-    }
-    return target
-  }
-
-  async #symbols(source: ts.SourceFile) {
+  async #symbols(source: ts.SourceFile, files: Awaited<ReturnType<typeof projectFiles>>) {
     const { checker } = this.project
     for (const nodes of batches(source)) {
       const symbols = await checker.getSymbolAtLocation(nodes)
@@ -114,7 +103,7 @@ export class Bindings {
           ? await checker.getShorthandAssignmentValueSymbol(parent)
           : symbols[index]
         if (!symbol) return
-        const original = await this.#original(symbol)
+        const original = await files.original(symbol)
         this.#nodes.set(node, original)
         if (memberName(parent) === node && await isArrayCallback(this.project, original)) this.#arrayCallbacks.add(parent)
         if ((original.name === "Map" || original.name === "Set") && original.valueDeclaration) {
@@ -151,7 +140,7 @@ export class Bindings {
       const owner = this.workspace.owner(source)
       const declarations = scopes.get(owner.directory) ?? []
       scopes.set(owner.directory, declarations)
-      await this.#symbols(source)
+      await this.#symbols(source, files)
       for (const statement of source.statements) {
         if (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) {
           if (ts.isImportDeclaration(statement)) check(statement.importClause, statement, "不支持仅用于副作用的导入")
@@ -159,7 +148,7 @@ export class Bindings {
             check(source.fileName !== entry && statement.exportClause && ts.isNamedExports(statement.exportClause),
               statement, "模块只支持具名导出，应用入口仅默认导出 application()")
           }
-          const sdk = await this.workspace.dependency(statement)
+          const sdk = await this.workspace.dependency(statement, files.modules)
           if (!sdk) continue
           if (sdkFile) {
             check(sdkFile === sdk.file, statement, "同一应用不能混用多个 SDK 实例")
@@ -170,7 +159,7 @@ export class Bindings {
           const module = await checker.getSymbolAtLocation(sdk.specifier)
           check(module, sdk.specifier, "无法读取 SDK 导出")
           for (const symbol of await checker.getExportsOfModule(module)) {
-            this.#sdk.set(key(await this.#original(symbol)), symbol.name)
+            this.#sdk.set(key(await files.original(symbol)), symbol.name)
           }
           continue
         }

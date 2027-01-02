@@ -376,6 +376,15 @@ export interface SourceFacts {
   readonly revision: string
   readonly declarations: readonly Declaration[]
   readonly references: readonly Reference[]
+  // 工作区内具名导入或转出的类。终点仍查同版 references，缺少整条证据时不推定直引。
+  readonly importBindings?: readonly {
+    readonly span: SourceSpan
+    readonly originalSpan?: SourceSpan
+    readonly moduleSpan?: SourceSpan
+    readonly reexport: boolean
+    readonly viaSpan?: SourceSpan
+    readonly uses: readonly { readonly span: SourceSpan; readonly fieldSpan?: SourceSpan }[]
+  }[]
   readonly coverage?: readonly ReferenceCoverage[]
   // 缺少消费证据时省略，不能据此断定没有使用。
   readonly consumer?: ConsumerFacts

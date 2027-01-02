@@ -20,6 +20,8 @@ target/debug/nowui-compiler diff target/enabled.json target/disabled.json
 
 编译成功时标准输出为一份 `ApiPlan`。失败时退出码非零，诊断写到标准错误。保存候选版本时请使用新路径，确认成功后再交付。Node 只执行框架自己的前端，应用源码只参与官方 TypeScript 绑定和检查。
 
+编写时可从 `facts.importBindings` 区分同一工作区类的不同导入。按 `uses` 找到本地绑定，沿 `viaSpan` 回查具名转出，最终声明仍由同版 `references` 给出。读取 `模型.fields.字段` 时，能确认原字段归属才附上 `fieldSpan`。路径缺证时省略该组，不能据此判断未使用。
+
 ## 编译客户端与检查编辑稿
 
 Web 和 App 各用一个独立配置，入口为 `src/main.tsx`。在 `tsconfig.json` 里启用 `strict`、`exactOptionalPropertyTypes`、`noUncheckedIndexedAccess` 和 `noEmit`。模块解析用 `Bundler`，类型环境用 `lib: ["ES2024"]` 和 `types: []`，JSX 使用 `preserve`，`jsxImportSource` 指向本端直接依赖的 [SDK](../ui/README.md)。

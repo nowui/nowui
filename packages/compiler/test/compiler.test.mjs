@@ -199,6 +199,68 @@ test("重导出改向、删除和恢复依赖后，未编辑的调用方与全�
   assert.equal(initial.facts.declarations.find(item => item.name === "input").span.file, "source.ts")
 })
 
+test("同一类的两处导入互换别名，字段跟随本次接收者，删去中间文件仍保留直引", async () => {
+  await using compiler = new Compiler(options)
+  const source = [
+    "const other = { shared: 0 }",
+    "function shape<T>(props: T) { return class { static fields = { ...props, ...other } } }",
+    "export class Row extends shape({ part: 1 }) {}",
+  ].join("\n")
+  const via = 'export { Row } from "./source.js"'
+  const text = (a, b) => [
+    `import { Row as ${a} } from "./barrel.js"`,
+    `import { Row as ${b} } from "./source.js"`,
+    "const list = [East.fields.part, West.fields.part, East.fields.shared]",
+  ].join("\n")
+  const left = text("East", "West"), right = text("West", "East")
+  const first = await compiler.analyze({ revision: "left", edits: [
+    { file: "source.ts", text: source }, { file: "barrel.ts", text: via }, { file: "main.ts", text: left },
+  ] })
+  const second = await compiler.analyze({ revision: "right", edits: [{ file: "main.ts", text: right }] })
+  assert.deepEqual(first.facts.references, second.facts.references)
+  for (const [{ facts, diagnostics }, name] of [[first, "East"], [second, "West"]]) {
+    assert.deepEqual(diagnostics, [])
+    const [relay, indirect, direct] = facts.importBindings
+    assert.equal(relay.reexport, true)
+    assert.deepEqual(indirect.viaSpan, relay.span)
+    assert.equal(direct.viaSpan, undefined)
+    assert.equal(left.slice(indirect.moduleSpan.start, indirect.moduleSpan.end), '"./barrel.js"')
+    assert.equal(left.slice(indirect.originalSpan.start, indirect.originalSpan.end), "Row")
+    const use = indirect.uses[0]
+    assert.equal(use.span.start, left.indexOf(name + ".fields"))
+    assert.equal(use.fieldSpan.start, use.span.start + name.length + ".fields.".length)
+    const east = name === "East" ? indirect : direct
+    assert.equal(east.uses[1].fieldSpan, undefined)
+  }
+  const missing = await compiler.analyze({ revision: "missing", edits: [{ file: "barrel.ts", text: null }] })
+  assert.deepEqual(missing.diagnostics.map(d => d.code), ["TS2307"])
+  assert.deepEqual(missing.facts.importBindings, [second.facts.importBindings[2]])
+})
+
+test("具名转出可以经过本地导入，星号和命名空间不能补作具名路径", async () => {
+  await using compiler = new Compiler(options)
+  const barrel = 'import { Entry as E } from "./source.js"\nexport { E as Entry }'
+  const { facts, diagnostics } = await compiler.analyze({ revision: "named", edits: [
+    { file: "source.ts", text: "export class Entry {}" },
+    { file: "barrel.ts", text: barrel },
+    { file: "main.ts", text: 'import { Entry } from "./barrel.js"\nimport * as ns from "./barrel.js"\nvoid [Entry, ns.Entry]' },
+  ] })
+  assert.deepEqual(diagnostics, [])
+  const [local, relay, use] = facts.importBindings
+  assert.equal(relay.moduleSpan, undefined)
+  assert.deepEqual(relay.viaSpan, local.span)
+  assert.deepEqual(relay.uses, [])
+  assert.deepEqual(use.viaSpan, relay.span)
+  assert.equal(use.uses.length, 1)
+  const star = await compiler.analyze({ revision: "star", edits: [
+    { file: "barrel.ts", text: 'export { Entry } from "./via.js"' },
+    { file: "via.ts", text: 'export * from "./source.js"' },
+  ] })
+  assert.deepEqual(star.diagnostics, [])
+  assert.equal(star.facts.importBindings, undefined)
+  assert.ok(star.facts.references.some(r => r.span.start === use.uses[0].span.start && r.span.file === "main.ts"))
+})
+
 test("TSX 同一绑定跨批次读取，保留每处源码位置", async () => {
   await using compiler = new Compiler({ tsconfig, entry: "view.tsx" })
   const reads = Array.from({ length: 150 }, () => "<View value={value} />").join(",\n")
