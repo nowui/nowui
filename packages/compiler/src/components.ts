@@ -52,12 +52,17 @@ export function checkLiteralLabel(value: ts.Node, message = "辅助名称须为�
   }
 }
 
+// JSX 属性中的实体和换行可能经过转换，不能把源码拼写当作实际字符串。
+export function verbatimString(node: ts.StringLiteral | ts.NoSubstitutionTemplateLiteral) {
+  return !ts.isJsxAttribute(node.parent) || !/[&\r\n]/.test(node.text)
+}
+
 // 编写时可保留动态名称。静态生成只接收能原样还原的字符串字面量。
 export function staticLabel(label: ts.JsxAttribute | undefined, element: Element) {
   const init = label?.initializer
   const value = init && ts.isJsxExpression(init) ? init.expression : init
   check(label && value && ts.isStringLiteral(value) && value.text.isWellFormed() && hasLabel(value.text) &&
-    (init !== value || !/[&\r\n]/.test(value.text)), value ?? label ?? element, "须明确非空静态辅助名称")
+    verbatimString(value), value ?? label ?? element, "须明确非空静态辅助名称")
   return { value: value.text, span: location(label), valueSpan: location(value) }
 }
 
@@ -265,6 +270,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
   const components: ComponentSite[] = []
   const functions = new Map<ts.Node, SourceSpan>()
   const controls = new Map<Element, ComponentSite>()
+  const pageRoots = new Set<ts.Node>()
   const nonFlexParents = new Set<ts.Node>()
   const dialogs = new Map<Element, { site: ComponentSite, buttons: ComponentSite[] }>()
   const lists: Element[] = []
@@ -288,6 +294,7 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
     const children = ts.isJsxElement(element) ? element.children.map(childSite) : []
     const binding = await component(project, sdk, open.tagName, functions, entries)
     if (binding.origin.kind === "sdk") {
+      if (binding.name === "Page") pageRoots.add(element)
       if (binding.name === "Wrap" || binding.name === "Stack") nonFlexParents.add(element)
       if (binding.name === "Expanded") {
         check(!nonFlexParents.has(element.parent), open.tagName, "Expanded 必须直接属于 Row 或 Column")
@@ -322,5 +329,5 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
       else if (!isChoice(binding.name)) controls.set(element, site)
     }
   }
-  return { components, values, controls, dialogs, lists, indexes, tables, trees, functions }
+  return { components, values, controls, dialogs, lists, indexes, tables, trees, functions, pageRoots }
 }

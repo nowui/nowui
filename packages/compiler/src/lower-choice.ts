@@ -1,6 +1,7 @@
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
-import { ApiError, check, location } from "./api/source.js"
+import { check, location } from "./api/source.js"
+import { selectedKey } from "./choices.js"
 import { checkLiteralLabel } from "./components.js"
 import type { SourceSpan, StateSite } from "./facts.js"
 import { unwrap } from "./literals.js"
@@ -46,13 +47,8 @@ export async function lowerChoice(project: Project, root: ts.JsxElement, prefix:
   check(values, initial, "多选初值须直接声明完整的键数组")
   const selected = new Map<string, SourceSpan>()
   const picks = values.map(node => {
-    check(ts.isStringLiteral(node) && keys.has(node.text), node, "初值须为本组选项中的字符串键")
-    const span = location(node)
-    const prior = selected.get(node.text)
-    if (prior) throw new ApiError(span, "多选初始键重复", "每个键只选择一次。", [
-      new ApiError(prior, "首次选中于此").diagnostic,
-    ])
-    selected.set(node.text, span)
+    check(ts.isStringLiteral(node), node, "初值须为字符串字面量")
+    const span = selectedKey(node, selected, keys)
     return { key: text(node), span }
   })
   return { input, init: {
