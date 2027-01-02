@@ -6,6 +6,8 @@ mod choice;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod control;
 mod editor;
+#[cfg(target_os = "macos")]
+mod form;
 mod image;
 #[cfg(target_os = "macos")]
 mod launch;

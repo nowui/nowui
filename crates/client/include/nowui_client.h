@@ -193,6 +193,27 @@ uint32_t nowui_input_index(const NowuiProducer *, NowuiTarget target,
     const uint8_t *page, uint32_t page_length,
     NowuiInputIndex *out, uint32_t index_size);
 
+#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+/* macOS 单字段文本表单。原窗生产端创建线程同步读取，不入队、不持有指针。
+ * index 清零后填入当前受信 installation、target、非零展示期 display 及本窗不复用的
+ * mount。size 为整个 index 的 sizeof。失败不改写。宿主在挂载和交付前重新核同
+ * 安装、原窗和展示期。此调用不确认编辑或激活。
+ * initial 为外部正文初值，draft 为字段初值，两者可空。所有区间均指向原 page
+ * 的 UTF-8 字节。同文可共用区间，引用独立。无显式按钮时 column、button、
+ * submit_type 和 title 全零。两种入口共用唯一 event。 */
+typedef struct {
+    NowuiInstallation installation;
+    NowuiTarget target;
+    uint64_t display, mount;
+    uint32_t state, form, event, parameter, update, receiver, argument;
+    uint32_t column, item, field, input, button, submit_type, echo;
+    NowuiLabel initial, name, draft, label, title;
+} NowuiTextFormIndex;
+uint32_t nowui_text_form_index(const NowuiProducer *, NowuiTextFormIndex *index,
+    uint32_t size, const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length);
+#endif
+
 #if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) || defined(__ANDROID__) || defined(__OHOS__) || defined(_WIN32)
 /* 直接持有原窗口的宿主只读本端输入页。区间及借用规则同上。
  * 在所属 UI 线程调用，挂载、回显时另核原窗、控件与当前安装。 */
