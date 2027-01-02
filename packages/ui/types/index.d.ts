@@ -112,6 +112,7 @@ export declare function PageSection(props: Sequence): Element
 export declare function Row(props: Sequence): Element
 export declare function Column(props: Sequence): Element
 export declare function Wrap(props: Sequence): Element
+export declare function Stack(props: Sequence): Element
 export declare function Expanded(props: Single): Element
 export declare function ScrollView(props: Single): Element
 export declare function Divider(props: { children?: never }): Element

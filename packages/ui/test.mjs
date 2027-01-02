@@ -71,7 +71,7 @@ import { application, page, navigate, useState, Page, Text, Button, type Element
 import { RadioGroup, CheckboxGroup, Dialog } from "${sdk}"
 import { Icon, Image, Input, Switch, Form, FormItem, List, type Resource } from "${sdk}"
 import { type Resource as ForeignResource } from "@nowui/${other}"
-import { PageSection, Row, Column, Wrap, Expanded, ScrollView, Divider } from "${sdk}"
+import { PageSection, Row, Column, Wrap, Stack, Expanded, ScrollView, Divider } from "${sdk}"
 import { Text as ForeignText, type Element as ForeignElement, type Message as ForeignMessage } from "@nowui/${other}"
 
 declare const messages: {
@@ -305,10 +305,12 @@ const ignored = <List items={rows} rowKey="id">{() => caption}</List>
 const indexed = <List items={rows} rowKey="id">{(row, index?: number) => caption}</List>
 // @ts-expect-error 行渲染返回本端元素
 const plain = <List items={rows} rowKey="id">{row => row.id}</List>
+const layers: readonly Element[] = [picture, caption]
 const layout = <ScrollView>
   <Column>
     <PageSection><Row><Expanded>{content}</Expanded>{blocked}</Row></PageSection>
     <Wrap>{caption}{blocked}</Wrap>
+    <Stack>{layers}</Stack>
     <Divider />
   </Column>
 </ScrollView>
@@ -435,6 +437,8 @@ declare const foreign: ForeignElement
 const mixed = <Page>{foreign}</Page>
 // @ts-expect-error 换行布局中的每个元素都须来自本端
 const mixedWrap = <Wrap>{caption}{foreign}</Wrap>
+// @ts-expect-error 叠放的内容也须来自本端
+const mixedStack = <Stack>{picture}{foreign}</Stack>
 `)
     // 原页面无需 Core。选用时间或数值控件时由应用提供同一份值类型。
     install("core")
