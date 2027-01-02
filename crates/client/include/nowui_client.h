@@ -212,6 +212,24 @@ typedef struct {
 uint32_t nowui_text_form_index(const NowuiProducer *, NowuiTextFormIndex *index,
     uint32_t size, const uint8_t *manifest, uint32_t manifest_length,
     const uint8_t *page, uint32_t page_length);
+
+/* macOS 单开关表单，入参与只读借用约定同上。draft_ref 指向布尔初值，
+ * checked 仅为 0 或 1。切换 input 只改草稿，不能触发提交 event。
+ * initial 为原正文。独立提交时按当次快照取 when_true 或 when_false，
+ * 两者允许为空或同文，仍各自保留原引用。此调用不确认任何操作。 */
+typedef struct {
+    NowuiInstallation installation;
+    NowuiTarget target;
+    uint64_t display, mount;
+    uint32_t state, form, event, parameter, update, receiver, argument;
+    uint32_t column, item, field, input, button, submit_type, echo;
+    NowuiLabel initial, name;
+    uint32_t draft_ref, checked;
+    NowuiLabel when_true, when_false, label, title;
+} NowuiSwitchFormIndex;
+uint32_t nowui_switch_form_index(const NowuiProducer *, NowuiSwitchFormIndex *index,
+    uint32_t size, const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length);
 #endif
 
 #if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) || defined(__ANDROID__) || defined(__OHOS__) || defined(_WIN32)
