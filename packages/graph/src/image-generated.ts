@@ -22,7 +22,7 @@ function check(ok: unknown): asserts ok {
 // 先按原用途核全两槽，随后逐项重核宿主。位置、名称和批准不能按文件或摘要合并。
 export function imageInput(graph: SourceGraph, files: ImageFiles, basis: SourceBasis & {
   target: string; approval: ImageApproval<string>
-}, guard: ArtifactCheck, web: boolean) {
+}, guard: ArtifactCheck, web: boolean, expectedStack?: boolean) {
   const { host, sourceMap } = files, { approval } = basis
   check(approval.target === basis.target && approval.buildId === basis.buildId &&
     count(approval.generation) > 0 && /^[a-f0-9]{64}$/.test(text(approval.archiveSha256)) &&
@@ -34,7 +34,7 @@ export function imageInput(graph: SourceGraph, files: ImageFiles, basis: SourceB
   }
   const originals = new Map<string, Uint8Array>()
   function select(image: Record<string, unknown>, stacked: boolean) {
-    check(!stacked || basis.target === "browser" || basis.target === "wechat")
+    if (expectedStack !== undefined) check(stacked === expectedStack)
     const entries = list(record(image.resources).entries).map(record)
     const roles = image.fallback === undefined ? ["source"] as const : ["source", "fallback"] as const
     check((approval.fallback === undefined) === (image.fallback === undefined))

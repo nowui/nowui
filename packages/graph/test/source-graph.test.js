@@ -874,9 +874,9 @@ test("原生图标按单色用途逐个核引用，普通批准、相同摘要�
   assert.equal(reads, before)
 })
 
-test("原生单图逐槽核同文件的两份成员批准，撤权后停止取件和交付", () => {
+for (const stacked of [false, true]) test((stacked ? "原生叠放" : "原生单图") + "逐槽核同文件的两份成员批准，撤权后停止取件和交付", () => {
   const bytes = Buffer.from("<svg/>")
-  const { files, basis, graph, spec, file, hash, encode, entries, plan } = imageFixture("a.svg", bytes)
+  const { files, basis, graph, spec, file, hash, encode, entries, plan } = imageFixture("a.svg", bytes, "web", { stacked })
   const [source, fallback] = entries.map(({ name, sha256, width, height, directional }) =>
     ({ name, file, sha256, width, height, directional }))
   const { page, body } = plan.document, { sdk, theme } = plan.origin
@@ -888,7 +888,13 @@ test("原生单图逐槽核同文件的两份成员批准，撤权后停止取�
   const sites = [["page", page.declaration], ["content", body.tagSpan], ["image", spec.tagSpan],
     ["source", spec.source.span], ["fallback", spec.fallback.span], ["width", spec.width.valueSpan],
     ["height", spec.height.valueSpan], ["decorative", spec.decorative]].map(([kind, span]) => ({ kind, span }))
-  const failure = { page: 0, reference: 4, reason: "Encoding" }
+  if (stacked) {
+    Object.assign(required, { text: true, stack: true })
+    sites.splice(2, 0, { kind: "stack", span: body.stack.tagSpan })
+    sites.push({ kind: "text", span: body.stack.text.valueSpan })
+  }
+  const slot = sites.findIndex(s => s.kind === "source")
+  const failure = { page: 0, reference: slot + 1, reason: "Encoding" }
   function open(material = host, grant = approval) {
     const manifest = encode({ version: 1, target, buildId: basis.buildId, sdkAbi: sdk.abi, theme: theme.digest,
       entry: 1, required, pages: [{ route: "/", bytes: 210, sha256: "b".repeat(64), references: sites.map((_, i) => i + 1) }] })
@@ -899,9 +905,18 @@ test("原生单图逐槽核同文件的两份成员批准，撤权后停止取�
   }
   let active = true
   const locate = open()
+  if (stacked) {
+    for (const reference of [3, sites.length]) {
+      assert.deepEqual(locate({ ...failure, reference }), { scope: "site", reason: "Encoding", direct: true,
+        ...sites[reference - 1] })
+    }
+    sites.at(-1).span = spec.width.valueSpan
+    assert.equal(open()(failure), undefined)
+    sites.at(-1).span = body.stack.text.valueSpan
+  }
   for (const [i, kind] of ["source", "fallback"].entries()) {
     const { declaration, span, widthSpan, heightSpan, directionalSpan } = entries[i]
-    assert.deepEqual(locate({ ...failure, reference: 4 + i }), { scope: "site", reason: "Encoding", direct: true,
+    assert.deepEqual(locate({ ...failure, reference: slot + 1 + i }), { scope: "site", reason: "Encoding", direct: true,
       kind, span: spec[kind].span, memberSpan: spec[kind].memberSpan, declaration, catalogSpan: span,
       widthSpan, heightSpan, directionalSpan })
   }
@@ -909,11 +924,18 @@ test("原生单图逐槽核同文件的两份成员批准，撤权后停止取�
   assert.equal(open(host, { ...approval, target: "windows" })(failure), undefined)
   assert.equal(open({ ...host, generation: 2 })(failure), undefined)
   assert.equal(open({ ...host, fallback: Buffer.from("x") })(failure), undefined)
-  sites.splice(3, 2, sites[4], sites[3])
+  sites.splice(slot, 2, sites[slot + 1], sites[slot])
   assert.equal(open()(failure), undefined)
-  sites.splice(3, 2, sites[4], sites[3])
+  sites.splice(slot, 2, sites[slot + 1], sites[slot])
   let reads = 0
   const interrupted = { ...host, get source() { reads++; active = false; return bytes }, get fallback() { reads++; return bytes } }
+  if (stacked) {
+    delete required.stack
+    required.text = false
+    assert.equal(open(interrupted)(failure), undefined)
+    assert.equal(reads, 0)
+    Object.assign(required, { text: true, stack: true })
+  }
   assert.equal(open(interrupted, { ...approval, fallback: source })(failure), undefined)
   assert.equal(reads, 0)
   required.image = false
