@@ -1,8 +1,60 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { setImmediate as turn } from "node:timers/promises"
+import { sessionReads } from "./session-reads.mjs"
 import { withDrain } from "./show-drain.mjs"
 
 const ticket = () => Object.freeze({})
+
+test("任职终止同步遮蔽，原写迟到只能排空，下一展示另取任职", async () => {
+  const session = Object.freeze({ signal: new AbortController().signal })
+  const reads = sessionReads(new AbortController().signal, session, () => session)
+  const query = Object.freeze({ kind: "query", operation: Object.freeze({}), body: "{}", project: x => x })
+  const page = {}, drain = Promise.withResolvers(), events = []
+  function mount(appointment) {
+    const end = new AbortController()
+    const origin = Object.freeze({
+      session, application: "app", domain: "domain", account: "account", appointment, signal: end.signal
+    })
+    const role = reads.appointment(origin, () => origin)
+    const display = role.display(new AbortController().signal)
+    assert.equal(display.initialRead, undefined)
+    const host = {
+      query, approved: owner => owner === page, report: () => {}, drained: () => drain.promise,
+      capture: (_, window, page) => Object.freeze({
+        origin, window, page, query, signal: page.record, current: () => true, request: async () => "text"
+      }),
+      confirm: (_, t) => t, cover: (_, t) => t,
+      mask(_, t) { events.push("mask"); return t },
+      adopt(_, t) { events.push(appointment); return t }
+    }
+    const attach = withDrain(display.showHost("build", query, host), host)
+    const slot = attach("build", page, (value, confirm) => {
+      if (confirm) page.confirm = confirm
+      else events.push(value)
+      return true
+    })
+    assert(slot.show())
+    return { end, slot }
+  }
+  const a = mount("a"), write = ticket()
+  await turn()
+  const late = page.confirm
+  const pending = a.slot.uncertain(write, original => events.push(original))
+  a.end.abort()
+  assert.deepEqual(events, ["mask", ""])
+  assert(!a.slot.show())
+  drain.resolve(write)
+  await pending
+  a.slot.dispose()
+  const b = mount("b")
+  await turn()
+  late()
+  page.confirm()
+  await turn()
+  assert.deepEqual(events, ["mask", "", write, "b"])
+  b.slot.dispose()
+})
 
 test("只认原挂载的排空证据，错票、缺证及核验失联均不释放", async () => {
   const page = {}, writes = [], reports = []
