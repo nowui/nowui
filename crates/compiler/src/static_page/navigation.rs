@@ -187,8 +187,9 @@ export default function Action() {
     );
     js.mark("event", &button.handler_span, "navigate");
     js.contents.push_str(&format!(
-        r#"() {{
-    if ({disabled} || !ready || active.current) return
+        r#"(event) {{
+    if ({disabled} || !ready || active.current || event.currentTarget.disabled) return
+    if (!event.isTrusted || event.defaultPrevented || event.nativeEvent.defaultPrevented) return
     active.current = true
     setFailed(false)
     start(() => {{

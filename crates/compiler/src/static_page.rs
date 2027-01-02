@@ -399,6 +399,17 @@ fn render<'a>(
             ".root>span+button{display:block;max-inline-size:100%;margin-block-start:6px}",
         );
     }
+    if button.is_some() && matches!(target, Target::Browser) {
+        // 两侧始终预留相同宽度，进度环只占逻辑起点，切换忙态时正文不移动。
+        css.push_str(concat!(
+            "button[aria-busy]{position:relative;font:inherit;box-sizing:border-box;",
+            "max-inline-size:100%;min-block-size:40px;padding-inline:calc(1em + 16px)}",
+            "@media (pointer:coarse){button[aria-busy]{min-block-size:48px}}",
+            "button[aria-busy=true]::before{content:'';position:absolute;inset-inline-start:8px;",
+            "inset-block-start:calc(50% - .5em);box-sizing:border-box;inline-size:1em;block-size:1em;",
+            "border:2px solid currentColor;border-radius:50%;clip-path:polygon(0 0,50% 50%,100% 0,100% 100%,0 100%)}"
+        ));
+    }
     let mut files = Vec::new();
     match target {
         Target::Browser => {
