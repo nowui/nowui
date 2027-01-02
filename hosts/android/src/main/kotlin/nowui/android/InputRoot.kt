@@ -21,7 +21,11 @@ private fun String.completeText(): Boolean {
 }
 
 /** 每次挂载独占一个编辑器。只读其已确认的文本，不回写编辑器或选区。 */
-internal class InputRoot(context: Context, binding: InputBinding) : LinearLayout(context) {
+internal class InputRoot(
+    context: Context,
+    binding: InputBinding,
+    private val resumed: () -> Boolean,
+) : LinearLayout(context) {
     private var current: (() -> Boolean)? = null
     private var checking = false
     private var batching = false
@@ -82,15 +86,27 @@ internal class InputRoot(context: Context, binding: InputBinding) : LinearLayout
         field.addTextChangedListener(edits)
     }
 
+    private fun ready() = resumed() && windowVisibility == VISIBLE && isShown
+
     private fun active(): Boolean {
-        if (current?.invoke() == true && current != null && isShown &&
-            field.parent === this && echo.parent === this) return true
+        if (current?.invoke() == true && current != null &&
+            field.parent === this && echo.parent === this) return ready()
         stop()
         return false
     }
 
+    // 暂停后输入法仍可结束组字。恢复和窗口可见的次序不固定，只重读原控件。
+    fun refresh() {
+        if (changed && !batching && !checking) reflect()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (isVisible) refresh()
+    }
+
     private fun reflect() {
-        if (current == null) return
+        if (current == null || !ready()) return
         if (checking) return stop()
         checking = true
         try {

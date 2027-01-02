@@ -40,7 +40,7 @@ abstract class TextActivity : Activity() {
 
     /** 结束动作只撤本次展示。已聚焦、组字中或有草稿的输入页不能被直接替换。 */
     protected fun mountInput(manifest: ByteArray, block: ByteArray): () -> Unit {
-        val mounted = mount { InputRoot(this, it.readInput(manifest, block)) }
+        val mounted = mount { InputRoot(this, it.readInput(manifest, block)) { resumed } }
         val owner = WeakReference(this)
         return {
             check(Looper.myLooper() === Looper.getMainLooper())
@@ -82,7 +82,7 @@ abstract class TextActivity : Activity() {
                 fun current() = currentInstallation() == approved && live(mounted) &&
                     page === root && column.parent === root && root.rootView === window.peekDecorView()
                 check(current())
-                input?.start { current() && resumed && root.isAttachedToWindow }
+                input?.start { current() && root.isAttachedToWindow }
                 if (resumed) enableBack()
                 return mounted
             } catch (failure: Throwable) {
@@ -114,7 +114,10 @@ abstract class TextActivity : Activity() {
         val current = currentInstallation()
         if (display !== previous) return
         if (installation != current) withdrawTexts()
-        else enableBack()
+        else if (resumed) {
+            enableBack()
+            input?.refresh()
+        }
     }
 
     override fun onPause() {
