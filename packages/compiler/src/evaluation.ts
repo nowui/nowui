@@ -48,12 +48,15 @@ function reference(expression: ts.Expression) {
   if (ts.isIdentifier(name)) return location(name)
 }
 
-function callSite({ call, argument }: Edge) {
+function callSite({ call, argument }: Edge, aliases: ReadonlyMap<ts.Node, readonly SourceSpan[]>) {
   const span = location(call)
-  const callee = reference(call.expression)
-  const argumentSpan = argument && reference(argument)
+  const calleeReferences = aliases.get(call.expression)
+  const argumentReferences = argument && aliases.get(argument)
+  const callee = calleeReferences?.[0] ?? reference(call.expression)
+  const argumentSpan = argumentReferences?.[0] ?? (argument && reference(argument))
   return { ...span, ...(callee && callee.start !== span.start && { calleeSpan: callee }),
-    ...(argumentSpan && { argumentSpan }) }
+    ...(calleeReferences && { calleeReferences }),
+    ...(argumentSpan && { argumentSpan }), ...(argumentReferences && { argumentReferences }) }
 }
 
 function steps(block: ts.Node, iterations: Set<ts.Node>) {
@@ -101,12 +104,18 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
   const graph = new Map<ts.Node, Step[]>()
   const eager = new Set<ts.Node>()
   const repeated = new Set<ts.Node>()
-  // 在原有的符号解析中保留事件入口的绑定，不再为每个下游请求逐个查询。
+  // 同一次解析分别保留被调函数与回调实参的转交引用，不为每个下游请求重复查符号。
   const handlers = new Map<ts.Node, SourceSpan[]>()
-  if (sites.size && "event" in roots) for (const root of roots.event) handlers.set(root, [])
+  const aliases = new Map<ts.Node, SourceSpan[]>()
+  const track = sites.size > 0 && "event" in roots
+  if (track) for (const root of roots.event) handlers.set(root, [])
 
   async function resolve(node: ts.Node) {
-    if (!bodies.has(node)) bodies.set(node, await body(project, node, handlers.get(node)))
+    if (!bodies.has(node)) {
+      const refs = track && ts.isCallExpression(node.parent) ? [] : handlers.get(node)
+      bodies.set(node, await body(project, node, refs))
+      if (refs && refs.length > 1) aliases.set(node, refs)
+    }
     return bodies.get(node)
   }
 
@@ -197,7 +206,8 @@ export async function checkEvaluation(project: Project, navigations: Set<ts.Node
           if (evaluating) reject(call, from, "页面或组件求值时不能发起请求", root)
           if (kind === "consumer") continue
           const refs = kind === "event" && handlers.get(root)
-          const origin = { kind, span: location(root), via: trace(from).map(callSite) }
+          const via = trace(from).map(step => callSite(step, aliases))
+          const origin = { kind, span: location(root), via }
           site.origins.push(refs && refs.length && (refs.length > 1 || refs[0]!.end !== root.end)
             ? { ...origin, handlerReferences: refs } : origin)
           continue

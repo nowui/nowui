@@ -1094,6 +1094,10 @@ test("同一函数逐项调用不同的实参，区分注册、改绑和实际�
     function wrapper(g: () => void) { relay(g) }
     function indirect() { wrapper(read) }
     const action = read
+    const pick = action
+    function viaAlias() { (pick)() }
+    const run = once
+    function viaArgument() { run(pick) }
     const handlers = [read, (read), action as () => void]
     function wrapped() { (once)((read)) }
   `
@@ -1114,10 +1118,25 @@ test("同一函数逐项调用不同的实参，区分注册、改绑和实际�
   const [events] = await checkEvaluation(project, new Set(), iterations, callbacks, requests,
     { setup: [], row: [], render: [], event, lifecycle: [] })
   assert.deepEqual(events.origins.map(o => o.handlerReferences?.map(cut)), [undefined, ["read"], ["action", "read"]])
-  assert.equal(events.origins[2].handlerReferences[1].start, source.indexOf("read\n    const handlers"))
+  assert.equal(events.origins[2].handlerReferences[1].start, source.indexOf("read\n    const pick"))
+  const [alias] = await inspect(file.statements.at(-5))
+  const step = alias.origins[0].via[0]
+  assert.deepEqual([cut(step), cut(step.calleeSpan)], ["(pick)()", "pick"])
+  assert.deepEqual(step.calleeReferences.map(ref => ref.start), [
+    source.indexOf("pick)"), source.indexOf("action\n"), source.indexOf("read\n    const pick"),
+  ])
+  const [forwarded] = await inspect(file.statements.at(-3))
+  const via = forwarded.origins[0].via[0]
+  assert.deepEqual(via.calleeReferences.map(cut), ["run", "once"])
+  assert.deepEqual(via.argumentReferences[0], via.argumentSpan)
+  assert.deepEqual(via.argumentReferences.map(ref => ref.start), [
+    source.indexOf("run(pick)") + 4, source.indexOf("action\n"), source.indexOf("read\n    const pick"),
+  ])
   assert.deepEqual(site.origins.map(o => o.via.map(cut)), [["once(read)", "f()"]])
   const [plain, invocation] = site.origins[0].via
   assert.equal(plain.calleeSpan, undefined)
+  assert.equal(plain.calleeReferences, undefined)
+  assert.equal(plain.argumentReferences, undefined)
   assert.equal(cut(plain.argumentSpan), "read")
   assert.deepEqual(Object.keys(invocation).sort(), ["end", "file", "start"])
   const [wrapped] = await inspect(file.statements.at(-1))
