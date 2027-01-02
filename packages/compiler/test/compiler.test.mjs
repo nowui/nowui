@@ -1128,12 +1128,14 @@ test("等候请求要检查每个调用处，保留返回、延后等待和仅�
 test("结果导航按页面确认交付字段，没有 API 调用也要检查外层动作是否丢弃等待", async () => {
   const { config, root, entry } = projectPaths(tsconfig, "main.ts")
   const sdk = projectPaths(tsconfig, "source.ts").entry
-  const source = `
+  const source = String.raw`
     import { page, navigate as open, finishRoute as finish } from "./source.js"
     const Target = page({
-      route: { path: "/pick", result: { id: "string" } },
+      route: { path: "/pick", result: { \u0069d: "string" } },
       setup() {
-        function confirm() { finish({ id: "x" }) }
+        const send = finish, forward = send
+        const first = { id: "x" }, selected = first
+        function confirm() { forward({ ...selected }) }
         return { render: () => ({ onClick: confirm }) }
       }
     })
@@ -1160,10 +1162,16 @@ test("结果导航按页面确认交付字段，没有 API 调用也要检查外
   const { pageSites, navigations, finishes, waits, owners, calls, iterations, callbacks } =
     await checkClientCalls(project, sdk, [file])
   const cut = span => source.slice(span.start, span.end)
-  assert.equal(cut(pageSites[0].route.result[0].span), 'id: "string"')
+  const [field] = pageSites[0].route.result
+  assert.equal(field.name, "id")
+  assert.equal(field.rawName, String.raw`\u0069d`)
+  assert.equal(cut(field.nameSpan), field.rawName)
+  assert.equal(cut(field.span), String.raw`\u0069d: "string"`)
   assert.equal(pageSites[1].route.result, undefined)
   assert.deepEqual(finishes[0].source, navigations[0].target)
   assert.equal(cut(finishes[0].fields[0].valueSpan), '"x"')
+  assert.deepEqual(finishes[0].references.map(cut), ["forward", "send", "selected", "first"])
+  assert.equal(navigations[0].references, undefined)
   assert.equal(cut(navigations[0].awaitSpan), "await open(Target.route)")
   const [, home] = owners.keys()
   const [, keep, drop] = home.body.statements

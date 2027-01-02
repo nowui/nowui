@@ -263,7 +263,13 @@ export interface PageSite {
   readonly route?: {
     readonly span: SourceSpan
     readonly pathSpan: SourceSpan
-    readonly result?: readonly { readonly name: string, readonly span: SourceSpan }[]
+    readonly result?: readonly {
+      readonly name: string
+      readonly span: SourceSpan
+      readonly nameSpan: SourceSpan
+      // 原标识符含转义时保留声明中的拼写。字段匹配仍使用 TS 解析后的 name。
+      readonly rawName?: string
+    }[]
     readonly params: readonly { readonly name: string, readonly span: SourceSpan }[]
   }
   readonly hooks: readonly {
@@ -273,6 +279,8 @@ export interface PageSite {
 }
 
 export interface NavigationSite {
+  // 先列被调函数的本地别名引用，再按实参及展开的顺序列出转交对象的引用。
+  readonly references?: readonly SourceSpan[]
   readonly awaitSpan?: SourceSpan
   readonly span: SourceSpan
   readonly routeSpan: SourceSpan
@@ -330,6 +338,7 @@ export interface ClientFacts {
   readonly pages: readonly PageSite[]
   readonly navigations?: readonly NavigationSite[]
   readonly finishes?: readonly {
+    readonly references?: readonly SourceSpan[]
     readonly span: SourceSpan
     readonly source: SourceSpan
     readonly fields: NavigationSite["params"]

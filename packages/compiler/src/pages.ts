@@ -97,13 +97,13 @@ export function directPages(renders: readonly ts.Node[], roots: ReadonlySet<ts.N
   return pages
 }
 
-function routeFields(value: ts.Node, result: boolean) {
+function routeFields<T>(value: ts.Node, kind: "params" | "result", field: (name: string, node: ts.PropertyAssignment) => T) {
   const entries = object(value)
-  check(entries.size, value, result ? "无结果路由请省略 result" : "无参路由请省略 params")
+  check(entries.size, value, kind === "result" ? "无结果路由请省略 result" : "无参路由请省略 params")
   return Array.from(entries, ([name, { node, value }]) => {
-    check(ts.isStringLiteral(value) && value.text === "string", value,
-      result ? "路由结果须直接声明为 string" : "路由参数须直接声明为 string")
-    return { name, span: location(node) }
+    check(ts.isPropertyAssignment(node) && ts.isStringLiteral(value) && value.text === "string", value,
+      kind === "result" ? "路由结果须直接声明为 string" : "路由参数须直接声明为 string")
+    return field(name, node)
   })
 }
 
@@ -114,8 +114,12 @@ function checkRoute(route: ts.Expression) {
   const params = fields.get("params")?.value
   const result = fields.get("result")?.value
   return { path, params, site: {
-    span: location(route), pathSpan: location(path), params: params ? routeFields(params, false) : [],
-    ...(result && { result: routeFields(result, true) }),
+    span: location(route), pathSpan: location(path),
+    params: params ? routeFields(params, "params", (name, node) => ({ name, span: location(node) })) : [],
+    ...(result && { result: routeFields(result, "result", (name, node) => {
+      const rawName = node.name.getText()
+      return { name, span: location(node), nameSpan: location(node.name), ...(name !== rawName && { rawName }) }
+    }) }),
   } }
 }
 
