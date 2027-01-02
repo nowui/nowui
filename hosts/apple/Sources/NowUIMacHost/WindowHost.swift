@@ -215,6 +215,14 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         return { [weak root] in root?.stop() }
     }
 
+    /// 只读固定表格。安装或显示资格失效时，只停止本次挂载。
+    public func mountTable(manifest: [UInt8], page: [UInt8]) throws -> @MainActor () -> Void {
+        let root = try mountStatic { approved, _, lifetime in
+            try ListRoot.readTable(manifest, page, approved, lifetime)
+        }
+        return { [weak root] in root?.stop() }
+    }
+
     /// 每窗按实际像素预留位图与绘制暂存。reserve 返回本次预留的唯一归还动作。
     /// 安装或环境失效时，宿主须同步撤销 current 并调用本次挂载返回的停止动作。
     public func mountImage(manifest: [UInt8], page: [UInt8],
@@ -262,6 +270,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let items = menu.items
         func ready() -> Bool {
             current(root) == approved && (root as? ImageRoot)?.ready != false
+                && (root as? ListRoot)?.active != false
                 && (root as? InputRoot)?.active != false
                 && (root as? SwitchFormRoot)?.active != false
                 && !closed && window.contentView === root && root.window === window

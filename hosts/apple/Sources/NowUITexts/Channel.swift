@@ -51,6 +51,24 @@ package final class Channel {
     }
 
     #if os(macOS)
+    package func tableIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation) throws
+        -> (NowuiTableIndex, [NowuiTableRow], [NowuiLabel]) {
+        guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
+        else { throw TextFailure.unavailable }
+        var record = approved.record
+        let size = record.size
+        var index = NowuiTableIndex()
+        var rows = [NowuiTableRow](repeating: .init(), count: Int(NOWUI_MAX_LABELS))
+        var labels = [NowuiLabel](repeating: .init(), count: Int(NOWUI_MAX_LABELS))
+        try Self.check(nowui_table_index(producer, target, &record, size, manifest, m, page, p,
+            &index, UInt32(MemoryLayout<NowuiTableIndex>.stride),
+            &rows, UInt32(MemoryLayout<NowuiTableRow>.stride), NOWUI_MAX_LABELS,
+            &labels, UInt32(MemoryLayout<NowuiLabel>.stride), NOWUI_MAX_LABELS))
+        let r = Int(index.row_count), c = Int(index.column_count)
+        guard r > 0, r <= rows.count, c > 0, c <= labels.count / (1 + r) else { throw TextFailure.invalid }
+        return (index, Array(rows.prefix(r)), Array(labels.prefix((1 + r) * c)))
+    }
+
     package func inputIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation) throws -> NowuiInputIndex {
         guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
         else { throw TextFailure.unavailable }
