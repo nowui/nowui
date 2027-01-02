@@ -16,16 +16,18 @@ function digest(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex")
 }
 
-export type ClientInstallation = {
+export type ConsumerInstallation = {
   api: API
-  target: "web" | "app"
-  projectId: string
   requests: Map<ts.CallExpression, SourceSpan>
   verify?: () => Promise<boolean>
   // 仅在本次前端核对。既不进入 SourceFacts，也不能用作独立批准。
-  declaration?: ts.SourceFile
   core?: CoreSelection
   projection?: { map: Mapping, operations: readonly InstalledOperation[] }
+}
+export type ClientInstallation = ConsumerInstallation & {
+  target: "web" | "app"
+  projectId: string
+  declaration?: ts.SourceFile
 }
 type Mapping = {
   providerApplicationId: string
@@ -81,9 +83,10 @@ async function completePackage(api: API, files: Map<string, Buffer>, core?: Core
 }
 
 // 只采集实际安装的本包文件，不执行入口，也不沿依赖或符号链接读取外部内容。
-async function installedFiles(directory: string, map: Mapping, client?: ClientInstallation) {
+async function installedFiles(directory: string, map: Mapping, client?: ConsumerInstallation) {
   const scripts = new Map<string, Buffer>()
   const files: { name: string, sha256: string }[] = []
+  let projection: ConsumerInstallation["projection"]
   const entries = await readdir(directory, { withFileTypes: true })
   if (entries.some(file => !file.isFile())) return
   for (const name of entries.map(file => file.name).sort()) {
@@ -103,7 +106,7 @@ async function installedFiles(directory: string, map: Mapping, client?: ClientIn
         !Array.isArray(contract.operations) || contract.operations.length !== map.operations.length ||
         map.operations.some(({ name, kind }, index) => contract.operations[index]?.name !== name ||
           contract.operations[index].kind !== (kind ?? "query"))) return
-      client.projection = { map, operations: contract.operations }
+      projection = { map, operations: contract.operations }
     }
     if (name === "package.json") {
       // 打包可改变空白。仅忽略字符串外的空白，避免重复属性在解析时悄悄覆盖。
@@ -121,14 +124,17 @@ async function installedFiles(directory: string, map: Mapping, client?: ClientIn
     } else files.push({ name, sha256: digest(bytes) })
   }
   if (client) {
-    if (!["README.md", "package.json", "api-contract.json"].every(name => files.some(f => f.name === name)) ||
+    if (!projection || !["README.md", "package.json"].every(name => files.some(f => f.name === name)) ||
       !await completePackage(client.api, scripts, client.core)) return
+    client.projection = projection
   }
   return files
 }
 
 // 核对本工程安装的声明与同目录映射。附加材料缺失不抹去已定位的源码调用。
-async function installed(root: string, source: ts.SourceFile, client?: ClientInstallation) {
+async function installed(root: string, source: ts.SourceFile, selection?: ClientInstallation | ConsumerInstallation,
+  imported?: ReadonlySet<string>) {
+  const client = selection && "target" in selection ? selection : undefined
   const directory = await realpath(join(root, "node_modules", apiPackage))
   if (await realpath(source.fileName) !== join(directory, "index.d.ts") ||
     await realpath(join(directory, "api-map.json")) !== join(directory, "api-map.json")) return
@@ -145,18 +151,23 @@ async function installed(root: string, source: ts.SourceFile, client?: ClientIns
   if (typeof consumerProjectId !== "string" || !uuid.test(consumerProjectId) ||
     typeof project.dependencies?.[apiPackage] !== "string" || map?.consumerProjectId !== consumerProjectId ||
     !Array.isArray(map.operations) || !map.operations.length) return
-  if (client && (map.target !== client.target || consumerProjectId !== client.projectId ||
-    !uuid.test(map.providerApplicationId) || !/^[0-9a-f]{64}$/.test(map.buildId) ||
-    !/^[0-9a-f]{64}$/.test(map.candidateId))) return
+  const identified = (map.target === "web" || map.target === "app") &&
+    typeof map.providerApplicationId === "string" && uuid.test(map.providerApplicationId) &&
+    [map.buildId, map.candidateId].every(id => typeof id === "string" && /^[0-9a-f]{64}$/.test(id))
+  if (client && (!identified || map.target !== client.target || consumerProjectId !== client.projectId)) return
   const operations = new Map<string, string>()
   const ids = new Set<string>()
+  let importedCommand = false
   for (const item of map.operations) {
     if (typeof item?.name !== "string" || !item.name || item.name === "request" || operations.has(item.name) ||
       typeof item.operationId !== "string" || !uuid.test(item.operationId) || ids.has(item.operationId)) return
     operations.set(item.name, item.operationId)
     ids.add(item.operationId)
+    if (item.kind === "command" && imported?.has(item.name)) importedCommand = true
   }
-  const files = await installedFiles(directory, map, client).catch(() => undefined)
+  // 独立入口只为命令补核合同，不从映射推断本端或批准。旧映射仍保留调用位置。
+  const inspection = client ?? (identified && importedCommand && imported?.has("request") ? selection : undefined)
+  const files = await installedFiles(directory, map, inspection).catch(() => undefined)
   return {
     path: source.path, operations, directory, manifestDigest: digest(Buffer.from(manifest)),
     installation: { consumerProjectId, declarationSha256: digest(declaration), mapSha256: digest(mapping),
@@ -203,7 +214,7 @@ class Consumer {
     this.complete = false
   }
 
-  collect(file: string, uses: Map<ts.Node, string>, requests?: ClientInstallation["requests"]) {
+  collect(file: string, uses: Map<ts.Node, string>, requests?: ConsumerInstallation["requests"]) {
     const span = (node: ts.Node): SourceSpan => ({ file, start: node.getStart(), end: node.end })
     for (const [node, exported] of uses) {
       const call = node.parent
@@ -238,7 +249,7 @@ class Consumer {
 }
 
 export async function readConsumer(root: string, { program }: Project, files: Iterable<{ source: ts.SourceFile }>,
-  client?: ClientInstallation) {
+  selection?: ClientInstallation | ConsumerInstallation) {
   const imports = new Set<ts.ImportSpecifier>()
   let path: string | undefined
   let complete = true
@@ -264,12 +275,14 @@ export async function readConsumer(root: string, { program }: Project, files: It
     }
   }
   if (!path) return
+  const client = selection && "target" in selection ? selection : undefined
+  const names = !client && selection ? new Set(Array.from(imports, i => (i.propertyName ?? i.name).text)) : undefined
   const declaration = await program.getSourceFile(path)
-  const api = declaration && await installed(root, declaration, client).catch(() => undefined)
-  if (client && declaration && api?.installation.files) {
-    client.declaration = declaration
+  const api = declaration && await installed(root, declaration, selection, names).catch(() => undefined)
+  if (selection?.projection && declaration && api?.installation.files) {
+    if (client) client.declaration = declaration
     // 交付前只复核来源、文件清单与摘要，不再解析安装的脚本。
-    client.verify = async () => isDeepStrictEqual(api, await installed(root, declaration).catch(() => undefined))
+    selection.verify = async () => isDeepStrictEqual(api, await installed(root, declaration).catch(() => undefined))
   }
   return new Consumer(api, imports, complete && !!api && (!client || !!api.installation.files))
 }

@@ -71,3 +71,56 @@ test("独立消费入口按实际绑定诊断逐行请求，保留单次批量�
   assert.deepEqual(type.diagnostics, [])
   assert.equal(type.facts.consumer.calls.length, 1)
 })
+
+test("独立入口仅按同次完整实装定位批量更新的原项、守卫和赋值", async () => {
+  await using temp = await mkdtempDisposable(join(tmpdir(), "nowui-inputs-"))
+  const api = join(temp.path, "node_modules/@project/api")
+  const entry = "main.ts"
+  const tsconfig = join(temp.path, "tsconfig.json")
+  const id = "00000000-0000-4000-8000-000000000001"
+  const candidateId = "a".repeat(64)
+  const fields = ["id", "version", "x"]
+  const operation = { name: "save", kind: "command" }
+  await mkdir(api, { recursive: true })
+  await writeFile(tsconfig, JSON.stringify({ files: [entry], compilerOptions: { module: "NodeNext", types: [] } }))
+  await writeFile(join(temp.path, "package.json"), JSON.stringify({ type: "module", nowui: { id }, dependencies: { "@project/api": "*" } }))
+  await writeFile(join(api, "package.json"), JSON.stringify({ name: "@project/api", version: "1.0.0", type: "module",
+    exports: { ".": { types: "./index.d.ts", import: "./index.js" } } }))
+  await writeFile(join(api, "api-map.json"), JSON.stringify({
+    consumerProjectId: id, providerApplicationId: "00000000-0000-4000-8000-000000000002",
+    target: "web", candidateId, buildId: "b".repeat(64), operations: [{ ...operation,
+      operationId: "00000000-0000-4000-8000-000000000003", input: fields.map(n => "rows." + n), output: [] }],
+  }))
+  const input = { kind: "batchUpdate", name: "rows", minItems: 1, maxItems: 2, fields: fields.map(name => ({ name })) }
+  await writeFile(join(api, "api-contract.json"), JSON.stringify({ formatVersion: 1, candidateId, operations: [{ ...operation, input }] }))
+  await writeFile(join(api, "index.d.ts"), `
+    type Operation<T> = { readonly name: T }
+    export declare const save: Operation<"save">
+    export declare function request(op: typeof save, input: { rows: { id: string, version: bigint, x: number }[] }): void
+  `)
+  await writeFile(join(api, "README.md"), "test")
+  const scripts = ["body", "client", "wire", "authorization", "json"]
+  for (const name of scripts) await writeFile(join(api, name + ".js"), "export {}")
+  const index = join(api, "index.js")
+  await writeFile(index, scripts.map(name => `import "./${name}.js"`).join("\n"))
+  const text = `import { request as send, save } from "@project/api"
+    const row = { id: "a", version: 1n, x: 0 }
+    send(save, { rows: [row, { id: "b", version: 2n, x: 0 }] })`
+  await using compiler = new Compiler({ tsconfig, entry })
+  const analyze = async revision => {
+    const { facts, diagnostics } = await compiler.analyze({ revision, edits: [{ file: entry, text }] })
+    assert.deepEqual(diagnostics, [])
+    assert.equal(facts.client, undefined)
+    return facts.consumer.calls[0]
+  }
+  const call = await analyze("whole")
+  const cut = s => text.slice(s.start, s.end)
+  assert.deepEqual(call.assignments.map(a => [a.inputIndex, a.fieldPath, cut(a.nameSpan), cut(a.valueSpan)]), [
+    [0, "rows.id", "id", '"a"'], [0, "rows.version", "version", "1n"], [0, "rows.x", "x", "0"],
+    [1, "rows.id", "id", '"b"'], [1, "rows.version", "version", "2n"], [1, "rows.x", "x", "0"],
+  ])
+  await writeFile(index, 'import "./missing.js"')
+  const after = await analyze("broken")
+  assert.deepEqual(after.span, call.span)
+  assert.equal(after.assignments, undefined)
+})

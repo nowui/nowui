@@ -159,10 +159,10 @@ export async function readFacts(root: string, project: Project, revision: string
   diagnostics: readonly Diagnostic[], files: Awaited<ReturnType<typeof projectFiles>>,
   context?: ClientInstallation | ReturnType<typeof standaloneConsumer>): Promise<SourceFacts> {
   const { checker } = project
-  const client = context && "api" in context ? context : undefined
-  const consumer = await readConsumer(root, project, files.values(), client)
+  const installation = context && "collect" in context ? context.installation : context
+  const consumer = await readConsumer(root, project, files.values(), installation)
   const standalone = consumer?.api && context && "collect" in context ? context : undefined
-  const inputs = client && updateInputs(client)
+  const inputs = installation && updateInputs(installation)
   const declarations = new Map<string, Declaration>()
   const references: Reference[] = []
   const coverage: ReferenceCoverage[] = []
@@ -255,7 +255,7 @@ export async function readFacts(root: string, project: Project, revision: string
         }
       }
     }
-    if (uses) consumer?.collect(file, uses, context?.requests)
+    if (uses) consumer?.collect(file, uses, installation?.requests)
     if (names) await standalone?.collect(source, file, names)
     // 完成遍历不等于已查全。即使有缺口，也保留可定位的引用和本次修订。
     coverage.push({

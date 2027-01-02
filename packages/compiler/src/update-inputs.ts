@@ -1,5 +1,5 @@
 import * as ts from "typescript/ast"
-import type { ClientInstallation } from "./consumer.js"
+import type { ConsumerInstallation } from "./consumer.js"
 import type { ConsumerCall, ConsumerFacts, SourceSpan } from "./facts.js"
 import { location } from "./api/source.js"
 import { wrapped } from "./symbols.js"
@@ -13,7 +13,7 @@ function segment(name: unknown): name is string {
 }
 
 // 仅核已安装的直接批量更新。两项守卫加至多 32 个更新字段，路径须与映射逐一相符。
-function batches({ projection }: ClientInstallation) {
+function batches({ projection }: ConsumerInstallation) {
   const selected = new Map<string, Batch>()
   if (!projection) return selected
   for (const [index, operation] of projection.operations.entries()) {
@@ -118,7 +118,7 @@ function assignments(input: ts.Expression, batch: Batch, resolve: ReturnType<typ
   return result.length ? result : undefined
 }
 
-export function updateInputs(client: ClientInstallation) {
+export function updateInputs(client: ConsumerInstallation) {
   const selected = batches(client)
   if (!selected.size) return
   const locals = new Map<string, Local>()

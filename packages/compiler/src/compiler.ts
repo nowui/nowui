@@ -133,14 +133,13 @@ export class Compiler {
             }
           }
           const standalone = !checked && /\.[cm]?ts$/i.test(this.#entry) && !safe.some(d => d.severity === "error")
-            ? standaloneConsumer(project, this.#entry, safe) : undefined
+            ? standaloneConsumer(api, project, this.#entry, safe) : undefined
           let sources = checked?.sources ?? await readFacts(this.#root, project, revision, safe, files, standalone)
           const changed = await checked?.verify?.()
-          if (changed) {
-            safe.push(changed)
-            if (sources.consumer?.status === "checked") {
-              sources = { ...sources, consumer: { revision, status: "incomplete", installation: null, calls: [] } }
-            }
+          if (changed) safe.push(changed)
+          const verify = standalone?.installation.verify
+          if (sources.consumer?.status === "checked" && (changed || verify && !await verify())) {
+            sources = { ...sources, consumer: { revision, status: "incomplete", installation: null, calls: [] } }
           }
           const client = !changed && checked?.client
           const facts = client ? { ...sources, client: { revision, ...client } } : sources
