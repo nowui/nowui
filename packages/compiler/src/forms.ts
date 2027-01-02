@@ -22,7 +22,7 @@ function attribute(element: Element, name: string) {
   return value
 }
 
-async function form(project: Project, element: Element, indirect: ReadonlyMap<Binding, ts.Node>) {
+export function formInputs(element: Element) {
   const initial = attribute(element, "initialValues")
   const submit = attribute(element, "onSubmit")
   const child = onlyChild(element)
@@ -31,10 +31,24 @@ async function form(project: Project, element: Element, indirect: ReadonlyMap<Bi
   const parameter = fn.parameters[0]!
   check(ts.isIdentifier(parameter.name) && !parameter.initializer && !parameter.dotDotDotToken &&
     !parameter.type && !parameter.questionToken, parameter, "请用单个标识符接收本表单推导的草稿")
-  const symbol = await project.checker.getSymbolAtLocation(parameter.name)
-  check(symbol, parameter.name, "无法定位当前表单的草稿参数")
+  return { initial, submit, fn, draft: parameter.name }
+}
+
+export function fieldBinding(element: Element) {
+  const field = attribute(element, "field")
+  check(ts.isPropertyAccessExpression(field) && !field.questionDotToken && ts.isIdentifier(field.name) &&
+    ts.isPropertyAccessExpression(field.expression) && !field.expression.questionDotToken &&
+    field.expression.name.text === "fields" && ts.isIdentifier(field.expression.expression),
+    field, "请直接引用当前表单草稿的 fields 成员")
+  return { field, receiver: field.expression.expression, member: field.name }
+}
+
+async function form(project: Project, element: Element, indirect: ReadonlyMap<Binding, ts.Node>) {
+  const { initial, submit, fn, draft } = formInputs(element)
+  const symbol = await project.checker.getSymbolAtLocation(draft)
+  check(symbol, draft, "无法定位当前表单的草稿参数")
   const use = indirect.get(symbol)
-  check(!use, use ?? parameter, "请直接使用本次草稿的 fields，不能改绑或传递草稿")
+  check(!use, use ?? draft, "请直接使用本次草稿的 fields，不能改绑或传递草稿")
   check(ts.isObjectLiteralExpression(initial) && initial.properties.length, initial, "请直接声明表单初值对象")
   const fields = new Map<string, Column>()
   for (const property of initial.properties) {
@@ -48,7 +62,7 @@ async function form(project: Project, element: Element, indirect: ReadonlyMap<Bi
     fields.set(name, { name, kind, nameSpan: location(property.name), valueSpan: location(value) })
   }
   const site: FormSite = { span: location(element), initialSpan: location(initial), submitSpan: location(submit),
-    callbackSpan: location(fn), draftSpan: location(parameter.name), fields: [...fields.values()] }
+    callbackSpan: location(fn), draftSpan: location(draft), fields: [...fields.values()] }
   return { fn, scope: { symbol, fields }, site }
 }
 
@@ -102,13 +116,10 @@ export async function checkForms(project: Project, controls: ReadonlyMap<Element
       continue
     }
     const scope = owner(element, scopes)
-    const field = attribute(element, "field")
-    check(scope && ts.isPropertyAccessExpression(field) && !field.questionDotToken && ts.isIdentifier(field.name) &&
-      ts.isPropertyAccessExpression(field.expression) && !field.expression.questionDotToken &&
-      field.expression.name.text === "fields" && ts.isIdentifier(field.expression.expression) &&
-      await project.checker.getSymbolAtLocation(field.expression.expression) === scope.symbol,
+    const { field, receiver, member } = fieldBinding(element)
+    check(scope && await project.checker.getSymbolAtLocation(receiver) === scope.symbol,
       field, "请直接引用当前表单草稿的 fields 成员")
-    const column = scope.fields.get(field.name.text)
+    const column = scope.fields.get(member.text)
     check(column, field, "字段未在当前表单声明初值")
     if (column.binding) {
       throw new ApiError(location(field), "同一表单字段重复绑定", "请保留一个主编辑器。", [

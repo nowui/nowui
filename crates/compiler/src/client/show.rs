@@ -1,9 +1,13 @@
 //! 同次首显读取只保留静态绑定。实际安装与生命周期由受信前端、宿主分别复核。
-use super::{Input, inside, state::quoted};
+use super::{
+    Input, inside,
+    state::{member_update, quoted},
+    width,
+};
 use crate::candidate::{Approval, Candidate};
 use nowui_ir::{
     SourceSpan,
-    client::{ListUpdate, Show, ShowImport, ShowList, ShowQuery, ShowUpdate},
+    client::{Show, ShowImport, ShowList, ShowQuery, ShowUpdate},
 };
 
 /// 受信构建宿主提供的原计划、批准范围与同一安装代次。
@@ -18,10 +22,6 @@ pub struct ShowProjection<'a> {
 
 fn separate(a: &SourceSpan, b: &SourceSpan) -> bool {
     a.file != b.file || a.end <= b.start || b.end <= a.start
-}
-
-fn identifier(span: &SourceSpan, name: &str) -> bool {
-    span.start < span.end && (span.end - span.start) as usize >= name.encode_utf16().count()
 }
 
 fn uuid(value: &str) -> bool {
@@ -55,7 +55,7 @@ impl Input {
             && outside(binding)
             && binding.end < path.start
             && quoted(path, "@project/api")
-            && identifier(binding, name)
+            && width(binding, name)
     }
 
     fn valid_imports<I>(&self, q: &ShowQuery<I>) -> bool {
@@ -123,7 +123,7 @@ impl Input {
                 &show.update.span,
             )
             && input.end - input.start >= 2
-            && list_update(&show.update)
+            && member_update(&show.update, "list")
     }
 
     pub(super) fn valid_show(&self, show: &Show, approved: &Candidate<'_>) -> bool {
@@ -167,24 +167,9 @@ fn request<I>(q: &ShowQuery<I>, input: &SourceSpan) -> bool {
         && input.end < q.span.end
 }
 
-fn list_update(update: &ListUpdate) -> bool {
-    let arg = &update.argument_span;
-    inside(&update.span, &update.setter_span)
-        && update.setter_span.start == update.span.start
-        && update.setter_span.end < arg.start
-        && inside(&update.span, arg)
-        && arg.end < update.span.end
-        && inside(arg, &update.receiver_span)
-        && update.receiver_span.start == arg.start
-        && update.receiver_span.end < update.member_span.start
-        && inside(arg, &update.member_span)
-        && identifier(&update.member_span, "list")
-        && arg.end == update.member_span.end
-}
-
 fn valid_input(input: &nowui_ir::client::ShowInput) -> bool {
     inside(&input.span, &input.name_span)
-        && identifier(&input.name_span, &input.name)
+        && width(&input.name_span, &input.name)
         && input.span.start < input.name_span.start
         && input.name_span.end < input.value_span.start
         && inside(&input.span, &input.value_span)
@@ -204,10 +189,10 @@ fn update(u: &ShowUpdate) -> bool {
         && u.receiver_span.start == expr.start
         && u.receiver_span.end < u.object_span.start
         && inside(expr, &u.object_span)
-        && identifier(&u.object_span, &u.object)
+        && width(&u.object_span, &u.object)
         && u.object_span.end.saturating_add(2) <= u.field_span.start
         && inside(expr, &u.field_span)
-        && identifier(&u.field_span, &u.field)
+        && width(&u.field_span, &u.field)
         && u.field_span.end.saturating_add(2) <= u.fallback_span.start
         && inside(expr, &u.fallback_span)
         && u.fallback_span.end == expr.end

@@ -194,6 +194,12 @@ fn render<'a>(
             });
         }
     };
+    if let Some(form) = content.state.as_ref().and_then(|state| state.form.as_ref()) {
+        return Err(Error {
+            span: &form.tag_span,
+            reason: "当前目标尚不支持提交表单并显示正文",
+        });
+    }
     let number = content.number_input.as_deref();
     if let Some(field) = number {
         if !matches!(binding, Some(Binding::Number { .. })) {

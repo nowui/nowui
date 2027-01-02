@@ -549,7 +549,7 @@ pub struct StringState {
     pub binding_span: SourceSpan,
     pub setter_span: SourceSpan,
     pub text: StateText,
-    /// button 与 input 必须且只能出现一个。输入分支只记录来源，不保存用户输入。
+    /// button、input、form 恰选一项。只保存源码中的初值，不保存用户输入。
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -562,6 +562,66 @@ pub struct StringState {
         deserialize_with = "crate::protection::present"
     )]
     pub input: Option<Box<StateInput>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub form: Option<Box<StateForm>>,
+}
+
+/// 表单维护自己的单行草稿。仅提交快照的字段写入外层正文状态。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateForm {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub initial_span: SourceSpan,
+    pub name: String,
+    pub name_span: SourceSpan,
+    pub initial: String,
+    pub value_span: SourceSpan,
+    pub submit_span: SourceSpan,
+    pub parameter_span: SourceSpan,
+    pub update: MemberUpdate,
+    pub callback_span: SourceSpan,
+    pub draft_span: SourceSpan,
+    pub item: FormItem,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FormItem {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub field_span: SourceSpan,
+    pub receiver_span: SourceSpan,
+    pub member_span: SourceSpan,
+    pub label: String,
+    pub label_span: SourceSpan,
+    pub input: FormInput,
+}
+
+/// 唯一主编辑器只取字段项的值与名称。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FormInput {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+}
+
+/// 将一个接收者的直接成员传给状态更新函数。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemberUpdate {
+    pub span: SourceSpan,
+    pub setter_span: SourceSpan,
+    pub argument_span: SourceSpan,
+    pub receiver_span: SourceSpan,
+    pub member_span: SourceSpan,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

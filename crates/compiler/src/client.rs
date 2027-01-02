@@ -1,5 +1,6 @@
 //! 只接收同版前端已经绑定的客户端源码。协议损坏属于工具故障，不能归咎于业务源码。
 mod button;
+mod form;
 mod image;
 mod layout;
 mod list;
@@ -61,6 +62,10 @@ fn inside(outer: &SourceSpan, inner: &SourceSpan) -> bool {
         && outer.start <= inner.start
         && inner.start < inner.end
         && inner.end <= outer.end
+}
+
+fn width(span: &SourceSpan, name: &str) -> bool {
+    span.start < span.end && (span.end - span.start) as usize >= name.encode_utf16().count()
 }
 
 fn has_label(value: &str) -> bool {
@@ -152,6 +157,20 @@ impl Input {
 
     fn imported(&self, element: &SourceSpan, at: &SourceSpan) -> bool {
         at.file == element.file && self.sdk.references.iter().any(|r| r.span == *at)
+    }
+
+    fn component_tag(
+        &self,
+        outer: &SourceSpan,
+        span: &SourceSpan,
+        name: &SourceSpan,
+        import: &SourceSpan,
+    ) -> bool {
+        inside(outer, span)
+            && inside(span, name)
+            && span.start < name.start
+            && self.imported(span, import)
+            && list::separate(import, &self.page.span)
     }
 
     fn valid_page(&self, p: &Page) -> bool {

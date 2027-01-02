@@ -244,7 +244,7 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
       opening, "静态页须使用本端 " + name)
     const attribute = opening.attributes.properties[0]
     check(name === "Button" || name === "List" || name === "IndexSection" || name === "Table" || name === "Tree" ||
-      name === "Input" || name === "InputNumber" || !attribute,
+      name === "Input" || name === "InputNumber" || name === "Form" || name === "FormItem" || !attribute,
       attribute ?? element, "静态页暂不支持标签属性")
     return { span: at, tagSpan: site.tagSpan, importSpan: site.origin.importSpan }
   }
@@ -311,9 +311,14 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     return { ...result, page: { ...home, root: { ...container, texts: [], show: body } } }
   }
   if (state) {
-    const action = await lowerState(project, root, prefix, state, sdk.name)
+    const [form, extra] = client.forms ?? []
+    if (extra) throw new ApiError(extra.span, "只支持一个表单实例")
+    const action = await lowerState(project, root, prefix, state, sdk.name, form)
     const text = { ...tag(action.text, "Text"), expressionSpan: action.expressionSpan }
-    const control = action.input
+    const control = "form" in action ? { form: {
+      ...tag(action.form, "Form"), ...action.fields,
+      item: { ...tag(action.item, "FormItem"), ...action.itemFields, input: tag(action.editor, "Input") },
+    } } : action.input
       ? { input: { ...tag(action.input, "Input"), ...action.fields } }
       : { button: { ...tag(action.button, "Button"), ...literal(action.button), ...action.fields } }
     const body = { ...action.init, text, ...control }
