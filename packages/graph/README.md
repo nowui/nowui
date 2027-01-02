@@ -95,6 +95,8 @@ Android 独立数值页按原生引用依次定位页面、内容、状态、空
 
 原生独立开关的第 3 至 8 个引用依次对应状态、布尔初值、`Switch` 标签、读取、辅助名称和更新函数。声明了 `disabled` 才有第 9 个引用，显式 `false` 也需要禁用能力。定位只核对同次拒绝的来源，不代表宿主已经启用控件。
 
+独立 `RadioGroup` 和 `CheckboxGroup` 的浏览器映射分别用 `optionKey` 和 `optionLabel` 定位候选的键与标签。原生页块第 4 个引用指向完整初值，第 5 个指向组件标签。更新函数和可选的禁用声明之后，每个 `choiceOption` 按原数组顺序指向一项，同时给出 `keySpan` 和 `labelSpan`。只有键在初值中出现时才给出对应的 `initialSpan`。同文候选各自保留原位，初值无法证明用户后续的选择。
+
 ### 批量核对首显位置
 
 受信宿主调用 `api.bindShowQuery(graph, files, current)`，绑定同一读者、`showGenerated` 用途及本次安装和构建。宿主用 `scope` 把每个引用对象映射到原始位置和独立撤销信号。源码位置用 `span` 表示，生成文件用 `path` 和字节偏移 `offset` 表示。工具只向返回的读取函数传入 `{ roots }`，每次 1 到 32 个引用。

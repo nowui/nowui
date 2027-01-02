@@ -6,7 +6,7 @@ import { count, list, location, record, text } from "./evidence.js"
 import { spanKey } from "./locations.js"
 import { imageInput, type ImageApproval, type ImageFiles } from "./image-generated.js"
 import { indexListSources, listSources } from "./list-generated.js"
-import { inputSources, numberSources, switchSources } from "./generated.js"
+import { choiceSources, inputSources, numberSources, switchSources } from "./generated.js"
 
 type Target = "macOS" | "windows" | "linux" | "iOS" | "android" | "harmonyOS"
 type Site = { kind: string; span: SourceSpan }
@@ -193,8 +193,9 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
     const item = record(raw), entry = record(entries[i])
     const body = record(web ? item.body : item.content)
     const source = record(item.page)
+    const group = body.choiceInput !== undefined ? choiceSources(artifact, source, body) : undefined
     const editor = body.numberInput !== undefined ? numberSources(artifact, source, body, record(body.numberInput))
-      : body.switchInput !== undefined ? switchSources(artifact, source, body) : undefined
+      : body.switchInput !== undefined ? switchSources(artifact, source, body) : group
     const rawState = body.state === undefined ? undefined : record(body.state)
     const state = rawState?.input !== undefined ? inputSources(artifact, source, body, rawState)
       : rawState && stateSources(artifact, source, body)
@@ -225,12 +226,16 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
         for (const part of collection.sections) append(part.list, part)
       } else append(collection)
     } else if (editor) {
-      const kind = body.switchInput === undefined ? "numberInput" : "switchInput"
+      const kind = group ? "choiceInput" : body.switchInput === undefined ? "numberInput" : "switchInput"
       const { disabled } = editor
       check(isDeepStrictEqual(manifest.required, { content: true, text: false, button: false, disabled: !!disabled,
         loading: false, navigate: false, parameter: false, state: true, [kind]: true }))
       rows.push(editor.init, editor.initial, { kind, span: editor.input.span }, editor.field, editor.label, editor.event)
       if (disabled) rows.push(disabled)
+      if (group) {
+        check(rows.length + group.choices.length <= 512)
+        for (const { span } of group.choices) rows.push({ kind: "choiceOption", span })
+      }
     } else if (state) {
       const input = "input" in state
       check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: !input, disabled: false,
@@ -249,13 +254,14 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       const required = record(manifest.required)
       check(required.state === undefined && required.input === undefined && required.list === undefined && required.indexList === undefined &&
         required.image === undefined && required.icon === undefined && required.numberInput === undefined &&
-        required.switchInput === undefined && required.wrap === undefined && required.stack === undefined)
+        required.switchInput === undefined && required.choiceInput === undefined &&
+        required.wrap === undefined && required.stack === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
     const refs = list(entry.references)
     check(refs.length === rows.length && refs.every(r => r === next++))
     for (const { span } of rows) checkSpan(span)
-    return { refs, rows, body, source, state: editor ?? state, ranges }
+    return { refs, rows, body, source, state: editor ?? state, group, ranges }
   })
   const reason = text(failure.reason)
   check(["Manifest", "Installation", "Digest", "Version", "Target", "Size", "Budget", "Encoding",
@@ -266,6 +272,17 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
   const indexInPage = page.refs.indexOf(count(failure.reference))
   const site = page.rows[indexInPage]
   check(site)
+  if (site.kind === "choiceOption") {
+    // 页末各项按原数组排列。初值另按键关联，未选中的项没有对应初值位置。
+    const { group } = page
+    check(group)
+    const firstOption = page.rows.length - group.choices.length
+    const item = group.choices[indexInPage - firstOption]
+    check(item)
+    const initialSpan = group.selected.get(item.key)
+    return { scope: "site" as const, reason, ...site, direct: false, keySpan: item.keySpan,
+      labelSpan: item.labelSpan, ...(initialSpan && { initialSpan }) }
+  }
   if (image && (site.kind === "source" || site.kind === "fallback")) {
     const use = record(image[site.kind])
     const hits = bindings(site.span).filter(b => b.kind === "clientResourceUse" && b.attribute === site.kind)
