@@ -37,11 +37,6 @@ pub struct ReferenceBatch {
     pub retired: Option<Vec<Uuid>>,
 }
 
-/// 持有至提交确认。未知或取消时，宿主须封住原提交范围，禁止按失败重发。
-pub trait CommitPermit: Send {
-    fn uncertain(&mut self);
-}
-
 /// 宿主按同一完整资格核准整组及所有相关版本的剩余用途统计。
 /// 核对资格与写入资格独立；授权变化必须换修订，撤权须与提交互斥。
 pub trait BatchAuthority: Authority {
@@ -62,15 +57,6 @@ pub trait BatchAuthority: Authority {
         proof: &Self::Proof,
         revision: Uuid,
     ) -> Option<Self::Permit<'_>>;
-}
-
-struct Pending<P: CommitPermit>(Option<P>);
-impl<P: CommitPermit> Drop for Pending<P> {
-    fn drop(&mut self) {
-        if let Some(p) = &mut self.0 {
-            p.uncertain()
-        }
-    }
 }
 
 type Key = (Uuid, Uuid, Uuid, Uuid);
@@ -384,10 +370,7 @@ impl<A: BatchAuthority> Store<A> {
                     .try_commit(self.local.scope, proof, revision)
                     .ok_or(Error::Forbidden)?;
                 current()?;
-                deadline.dispatch()?;
-                let mut guard = Pending(Some(fence));
-                tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-                guard.0.take();
+                deadline.commit_with(tx, fence).await?;
             }
             conn.release();
             current()?;
@@ -400,24 +383,6 @@ impl<A: BatchAuthority> Store<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    struct Permit<'a>(&'a AtomicBool);
-    impl CommitPermit for Permit<'_> {
-        fn uncertain(&mut self) {
-            self.0.store(true, Ordering::Release)
-        }
-    }
-    #[test]
-    fn cancelled_confirmation_stops_the_original_authority() {
-        let unknown = AtomicBool::new(false);
-        let mut ok = Pending(Some(Permit(&unknown)));
-        ok.0.take();
-        drop(ok);
-        assert!(!unknown.load(Ordering::Acquire));
-        drop(Pending(Some(Permit(&unknown))));
-        assert!(unknown.load(Ordering::Acquire));
-    }
-
     fn reference() -> Reference {
         Reference {
             logical_file: Uuid::new_v4(),

@@ -261,7 +261,7 @@ impl<'a, A> BoundUpdate<'a, A> {
 }
 
 impl Context {
-    fn valid(&self, mode: Option<AccessMode>) -> bool {
+    pub(in crate::api) fn valid(&self, mode: Option<AccessMode>) -> bool {
         !self.revision.is_nil()
             && match self.principal {
                 Principal::Anonymous => mode == Some(AccessMode::Public),
