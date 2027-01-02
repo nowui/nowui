@@ -222,6 +222,14 @@ node packages/graph/dist/cli.js graph --plan plan.json --candidate-check checked
 - 删除和互斥更新不批准输出字段，候选的 `void` 只约定确认完成。普通更新可按 `list` 读回主键和新版本，按原主键升序，条数受输入批次上限约束。结果投影、读回筛选和排序分别核权。读回再次使用的主键不增加输入路径。
 - `COMMIT_UNKNOWN` 表示提交结果仍待核实。候选不能证明已执行、未提交或可跨进程恢复，不能据此重发命令。
 
+## 从分页操作反查页长
+
+在有权读取提供方源码的工具中，将同次编写的 `facts` 和原计划一起装入 `new SourceGraph(facts, new ApiGraph(plan))`。调用 `graph.query({ revision: facts.revision, roots: [{ span }] })`，可从入选操作的声明、执行点、请求工厂或显式页长表达式反查 `apiPage`。具名请求还可从原声明或操作的实际实参查起。共享工厂会列出多个操作，用 `nextOffset` 续查。
+
+`page` 保留编译器给出的原位置，`effective` 给出该操作在计划中的有效默认页长和上限。缺少某个选项的位置不能证明沿用了公共默认值。表达式原文由同版编译器和宿主核对，Graph 不重新解析。没有同版依据时仍可独立查询声明和引用。
+
+换稿时调用 `graph.update(previousRevision, facts, new ApiGraph(plan))`。同版更正只传原文件的引用替代事实。具名实参或页长常量的引用失效会撤下对应关联，受影响的位置须从首页重查。
+
 ## 从一次操作反查原行
 
 使用编译器实际输出的 plan.json 和获准查看的 Server JSON Lines 记录。把示例占位值替换为计划里的 revision、buildId、操作永久身份和响应头 X-NowUI-Trace。只查编译结果时省略 traceId 与 --traces。

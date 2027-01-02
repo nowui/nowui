@@ -19,6 +19,7 @@ import { count, list, location, only, permanentId, record, text } from "./eviden
 import { explain } from "./explain.js"
 import { aggregateConsumers, consumers } from "./grouped.js"
 import type { SourceGraph } from "./index.js"
+import { pagePlans } from "./api-pages.js"
 import { groupSet, type KeyGroup } from "./keys.js"
 import { digest, maxRoots, ordered, page, readerKey, spanKey, type Page } from "./locations.js"
 import { loginSessionReader, type BindLoginSession, type LoginSessionScope } from "./login-session.js"
@@ -643,6 +644,9 @@ export class ApiGraph {
     if (consumer !== undefined) {
       if (!this.#candidate) throw new Error("关联消费源码需要同版候选核对记录")
       this.#consumer = consumerIndex(consumer, this.#buildId, this.#candidate, this.#operations, this.#views, this)
+    }
+    if (this.#verifiedBuild && !this.#candidate) {
+      pagePlans.set(this, { revision: this.#revision, buildId: this.#buildId, operations: this.#operations })
     }
   }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { createHash, randomUUID } from "node:crypto"
 import { test } from "node:test"
-import { ApiGraph } from "../dist/index.js"
+import { ApiGraph, SourceGraph } from "../dist/index.js"
 import { checkAuthenticationGroups } from "../dist/authentication.js"
 import { queryErrors } from "../dist/error-codes.js"
 
@@ -222,6 +222,46 @@ function filteredPlan(edit = () => {}) {
   data.buildId = createHash("sha256").update(JSON.stringify({ ...data, buildId: "" })).digest("hex")
   return data
 }
+
+test("具名分页按同版计划区分有效页长和原值位置，更正引用后撤下旧关联", () => {
+  const data = filteredPlan(q => { q.page.maxPageSize = 50 })
+  const api = new ApiGraph(data)
+  const op = data.operations[0]
+  const revision = "draft"
+  const factory = { id: "input", name: "Input", span: span(1) }
+  const key = { id: "option", name: "maxPageSize", span: span(54, 65) }
+  const page = { operationId: op.id, operationSpan: op.span, executeSpan: op.execute, kind: "page",
+    requestSpan: span(3, 75), requestReferenceSpan: span(99), maxPageSize: { value: 50, span: span(68, 70) } }
+  const report = { file: op.span.file, revision, producer: "compiler", version: 1, referenceCount: 1, status: "incomplete" }
+  const facts = { revision, declarations: [factory, key, { id: op.id, name: op.name, span: op.span }],
+    references: [{ target: factory.id, span: page.requestReferenceSpan }], coverage: [report],
+    apiPages: { revision, planRevision: data.revision, pages: [page] } }
+  const graph = new SourceGraph(facts, api)
+  const at = (graph, span, offset) => graph.query({ revision, roots: [{ span, offset }] }).results[0]
+  const links = (graph, span) => at(graph, span).bindings?.filter(b => b.kind === "apiPage") ?? []
+  for (const site of [factory.span, op.span, op.execute, page.requestSpan, page.requestReferenceSpan, page.maxPageSize.span]) {
+    assert.deepEqual(links(graph, site), [{ kind: "apiPage", planRevision: data.revision, buildId: data.buildId,
+      page, effective: { defaultPageSize: 20, maxPageSize: 50 } }])
+  }
+  assert.deepEqual(links(graph, key.span), [])
+  assert.deepEqual(links(new SourceGraph(facts), op.span), [])
+  const missing = structuredClone(facts)
+  delete missing.apiPages.pages[0].maxPageSize
+  const [result] = links(new SourceGraph(missing, api), op.span)
+  assert.equal(result.effective.maxPageSize, 50)
+  assert.equal(result.page.maxPageSize, undefined)
+  for (const edit of [a => a.planRevision = "old", a => a.pages[0].maxPageSize.span = key.span,
+    a => a.pages[0].maxPageSize.value = 51]) {
+    const invalid = structuredClone(facts)
+    edit(invalid.apiPages)
+    assert.deepEqual(at(new SourceGraph(invalid, api), op.span).bindings.map(b => b.kind), ["declaration"])
+  }
+  const old = at(graph, page.requestSpan)
+  assert.ok(graph.update(revision, { revision, declarations: [], references: [],
+    coverage: [{ ...report, replaces: 1, version: 2, referenceCount: 0 }] }))
+  assert.equal(at(graph, page.requestSpan, old.offset).reason, "stale-offset")
+  assert.deepEqual(at(graph, op.span).bindings.map(b => b.kind), ["declaration"])
+})
 
 test("精确筛选按输入、别名和原列定位，脱敏规则不证明唯一或实际筛选", () => {
   for (const unique of [true, false]) {
