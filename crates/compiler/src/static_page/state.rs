@@ -104,8 +104,17 @@ export default function Editor() {
         r#")
   const [ready, setReady] = useState(false)
   useEffect(() => { setReady(true) }, [])
-  return <"#,
+  const disabled = !ready"#,
     );
+    if let Some(disabled) = &input.disabled {
+        js.contents.push_str(" || ");
+        js.mark(
+            "disabled",
+            &disabled.value_span,
+            &disabled.value.to_string(),
+        );
+    }
+    js.contents.push_str("\n  return <");
     js.mark("input", &input.tag_span, "input");
     js.contents
         .push_str(r#" type="checkbox" role="switch" aria-label={"#);
@@ -116,18 +125,10 @@ export default function Editor() {
     );
     js.contents.push_str("} checked={");
     js.mark("read", &input.read_span, "value");
-    js.contents.push_str("} disabled={!ready");
-    if let Some(disabled) = &input.disabled {
-        js.contents.push_str(" || ");
-        js.mark(
-            "disabled",
-            &disabled.value_span,
-            &disabled.value.to_string(),
-        );
-    }
     js.contents.push_str(
-        r#"} onChange={event => {
-    if (!ready || !event.isTrusted || event.currentTarget.disabled) return
+        r#"} disabled={disabled} onChange={event => {
+    if (disabled || event.currentTarget.disabled || !event.isTrusted) return
+    if (event.defaultPrevented || event.nativeEvent.defaultPrevented) return
     "#,
     );
     js.mark("event", &input.handler_span, "setValue");
