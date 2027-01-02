@@ -997,7 +997,7 @@ impl Api {
         &self,
         fixtures: &str,
         owner: Option<Database>,
-        receipt: Option<&str>,
+        receipt: Option<super::receipt_installation::Installation<'_>>,
     ) -> Result<Option<String>> {
         if (self.collection_version.is_some() || receipt.is_some() || self.page_tables.is_some())
             && owner.is_none()
@@ -1074,9 +1074,24 @@ impl Api {
             tx.batch_execute(&writer_grants(&self.plan, &self.target.user)?)
                 .await?;
         }
-        let installation = if let Some(ddl) = receipt {
-            tx.batch_execute(ddl).await?;
-            Some(self.receipt_installation(&tx).await?)
+        let installation = if let Some(install) = receipt {
+            tx.batch_execute(&install.ddl).await?;
+            if let Some(review) = install.review {
+                let complete: bool = tx
+                    .query_one(
+                        include_str!("write/authorization/receipt/workflow/seed.sql"),
+                        &[review],
+                    )
+                    .await?
+                    .try_get(0)?;
+                if !complete {
+                    return Err(Error::Protection);
+                }
+            }
+            Some(
+                self.receipt_installation(&tx, install.review.is_some())
+                    .await?,
+            )
         } else {
             None
         };

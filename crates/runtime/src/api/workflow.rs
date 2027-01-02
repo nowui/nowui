@@ -48,7 +48,7 @@ pub enum Choice {
     Reject,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Decision {
     pub id: Uuid,
     pub round: Round,
@@ -57,7 +57,7 @@ pub struct Decision {
 }
 
 /// 由授权来源按实际任务、持有人与所选用途独立核实的一条完整路径。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Qualification {
     pub round: Round,
     pub assignment: Assignment,
@@ -175,23 +175,38 @@ impl Snapshot<'_> {
     /// 根事务须先保护原记录和实例，重读本轮席位、原票、送审修订并复核当前资格。
     /// 此结果不证明持锁、授权或提交，也不代表原记录已经生效。
     pub fn decide(&self, next: Decision, current: Qualification) -> Result<Assessment> {
-        let by_seat = self.seats_by_id()?;
-        let round = self.round;
-        let rule = round.quorum;
-        let history = self.history;
         let vote = Vote {
             decision: next,
             qualification: current,
         };
-        let mut result = Assessment {
+        let (status, approvals, first_by_person) = self.tally(Some(vote))?;
+        Ok(Assessment {
             vote,
-            status: Status::Pending,
-            approvals: Vec::new(),
-            first_by_person: Vec::new(),
-        };
+            status,
+            approvals,
+            first_by_person,
+        })
+    }
+
+    #[cfg(feature = "security-openssl")]
+    pub(super) fn check_open(&self) -> Result<()> {
+        if self.tally(None)?.0 != Status::Pending {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+
+    fn tally(&self, next: Option<Vote>) -> Result<(Status, Vec<Uuid>, Vec<Uuid>)> {
+        let by_seat = self.seats_by_id()?;
+        let round = self.round;
+        let rule = round.quorum;
+        let history = self.history;
+        let mut status = Status::Pending;
+        let mut approvals = Vec::new();
+        let mut first_by_person = Vec::new();
         let mut ids = HashSet::new();
         let mut people = HashSet::new();
-        for (index, ballot) in history.iter().chain([&vote]).enumerate() {
+        for (index, ballot) in history.iter().chain(next.iter()).enumerate() {
             let d = ballot.decision;
             let a = d.assignment;
             let q = ballot.qualification;
@@ -201,7 +216,7 @@ impl Snapshot<'_> {
             } else {
                 Error::Conflict
             };
-            if result.status != Status::Pending
+            if status != Status::Pending
                 || d.round != round
                 || d.id.is_nil()
                 || !ids.insert(d.id)
@@ -224,22 +239,20 @@ impl Snapshot<'_> {
                 });
             }
             if d.choice == Choice::Approve {
-                result.approvals.push(d.id);
+                approvals.push(d.id);
                 if rule.people > 0 && people.insert(a.person.ok_or(Error::Protection)?) {
-                    result.first_by_person.push(d.id);
+                    first_by_person.push(d.id);
                 }
             }
             // 只有当所有剩余席位都赞成且各增加一人也无法达标时才提前否决。
             let left = rule.seats - index - 1;
-            if result.approvals.len() >= rule.approvals && people.len() >= rule.people {
-                result.status = Status::Approved;
-            } else if result.approvals.len() + left < rule.approvals
-                || people.len() + left < rule.people
-            {
-                result.status = Status::Rejected;
+            if approvals.len() >= rule.approvals && people.len() >= rule.people {
+                status = Status::Approved;
+            } else if approvals.len() + left < rule.approvals || people.len() + left < rule.people {
+                status = Status::Rejected;
             }
         }
-        Ok(result)
+        Ok((status, approvals, first_by_person))
     }
 }
 

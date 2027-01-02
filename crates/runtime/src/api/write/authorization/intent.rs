@@ -45,6 +45,20 @@ impl<'a> BoundUpdate<'a, ()> {
             return Err(Error::Input);
         }
 
+        Ok(Intent {
+            scope: self.root.scope,
+            subject,
+            operation: self.root.operation,
+            key,
+            appointment,
+            build_id: self.build_id.to_owned(),
+            normalization: NORMALIZATION,
+            digest: self.content_digest(groups)?,
+        })
+    }
+
+    // 送审时和实际提交时共用同一规范。授权身份、投票资格和原键仍各自核验。
+    pub(super) fn content_digest(&self, groups: &Groups) -> Result<String> {
         // 同一行按 set 声明顺序配对实际列身份和值。缺项没有配对，显式 null 保留。
         let mut rows = Vec::new();
         for (mask, changes) in groups {
@@ -70,24 +84,14 @@ impl<'a> BoundUpdate<'a, ()> {
         if rows.is_empty() || rows.iter().enumerate().any(|(i, row)| row.0 != i) {
             return Err(Error::Plan);
         }
-        let digest = digest(&(
+        digest(&(
             NORMALIZATION,
             self.build_id,
             &self.op.id,
             &self.update.model.id,
             rows,
         ))
-        .map_err(|_| Error::Plan)?;
-        Ok(Intent {
-            scope: self.root.scope,
-            subject,
-            operation: self.root.operation,
-            key,
-            appointment,
-            build_id: self.build_id.to_owned(),
-            normalization: NORMALIZATION,
-            digest,
-        })
+        .map_err(|_| Error::Plan)
     }
 }
 #[cfg(test)]

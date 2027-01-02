@@ -13,7 +13,7 @@ WITH relations AS (
            AS valid
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.oid=current_schema()::regnamespace AND n.nspowner=current_user::regrole
-      AND c.relname IN ('__nowui_receipt_origin','__nowui_receipts')
+      AND c.relname=ANY($2::text[])
 ), routine AS (
     SELECT p.oid, p.xmin::text AS revision, pg_get_functiondef(p.oid) AS definition,
            p.proacl, p.proowner=n.nspowner AND p.prosecdef
@@ -32,5 +32,5 @@ SELECT jsonb_build_array(
         FROM ONLY __nowui_receipt_origin o),
     (SELECT jsonb_agg(jsonb_build_array(i.indexrelid,pg_get_indexdef(i.indexrelid)) ORDER BY i.indexrelid)
      FROM pg_index i JOIN relations r ON r.oid=i.indrelid))
-WHERE (SELECT count(*)=2 AND bool_and(valid) FROM relations)
+WHERE (SELECT count(*)=cardinality($2::text[]) AND bool_and(valid) FROM relations)
   AND (SELECT valid FROM routine)
