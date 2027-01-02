@@ -47,6 +47,7 @@ pub mod sheet;
 pub mod sms;
 mod trace;
 pub mod worker;
+pub mod workflow;
 mod write;
 
 pub use access::Grant;
