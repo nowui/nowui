@@ -178,6 +178,10 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
   if (client.core !== undefined) coreSites(client.core, selected,
     span => !!resolve(span) || reference(span) !== undefined, sites, context, link)
   pageSites(client, selected, resolve, refersToPage, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
+  const themeSites: {
+    binding: Extract<ClientBinding, { kind: "clientComponent" }>
+    use: Extract<ClientBinding, { kind: "clientComponentUse" }>
+  }[] = []
   const previous = new Map<string, number>()
   for (const raw of client.components) {
     const { file, start } = raw.span
@@ -197,21 +201,24 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     if (!site) continue
     const { component, locations, properties } = site
     // 只登记静态依赖。双端单色图标要求主题边界，实际用色由宿主另核。
-    // 表单托管的编辑器没有独立的 value 或 checked。数值输入、开关和选择组仅 Web 生成主题边界。
     const input = properties.has("value") && (component.name === "Input" ||
       target === "web" && ["InputNumber", "RadioGroup", "CheckboxGroup"].includes(component.name))
     const toggle = target === "web" && component.name === "Switch" && properties.has("checked")
     const themed = !source && (["Page", "Text", "Button", "Icon"].includes(component.name) || input || toggle)
     const componentContext = themed ? { ...context, theme } : context
-    const binding = Object.freeze({ ...componentContext, kind: "clientComponent" as const, component })
+    const binding = { ...componentContext, kind: "clientComponent" as const, component }
     for (const key of locations) link(key, binding)
-    const use = Object.freeze({ ...componentContext, kind: "clientComponentUse" as const,
-      name: component.name, span: component.span, tagSpan: component.tagSpan })
+    const use = { ...componentContext, kind: "clientComponentUse" as const,
+      name: component.name, span: component.span, tagSpan: component.tagSpan }
     if (source) link(spanKey(origin.declaration), use)
     if (origin.importSpan) link(spanKey(origin.importSpan), use)
-    if (themed) {
-      link(spanKey(entry), use)
-      if (literal) link(spanKey(literal), use)
+    const editor = !source && target === "web" && client.forms &&
+      (component.name === "Input" || component.name === "Switch")
+    if (themed || editor) {
+      themeSites.push({ binding, use })
+    } else {
+      Object.freeze(binding)
+      Object.freeze(use)
     }
   }
   // 整段 JSX 也可能命中父组件的直接子项。只取本次仍在索引中的组件本身。
@@ -228,6 +235,21 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   formSites(client, resolve, uses, uniqueReference, sdkComponentAt,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
+  // 托管编辑器没有独立的 value 或 checked。等草稿和字段引用核完，按原组件顺序登记主题。
+  for (const { binding, use } of themeSites) {
+    if (!use.theme && sites.get(spanKey(use.tagSpan))?.some(row =>
+      row.kind === "clientFormField" && row.field.binding?.editor === use.name &&
+      spanKey(row.field.binding.editorSpan) === spanKey(use.span))) {
+      binding.theme = theme
+      use.theme = theme
+    }
+    Object.freeze(binding)
+    Object.freeze(use)
+    if (use.theme) {
+      link(spanKey(entry), use)
+      if (literal) link(spanKey(literal), use)
+    }
+  }
   collectionSites(client, selected, resolve, uses, uniqueReference,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   stateSites(client, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))

@@ -573,7 +573,7 @@ test("品牌按入口与本端组件双向定位，显式同色保留原文位�
   assert.equal(query(local, literal).bindings.length, 1)
 })
 
-test("主题双向定位独立输入和双端单色图标，表单编辑器和平台默认色不借用", () => {
+test("主题双向定位独立输入和双端单色图标，平台默认色不借用", () => {
   function check(graph, revision, span, expected) {
     const query = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings
     const control = query(span).find(b => b.kind === "clientComponent")
@@ -597,8 +597,9 @@ test("主题双向定位独立输入和双端单色图标，表单编辑器和�
       check(new SourceGraph(facts), facts.revision, facts.client.components[0].tagSpan, icon)
     }
   }
-  const form = formFacts()
-  check(new SourceGraph(form), form.revision, form.client.forms[0].fields[0].binding.editorSpan, false)
+  const app = formFacts("app")
+  const input = app.client.components.find(c => c.name === "Input")
+  check(new SourceGraph(app), app.revision, input.tagSpan, false)
 })
 
 test("拒绝脱离入口的主题、冒用路由的位置与不完整摘要", () => {
@@ -1276,8 +1277,8 @@ test("同一资源成员引用出现两个目标时停止关联，更正后恢�
   assert.deepEqual(query(widthSpan).bindings.map(b => b.kind), ["clientResource", "clientResourceUse"])
 })
 
-function formFacts() {
-  const facts = clientFacts()
+function formFacts(target = "web") {
+  const facts = clientFacts(target)
   const { client } = facts
   const file = client.entry.file
   const at = (start, end) => ({ file, start, end })
@@ -3644,12 +3645,40 @@ function formFixture(explicit, toggle = false) {
   let version = 1
   function replace(references) {
     assert.ok(graph.update(revision, { revision, references, declarations: [],
-      coverage: [{ ...coverage, replaces: version, version: ++version }] }))
+      coverage: [{ ...coverage, referenceCount: references.length, replaces: version, version: ++version }] }))
   }
   return { graph, ir, revision, refs, replace }
 }
 
 const formCases = [["直属字段", false, false], ["显式提交", true, false], ["开关字段", true, true]]
+
+test("Web 主题只关联本次表单的主编辑器，草稿或字段指向有歧义时撤回", () => {
+  for (const [, explicit, toggle] of formCases) {
+    const { graph, revision, ir, refs, replace } = formFixture(explicit, toggle)
+    const { item } = ir.document.body.state.form
+    const { tagSpan, importSpan } = item.switch ?? item.input
+    const query = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings
+    function check(expected) {
+      const component = query(tagSpan).find(b => b.kind === "clientComponent")
+      const use = query(importSpan).find(b => b.kind === "clientComponentUse" && b.tagSpan.start === tagSpan.start)
+      const theme = expected ? ir.origin.theme : undefined
+      assert.deepEqual(component.theme, theme)
+      assert.deepEqual(use.theme, theme)
+      const tags = query(ir.origin.entry).filter(b => b.kind === "clientComponentUse").map(b => b.tagSpan.start)
+      assert.equal(tags.includes(tagSpan.start), expected)
+      assert.ok(!tags.includes(item.tagSpan.start))
+      assert.deepEqual(tags, tags.toSorted((a, b) => a - b))
+    }
+    check(true)
+    for (const span of [item.receiverSpan, item.memberSpan]) {
+      replace([...refs, { span, target: "param" }])
+      check(false)
+      replace(refs)
+      check(true)
+    }
+  }
+})
+
 for (const [title, explicit, toggle] of formCases) test(title +
   "的浏览器表单区分同文位置，提交成员和草稿成员分别核对原绑定", () => {
   const { graph, ir, revision, refs, replace } = formFixture(explicit, toggle)

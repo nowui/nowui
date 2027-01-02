@@ -70,7 +70,7 @@ nowui lint --api --tsconfig "$config" --entry "$entry"
 | 请求、操作、输入或触发处 | 同次消费调用、可定位的事件和生命周期路径 |
 | Core 的直接 `parse` 调用、接收者、方法或具名导入与转出 | `clientCoreParse` 给出本端已核的 Core 摘要、实际类型和各跳原名与别名的位置 |
 | SDK 导入、组件声明或标签 | 组件使用点、声明来源、实例键、展开和覆盖位置 |
-| 品牌色字面量或省略品牌色的入口 | 主题来源、算法、色表摘要及静态依赖。双端可反查 SDK 的 `Page`、`Text`、`Button`、单色 `Icon` 和独立 `Input`，Web 还包括独立 `InputNumber` 与 `Switch`。窗口实际采用的颜色和系统覆盖须另核 |
+| 品牌色字面量或省略品牌色的入口 | 主题来源、算法、色表摘要及静态依赖。双端可反查 SDK 的 `Page`、`Text`、`Button`、单色 `Icon` 和独立 `Input`，Web 还包括独立 `InputNumber`、`Switch`、`RadioGroup`、`CheckboxGroup`，以及经草稿和字段引用核实的表单主编辑器 `Input` 与 `Switch`。窗口实际采用的颜色和系统覆盖须另核 |
 | 消息声明、译项、复数分支或调用 | 所选目录摘要、语言、声明和调用参数位置 |
 | 资源清单键、派生成员或组件属性 | 选用资源、文件摘要和具体引用位置 |
 
