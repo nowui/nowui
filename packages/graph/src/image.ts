@@ -12,7 +12,8 @@ export function imageSites({ plan, origin, bindings, component, target }: Return
   page: Record<string, unknown>, body: Record<string, unknown>, lengths: Map<string, number>) {
   const icon = body.icon !== undefined
   check(!icon || body.image === undefined)
-  const image = record(icon ? body.icon : body.image), resources = record(image.resources)
+  const stack = body.stack === undefined ? undefined : record(body.stack)
+  const image = record(icon ? body.icon : (stack ?? body).image), resources = record(image.resources)
   if (icon) only(image, ["span", "tagSpan", "importSpan", "resourceImportSpan", "source",
     "decorative", "accessibilityLabel", "resources"])
   const catalog = record(resources.catalog), declaration = location(resources.declaration)
@@ -23,10 +24,23 @@ export function imageSites({ plan, origin, bindings, component, target }: Return
     owner.some(b => b.kind === "clientRoute" && equal(b.route, origin.initialRoute)) &&
     owner.some(b => b.kind === "clientPage" && equal(b.page.span, page.span) && equal(b.page.setupSpan, page.setupSpan)))
   const parent = component(body, "Page"), display = component(image, icon ? "Icon" : "Image")
-  const children = parent.children.filter(c => c.kind === "element")
+  if (stack) {
+    only(body, ["span", "tagSpan", "importSpan", "texts", "stack"])
+    only(stack, ["span", "tagSpan", "importSpan", "image", "text"])
+    const layer = component(stack, "Stack"), caption = record(stack.text), label = component(caption, "Text")
+    // 标签间的缩进有自己的位置。只按直属元素原序核对，正文只属于该 Text。
+    check(image.decorative !== undefined && [parent, layer, label].every(c => !c.key && !c.attributes.length) &&
+      equal(parent.children.filter(c => c.kind !== "text"), [{ kind: "element", span: layer.span }]) &&
+      equal(layer.children.filter(c => c.kind !== "text"), [
+        { kind: "element", span: display.span }, { kind: "element", span: label.span },
+      ]) && equal(label.children, [{ kind: "text", span: caption.valueSpan }]))
+  } else {
+    const children = parent.children.filter(c => c.kind === "element")
+    check(children.length === 1 && equal(children[0]!.span, display.span))
+  }
   const imported = location(image.resourceImportSpan)
   const imports = bindings(imported).filter(b => b.kind === "clientImport")
-  check(!display.key && !display.children.length && children.length === 1 && equal(children[0]!.span, display.span) &&
+  check(!display.key && !display.children.length &&
     display.span.file === location(page.span).file && imported.file === display.span.file &&
     imports.length === 1 && imports[0]!.site.target === declaration.file && !imports[0]!.site.reexport &&
     declaration.end === lengths.get(declaration.file) && catalog.file === "src/resources/catalog.json" &&

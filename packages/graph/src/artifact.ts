@@ -118,7 +118,7 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
     }
     check(body.show === undefined && body.showList === undefined && body.list === undefined &&
       body.indexList === undefined && body.table === undefined && body.tree === undefined &&
-      body.image === undefined && body.icon === undefined && body.form === undefined)
+      body.image === undefined && body.icon === undefined && body.stack === undefined && body.form === undefined)
   }
   return { ...artifact, map: read(files.sourceMap) }
 }
@@ -217,7 +217,9 @@ export function clientPlan(graph: SourceGraph, basis: Omit<SourceBasis, "sourceM
     check(!web && plan.destination === undefined && plan.pushTarget === undefined)
     only(body, ["span", "tagSpan", "importSpan", "texts", "indexList"])
   }
-  if (body.image !== undefined || body.icon !== undefined) imageSites(artifact, record(root.page), body, lengths)
+  if (body.image !== undefined || body.icon !== undefined || body.stack !== undefined) {
+    imageSites(artifact, record(root.page), body, lengths)
+  }
   return artifact
 }
 
@@ -238,12 +240,13 @@ export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "source
   check((web || basis.target === "app") && text(compilerVersion) && hash(files.input) === revision)
   const input = read(files.input)
   let imageSource
-  if (body.image !== undefined || body.icon !== undefined) {
-    // 静态核对可直接提供原件。宿主的图标与普通图片取件回调不能互借。
+  const stack = body.stack === undefined ? undefined : record(body.stack)
+  if (body.image !== undefined || body.icon !== undefined || stack) {
+    // Stack 仅核静态原件，不能借用单图或图标的宿主取件资格。
     const { originals: supplied, iconOriginals } = files
-    check(body.icon === undefined || typeof supplied !== "function")
+    if (body.icon !== undefined || stack) check(typeof supplied !== "function")
     check(iconOriginals === undefined || body.icon !== undefined && supplied === undefined)
-    const image = record(body.icon === undefined ? body.image : body.icon), resources = record(image.resources)
+    const image = record(body.icon === undefined ? (stack ?? body).image : body.icon), resources = record(image.resources)
     const raw = record(input.imageSource), catalog = text(raw.catalog), declaration = text(raw.declaration)
     const manifest = record(resources.catalog)
     const indexFile = location(resources.declaration).file
@@ -251,7 +254,7 @@ export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "source
     check(index && declaration.length === index.length && hash(declaration) === index.sha256 &&
       catalog.length === manifest.length && hash(catalog) === manifest.sha256 &&
       hash(JSON.stringify([catalog, declaration])) === resources.digest)
-    const binding = hash(JSON.stringify([record(origin.application).id, record(origin.sdk).abi, origin.sources, image]))
+    const binding = hash(JSON.stringify([record(origin.application).id, record(origin.sdk).abi, origin.sources, stack ?? image]))
     imageSource = { catalog, declaration, binding }
     const select = iconOriginals ?? supplied
     const originals = typeof select === "function" ? select(image) : select
