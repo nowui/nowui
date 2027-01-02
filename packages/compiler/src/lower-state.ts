@@ -1,7 +1,7 @@
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
 import { check, location } from "./api/source.js"
-import { staticLabel } from "./components.js"
+import { isChoiceGroup, staticLabel } from "./components.js"
 import { corePackage } from "./consumer.js"
 import { children, imported, inlineAction } from "./lower-navigation.js"
 import type { FormSite, StateSite } from "./facts.js"
@@ -37,15 +37,19 @@ export function stateBinding(root: ts.JsxElement, prefix: readonly ts.Statement[
   return { ...binding, initial }
 }
 
-function controlledInput(input: ts.JsxSelfClosingElement, name: "Input" | "InputNumber" | "Switch") {
+type DirectControl = "InputNumber" | "Switch" | "RadioGroup" | "CheckboxGroup"
+
+function controlledInput(input: ts.JsxSelfClosingElement, name: "Input" | DirectControl) {
   const property = name === "Switch" ? "checked" : "value"
+  const group = isChoiceGroup(name)
+  const allowed = [property, "onChange", "accessibilityLabel"]
+  if (group || name === "Switch") allowed.push("disabled")
+  if (group) allowed.push("options")
   const props = new Map<string, ts.JsxAttribute>()
   for (const attr of input.attributes.properties) {
     check(ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name) &&
-      ([property, "onChange", "accessibilityLabel"].includes(attr.name.text) ||
-        name === "Switch" && attr.name.text === "disabled") && !props.has(attr.name.text),
-      attr, name === "Switch" ? "独立 Switch 只支持直接声明 checked、onChange、accessibilityLabel 和 disabled" :
-        "独立 " + name + " 只支持直接声明 value、onChange 和 accessibilityLabel")
+      allowed.includes(attr.name.text) && !props.has(attr.name.text),
+      attr, "独立 " + name + " 只支持直接声明 " + allowed.join("、"))
     props.set(attr.name.text, attr)
   }
   function expression(attr: ts.JsxAttribute) {
@@ -61,7 +65,8 @@ function controlledInput(input: ts.JsxSelfClosingElement, name: "Input" | "Input
   const attr = props.get("disabled")
   const at = attr?.initializer && expression(attr)
   const disabled = attr && { value: at ? booleanLiteral(at) : true, span: location(attr), valueSpan: location(at ?? attr.name) }
-  return { read, handler, disabled, fields: {
+  const options = props.get("options")
+  return { read, handler, disabled, options: options && expression(options), fields: {
     label: label.value, labelSpan: label.valueSpan,
     valueSpan: location(value), readSpan: location(read), changeSpan: location(change),
     handlerSpan: location(handler),
@@ -87,20 +92,20 @@ function inputAction(input: ts.JsxSelfClosingElement) {
 }
 
 // 直接受控的编辑器不经过回调参数。核对同一次状态的两个绑定。
-async function directInput(project: Project, root: ts.JsxElement, name: "InputNumber" | "Switch",
+export async function directInput(project: Project, root: ts.JsxElement, name: DirectControl,
   value: ts.Identifier, setter: ts.Identifier, type?: ts.Identifier) {
   const [input, extra] = children(root)
-  const kind = name === "Switch" ? "开关" : "数值输入"
+  const kind = name === "Switch" ? "开关" : name === "InputNumber" ? "数值输入" : "选择组"
   check(!extra, extra ?? root, kind + "页不能跳过其他子项")
   check(input && ts.isJsxSelfClosingElement(input), input ?? root, "请在 Page 中直接声明独立" + kind)
-  const { read, handler, fields, disabled } = controlledInput(input, name)
-  check(ts.isIdentifier(handler), handler, "请直接传入本次" + (type ? "数值" : "开关") + "状态的更新函数")
+  const { read, handler, fields, disabled, options } = controlledInput(input, name)
+  check(ts.isIdentifier(handler), handler, "请直接传入本次" + kind + "状态的更新函数")
   const nodes = [value, read, setter, handler]
   if (type) nodes.push(type)
   const [bound, shown, write, change, symbol] = await project.checker.getSymbolAtLocation(nodes)
   check(bound && shown === bound, read, "输入值未绑定本次状态")
   check(write && change === write, handler, "更新函数未绑定本次状态")
-  return { input, fields, disabled, symbol }
+  return { input, fields, disabled, symbol, options }
 }
 
 function booleanLiteral(node: ts.Node) {

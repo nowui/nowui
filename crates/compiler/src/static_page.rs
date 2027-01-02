@@ -196,6 +196,12 @@ fn render<'a>(
         }
     };
     let state = content.state.as_deref();
+    if let Some(choice) = &content.choice_input {
+        return Err(Error {
+            span: &choice.input.tag_span,
+            reason: "当前目标尚不支持独立选择组",
+        });
+    }
     let switch = content.switch_input.as_deref();
     if let Some(switch) = switch
         && target != Target::Browser

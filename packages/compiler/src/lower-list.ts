@@ -77,17 +77,23 @@ export async function rowRead(project: Project, root: ts.JsxElement, site: ListS
     access: { expressionSpan: location(read), receiverSpan: location(read.expression), fieldSpan: location(read.name) } }
 }
 
+export async function fixedSource(project: Project, items: ts.Expression, prefix: readonly ts.Statement[]) {
+  const [statement, extra] = prefix
+  if (!ts.isIdentifier(items)) {
+    check(!statement, statement ?? items, "固定集合不能跳过额外语句")
+    return { expression: items }
+  }
+  check(statement && ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const &&
+    statement.declarationList.declarations.length === 1, statement ?? items, "请在 setup 中直接声明一个常量数组")
+  check(!extra, extra ?? statement, "固定集合不能跳过额外的声明或操作")
+  const decl = statement.declarationList.declarations[0]!
+  check(decl.initializer && ts.isIdentifier(decl.name) && await original(project, items) === decl,
+    items, "固定集合须直接使用本次声明的数组")
+  return { expression: decl.initializer, binding: decl.name }
+}
+
 export async function fixedArray(project: Project, items: ts.Expression, prefix: readonly ts.Statement[]) {
-  let array = items
-  if (ts.isIdentifier(array)) {
-    const [statement, extra] = prefix
-    check(statement && ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const &&
-      statement.declarationList.declarations.length === 1, statement ?? array, "请在 setup 中直接声明一个常量数组")
-    check(!extra, extra ?? statement, "固定集合不能跳过额外的声明或操作")
-    const decl = statement.declarationList.declarations[0]!
-    check(decl.initializer && await original(project, array) === decl, array, "固定集合须直接使用本次声明的数组")
-    array = decl.initializer
-  } else check(!prefix.length, prefix[0] ?? array, "固定集合不能跳过额外语句")
+  const { expression: array } = await fixedSource(project, items, prefix)
   check(ts.isArrayLiteralExpression(array), array, "只支持直接声明的固定数组")
   return array
 }

@@ -89,6 +89,7 @@ fn single_content(root: &Content) -> bool {
         root.state.is_some(),
         root.number_input.is_some(),
         root.switch_input.is_some(),
+        root.choice_input.is_some(),
         root.show.is_some(),
         root.show_list.is_some(),
         root.stack.is_some(),
@@ -248,6 +249,9 @@ impl Input {
         }
         if let Some(switch) = &root.switch_input {
             return self.valid_switch(switch);
+        }
+        if let Some(choice) = &root.choice_input {
+            return self.valid_choice(choice);
         }
         if let Some(layout) = &root.layout {
             return self.valid_layout(layout);

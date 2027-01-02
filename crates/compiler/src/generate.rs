@@ -132,6 +132,14 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 }
             }
             let bundle = native::compile(&plan, t).map_err(|error| {
+                if let Some(choice) = &content.choice_input
+                    && error.reason == nowui_client::native::Reason::Capability
+                {
+                    return Failure::from(static_page::Error {
+                        span: &choice.input.tag_span,
+                        reason: "原生目标尚不支持独立选择组",
+                    });
+                }
                 // 单页 Wrap 的前三个引用固定为页面、Page、Wrap。同文项仍各占一个引用。
                 if let Some(Layout::Wrap(wrap)) = content.layout.as_deref()
                     && error.reason == nowui_client::native::Reason::Budget
