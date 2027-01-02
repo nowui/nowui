@@ -26,6 +26,74 @@ function write(bindings: Bindings, node: ts.Node) {
     bindings.sdkExport(node.expression) === "db") return node.argumentExpression.text
 }
 
+function calledMethod(value: ts.Expression, count?: number) {
+  const call = ungroup(value)
+  if (!ts.isCallExpression(call) || call.questionDotToken ||
+    (count !== undefined && call.arguments.length !== count)) return
+  const target = ungroup(call.expression)
+  if (ts.isPropertyAccessExpression(target) && !target.questionDotToken) return target
+}
+
+function updateStart(bindings: Bindings, step: ts.PropertyAccessExpression) {
+  while (step.name.text === "where" || step.name.text === "set") {
+    const previous = calledMethod(step.expression)
+    if (!previous) return
+    step = previous
+  }
+  if (write(bindings, step) === "update") return step
+}
+
+export function checkUpdateEnd(bindings: Bindings, value: ts.Expression) {
+  const end = calledMethod(value)
+  if (!end || end.name.text === "execute") return
+  const start = updateStart(bindings, end)
+  if (!start) return
+  const suggestion = "请从 db.update 连续写完 set 和 where，并以一次 .execute() 结束。"
+  if (start === end) fail(start, "集合更新缺少 .execute()", suggestion)
+  throw new ApiError(location(end.name), "集合更新在此停止，缺少 .execute()", suggestion, [
+    { code: "NUI1001", severity: "message", span: location(start), message: "集合更新从此处开始", suggestion },
+  ])
+}
+
+// 只补充已被拒绝的多语句诊断。每条 where 链独立计数，遇到分支或未知调用就停止证明。
+export function checkUpdateAliases(bindings: Bindings, block: ts.Block) {
+  const aliases = new Map<string, { first?: ts.Node }>()
+  for (const step of block.statements) {
+    if (ts.isVariableStatement(step) && (step.declarationList.flags & ts.NodeFlags.Const)) {
+      for (const declaration of step.declarationList.declarations) {
+        if (!ts.isIdentifier(declaration.name) || !declaration.initializer) return
+        const value = ungroup(declaration.initializer)
+        const key = bindings.symbol(declaration.name)
+        if (ts.isIdentifier(value)) {
+          const source = aliases.get(bindings.symbol(value))
+          if (!source) return
+          aliases.set(key, source)
+        } else {
+          const end = calledMethod(value)
+          if (end?.name.text !== "where" || !updateStart(bindings, end)) return
+          aliases.set(key, {})
+        }
+      }
+      continue
+    }
+    if (!ts.isExpressionStatement(step)) return
+    const method = calledMethod(step.expression, 0)
+    if (method?.name.text !== "execute") return
+    const target = ungroup(method.expression)
+    if (!ts.isIdentifier(target)) return
+    const source = aliases.get(bindings.symbol(target))
+    if (!source) return
+    if (source.first) {
+      throw new ApiError(location(method.name), "同一集合更新在当前路径上重复调用了 .execute()",
+        "请保留一条直接执行的更新链。", [
+          { code: "NUI1001", severity: "message", span: location(source.first),
+            message: "此处首次调用 .execute()", suggestion: "核对两处引用的同一条更新链。" },
+        ])
+    }
+    source.first = method.name
+  }
+}
+
 // 先沿实际调用和具名回调找写入点。只有后续的完整语法和语义核对才能放行查询。
 export function checkReadOnly(bindings: Bindings, body: ts.Block) {
   // 同一函数可能先单独调用，后又在循环内调用。两种路径分别只检查一次。
