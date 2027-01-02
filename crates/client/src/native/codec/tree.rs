@@ -4,10 +4,11 @@ use super::*;
 pub(super) const ROW: u8 = 11;
 pub(super) const COLUMN: u8 = 12;
 const EXPANDED: u8 = 13;
+pub(super) const WRAP: u8 = 37;
 
 impl<'a> Writer<'a> {
     pub(super) fn layout(&mut self, root: &'a Layout) -> Result<()> {
-        if !matches!(root, Layout::Row(_) | Layout::Column(_)) {
+        if !matches!(root, Layout::Row(_) | Layout::Column(_) | Layout::Wrap(_)) {
             return Err(self.fail(E::Instruction));
         }
         self.node(root, 2, &mut 0)
@@ -28,11 +29,13 @@ impl<'a> Writer<'a> {
             }
             Layout::Row(c) => (ROW, c),
             Layout::Column(c) => (COLUMN, c),
+            Layout::Wrap(c) => (WRAP, c),
             Layout::Expanded(c) => (EXPANDED, c),
         };
         self.op(tag, container.reference)?;
         let children = &container.children;
         if children.is_empty()
+            || (tag == WRAP && depth != 2)
             || (tag == EXPANDED
                 && (children.len() != 1 || matches!(children[0], Layout::Expanded(_))))
         {
@@ -40,6 +43,9 @@ impl<'a> Writer<'a> {
         }
         self.count(children.len())?;
         for child in children {
+            if tag == WRAP && !matches!(child, Layout::Text(_)) {
+                return Err(self.fail(E::Instruction));
+            }
             self.node(child, depth + 1, text_bytes)?;
         }
         Ok(())
@@ -103,6 +109,7 @@ impl<'a> Reader<'a> {
             }
             ROW => self.require(&mut tree.used.row, cap.row)?,
             COLUMN => self.require(&mut tree.used.column, cap.column)?,
+            WRAP if depth == 2 => self.require(&mut tree.used.wrap, cap.wrap)?,
             EXPANDED => self.require(&mut tree.used.expanded, cap.expanded)?,
             _ => return Err(self.fail(E::Instruction)),
         }
@@ -118,7 +125,7 @@ impl<'a> Reader<'a> {
         }
         for _ in 0..n {
             let child = self.op()?;
-            if tag == EXPANDED && child == EXPANDED {
+            if (tag == EXPANDED && child == EXPANDED) || (tag == WRAP && child != TEXT) {
                 return Err(self.fail(E::Instruction));
             }
             if let Some(node) = self.node(child, depth + 1, tree)? {
@@ -135,6 +142,7 @@ impl<'a> Reader<'a> {
         Ok(Some(match tag {
             ROW => Layout::Row(container),
             COLUMN => Layout::Column(container),
+            WRAP => Layout::Wrap(container),
             EXPANDED => Layout::Expanded(container),
             _ => unreachable!(),
         }))

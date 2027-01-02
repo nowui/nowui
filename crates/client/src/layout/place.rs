@@ -1,7 +1,7 @@
-//! 静态行列。先从叶子向上收集固有尺寸，再从内容区向下分配外框。
+//! 静态布局。先从叶子向上收集固有尺寸，再从内容区向下分配外框。
 //! 每个逻辑节点都有一份位置，重复正文和弹性包装也不折叠。
 use super::{Axis, Basis, Leaf, MeasureError, Track, allocate};
-use crate::native::{Label, Layout, MAX};
+use crate::native::{Container, Label, Layout, MAX};
 
 #[derive(Clone, Copy)]
 pub struct ContentArea {
@@ -52,7 +52,45 @@ struct Measured {
     children: Vec<Measured>,
 }
 
+fn row_size(children: &[Measured]) -> ([f64; 2], f64) {
+    let mut width = 0.;
+    let mut above = 0_f64;
+    let mut below = 0_f64;
+    for child in children {
+        width += child.size[0];
+        above = above.max(child.first);
+        below = below.max(child.size[1] - child.first);
+    }
+    ([width, above + below], above)
+}
+
 impl Measured {
+    fn text(
+        label: &Label<'_>,
+        env: u64,
+        lookup: &impl Fn(&Label<'_>) -> Option<Leaf>,
+    ) -> Result<Self> {
+        use PlacementError::*;
+        let reference = label.reference;
+        let leaf = lookup(label).ok_or(Stale(reference))?;
+        if leaf.environment != env {
+            return Err(Stale(reference));
+        }
+        if !leaf.intrinsic.into_iter().all(|n| n.is_finite() && n >= 0.)
+            || !(0. <= leaf.first && leaf.first <= leaf.last && leaf.last <= leaf.intrinsic[1])
+            || FREE.intersect(leaf.width).is_err()
+        {
+            return Err(Invalid(reference));
+        }
+        Ok(Self {
+            reference,
+            kind: Kind::Text(leaf.width),
+            size: leaf.intrinsic,
+            first: leaf.first,
+            children: vec![],
+        })
+    }
+
     fn collect(
         node: &Layout<Label<'_>>,
         env: u64,
@@ -64,29 +102,9 @@ impl Measured {
         let (kind, c) = match node {
             Layout::Row(c) => (Kind::Row, c),
             Layout::Column(c) => (Kind::Column, c),
+            Layout::Wrap(c) => return Err(Invalid(c.reference)),
             Layout::Expanded(c) => (Kind::Expanded, c),
-            Layout::Text(label) => {
-                let reference = label.reference;
-                let leaf = lookup(label).ok_or(Stale(reference))?;
-                if leaf.environment != env {
-                    return Err(Stale(reference));
-                }
-                if !leaf.intrinsic.into_iter().all(|n| n.is_finite() && n >= 0.)
-                    || !(0. <= leaf.first
-                        && leaf.first <= leaf.last
-                        && leaf.last <= leaf.intrinsic[1])
-                    || FREE.intersect(leaf.width).is_err()
-                {
-                    return Err(Invalid(reference));
-                }
-                return Ok(Self {
-                    reference,
-                    kind: Kind::Text(leaf.width),
-                    size: leaf.intrinsic,
-                    first: leaf.first,
-                    children: vec![],
-                });
-            }
+            Layout::Text(label) => return Self::text(label, env, lookup),
         };
         let reference = c.reference;
         if c.children.is_empty() || c.children.len() > *remaining || depth >= MAX.depth {
@@ -99,17 +117,7 @@ impl Measured {
             .map(|n| Self::collect(n, env, lookup, depth + 1, remaining))
             .collect::<Result<Vec<_>>>()?;
         let (size, first) = match kind {
-            Kind::Row => {
-                let mut width = 0.;
-                let mut above = 0_f64;
-                let mut below = 0_f64;
-                for child in &children {
-                    width += child.size[0];
-                    above = above.max(child.first);
-                    below = below.max(child.size[1] - child.first);
-                }
-                ([width, above + below], above)
-            }
+            Kind::Row => row_size(&children),
             Kind::Column => {
                 let mut width = 0_f64;
                 let mut height = 0.;
@@ -218,31 +226,103 @@ impl Measured {
     }
 }
 
+fn place_line(line: &[Measured], top: f64, frames: &mut Vec<Frame>) -> Result<f64> {
+    let ([_, height], first) = row_size(line);
+    let mut left = 0.;
+    for child in line {
+        child.arrange([left, top + (first - child.first)], child.size, frames)?;
+        left += child.size[0];
+    }
+    Ok(top + height)
+}
+
+fn wrap(
+    root: &Container<Label<'_>>,
+    area: ContentArea,
+    lookup: &impl Fn(&Label<'_>) -> Option<Leaf>,
+) -> Result<Vec<Frame>> {
+    use PlacementError::*;
+    let reference = root.reference;
+    let [width, available] = area.size;
+    let n = root.children.len();
+    if n == 0 || n > MAX.nodes - 3 {
+        return Err(Invalid(reference));
+    }
+    let mut frames = Vec::with_capacity(n + 1);
+    frames.push(Frame {
+        reference,
+        origin: [0., 0.],
+        size: area.size,
+    });
+    let mut line = Vec::new();
+    let mut used = 0.;
+    let mut top = 0.;
+    for node in &root.children {
+        let Layout::Text(label) = node else {
+            return Err(Invalid(reference));
+        };
+        let child = Measured::text(label, area.environment, lookup)?;
+        let w = child.size[0];
+        // 先核整行能否容纳该项。放不下时不能压窄原测量，也不能先排出空行。
+        if w > width {
+            return Err(Remeasure {
+                reference: child.reference,
+                width,
+            });
+        }
+        if used + w > width {
+            top = place_line(&line, top, &mut frames)?;
+            line.clear();
+            used = 0.;
+        }
+        used += w;
+        line.push(child);
+    }
+    let required = place_line(&line, top, &mut frames)?;
+    if !required.is_finite() {
+        return Err(Invalid(reference));
+    }
+    if required > available {
+        return Err(Insufficient {
+            reference,
+            axis: 1,
+            available,
+            required,
+        });
+    }
+    frames[0].size[1] = required;
+    Ok(frames)
+}
+
 /// 传入同次打开的布局和同一窗口、同一修订下核实的叶子。一次只交付完整结果。
 pub fn place(
     tree: &Layout<Label<'_>>,
     area: ContentArea,
     lookup: impl Fn(&Label<'_>) -> Option<Leaf>,
 ) -> Result<Vec<Frame>> {
-    if area.environment == 0
-        || !area.size.into_iter().all(|v| v.is_finite() && v >= 0.)
-        || !matches!(tree, Layout::Column(_) | Layout::Row(_))
-    {
+    if area.environment == 0 || !area.size.into_iter().all(|v| v.is_finite() && v >= 0.) {
         return Err(PlacementError::Invalid(0));
     }
-    let mut remaining = MAX.nodes - 3;
-    let root = Measured::collect(tree, area.environment, &lookup, 2, &mut remaining)?;
-    let mut frames = Vec::with_capacity(MAX.nodes - 2 - remaining);
-    let mut bounds = area.size;
-    let grows_vertically = matches!(root.kind, Kind::Column)
-        && root
-            .children
-            .iter()
-            .any(|n| matches!(n.kind, Kind::Expanded));
-    if !grows_vertically {
-        bounds[1] = bounds[1].min(root.size[1]);
-    }
-    root.arrange([0., 0.], bounds, &mut frames)?;
+    let mut frames = match tree {
+        Layout::Wrap(root) => wrap(root, area, &lookup)?,
+        Layout::Column(_) | Layout::Row(_) => {
+            let mut remaining = MAX.nodes - 3;
+            let root = Measured::collect(tree, area.environment, &lookup, 2, &mut remaining)?;
+            let mut frames = Vec::with_capacity(MAX.nodes - 2 - remaining);
+            let mut bounds = area.size;
+            let grows_vertically = matches!(root.kind, Kind::Column)
+                && root
+                    .children
+                    .iter()
+                    .any(|n| matches!(n.kind, Kind::Expanded));
+            if !grows_vertically {
+                bounds[1] = bounds[1].min(root.size[1]);
+            }
+            root.arrange([0., 0.], bounds, &mut frames)?;
+            frames
+        }
+        _ => return Err(PlacementError::Invalid(0)),
+    };
     if area.rtl {
         for f in &mut frames {
             f.origin[0] = area.size[0] - (f.origin[0] + f.size[0]);
@@ -254,7 +334,72 @@ pub fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::Container;
+
+    #[test]
+    fn wrap_breaks_only_on_overflow_and_aligns_each_line_before_mirroring() {
+        let tree = Layout::Wrap(Container {
+            reference: 3,
+            children: (4..=7)
+                .map(|reference| {
+                    Layout::Text(Label {
+                        reference,
+                        value: "X",
+                    })
+                })
+                .collect(),
+        });
+        let mut area = ContentArea {
+            size: [10., 20.],
+            environment: 1,
+            rtl: false,
+        };
+        let measure = |label: &Label<'_>| {
+            let (width, first) =
+                [(4., 2.), (6., 4.), (3., 3.), (5., 1.)][label.reference as usize - 4];
+            Some(Leaf {
+                environment: 1,
+                intrinsic: [width, 5.],
+                width: FREE,
+                first,
+                last: first,
+            })
+        };
+        let frames = place(&tree, area, measure).unwrap();
+        assert_eq!(frames[0].size, [10., 14.]);
+        assert_eq!(frames[1].origin, [0., 2.]);
+        assert_eq!(frames[2].origin, [4., 0.]);
+        assert_eq!(frames[3].origin, [0., 7.]);
+        assert_eq!(frames[4].origin, [3., 9.]);
+        area.rtl = true;
+        for (left, right) in frames.iter().zip(place(&tree, area, measure).unwrap()) {
+            assert_eq!(right.reference, left.reference);
+            assert_eq!(
+                right.origin,
+                [10. - left.origin[0] - left.size[0], left.origin[1]]
+            );
+        }
+        area.rtl = false;
+        area.size[0] = 10_f64.next_down();
+        assert_eq!(place(&tree, area, measure).unwrap()[2].origin, [0., 5.]);
+        area.size[0] = 3.;
+        assert_eq!(
+            place(&tree, area, measure),
+            Err(PlacementError::Remeasure {
+                reference: 4,
+                width: 3.,
+            })
+        );
+        area.size = [10., 13.];
+        assert_eq!(
+            place(&tree, area, measure),
+            Err(PlacementError::Insufficient {
+                reference: 3,
+                axis: 1,
+                available: 13.,
+                required: 14.,
+            })
+        );
+    }
 
     #[test]
     fn only_the_expanded_width_changes_and_direction_keeps_source_order() {

@@ -444,6 +444,121 @@ fn layout_preserves_structure_and_charges_each_text_occurrence() {
     );
 }
 
+#[test]
+fn wrap_needs_its_own_capability_and_counts_repeated_text() {
+    let bytes = encode(&Page {
+        page: 1,
+        content: 2,
+        body: Body::Layout(Layout::Wrap(Container {
+            reference: 3,
+            children: (4..=5)
+                .map(|reference| {
+                    Layout::Text(Text {
+                        reference,
+                        value: "X".into(),
+                    })
+                })
+                .collect(),
+        })),
+    })
+    .unwrap();
+    let blocks = [Block {
+        bytes: &bytes,
+        references: &[1, 2, 3, 4, 5],
+    }];
+    let mut h = host();
+    h.capabilities.row = true;
+    let old = serde_json::to_string(&h.capabilities).unwrap();
+    assert!(!old.contains("wrap"));
+    assert_eq!(
+        serde_json::from_str::<Capabilities>(&old).unwrap(),
+        h.capabilities
+    );
+    let error = verify(&h, h.target, &blocks).unwrap_err();
+    assert_eq!(
+        (error.reason, error.reference),
+        (Reason::Capability, Some(3))
+    );
+    h.capabilities.wrap = true;
+    let (stats, view) = codec::inspect(&h, h.target, &blocks, Some(0)).unwrap();
+    assert_eq!(
+        (stats.nodes, stats.depth, stats.scratch_bytes),
+        (5, 3, size_of::<&str>())
+    );
+    assert_eq!(
+        stats.required,
+        Capabilities {
+            content: true,
+            wrap: true,
+            text: true,
+            ..Default::default()
+        }
+    );
+    let Some(View::Layout(Layout::Wrap(root))) = view else {
+        panic!()
+    };
+    let [Layout::Text(a), Layout::Text(b)] = root.children.as_slice() else {
+        panic!()
+    };
+    assert_eq!((root.reference, a.reference, b.reference), (3, 4, 5));
+    assert!(std::ptr::eq(a.value, b.value));
+    h.limits.text_bytes = 1;
+    let error = verify(&h, h.target, &blocks).unwrap_err();
+    assert_eq!((error.reason, error.reference), (Reason::Budget, Some(5)));
+}
+
+#[test]
+fn wrap_rejects_empty_and_nested_layouts_on_both_paths() {
+    let page = |body| Page {
+        page: 1,
+        content: 2,
+        body: Body::Layout(body),
+    };
+    let empty = Layout::Wrap(Container {
+        reference: 3,
+        children: vec![],
+    });
+    assert_eq!(
+        encode(&page(empty)).unwrap_err().reason,
+        Reason::Instruction
+    );
+    let nested = |outer: fn(Container) -> Layout, inner: fn(Container) -> Layout| {
+        let label = Layout::Text(Text {
+            reference: 5,
+            value: "X".into(),
+        });
+        let child = inner(Container {
+            reference: 4,
+            children: vec![label],
+        });
+        page(outer(Container {
+            reference: 3,
+            children: vec![child],
+        }))
+    };
+    let mut h = host();
+    h.capabilities.row = true;
+    h.capabilities.wrap = true;
+    let rows = encode(&nested(Layout::Row, Layout::Row)).unwrap();
+    // 最后三条指令依次为外行、内行和正文，各占七字节。
+    for (layout, from_end) in [
+        (nested(Layout::Wrap, Layout::Row), 3),
+        (nested(Layout::Row, Layout::Wrap), 2),
+    ] {
+        assert_eq!(encode(&layout).unwrap_err().reason, Reason::Instruction);
+        let mut bytes = rows.clone();
+        bytes[rows.len() - from_end * 7] = 37;
+        let blocks = [Block {
+            bytes: &bytes,
+            references: &[1, 2, 3, 4, 5],
+        }];
+        assert_eq!(
+            verify(&h, h.target, &blocks).unwrap_err().reason,
+            Reason::Instruction
+        );
+    }
+}
+
 const STATE_REFS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 fn state_page(initial: &str, label: &str, value: &str) -> Page {
