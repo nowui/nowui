@@ -94,6 +94,8 @@ pub struct Capabilities {
     pub switch_form: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub table: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tree: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -107,6 +109,7 @@ pub enum View<'a> {
     Texts(Vec<Label<'a>>),
     List(List<&'a str>),
     Table(Table<Label<'a>, &'a str>),
+    Tree(Tree<&'a str>),
     IndexList(IndexList<&'a str>),
     Image(Box<Image<&'a str>>),
     Stack {
@@ -149,6 +152,7 @@ pub enum Body {
     Texts(Vec<Text>),
     List(List<String>),
     Table(Table),
+    Tree(Tree),
     IndexList(IndexList<String>),
     Image(Box<Image>),
     /// 根内容只含固定框装饰图和上层静态正文，顺序也用于还原原引用。
@@ -202,6 +206,23 @@ pub struct TableRow<T = Text, S = String> {
     pub reference: u32,
     pub key: S,
     pub cells: Vec<T>,
+}
+
+/// 固定树。label 命名整棵树，nodes 保留原数组的前序，包含折叠的后代。
+#[derive(Debug)]
+pub struct Tree<S = String> {
+    pub reference: u32,
+    pub label: S,
+    pub nodes: Vec<TreeNode<S>>,
+}
+
+/// 根的层级为 1。原键只标识树内节点，控件显示 text。
+#[derive(Debug)]
+pub struct TreeNode<S = String> {
+    pub reference: u32,
+    pub level: u8,
+    pub key: S,
+    pub text: S,
 }
 
 /// 同一滚动区的固定分段。段值在本索引内唯一，标题可重复。

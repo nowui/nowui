@@ -913,6 +913,7 @@ impl Bundle<'_> {
                 state: true,
                 list: true,
                 table: matches!(self.target, Target::MacOs | Target::Windows | Target::Linux),
+                tree: matches!(self.target, Target::MacOs | Target::Windows | Target::Linux),
                 image: true,
                 icon: true,
                 input: true,
