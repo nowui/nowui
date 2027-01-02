@@ -193,7 +193,7 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
   if (facts.importBindings) importSites(facts.importBindings, links.add, reference, same ? plan.moduleAt : undefined)
   // 同版只更正引用。保留本次编译的客户端依据，避免重新关联时读取调用方后来改过的对象。
   const source = facts.client && structuredClone({ client: facts.client, consumer: facts.consumer })
-  const spreadTargets = new Map<SourceSpan, Declaration | null>()
+  const originalTargets = new Map<SourceSpan, Declaration | null>()
   // 赋值只提供终点，没有中间常量和展开的完整依赖。文件引用变化后保留调用，直到原绑定恢复。
   const assignmentFiles = new Map<string, string>()
   const changed = new Set<string>()
@@ -203,11 +203,12 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
   }
   function linkClient(change?: SourceFacts) {
     if (!source) return
-    // 只比较展开表达式本身。内联对象前后均无直接引用，首次补出的目标不能证明旧属性的来源。
-    function currentSpread(span: SourceSpan) {
+    // 导航转交必须有明确目标。内联展开前后可均无引用，首次补出的目标不能证明旧属性的来源。
+    function currentBinding(span: SourceSpan, required = false) {
       const target = reference(span)
-      if (change) return target !== null && target === spreadTargets.get(span)
-      if (target !== undefined) spreadTargets.set(span, target)
+      if (required && !target) return false
+      if (change) return target !== null && target === originalTargets.get(span)
+      if (target !== undefined) originalTargets.set(span, target)
       return true
     }
     const file = change?.coverage?.[0]?.file
@@ -227,7 +228,15 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
         return site?.kind === "declaration" ? site.declaration : undefined
       },
       id => byId.get(id)?.references ?? [],
-      reference, currentSpread, triggers.matches, consumer, withheld)
+      reference, currentBinding, !!change, triggers.matches, consumer, withheld)
+    // 成员读取由普通引用指向声明键。只在同版唯一原声明上复用整项的页面、等待和返回位置。
+    for (const page of source.client.pages) for (const field of page.route?.result ?? []) {
+      const key = spanKey(field.nameSpan)
+      const matches = declarations.get(key)
+      const positions = sites.get(spanKey(field.span))
+      if (positions && !sites.has(key) && matches?.length === 1 && matches[0]?.kind === "declaration" &&
+        matches[0].declaration.name === (field.rawName ?? field.name)) sites.set(key, positions)
+    }
     // 调用与触发点可能分属不同文件，联合查询依赖本次消费入口的完整覆盖。
     const coverage = consumer && digest(Array.from(files.values(), part => part.report))
     return { sites, coverage }

@@ -2351,6 +2351,142 @@ test("入口和导航的页引用有同名歧义时撤下关联，更正后恢�
   }
 })
 
+function resultNavigationFacts() {
+  const facts = navigationFacts()
+  const { pages: [, page], navigations } = facts.client
+  const at = (start, end) => ({ file: page.span.file, start, end })
+  page.span = at(317, 445)
+  page.route.span = at(325, 381)
+  page.setupSpan = at(382, 444)
+  page.route.result = [{ name: "id", span: at(358, 379), nameSpan: at(358, 360) }]
+  facts.declarations.push({ id: "result", name: "id", span: at(358, 360) })
+  facts.references.push({ target: "result", span: at(210, 212) })
+  facts.coverage[1].referenceCount++
+  for (const call of navigations) call.awaitSpan = { ...call.span, start: call.span.start - 5 }
+  facts.client.finishes = [{ span: at(405, 440), source: page.declaration,
+    fields: [{ name: "id", span: at(415, 417), valueSpan: at(415, 417) }] }]
+  return facts
+}
+
+test("导航结果按本页字段关联每处等待与返回，读取只沿现行的唯一声明追溯", () => {
+  const facts = resultNavigationFacts()
+  const { revision, client, references, coverage } = facts
+  const [source, page] = client.pages
+  const [finish] = client.finishes
+  const graph = new SourceGraph(facts)
+  const at = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+  const read = references.at(-1).span
+  const key = at(read)[0].declaration.span
+  const field = page.route.result[0].span
+  for (const call of client.navigations) assert.deepEqual(at(call.awaitSpan).map(b => b.navigation), [call])
+  for (const position of [key, field, page.declaration]) {
+    assert.deepEqual(at(position).filter(b => b.kind === "clientNavigation").map(b => b.navigation), client.navigations)
+    assert.deepEqual(at(position).filter(b => b.kind === "clientFinish").map(b => b.finish), [finish])
+  }
+  assert.deepEqual(at(finish.fields[0].valueSpan).map(b => b.finish), [finish])
+  assert.ok(!at(source.declaration).some(b => b.kind === "clientFinish"))
+  const report = coverage[1]
+  function correct(version, target) {
+    const rows = references.slice(1, -1)
+    if (target) rows.push({ target, span: read })
+    assert(graph.update(revision, { revision, declarations: [], references: rows,
+      coverage: [{ ...report, referenceCount: rows.length, version, replaces: version - 1 }] }))
+  }
+  correct(2, "page")
+  assert.deepEqual(at(read).map(b => b.declaration.span), [source.declaration])
+  correct(3)
+  assert.deepEqual(at(read), [])
+  assert.deepEqual(at(finish.span).map(b => b.finish), [finish])
+  correct(4, "result")
+  assert.deepEqual(at(read).map(b => b.declaration.span), [key])
+  facts.declarations.push({ id: "other", name: "id", span: key })
+  const ambiguous = new SourceGraph(facts)
+  const results = ambiguous.query({ revision, roots: [{ span: key }, { span: field }] }).results
+  assert.deepEqual(results[0].bindings.map(b => b.kind), ["declaration", "declaration"])
+  assert.ok(results[1].bindings.some(b => b.kind === "clientFinish"))
+})
+
+test("转义结果字段名沿原标记和确切区间核对，等宽异名不接入", () => {
+  const facts = resultNavigationFacts()
+  const result = facts.client.pages[1].route.result[0]
+  const declaration = facts.declarations.find(d => d.id === "result")
+  result.rawName = String.raw`\u0069d`
+  result.nameSpan.end = 365
+  declaration.span = result.nameSpan
+  const roots = [{ span: result.nameSpan }, { span: result.span }]
+  for (const name of [result.rawName, "otherId"]) {
+    declaration.name = name
+    const { results } = new SourceGraph(facts).query({ revision: facts.revision, roots })
+    const roles = row => row.bindings.filter(b => b.kind !== "declaration").map(b => b.kind)
+    assert.deepEqual(roles(results[1]), ["clientPage", "clientNavigation", "clientNavigation", "clientFinish"])
+    assert.deepEqual(roles(results[0]), name === result.rawName ? roles(results[1]) : [])
+  }
+})
+
+test("导航结果须有原等待、所属页和完整字段，不能借用普通导航或入口页", () => {
+  for (const change of [
+    (source, page, call) => delete call.awaitSpan,
+    (source, page, call) => call.awaitSpan = call.span,
+    (source, page, call) => delete call.source,
+    (source, page, call) => call.references = [page.declaration],
+    (source, page, call, finish) => finish.source = source.declaration,
+    (source, page, call, finish) => finish.fields[0].name = "key",
+    (source, page, call, finish) => finish.fields.pop(),
+    (source, page, call, finish) => finish.fields.push(finish.fields[0]),
+    (source, page) => page.route.result[0].span = page.route.params[0].span,
+    (source, page) => delete page.route.result,
+    (source, page) => page.route.result[0].nameSpan.start++,
+    (source, page) => page.route.result[0].nameSpan.end++,
+    source => source.route.result = [{ name: "id", span: { ...source.route.span, start: 86, end: 94 },
+      nameSpan: { ...source.route.span, start: 86, end: 88 } }],
+  ]) {
+    const facts = resultNavigationFacts()
+    const { pages, navigations, finishes } = facts.client
+    change(...pages, navigations[0], finishes[0])
+    assert.throws(() => new SourceGraph(facts), /页面/)
+  }
+})
+
+test("导航和返回只撤下转交引用失效的调用，原引用恢复后可重查", () => {
+  const facts = resultNavigationFacts()
+  const { client, revision, coverage } = facts
+  const { file } = coverage[1]
+  const at = (start, end) => ({ file, start, end })
+  const [first, second] = client.navigations
+  const [finish] = client.finishes
+  const local = at(111, 116)
+  facts.declarations.push({ id: "local", name: "relay", span: local })
+  first.references = [at(150, 152), at(130, 135)]
+  finish.references = [at(412, 417)]
+  finish.fields = [{ name: "id", span: at(389, 398), valueSpan: at(394, 398) }]
+  const entries = [...first.references, ...finish.references]
+  for (const span of entries) facts.references.push({ span, target: "local" })
+  const refs = facts.references.slice(1)
+  coverage[1].referenceCount = refs.length
+  const g = new SourceGraph(facts)
+  const calls = site => (g.query({ revision, roots: [{ span: site }] }).results[0].bindings ?? [])
+    .flatMap(b => b.navigation ?? b.finish ?? [])
+  const target = client.pages[1].route.result[0].span
+  const all = [first, second, finish]
+  let version = 1
+  const update = rows => {
+    const change = { ...coverage[1], replaces: version, version: ++version, referenceCount: rows.length }
+    assert(g.update(revision, { revision, declarations: [], references: rows, coverage: [change] }))
+  }
+  for (const span of [...entries, refs[0].span]) {
+    const lost = span === finish.references[0] ? finish : first
+    const without = refs.filter(r => r.span !== span)
+    const other = { span, target: "page" }
+    for (const rows of [without, [...without, other], [other, ...refs], [...refs, other]]) {
+      update(rows)
+      assert.deepEqual(calls(target), all.filter(c => c !== lost))
+      assert.deepEqual(calls(lost.span), [])
+      update(refs)
+      assert.deepEqual(calls(target), all)
+    }
+  }
+})
+
 function stateFacts() {
   const facts = clientFacts()
   const { client } = facts

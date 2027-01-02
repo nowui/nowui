@@ -56,7 +56,8 @@ export function singleCallInstalled(call: ConsumerCall, expected: NonNullable<Co
 // 只有编译器掌握实际解析及声明字节。这里按同一快照核对关联，不按包名猜测类型或运行状态。
 export function clientSites(client: ClientFacts, revision: string, checked: (file: string) => boolean,
   resolve: (span: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
-  reference: (span: SourceSpan) => Declaration | null | undefined, currentSpread: (span: SourceSpan) => boolean,
+  reference: (span: SourceSpan) => Declaration | null | undefined,
+  currentBinding: (span: SourceSpan, required?: boolean) => boolean, correcting: boolean,
   matches: MatchOrigin, consumer: ConsumerFacts | undefined, changed: ReadonlySet<string>) {
   function uniqueReference(span: SourceSpan, target?: string) {
     const ref = reference(span)
@@ -177,7 +178,8 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
   }
   if (client.core !== undefined) coreSites(client.core, selected,
     span => !!resolve(span) || reference(span) !== undefined, sites, context, link)
-  pageSites(client, selected, resolve, refersToPage, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
+  pageSites(client, selected, resolve, refersToPage, currentBinding, correcting,
+    (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   const themeSites: {
     binding: Extract<ClientBinding, { kind: "clientComponent" }>
     use: Extract<ClientBinding, { kind: "clientComponentUse" }>
@@ -197,7 +199,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     } else check(source)
     const site = componentSite(raw, Object.freeze(source
       ? { kind: "source", declaration: copy(origin.declaration), ...(origin.importSpan && { importSpan: copy(origin.importSpan) }) }
-      : { kind: "sdk", importSpan: copy(origin.importSpan) }), selected, currentSpread)
+      : { kind: "sdk", importSpan: copy(origin.importSpan) }), selected, currentBinding)
     if (!site) continue
     const { component, locations, properties } = site
     // 只登记静态依赖。双端单色图标要求主题边界，实际用色由宿主另核。
@@ -231,7 +233,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
   }
   if (client.localization !== undefined) catalogSites(client.localization, selected, resolve, uses, uniqueReference,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
-  resourceSites(client, selected, resolve, uses, uniqueReference, currentSpread,
+  resourceSites(client, selected, resolve, uses, uniqueReference, currentBinding,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   formSites(client, resolve, uses, uniqueReference, sdkComponentAt,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
@@ -273,7 +275,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
         for (const key of new Set([itemSpan, nameSpan, valueSpan].map(spanKey))) link(key, row)
       }
     }
-    requestSites(client, selected, calls, matches, currentSpread,
+    requestSites(client, selected, calls, matches, currentBinding,
       (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
     if (client.listUpdates) {
       for (const { update, positions } of listUpdateSites(client.listUpdates, sites, resolve, uniqueReference)) {
