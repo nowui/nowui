@@ -67,7 +67,7 @@ test("仅用交付声明推导本端页面、导航及 TSX", () => {
       jsx: "preserve", jsxImportSource: sdk
     }}))
     check(`
-import { application, page, navigate, useState, Page, Text, Button, type Element, t, type Message } from "${sdk}"
+import { application, page, navigate, finishRoute, useState, Page, Text, Button, type Element, t, type Message } from "${sdk}"
 import { RadioGroup, CheckboxGroup, Dialog } from "${sdk}"
 import { Icon, Image, Input, Switch, Form, FormItem, List, type Resource } from "${sdk}"
 import { type Resource as ForeignResource } from "@nowui/${other}"
@@ -410,8 +410,34 @@ application({ initialRoute: home.route, theme: undefined })
 application({ initialRoute: home.route, theme: { light: "#abcdef" } })
 // @ts-expect-error 缺少颜色前缀
 application({ initialRoute: home.route, theme: "abcdef" })
-navigate(home.route)
+const ordinary: void = navigate(home.route)
 navigate(detail.route, { id: "a" })
+const choose = page({
+  route: { path: "/choose", params: { group: "string" }, result: { id: "string" } },
+  setup({ group }) {
+    return { render: () => <Button onClick={() => finishRoute({ id: "a" })}>{group}</Button> }
+  }
+})
+const answer = await navigate(choose.route, { group: "g" })
+if (answer.outcome === "confirmed") {
+  const selected: string = answer.value.id
+  // @ts-expect-error 结果字段只读
+  answer.value.id = "b"
+} else {
+  const reason: "cancelled" | "failed" = answer.outcome
+  // @ts-expect-error 普通返回和打开失败不提供结果值
+  answer.value
+}
+const pick = page({ route: { path: "/pick", result: { id: "string" } }, setup })
+await navigate(pick.route)
+// @ts-expect-error 即使无参，结果页也需要发起方
+application({ initialRoute: pick.route })
+// @ts-expect-error 登录入口不能等待结果
+application({ initialRoute: home.route, loginRoute: pick.route })
+// @ts-expect-error 结果声明必须指定字段
+page({ route: { path: "/empty", result: {} }, setup })
+// @ts-expect-error 结果字段必须是字符串
+finishRoute({ id: 1 })
 // @ts-expect-error 页面不可调用
 home()
 // @ts-expect-error 嵌入声明不是应用
