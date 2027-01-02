@@ -217,17 +217,15 @@ fn render<'a>(
     }
     let form = state.and_then(|s| s.form.as_deref().map(|f| (s, f)));
     let submitter = form.and_then(|(_, f)| f.submitter.as_deref());
-    if let Some(control) = form.and_then(|(_, f)| f.item.switch.as_deref()) {
-        return Err(Error {
-            span: &control.tag_span,
-            reason: "当前目标尚不支持提交开关字段",
-        });
-    }
+    let form_switch = form.and_then(|(_, f)| f.item.switch.as_deref());
     if let Some((_, form)) = form
         && target != Target::Browser
     {
         return Err(Error {
-            span: submitter.map_or(&form.tag_span, |s| &s.button.tag_span),
+            span: form_switch
+                .map(|s| &s.tag_span)
+                .or_else(|| submitter.map(|s| &s.button.tag_span))
+                .unwrap_or(&form.tag_span),
             reason: "当前目标尚不支持提交表单并显示正文",
         });
     }
@@ -343,6 +341,8 @@ fn render<'a>(
     let theme = &origin.theme;
     let control = if button.is_some() || state_button.is_some() {
         Control::Button
+    } else if form_switch.is_some() {
+        Control::SwitchForm
     } else if submitter.is_some() {
         Control::SubmitForm
     } else if switch.is_some() {
@@ -377,11 +377,13 @@ fn render<'a>(
     }
     if form.is_some() {
         // 只给标签和编辑器排位。最小列宽随字号增长，单列可收至父内容宽。
-        css.push_str(concat!(
-            "form>label{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17.5em),1fr));",
-            "gap:8px;align-items:baseline}form>label>input{min-inline-size:0;inline-size:100%}",
-            "form+.leaf{display:block;margin-block-start:.5em}"
-        ));
+        css.push_str("form>label{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17.5em),1fr));gap:8px;");
+        css.push_str(if form_switch.is_some() {
+            "align-items:center}"
+        } else {
+            "align-items:baseline}form>label>input{min-inline-size:0;inline-size:100%}"
+        });
+        css.push_str("form+.leaf{display:block;margin-block-start:.5em}");
         if submitter.is_some() {
             css.push_str(concat!(
                 "form.column{display:flex;flex-direction:column;gap:8px}",
@@ -546,6 +548,7 @@ enum Control {
     None,
     Button,
     SubmitForm,
+    SwitchForm,
     Icon,
     Input,
     Switch,
@@ -621,11 +624,10 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
         Target::Browser => "body,.root",
         Target::WeChat => "page,.root",
     };
-    let button = matches!(control, Control::Button | Control::SubmitForm);
-    let input = matches!(
-        control,
-        Control::Input | Control::SubmitForm | Control::Switch | Control::Choice
-    );
+    let switch = matches!(control, Control::Switch | Control::SwitchForm);
+    let submit = matches!(control, Control::SubmitForm | Control::SwitchForm);
+    let button = submit || control == Control::Button;
+    let input = submit || switch || matches!(control, Control::Input | Control::Choice);
     let rule = |mode: Mode<'_>| {
         let ink = mode.text.base;
         let bg = mode.surface;
@@ -657,7 +659,7 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
             }
             if control == Control::Icon {
                 css.push_str(&format!(".icon{{color:{}}}", boundary.base));
-            } else if matches!(control, Control::Switch | Control::Choice) {
+            } else if switch || control == Control::Choice {
                 let selection = mode.selection?;
                 if !color(selection) || !contrasted(selection) {
                     return None;
@@ -700,10 +702,12 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
             if !color(ring) {
                 return None;
             }
-            let focus = match control {
-                Control::Button => "button:focus-visible",
-                Control::SubmitForm => "input:focus-visible,button:focus-visible",
-                _ => "input:focus-visible",
+            let focus = if submit {
+                "input:focus-visible,button:focus-visible"
+            } else if button {
+                "button:focus-visible"
+            } else {
+                "input:focus-visible"
             };
             css.push_str(&format!(
                 "{focus}{{outline:2px solid {ring};outline-offset:2px}}"
@@ -719,7 +723,7 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
     if control == Control::Input {
         css.push_str("input+.leaf{display:block;margin-block-start:6px}");
     }
-    if control == Control::Switch {
+    if switch {
         css.push_str(include_str!("../templates/browser/switch.css"));
     }
     if control == Control::Choice {
