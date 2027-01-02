@@ -84,14 +84,14 @@ impl Api {
         history: &ReceiptHistory,
     ) -> Result<()> {
         if !history.approved_for(&self.plan, false)
-            || self.receipt_installation(tx).await? != history.installation_id
+            || self.receipt_installation(tx, false).await? != history.installation_id
         {
             return Err(Error::Protection);
         }
         let root = ReceiptHistory::root(&self.plan)?.ok_or(Error::Plan)?;
         let creation = history.parent_key_id.is_some();
         let epoch = uuid::Uuid::parse_str(&history.epoch).map_err(|_| Error::Protection)?;
-        self.check_receipt_storage(tx, epoch).await?;
+        self.check_receipt_storage(tx, epoch, false).await?;
         let valid: bool = tx.query_one(
             "SELECT (SELECT count(*)=1 AND bool_and(epoch::text=$1
                 AND relation='__nowui_receipts'::regclass AND storage=pg_relation_filenode(relation))

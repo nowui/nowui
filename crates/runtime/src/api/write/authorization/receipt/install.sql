@@ -45,7 +45,7 @@ BEGIN
     AND o.storage=pg_relation_filenode(o.relation)) THEN
     RAISE EXCEPTION 'receipt history unavailable' USING ERRCODE='NU001';
   END IF;
-  IF op='lookupCreate' THEN
+@decision  IF op='lookupCreate' THEN
     SELECT jsonb_build_object('state',state,'scope',binding - 'digest','keys',created_keys)
       INTO found_binding FROM @schema.__nowui_receipts WHERE original=k;
     IF NOT FOUND THEN RETURN '"unknown"'::jsonb; END IF;

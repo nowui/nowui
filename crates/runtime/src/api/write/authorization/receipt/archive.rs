@@ -46,7 +46,7 @@ impl<'a, A: ReceiptAuthority> ArchivedLookup<'a, A> {
         trace: &mut Trace,
     ) -> Result<Status> {
         self.current
-            .lookup_for(request, key, trace, Some(self.original))
+            .lookup_for(request, key, trace, Some(self.original), None)
             .await
     }
 }

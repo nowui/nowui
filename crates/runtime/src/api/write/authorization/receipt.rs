@@ -1,6 +1,7 @@
 //! 无输出直接更新及返回父键的创建，各原键至多尝试一次。历史范围由受信宿主独立批准，不能从计划推定。
 mod archive;
 mod creation;
+pub mod workflow;
 use super::{
     Authority, BoundUpdate, Context, ControlledUpdate, Error, LocalSource, Principal, Result, Root,
     Trace, Verified, allow, controlled::Target, intent::Intent,
@@ -70,8 +71,11 @@ pub async fn initialize_with_evidence(
     {
         return Err(Error::Plan);
     }
-    let ddl = api.receipt_sql(epoch);
-    api.initialize_schema(fixtures, Some(owner), Some(&ddl))
+    let install = crate::api::receipt_installation::Installation {
+        ddl: api.receipt_sql(epoch, false),
+        review: None,
+    };
+    api.initialize_schema(fixtures, Some(owner), Some(install))
         .await?
         .ok_or(Error::Protection)
 }
@@ -105,8 +109,14 @@ async fn lookup_row(
     action: &str,
     original: &[Uuid],
     build: &str,
+    expected: &Value,
 ) -> Result<Value> {
-    let tx = client.build_transaction().read_only(true).start().await?;
+    let mut read = client.build_transaction().read_only(true);
+    if !expected.is_null() {
+        // 流程核对跨轮次、决定和回执。固定函数内的各条读取必须观察同一快照。
+        read = read.isolation_level(tokio_postgres::IsolationLevel::RepeatableRead);
+    }
+    let tx = read.start().await?;
     let row: Value = tx
         .query_one(
             CALL,
@@ -116,7 +126,7 @@ async fn lookup_row(
                 &original,
                 &None::<Uuid>,
                 &None::<Uuid>,
-                &Value::Null,
+                expected,
                 &build,
             ],
         )
@@ -132,6 +142,7 @@ async fn verify_installation(
     history: &History,
     owner: &Database,
     expected: &str,
+    joint: bool,
 ) -> Result<()> {
     if expected.len() != 64
         || !expected
@@ -154,11 +165,17 @@ async fn verify_installation(
         "LOCK TABLE __nowui_build, __nowui_receipt_origin, __nowui_receipts IN ACCESS SHARE MODE",
     )
     .await?;
-    if api.receipt_installation(&tx).await? != expected {
+    if joint {
+        tx.batch_execute(
+            "LOCK TABLE __nowui_round, __nowui_seats, __nowui_votes IN ACCESS SHARE MODE",
+        )
+        .await?;
+    }
+    if api.receipt_installation(&tx, joint).await? != expected {
         return Err(Error::Protection);
     }
 
-    api.check_receipt_storage(&tx, history.epoch).await?;
+    api.check_receipt_storage(&tx, history.epoch, joint).await?;
     let current: bool = tx.query_one(
             "SELECT (SELECT count(*)=1 AND bool_and(build_id=$1 AND target=$2) FROM ONLY __nowui_build)
              AND (SELECT count(*)=1 AND bool_and(epoch=$3 AND relation='__nowui_receipts'::regclass
@@ -215,6 +232,7 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
             &self.history,
             owner,
             expected,
+            false,
         )
         .await
     }
@@ -230,6 +248,7 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
             key,
             history: &self.history,
             recovery: A::recovery,
+            ballot: None,
         };
         self.host
             .execute_inner(request, body, trace, Some(submission))
@@ -243,7 +262,7 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
         key: Uuid,
         trace: &mut Trace,
     ) -> Result<Status> {
-        self.lookup_for(request, key, trace, None).await
+        self.lookup_for(request, key, trace, None, None).await
     }
 
     async fn lookup_for(
@@ -252,12 +271,13 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
         key: Uuid,
         trace: &mut Trace,
         archive: Option<Root>,
+        vote: Option<workflow::Inspection<'_, A>>,
     ) -> Result<Status> {
         self.host.check_trace(trace)?;
         let _permit = trace.lookup(key)?;
         tokio::time::timeout(
             Duration::from_secs(8),
-            self.lookup_once(request, key, trace, archive),
+            self.lookup_once(request, key, trace, archive, vote),
         )
         .await
         .map_err(|_| Error::Busy)?
@@ -269,6 +289,7 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
         key: Uuid,
         trace: &mut Trace,
         archive: Option<Root>,
+        vote: Option<workflow::Inspection<'_, A>>,
     ) -> Result<Status> {
         let host = &self.host;
         let bound = &host.bound;
@@ -277,7 +298,11 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
         let generation = source.0;
         let proof = source.1.verify(request).ok_or(Error::Forbidden)?;
         let original = locate(proof.context, key)?;
-        self.verify(&source.1, &proof, archive, None)?;
+        let expected = vote
+            .as_ref()
+            .map(|v| v.check(&source.1, &proof))
+            .transpose()?;
+        self.verify(&source.1, &proof, archive, expected.as_ref())?;
         drop(source);
         let admission = host.api.authorize(bound.op, trace).await?;
         self.check_target()?;
@@ -285,16 +310,29 @@ impl<'a, A: ReceiptAuthority> ReceiptUpdate<'a, A> {
         let row = lookup_row(
             conn.client(),
             &self.history,
-            "lookup",
+            if vote.is_some() {
+                "lookupVote"
+            } else {
+                "lookup"
+            },
             &original,
             bound.build_id,
+            vote.as_ref().map_or(&Value::Null, |v| &v.review.expected),
         )
         .await?;
         conn.release();
         admission.check(trace)?;
         let source = host.source.current(Some(generation)).await?;
+        let expected = vote
+            .as_ref()
+            .map(|v| {
+                let scope = v.check(&source.1, &proof)?;
+                v.match_original(&row, &scope)?;
+                Ok::<_, Error>(scope)
+            })
+            .transpose()?;
         let result = if row == "unknown" {
-            self.verify(&source.1, &proof, archive, None)?;
+            self.verify(&source.1, &proof, archive, expected.as_ref())?;
             Status::Unknown
         } else {
             self.verify(&source.1, &proof, archive, Some(&row["scope"]))?;
@@ -413,12 +451,16 @@ pub(super) struct Submission<'a, A> {
     key: Uuid,
     history: &'a History,
     recovery: fn(&A, Context) -> Option<History>,
+    pub(super) ballot: Option<workflow::Ballot<'a, A>>,
 }
 
 impl<A> Submission<'_, A> {
     pub(super) fn check(&self, a: &A, context: Context) -> Result<()> {
         if (self.recovery)(a, context).as_ref() != Some(self.history) {
             return Err(Error::Forbidden);
+        }
+        if let Some(vote) = &self.ballot {
+            vote.check(a, context)?;
         }
         Ok(())
     }
@@ -460,7 +502,11 @@ impl<A> Submission<'_, A> {
                 )
             })
             .collect::<Vec<_>>();
-        let binding = json!({"appointment":appointment.map(|id|id.to_string()),"build":build_id,"normalization":normalization,"digest":digest,"model":bound.update.model.id,"rows":rows});
+        let mut binding = json!({"build":build_id,"normalization":normalization,"digest":digest,"model":bound.update.model.id,"rows":rows});
+        if let Some(vote) = &self.ballot {
+            vote.attach(&mut binding, targets)?;
+        }
+        binding["appointment"] = json!(appointment.map(|id| id.to_string()));
         Ok(Attempt {
             epoch: self.history.epoch,
             build_id,
@@ -532,7 +578,9 @@ impl Attempt {
         }
     }
     pub(super) async fn accept_once(&self, client: &mut Client) -> Result<bool> {
-        let action = if self.binding["kind"] == "create" {
+        let action = if self.binding.get("decision").is_some() {
+            "acceptVote"
+        } else if self.binding["kind"] == "create" {
             "acceptCreate"
         } else {
             "acceptAudit"
@@ -557,9 +605,6 @@ impl Attempt {
             return Err(Error::CommitUnknown);
         }
         Ok(())
-    }
-    pub(super) async fn commit_update(&self, tx: &Transaction<'_>, audit: &Value) -> Result<()> {
-        self.finish(tx, "commitAudit", audit).await
     }
     async fn finish(&self, tx: &Transaction<'_>, action: &str, body: &Value) -> Result<()> {
         let result: Value = tx

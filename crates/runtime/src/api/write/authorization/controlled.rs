@@ -110,10 +110,10 @@ pub struct ControlledUpdate<'a, A> {
 }
 
 pub(super) struct Target {
-    index: usize,
+    pub(super) index: usize,
     pub(super) key: Uuid,
-    version: i64,
-    path: Uuid,
+    pub(super) version: i64,
+    pub(super) path: Uuid,
     pub(super) mask: Vec<usize>,
 }
 
@@ -392,6 +392,13 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
                 permit.dispatch();
             }
             let complete = lock(&tx, query, targets, trace).await?;
+            if complete
+                && let Some((s, a)) = &receipt
+                && let Some(vote) = &s.ballot
+            {
+                admission.check(trace)?;
+                vote.lock(&tx, a).await?;
+            }
             {
                 let source = self.source.current(Some(generation)).await?;
                 if let Some((s, _)) = &receipt {
@@ -406,9 +413,9 @@ impl<'a, A: Authority> ControlledUpdate<'a, A> {
                 admission.check(trace)?;
                 write.apply(&tx, trace, None).await?;
             }
-            if let Some((_, a)) = &receipt {
+            if let Some((s, a)) = &receipt {
                 let audit = audit_update(trace, proof.context.revision, targets)?;
-                a.commit_update(&tx, &audit).await?;
+                s.commit_update(&tx, a, audit).await?;
             }
             admission.confirm(trace).await?;
             let guard = self.source.current(Some(generation)).await?;

@@ -110,7 +110,8 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
     /// 仅供独立安装宿主在发布前调用。核实原安装及当前创建结果的存储能力，
     /// 返回计划中父键的永久身份。受理历史的连续性和本次读回资格仍须单独核实。
     pub async fn check_installation(&self, owner: &Database, expected: &str) -> Result<&str> {
-        super::verify_installation(&self.api, self.op, &self.history, owner, expected).await?;
+        super::verify_installation(&self.api, self.op, &self.history, owner, expected, false)
+            .await?;
         let parent = model(&self.api.plan, &self.spec.parent.model)?;
         Ok(&crate::api::primary_key(parent)?.id)
     }
@@ -400,6 +401,7 @@ impl<'a, A: ReceiptAuthority> ReceiptCreate<'a, A> {
                 "lookupCreate",
                 &original,
                 &self.api.plan.build_id,
+                &Value::Null,
             )
             .await?;
             conn.release();
