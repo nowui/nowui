@@ -117,7 +117,8 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
     if (body.numberInput !== undefined) {
       check(web ? basis.target === "browser" && page === plan.document : basis.target === "android" && page === plan.root)
     }
-    if (body.pickerInput !== undefined) check(web && basis.target === "browser" && page === plan.document)
+    if (body.pickerInput !== undefined) check(web && page === plan.document &&
+      (basis.target === "browser" || basis.target === "macOS" && "manifest" in files))
     if (body.switchInput !== undefined || body.choiceInput !== undefined) {
       check(web ? page === plan.document && ["browser", "macOS", "windows", "linux"].includes(basis.target) :
         page === plan.root && ["iOS", "android", "harmonyOS"].includes(basis.target))
