@@ -143,8 +143,73 @@ function numberFiles(artifact: Artifact, root: Record<string, unknown>, body: Re
   } }
 }
 
+// 草稿和已交正文各有自己的初值。两次成员读取指向同一字段，接收者分别属于草稿和提交参数。
+function formFiles(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>,
+  state: Record<string, unknown>): Expected {
+  const form = record(state.form), update = record(form.update), item = record(form.item), input = record(item.input)
+  const tag = ["span", "tagSpan", "importSpan"]
+  only(state, ["span", "importSpan", "initial", "initialSpan", "bindingSpan", "setterSpan", "text", "form"])
+  only(record(state.text), [...tag, "expressionSpan"])
+  only(form, [...tag, "initialSpan", "name", "nameSpan", "initial", "valueSpan", "submitSpan",
+    "parameterSpan", "update", "callbackSpan", "draftSpan", "item"])
+  only(update, ["span", "setterSpan", "argumentSpan", "receiverSpan", "memberSpan"])
+  only(item, [...tag, "fieldSpan", "receiverSpan", "memberSpan", "label", "labelSpan", "input"])
+  only(input, tag)
+  const { init, initial, read, readBound, elements, component, same, bound, site, setter } =
+    stateRead(artifact, page, body, state, 1)
+  const group = component(form, "Form"), entry = component(item, "FormItem"), editor = component(input, "Input")
+  check(readBound && elements.length === 2 && same(elements[0]!.span, group.span) &&
+    !group.key && !entry.key && !editor.key && group.attributes.length === 2 && entry.attributes.length === 2 &&
+    !editor.attributes.length && !editor.children.length)
+  const columns = artifact.bindings(group.tagSpan).filter(b => b.kind === "clientFormField")
+  const column = columns[0]
+  check(columns.length === 1 && column && column.field.kind === "text" && column.field.name === form.name)
+  const { field, form: owner } = column
+  const binding = field.binding
+  check(binding?.editor === "Input" && same(binding.itemSpan, entry.span) && same(binding.editorSpan, editor.span) &&
+    same(binding.fieldSpan, item.fieldSpan) && same(field.nameSpan, form.nameSpan) && same(field.valueSpan, form.valueSpan) &&
+    same(owner.span, group.span) && same(owner.initialSpan, form.initialSpan) && same(owner.submitSpan, form.submitSpan) &&
+    same(owner.callbackSpan, form.callbackSpan) && same(owner.draftSpan, form.draftSpan))
+  const label = site("label", item.labelSpan)
+  check(entry.attributes.some(a => a.kind === "property" && a.name === "label" && a.value === "dynamic" &&
+    same(a.valueSpan, label.span)))
+  const parameter = site("parameter", form.parameterSpan), argument = location(update.argumentSpan)
+  const write = setter(owner.submitSpan, update, argument)
+  check(parameter.span.file === owner.span.file && owner.submitSpan.start <= parameter.span.start &&
+    parameter.span.end < write.span.start && bound(write.span, state.setterSpan))
+  function access(use: Record<string, unknown>, outer: SourceSpan, declaration: SourceSpan) {
+    const receiver = location(use.receiverSpan), member = location(use.memberSpan)
+    const from = artifact.target(receiver), to = artifact.target(member)
+    check(from && to && same(from.span, declaration) && same(to.span, field.nameSpan) &&
+      outer.file === receiver.file && outer.file === member.file && outer.start === receiver.start &&
+      receiver.end < member.start && member.end === outer.end)
+  }
+  access(item, binding.fieldSpan, owner.draftSpan)
+  access(update, argument, parameter.span)
+  const sites = [site("fieldName", field.nameSpan), site("fieldInitial", field.valueSpan), init, initial, parameter,
+    write, site("receiver", update.receiverSpan), site("argument", update.memberSpan), site("form", group.tagSpan),
+    site("item", entry.tagSpan), label, site("input", editor.tagSpan), read]
+  // 两个字段名和三处文本都可能逐字相同。按本版标注顺序核对，不依赖生成的局部变量名。
+  const files = new Map<string, FileSites>([["app/Editor.jsx", sites]])
+  for (const path of ["app/page.jsx", "app/layout.jsx", "app/base.css", "app/ui/form.mjs", "app/ui/editor.mjs",
+    "app/ui/number.mjs", "app/web/form.mjs"]) files.set(path, [])
+  function quoted(value: unknown, span: SourceSpan) {
+    check(typeof value === "string" && value.isWellFormed() && !/[\0\r]/u.test(value) &&
+      value.length + 2 <= span.end - span.start)
+    return value
+  }
+  const literals = new Map([["fieldName", field.name], ["argument", field.name],
+    ["initial", quoted(state.initial, initial.span)], ["fieldInitial", quoted(form.initial, field.valueSpan)],
+    ["label", quoted(text(item.label), label.span)]])
+  return { sites, files, layout: false, complete: true, verify(kind, _index, fragment) {
+    const value = literals.get(kind)
+    if (value !== undefined) check(matchesLabel(fragment, value))
+  } }
+}
+
 function stateFiles(artifact: Artifact, web: boolean, page: Record<string, unknown>, body: Record<string, unknown>) {
   const state = record(body.state)
+  if (state.form !== undefined) return formFiles(artifact, page, body, state)
   if (state.input !== undefined) return inputFiles(artifact, web, page, body, state)
   const { init, initial, read, event, write, value, caption, readBound, writeBound } = stateSources(artifact, page, body)
   check(readBound && writeBound)

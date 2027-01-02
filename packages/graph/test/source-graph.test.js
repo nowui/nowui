@@ -3045,6 +3045,104 @@ function editorProject(ir, target, revision, entries) {
     files: { plan, sourceMap, generated } }
 }
 
+test("浏览器表单区分同文初值与标签，提交成员和草稿成员分别核对原绑定", () => {
+  const facts = clientFacts(), { client, revision } = facts
+  const { application, entry, sdk, theme, pages: [page] } = client, importSpan = sdk.references[1].span
+  const at = (start, end = start + 1) => ({ file: page.span.file, start, end })
+  page.setupSpan.end = 398
+  page.span.end = 400
+  function node(name, start, end, attributes = [], children = []) {
+    const span = at(start, end), tagSpan = at(start + 1, start + 1 + name.length)
+    client.components.push({ name, span, tagSpan, origin: { kind: "sdk", importSpan }, attributes, children })
+    return { span, tagSpan, importSpan }
+  }
+  const prop = (name, start, valueSpan) => ({ kind: "property", name, nameSpan: at(start, start + name.length),
+    span: at(start, valueSpan.end + 1), value: "dynamic", valueSpan })
+  const body = node("Page", 140, 390)
+  const form = { span: at(150, 348), initialSpan: at(173, 183), submitSpan: at(195, 209),
+    callbackSpan: at(216, 334), draftSpan: at(216) }
+  const tag = node("Form", 150, 348, [prop("initialValues", 156, form.initialSpan), prop("onSubmit", 184, form.submitSpan)],
+    [{ kind: "expression", span: at(215, 335) }])
+  const binding = { itemSpan: at(221, 334), fieldSpan: at(239, 249), editor: "Input", editorSpan: at(285, 294) }
+  const field = { name: "x", kind: "text", nameSpan: at(175), valueSpan: at(178, 182), binding }
+  client.forms = [{ ...form, fields: [field] }]
+  const labelSpan = at(260, 264)
+  const item = node("FormItem", 221, 334, [prop("field", 231, binding.fieldSpan), prop("label", 251, labelSpan)],
+    [{ kind: "element", span: binding.editorSpan }])
+  const input = node("Input", 285, 294), read = at(362)
+  const display = node("Text", 354, 372, [], [{ kind: "expression", span: at(361, 364) }])
+  client.components[0].children = [tag, display].map(({ span }) => ({ kind: "element", span }))
+  const parameterSpan = at(195), bindingSpan = at(110), setterSpan = at(113)
+  const update = { span: at(201, 209), setterSpan: at(201), argumentSpan: at(205, 208),
+    receiverSpan: at(205), memberSpan: at(207) }
+  const state = { span: at(120, 133), initialSpan: at(128, 132), initial: "🌱", importSpan, bindingSpan, setterSpan,
+    text: { ...display, expressionSpan: read }, form: { ...tag, ...form, name: field.name, nameSpan: field.nameSpan,
+      valueSpan: field.valueSpan, initial: "🌱", parameterSpan, update, item: { ...item, fieldSpan: binding.fieldSpan,
+        receiverSpan: at(239), memberSpan: at(248), label: "🌱", labelSpan, input } } }
+  client.states = [{ owner: page.declaration, span: state.span, initialSpan: state.initialSpan, bindings: [bindingSpan, setterSpan] }]
+  const refs = []
+  for (const [id, span, ...uses] of [["value", bindingSpan, read], ["set", setterSpan, update.setterSpan],
+    ["param", parameterSpan, update.receiverSpan], ["draft", form.draftSpan, at(239)],
+    ["field", field.nameSpan, update.memberSpan, at(248)]]) {
+    facts.declarations.push({ id, name: "x", span })
+    for (const span of uses) refs.push({ target: id, span })
+  }
+  facts.references.push(...refs)
+  const coverage = facts.coverage[1]
+  coverage.referenceCount = refs.length
+  const graph = new SourceGraph(facts)
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 400, sha256: "a".repeat(64) }))
+  const ir = { kind: "webDocument", buildId: "", origin: { application, entry, sdk, theme, sources },
+    document: { address: "/", page, body: { ...body, texts: [], state } } }
+  const path = "app/Editor.jsx", sites = []
+  let code = ""
+  for (const [kind, span, token = kind] of [
+    ["fieldName", field.nameSpan, '"x"'], ["fieldInitial", field.valueSpan, '"🌱"'], ["state", state.span],
+    ["initial", state.initialSpan, '"🌱"'], ["parameter", parameterSpan], ["update", update.setterSpan],
+    ["receiver", update.receiverSpan], ["argument", update.memberSpan, '"x"'], ["form", tag.tagSpan],
+    ["item", item.tagSpan], ["label", labelSpan, '"🌱"'], ["input", input.tagSpan], ["read", read],
+  ]) {
+    const start = Buffer.byteLength(code)
+    code += token + " "
+    sites.push({ kind, span, start, end: start + Buffer.byteLength(token) })
+  }
+  const rest = ["app/page.jsx", "app/layout.jsx", "app/base.css", "app/ui/form.mjs", "app/ui/editor.mjs",
+    "app/ui/number.mjs", "app/web/form.mjs", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"]
+  function locate(root, marks = sites, bytes = code, files = rest) {
+    const { basis, files: generated } = editorProject(ir, "browser", revision, [[path, bytes, marks], ...files.map(p => [p])])
+    return locateGenerated(graph, basis, generated, root)
+  }
+  for (const site of sites) {
+    assert.deepEqual(locate({ span: site.span }), [{ path, ...site }])
+    assert.deepEqual(locate({ path, offset: site.start }), [{ path, ...site }])
+  }
+  const root = { span: input.tagSpan }
+  const swapped = sites.map((e, i) => i === 0 || i === 7 ? { ...sites[7 - i], start: e.start, end: e.end } : e)
+  assert.throws(() => locate(root, swapped))
+  assert.throws(() => locate(root, sites.with(7, { ...sites[7], span: at(248) })))
+  assert.throws(() => locate(root, sites.with(10, { ...sites[10], span: field.valueSpan })))
+  assert.throws(() => locate(root, sites, code.replace('receiver "x"', 'receiver "y"')))
+  assert.throws(() => locate(root, sites, code, rest.slice(1)))
+  const web = editorProject(ir, "browser", revision, [])
+  assert.throws(() => clientArtifact(graph, { ...web.basis, target: "macOS" }, true, web.files))
+  for (const key of ["button", "input", "extra"]) {
+    state[key] = {}
+    assert.throws(() => locate(root))
+    delete state[key]
+  }
+  let version = 1
+  function replace(references) {
+    assert.ok(graph.update(revision, { revision, references, declarations: [],
+      coverage: [{ ...coverage, replaces: version, version: ++version }] }))
+  }
+  for (const [index, target] of [[0, "param"], [1, "value"], [2, "draft"], [4, "value"]]) {
+    replace(refs.with(index, { ...refs[index], target }))
+    assert.throws(() => locate(root))
+    replace(refs)
+    assert.equal(locate(root).length, 1)
+  }
+})
+
 function numberFixture(target) {
   const facts = clientFacts(target), { client, revision } = facts
   const { application, entry, sdk, theme } = client, page = client.pages[0]
