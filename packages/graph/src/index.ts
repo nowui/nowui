@@ -174,7 +174,7 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
   // 局部覆盖仍可使用已解析的位置。缺记录、待核、数量不符或悬空目标均不关联。
   function available(file: string) {
     const part = files.get(file)
-    return !!part?.consistent && (part.scope.status === "checked" || part.scope.status === "incomplete")
+    return part?.consistent && (part.scope.status === "checked" || part.scope.status === "incomplete") ? part.report : undefined
   }
   function reference(span: SourceSpan) {
     const refs = files.get(span.file)?.bindings.get(spanKey(span))
@@ -210,7 +210,7 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
       ? source.consumer : undefined
     const withheld = assignmentFiles.size && parts?.some(part => part.scope.status !== "checked")
       ? new Set(assignmentFiles.keys()) : changed
-    const sites = clientSites(source.client, revision, available,
+    const sites = clientSites(source.client, revision, file => !!available(file),
       span => {
         const site = declarations.get(spanKey(span))?.[0]
         return site?.kind === "declaration" ? site.declaration : undefined
@@ -265,6 +265,7 @@ function correct(index: Index, facts: SourceFacts) {
 /** 每个实例仅接收宿主已经授权的输入。源码查询不会启动编译器。 */
 export class SourceGraph {
   #index: Index
+  #generation = 0
 
   constructor(facts: SourceFacts, api?: ApiGraph) {
     this.#index = buildIndex(this, facts, api)
@@ -275,6 +276,7 @@ export class SourceGraph {
     if (this.#index.revision !== expectedRevision) return false
     if (facts.revision === expectedRevision) return !api && correct(this.#index, facts)
     this.#index = buildIndex(this, facts, api)
+    this.#generation++
     return true
   }
 
@@ -316,8 +318,8 @@ export class SourceGraph {
       const base = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? []), ...client]
       const site = index.pages?.at(key, base)
       const bindings = site?.bindings ?? base
-      const result = page(site ?? this, bindings, root.offset,
-        [revision, "bindings", key, file?.report, coverage, site?.version ?? bindings])
+      const result = page(this, bindings, root.offset,
+        [revision, "bindings", key, file?.report, coverage, site ? [this.#generation, site.stamp] : bindings])
       if (!result) return stale
       if (file?.scope.status === "pending") return { kind: "gap", reason: "coverage-pending" }
       if (!bindings.length) return { kind: "gap", reason: "span-not-found" }

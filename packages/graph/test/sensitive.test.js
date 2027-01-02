@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
+import { mkdtempDisposable, writeFile } from "node:fs/promises"
+import { join } from "node:path"
 import { test } from "node:test"
 import { ApiGraph, SourceGraph } from "../dist/index.js"
 import { checkAuthenticationGroups } from "../dist/authentication.js"
@@ -223,19 +226,26 @@ function filteredPlan(edit = () => {}) {
   return data
 }
 
-test("具名分页按同版计划区分有效页长和原值位置，更正引用后撤下旧关联", () => {
+function namedPage() {
   const data = filteredPlan(q => { q.page.maxPageSize = 50 })
-  const api = new ApiGraph(data)
   const op = data.operations[0]
   const revision = "draft"
-  const factory = { id: "input", name: "Input", span: span(1) }
-  const key = { id: "option", name: "maxPageSize", span: span(54, 65) }
+  const input = (start, end) => ({ ...span(start, end), file: "module/input.ts" })
+  const factory = { id: "input", name: "Input", span: input(1) }
+  const key = { id: "option", name: "maxPageSize", span: input(54, 65) }
   const page = { operationId: op.id, operationSpan: op.span, executeSpan: op.execute, kind: "page",
-    requestSpan: span(3, 75), requestReferenceSpan: span(99), maxPageSize: { value: 50, span: span(68, 70) } }
+    requestSpan: input(3, 75), requestReferenceSpan: span(99), maxPageSize: { value: 50, span: input(68, 70) } }
   const report = { file: op.span.file, revision, producer: "compiler", version: 1, referenceCount: 1, status: "incomplete" }
   const facts = { revision, declarations: [factory, key, { id: op.id, name: op.name, span: op.span }],
-    references: [{ target: factory.id, span: page.requestReferenceSpan }], coverage: [report],
+    references: [{ target: factory.id, span: page.requestReferenceSpan }],
+    coverage: [report, { ...report, file: factory.span.file, referenceCount: 0 }],
     apiPages: { revision, planRevision: data.revision, pages: [page] } }
+  return { data, facts, page, revision, op, factory, key, report }
+}
+
+test("具名分页按同版计划区分有效页长和原值位置，更正引用后撤下旧关联", () => {
+  const { data, facts, page, revision, op, factory, key, report } = namedPage()
+  const api = new ApiGraph(data)
   const graph = new SourceGraph(facts, api)
   const at = (graph, span, offset) => graph.query({ revision, roots: [{ span, offset }] }).results[0]
   const links = (graph, span) => at(graph, span).bindings?.filter(b => b.kind === "apiPage") ?? []
@@ -261,6 +271,30 @@ test("具名分页按同版计划区分有效页长和原值位置，更正引�
     coverage: [{ ...report, replaces: 1, version: 2, referenceCount: 0 }] }))
   assert.equal(at(graph, page.requestSpan, old.offset).reason, "stale-offset")
   assert.deepEqual(at(graph, op.span).bindings.map(b => b.kind), ["declaration"])
+})
+
+test("分页源码联查可跨进程重取同一页，覆盖更正后旧游标失效，不混用执行记录", async () => {
+  const { data, facts, page, revision, report } = namedPage()
+  const dist = join(import.meta.dirname, "../dist")
+  await using dir = await mkdtempDisposable(join(dist, "page-"))
+  const file = join(dir.path, "facts.json"), plan = join(dir.path, "plan.json")
+  await writeFile(file, JSON.stringify(facts))
+  await writeFile(plan, JSON.stringify(data))
+  const query = (offset, ...extra) => spawnSync(process.execPath, [join(dist, "cli.js"), "graph",
+    "--facts", file, "--plan", plan, ...extra,
+    "--query", JSON.stringify({ revision, roots: [{ span: page.requestSpan, offset }] })], { encoding: "utf8" })
+  const read = offset => {
+    const result = query(offset)
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout).results[0]
+  }
+  const first = read()
+  assert.deepEqual(first.bindings[0].page, page)
+  assert.deepEqual(read(first.offset), first)
+  assert.equal(query(undefined, "--traces", file).status, 2)
+  facts.coverage[0] = { ...report, version: 2, replaces: 1 }
+  await writeFile(file, JSON.stringify(facts))
+  assert.equal(read(first.offset).reason, "stale-offset")
 })
 
 test("精确筛选按输入、别名和原列定位，脱敏规则不证明唯一或实际筛选", () => {

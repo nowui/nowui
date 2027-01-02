@@ -13,6 +13,7 @@ const usage = [
   "nowui lint --api --tsconfig <文件> --entry <入口>",
   "nowui lint --plan <编译计划> --scope <独立批准范围> --candidate <实际候选>",
   "nowui graph --facts <SourceFacts 文件> --query <JSON>",
+  "nowui graph --facts <提供方 SourceFacts> --plan <同版 ApiPlan> --query <JSON>",
   "nowui graph --plan <ApiPlan 文件> [--traces <服务端 JSONL>] [--reports <核对报告 JSONL>] [--samples <独立采样 JSONL>] --query <JSON>",
   "nowui graph --plan <编译计划> --candidate-check <候选核对结果> [--facts <消费 SourceFacts> --generated <生成目录>] --query <JSON>",
 ]
@@ -243,18 +244,19 @@ async function graph(args: string[]) {
   const input = required(values.query, "query")
   if (Buffer.byteLength(input) > 256 * 1024) throw new RangeError("查询超过 256 KiB")
   const query = parseJson(input)
-  checkQueryFields(query, !!values.plan)
+  const checked = values["candidate-check"]
+  const provider = values.plan !== undefined && values.facts !== undefined && checked === undefined
+  const hasRecords = values.traces !== undefined || values.reports !== undefined || values.samples !== undefined
+  checkQueryFields(query, values.plan !== undefined && !provider)
   if (values.generated !== undefined && (!values.plan || !values.facts || !values["candidate-check"])) {
     throw new CliError("核对生成件需要计划、候选核对结果和消费源码事实")
   }
-  if (values.plan) {
-    const checked = values["candidate-check"]
-    if (values.facts && !checked) throw new CliError("请仅选用一种编译产物")
-    if (checked !== undefined && (values.traces || values.reports || values.samples)) {
+  if (values.plan !== undefined && !provider) {
+    if (checked !== undefined && hasRecords) {
       throw new CliError("候选不能与执行记录、独立采样或准入报告混用")
     }
     const consumer = values.facts === undefined ? undefined : await consumerEvidence(values.facts, values.generated)
-    const index = new ApiGraph(parseJson(await readArtifact(values.plan), true),
+    const index = new ApiGraph(parseJson(await readArtifact(required(values.plan, "plan")), true),
       checked === undefined ? undefined : parseJson(await readArtifact(required(checked, "candidate-check")), true),
       consumer)
     bindFileReader(index, [values.plan, checked, values.facts, values.generated, values.traces, values.reports, values.samples]
@@ -264,12 +266,18 @@ async function graph(args: string[]) {
     const samples = values.samples ? await readArtifact(values.samples) : ""
     return index.query(query, records(logs, "trace"), records(reports, "report"), records(samples, "sample"))
   }
-  if (values.traces || values.reports || values.samples || values["candidate-check"] !== undefined) {
+  if (hasRecords || checked !== undefined) {
+    if (provider) throw new CliError("分页源码联查不接收执行记录、独立采样或核对报告")
     throw new CliError("查询候选、执行记录、独立采样或核对报告需要 --plan")
   }
   const file = required(values.facts, "facts")
-  const index = new SourceGraph(parseJson(await readArtifact(file)))
-  bindFileReader(index, [resolve(file)])
+  const facts = parseJson(await readArtifact(file), provider)
+  if (provider && (!facts.apiPages || facts.client || facts.consumer)) {
+    throw new CliError("分页联查需要提供方的分页编写事实")
+  }
+  const plan = provider ? required(values.plan, "plan") : undefined
+  const index = new SourceGraph(facts, plan ? new ApiGraph(parseJson(await readArtifact(plan), true)) : undefined)
+  bindFileReader(index, plan ? [resolve(file), resolve(plan)] : [resolve(file)])
   return index.query(query)
 }
 
