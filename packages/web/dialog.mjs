@@ -74,7 +74,10 @@ export function webDialogWindow(document, current) {
 
     function bind(node, event, button, decide) {
       node.addEventListener(event, e => {
+        if (e.defaultPrevented || (event === "cancel" && e.target !== box)) return
+        // 受控弹窗由 open 决定关闭，脚本点击也不能借默认动作提前关窗。
         e.preventDefault()
+        if (e.isTrusted !== true) return
         if (mounted() && button && !button.disabled && box.contains(button)) decide()
       }, { signal })
     }
