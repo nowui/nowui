@@ -275,6 +275,37 @@ uint32_t nowui_state_finish(NowuiState *,const NowuiStateFrame *,uint32_t size,u
 uint32_t nowui_state_close(NowuiState *);
 uint32_t nowui_state_release(NowuiState *);
 
+#ifdef __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__
+/* macOS 单窗独立开关。所有调用在原生产端线程同步完成，指针仅本次借用。
+ * open 前将帧清零，填入当前安装、原窗、展示期 display 与本窗不复用的 mount。
+ * 首帧和后续提案均须在实际应用并再次核实资格后 finish。size 为帧的 sizeof。
+ * initial 和 disabled_ref 是来源引用，后者仅在省略时为 0。label 指向原页 UTF-8。
+ * checked 和 disabled 只取 0 或 1。changes 沿用 NowuiStateFrame 的变化位。
+ */
+typedef struct NowuiSwitch NowuiSwitch;
+typedef struct {
+    NowuiInstallation installation;
+    NowuiTarget target;
+    uint64_t display, mount, revision;
+    uint32_t state, initial, input, read, event, disabled_ref;
+    NowuiLabel label;
+    uint32_t checked, disabled, changes;
+} NowuiSwitchFrame;
+uint32_t nowui_switch_open(const NowuiProducer *, NowuiSwitchFrame *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length, NowuiSwitch **out);
+/* 用户操作交派发时的原确认帧、已按序取用归还的原消息和序号，以及其唯一字节。
+ * 静默回填交当前确认帧、空消息指针和序号 0。同值回填也会更新帧号。
+ * 成功后原位返回待确认帧，不得在待确认期间再交动作。 */
+uint32_t nowui_switch_propose(const NowuiProducer *, NowuiSwitch *, NowuiSwitchFrame *,
+    uint32_t size, uint32_t checked, const NowuiMessage *, uint64_t sequence);
+/* 传回未修改的提案，applied=1 确认，0 永久停用。失权、关窗或中断可直接
+ * release 放弃在途提案。宿主先撤回事件再释放唯一句柄，释放后禁止再调用。 */
+uint32_t nowui_switch_finish(const NowuiProducer *, NowuiSwitch *,
+    const NowuiSwitchFrame *, uint32_t size, uint32_t applied);
+uint32_t nowui_switch_release(NowuiSwitch *);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

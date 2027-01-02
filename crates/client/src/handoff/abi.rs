@@ -9,6 +9,8 @@ mod list;
 #[cfg(any(target_os = "android", test))]
 mod number;
 mod state;
+#[cfg(target_os = "macos")]
+mod switch;
 mod texts;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
