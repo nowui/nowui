@@ -482,7 +482,7 @@ function stateFiles(artifact: Artifact, web: boolean, page: Record<string, unkno
 }
 
 // 同一展示状态有三处写入。两个关闭动作还须分别属于实际绑定的具名函数。
-function dialogSources(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>) {
+export function dialogSources(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>) {
   const dialog = record(body.dialog), open = record(dialog.open), result = record(dialog.result)
   const button = record(dialog.button), trigger = record(button.update), output = record(dialog.text)
   const panel = record(dialog.panel), content = record(panel.text)

@@ -115,7 +115,8 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
       }
     }
     if (body.dialog !== undefined) {
-      check(web && page === plan.document && basis.target === "browser")
+      check(web && page === plan.document &&
+        (basis.target === "browser" || basis.target === "macOS" && "manifest" in files))
       only(body, ["span", "tagSpan", "importSpan", "texts", "dialog"])
     }
     if (body.numberInput !== undefined) {

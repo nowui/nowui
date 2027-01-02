@@ -4136,13 +4136,14 @@ function nativeEditor(graph, { basis, files: { plan } }, rows, required) {
   const { origin } = JSON.parse(plan)
   const encode = data => Buffer.from(JSON.stringify(data))
   const hash = data => createHash("sha256").update(data).digest("hex")
-  return (reference, sites = rows, capabilities = required, target = "android") => {
+  return (reference, sites = rows, capabilities = required, target = "android",
+    failure = { page: 0, reference, reason: "Capability" }) => {
     const manifest = encode({ version: 1, entry: 1, target, buildId: basis.buildId, sdkAbi: origin.sdk.abi,
       theme: origin.theme.digest, required: capabilities,
       pages: [{ route: "/", bytes: 100, sha256: "a".repeat(64), references: rows.map((_, i) => i + 1) }] })
     const manifestSha256 = hash(manifest), sourceMap = encode({ manifestSha256, pages: [sites] })
     return locateNativeFailure(graph, { ...basis, target, manifestSha256, sourceMapSha256: hash(sourceMap) },
-      { plan, manifest, sourceMap }, { page: 0, reference, reason: "Capability" })
+      { plan, manifest, sourceMap }, failure)
   }
 }
 
@@ -4669,4 +4670,42 @@ test("浏览器弹窗依次核两组状态、同文与具名决定，同一 sett
   assert.throws(() => locate())
   replace(refs)
   assert.equal(locate().length, 2)
+})
+
+test("macOS 弹窗按原生引用区分两次关闭写入，缺能力、换端或交付前更正均不交旧位置", () => {
+  const { graph, ir, revision, refs, replace } = dialogFixture()
+  const { page, body } = ir.document
+  const { open, result, button, text, panel } = body.dialog, { confirm, cancel } = panel
+  const rows = [
+    ["page", page.declaration], ["content", body.tagSpan], ["state", open.span], ["initial", open.initialSpan],
+    ["state", result.span], ["initial", result.initialSpan], ["button", button.tagSpan], ["text", button.valueSpan],
+    ["event", button.handlerSpan], ["update", button.update.setterSpan], ["value", button.update.valueSpan],
+    ["read", text.expressionSpan], ["dialog", panel.tagSpan], ["read", panel.readSpan], ["title", panel.titleSpan],
+    ["text", panel.text.valueSpan], ["confirm", confirm.handlerSpan], ["update", confirm.update.setterSpan],
+    ["value", confirm.update.valueSpan], ["update", confirm.close.setterSpan], ["value", confirm.close.valueSpan],
+    ["cancel", cancel.handlerSpan], ["update", cancel.close.setterSpan], ["value", cancel.close.valueSpan],
+  ].map(([kind, span]) => ({ kind, span }))
+  const required = { content: true, text: true, button: true, disabled: false, loading: false, navigate: false,
+    parameter: false, state: true, dialog: true }
+  const project = editorProject(ir, "macOS", revision, [])
+  const locate = nativeEditor(graph, project, rows, required)
+  for (const [i, row] of rows.entries()) {
+    const hit = locate(i + 1, rows, required, "macOS")
+    assert.deepEqual({ kind: hit.kind, span: hit.span }, row)
+  }
+  assert.throws(() => locate(13, rows, { ...required, dialog: false }, "macOS"))
+  assert.throws(() => locate(13, rows, required, "windows"))
+  assert.throws(() => locate(20, rows.with(19, rows[22]).with(22, rows[19]), required, "macOS"))
+  assert.throws(() => locate(8, rows.with(7, rows[15]).with(15, rows[7]), required, "macOS"))
+  const missing = refs.filter(r => r.target !== "b")
+  const failure = { page: 0, reference: 22, get reason() {
+    replace(missing)
+    replace(refs)
+    return "Reference"
+  } }
+  assert.throws(() => locate(22, rows, required, "macOS", failure))
+  replace(missing)
+  assert.throws(() => locate(22, rows, required, "macOS"))
+  replace(refs)
+  assert.deepEqual(locate(22, rows, required, "macOS").span, cancel.handlerSpan)
 })
