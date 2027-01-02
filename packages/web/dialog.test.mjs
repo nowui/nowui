@@ -2,6 +2,12 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { webDialogWindow } from "./dialog.mjs"
 
+// 仅模拟原生监听器收到的标记。键盘激活也可以没有鼠标点击次数。
+class Activation extends Event {
+  get isTrusted() { return true }
+  detail = 0
+}
+
 // 复现浏览器 close() 同步回焦、close 事件另行到达的顺序。
 function fixture(check) {
   const focused = []
@@ -16,7 +22,7 @@ function fixture(check) {
         focused.push(this)
       }
     }
-    click() { this.dispatchEvent(new Event("click", { cancelable: true })) }
+    activate() { this.dispatchEvent(new Activation("click", { cancelable: true })) }
   }
   class Box extends EventTarget {
     ownerDocument = document
@@ -46,17 +52,38 @@ function fixture(check) {
   return { window, document, trigger, focused, box, confirm, cancel, Button }
 }
 
+test("已取消和脚本派发的按钮激活或原生取消不占决定权", async () => {
+  for (const kind of ["confirm", "cancel", "escape"]) {
+    const { window, trigger, box, confirm, cancel } = fixture()
+    const actions = []
+    const view = window.open(trigger, { box, confirm, cancel }, {
+      open: true, onConfirm: () => actions.push("yes"), onCancel: () => actions.push("no")
+    })
+    const target = { confirm, cancel, escape: box }[kind]
+    const type = target === box ? "cancel" : "click"
+    const prevented = new Activation(type, { cancelable: true })
+    prevented.preventDefault()
+    target.dispatchEvent(prevented)
+    assert(!target.dispatchEvent(new Event(type, { cancelable: true })))
+    assert.deepEqual(actions, [])
+    assert(!target.dispatchEvent(new Activation(type, { cancelable: true })))
+    assert.deepEqual(actions, [kind === "confirm" ? "yes" : "no"])
+    assert(box.open)
+    assert.equal(await view.update({ open: false }), "trigger")
+  }
+})
+
 test("原生取消只走取消，实际关闭前不重复决定，重开不受旧关闭影响", async () => {
   const { window, trigger, focused, box, confirm, cancel } = fixture()
   const actions = []
   const nodes = { box, confirm, cancel }
   const props = { open: true, onConfirm: () => actions.push("yes"), onCancel: () => actions.push("no") }
   const first = window.open(trigger, nodes, props)
-  const escape = () => assert(!box.dispatchEvent(new Event("cancel", { cancelable: true })))
+  const escape = () => assert(!box.dispatchEvent(new Activation("cancel", { cancelable: true })))
   escape()
   first.update(props)
-  confirm.click()
-  cancel.click()
+  confirm.activate()
+  cancel.activate()
   assert(box.open)
   assert.deepEqual(actions, ["no"])
   assert.deepEqual(focused, [])
@@ -69,8 +96,8 @@ test("原生取消只走取消，实际关闭前不重复决定，重开不受�
   escape()
   assert(box.open)
   next.update({ open: true, onConfirm: props.onConfirm })
-  confirm.click()
-  confirm.click()
+  confirm.activate()
+  confirm.activate()
   assert.deepEqual(actions, ["no", "yes"])
   assert.equal(await next.update({ open: false }), "trigger")
 })
@@ -85,7 +112,7 @@ test("换绑或关停先阻断原生回焦，旧操作不转交新入口", async
       document.current = other
       assert.equal(await old.update({ open: false }), "stale")
     }
-    cancel.click()
+    cancel.activate()
     assert(!box.open)
     assert(trigger.disabled)
     assert(!other.disabled)
@@ -106,7 +133,7 @@ test("主动转焦后不抢回焦点，原按钮仍可独立激活", async () =>
   assert(!trigger.disabled)
   assert.equal(document.activeElement, other)
   assert.equal(clicks, 0)
-  trigger.click()
+  trigger.activate()
   assert.equal(clicks, 1)
 })
 
@@ -147,7 +174,7 @@ test("已展示的弹层脱离文档后不消费决定或确认回焦", async ()
     const view = window.open(trigger, { box, confirm }, { open: true, onConfirm: () => decisions++ })
     if (duringCheck) remove = true
     else box.isConnected = false
-    confirm.click()
+    confirm.activate()
     assert.equal(decisions, 0)
     assert.equal(await view.update({ open: false }), "stale")
     assert(!box.open)
