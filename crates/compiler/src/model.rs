@@ -106,11 +106,25 @@ fn check_values(model: &Model, field: &Field) -> Result<()> {
     } else if field.min.is_some() || field.max.is_some() {
         return Err(error(&field.span, "只有普通整数可以声明整数上下限"));
     }
-    match field.default {
+    match &field.default {
         None => {}
         Some(FieldDefault::Null) if field.nullable => {}
         Some(FieldDefault::Boolean(_)) if field.kind == FieldKind::Boolean => {}
         Some(FieldDefault::Integer(_)) if field.kind == FieldKind::Integer => {}
+        Some(FieldDefault::Text(value))
+            if field.kind == FieldKind::Text && field.sensitive.is_none() =>
+        {
+            if value.contains('\0')
+                || field
+                    .max_length
+                    .is_none_or(|max| value.chars().count() > max as usize)
+            {
+                return Err(error(
+                    &field.span,
+                    "文本创建默认值含 U+0000 或超出字段长度上限",
+                ));
+            }
+        }
         _ => return Err(error(&field.span, "创建默认值与字段类型或可空性不符")),
     }
     match (field.kind, field.max_length) {
@@ -374,7 +388,7 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
                 max_length: field.max_length,
                 min: field.min,
                 max: field.max,
-                default: field.default,
+                default: field.default.clone(),
                 span: field.span.clone(),
             });
         }
@@ -408,4 +422,42 @@ pub fn models(module: &input::Module, ids: &mut HashSet<String>) -> Result<Vec<M
         result.push(compiled);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn text_defaults_preserve_original_code_points_and_nullability() {
+        let span = json!({"file": "source.ts", "start": 0, "end": 1});
+        let model: Model = serde_json::from_value(json!({
+            "moduleId": "m", "id": "t", "name": "T", "table": "t", "span": span,
+            "fields": [{
+                "id": "f", "name": "value", "column": "value", "span": span,
+                "kind": "text", "nullable": true, "maxLength": 2
+            }]
+        }))
+        .unwrap();
+        let mut field = model.fields[0].clone();
+        for raw in [
+            json!(null),
+            json!("null"),
+            json!({"text": ""}),
+            json!({"text": " 𠮷"}),
+        ] {
+            field.default = serde_json::from_value(raw.clone()).unwrap();
+            assert!(check_values(&model, &field).is_ok());
+            assert_eq!(json!(field.default), raw);
+        }
+        field.nullable = false;
+        assert!(check_values(&model, &field).is_ok());
+        for value in ["a\0", "e\u{301}X"] {
+            field.default = Some(FieldDefault::Text(value.into()));
+            assert!(check_values(&model, &field).is_err());
+        }
+        field.default = Some(FieldDefault::Null);
+        assert!(check_values(&model, &field).is_err());
+    }
 }
