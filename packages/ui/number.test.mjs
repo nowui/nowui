@@ -3,7 +3,7 @@ import test from "node:test"
 import { Decimal } from "../core/dist/index.js"
 import { encodeDecimal } from "../api/dist/decimal.js"
 import { formDraft } from "./form.mjs"
-import { readNumber } from "./number.mjs"
+import { numberInput, readNumber } from "./number.mjs"
 
 function event(text, composition = "confirmed") {
   return { text, composition, unit: "utf16", anchor: text.length, focus: 0 }
@@ -19,6 +19,66 @@ test("独立数值读取区分空、零、未完成、组字和核心上限，�
   assert.equal(read("0".repeat(1025)).reason, "limit")
   const text = "9007199254740993.01"
   assert.equal(read(text).value.toString(), text)
+})
+
+test("独立输入只交确认后的语义变化，同值回声保留未完成原文和选区", () => {
+  const bind = numberInput(Decimal, new AbortController().signal)
+  const changes = []
+  const props = { accessibilityLabel: "数值", value: null, onChange(value) {
+    changes.push(value)
+    props.value = value
+    input = bind(props, event(""))
+  } }
+  let input = bind(props, event(""))
+  const edit = (text, phase) => assert(input.update(input.current(), event(text, phase)))
+  edit("-0.00")
+  assert.deepEqual(input.current(), event("-0.00"))
+  edit("1.")
+  input = bind(props, event(""))
+  assert.deepEqual(input.current(), event("1."))
+  assert.equal(readNumber(Decimal, input.current()).reason, "incomplete")
+  edit("1.2", "composing")
+  edit("1.2", "unknown")
+  assert.equal(changes.length, 1)
+  edit("1.2")
+  edit("01.200")
+  edit("9".repeat(1001))
+  assert.equal(readNumber(Decimal, input.current()).reason, "limit")
+  edit("9007199254740993.01")
+  edit("")
+  assert.deepEqual(changes.map(v => v?.toString() ?? null), ["0", "1.2", "9007199254740993.01", null])
+})
+
+test("独立输入的动态名称须为完整的非空白文字，失效后旧绑定不能继续编辑", () => {
+  const bind = numberInput(Decimal, new AbortController().signal)
+  const props = { value: null, onChange: assert.fail }
+  for (const accessibilityLabel of ["", "\u0085", "\ufeff\u3000", "\ud800"]) {
+    const old = bind({ ...props, accessibilityLabel: "数值" }, event(""))
+    const before = old.current()
+    assert(!bind({ ...props, accessibilityLabel }, event("")))
+    assert(!old.update(before, event("1")))
+  }
+})
+
+test("独立输入回填和撤展使旧事件失效，只读允许选择，禁用不激活", () => {
+  const owner = new AbortController()
+  const bind = numberInput(Decimal, owner.signal)
+  const props = { accessibilityLabel: "数值", value: Decimal.fromInteger(1), onChange: assert.fail }
+  const first = bind(props, event("1"))
+  assert(first.update(first.current(), event("12", "composing")))
+  const pending = first.current()
+  const locked = bind({ ...props, readOnly: true }, event("1"))
+  assert(!first.update(pending, event("12")))
+  assert(!locked.update(locked.current(), event("12")))
+  assert(locked.update(locked.current(), { ...event("1"), anchor: 0, focus: 1 }))
+  const disabled = bind({ ...props, disabled: true }, event("1"))
+  assert(!disabled.update(disabled.current(), event("1")))
+  const next = bind({ ...props, value: Decimal.fromInteger(3) }, event("3"))
+  const before = next.current()
+  assert.equal(before.text, "3")
+  const late = { ...event("4"), get text() { owner.abort(); return "4" } }
+  assert(!next.update(before, late))
+  assert(!next.current())
 })
 
 const field = { kind: "decimal", name: "value", precision: 4, scale: 2, nullable: false, optional: true }

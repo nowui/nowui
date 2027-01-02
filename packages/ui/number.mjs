@@ -1,3 +1,5 @@
+import { sourceEditor } from "./editor.mjs"
+
 // 只读本次编辑原文。独立控件没有字段精度，不从显示值或上一次合法值补全。
 export function readNumber(Decimal, snapshot, binding) {
   if (snapshot?.composition !== "confirmed" || typeof snapshot.text !== "string") {
@@ -50,4 +52,79 @@ export function bindNumber(name, source, { field, Decimal, encodeDecimal, read }
     return native?.composition === "confirmed" && native.text === source.value
   }
   return { name, source, current, matches, parse: () => parseNumber(Decimal, source.value, binding) }
+}
+
+function same(left, right) {
+  return left === right || (left !== null && right !== null && left.compare(right) === 0)
+}
+
+// 一个独立控件对应一份展示信号。换记录须中止原信号，只绑定已提交的属性。
+export function numberInput(Decimal, signal) {
+  let active, source
+
+  function mount(value, selection) {
+    const lifetime = new AbortController()
+    const owner = AbortSignal.any([signal, lifetime.signal])
+    const field = { value: value?.toString() ?? "", revision: Symbol() }
+    function edit(text) {
+      if (text !== undefined) field.value = text
+      return true
+    }
+    const editor = sourceEditor(field, owner, selection, {
+      active: () => source?.field === field,
+      edit,
+      compose: unchanged => unchanged() ? edit : undefined
+    })
+    if (!editor) return
+    field.editor = editor
+    return { lifetime, field, editor, value }
+  }
+
+  return function bind(props, selection) {
+    const token = Symbol()
+    active = token
+    if (signal.aborted) return
+    const { value, onChange, accessibilityLabel, disabled = false, readOnly = false } = props
+    if (active !== token || signal.aborted) return
+    if ((value !== null && !(value instanceof Decimal)) || typeof onChange !== "function" ||
+        typeof accessibilityLabel !== "string" || !accessibilityLabel.isWellFormed() ||
+        !/[^\s\u0085]/u.test(accessibilityLabel) ||
+        typeof disabled !== "boolean" || typeof readOnly !== "boolean" ||
+        "field" in props || "defaultValue" in props || "checked" in props) {
+      source?.lifetime.abort()
+      source = undefined
+      return
+    }
+    // 同值回声沿用原文和选区。只读或禁用时不能把未确认的组字带入新绑定。
+    if (!source || !same(source.value, value) || ((readOnly || disabled) && !source.editor.canReparent())) {
+      source?.lifetime.abort()
+      source = undefined
+      const next = mount(value, selection)
+      if (active !== token || signal.aborted) {
+        next?.lifetime.abort()
+        return
+      }
+      if (!next) return
+      source = next
+    }
+    const { field, editor } = source
+    const current = () => active === token ? editor.current() : undefined
+    function update(previous, event) {
+      if (disabled || !previous || current() !== previous) return false
+      const { text, composition, unit, anchor, focus } = event
+      if (active !== token) return false
+      if (readOnly && (text !== previous.text || previous.composition !== "confirmed" ||
+          composition !== "confirmed")) return false
+      const before = field.value
+      if (!editor.update(previous, { text, composition, unit, anchor, focus })) return false
+      if (field.value === before) return true
+      const parsed = readNumber(Decimal, current())
+      if (parsed.ok && !same(source.value, parsed.value)) {
+        source.value = parsed.value
+        onChange(parsed.value)
+      }
+      return true
+    }
+    return Object.freeze({ current, update })
+  }
 }
