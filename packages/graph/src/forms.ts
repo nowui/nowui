@@ -23,7 +23,8 @@ function attribute(site: ComponentSite, name: string, span: SourceSpan) {
 
 // 从同版 SDK 使用点确认所属层级，再核对草稿和字段两条引用。源码实例不代表实际挂载。
 export function formSites(client: ClientFacts, resolve: (s: SourceSpan) => Declaration | undefined,
-  uses: (id: string) => readonly SourceSpan[], link: (key: string, binding: FormBinding) => void) {
+  uses: (id: string) => readonly SourceSpan[], uniqueReference: (span: SourceSpan, target: string) => boolean,
+  link: (key: string, binding: FormBinding) => void) {
   const forms: ComponentSite[] = []
   const controls = new Map<string, ComponentSite>()
   const owners = new Map<string, ComponentSite>()
@@ -101,6 +102,8 @@ export function formSites(client: ClientFacts, resolve: (s: SourceSpan) => Decla
       check(receiver && member && ordered(receiver, member))
       owners.delete(spanKey(itemSpan))
       controls.delete(spanKey(editorSpan))
+      // 同一位置还指向别处时，保留原声明和其他字段，不交付有歧义的编辑器关联。
+      if (!uniqueReference(receiver, draft.id) || !uniqueReference(member, column.id)) continue
       const bound = Object.freeze({ itemSpan: copy(itemSpan), fieldSpan: copy(fieldSpan), editor, editorSpan: copy(editorSpan) })
       positions.push(itemSpan, item.tagSpan, fieldSpan, prop.span, prop.nameSpan, receiver, member, editorSpan, control.tagSpan)
       add({ kind: "clientFormField", form, field: Object.freeze({ ...field, binding: bound }) }, positions)

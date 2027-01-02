@@ -1028,6 +1028,26 @@ test("从原草稿、初值、字段访问及编辑器只回到本表单，未�
   }
 })
 
+test("同版更正出现重叠草稿或字段引用时，仅撤下有歧义的主编辑器关联", () => {
+  const facts = formFacts()
+  const { revision, references, coverage: [report] } = facts
+  const graph = new SourceGraph(facts)
+  const roots = facts.client.forms.map(f => ({ span: f.fields[0].binding.editorSpan }))
+  let version = report.version
+  function replace(refs) {
+    const coverage = [{ ...report, referenceCount: refs.length, replaces: version, version: ++version }]
+    assert.ok(graph.update(revision, { revision, coverage, declarations: [], references: refs }))
+    return graph.query({ revision, roots }).results.map(r => r.bindings.some(b => b.kind === "clientFormField"))
+  }
+  for (const name of ["draft", "note"]) {
+    const ref = references.find(r => r.target === name + 200)
+    for (const target of [ref.target, name + 500]) {
+      assert.deepEqual(replace([...references, { ...ref, target }]), [false, true])
+      assert.deepEqual(replace(references), [true, true])
+    }
+  }
+})
+
 test("直接返回的表单项可与回调同尾，不能越界或与回调同位", () => {
   const facts = formFacts()
   const form = facts.client.forms[0]
