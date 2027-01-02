@@ -4548,3 +4548,125 @@ for (const destructured of [false, true]) test(`具名导航复核处理函数�
   assert.equal(replace(3, other), false)
   assert.deepEqual(locate(), initial)
 })
+
+function dialogFixture() {
+  const facts = clientFacts(), { client, revision } = facts
+  const { application, entry, sdk, theme, pages: [page] } = client, importSpan = sdk.references[1].span
+  const at = (start, end = start + 1) => ({ file: page.span.file, start, end })
+  page.span.end = 499
+  page.setupSpan.end = 495
+  function node(name, start, end, attributes, children) {
+    const span = at(start, end), tagSpan = at(start + 1, start + 1 + name.length)
+    client.components.push({ name, span, tagSpan, origin: { kind: "sdk", importSpan }, attributes, children })
+    return { span, tagSpan, importSpan }
+  }
+  const attr = (name, span, valueSpan) => ({ kind: "property", name, span, valueSpan, value: "dynamic",
+    nameSpan: at(span.start, span.start + name.length) })
+  const state = (start, initial) => ({ initial, importSpan, bindingSpan: at(start), setterSpan: at(start + 3),
+    span: at(start + 8, start + 19 + JSON.stringify(initial).length),
+    initialSpan: at(start + 17, start + 17 + JSON.stringify(initial).length) })
+  const write = (start, value) => ({ value, setterSpan: at(start),
+    valueSpan: at(start + 2, start + 2 + JSON.stringify(value).length), span: at(start, start + 3 + JSON.stringify(value).length) })
+  const open = state(145, false), result = state(112, "x")
+  const cancel = { declarationSpan: at(175, 201), nameSpan: at(184), close: write(190, false),
+    span: at(371, 383), handlerSpan: at(381) }
+  const confirm = { declarationSpan: at(205, 240), nameSpan: at(214), update: write(220, "x"), close: write(228, false),
+    span: at(385, 398), handlerSpan: at(396) }
+  const clickSpan = at(280, 302), handlerSpan = at(289, 301), openSpan = at(350, 358), readSpan = at(356)
+  const button = { ...node("Button", 270, 315, [attr("onClick", clickSpan, handlerSpan)],
+    [{ kind: "text", span: at(303) }]), valueSpan: at(303), value: "x", clickSpan, handlerSpan, update: write(294, true) }
+  const text = { ...node("Text", 316, 335, [], [{ kind: "expression", span: at(322, 325) }]), expressionSpan: at(323) }
+  const message = { ...node("Text", 402, 421, [], [{ kind: "text", span: at(408) }]), valueSpan: at(408), value: "x" }
+  const titleSpan = at(365, 368)
+  const panel = { ...node("Dialog", 340, 440, [attr("open", openSpan, readSpan), attr("title", at(359, 368), titleSpan),
+    attr("onCancel", cancel.span, cancel.handlerSpan), attr("onConfirm", confirm.span, confirm.handlerSpan)],
+    [{ kind: "element", span: message.span }]), title: "x", titleSpan, text: message, openSpan, readSpan, confirm, cancel }
+  const root = node("Page", 260, 460, [], [button, text, panel].map(({ span }) => ({ kind: "element", span })))
+  client.components.sort((a, b) => a.span.start - b.span.start)
+  client.states = [result, open].map(s => ({ owner: page.declaration, span: s.span, initialSpan: s.initialSpan,
+    bindings: [s.bindingSpan, s.setterSpan] }))
+  const refs = []
+  for (const [id, span, ...uses] of [["o", open.bindingSpan, readSpan], ["r", result.bindingSpan, text.expressionSpan],
+    ["s", open.setterSpan, button.update.setterSpan, confirm.close.setterSpan, cancel.close.setterSpan],
+    ["u", result.setterSpan, confirm.update.setterSpan], ["a", confirm.nameSpan, confirm.handlerSpan],
+    ["b", cancel.nameSpan, cancel.handlerSpan]]) {
+    facts.declarations.push({ id, name: id, span })
+    for (const use of uses) refs.push({ target: id, span: use })
+  }
+  facts.references.push(...refs)
+  const coverage = facts.coverage[1]
+  coverage.referenceCount = refs.length
+  const graph = new SourceGraph(facts)
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 500, sha256: "a".repeat(64) }))
+  const body = { ...root, texts: [], dialog: { open, result, button, text, panel } }
+  const ir = { kind: "webDocument", buildId: "", origin: { application, entry, sdk, theme, sources },
+    document: { address: "/", page: { ...page, renderSpan: at(250, 480) }, body } }
+  let version = 1
+  function replace(references) {
+    assert.ok(graph.update(revision, { revision, references, declarations: [],
+      coverage: [{ ...coverage, referenceCount: references.length, replaces: version, version: ++version }] }))
+  }
+  return { graph, ir, revision, refs, replace }
+}
+
+test("浏览器弹窗依次核两组状态、同文与具名决定，同一 setter 的关闭写入不得互换", () => {
+  const { graph, ir, revision, refs, replace } = dialogFixture()
+  const { open, result, button, text, panel } = ir.document.body.dialog
+  const { confirm, cancel } = panel
+  let code = ""
+  const marks = []
+  function mark(kind, span, token = "i") {
+    marks.push({ kind, span, start: code.length, end: code.length + token.length })
+    code += token + " "
+  }
+  for (const state of [open, result]) {
+    mark("state", state.span)
+    mark("initial", state.initialSpan, JSON.stringify(state.initial))
+  }
+  for (const [span, ...calls] of [[button.handlerSpan, button.update], [confirm.nameSpan, confirm.update, confirm.close],
+    [cancel.nameSpan, cancel.close]]) {
+    mark("event", span)
+    for (const w of calls) {
+      mark("update", w.setterSpan)
+      mark("value", w.valueSpan, JSON.stringify(w.value))
+    }
+  }
+  mark("read", panel.readSpan)
+  mark("event", confirm.handlerSpan)
+  mark("event", cancel.handlerSpan)
+  mark("button", button.tagSpan)
+  mark("event", button.handlerSpan)
+  mark("text", button.valueSpan, '"x"')
+  mark("read", text.expressionSpan)
+  mark("dialog", panel.tagSpan)
+  mark("title", panel.titleSpan, '"x"')
+  mark("text", panel.text.valueSpan, '"x"')
+  const path = "app/Editor.jsx"
+  const build = (entries = marks) => editorProject(ir, "browser", revision, [[path, code, entries],
+    ["app/page.jsx"], ["app/base.css"], ["app/layout.jsx"], ["app/ui/dialog.mjs"], ["app/web/dialog.mjs"],
+    ["package.json"], ["next.config.mjs"], ["pnpm-lock.yaml"], ["pnpm-workspace.yaml"]])
+  const locate = ({ basis, files } = build()) => locateGenerated(graph, basis, files, { span: button.handlerSpan })
+  assert.deepEqual(locate().map(x => x.start), [marks[4].start, marks[19].start])
+  for (const [a, b] of [[4, 7], [10, 13], [11, 14], [16, 17], [20, 24]]) {
+    assert.throws(() => locate(build(marks.with(a, { ...marks[a], span: marks[b].span })
+      .with(b, { ...marks[b], span: marks[a].span }))))
+  }
+  const missing = refs.filter(r => r.target !== "a")
+  const data = build(), files = data.files.generated
+  class ChangingFiles extends Map {
+    get(name) {
+      const bytes = super.get(name)
+      if (name === path) {
+        replace(missing)
+        replace(refs)
+      }
+      return bytes
+    }
+  }
+  data.files.generated = new ChangingFiles(files)
+  assert.throws(() => locate(data))
+  replace(missing)
+  assert.throws(() => locate())
+  replace(refs)
+  assert.equal(locate().length, 2)
+})

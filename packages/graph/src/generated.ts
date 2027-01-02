@@ -6,6 +6,7 @@ import { clientArtifact, hash, parameterRead, stateBinding, stateRead, stateSour
 import { moduleFile } from "./assembly.js"
 import { count, flag, list, location, only, record, text } from "./evidence.js"
 import { ordered, spanKey } from "./locations.js"
+import { sourceChanges } from "./source-links.js"
 
 type Basis = SourceBasis & { target: "browser" | "wechat" }
 type Site = { kind: string; span: SourceSpan; field?: SourceSpan; readSpan?: SourceSpan }
@@ -480,6 +481,95 @@ function stateFiles(artifact: Artifact, web: boolean, page: Record<string, unkno
   return { sites: [init, initial, read, event, write, value, caption], files, layout: false }
 }
 
+// 同一展示状态有三处写入。两个关闭动作还须分别属于实际绑定的具名函数。
+function dialogSources(artifact: Artifact, page: Record<string, unknown>, body: Record<string, unknown>) {
+  const dialog = record(body.dialog), open = record(dialog.open), result = record(dialog.result)
+  const button = record(dialog.button), trigger = record(button.update), output = record(dialog.text)
+  const panel = record(dialog.panel), content = record(panel.text)
+  const confirm = record(panel.confirm), cancel = record(panel.cancel), change = record(confirm.update)
+  const finish = record(confirm.close), dismiss = record(cancel.close)
+  artifact.prepare([page.declaration, body.tagSpan, open.importSpan, result.importSpan, open.span, result.span,
+    button.tagSpan, output.tagSpan, panel.tagSpan, content.tagSpan, panel.readSpan, output.expressionSpan,
+    trigger.setterSpan, confirm.handlerSpan, cancel.handlerSpan, change.setterSpan, finish.setterSpan,
+    dismiss.setterSpan].map(location))
+  const control = stateBinding(artifact, page, body, open)
+  const display = stateRead(artifact, page, body, { ...result, text: output }, 1)
+  const { site, component, same, bound, elements } = control
+  const start = component(button, "Button"), box = component(panel, "Dialog")
+  const title = site("title", panel.titleSpan), visible = site("read", panel.readSpan)
+  const caption = site("text", button.valueSpan), message = site("text", content.valueSpan)
+  const event = site("event", button.handlerSpan)
+  check(cancel.update === undefined && open.initial === false && trigger.value === true &&
+    finish.value === false && dismiss.value === false && typeof result.initial === "string" && typeof change.value === "string")
+  check(start.attributes.length === 1 && box.attributes.length === 4 &&
+    display.readBound && bound(visible.span, open.bindingSpan) && elements.length === 3 &&
+    same(elements[0]!.span, start.span) && same(elements[2]!.span, box.span) &&
+    isDeepStrictEqual(start.children, [{ kind: "text", span: caption.span }]) &&
+    isDeepStrictEqual(box.children.filter(c => c.kind !== "text"), [{ kind: "element", span: content.span }]) &&
+    isDeepStrictEqual(component(content, "Text").children, [{ kind: "text", span: message.span }]))
+  function attribute(at: typeof box, name: string, value: unknown, whole?: unknown) {
+    check(at.attributes.some(a => a.kind === "property" && !a.uncertain && !a.overriddenBy && a.name === name &&
+      a.valueSpan && same(a.valueSpan, value) && (whole === undefined || same(a.span, whole))))
+  }
+  attribute(start, "onClick", event.span, button.clickSpan)
+  attribute(box, "open", visible.span, panel.openSpan)
+  attribute(box, "title", title.span)
+  const showValue = site("value", trigger.valueSpan), show = display.setter(event.span, trigger, showValue.span)
+  check(bound(show.span, open.setterSpan))
+
+  const setup = location(page.setupSpan), render = location(page.renderSpan)
+  function decision(raw: Record<string, unknown>, yes: boolean) {
+    const handler = site(yes ? "confirm" : "cancel", raw.handlerSpan)
+    attribute(box, yes ? "onConfirm" : "onCancel", handler.span, raw.span)
+    const name = location(raw.nameSpan), declaration = location(raw.declarationSpan)
+    const target = artifact.target(handler.span)
+    check(target && same(name, target.span) && setup.file === declaration.file && setup.start < declaration.start &&
+      ordered(declaration, render) && name.file === declaration.file && declaration.start < name.start)
+    return { handler, name, declaration }
+  }
+  const yes = decision(confirm, true), no = decision(cancel, false)
+  check(ordered(yes.declaration, no.declaration) || ordered(no.declaration, yes.declaration))
+  function write(action: typeof yes, data: Record<string, unknown>, state: typeof control, setter: unknown) {
+    const call = location(data.span), update = site("update", data.setterSpan), value = site("value", data.valueSpan)
+    check(ordered(action.name, call) && call.end < action.declaration.end && call.start === update.span.start &&
+      call.file === update.span.file && ordered(update.span, value.span) && value.span.end < call.end &&
+      state.bound(update.span, setter))
+    return { call, update, value }
+  }
+  const commit = write(yes, change, display, result.setterSpan)
+  const accept = write(yes, finish, control, open.setterSpan), reject = write(no, dismiss, control, open.setterSpan)
+  check(ordered(commit.call, accept.call))
+  const words = new Map<Site, string>([[display.initial, result.initial], [caption, text(button.value)],
+    [title, text(panel.title)], [message, text(content.value)], [commit.value, change.value]])
+  check([...words.values()].every(word => word.isWellFormed() && !word.includes("\0")))
+  const flags = new Map<Site, boolean>([[control.initial, false], [showValue, true],
+    [accept.value, false], [reject.value, false]])
+  return { states: [control.init, control.initial, display.init, display.initial], tag: site("button", button.tagSpan),
+    caption, event, trigger: [show, showValue], read: display.read, panel: site("dialog", panel.tagSpan),
+    visible, title, message, yes, no, confirm: [commit.update, commit.value, accept.update, accept.value],
+    cancel: [reject.update, reject.value], words, flags }
+}
+
+function dialogFiles(artifact: Artifact, root: Record<string, unknown>, body: Record<string, unknown>): Expected {
+  check(root.address === "/")
+  const d = dialogSources(artifact, record(root.page), body)
+  // 打开按钮的定义与使用共用原箭头。具名决定分别标出声明和本次使用。
+  const sequence = [...d.states, d.event, ...d.trigger, { kind: "event", span: d.yes.name }, ...d.confirm,
+    { kind: "event", span: d.no.name }, ...d.cancel, d.visible, { kind: "event", span: d.yes.handler.span },
+    { kind: "event", span: d.no.handler.span }, d.tag, d.event, d.caption, d.read, d.panel, d.title, d.message]
+  const files = new Map<string, FileSites>([["app/Editor.jsx", sequence]])
+  for (const path of ["app/page.jsx", "app/layout.jsx", "app/base.css",
+    "app/ui/dialog.mjs", "app/web/dialog.mjs"]) files.set(path, [])
+  return { sites: [...new Set(sequence)], files, layout: false, complete: true, verify(_kind, index, fragment) {
+    const at = sequence[index]!, bit = d.flags.get(at), phrase = d.words.get(at)
+    if (bit !== undefined) check(fragment === String(bit))
+    if (phrase !== undefined) {
+      if (at.kind === "value") check(matchesLabel(fragment, phrase))
+      else checkEditorLabel(fragment, phrase)
+    }
+  } }
+}
+
 // 事件位置仍在组件中，不代表更正后的引用仍指向原处理函数。
 function navigationEvent({ bindings, checkSpan }: Artifact, button: Record<string, unknown>, call: SourceSpan): Site {
   const span = location(button.handlerSpan), sites = bindings(span)
@@ -508,6 +598,7 @@ function sources(artifact: Artifact, web: boolean) {
   const { plan, bindings } = artifact
   const root = record(web ? plan.document : plan.root)
   const body = record(web ? root.body : root.content)
+  if (body.dialog !== undefined) return dialogFiles(artifact, root, body)
   if (body.numberInput !== undefined) return numberFiles(artifact, root, body)
   if (body.pickerInput !== undefined) return pickerFiles(artifact, root, body)
   if (body.switchInput !== undefined) return switchFiles(artifact, root, body)
@@ -566,9 +657,13 @@ function sources(artifact: Artifact, web: boolean) {
 export function locateGenerated(graph: SourceGraph, basis: Basis,
   files: { plan: Uint8Array; sourceMap: Uint8Array; generated: ReadonlyMap<string, Uint8Array> },
   query: GeneratedQuery) {
+  const change = sourceChanges.get(graph)
   const web = basis.target === "browser"
   const artifact = clientArtifact(graph, basis, web, files)
-  return matchGenerated(basis, artifact.map, files.generated, sources(artifact, web), query)
+  const result = matchGenerated(basis, artifact.map, files.generated, sources(artifact, web), query)
+  // 受信宿主读取文件时可能同步更正引用。即使随后恢复原值也不能交付旧定位。
+  check(sourceChanges.get(graph) === change)
+  return result
 }
 
 // 只匹配已核对来源的文件和区间。首显与普通生成物分别核准其来源。

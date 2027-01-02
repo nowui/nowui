@@ -96,7 +96,7 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
     if (page === undefined) continue
     const body = record(web ? record(page).body : record(page).content)
     only(body, ["span", "tagSpan", "importSpan", "texts", "layout", "button", "reference",
-      "state", "numberInput", "pickerInput", "switchInput", "choiceInput"], "客户端产物包含普通定位不支持的页面内容")
+      "state", "dialog", "numberInput", "pickerInput", "switchInput", "choiceInput"], "客户端产物包含普通定位不支持的页面内容")
     if (body.layout && record(body.layout).kind === "wrap") {
       check(plan.destination === undefined && plan.pushTarget === undefined && !list(body.texts).length)
       only(body, ["span", "tagSpan", "importSpan", "texts", "layout"])
@@ -113,6 +113,10 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
       for (const child of children) {
         check(isDeepStrictEqual(artifact.component(child, "Text").children, [{ kind: "text", span: child.valueSpan }]))
       }
+    }
+    if (body.dialog !== undefined) {
+      check(web && page === plan.document && basis.target === "browser")
+      only(body, ["span", "tagSpan", "importSpan", "texts", "dialog"])
     }
     if (body.numberInput !== undefined) {
       check(web ? basis.target === "browser" && page === plan.document : basis.target === "android" && page === plan.root)
