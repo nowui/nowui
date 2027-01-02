@@ -95,9 +95,13 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
     if (body.numberInput !== undefined) {
       check(web ? basis.target === "browser" && page === plan.document : basis.target === "android" && page === plan.root)
     }
+    if (body.state !== undefined && record(body.state).form !== undefined) {
+      check(web && basis.target === "browser" && page === plan.document)
+      only(body, ["span", "tagSpan", "importSpan", "texts", "state"])
+    }
     check(body.show === undefined && body.showList === undefined && body.list === undefined &&
       body.indexList === undefined && body.table === undefined && body.tree === undefined &&
-      body.image === undefined && body.icon === undefined)
+      body.image === undefined && body.icon === undefined && body.form === undefined)
   }
   return { ...artifact, map: read(files.sourceMap) }
 }
