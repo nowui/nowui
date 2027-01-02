@@ -178,7 +178,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
   }
   if (client.core !== undefined) coreSites(client.core, selected,
     span => !!resolve(span) || reference(span) !== undefined, sites, context, link)
-  pageSites(client, selected, resolve, refersToPage, currentBinding, correcting,
+  const detached = pageSites(client, selected, resolve, refersToPage, uniqueReference, currentBinding, correcting,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   const themeSites: {
     binding: Extract<ClientBinding, { kind: "clientComponent" }>
@@ -254,7 +254,10 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
   }
   collectionSites(client, selected, resolve, uses, uniqueReference,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
-  stateSites(client, resolve, uses, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
+  stateSites(client, resolve, uses, (key, binding) => {
+    if (detached.size && detached.has(spanKey(binding.state.owner))) return
+    link(key, Object.freeze({ ...context, ...binding }))
+  })
   // 仅定位本修订的直接调用。实际获准范围和文件内容仍由 ApiGraph 独立核实。
   if (consumer?.status === "checked" && consumer.revision === revision && consumer.installation?.files?.length) {
     check(consumer.installation.consumerProjectId === application.id)
@@ -275,7 +278,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
         for (const key of new Set([itemSpan, nameSpan, valueSpan].map(spanKey))) link(key, row)
       }
     }
-    requestSites(client, selected, calls, matches, currentBinding,
+    requestSites(client, selected, calls, matches, currentBinding, detached,
       (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
     if (client.listUpdates) {
       for (const { update, positions } of listUpdateSites(client.listUpdates, sites, resolve, uniqueReference)) {

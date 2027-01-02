@@ -138,10 +138,18 @@ const sdkEvents = new Map([
 
 export function requestSites(client: ClientFacts, selected: ReadonlySet<string>, calls: ReadonlyMap<string, ConsumerCall>,
   matches: MatchOrigin, currentSpread: (span: SourceSpan) => boolean,
-  link: (key: string, binding: RequestBinding) => void) {
+  detached: ReadonlySet<string>, link: (key: string, binding: RequestBinding) => void) {
   if (client.requests === undefined) return
   check(client.requests.length && client.requests.length === calls.size)
-  const hooks = new Set(client.pages.flatMap(p => p.hooks.map(h => spanKey(h.span))))
+  // 同一个钩子可由多个页面引用。最后一个页面撤下时才撤掉这条来源。
+  const hooks = new Map<string, boolean>()
+  for (const page of client.pages) {
+    const current = !detached.has(spanKey(page.declaration))
+    for (const hook of page.hooks) {
+      const key = spanKey(hook.span)
+      hooks.set(key, current || hooks.get(key) === true)
+    }
+  }
   const events = new Map<string, boolean>()
   for (const c of client.components) {
     if (c.origin.kind !== "sdk") continue
@@ -169,8 +177,10 @@ export function requestSites(client: ClientFacts, selected: ReadonlySet<string>,
     for (const raw of site.origins) {
       const { kind } = raw
       const span = Object.freeze(location(raw.span))
-      check(kind === "event" ? events.has(spanKey(span)) : kind === "lifecycle" && hooks.has(spanKey(span)))
-      if (kind === "event" && !events.get(spanKey(span))) continue
+      check(kind === "event" || kind === "lifecycle")
+      const current = (kind === "event" ? events : hooks).get(spanKey(span))
+      check(current !== undefined)
+      if (!current) continue
       const handlerReferences = copyReferences(raw.handlerReferences, selected)
       const via = Object.freeze(raw.via.map(step => {
         check(selected.has(step.file))

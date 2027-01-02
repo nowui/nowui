@@ -2640,6 +2640,54 @@ function requestFacts() {
   return facts
 }
 
+test("共用具名 setup 时分别复核页面，最后一处撤下才失去钩子来源", () => {
+  const facts = requestFacts()
+  const { client, revision } = facts
+  const [page] = client.pages
+  const report = facts.coverage[1]
+  const at = (start, end) => ({ file: report.file, start, end })
+  const fn = { id: "setup", name: "setup", span: at(92, 97) }
+  const other = { id: "other", name: "setup", span: { ...client.entry, start: 35, end: 40 } }
+  const first = { target: fn.id, span: at(341, 346) }, second = { target: fn.id, span: at(406, 411) }
+  const wrong = { ...first, target: other.id }
+  page.declaration = at(300, 305)
+  facts.declarations[0].span = page.declaration
+  client.routes[0].declaration = page.declaration
+  page.span = at(306, 360)
+  page.route = { span: at(312, 335), pathSpan: at(316, 325), params: [] }
+  page.setupReference = { span: first.span, declaration: fn.span }
+  const next = { declaration: at(370, 375), span: at(376, 426), setupSpan: page.setupSpan, hooks: page.hooks,
+    setupReference: { span: second.span, declaration: fn.span } }
+  client.pages.push(next)
+  facts.declarations.push(fn, other, { id: "next", name: "Other", span: next.declaration })
+  const refs = facts.references.filter(r => r.span.file === report.file)
+  facts.references.push(first, second)
+  report.referenceCount += 2
+  const graph = new SourceGraph(facts)
+  const atSite = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+  const pages = span => atSite(span).filter(b => b.kind === "clientPage").map(b => b.page.declaration)
+  const [hook, event] = client.requests[0].origins
+  const call = facts.consumer.calls[0].operationSpan
+  let version = report.version
+  function verify(expected, ...uses) {
+    const references = [...refs, ...uses]
+    assert.ok(graph.update(revision, { revision, declarations: [], references,
+      coverage: [{ ...report, replaces: version, version: ++version, referenceCount: references.length }] }))
+    assert.deepEqual(pages(hook.span), expected)
+    assert.deepEqual(pages(fn.span), expected)
+    assert.deepEqual(atSite(call).map(b => b.kind === "clientRequest" ? b.origin : b.kind),
+      expected.length ? ["clientCall", hook, event] : ["clientCall", event])
+  }
+  assert.deepEqual(pages(first.span), [page.declaration])
+  verify([next.declaration], wrong, second)
+  assert.deepEqual(atSite(first.span), [{ kind: "reference", declaration: other }])
+  verify([next.declaration], first, wrong, second)
+  verify([next.declaration], second)
+  verify([])
+  verify([page.declaration], first)
+  verify([page.declaration, next.declaration], first, second)
+})
+
 test("常量展开失效时撤下对应事件或资源使用，保留独立调用和资源声明", () => {
   for (const facts of [requestFacts(), resourceFacts("web", true)]) {
     const { client, revision } = facts
