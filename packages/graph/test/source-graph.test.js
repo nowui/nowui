@@ -4655,6 +4655,80 @@ for (const destructured of [false, true]) test(`具名导航复核处理函数�
   assert.deepEqual(locate(), initial)
 })
 
+test("微信导航的禁用初值、保护和模板只认生效项，原展开仍须有效", () => {
+  const facts = navigationFacts("app")
+  const { client, revision } = facts
+  const { application, entry, sdk, theme, pages: [, dest], navigations: [nav] } = client
+  const at = (start, end) => ({ file: nav.span.file, start, end })
+  const optionsSpan = at(103, 106), actionNameSpan = at(140, 144), bindingSpan = at(373, 378)
+  const spread = at(221, 224), nameSpan = at(226, 234), prior = at(125, 130), current = at(236, 241)
+  const handlerSpan = at(252, 256), clickSpan = at(243, 257), valueSpan = at(258, 262)
+  const expressionSpan = at(390, 395)
+  facts.declarations.push({ id: "opts", name: "opts", span: optionsSpan },
+    { id: "open", name: "open", span: actionNameSpan }, { id: "input", name: "key", span: bindingSpan })
+  facts.references.push({ target: "input", span: expressionSpan }, { target: "open", span: handlerSpan },
+    { target: "opts", span: spread })
+  facts.coverage[1].referenceCount += 3
+  const span = at(208, 275), tagSpan = at(209, 215), importSpan = sdk.references[1].span
+  const attributes = [
+    { kind: "spread", span: at(216, 225), valueSpan: spread, dynamic: false, properties: [
+      { kind: "property", name: "disabled", value: false, span: at(115, 130),
+        nameSpan: at(115, 123), valueSpan: prior, overriddenBy: nameSpan },
+    ] },
+    { kind: "property", name: "disabled", value: false, span: at(226, 242), nameSpan, valueSpan: current },
+    { kind: "property", name: "onClick", value: "dynamic", span: clickSpan, nameSpan: at(243, 250), valueSpan: handlerSpan },
+  ]
+  client.components.push({ name: "Button", origin: { kind: "sdk", importSpan }, span, tagSpan, attributes,
+    children: [{ kind: "text", span: valueSpan }] })
+  const graph = new SourceGraph(facts)
+  const button = { span, tagSpan, importSpan, handlerSpan, clickSpan, valueSpan,
+    named: { actionSpan: at(132, 177), actionNameSpan, optionsSpan, attributes },
+    navigation: { span: nav.span, parameter: nav.params[0] } }
+  const parameter = { ...dest.route.params[0], bindingSpan, destructureSpan: at(372, 379) }
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex")
+  const encode = obj => Buffer.from(JSON.stringify(obj))
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 420, sha256: hash(file) }))
+  const ir = { kind: "appNavigation", buildId: "", origin: { application, entry, sdk, theme, sources },
+    root: { content: { texts: [], button } },
+    pushTarget: { route: "/next", page: { declaration: dest.declaration, pathSpan: dest.route.pathSpan, parameter },
+      content: { reference: { expressionSpan, fieldSpan: expressionSpan } } } }
+  const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId }), target = "wechat"
+  const generated = new Map()
+  function file(path, rows) {
+    const bytes = Buffer.from(rows.map(([, , value]) => value ?? "x").join(""))
+    generated.set(path, bytes)
+    let end = 0
+    const sites = rows.map(([kind, span, value]) => {
+      const start = end
+      end += value?.length ?? 1
+      return { kind, span, start, end }
+    })
+    return { path, sha256: hash(bytes), sites }
+  }
+  const guard = ["disabled", current], label = ["text", valueSpan], event = ["event", handlerSpan]
+  const param = ["parameter", parameter.span], read = ["read", expressionSpan]
+  const files = [
+    file("pages/home/index.js", [[...guard, "false"], label, event, guard, ["navigation", nav.span],
+      ["argument", nav.params[0].span], ["value", nav.params[0].valueSpan]]),
+    file("pages/home/index.wxml", [guard, event, label]),
+    file("next/index.js", [param, param, read]), file("next/index.wxml", [read]),
+  ]
+  function locate(span) {
+    const sourceMap = encode({ target, buildId, files })
+    return locateGenerated(graph, { target, revision, buildId, sources, sourceMapSha256: hash(sourceMap) },
+      { plan, sourceMap, generated }, { span })
+  }
+  assert.equal(locate(current).length, 3)
+  assert.deepEqual(locate(prior), [])
+  files[0].sites[3].span = prior
+  assert.throws(() => locate(current))
+  files[0].sites[3].span = current
+  const coverage = facts.coverage[1]
+  assert(graph.update(revision, { revision, declarations: [], references: facts.references.slice(1, -1),
+    coverage: [{ ...coverage, version: 2, replaces: 1, referenceCount: coverage.referenceCount - 1 }] }))
+  assert.throws(() => locate(current))
+})
+
 function dialogFixture() {
   const facts = clientFacts(), { client, revision } = facts
   const { application, entry, sdk, theme, pages: [page] } = client, importSpan = sdk.references[1].span
