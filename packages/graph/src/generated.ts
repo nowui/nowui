@@ -18,7 +18,7 @@ type Expected = {
   files: Map<string, FileSites> | undefined
   layout: boolean
   complete?: boolean
-  verify?: (kind: string, index: number, fragment: string) => void
+  verify?: (kind: string, index: number, fragment: string, path: string) => void
 }
 type Position = { path: string; start: number; end: number }
 const templates = new Set(["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.mjs"])
@@ -571,12 +571,14 @@ function dialogFiles(artifact: Artifact, root: Record<string, unknown>, body: Re
 }
 
 // 事件位置仍在组件中，不代表更正后的引用仍指向原处理函数。
-function navigationEvent({ bindings, checkSpan }: Artifact, button: Record<string, unknown>, call: SourceSpan): Site {
+function navigationEvent({ bindings, checkSpan }: Artifact, button: Record<string, unknown>, call: SourceSpan) {
   const span = location(button.handlerSpan), sites = bindings(span)
+  const options = button.named !== undefined && record(button.named).attributes !== undefined
   check(sites.some(b => b.kind === "clientComponent" && b.component.origin.kind === "sdk" &&
     b.component.name === "Button" && spanKey(b.component.tagSpan) === spanKey(location(button.tagSpan)) &&
-    b.component.attributes.some(a => a.kind === "property" && a.name === "onClick" && !a.overriddenBy &&
-      !a.uncertain && spanKey(a.span) === spanKey(location(button.clickSpan)) && spanKey(a.valueSpan) === spanKey(span))))
+    (options || b.component.attributes.length === 1) && b.component.attributes.some(a =>
+      a.kind === "property" && a.name === "onClick" && !a.overriddenBy && !a.uncertain &&
+      spanKey(a.span) === spanKey(location(button.clickSpan)) && spanKey(a.valueSpan) === spanKey(span))))
   if (button.named === undefined) {
     check(call.file === span.file && span.start <= call.start && call.end <= span.end)
   } else {
@@ -590,7 +592,48 @@ function navigationEvent({ bindings, checkSpan }: Artifact, button: Record<strin
     check(declarations.length === 1 && declarations[0]?.kind === "declaration" &&
       refs.length === 1 && refs[0]?.kind === "reference" && refs[0].declaration.id === declarations[0].declaration.id)
   }
-  return { kind: "event", span }
+  return { event: { kind: "event", span }, options }
+}
+
+// 展开前项保留在原组件。只给本次生效、且能核回原展开对象的布尔值标记生成位置。
+function navigationFiles(artifact: Artifact, web: boolean, button: Record<string, unknown>,
+  target: Record<string, unknown>, sites: Site[]): Expected {
+  const named = record(button.named)
+  const { attributes } = artifact.component(button, "Button")
+  const spread = attributes[0]
+  check(isDeepStrictEqual(attributes, named.attributes) && spread?.kind === "spread" && !spread.dynamic &&
+    spread.properties?.length && isDeepStrictEqual(artifact.target(spread.valueSpan)?.span, location(named.optionsSpan)))
+  const [label, event, navigation, argument, value, parameter, read] = sites
+  check(sites.length === 7 && label && event && navigation && argument && value && parameter && read)
+  const values = new Map<string, boolean>()
+  for (const attr of attributes) {
+    for (const property of attr.kind === "property" ? [attr] : attr.properties ?? []) {
+      const { name, value, valueSpan, overriddenBy } = property
+      if (name === "onClick" || overriddenBy) continue
+      check(!property.uncertain && (name === "disabled" || name === "loading") && typeof value === "boolean")
+      sites.push({ kind: name, span: valueSpan })
+      values.set(name, value)
+    }
+  }
+  check(values.size)
+  // 保护和渲染分别读禁用值。微信的初值和模板由不同文件提供。
+  const guard = sites.filter(s => s.kind === "disabled")
+  const flags = [...guard, ...sites.filter(s => s.kind === "loading")]
+  const files = new Map<string, FileSites>()
+  if (web) {
+    files.set("app/Action.jsx", [event, ...guard, navigation, argument, value, ...flags, event, label])
+    files.set(browserPage(text(target.address)), uses([parameter, parameter, read]))
+  } else {
+    files.set("pages/home/index.js", [...flags, label, event, ...guard, navigation, argument, value])
+    files.set("pages/home/index.wxml", [...flags, event, label])
+    const page = text(target.route).slice(1) + "/index."
+    files.set(page + "js", uses([parameter, parameter, read]))
+    files.set(page + "wxml", [read])
+  }
+  return { sites, files, layout: false, verify(kind, index, fragment, path) {
+    if (!values.has(kind)) return
+    if (web || path === "pages/home/index.js" && index < flags.length) check(fragment === String(values.get(kind)))
+  } }
 }
 
 // 只登记受检 IR 和同版图共同支持的来源。一次事件可同时出现在方法和模板绑定中。
@@ -634,7 +677,8 @@ function sources(artifact: Artifact, web: boolean) {
     const reference = record(record(web ? target.body : target.content).reference)
     component("text", button.valueSpan, button, "Button")
     const call = location(nav.span), declaration = location(page.declaration)
-    result.push(navigationEvent(artifact, button, call))
+    const { event, options } = navigationEvent(artifact, button, call)
+    result.push(event)
     // 目标声明可以原地不动，仍须核实本次路由路径。
     const path = location(page.pathSpan)
     check(bindings(path).some(b => b.kind === "clientPage" && b.page.route &&
@@ -648,6 +692,7 @@ function sources(artifact: Artifact, web: boolean) {
     const read = parameterRead(artifact, page, reference)
     check(read)
     result.push({ kind: "read", span: location(reference.expressionSpan), ...(!read.direct && { field: read.field }) })
+    if (options) return navigationFiles(artifact, web, button, target, result)
   }
   check(result.length)
   return { sites: result, layout: !!body.layout, files: undefined }
@@ -727,7 +772,7 @@ export function matchGeneratedBatch(basis: Pick<Basis, "buildId" | "target">, ma
       // 文件已核 UTF-8，两个边界都不能落在续字节上。
       check(start < end && end <= bytes.length &&
         (bytes[start]! & 0xc0) !== 0x80 && (end === bytes.length || (bytes[end]! & 0xc0) !== 0x80))
-      expected.verify?.(site.kind, position, Buffer.from(bytes.subarray(start, end)).toString("utf8"))
+      expected.verify?.(site.kind, position, Buffer.from(bytes.subarray(start, end)).toString("utf8"), path)
       seen.add(site)
       for (const { query, source, hits } of roots) {
         if ("path" in query ? path === query.path && start <= query.offset && query.offset < end
