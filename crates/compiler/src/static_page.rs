@@ -242,6 +242,12 @@ fn render<'a>(
             });
         }
     };
+    if let Some(route) = content.state.as_ref().and_then(|s| s.route_action.as_ref()) {
+        return Err(Error {
+            span: &route.await_span,
+            reason: "当前目标暂不支持导航结果的等待与交付",
+        });
+    }
     let dialog = content.dialog.as_deref();
     if let Some(dialog) = dialog
         && target != Target::Browser

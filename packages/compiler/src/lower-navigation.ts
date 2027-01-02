@@ -28,12 +28,16 @@ export async function imported(project: Project, id: ts.Identifier, sdk?: string
   return location(statement.moduleSpecifier)
 }
 
-export function inlineAction(button: ts.JsxElement) {
+export function clickAction(button: ts.JsxElement) {
   const [click, other] = button.openingElement.attributes.properties
   check(click && ts.isJsxAttribute(click) && ts.isIdentifier(click.name) && click.name.text === "onClick" &&
     click.initializer && ts.isJsxExpression(click.initializer), click ?? button, "需要直接声明 onClick")
   check(!other, other ?? button, "点击按钮暂不支持其他属性")
-  const handler = click.initializer.expression
+  return { click, handler: click.initializer.expression }
+}
+
+export function inlineAction(button: ts.JsxElement) {
+  const { click, handler } = clickAction(button)
   check(handler && ts.isArrowFunction(handler) && !handler.parameters.length && !handler.modifiers?.length &&
     ts.isCallExpression(handler.body), handler ?? click, "点击处理器须用无参箭头直接调用一次动作")
   return { click, handler, go: handler.body, details: {} }
@@ -44,24 +48,33 @@ export async function lowerClick(project: Project, root: ts.JsxElement, client: 
   const button = onlyElement(root)
   const { click, handler, go, details } = prefix.length
     ? await namedAction(project, prefix, button, client.components) : inlineAction(button)
-  const at = location(go)
-  check(at.file === nav.span.file && at.start === nav.span.start && at.end === nav.span.end,
-    go, "仅支持本次点击直接触发的导航")
-  const [route, args] = go.arguments
-  check(route && ts.isPropertyAccessExpression(route) && ts.isIdentifier(route.expression) &&
-    ts.isIdentifier(go.expression), go, "请直接调用具名导航并指定目标路由")
+  const navigation = await navigateCall(project, go, client.sdk.name, nav, name)
+  return { button, clickSpan: location(click), handlerSpan: location(handler), ...details, navigation }
+}
+
+export function routeArgument(go: ts.CallExpression, name: string, result = false) {
+  const args = go.arguments[result ? 0 : 1]
   check(args && ts.isObjectLiteralExpression(args) && args.properties.length === 1,
-    args ?? go, "只支持直接声明一个导航参数")
+    args ?? go, result ? "只支持直接交付一个结果字段" : "只支持直接声明一个导航参数")
   const prop = args.properties[0]
   check(prop && ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text === name &&
     ts.isStringLiteral(prop.initializer) && prop.initializer.text.isWellFormed(),
-    prop ?? args, "请直接传入目标路由的字符串字面量")
-  const navigation = {
-    span: nav.span, routeSpan: nav.routeSpan, importSpan: await imported(project, go.expression, client.sdk.name),
-    targetImportSpan: await imported(project, route.expression),
-    parameter: { name, span: location(prop), value: prop.initializer.text, valueSpan: location(prop.initializer) },
+    prop ?? args, result ? "请直接交付结果字段的字符串字面量" : "请直接传入目标路由的字符串字面量")
+  return { name, span: location(prop), value: prop.initializer.text, valueSpan: location(prop.initializer) }
+}
+
+export async function navigateCall(project: Project, go: ts.CallExpression, sdk: string, nav: NavigationSite, name: string) {
+  const at = location(go)
+  check(at.file === nav.span.file && at.start === nav.span.start && at.end === nav.span.end,
+    go, "仅支持本次点击直接触发的导航")
+  const [route] = go.arguments
+  check(route && ts.isPropertyAccessExpression(route) && ts.isIdentifier(route.expression) &&
+    ts.isIdentifier(go.expression), go, "请直接调用具名导航并指定目标路由")
+  const parameter = routeArgument(go, name)
+  return {
+    span: nav.span, routeSpan: nav.routeSpan, importSpan: await imported(project, go.expression, sdk),
+    targetImportSpan: await imported(project, route.expression), parameter,
   }
-  return { button, clickSpan: location(click), handlerSpan: location(handler), ...details, navigation }
 }
 
 export async function lowerReference(project: Project, root: ts.JsxElement, binding: ts.ParameterDeclaration,

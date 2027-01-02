@@ -150,6 +150,12 @@ pub struct PageSite {
     pub path_span: SourceSpan,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parameter: Option<Parameter>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub result: Option<Box<RouteResult>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -273,6 +279,12 @@ pub struct Content {
     pub button: Option<Box<Button>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<Box<TextReference>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub finish: Option<Box<FinishButton>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -575,6 +587,72 @@ pub struct Parameter {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteResult {
+    pub name: String,
+    pub span: SourceSpan,
+    pub name_span: SourceSpan,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub raw_name: Option<String>,
+}
+
+/// 只有本次确认才能将声明的结果写回原状态。计划不含运行期窗口、条目或等待票。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteAction {
+    pub action_span: SourceSpan,
+    pub action_name_span: SourceSpan,
+    pub binding_span: SourceSpan,
+    pub await_span: SourceSpan,
+    pub guard_span: SourceSpan,
+    pub guard_receiver_span: SourceSpan,
+    pub outcome_span: SourceSpan,
+    pub confirmed_span: SourceSpan,
+    pub field_span: SourceSpan,
+    pub update: MemberUpdate,
+    pub button: Button,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FinishButton {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub click_span: SourceSpan,
+    pub handler_span: SourceSpan,
+    pub action_span: SourceSpan,
+    pub action_name_span: SourceSpan,
+    pub call: FinishCall,
+    pub label: RouteLabel,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FinishCall {
+    pub span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub argument: Argument,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteLabel {
+    pub expression_span: SourceSpan,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub receiver_span: Option<SourceSpan>,
+    pub field_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextReference {
     pub span: SourceSpan,
     pub tag_span: SourceSpan,
@@ -595,7 +673,7 @@ pub struct StringState {
     pub binding_span: SourceSpan,
     pub setter_span: SourceSpan,
     pub text: StateText,
-    /// button、input、form 恰选一项。只保存源码中的初值，不保存用户输入。
+    /// button、input、form、route_action 恰选一项。只保存源码中的初值，不保存用户输入。
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -614,6 +692,12 @@ pub struct StringState {
         deserialize_with = "crate::protection::present"
     )]
     pub form: Option<Box<StateForm>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub route_action: Option<Box<RouteAction>>,
 }
 
 /// 只有提交快照能更新外层正文。布尔字段从两份静态正文中选一份。
