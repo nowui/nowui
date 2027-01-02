@@ -51,7 +51,8 @@ function createWindow(capacity, versioned) {
       if (pending !== applying) return false
       pending = undefined
       for (const [key, { identity, revision }] of next) {
-        rows.set(key, { identity, revision, state: rows.get(key)?.state })
+        const row = rows.get(key)
+        if (!row || row.revision !== revision) rows.set(key, { identity, revision, state: row?.state })
       }
       visible = next
       return true
@@ -61,6 +62,16 @@ function createWindow(capacity, versioned) {
   function current(binding) {
     const key = binding?.identity?.key
     if (binding && visible.get(key) === binding) return rows.get(key)
+  }
+
+  // 送验前取得观察，结果返回时再核。换序和离屏保留行资格，写视图仍须当前绑定。
+  function watch(binding) {
+    const { identity, revision } = binding ?? {}
+    const key = identity?.key
+    const row = rows.get(key)
+    if (!row || row.blocked || row.identity !== identity || row.revision !== revision) return
+    const token = row.observation ??= Symbol()
+    return () => rows.get(key)?.observation === token
   }
 
   // 状态由宿主提供不可变快照。一次编辑后旧校验或事件不能覆盖较新输入。
@@ -79,6 +90,7 @@ function createWindow(capacity, versioned) {
     pending = undefined
     visible.delete(identity.key)
     const blocked = Symbol()
+    row.observation = undefined
     row.blocked = blocked
     row.removed = removed
     if (removed) row.state = undefined
@@ -94,6 +106,7 @@ function createWindow(capacity, versioned) {
 
   return Object.freeze({
     begin,
+    ...(versioned ? { watch } : {}),
     bindings: () => [...visible.values()],
     read: binding => current(binding)?.state,
     update,
