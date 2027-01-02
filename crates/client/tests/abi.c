@@ -73,6 +73,12 @@ int main(void) {
     picker.mount = 1;
     assert(nowui_picker_index(producer, &picker, sizeof(picker), bytes, sizeof(bytes), NULL, 0) == NOWUI_UNVERIFIED);
     assert(picker.kind == 0 && picker.initial.reference == 0 && picker.label.reference == 0);
+    assert(nowui_check_picker_value(NOWUI_DATE_ONLY, instant, 10) == NOWUI_OK);
+    assert(nowui_check_picker_value(NOWUI_DATE_ONLY, invalid, 10) == NOWUI_ENCODING);
+    assert(nowui_check_picker_value(NOWUI_TIME_ONLY, instant + 11, 15) == NOWUI_OK);
+    assert(nowui_check_picker_value(NOWUI_TIME_ONLY, instant + 11, 12) == NOWUI_ENCODING);
+    assert(nowui_check_picker_value(NOWUI_DATE_ONLY, instant + 11, 15) == NOWUI_ENCODING);
+    assert(nowui_check_picker_value(0, instant, 10) == NOWUI_ARGUMENT);
 #endif
     uint64_t id, replaced;
     assert(!nowui_post(producer, &msg, bytes, sizeof(bytes), &id, &replaced));

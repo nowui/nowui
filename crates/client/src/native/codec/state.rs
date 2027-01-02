@@ -19,7 +19,7 @@ const DATE_PICKER: u8 = 60;
 const TIME_PICKER: u8 = 61;
 
 impl PickerType {
-    fn accepts(self, value: &str) -> bool {
+    pub(crate) fn accepts(self, value: &str) -> bool {
         match self {
             Self::DateOnly => crate::calendar::date(value).is_some(),
             Self::TimeOnly => crate::calendar::clock(value).is_some(),

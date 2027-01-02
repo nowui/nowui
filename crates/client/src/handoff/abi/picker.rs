@@ -7,6 +7,29 @@ use super::{
 };
 use crate::native::{self, Capabilities, Host, Installation, PickerType};
 
+const DATE_ONLY: u32 = 1;
+const TIME_ONLY: u32 = 2;
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn nowui_check_picker_value(kind: u32, data: *const u8, length: u32) -> u32 {
+    boundary(|| {
+        let domain = match kind {
+            DATE_ONLY => PickerType::DateOnly,
+            TIME_ONLY => PickerType::TimeOnly,
+            _ => return Err(Status::Argument),
+        };
+        if length > 15 {
+            return Err(Status::Encoding);
+        }
+        let bytes = unsafe { input(data, length)? };
+        let text = std::str::from_utf8(bytes).map_err(|_| Status::Encoding)?;
+        if !domain.accepts(text) {
+            return Err(Status::Encoding);
+        }
+        Ok(())
+    })
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct PickerIndex {
@@ -60,8 +83,8 @@ unsafe extern "C" fn nowui_picker_index(
                 return Err(Status::Unverified);
             };
             f.kind = match p.kind {
-                PickerType::DateOnly => 1,
-                PickerType::TimeOnly => 2,
+                PickerType::DateOnly => DATE_ONLY,
+                PickerType::TimeOnly => TIME_ONLY,
             };
             f.state = p.state;
             f.input = p.input;

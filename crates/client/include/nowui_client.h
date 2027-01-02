@@ -211,6 +211,8 @@ typedef struct {
 uint32_t nowui_picker_index(const NowuiProducer *, NowuiPickerIndex *index,
     uint32_t size, const uint8_t *manifest, uint32_t manifest_length,
     const uint8_t *page, uint32_t page_length);
+/* 只校验所选域的完整规范原文。同步借用，不转换、不发送、不核准操作。 */
+uint32_t nowui_check_picker_value(uint32_t kind, const uint8_t *data, uint32_t length);
 
 /* macOS 只读双页索引。原窗生产端创建线程同步调用。size 和 index_size 分别传
  * 安装和输出结构的 sizeof。两块按清单顺序一次核验，失败不写输出，不留指针。

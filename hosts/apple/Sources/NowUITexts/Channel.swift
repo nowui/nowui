@@ -123,6 +123,13 @@ package final class Channel {
         return index
     }
 
+    package func pickerChange(_ index: NowuiPickerIndex, _ value: String) throws {
+        guard index.target.window == target.window, index.target.generation == target.generation
+        else { throw TextFailure.unavailable }
+        _ = try action(source: UInt64(index.event), mount: index.mount,
+                       micros: Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000), bytes: Array(value.utf8))
+    }
+
     package func textFormIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation,
                                display: UInt64, mount: UInt64) throws -> NowuiTextFormIndex {
         guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
