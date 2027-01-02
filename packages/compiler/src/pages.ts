@@ -6,7 +6,7 @@ import { object } from "./api/syntax.js"
 import { checkControlUse, componentFile, isControl, type ControlFiles } from "./components.js"
 import type { PageSite } from "./facts.js"
 import { checkNavigations } from "./navigation.js"
-import { collectIterations } from "./iterations.js"
+import { collectIterations, standardStatic } from "./iterations.js"
 import { collectTimeArguments, type TimeArgument } from "./time.js"
 import { batches, iterationBinding, memberName, ungroup, wrapped } from "./symbols.js"
 
@@ -217,6 +217,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const translations: ts.CallExpression[] = []
   const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
   const iterations = new Set<ts.Node>()
+  const aggregates = new Set<ts.CallExpression>()
   const callbacks = new Map<ts.Node, ts.ParameterDeclaration>()
   const lifecycle: ts.Node[] = []
   const renders: ts.Node[] = []
@@ -242,6 +243,13 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
         const symbol = ts.isShorthandPropertyAssignment(node.parent)
           ? await project.checker.getShorthandAssignmentValueSymbol(node.parent) : symbols[index]
         if (!symbol) continue
+        if (symbol.name === "all" && memberName(node.parent) === node) {
+          const target = outer(node.parent)
+          const call = target.parent
+          if (ts.isCallExpression(call) && call.expression === target && call.arguments.length === 1 &&
+            ts.isArrayLiteralExpression(unwrap(call.arguments[0]!)) &&
+            await standardStatic(project, bindings, node.parent, symbol, "Promise")) aggregates.add(call)
+        }
         if (symbol.name === "compare" && (ts.isPropertyAccessExpression(node.parent) ||
           ts.isElementAccessExpression(node.parent)) && memberName(node.parent) === node) {
           const target = outer(node.parent)
@@ -331,6 +339,6 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
     }
   }
   const { navigations, calls } = await checkNavigations(project, navigation, references, owners, pages)
-  return { pages, pageSites, navigations, calls, setters, iterations, callbacks, renders, lifecycle, stateCalls,
+  return { pages, pageSites, navigations, calls, setters, iterations, aggregates, callbacks, renders, lifecycle, stateCalls,
     timeArguments, parseBindings, owners, translations, escaped, indirect, references }
 }
