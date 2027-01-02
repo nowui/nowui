@@ -1,6 +1,7 @@
 import * as ts from "typescript/ast"
 import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
 import { ApiError, check, location, paths as sourcePaths } from "./api/source.js"
+import { unwrap } from "./literals.js"
 import { object } from "./api/syntax.js"
 import { checkControlUse, componentFile, isControl, type ControlFiles } from "./components.js"
 import type { PageSite } from "./facts.js"
@@ -70,6 +71,30 @@ async function checkSetup(project: Project, property: ts.ObjectLiteralElementLik
   if (ts.isBlock(fn.body)) collect(fn.body)
   else result(fn.body)
   return { fn, hooks, render }
+}
+
+// 只认 setup 直接返回的唯一 render。其他钩子和分支可能改变首次展示或在动作后卸载页面。
+export function directPages(renders: readonly ts.Node[], roots: ReadonlySet<ts.Node>,
+  declaration: (statement: ts.Statement) => boolean) {
+  const pages = new Map<ts.Node, ts.Node>()
+  for (const render of renders) {
+    const result = render.parent
+    if (!ts.isObjectLiteralExpression(result) || result.properties.length !== 1 ||
+      !ts.isReturnStatement(result.parent) || !ts.isBlock(result.parent.parent)) continue
+    const block = result.parent.parent
+    if (block.statements.some(s => s !== result.parent && !declaration(s))) continue
+    const fn = ts.isPropertyAssignment(render) ? render.initializer : render
+    if (!(ts.isArrowFunction(fn) || ts.isMethodDeclaration(fn) || ts.isFunctionExpression(fn)) || !fn.body) continue
+    let body = fn.body
+    if (ts.isBlock(body)) {
+      const [first, extra] = body.statements
+      if (!first || extra || !ts.isReturnStatement(first) || !first.expression) continue
+      body = first.expression
+    }
+    const root = unwrap(body)
+    if (roots.has(root)) pages.set(block, root)
+  }
+  return pages
 }
 
 function checkRoute(route: ts.Expression) {
@@ -245,7 +270,9 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
           check((await target.valueDeclaration?.resolve())?.getSourceFile().fileName !== sdk, node,
             "请通过本端 SDK 的具名导入或命名空间成员直接引用组件")
         }
-        if ((target.flags & (SymbolFlags.BlockScopedVariable | SymbolFlags.FunctionScopedVariable)) &&
+        // 本地具名处理器可能还绑定在独立的关闭入口上。沿同批真实符号保留这些使用处。
+        if (((target.flags & (SymbolFlags.BlockScopedVariable | SymbolFlags.FunctionScopedVariable)) ||
+          (target === symbol && target.flags & SymbolFlags.Function)) &&
           !((ts.isVariableDeclaration(node.parent) || ts.isParameterDeclaration(node.parent)) && node.parent.name === node)) {
           const refs = references.get(target) ?? []
           refs.push(node)

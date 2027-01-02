@@ -4,7 +4,7 @@ import { checkSpread, isChoice, isInput, type componentSites } from "./component
 import { checkDialogs, extraActions, forwarded } from "./dialogs.js"
 import { check, location, paths } from "./api/source.js"
 import type { PageSite, SourceSpan, StateSite } from "./facts.js"
-import { original } from "./pages.js"
+import { original, type checkClientCalls } from "./pages.js"
 import { wrapped } from "./symbols.js"
 
 // 只检查本层可能提前返回的路径，内层函数的 return 不会跳过本次状态调用。
@@ -77,7 +77,7 @@ async function handler(project: Project, value: ts.Node, required = true) {
 }
 
 export async function checkEvents(project: Project, sites: Awaited<ReturnType<typeof componentSites>>,
-  setters: ReadonlySet<ts.Node>, states: ReadonlySet<ts.CallExpression>) {
+  bindings: Awaited<ReturnType<typeof checkClientCalls>>, states: ReadonlySet<ts.CallExpression>) {
   const handlers: ts.Node[] = []
   const actions = new Map<ts.Node, ts.ConciseBody>()
   for (const site of sites.components) {
@@ -104,6 +104,6 @@ export async function checkEvents(project: Project, sites: Awaited<ReturnType<ty
       }
     }
   }
-  await checkDialogs(project, sites, actions, setters, states)
+  await checkDialogs(project, sites, actions, bindings, states)
   return handlers
 }
