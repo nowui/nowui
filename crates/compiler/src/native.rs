@@ -293,6 +293,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         let root = assign(Source::Content(content));
         if content.show_list.is_some()
             || content.state.as_ref().is_some_and(|s| s.form.is_some())
+            || content.switch_input.is_some()
             || (content.number_input.is_some() && target != Target::Android)
             || (content.index_list.is_some() && target != Target::Ios)
             || content.table.is_some()
