@@ -417,6 +417,42 @@ test("组件按原位置关联展开、覆盖、实例键和子项，共用导�
   assert.equal(query(c.origin.importSpan, "next").bindings.length, 1)
 })
 
+test("同一源码组件的标签改绑时只撤该使用点，保留普通引用，不补推新组件", () => {
+  const facts = clientFacts()
+  const { client, revision } = facts
+  const report = facts.coverage[1]
+  const at = (start, end) => ({ file: report.file, start, end })
+  const original = { id: "original", name: "View", span: at(31, 35) }
+  const other = { id: "other", name: "View", span: { file: client.entry.file, start: 34, end: 38 } }
+  facts.declarations.push(original, other)
+  for (const start of [130, 180]) {
+    const tagSpan = at(start + 1, start + 5)
+    client.components.push({ name: original.name, origin: { kind: "source", declaration: original.span },
+      span: at(start, start + 8), tagSpan, children: [], attributes: [] })
+    facts.references.push({ span: tagSpan, target: original.id })
+  }
+  report.referenceCount = 2
+  const [, first, second] = facts.references
+  const changed = { ...first, target: other.id }
+  const graph = new SourceGraph(facts)
+  const sites = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+  const uses = d => sites(d.span).filter(b => b.kind === "clientComponentUse").map(b => b.tagSpan)
+  let version = report.version
+  function update(...references) {
+    assert.ok(graph.update(revision, { revision, declarations: [], references,
+      coverage: [{ ...report, replaces: version, version: ++version, referenceCount: references.length }] }))
+  }
+  assert.deepEqual(uses(original), [first.span, second.span])
+  for (const refs of [[], [changed], [first, changed], [changed, first]]) {
+    update(...refs, second)
+    assert.deepEqual(uses(original), [second.span])
+    assert.deepEqual(uses(other), [])
+    assert.deepEqual(sites(first.span).map(b => b.kind), refs.map(() => "reference"))
+  }
+  update(first, second)
+  assert.deepEqual(uses(original), [first.span, second.span])
+})
+
 test("同名源码组件按声明反查，拒绝错导入、原文值、串属性覆盖和错位实例键", () => {
   const facts = componentFacts()
   const { client, revision } = facts
@@ -2639,6 +2675,52 @@ function requestFacts() {
   facts.coverage[1].referenceCount = 3
   return facts
 }
+
+test("组件常量右值和命名空间成员分别复核原引用，撤下对应使用点和转交请求", () => {
+  for (const namespace of [false, true]) {
+    const facts = requestFacts()
+    const { revision, client } = facts
+    const report = facts.coverage[1]
+    const at = (start, end) => ({ file: report.file, start, end })
+    const view = { id: "view", name: "View", span: at(30, 34) }
+    const alias = { id: "alias", name: "Left", span: at(40, 44) }
+    const tagSpan = at(201, namespace ? 210 : 205)
+    const use = at(201, 205), last = namespace ? at(206, 210) : at(49, 53)
+    const references = namespace ? [use, last] : [last]
+    client.components.push({ name: view.name, span: at(200, 229), tagSpan, attributes: [], children: [],
+      origin: { kind: "source", declaration: view.span, references } })
+    facts.declarations.push(view, alias)
+    const edge = { span: last, target: view.id }
+    const handler = at(178, 181)
+    client.requests[0].origins[1] = { kind: "event", span: handler, via: [], handlerReferences: [handler, use, last] }
+    client.components[0].attributes[0].valueSpan = handler
+    facts.references.push({ span: use, target: alias.id }, edge)
+    report.referenceCount += 2
+    const refs = facts.references.filter(r => r.span.file === report.file)
+    const graph = new SourceGraph(facts)
+    const verify = (present, index = graph) => {
+      const links = span => index.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+      for (const span of [last, view.span]) {
+        assert.deepEqual(links(span).filter(b => b.kind === "clientComponentUse").map(b => b.tagSpan), present ? [tagSpan] : [])
+      }
+      const call = links(client.requests[0].span)
+      assert.deepEqual(call.filter(b => b.kind === "clientRequest").map(b => b.origin.kind),
+        present ? ["lifecycle", "event"] : ["lifecycle"])
+    }
+    verify(true)
+    const wrong = r => r === edge ? { span: last, target: "first" } : r
+    verify(false, new SourceGraph({ ...facts, references: facts.references.map(wrong) }))
+    let version = report.version
+    for (const span of [use, last]) {
+      const changed = refs.map(r => r.span === span ? { span, target: "first" } : r)
+      for (const inputs of [refs.filter(r => r.span !== span), changed, refs]) {
+        assert.ok(graph.update(revision, { revision, declarations: [], references: inputs,
+          coverage: [{ ...report, replaces: version, version: ++version, referenceCount: inputs.length }] }))
+        verify(inputs === refs)
+      }
+    }
+  }
+})
 
 test("共用具名 setup 时分别复核页面，最后一处撤下才失去钩子来源", () => {
   const facts = requestFacts()
