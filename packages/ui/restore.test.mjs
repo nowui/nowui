@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { sessionReads as app } from "../app/session-reads.mjs"
+import { sessionReads as web } from "../web/session-reads.mjs"
+import { formDraft } from "./form.mjs"
 import { restoreDraft } from "./restore.mjs"
 
 const partition = Object.freeze({
@@ -24,6 +27,67 @@ test("同一已确认修订可独立恢复到两个窗口，保留空串和否�
   assert.notEqual(a, saved.values)
   assert(Object.isFrozen(a))
 })
+
+for (const [target, sessionReads] of Object.entries({ web, app })) {
+  test(`${target} 采用已读草稿前复核原资格和修订，采用后仍等用户提交`, async () => {
+    for (const change of ["none", "switch", "renew", "revision", "edit", "replace"]) {
+      const session = Object.freeze({ signal: new AbortController().signal })
+      const permission = new AbortController()
+      const origin = Object.freeze({ ...partition, session, signal: new AbortController().signal })
+      const reads = sessionReads(new AbortController().signal, session, () => session)
+      let active = origin
+      const pane = reads.appointment(origin, () => active)
+      const submitted = [], edits = []
+      const formHost = {
+        signal: AbortSignal.any([session.signal, origin.signal, permission.signal]),
+        current: () => active === origin, changed: (...args) => edits.push(args),
+        confirm: () => true, validate: () => true,
+        dispatch(values, done) { submitted.push(values); done("notSent") }
+      }
+      const base = { text: "原文", enabled: true }
+      let form = formDraft(base, formHost)
+      const before = form.watch(Object.keys(fields))
+      let revision = manifest.revision
+      const current = (ref, owner) => before.current() && owner === active &&
+        ref === manifest && ref.revision === revision
+      const initial = await pane.restoreDraft({ ...host, signal: permission.signal, current })
+      assert.deepEqual(initial, saved.values)
+
+      // 读取已完成，采用前仍可能换代，或编辑后又改回原文。
+      if (change === "switch") active = Object.freeze({ ...origin, appointment: "other" })
+      if (change === "renew") {
+        permission.abort()
+        const next = await pane.restoreDraft({ ...host, signal: new AbortController().signal })
+        assert.deepEqual(next, initial)
+        assert.notEqual(next, initial)
+      }
+      if (change === "revision") revision++
+      if (change === "edit") {
+        assert(form.edit("text", "新文"))
+        assert(form.edit("text", "原文"))
+      }
+      if (change === "replace") {
+        form.close()
+        form = formDraft(base, formHost)
+      }
+      assert.deepEqual(submitted, [])
+      if (current(manifest, origin)) {
+        assert.equal(change, "none")
+        const original = form
+        form = formDraft(initial, formHost)
+        original.close()
+        assert.deepEqual([edits, submitted], [[], []])
+        assert(await form.submit())
+        assert.deepEqual(submitted, [saved.values])
+        assert(Object.isFrozen(submitted[0]))
+      } else {
+        assert.notEqual(change, "none")
+        assert.equal(form.edit("enabled", false), change !== "renew" && change !== "switch")
+      }
+      form.close()
+    }
+  })
+}
 
 test("分区、草稿代次、修订和获准字段必须整份匹配", async () => {
   const reject = async patch => assert.equal(await restoreDraft({
