@@ -275,8 +275,8 @@ uint32_t nowui_state_finish(NowuiState *,const NowuiStateFrame *,uint32_t size,u
 uint32_t nowui_state_close(NowuiState *);
 uint32_t nowui_state_release(NowuiState *);
 
-#ifdef __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__
-/* macOS 单窗独立开关。所有调用在原生产端线程同步完成，指针仅本次借用。
+#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) || defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+/* macOS、iOS 单窗独立开关。只认本端安装。所有调用在原生产端线程同步完成，指针仅本次借用。
  * open 前将帧清零，填入当前安装、原窗、展示期 display 与本窗不复用的 mount。
  * 首帧和后续提案均须在实际应用并再次核实资格后 finish。size 为帧的 sizeof。
  * initial 和 disabled_ref 是来源引用，后者仅在省略时为 0。label 指向原页 UTF-8。

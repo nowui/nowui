@@ -9,7 +9,7 @@ mod list;
 #[cfg(any(target_os = "android", test))]
 mod number;
 mod state;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod switch;
 mod texts;
 use std::{

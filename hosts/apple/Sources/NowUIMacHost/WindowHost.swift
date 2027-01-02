@@ -1,19 +1,10 @@
 #if os(macOS)
 import AppKit
 import CNowUI
+import NowUITexts
 
-/// 同窗所有根和控件共享一个释放点，换根不能提前销毁仍在使用的通道。
-final class ControlLifetime: Sendable {
-    let channel: Channel
-
-    init(_ channel: Channel) {
-        self.channel = channel
-    }
-
-    deinit {
-        Task { @MainActor [channel] in channel.controlReleased() }
-    }
-}
+typealias Channel = NowUITexts.Channel
+typealias ControlLifetime = NowUITexts.ControlLifetime
 
 private final class Editor: NSTextView {
     var lifetime: ControlLifetime?

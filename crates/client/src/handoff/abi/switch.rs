@@ -197,7 +197,11 @@ unsafe extern "C" fn nowui_switch_open(
         let manifest = unsafe { input(manifest, manifest_length)? };
         let page = unsafe { input(page, page_length)? };
         let read = |i: &native::Installation<'_>| {
-            if i.host.target != native::Target::MacOs {
+            #[cfg(target_os = "macos")]
+            let target = native::Target::MacOs;
+            #[cfg(target_os = "ios")]
+            let target = native::Target::Ios;
+            if i.host.target != target {
                 return Err(Status::Unverified);
             }
             let host = native::Host {
