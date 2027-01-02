@@ -55,6 +55,15 @@ export function text(value: unknown): string {
   return value
 }
 
+// SourceFacts 和查询范围都相对工程根。保留工作区上级包的相对定位。
+export function sourceFile(value: unknown) {
+  const file = text(value)
+  if (file.startsWith("/") || file.includes("\\") || /^[a-z][a-z0-9+.-]*:/i.test(file)) {
+    throw new Error("源码定位须使用工程相对路径")
+  }
+  return file
+}
+
 export function publicName(value: unknown, label = "公开字段") {
   const name = text(value)
   if (!name.isWellFormed() || name.includes("\0") || Buffer.byteLength(name) > 63) throw new Error(label + "名称无效")
