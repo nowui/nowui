@@ -1,5 +1,6 @@
 import { clientSites, type ClientBinding } from "./client.js"
 import { apiPageSites, type ApiPageBinding } from "./api-pages.js"
+import { bindSourceQuery, type CurrentSourceQuery, type SourceReader } from "./source-query.js"
 import { importSites, type ImportBinding } from "./import-bindings.js"
 import { copySpan, sourceLinks, sourcePlans } from "./source-links.js"
 import type { ApiGraph } from "./api.js"
@@ -265,6 +266,7 @@ function correct(index: Index, facts: SourceFacts) {
 export class SourceGraph {
   #index: Index
   #generation = 0
+  #correction = 0
 
   constructor(facts: SourceFacts, api?: ApiGraph) {
     this.#index = buildIndex(this, facts, api)
@@ -273,10 +275,21 @@ export class SourceGraph {
   /** 换版整体发布。同版更正仅替换指定文件的引用，旧任务不能覆盖新修订。 */
   update(expectedRevision: string, facts: SourceFacts, api?: ApiGraph): boolean {
     if (this.#index.revision !== expectedRevision) return false
-    if (facts.revision === expectedRevision) return !api && correct(this.#index, facts)
+    if (facts.revision === expectedRevision) {
+      if (api || !correct(this.#index, facts)) return false
+      this.#correction++
+      return true
+    }
     this.#index = buildIndex(this, facts, api)
     this.#generation++
     return true
+  }
+
+  /** 仅由可信本地宿主绑定本次可见起点。使用原图和原游标，交付前复核同版更正。 */
+  bindQuery(current: CurrentSourceQuery, now: () => number = () => performance.now()): SourceReader | undefined {
+    const generation = this.#generation
+    return bindSourceQuery(this, this.#index.revision,
+      () => this.#generation === generation ? this.#correction : undefined, current, now)
   }
 
   query({ revision, roots }: SourceQuery): SourceAnswer {
@@ -328,6 +341,7 @@ export class SourceGraph {
   }
 }
 
+export type { CurrentSourceQuery, SourceReader, SourcePage } from "./source-query.js"
 export { ApiGraph, type ApiQuery } from "./api.js"
 export type { CurrentShow, ShowFiles } from "./show.js"
 export type { CurrentShowQuery } from "./show-query.js"

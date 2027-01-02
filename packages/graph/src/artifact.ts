@@ -92,6 +92,23 @@ export function clientArtifact(graph: SourceGraph, basis: SourceBasis & { target
   for (const page of web ? [plan.document, plan.destination] : [plan.root, plan.pushTarget]) {
     if (page === undefined) continue
     const body = record(web ? record(page).body : record(page).content)
+    if (body.layout && record(body.layout).kind === "wrap") {
+      check(plan.destination === undefined && plan.pushTarget === undefined && !list(body.texts).length)
+      only(body, ["span", "tagSpan", "importSpan", "texts", "layout"])
+      const layout = record(body.layout)
+      const children = list(layout.children).map(record)
+      check(children.length && children.every(item => item.kind === "text"))
+      artifact.prepare([location(body.tagSpan), location(layout.tagSpan),
+        ...children.flatMap(node => [location(node.tagSpan), location(node.valueSpan)])])
+      // 标签间的缩进也有位置。按直属元素原序配对，同文的 Text 不合并。
+      const direct = (part: Record<string, unknown>, name: string) => artifact.component(part, name).children
+        .filter(c => c.kind !== "text").map(c => c.kind === "element" && c.span)
+      check(isDeepStrictEqual(direct(body, "Page"), [layout.span]) &&
+        isDeepStrictEqual(direct(layout, "Wrap"), children.map(child => child.span)))
+      for (const child of children) {
+        check(isDeepStrictEqual(artifact.component(child, "Text").children, [{ kind: "text", span: child.valueSpan }]))
+      }
+    }
     if (body.numberInput !== undefined) {
       check(web ? basis.target === "browser" && page === plan.document : basis.target === "android" && page === plan.root)
     }
@@ -365,10 +382,11 @@ export function stateSources(artifact: ReturnType<typeof clientArtifact>,
 }
 
 // 两类产物沿同一棵已核布局树按前序定位。容器指标签，文本指原正文。
-export function visitLayout(raw: unknown, add: (kind: string, source: unknown, node: Record<string, unknown>) => void) {
+export function visitLayout(raw: unknown,
+  add: (kind: string, source: unknown, node: Record<string, unknown>) => void, root = true) {
   const node = record(raw)
   if (node.kind === "text") return add("text", node.valueSpan, node)
-  check(node.kind === "row" || node.kind === "column" || node.kind === "expanded")
+  check(node.kind === "row" || node.kind === "column" || node.kind === "expanded" || root && node.kind === "wrap")
   add(node.kind, node.tagSpan, node)
-  for (const child of list(node.children)) visitLayout(child, add)
+  for (const child of list(node.children)) visitLayout(child, add, false)
 }

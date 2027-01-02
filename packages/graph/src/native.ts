@@ -198,7 +198,8 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       : rawState && stateSources(artifact, source, body)
     const rows = sites(source, body)
     const ranges: { firstRow: number; list: ListSources; part?: IndexSources["sections"][number] }[] = []
-    if (special || number || state && "input" in state) {
+    const wrap = body.layout && record(body.layout).kind === "wrap"
+    if (special || number || wrap || state && "input" in state) {
       const size = count(entry.bytes)
       check(size > 0 && size <= 65536 && /^[0-9a-f]{64}$/u.test(text(entry.sha256)))
     }
@@ -234,10 +235,13 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       } else {
         rows.push(state.read, state.tag, state.caption, state.event, state.write, state.value)
       }
+    } else if (wrap) {
+      check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: false, disabled: false,
+        loading: false, navigate: false, parameter: false, wrap: true }))
     } else if (manifest.required !== undefined) {
       const required = record(manifest.required)
       check(required.state === undefined && required.input === undefined && required.list === undefined && required.indexList === undefined &&
-        required.image === undefined && required.icon === undefined && required.numberInput === undefined)
+        required.image === undefined && required.icon === undefined && required.numberInput === undefined && required.wrap === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
     const refs = list(entry.references)

@@ -560,3 +560,25 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --r
 一次提交 1 到 32 个起点，每项最多返回 32 个位置或使用点。首页省略 `offset`。重试用原结果的 `offset`，继续用 `nextOffset`，均把返回的字符串原样填入同一起点的 `offset`。更正所依赖的记录或借用其他起点的游标会返回 stale-offset。无关文件和追加的其他追踪号不改变已固定的独立结果。
 
 库调用续页须沿用同一索引实例，迁移查询的前后两个索引都要保留。离线 CLI 每页重建索引，续查须沿用同一组输入路径和对应证据。游标不能证明文件仍是最新版或授予访问资格。宿主须按读者、草稿与授权范围隔离索引。查询 JSON 上限 256 KiB，每个本地证据文件上限 16 MiB。
+
+### 在可信本地宿主中交付源码页
+
+宿主先按可见范围建立 `SourceGraph`，在派发前固定读者、调用和起点。每次新调用使用独立的 `call` 对象。仅当原读者、原授权、这份输入与全部起点仍有效时，核权回调才返回原会话对象。读者身份、图和调用均来自宿主，不能从请求文字或游标取得。
+
+```ts
+const session = {
+  reader, call, graph,
+  query: { revision, roots, signal, deadline, maxPages, maxBytes }
+}
+const bound = graph.bindQuery(() => authorized(session) ? session : undefined)
+const handle = bound?.prepare()
+if (handle) {
+  // 即使中间需要排队，也只保存句柄。实际交付时再取本页。
+  const page = bound?.deliver(handle)
+  if (page) send(page)
+}
+```
+
+起点不带 `offset`。本次调用重试首页仍用 `prepare()`，续页用 `prepare(page.next)`，重试该页沿用同一参数。同页在途只保留一份，句柄只能交付一次。每项的 `index` 和 `unfinished` 均按原起点从零编号。没有 `next` 而 `unfinished` 非空时，还有未读位置。各项缺证仍按 `gap` 解释。返回 `undefined` 时停止这次取页，不能自动切到新图或重发新调用。
+
+`maxPages` 限定实际批量查询次数，重取和同版更正后的重查也扣减。`maxBytes` 累计交付页的紧凑 JSON UTF-8 字节，含续页提示。两者不计量索引内部扫描。绝对截止时间 `deadline` 与 `performance.now()` 同单位、同起点，也可把宿主的单调时钟作为第二参数传入。收到撤权或到期通知应中止原信号，结束调用时执行 `bound?.close()`。换版后仍需读获准的历史时，宿主应保留原实例。原实例被换版后，旧调用不能继续。
