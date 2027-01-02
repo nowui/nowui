@@ -2,6 +2,7 @@ import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
 import { check, location } from "./api/source.js"
 import { staticLabel } from "./components.js"
+import { corePackage } from "./consumer.js"
 import { children, imported, inlineAction } from "./lower-navigation.js"
 import type { StateSite } from "./facts.js"
 
@@ -35,12 +36,12 @@ export function stateBinding(root: ts.JsxElement, prefix: readonly ts.Statement[
   return { ...binding, initial }
 }
 
-function inputAction(input: ts.JsxSelfClosingElement) {
+function controlledInput(input: ts.JsxSelfClosingElement, name: "Input" | "InputNumber") {
   const props = new Map<string, ts.JsxAttribute>()
   for (const attr of input.attributes.properties) {
     check(ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name) &&
       ["value", "onChange", "accessibilityLabel"].includes(attr.name.text) && !props.has(attr.name.text),
-      attr, "独立 Input 只支持直接声明 value、onChange 和 accessibilityLabel")
+      attr, "独立 " + name + " 只支持直接声明 value、onChange 和 accessibilityLabel")
     props.set(attr.name.text, attr)
   }
   function expression(attr: ts.JsxAttribute) {
@@ -49,10 +50,19 @@ function inputAction(input: ts.JsxSelfClosingElement) {
     return expr.expression
   }
   const value = props.get("value"), change = props.get("onChange")
-  check(value && change, input, "Input 需要同时声明受控值和变更处理器")
+  check(value && change, input, name + " 需要同时声明受控值和变更处理器")
   const label = staticLabel(props.get("accessibilityLabel"), input)
   const read = expression(value), handler = expression(change)
   check(ts.isIdentifier(read), read, "输入值须直接读取本次状态")
+  return { read, handler, fields: {
+    label: label.value, labelSpan: label.valueSpan,
+    valueSpan: location(value), readSpan: location(read), changeSpan: location(change),
+    handlerSpan: location(handler),
+  } }
+}
+
+function inputAction(input: ts.JsxSelfClosingElement) {
+  const { read, handler, fields } = controlledInput(input, "Input")
   check(ts.isArrowFunction(handler) && !handler.modifiers?.length && handler.parameters.length === 1,
     handler, "变更处理器须用同步单参箭头函数")
   const param = handler.parameters[0]!
@@ -64,10 +74,43 @@ function inputAction(input: ts.JsxSelfClosingElement) {
   const argument = update.arguments[0]!
   check(ts.isIdentifier(argument), argument, "请直接传递本次变更参数")
   return { read, parameter: param.name, argument, invoked: update.expression, fields: {
-    label: label.value, labelSpan: label.valueSpan,
-    valueSpan: location(value), readSpan: location(read), changeSpan: location(change),
-    handlerSpan: location(handler), parameterSpan: location(param.name),
+    ...fields, parameterSpan: location(param.name),
     update: { span: location(update), setterSpan: location(update.expression), argumentSpan: location(argument) },
+  } }
+}
+
+// 数值输入直接交给本次状态的更新函数，没有文本回显或中间事件参数。
+export async function lowerNumberInput(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
+  state: StateSite, sdk: string) {
+  const { value, setter, initial, call, id } = stateBindings(root, prefix, state)
+  check(initial && ts.isNullLiteral(initial), initial ?? call, "独立数值输入只支持 null 初值")
+  const type = call.typeArguments?.[0]
+  check(!call.questionDotToken && type && call.typeArguments?.length === 1 && ts.isUnionTypeNode(type) &&
+    type.types.length === 2 && type.types.some(t => ts.isLiteralTypeNode(t) && ts.isNullLiteral(t.literal)),
+    type ?? call, "请直接声明 Decimal | null 状态")
+  const decimal = type.types.find(ts.isTypeReferenceNode)
+  check(decimal && ts.isIdentifier(decimal.typeName) && !decimal.typeArguments, type, "请使用 Core 的 Decimal 类型")
+  const [input, extra] = children(root)
+  check(!extra, extra ?? root, "数值输入页不能跳过其他子项")
+  check(input && ts.isJsxSelfClosingElement(input), input ?? root, "请在 Page 中直接声明独立数值输入")
+  const { read, handler, fields } = controlledInput(input, "InputNumber")
+  check(ts.isIdentifier(handler), handler, "请直接传入本次数值状态的更新函数")
+  const [bound, shown, write, change, symbol] = await project.checker.getSymbolAtLocation([
+    value, read, setter, handler, decimal.typeName,
+  ])
+  check(bound && shown === bound, read, "输入值未绑定本次状态")
+  check(write && change === write, handler, "更新函数未绑定本次状态")
+  const decl = symbol?.declarations.length === 1 && await symbol.declarations[0]!.resolve()
+  check(decl && ts.isImportSpecifier(decl) && (decl.propertyName ?? decl.name).text === "Decimal",
+    decimal, "须直接从 Core 具名导入 Decimal")
+  const from = decl.parent.parent.parent
+  check(ts.isImportDeclaration(from) && ts.isStringLiteral(from.moduleSpecifier) && from.moduleSpecifier.text === corePackage,
+    decimal, "请从 Core 根入口导入 Decimal")
+  const { coreDigest } = await import("./core.js")
+  return { input, fields, init: {
+    span: state.span, importSpan: await imported(project, id, sdk),
+    initialSpan: state.initialSpan, bindingSpan: state.bindings[0]!, setterSpan: state.bindings[1]!,
+    typeSpan: location(type), decimalSpan: location(decimal), coreSpan: location(from.moduleSpecifier), coreDigest,
   } }
 }
 

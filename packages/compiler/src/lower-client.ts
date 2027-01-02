@@ -9,14 +9,14 @@ import { lowerList } from "./lower-list.js"
 import { lowerIndexList } from "./lower-index-list.js"
 import { lowerTable } from "./lower-table.js"
 import { lowerTree } from "./lower-tree.js"
-import { lowerState } from "./lower-state.js"
+import { lowerNumberInput, lowerState } from "./lower-state.js"
 import { children, lowerClick, lowerReference } from "./lower-navigation.js"
 import { ApiError, check, location } from "./api/source.js"
 import { safeTypeDiagnostics } from "./api/diagnostic-context.js"
 import { readDiagnostics } from "./diagnostics.js"
 import { checkClient, type ClientSource } from "./client.js"
 import { controlEntry } from "./components.js"
-import { apiPackage } from "./consumer.js"
+import { apiPackage, corePackage } from "./consumer.js"
 import { lowerShow, lowerShowList, showSource } from "./lower-show.js"
 import type { ShowProjection } from "./show.js"
 import type { SourceSpan } from "./facts.js"
@@ -132,9 +132,14 @@ export async function extractShow(api: API, project: Project, root: string, entr
 async function lowerPage(project: Project, client: ClientSource, files: Awaited<ReturnType<typeof projectFiles>>,
   show?: ReturnType<typeof showSource>, image?: ImageInput) {
   const { target, application, entry, sdk, theme } = client
-  const control = client.components.find(site => site.origin.kind === "sdk" && controlEntry(site.name))
-  if (control) throw new ApiError(control.tagSpan, control.name === "InputNumber"
-    ? "当前目标尚不支持生成独立数值输入" : "当前目标尚不支持生成日期或时间选择器")
+  const [numberInputSite, otherControl] = client.components.filter(site => site.origin.kind === "sdk" && controlEntry(site.name))
+  if (numberInputSite && numberInputSite.name !== "InputNumber") {
+    throw new ApiError(numberInputSite.tagSpan, "当前目标尚不支持生成日期或时间选择器")
+  }
+  if (otherControl) throw new ApiError(otherControl.tagSpan, "只支持一个独立数值输入")
+  if (numberInputSite && (show || image || client.navigations || client.requests || client.forms || client.pages.length !== 1)) {
+    throw new ApiError(numberInputSite.tagSpan, "数值输入只支持独立初始页")
+  }
   const [indexList, anotherIndex] = client.indexLists ?? []
   if (anotherIndex) throw new ApiError(anotherIndex.span, "只支持一个独立索引列表")
   if (indexList && (target !== "app" || show || image || client.navigations || client.states || client.forms || client.tables || client.trees)) {
@@ -152,7 +157,9 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   const [nav, extraNav] = client.navigations ?? []
   if (extraNav) throw new ApiError(extraNav.span, "仅支持一个导航动作")
   const [state, secondState] = client.states ?? []
-  if (secondState) throw new ApiError(secondState.span, show?.list ? "仅支持一个列表状态" : "仅支持一个字符串状态")
+  if (numberInputSite && !state) throw new ApiError(numberInputSite.tagSpan, "数值输入须直接绑定本页的数值状态")
+  if (secondState) throw new ApiError(secondState.span, numberInputSite ? "仅支持一个数值状态" :
+    show?.list ? "仅支持一个列表状态" : "仅支持一个字符串状态")
   if (state && (nav || !same(state.owner, declaration))) throw new ApiError(state.span, "只支持初始单页 setup 的状态")
   const dest = nav && client.pages.find(p => same(p.declaration, nav.target))
   if (nav && (!nav.source || !same(nav.source, declaration) || !dest?.route || dest === page ||
@@ -174,6 +181,8 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
         const path = statement.moduleSpecifier
         check(statement.importClause && !statement.attributes && ts.isStringLiteral(path) &&
           (path.text === sdk.name || (show && file === declaration.file && path.text === apiPackage) ||
+            (numberInputSite && file === declaration.file && (path.text === corePackage ||
+              (numberInputSite.origin.kind === "sdk" && same(numberInputSite.origin.importSpan, location(path))))) ||
             (image && file === declaration.file && client.imports.some(i =>
               !i.reexport && i.consumerId === application.id && i.providerId === application.id &&
               i.target === index && same(i.span, location(path)))) ||
@@ -234,13 +243,19 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     check(site?.name === name && site.origin.kind === "sdk" && same(site.span, at),
       opening, "静态页须使用本端 " + name)
     const attribute = opening.attributes.properties[0]
-    check(name === "Button" || name === "List" || name === "IndexSection" || name === "Table" || name === "Tree" || name === "Input" || !attribute,
+    check(name === "Button" || name === "List" || name === "IndexSection" || name === "Table" || name === "Tree" ||
+      name === "Input" || name === "InputNumber" || !attribute,
       attribute ?? element, "静态页暂不支持标签属性")
     return { span: at, tagSpan: site.tagSpan, importSpan: site.origin.importSpan }
   }
   const container = tag(root, "Page")
   const result = { kind: "client", sources, target, application: { ...application }, entry, sdk, theme, initialRoute } as const
   const home = { declaration, span, setupSpan, renderSpan, path, pathSpan }
+  if (numberInputSite && state) {
+    const { init, input, fields } = await lowerNumberInput(project, root, prefix, state, sdk.name)
+    const numberInput = { ...init, input: { ...tag(input, "InputNumber"), ...fields } }
+    return { ...result, page: { ...home, root: { ...container, texts: [], numberInput } } }
+  }
   if (indexList) {
     const body = await lowerIndexList(project, root, prefix, indexList, client.lists ?? [], tag)
     return { ...result, page: { ...home, root: { ...container, texts: [], indexList: body } } }
