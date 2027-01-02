@@ -12,6 +12,8 @@ mod image;
 #[cfg(target_os = "macos")]
 mod launch;
 mod list;
+#[cfg(target_os = "macos")]
+mod navigation;
 #[cfg(any(target_os = "android", test))]
 mod number;
 mod state;

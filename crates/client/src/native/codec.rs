@@ -582,6 +582,18 @@ pub(super) fn inspect<'a>(
     blocks: &[Block<'a>],
     open: Option<usize>,
 ) -> Result<(Verified, Option<View<'a>>)> {
+    let (stats, [first, second]) =
+        inspect_pages(host, target, blocks, [open == Some(0), open == Some(1)])?;
+    Ok((stats, first.or(second)))
+}
+
+/// 核验始终覆盖完整目录。双页交接在同一遍解析中保留两端，避免按页重读。
+pub(super) fn inspect_pages<'a>(
+    host: &Host,
+    target: Target,
+    blocks: &[Block<'a>],
+    open: [bool; 2],
+) -> Result<(Verified, [Option<View<'a>>; 2])> {
     let fail = |reason| Failure {
         reason,
         page: 0,
@@ -630,7 +642,7 @@ pub(super) fn inspect<'a>(
         stats.bytes += block.bytes.len();
     }
     let mut parameter = None;
-    let mut view = None;
+    let mut views = [None, None];
     for (i, block) in blocks.iter().enumerate() {
         let mut r = Reader {
             input: block.bytes,
@@ -647,11 +659,11 @@ pub(super) fn inspect<'a>(
             next,
             parameter,
             &mut stats,
-            (open == Some(i)).then_some(&mut view),
+            open[i].then_some(&mut views[i]),
         )?;
         parameter = arg;
         stats.pages += 1;
         stats.depth = stats.depth.max(depth);
     }
-    Ok((stats, view))
+    Ok((stats, views))
 }

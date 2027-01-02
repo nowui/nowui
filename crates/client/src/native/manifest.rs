@@ -151,6 +151,49 @@ pub fn admit<'a>(
     raw: &[u8],
     pages: &[&'a [u8]],
 ) -> Result<Admitted<'a>, Failure> {
+    let manifest = check_manifest(current, raw, pages.len())?;
+    let (stats, [view, _]) = check_pages(
+        current,
+        &manifest,
+        pages,
+        [manifest.required.image || manifest.required.icon, false],
+    )?;
+    let image_pin = match view {
+        Some(view) => Some(view.check_image(current, None)?),
+        None if !stats.required.image && !stats.required.icon => None,
+        _ => return Err(error(Reason::Installation)),
+    };
+    Ok(Admitted {
+        manifest,
+        digest: current.manifest_sha256,
+        generation: current.generation,
+        pages: pages.iter().map(|&p| Cow::Borrowed(p)).collect(),
+        stats,
+        image_pin,
+    })
+}
+
+/// 同步借用原安装的按钮和读取页。只交这两种视图，不产生可激活的安装句柄。
+#[cfg(target_os = "macos")]
+pub(crate) fn read_navigation<T>(
+    current: &Installation<'_>,
+    raw: &[u8],
+    pages: [&[u8]; 2],
+    read: impl FnOnce(View<'_>, View<'_>) -> T,
+) -> Result<T, Failure> {
+    let manifest = check_manifest(current, raw, pages.len())?;
+    let (_, [Some(button), Some(detail)]) = check_pages(current, &manifest, &pages, [true, true])?
+    else {
+        return Err(error(Reason::Navigation));
+    };
+    Ok(read(button, detail))
+}
+
+fn check_manifest(
+    current: &Installation<'_>,
+    raw: &[u8],
+    count: usize,
+) -> Result<Manifest, Failure> {
     if raw.len() > MAX_MANIFEST_BYTES {
         return Err(error(Reason::Size));
     }
@@ -159,10 +202,19 @@ pub fn admit<'a>(
         return Err(error(Reason::Digest));
     }
     let manifest: Manifest = serde_json::from_slice(raw).map_err(|_| error(Reason::Manifest))?;
-    if manifest.pages.len() != pages.len() || manifest.encode()? != raw {
+    if manifest.pages.len() != count || manifest.encode()? != raw {
         return Err(error(Reason::Manifest));
     }
     matches_installation(&manifest, current)?;
+    Ok(manifest)
+}
+
+fn check_pages<'a>(
+    current: &Installation<'_>,
+    manifest: &'a Manifest,
+    pages: &[&'a [u8]],
+    open: [bool; 2],
+) -> Result<(Verified, [Option<View<'a>>; 2]), Failure> {
     let mut blocks = Vec::with_capacity(pages.len());
     let mut total = 0;
     let limits = current.host.limits;
@@ -187,28 +239,11 @@ pub fn admit<'a>(
             references: &entry.references,
         });
     }
-    let (stats, view) = codec::inspect(
-        current.host,
-        manifest.target,
-        &blocks,
-        (manifest.required.image || manifest.required.icon).then_some(0),
-    )?;
+    let (stats, views) = codec::inspect_pages(current.host, manifest.target, &blocks, open)?;
     if stats.required != manifest.required {
         return Err(error(Reason::Capability));
     }
-    let image_pin = match view {
-        Some(view) => Some(view.check_image(current, None)?),
-        None if !stats.required.image && !stats.required.icon => None,
-        _ => return Err(error(Reason::Installation)),
-    };
-    Ok(Admitted {
-        manifest,
-        digest,
-        generation: current.generation,
-        pages: pages.iter().map(|&p| Cow::Borrowed(p)).collect(),
-        stats,
-        image_pin,
-    })
+    Ok((stats, views))
 }
 
 impl Admitted<'_> {

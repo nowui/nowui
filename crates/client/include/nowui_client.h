@@ -194,6 +194,23 @@ uint32_t nowui_input_index(const NowuiProducer *, NowuiTarget target,
     NowuiInputIndex *out, uint32_t index_size);
 
 #if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+/* macOS 只读双页索引。原窗生产端创建线程同步调用。size 和 index_size 分别传
+ * 安装和输出结构的 sizeof。两块按清单顺序一次核验，失败不写输出，不留指针。
+ * button 正文、argument 实参值（可空）指向 entry；parameter 参数名指向 detail，
+ * 原实参名已核同。区间按 UTF-8 字节计。disabled、loading 为最终的 0/1。
+ * navigation、destination、read 分别为导航、目标页、读取表达式的原引用。
+ * 未授予动作或展示资格。使用前宿主须重核窗口、展示、挂载与当前受信安装。 */
+typedef struct {
+    NowuiLabel button, argument, parameter;
+    uint32_t disabled, loading, navigation, destination, read;
+} NowuiNavigationIndex;
+uint32_t nowui_navigation_index(const NowuiProducer *, NowuiTarget target,
+    const NowuiInstallation *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *entry, uint32_t entry_length,
+    const uint8_t *detail, uint32_t detail_length,
+    NowuiNavigationIndex *out, uint32_t index_size);
+
 /* macOS 固定树。原窗生产端创建线程同步读取，不入队、不持有指针。
  * size、index_size、node_size 为各自结构的 sizeof。capacity 按节点数计，
  * 可用 NOWUI_MAX_LABELS。失败不写输出。label 为树引用及整树辅助名称。
