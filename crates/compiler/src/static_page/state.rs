@@ -1,6 +1,6 @@
-//! 单一字符串状态的更新和正文回显。用户编辑值只在当前页面实例中传递。
+//! 受控开关、单一字符串状态的更新和正文回显。用户编辑值只在当前页面实例中传递。
 use super::{Error, File, Target, quoted};
-use nowui_ir::client::{StateButton, StateInput, StringState};
+use nowui_ir::client::{StateButton, StateInput, StringState, SwitchInput};
 
 pub(super) fn check<'a>(
     s: &'a StringState,
@@ -76,7 +76,6 @@ export default function Action() {
     files.push(js)
 }
 
-// 接管时只读原节点。重新赋写 value 或重建输入框会丢掉提前输入及选区。
 pub(super) fn editor_page() -> File {
     File::new(
         "app/page.jsx",
@@ -87,6 +86,57 @@ export default function Home() {
     )
 }
 
+pub(super) fn switch(state: &SwitchInput, files: &mut Vec<File>) {
+    let input = &state.input;
+    files.push(editor_page());
+    let mut js = File::new(
+        "app/Editor.jsx",
+        r#""use client"
+import { useEffect, useState } from "react"
+
+export default function Editor() {
+  const [value, setValue] = "#,
+    );
+    js.mark("state", &state.span, "useState");
+    js.contents.push('(');
+    js.mark("initial", &state.initial_span, &state.initial.to_string());
+    js.contents.push_str(
+        r#")
+  const [ready, setReady] = useState(false)
+  useEffect(() => { setReady(true) }, [])
+  return <"#,
+    );
+    js.mark("input", &input.tag_span, "input");
+    js.contents
+        .push_str(r#" type="checkbox" role="switch" aria-label={"#);
+    js.mark(
+        "accessibilityLabel",
+        &input.label_span,
+        &quoted(&input.label),
+    );
+    js.contents.push_str("} checked={");
+    js.mark("read", &input.read_span, "value");
+    js.contents.push_str("} disabled={!ready");
+    if let Some(disabled) = &input.disabled {
+        js.contents.push_str(" || ");
+        js.mark(
+            "disabled",
+            &disabled.value_span,
+            &disabled.value.to_string(),
+        );
+    }
+    js.contents.push_str(
+        r#"} onChange={event => {
+    if (!ready || !event.isTrusted || event.currentTarget.disabled) return
+    "#,
+    );
+    js.mark("event", &input.handler_span, "setValue");
+    js.contents
+        .push_str("(event.currentTarget.checked)\n  }} />\n}");
+    files.push(js);
+}
+
+// 接管时只读原节点。重新赋写 value 或重建输入框会丢掉提前输入及选区。
 pub(super) fn editor(state: &StringState, input: &StateInput, files: &mut Vec<File>) {
     files.push(editor_page());
     let mut js = File::new(

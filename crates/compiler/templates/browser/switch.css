@@ -1,0 +1,9 @@
+input[role=switch]{appearance:none;display:grid;align-items:center;box-sizing:border-box;inline-size:44px;block-size:40px;padding:0;margin:0;border:0;background:transparent;cursor:pointer}
+input::before,input::after{content:"";grid-area:1/1;box-sizing:border-box;border:solid currentColor;border-radius:12px}
+input::before{inline-size:100%;block-size:24px;border-width:2px}
+input::after{justify-self:start;margin-inline:4px;border-width:8px}
+input:checked::after{justify-self:end}
+input:enabled:hover::before{border-width:3px}
+input:enabled:active::after{border-inline-width:10px}
+input:disabled{cursor:not-allowed}
+input:disabled::before{border-style:dashed}
