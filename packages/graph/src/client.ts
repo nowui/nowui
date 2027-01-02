@@ -214,11 +214,19 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
       if (literal) link(spanKey(literal), use)
     }
   }
+  // 整段 JSX 也可能命中父组件的直接子项。只取本次仍在索引中的组件本身。
+  function sdkComponentAt(span: SourceSpan) {
+    const key = spanKey(span)
+    for (const site of sites.get(key) ?? []) {
+      if (site.kind === "clientComponent" && site.component.origin.kind === "sdk" &&
+        spanKey(site.component.span) === key) return site.component
+    }
+  }
   if (client.localization !== undefined) catalogSites(client.localization, selected, resolve, uses,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   resourceSites(client, selected, resolve, uses, uniqueReference, currentSpread,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
-  formSites(client, resolve, uses, uniqueReference,
+  formSites(client, resolve, uses, uniqueReference, sdkComponentAt,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   collectionSites(client, selected, resolve, uses, uniqueReference,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))

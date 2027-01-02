@@ -1329,6 +1329,42 @@ test("从原草稿、初值、字段访问及编辑器只回到本表单，未�
   }
 })
 
+test("提交按钮只回到同一草稿下的表单，不从普通按钮或失效属性补推", () => {
+  const facts = formFacts()
+  const { forms, components } = facts.client
+  const [owner, item] = components
+  const { origin, span: { file } } = owner
+  const at = (start, end) => ({ file, start, end })
+  const columnSpan = at(289, 420), buttonSpan = at(394, 416), typeSpan = at(402, 410)
+  const type = { kind: "property", name: "type", value: "dynamic",
+    span: at(397, 410), nameSpan: at(397, 401), valueSpan: typeSpan }
+  const column = { name: "Column", span: columnSpan, tagSpan: at(290, 291), origin, attributes: [],
+    children: [item.span, buttonSpan].map(span => ({ kind: "element", span })) }
+  const button = { name: "Button", span: buttonSpan, tagSpan: at(395, 396), origin, attributes: [type],
+    children: [{ kind: "text", span: at(411, 412) }] }
+  forms[0].span.end = 432
+  forms[0].callbackSpan.end = columnSpan.end
+  owner.children[0].span.end = columnSpan.end + 1
+  components.splice(1, 0, column)
+  components.splice(4, 0, button)
+  const roots = [column.tagSpan, buttonSpan, button.tagSpan, typeSpan, button.children[0].span].map(span => ({ span }))
+  function query() {
+    return new SourceGraph(facts).query({ revision: facts.revision, roots }).results
+      .map(r => r.bindings.filter(b => b.kind !== "clientComponent").map(b => [b.kind, b.form.submitSpan, b.form.submitter]))
+  }
+  const none = roots.map(() => [])
+  assert.deepEqual(query(), none)
+  const submitter = { columnSpan, buttonSpan, typeSpan }
+  forms[0].submitter = submitter
+  forms[1].submitter = submitter
+  assert.deepEqual(query(), roots.map(() => [["clientForm", forms[0].submitSpan, submitter]]))
+  forms[0].submitter = { columnSpan, buttonSpan, typeSpan: type.nameSpan }
+  assert.deepEqual(query(), none)
+  forms[0].submitter = submitter
+  type.uncertain = true
+  assert.deepEqual(query(), none)
+})
+
 test("同版更正出现重叠草稿或字段引用时，仅撤下有歧义的主编辑器关联", () => {
   const facts = formFacts()
   const { revision, references, coverage: [report] } = facts

@@ -21,10 +21,36 @@ function attribute(site: ComponentSite, name: string, span: SourceSpan) {
   return attr
 }
 
+type ComponentAt = (span: SourceSpan) => ComponentSite | undefined
+
+// type 的含义由编译器核准。只沿本次仍有效的组件、直接子项和最终属性回到表单。
+function submitterSite(raw: FormSite, component: ComponentAt, owns: (item: SourceSpan) => boolean,
+  positions: SourceSpan[]) {
+  if (!raw.submitter) return
+  const { columnSpan, buttonSpan, typeSpan } = raw.submitter
+  const column = component(columnSpan), button = component(buttonSpan)
+  if (column?.name !== "Column" || button?.name !== "Button" || columnSpan.file !== raw.callbackSpan.file ||
+    !ordered(raw.draftSpan, columnSpan) || columnSpan.end > raw.callbackSpan.end ||
+    !column.children.some(c => c.kind === "element" && spanKey(c.span) === spanKey(buttonSpan)) ||
+    !column.children.some(c => c.kind === "element" && owns(c.span))) return
+  let type
+  for (const attr of button.attributes) {
+    for (const prop of attr.kind === "property" ? [attr] : attr.properties ?? []) {
+      if (prop.overriddenBy) continue
+      if (prop.name === "onClick") return
+      if (prop.name === "type") type = prop
+    }
+  }
+  if (!type || type.uncertain || type.value !== "dynamic" || spanKey(type.valueSpan) !== spanKey(typeSpan)) return
+  positions.push(column.span, column.tagSpan, button.span, button.tagSpan, type.span, type.nameSpan, type.valueSpan)
+  for (const child of button.children) if (child.kind === "text") positions.push(child.span)
+  return Object.freeze({ columnSpan: column.span, buttonSpan: button.span, typeSpan: type.valueSpan })
+}
+
 // 从同版 SDK 使用点确认所属层级，再核对草稿和字段两条引用。源码实例不代表实际挂载。
 export function formSites(client: ClientFacts, resolve: (s: SourceSpan) => Declaration | undefined,
   uses: (id: string) => readonly SourceSpan[], uniqueReference: (span: SourceSpan, target: string) => boolean,
-  link: (key: string, binding: FormBinding) => void) {
+  component: ComponentAt, link: (key: string, binding: FormBinding) => void) {
   const forms: ComponentSite[] = []
   const controls = new Map<string, ComponentSite>()
   const owners = new Map<string, ComponentSite>()
@@ -62,10 +88,12 @@ export function formSites(client: ClientFacts, resolve: (s: SourceSpan) => Decla
     const draft = resolve(draftSpan)
     check(draft && raw.fields.length)
     const refs = new Map(uses(draft.id).filter(s => s.file === span.file).map(s => [s.start, s]))
-    const form = Object.freeze({ span: copy(span), callbackSpan: copy(callbackSpan), draftSpan: copy(draftSpan),
-      initialSpan: copy(initialSpan), submitSpan: copy(submitSpan) })
     const roots = [span, site.tagSpan, initialSpan, draftSpan, callbackSpan, submitSpan]
-    add({ kind: "clientForm", form }, [...roots, init.span, init.nameSpan, submit.span, submit.nameSpan])
+    const locations = [...roots, init.span, init.nameSpan, submit.span, submit.nameSpan]
+    const submitter = submitterSite(raw, component, item => owners.get(spanKey(item)) === site, locations)
+    const form = Object.freeze({ span: copy(span), callbackSpan: copy(callbackSpan), draftSpan: copy(draftSpan),
+      initialSpan: copy(initialSpan), submitSpan: copy(submitSpan), ...(submitter && { submitter }) })
+    add({ kind: "clientForm", form }, locations)
     let previous = initialSpan.start
     const names = new Set<string>()
     for (const { name, kind, nameSpan, valueSpan, binding } of raw.fields) {
