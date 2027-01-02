@@ -3160,6 +3160,59 @@ test("嵌套布局逐个核对标签和叶节点，微信正文数据不能替�
   assert.throws(() => query(layout.tagSpan, [view, { ...data, sites: [] }]))
 })
 
+test("Wrap 只认 Page 直属根，正文相同的 Text 各有生成位置和原生引用", () => {
+  const facts = clientFacts("app"), { client, revision } = facts
+  const { application, entry, theme, sdk, pages: [page] } = client, importSpan = sdk.references[1].span
+  const at = (start, end) => ({ file: page.span.file, start, end })
+  function node(name, start, end, children) {
+    const span = at(start, end), tagSpan = at(start + 1, start + 1 + name.length)
+    client.components.push({ name, span, tagSpan, origin: { kind: "sdk", importSpan }, attributes: [], children })
+    return { span, tagSpan, importSpan }
+  }
+  const leaves = [150, 180].map(start => {
+    const valueSpan = at(start + 6, start + 7)
+    return { kind: "text", ...node("Text", start, start + 14, [{ kind: "text", span: valueSpan }]), value: "甲", valueSpan }
+  })
+  const layout = { kind: "wrap", ...node("Wrap", 130, 210, leaves.map(({ span }) => ({ kind: "element", span }))),
+    children: leaves }
+  const content = { ...node("Page", 115, 235, [{ kind: "element", span: layout.span }]), texts: [], layout }
+  client.components.sort((a, b) => a.span.start - b.span.start)
+  const graph = new SourceGraph(facts)
+  const sources = facts.coverage.map(({ file }) => ({ file, length: 300, sha256: "a".repeat(64) }))
+  const ir = { kind: "appNavigation", buildId: "", origin: { application, entry, theme, sdk, sources },
+    root: { route: "/", page, content } }
+  const label = { kind: "wrap", span: layout.tagSpan }
+  const texts = leaves.map(t => ({ kind: "text", span: t.valueSpan }))
+  const rows = [{ kind: "page", span: page.declaration }, { kind: "content", span: content.tagSpan }, label, ...texts]
+  const required = { content: true, text: true, button: false, disabled: false, loading: false,
+    navigate: false, parameter: false, wrap: true }
+  const locate = nativeEditor(graph, editorProject(ir, "android", revision, []), rows, required)
+  assert.deepEqual(locate(3).span, label.span)
+  assert.deepEqual(locate(5).span, texts[1].span)
+  assert.throws(() => locate(3, rows, { ...required, wrap: false }))
+  assert.throws(() => locate(3, rows.with(4, rows[3])))
+  const marks = texts.map((t, i) => ({ ...t, start: i * 3, end: i * 3 + 3 }))
+  const view = [{ ...label, start: 0, end: 4 }, ...marks.map(t => ({ ...t, start: t.start + 4, end: t.end + 4 }))]
+  function query(plan = ir, sites = marks, data = "pages/home/index.js") {
+    const { basis, files } = editorProject(plan, "wechat", revision, [
+      ["pages/home/index.wxml", "wrap甲甲", view], [data, "甲甲", sites],
+    ])
+    return locateGenerated(graph, basis, files, { span: texts[1].span })
+  }
+  assert.deepEqual(query().map(p => p.start), [7, 3])
+  assert.throws(() => query(ir, []))
+  assert.throws(() => query(ir, marks, "app.wxss"))
+  assert.throws(() => query(ir, marks.map((s, i) => ({ ...s, span: texts[1 - i].span }))))
+  for (const change of [
+    c => c.layout.children.reverse(), c => c.layout.children.pop(), c => c.layout.children = [],
+    c => c.layout.children[0].kind = "column", c => c.layout = { ...layout, kind: "row", children: [layout] },
+  ]) {
+    const copy = structuredClone(ir)
+    change(copy.root.content)
+    assert.throws(() => query(copy))
+  }
+})
+
 function inputFixture(target) {
   const web = target === "browser"
   const facts = clientFacts(web ? "web" : "app")

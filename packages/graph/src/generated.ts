@@ -266,6 +266,11 @@ function sources(artifact: Artifact, web: boolean) {
     visitLayout(body.layout, (kind, source, node) => {
       component(kind, source, node, kind[0]!.toUpperCase() + kind.slice(1))
     })
+    if (record(body.layout).kind === "wrap") {
+      const files = new Map([[web ? "app/page.jsx" : "pages/home/index.wxml", result]])
+      if (!web) files.set("pages/home/index.js", result.slice(1))
+      return { sites: result, files, layout: false }
+    }
   }
   for (const raw of list(body.texts)) {
     const node = record(raw)
