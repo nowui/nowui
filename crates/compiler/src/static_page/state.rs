@@ -53,7 +53,9 @@ export default function Action() {
   useEffect(() => { setReady(true) }, [])
   function "#,
     );
-    super::button_handler(&mut js, &b.handler_span, "change", "!ready");
+    super::button_handler(&mut js, &b.handler_span, "change", |js| {
+        js.contents.push_str("!ready")
+    });
     js.mark("update", &b.update.setter_span, "setValue");
     js.contents.push('(');
     js.mark("value", &b.update.value_span, &quoted(&b.update.value));

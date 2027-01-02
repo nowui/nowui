@@ -80,12 +80,11 @@ export default function Editor() {
   }, [])
 
   function "#);
-    button_handler(
-        &mut js,
-        &button.handler_span,
-        "show",
-        "!ready || open || event.currentTarget !== owner.current?.button || owner.current.view",
-    );
+    button_handler(&mut js, &button.handler_span, "show", |js| {
+        js.contents.push_str(
+            "!ready || open || event.currentTarget !== owner.current?.button || owner.current.view",
+        )
+    });
     js.contents.push_str("setFailed(false)\n    ");
     write(
         &mut js,
