@@ -641,7 +641,7 @@ function navigationFiles(artifact: Artifact, web: boolean, button: Record<string
 }
 
 // 只登记受检 IR 和同版图共同支持的来源。一次事件可同时出现在方法和模板绑定中。
-function sources(artifact: Artifact, web: boolean) {
+function sources(artifact: Artifact, web: boolean): Expected {
   const { plan, bindings } = artifact
   const root = record(web ? plan.document : plan.root)
   const body = record(web ? root.body : root.content)
@@ -696,7 +696,16 @@ function sources(artifact: Artifact, web: boolean) {
     const read = parameterRead(artifact, page, reference)
     check(read)
     result.push({ kind: "read", span: location(reference.expressionSpan), ...(!read.direct && { field: read.field }) })
-    if (options) return navigationFiles(artifact, web, button, target, result)
+    const expected: Expected = options ? navigationFiles(artifact, web, button, target, result)
+      : { sites: result, layout: !!body.layout, files: undefined }
+    if (web) return expected
+    // 微信只核标出的方法和两个 JSON 字符串。普通导航跨文件的同文位置仍依赖受信映射。
+    return { ...expected, verify(kind, index, fragment, path) {
+      if (kind === "navigation") check(fragment === "wx.navigateTo")
+      else if (kind === "argument") check(matchesLabel(fragment, text(arg.name)))
+      else if (kind === "value") check(typeof arg.value === "string" && matchesLabel(fragment, arg.value))
+      else expected.verify?.(kind, index, fragment, path)
+    } }
   }
   check(result.length)
   return { sites: result, layout: !!body.layout, files: undefined }

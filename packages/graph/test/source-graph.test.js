@@ -4998,6 +4998,7 @@ test("macOS 两页结果导航分别核同名入参和结果，任一页改绑�
 
 for (const mode of ["直接", "解构", "转义声明"]) test(`具名导航复核处理函数、目标路径和${mode}参数`, () => {
   const destructured = mode === "解构"
+  const escaped = mode === "转义声明"
   const facts = navigationFacts("app")
   const { revision, client } = facts
   const [, dest] = client.pages, [nav] = client.navigations
@@ -5006,7 +5007,7 @@ for (const mode of ["直接", "解构", "转义声明"]) test(`具名导航复�
   const tagSpan = at(246, 252), valueSpan = at(269, 271), expressionSpan = at(390, 395)
   const bindingSpan = at(373, 378)
   const parameter = { ...dest.route.params[0], bindingSpan, ...(destructured && { destructureSpan: at(372, 379) }) }
-  if (mode === "转义声明") dest.route.params[0].rawName = "k\\u0065y"
+  if (escaped) dest.route.params[0].rawName = "k\\u0065y"
   const token = dest.route.params[0].rawName ?? "key"
   const reference = destructured ? { expressionSpan, fieldSpan: expressionSpan }
     : { expressionSpan, receiverSpan: at(390, 391), fieldSpan: at(392, 395) }
@@ -5026,31 +5027,50 @@ for (const mode of ["直接", "解构", "转义声明"]) test(`具名导航复�
     attributes: [{ kind: "property", name: "onClick", value: "dynamic", nameSpan: at(254, 261),
       span: clickSpan, valueSpan: handlerSpan }] })
   const graph = new SourceGraph(facts)
+  const arg = { ...nav.params[0], value: escaped ? '中🌱<&>\u2028\u2029\r"\\' : "" }
+  const literal = escaped ? String.raw`"中🌱\u003c\u0026\u003e\u2028\u2029\r\"\\"` : '""'
   const button = { tagSpan, handlerSpan, clickSpan, valueSpan, named: { actionSpan: at(132, 177), actionNameSpan },
-    navigation: { span: nav.span, parameter: nav.params[0] } }
-  const paths = [valueSpan, handlerSpan, nav.span, nav.params[0].span, nav.params[0].valueSpan,
-    dest.route.params[0].span, expressionSpan]
-  const sites = ["text", "event", "navigation", "argument", "value", "parameter", "read"]
-    .map((kind, start) => ({ kind, start, end: start + 1, span: paths[start] }))
-  const path = "page.js", bytes = Buffer.alloc(sites.length, 32)
+    navigation: { span: nav.span, parameter: arg } }
+  // 同一文件里还有完整的另一方法、参数名和参数值，错位时字节边界及文件摘要仍然有效。
+  const fragments = [
+    ["text", valueSpan, "x"], ["event", handlerSpan, "x"],
+    ["navigation", nav.span, "wx.navigateTo", "wx.redirectTo"],
+    ["argument", arg.span, '"key"', '"other"'],
+    ["value", arg.valueSpan, literal, '"other"'],
+    ["parameter", dest.route.params[0].span, "x"], ["read", expressionSpan, "x"],
+  ]
+  let source = ""
+  const sites = fragments.map(([kind, span, fragment, other = ""]) => {
+    source += other
+    const start = Buffer.byteLength(source)
+    source += fragment
+    return { kind, span, start, end: Buffer.byteLength(source) }
+  })
+  const path = "page.js", bytes = Buffer.from(source)
   const generated = new Map([[path, bytes]])
   const hash = data => createHash("sha256").update(data).digest("hex")
   const encode = data => Buffer.from(JSON.stringify(data))
   const sources = facts.coverage.map(({ file }) => ({ file, length: 420, sha256: hash(file) }))
   const { application, entry, sdk, theme } = client
-  function locate(pathSpan = dest.route.pathSpan) {
+  function locate(pathSpan = dest.route.pathSpan, marks = sites) {
     const ir = { kind: "appNavigation", buildId: "", origin: { application, entry, sdk, theme, sources },
       root: { content: { texts: [], button } },
       pushTarget: { page: { declaration: dest.declaration, pathSpan, parameter },
         content: { reference } } }
     const buildId = hash(encode(ir)), plan = encode({ ...ir, buildId }), target = "wechat"
-    const files = [{ path, sha256: hash(bytes), sites }]
+    const files = [{ path, sha256: hash(bytes), sites: marks }]
     const sourceMap = encode({ target, buildId, files })
     return locateGenerated(graph, { target, revision, buildId, sources, sourceMapSha256: hash(sourceMap) },
       { plan, sourceMap, generated }, { span: handlerSpan })
   }
   const initial = locate()
   assert.deepEqual(initial, [{ path, ...sites[1] }])
+  for (const [i, [, , , other]] of fragments.entries()) {
+    if (!other) continue
+    const end = sites[i].start
+    const wrong = { ...sites[i], start: end - Buffer.byteLength(other), end }
+    assert.throws(() => locate(undefined, sites.with(i, wrong)), /生成位置/, wrong.kind)
+  }
   assert.throws(() => locate(at(331, 337)))
   function replace(version, ...uses) {
     const references = refs.concat(uses)
@@ -5112,7 +5132,7 @@ test("微信导航的禁用初值、保护和模板只认生效项，原展开�
   const graph = new SourceGraph(facts)
   const button = { span, tagSpan, importSpan, handlerSpan, clickSpan, valueSpan,
     named: { actionSpan: at(132, 177), actionNameSpan, optionsSpan, attributes },
-    navigation: { span: nav.span, parameter: nav.params[0] } }
+    navigation: { span: nav.span, parameter: { ...nav.params[0], value: "" } } }
   const parameter = { ...dest.route.params[0], bindingSpan, destructureSpan: at(372, 379) }
   const hash = bytes => createHash("sha256").update(bytes).digest("hex")
   const encode = obj => Buffer.from(JSON.stringify(obj))
@@ -5137,8 +5157,8 @@ test("微信导航的禁用初值、保护和模板只认生效项，原展开�
   const guard = ["disabled", current], label = ["text", valueSpan], event = ["event", handlerSpan]
   const param = ["parameter", parameter.span], read = ["read", expressionSpan]
   const files = [
-    file("pages/home/index.js", [[...guard, "false"], label, event, guard, ["navigation", nav.span],
-      ["argument", nav.params[0].span], ["value", nav.params[0].valueSpan]]),
+    file("pages/home/index.js", [[...guard, "false"], label, event, guard, ["navigation", nav.span, "wx.navigateTo"],
+      ["argument", nav.params[0].span, '"key"'], ["value", nav.params[0].valueSpan, '""']]),
     file("pages/home/index.wxml", [guard, event, label]),
     file("next/index.js", [param, param, read]), file("next/index.wxml", [read]),
   ]
@@ -5149,6 +5169,11 @@ test("微信导航的禁用初值、保护和模板只认生效项，原展开�
   }
   assert.equal(locate(current).length, 3)
   assert.deepEqual(locate(prior), [])
+  for (const site of files[0].sites.slice(-3)) {
+    site.start++
+    assert.throws(() => locate(current), /生成位置/, site.kind)
+    site.start--
+  }
   files[0].sites[3].span = prior
   assert.throws(() => locate(current))
   files[0].sites[3].span = current
