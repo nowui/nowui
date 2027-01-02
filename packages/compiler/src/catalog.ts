@@ -1,5 +1,6 @@
 import * as ts from "typescript/ast"
 import { ApiError } from "./api/source.js"
+import { hasLabel } from "./components.js"
 import type { LocalizationFacts, SourceSpan } from "./facts.js"
 
 type Message = string | Readonly<Record<string, string>>
@@ -143,7 +144,7 @@ export async function readCatalog(read: Read, calls: LocalizationFacts["calls"])
       requireAt(!catalogs.size || types.get(name) === plural, at(name), "各语言须声明相同的消息键和参数")
       types.set(name, plural)
       if (typeof value === "string") {
-        if (!value.trim()) missing(at(name), "无参译文不能为空", name)
+        if (!hasLabel(value)) missing(at(name), "无参译文不能为空", name)
         requireAt(value.isWellFormed() && !/[{}]/.test(value), at(name), "无参译文不能为空或包含占位符")
         table[name] = value
         continue
@@ -154,7 +155,7 @@ export async function readCatalog(read: Read, calls: LocalizationFacts["calls"])
         const branch = value[category]
         requireAt(categories.has(category), at(name, category), "当前语言不支持此复数分支")
         if (!Object.hasOwn(value, category)) missing(at(name), "缺少复数分支 " + category, name)
-        if (typeof branch === "string" && !branch.trim()) missing(at(name, category), "复数译文不能为空", name)
+        if (typeof branch === "string" && !hasLabel(branch)) missing(at(name, category), "复数译文不能为空", name)
         requireAt(typeof branch === "string" && branch.isWellFormed() && branch.includes("{count}") &&
           !/[{}]/.test(branch.replaceAll("{count}", "")), at(name, category), "复数译文须使用且只能使用 count 参数")
         branches[category] = branch
