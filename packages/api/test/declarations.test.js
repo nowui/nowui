@@ -100,6 +100,11 @@ test("数组项数预算按次计算，拒绝空洞和访问器", () => {
   for (const values of [Array(101).fill(0), Array(1), accessor]) {
     assert.throws(() => command.encodeInput({ values }), TypeError)
   }
+  const sparse = [0, , 2]
+  assert.throws(() => command.encodeInput({ values: sparse }), /input\.values\[1\].*空洞/)
+  sparse.extra = 1
+  assert.throws(() => command.encodeInput({ values: sparse }), /input\.values\[1\].*空洞/)
+  assert.throws(() => command.encodeInput({ values: Object.assign([0], { extra: 1 }) }), /额外属性/)
   assert.equal(command.encodeInput(full), JSON.stringify(full))
 })
 

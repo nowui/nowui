@@ -101,7 +101,9 @@ test("无输出回执更新必须与输入形状一致，普通提交不能代�
 
 test("独立核对权先于输入，非法批次、登记未确认和登记后撤权都不发送", async () => {
   const { writer, send, events, epoch } = fixture()
-  await assert.rejects(send({ items: [input.items[0], input.items[0]] }), { code: "INVALID_INPUT" })
+  await assert.rejects(send({ items: [input.items[0], input.items[0]] }), {
+    code: "INVALID_INPUT", inputIndex: 1, fieldPath: "items.id"
+  })
   const grant = writer.authorizeCheck
   writer.authorizeCheck = () => undefined
   let touched = false

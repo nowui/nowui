@@ -227,7 +227,7 @@ export function rejected(codes: Record<string, number>, status: number, body: un
   return code
 }
 
-type Failure = (code: string, outcome?: "committed") => Error
+type Failure = (code: string, detail?: "committed" | { inputIndex: number, fieldPath?: string }) => Error
 export type Call = (input: unknown, failure: Failure) => Promise<unknown>
 
 export function queries(context: Context, { authorize, send }: { authorize: Authorize, send: Send },
@@ -274,8 +274,9 @@ export function createClient() {
     return handle
   }
   function request(handle: object, input: unknown) {
-    const failure: Failure = (code, outcome) => {
-      const error = Object.freeze(Object.assign(new Error(code), outcome ? { code, outcome } : { code }))
+    const failure: Failure = (code, detail) => {
+      const evidence = detail === "committed" ? { outcome: detail } : detail
+      const error = Object.freeze(Object.assign(new Error(code), { code }, evidence))
       owners.set(error, handle)
       return error
     }

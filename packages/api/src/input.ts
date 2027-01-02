@@ -128,19 +128,20 @@ class Codec {
 
   #array(rule: Extract<Rule, { kind: "array" }>, value: unknown, path: string, depth: number) {
     if (!Array.isArray(value)) invalid(path, "需要数组")
-    if (value.length < rule.minItems || value.length > rule.maxItems || value.length > this.#remainingItems) {
+    const length = value.length
+    if (length < rule.minItems || length > rule.maxItems || length > this.#remainingItems) {
       invalid(path, "数组项数超出合同范围")
     }
-    this.#remainingItems -= value.length
-    if (Reflect.ownKeys(value).length !== value.length + 1) invalid(path, "不能有空洞或额外属性")
+    this.#remainingItems -= length
     const rows = []
     const item = rule.item
-    for (let i = 0; i < value.length; i++) {
+    for (let i = 0; i < length; i++) {
       const location = path + "[" + i + "]"
       const raw = data(value, String(i), location)
       rows.push("rule" in item ? this.#field(item.rule, raw, location, depth + 1)
         : this.read(item, raw, location, depth + 1))
     }
+    if (Reflect.ownKeys(value).length !== length + 1) invalid(path, "数组不能有额外属性")
     if (this.#direction === "command" && (depth === 2 || this.#branchArrays.includes(rule)) && "fields" in item) {
       checkDirectWrites(item, rows, path)
     }

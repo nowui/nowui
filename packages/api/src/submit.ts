@@ -5,7 +5,7 @@ import { rejected, row, type Call, type Field } from "./client.js"
 import type { encodeDecimal } from "./decimal.js"
 import { commandErrors } from "./error-codes.js"
 import { checkSize, maxBytes, parseBody } from "./json.js"
-import { booleanValue, currency, data, encodeInt64, enumValue, integer, invalid, key, plain, text } from "./wire.js"
+import { booleanValue, currency, data, encodeInt64, enumValue, integer, invalid, key, plain, text, validationPath } from "./wire.js"
 
 export type Batch = {
   kind: "batchUpdate" | "batchDelete", name: string, minItems: number, maxItems: number,
@@ -33,25 +33,27 @@ function change(field: Field, value: unknown, encoders: Encoders) {
     case "int64": return encodeInt64(value, path, false)
     case "enum": return enumValue(value, path, field.values)
     case "decimal":
-      if (!encoders.decimal) invalid(path, "缺少小数编码器")
+      if (!encoders.decimal) throw new TypeError("缺少小数编码器")
       return encoders.decimal(field, value, path)
     case "dateOnly":
     case "timeOnly":
     case "localDateTime":
     case "instant":
-      if (!encoders.calendar) invalid(path, "缺少日期时间编码器")
+      if (!encoders.calendar) throw new TypeError("缺少日期时间编码器")
       return encoders.calendar(field.kind, value, path)
     case "currency": return currency(value, path)
-    default: return invalid(path, "不支持该更新字段")
+    default: throw new TypeError("不支持该更新字段")
   }
 }
 
-function encodeBatch(batch: Batch, input: object, encoders: Encoders) {
+type Cursor = { batch?: Batch, index: number }
+
+function encodeBatch(batch: Batch, input: object, encoders: Encoders, cursor: Cursor) {
   const items = data(input, batch.name, batch.name)
   if (!Array.isArray(items)) invalid(batch.name, "需要数组")
-  if (items.length > 100) throw limit
-  if (items.length < batch.minItems || items.length > batch.maxItems ||
-      Reflect.ownKeys(items).length !== items.length + 1) invalid(batch.name, "数组不符合合同")
+  const length = items.length
+  if (length > 100) throw limit
+  if (length < batch.minItems || length > batch.maxItems) invalid(batch.name, "数组不符合合同")
 
   const [id, version, ...changes] = batch.fields
   if (!id || !version) invalid(batch.name, "缺少主键或版本")
@@ -60,9 +62,12 @@ function encodeBatch(batch: Batch, input: object, encoders: Encoders) {
   const targets = new Map<string, bigint>()
   const rows = []
   let remaining = maxBytes
-  for (let i = 0; i < items.length; i++) {
-    const item = data(items, String(i), batch.name)
-    plain(item, batch.name)
+  // 只记原下标，整项错误用 [] 区别于任何合法列名。出错时才拼公开路径。
+  cursor.batch = batch
+  for (let i = 0; i < length; i++) {
+    cursor.index = i
+    const item = data(items, String(i), "[]")
+    plain(item, "[]")
     const value = key(data(item, id.name, id.name), id.name)
     if (targets.has(value)) invalid(id.name, "重复目标")
     const previous = encodeInt64(data(item, version.name, version.name), version.name, true)
@@ -82,18 +87,20 @@ function encodeBatch(batch: Batch, input: object, encoders: Encoders) {
       mask++
       count++
     }
-    if (batch.kind === "batchUpdate" && !count) invalid(batch.name, "缺少更新字段")
-    if (Reflect.ownKeys(item).length !== count + 2) invalid(batch.name, "存在未声明的字段")
+    if (batch.kind === "batchUpdate" && !count) invalid("[]", "缺少更新字段")
+    if (Reflect.ownKeys(item).length !== count + 2) invalid("[]", "存在未声明的字段")
     if (groups) {
       groups.add(mask)
       if (groups.size > maxColumnGroups) throw limit
     }
     rows.push(encoded)
   }
+  cursor.index = -1
+  if (Reflect.ownKeys(items).length !== length + 1) invalid(batch.name, "数组不符合合同")
   return { rows, targets }
 }
 
-function prepare(rule: CommandInput, input: unknown, encoders: Encoders) {
+function prepare(rule: CommandInput, input: unknown, encoders: Encoders, cursor: Cursor) {
   plain(input, "input")
   if (Reflect.ownKeys(input).length !== 1) invalid("input", "字段不符")
   let body: string
@@ -105,11 +112,11 @@ function prepare(rule: CommandInput, input: unknown, encoders: Encoders) {
     const tag = data(source, rule.tag, rule.tag)
     const branch = rule.branches.find(b => b.name === tag)
     if (!branch) invalid(rule.tag, "未知分支")
-    const encoded = encodeBatch(branch.input, source, encoders)
+    const encoded = encodeBatch(branch.input, source, encoders, cursor)
     body = JSON.stringify({ [rule.name]: { [rule.tag]: tag, [branch.input.name]: encoded.rows } })
     targets = encoded.targets
   } else {
-    const encoded = encodeBatch(rule, input, encoders)
+    const encoded = encodeBatch(rule, input, encoders, cursor)
     body = JSON.stringify({ [rule.name]: encoded.rows })
     targets = encoded.targets
   }
@@ -166,12 +173,23 @@ function verify(intent: Intent, evidence: unknown) {
 
 export function prepareSubmission(context: Context, command: Command, input: unknown, encoders: Encoders,
   active: () => boolean, failure: Parameters<Call>[1]) {
+  const cursor: Cursor = { index: -1 }
   let batch
   try {
-    batch = prepare(command.input, input, encoders)
+    batch = prepare(command.input, input, encoders, cursor)
   } catch (error) {
     if (!active()) throw failure("FORBIDDEN")
-    throw failure(error === limit ? "LIMIT" : "INVALID_INPUT")
+    if (error === limit) throw failure("LIMIT")
+    const { batch, index: inputIndex } = cursor
+    const name = validationPath(error)
+    if (inputIndex >= 0 && batch && name !== undefined) {
+      if (batch.fields.some(field => field.name === name)) {
+        const prefix = command.input.kind === "variantUpdate" ? command.input.name + "." : ""
+        throw failure("INVALID_INPUT", { inputIndex, fieldPath: prefix + batch.name + "." + name })
+      }
+      throw failure("INVALID_INPUT", { inputIndex })
+    }
+    throw failure("INVALID_INPUT")
   }
   let intentId
   try {
