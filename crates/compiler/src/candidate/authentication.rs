@@ -1,16 +1,26 @@
 //! 认证装配的静态来源只交给受信宿主，不进入普通候选或公开导出。
-use super::{Approval, Target, check_target, valid_digest};
+use super::{Approval, Target, check_export_name, check_target, valid_digest};
 use crate::{Failure, diagnostic::error, read_plan};
-use nowui_ir::{Action, ApiPlan, AuthenticationIntent, uuid_v4};
+use nowui_ir::{Action, ApiPlan, AuthenticationIntent, SourceSpan, uuid_v4};
 use serde::{
     Deserialize, Deserializer,
     de::{MapAccess, Visitor, value::MapAccessDeserializer},
 };
-use std::{fmt, marker::PhantomData};
+use std::{collections::HashSet, fmt, marker::PhantomData};
 
 pub struct AuthenticationRoot {
     pub operation_id: String,
     pub intent: &'static str,
+    export: Option<(String, SourceSpan)>,
+}
+
+impl AuthenticationRoot {
+    /// 仅获准装配提供操作原名与声明位置。集合内的引用可以使用别名。
+    pub fn export(&self) -> Option<(&str, &SourceSpan)> {
+        self.export
+            .as_ref()
+            .map(|(name, span)| (name.as_str(), span))
+    }
 }
 
 pub struct AuthenticationSource {
@@ -38,7 +48,13 @@ pub fn authentication_source(
         expected_build_id,
         expected_sdk_abi,
         target,
+        Purpose::Inspect,
     )
+}
+
+enum Purpose {
+    Inspect,
+    Export,
 }
 
 fn source(
@@ -46,6 +62,7 @@ fn source(
     expected_build_id: &str,
     expected_sdk_abi: &str,
     target: Target,
+    purpose: Purpose,
 ) -> Result<AuthenticationSource, Failure> {
     if plan.build_id != expected_build_id
         || plan.assembly.sdk_abi != expected_sdk_abi
@@ -60,6 +77,7 @@ fn source(
     let mut account = None;
     let mut phone = None;
     let mut roots = Vec::new();
+    let mut names = HashSet::new();
     // 共享校验已确认短信申请与登录成对、各根唯一且原列属于同一模型。
     for op in &plan.operations {
         let Action::Authentication(auth) = &op.action else {
@@ -74,9 +92,18 @@ fn source(
             AuthenticationIntent::SendLoginCode { phone: source, .. } => phone = Some(source),
             AuthenticationIntent::LoginWithSms { .. } => {}
         }
+        let export = match purpose {
+            Purpose::Inspect => None,
+            Purpose::Export => {
+                check_export_name(&mut names, &op.name)
+                    .map_err(|reason| invalid((&op.span, reason)))?;
+                Some((op.name.clone(), op.span.clone()))
+            }
+        };
         roots.push(AuthenticationRoot {
             operation_id: op.id.clone(),
             intent: auth.intent.method(),
+            export,
         });
     }
     let source = account
@@ -192,7 +219,13 @@ pub fn approved_authentication_source(
             return Err(Failure::configuration("认证批准与本次安装范围不符"));
         }
         let plan = crate::read_plan_for_consumer(plan_bytes, Some(consumer))?;
-        let actual = source(&plan, &expected.build_id, sdk_abi, expected.target)?;
+        let actual = source(
+            &plan,
+            &expected.build_id,
+            sdk_abi,
+            expected.target,
+            Purpose::Export,
+        )?;
         if actual.provider_application_id != expected.provider_application_id
             || actual.module_id == *consumer
             || actual.module_id != origin.module_id
@@ -215,6 +248,26 @@ pub fn approved_authentication_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exported_roots_share_the_client_namespace() {
+        let mut names = HashSet::new();
+        for name in [
+            "request",
+            "default",
+            "then",
+            "InputOf",
+            "OutputOf",
+            "ErrorOf",
+            "isApiError",
+            "prototype",
+            "a.b",
+        ] {
+            assert!(check_export_name(&mut names, name).is_err(), "{name}");
+        }
+        assert!(check_export_name(&mut names, "read").is_ok());
+        assert!(check_export_name(&mut names, "read").is_err());
+    }
 
     #[test]
     fn unselected_fields_must_be_absent() {

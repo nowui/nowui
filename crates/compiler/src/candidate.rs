@@ -279,6 +279,18 @@ fn selections<'a>(
     Ok(selected)
 }
 
+fn check_export_name<'a>(names: &mut HashSet<&'a str>, name: &'a str) -> Result<(), &'static str> {
+    if matches!(
+        name,
+        "request" | "InputOf" | "OutputOf" | "ErrorOf" | "isApiError" | "default" | "then"
+    ) || !contract::public_name(name)
+        || !names.insert(name)
+    {
+        return Err("公开操作名冲突或不能安全导出");
+    }
+    Ok(())
+}
+
 fn project_members<'a>(
     plan: &'a ApiPlan,
     scope: &'a Scope,
@@ -287,14 +299,7 @@ fn project_members<'a>(
 ) -> Result<Candidate<'a>, Failure> {
     // 依正式计划顺序交付。批准清单调序不改变候选版本。
     let mut operations = Vec::new();
-    let mut names = HashSet::from([
-        "request",
-        "InputOf",
-        "OutputOf",
-        "ErrorOf",
-        "isApiError",
-        "then",
-    ]);
+    let mut names = HashSet::new();
     for op in &plan.operations {
         let Some(selection) = selections.remove(op.id.as_str()) else {
             continue;
@@ -343,9 +348,7 @@ fn project_member<'a>(
         return Err("带访问例外的操作尚不支持客户端候选".into());
     }
     check_target(plan, op, target)?;
-    if !names.insert(&op.name) || !contract::public_name(&op.name) {
-        return Err("公开操作名冲突或不能安全导出".into());
-    }
+    check_export_name(names, &op.name)?;
     if selection.branches.is_some() && !matches!(op.action, Action::VariantCommand(_)) {
         return Err("只有互斥命令可以逐支批准输入".into());
     }
