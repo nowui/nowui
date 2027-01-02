@@ -170,7 +170,7 @@ export function outer(value: ts.Node) {
 }
 
 // 赋值和解构改绑后，不能再拿初始函数认定调用。
-function reassigned(value: ts.Node): boolean {
+export function reassigned(value: ts.Node): boolean {
   value = outer(value)
   const parent = value.parent
   if (ts.isBinaryExpression(parent)) return parent.left === value && ts.isAssignmentOperator(parent.operatorToken.kind)
@@ -237,6 +237,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const indirect = new Map<Binding, ts.Node>()
   const aliases = new Set<ts.Identifier>()
   const references = new Map<Binding, ts.Node[]>()
+  const jsxValues = new Map<ts.Identifier, Binding>()
   const constants = new Map<ts.VariableDeclaration, Binding>()
   const translations: ts.CallExpression[] = []
   const pages = new Map<ts.Node, ReturnType<typeof checkRoute>>()
@@ -296,6 +297,8 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
             node.parent.name.text === "fields" && ts.isPropertyAccessExpression(node.parent.parent) &&
             node.parent.parent.expression === node.parent)) indirect.set(symbol, node)
         const target = symbol.flags & SymbolFlags.Alias ? await resolved.original(symbol) : symbol
+        // 按钮形参和各处显式实参共用同次解析的原绑定。
+        if (ts.isJsxExpression(node.parent) && ts.isJsxAttribute(node.parent.parent)) jsxValues.set(node, target)
         if (ts.isVariableDeclaration(node.parent) && node.parent.name === node &&
           ts.isVariableDeclarationList(node.parent.parent) && node.parent.parent.flags & ts.NodeFlags.Const)
           constants.set(node.parent, target)
@@ -368,5 +371,5 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   }
   const { navigations, finishes, calls, waits } = await checkNavigations(project, navigation, constants, references, owners, pages)
   return { pages, pageSites, navigations, finishes, calls, waits, setters, iterations, aggregates, callbacks, renders,
-    lifecycle: [...lifecycle], stateCalls, timeArguments, parseBindings, owners, translations, escaped, indirect, references }
+    lifecycle: [...lifecycle], stateCalls, timeArguments, parseBindings, owners, translations, escaped, indirect, references, jsxValues }
 }

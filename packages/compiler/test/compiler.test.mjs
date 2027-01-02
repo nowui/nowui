@@ -873,6 +873,49 @@ test("选择组按生效选项核名称和键，同文异键可共用，重复�
   await inspect(direct.replace('value={["a","a"]}', '{...{value:["a","a"]}} value={[]}'))
 })
 
+test("按钮直接转交组件形参时，只沿生效的显式实参、组件别名与后续展开追到请求", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const source = `
+    import { Button } from "./source.js"
+    function load() { return request() }
+    declare function request(): Promise<void>
+    async function idle() {}
+    function Item({ act: run }: { act: typeof load, flag?: boolean }) {
+      return <Button onClick={run}>查看</Button>
+    }
+    const Copy = Item
+    const prior = { act: idle }
+    const flags = { flag: true }
+    const unknown = Boolean(1) ? { act: idle } : {}
+    const first = <Copy {...prior} act={load} {...flags} />
+    const other = <Item act={load} />
+    const uncertain = <Item act={load} {...unknown} />
+    const replaced = <Item {...{ act: load }} act={idle} />
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const layer = createFileSystemLayer([[entry, source], [sdk, "export declare function Button(p: any): any"]])
+  const { snapshot, id } = await createProject(api, config, entry, layer)
+  await using current = snapshot
+  const project = current.getProject(id)
+  const file = await project.program.getSourceFile(entry)
+  paths.set(file, "view.tsx")
+  const bindings = await checkClientCalls(project, sdk, [file])
+  const sites = await componentSites(project, sdk, [file], bindings.escaped)
+  const event = await checkEvents(project, sites, bindings, new Set())
+  const call = file.statements[1].body.statements[0].expression
+  const { requests } = await checkEvaluation(project, new Set(), bindings.iterations, bindings.callbacks,
+    new Map([[call, location(call)]]), { setup: [], render: [], row: [], lifecycle: [], event })
+  const at = text => source.indexOf(text)
+  const [first, other] = sites.components.filter(c => c.name === "Item")
+  assert.deepEqual(first.origin.references.map(s => s.start), [at("= Item") + 2])
+  assert.equal(other.origin.references, undefined)
+  assert.deepEqual(requests[0].origins.map(o => o.handlerReferences.map(s => s.start)), [
+    [at("run}"), at("Copy {"), at("= Item") + 2, at("flags}"), at("load} {...flags")],
+    [at("run}"), at("Item act"), at("load} />")],
+  ])
+})
+
 test("弹窗按本端真实绑定分别保留确认和取消的事件来源，拦截同一决定的重复入口", async () => {
   const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
   const sdk = projectPaths(tsconfig, "source.ts").entry
