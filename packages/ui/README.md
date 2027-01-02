@@ -71,6 +71,8 @@ export const AmountPage = page({
 
 [浏览器编辑器](../web/number.mjs)保留接管前的原文和选区。接管时无法确认选词是否结束，因此只在收到确认输入后更新数值。未完成、格式错误和超限会显示提示，提示暂用简体中文。此时状态中保留的上次合法值不能用作当前输入的提交值。
 
+例如，用户输入 `001.20` 后，页面状态是精确值 `1.2`，输入框仍显示 `001.20`。Next.js 16.2.10 本次生产构建使用内置 React DOM `19.3.0-canary-3f0b9e61-20260317`。在 `dist/compiled/react-dom/cjs/react-dom-client.production.js` 中，`initInput` 在水合时跳过当前值赋写，`updateInput` 在后续渲染时会把不同的受控值写回节点。因此生成页仅给原生文本框设置空初值，避免把规范化后的数字写回草稿。
+
 ### 日期与时间选择
 
 Web 从 `@nowui/web/time` 具名导入 `DatePicker` 和 `TimePicker`，App 从 `@nowui/app/time` 导入。使用选择器的应用须直接依赖 `@nowui/core`。选择器、应用和已选用的 API 必须解析到同一份 Core。只用普通控件的页面无需为此引入 Core。
