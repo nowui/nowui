@@ -171,3 +171,85 @@ fn invalid_draft_and_malformed_button_are_rejected_at_their_own_sites() {
         );
     }
 }
+
+#[test]
+fn switch_form_keeps_both_results_and_requires_its_own_controls() {
+    let bytes = encode(&Page {
+        page: 1,
+        content: 2,
+        body: Body::SwitchForm(SwitchForm {
+            state: 3,
+            initial: text(4, "v"),
+            form: 5,
+            name: text(6, "k"),
+            value: Flag {
+                reference: 7,
+                value: true,
+            },
+            event: 8,
+            parameter: 9,
+            update: 10,
+            receiver: 11,
+            argument: 12,
+            when_true: text(13, ""),
+            when_false: text(14, "\r"),
+            item: 16,
+            field: 17,
+            label: text(18, "v"),
+            input: 19,
+            submitter: FormSubmitter {
+                column: 15,
+                button: 20,
+                kind: 21,
+                text: text(22, "v"),
+            },
+            echo: 23,
+        }),
+    })
+    .unwrap();
+    let refs: Vec<_> = (1..=23).collect();
+    let mut h = reader();
+    h.capabilities.switch_input = true;
+    assert_eq!(check(&h, &bytes, &refs).unwrap_err().reference, Some(5));
+    h.capabilities.switch_form = true;
+    h.capabilities.input = false;
+    h.capabilities.text_form = false;
+    h.limits.text_bytes = 5;
+    let (stats, Some(View::SwitchForm(s))) = codec::inspect(
+        &h,
+        h.target,
+        &[Block {
+            bytes: &bytes,
+            references: &refs,
+        }],
+        Some(0),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!((stats.nodes, stats.depth), (23, 6));
+    assert!(s.value.value && stats.required.switch_form && stats.required.switch_input);
+    assert_eq!((s.when_true.value, s.when_false.value), ("", "\r"));
+    assert_eq!((s.when_true.reference, s.when_false.reference), (13, 14));
+    for site in [15, 19, 20, 23] {
+        let mut h = Host { ..h };
+        match site {
+            15 => h.capabilities.column = false,
+            19 => h.capabilities.switch_input = false,
+            20 => h.capabilities.button = false,
+            _ => h.capabilities.text = false,
+        }
+        let e = check(&h, &bytes, &refs).unwrap_err();
+        assert_eq!((e.reason, e.reference), (Reason::Capability, Some(site)));
+    }
+    h.limits.text_bytes = 4;
+    assert_eq!(check(&h, &bytes, &refs).unwrap_err().reference, Some(22));
+    let mut invalid = bytes.clone();
+    let flag = bytes
+        .windows(5)
+        .position(|s| s == [39, 7, 0, 0, 0])
+        .unwrap();
+    invalid[flag + 5] = 2;
+    let e = check(&h, &invalid, &refs).unwrap_err();
+    assert_eq!((e.reason, e.reference), (Reason::Options, Some(7)));
+}

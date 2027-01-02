@@ -158,6 +158,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
             w.count(1)?;
             w.text_form(form)?;
         }
+        Body::SwitchForm(form) => {
+            w.count(1)?;
+            w.switch_form(form)?;
+        }
         Body::NumberInput(input) => {
             w.count(1)?;
             w.number_input(input)?;
@@ -420,9 +424,11 @@ impl<'a> Reader<'a> {
                     stats.scratch_bytes = stats.scratch_bytes.max(scratch);
                 } else {
                     let state = self.state(host, required)?;
-                    if let View::TextForm(form) = &state {
-                        depth = 5 + usize::from(form.submitter.is_some());
-                    }
+                    depth = match &state {
+                        View::TextForm(form) => 5 + usize::from(form.submitter.is_some()),
+                        View::SwitchForm(_) => 6,
+                        _ => 4,
+                    };
                     if let Some(out) = view {
                         *out = Some(state);
                     }
