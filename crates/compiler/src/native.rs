@@ -70,6 +70,12 @@ pub enum Source<'a> {
     InputParameter(&'a StateInput),
     InputUpdate(&'a InputUpdate),
     InputArgument(&'a InputUpdate),
+    NumberState(&'a NumberInput),
+    NumberInitial(&'a NumberInput),
+    NumberInput(&'a NumberField),
+    NumberRead(&'a NumberField),
+    NumberLabel(&'a NumberField),
+    NumberEvent(&'a NumberField),
     StateButton(&'a StateButton),
     Caption(&'a StateButton),
     Event(&'a StateButton),
@@ -107,10 +113,11 @@ pub enum Source<'a> {
 impl<'a> Source<'a> {
     fn kind(&self) -> &'static str {
         match self {
-            Self::State(_) => "state",
-            Self::Initial(_) => "initial",
+            Self::State(_) | Self::NumberState(_) => "state",
+            Self::Initial(_) | Self::NumberInitial(_) => "initial",
             Self::StateInput(_) => "input",
-            Self::Event(_) | Self::InputEvent(_) => "event",
+            Self::NumberInput(_) => "numberInput",
+            Self::Event(_) | Self::InputEvent(_) | Self::NumberEvent(_) => "event",
             Self::Update(_) | Self::InputUpdate(_) => "update",
             Self::Value(_) => "value",
             Self::Page(_) => "page",
@@ -122,7 +129,9 @@ impl<'a> Source<'a> {
             Self::ImageWidth(_) => "width",
             Self::ImageHeight(_) => "height",
             Self::Decorative(_) => "decorative",
-            Self::AccessibilityLabel(_) | Self::InputLabel(_) => "accessibilityLabel",
+            Self::AccessibilityLabel(_) | Self::InputLabel(_) | Self::NumberLabel(_) => {
+                "accessibilityLabel"
+            }
             Self::IndexList(_) => "indexList",
             Self::IndexSection(_) => "indexSection",
             Self::List(_) => "list",
@@ -139,7 +148,7 @@ impl<'a> Source<'a> {
             },
             Self::Navigation(_) => "navigation",
             Self::Argument(_) | Self::InputArgument(_) => "argument",
-            Self::Read(_) | Self::StateRead(_) | Self::InputRead(_) => "read",
+            Self::Read(_) | Self::StateRead(_) | Self::InputRead(_) | Self::NumberRead(_) => "read",
             Self::Parameter(_) | Self::InputParameter(_) => "parameter",
         }
     }
@@ -156,6 +165,12 @@ impl<'a> Source<'a> {
             Self::InputParameter(s) => &s.parameter_span,
             Self::InputUpdate(s) => &s.setter_span,
             Self::InputArgument(s) => &s.argument_span,
+            Self::NumberState(s) => &s.span,
+            Self::NumberInitial(s) => &s.initial_span,
+            Self::NumberInput(s) => &s.tag_span,
+            Self::NumberRead(s) => &s.read_span,
+            Self::NumberLabel(s) => &s.label_span,
+            Self::NumberEvent(s) => &s.handler_span,
             Self::StateButton(s) => &s.tag_span,
             Self::Caption(s) => &s.value_span,
             Self::Event(s) => &s.handler_span,
@@ -272,7 +287,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
         if content.show_list.is_some()
-            || content.number_input.is_some()
+            || (content.number_input.is_some() && target != Target::Android)
             || (content.index_list.is_some() && target != Target::Ios)
             || content.table.is_some()
             || content.tree.is_some()
@@ -301,6 +316,19 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
                         list: lower_list(&section.list, &mut assign),
                     })
                     .collect(),
+            })
+        } else if let Some(state) = &content.number_input {
+            let input = &state.input;
+            codec::Body::NumberInput(codec::NumberInput {
+                state: assign(Source::NumberState(state)),
+                initial: assign(Source::NumberInitial(state)),
+                input: assign(Source::NumberInput(input)),
+                read: assign(Source::NumberRead(input)),
+                label: codec::Text {
+                    reference: assign(Source::NumberLabel(input)),
+                    value: input.label.clone(),
+                },
+                event: assign(Source::NumberEvent(input)),
             })
         } else if let Some(state) = &content.state {
             lower_state(state, &mut assign)
@@ -569,6 +597,7 @@ impl Bundle<'_> {
                 image: true,
                 icon: true,
                 input: true,
+                number_input: self.target == Target::Android,
                 index_list: true,
             },
             limits: codec::MAX,
