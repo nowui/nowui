@@ -42,6 +42,7 @@ pub struct Approval {
 }
 
 /// 同一时刻的完整入口集合，包括不受远程开关影响的入口。
+#[derive(Eq, PartialEq)]
 pub struct Selection {
     pub basis: Basis,
     pub revision: NonZeroU64,
@@ -123,6 +124,12 @@ impl<'a> Session<'a> {
 
     pub fn current(&self) -> &Selection {
         &self.current
+    }
+
+    /// 核对本次启动已采用的完整选择。交付前还须在同一受信时点调用 [State::current](super::update::State::current)。
+    #[must_use]
+    pub fn matches(&self, launch: Launch, actual: &Selection) -> bool {
+        self.launch == launch && &self.current == actual
     }
 
     /// 宿主在同一启动内串行提交。拒绝时不得采用新设置，旧设置失效则停用受影响的入口。
@@ -227,10 +234,28 @@ mod tests {
         );
         current.replace(launch, id(1), select(2, 2, 1)).unwrap();
         assert_eq!(current.current().revision, id(2));
+        let actual = select(2, 2, 1);
+        assert!(current.matches(launch, &actual));
+        // 相同修订下另一个获准组合也不能替代本次选择。
+        let other = select(1, 1, 1);
+        review.check(scope, release, &other).unwrap();
+        assert!(!current.matches(launch, &other));
+        let mut changed = select(2, 2, 1);
+        changed.revision = id(3);
+        assert!(!current.matches(launch, &changed));
+        changed.revision = actual.revision;
+        changed.basis.approval = id(4);
+        assert!(!current.matches(launch, &changed));
+        let other_window = Launch {
+            window: id(2),
+            ..launch
+        };
+        assert!(!current.matches(other_window, &actual));
         let next = Launch {
             generation: id(2),
             ..launch
         };
+        assert!(!current.matches(next, &actual));
         assert!(Session::start(next, &review, select(2, 2, 2)).is_ok());
     }
 }
