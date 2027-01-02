@@ -355,6 +355,7 @@ pub struct GroupedQuery {
     pub header: String,
     pub output: String,
     pub key: String,
+    pub inline_page: PageOptions,
     pub order_by: Vec<nowui_ir::OrderBy>,
     pub foreign_key: nowui_ir::FieldRef,
     pub conditions: Vec<nowui_ir::Condition>,

@@ -322,13 +322,31 @@ fn filters(
 }
 
 fn check_page(page: &Page, span: &SourceSpan) -> Result<()> {
-    if !(1..=100).contains(&page.max_page_size)
-        || !(1..=page.max_page_size).contains(&page.default_page_size)
-    {
-        return Err(error(span, "页长须满足 1 ≤ 默认值 ≤ 上限 ≤ 100")
-            .suggest("上限低于 20 时，请在同一处给出不超过上限的 defaultPageSize。"));
+    let suggestion = if !(1..=100).contains(&page.max_page_size) {
+        "请将 maxPageSize 设为 1 至 100 的整数。"
+    } else if !(1..=page.max_page_size).contains(&page.default_page_size) {
+        "请将 defaultPageSize 设为不超过 maxPageSize 的正整数，省略时默认为 20。"
+    } else {
+        return Ok(());
+    };
+    Err(error(span, "页长须满足 1 ≤ 默认值 ≤ 上限 ≤ 100").suggest(suggestion))
+}
+
+pub(super) fn compile_page(options: &input::PageOptions, execute: &SourceSpan) -> Result<Page> {
+    let page = Page {
+        default_page_size: options.default_page_size.unwrap_or(20),
+        max_page_size: options.max_page_size.unwrap_or(100),
+        span: execute.clone(),
+    };
+    check_page(&page, &options.span)?;
+    Ok(page)
+}
+
+pub(super) fn check_page_plan(op: &Operation, page: &Page) -> Result<()> {
+    if !op.service_calls.is_empty() || page.span != op.execute || op.span.file != op.execute.file {
+        return Err(error(&op.execute, "分页须由根操作直接执行"));
     }
-    Ok(())
+    check_page(page, &op.execute)
 }
 
 pub fn check_plan<'a>(
@@ -337,13 +355,7 @@ pub fn check_plan<'a>(
     model: impl Fn(&str) -> Option<&'a Model>,
 ) -> Result<()> {
     let base = model(&query.model).ok_or_else(|| error(&op.span, "找不到本模块的分页模型"))?;
-    if !op.service_calls.is_empty()
-        || query.page.span != op.execute
-        || op.span.file != op.execute.file
-    {
-        return Err(error(&op.execute, "分页须由根操作直接执行"));
-    }
-    check_page(&query.page, &op.execute)?;
+    check_page_plan(op, &query.page)?;
     check_projection(&query.projection, "list", &op.execute, |source| {
         let target = model(&source.model)
             .ok_or_else(|| error(&source.span, "分页投影目标须属于当前模块"))?;
@@ -392,12 +404,7 @@ pub fn compile(catalog: &Catalog, op: &input::Operation, query: &input::Query) -
             ));
         }
     };
-    let page = Page {
-        default_page_size: options.default_page_size.unwrap_or(20),
-        max_page_size: options.max_page_size.unwrap_or(100),
-        span: op.execute.clone(),
-    };
-    check_page(&page, &options.span)?;
+    let page = compile_page(options, &op.execute)?;
     if query.selected != query.response {
         return Err(error(
             &op.execute,
