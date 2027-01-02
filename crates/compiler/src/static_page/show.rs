@@ -233,30 +233,44 @@ function connect(page, state, attach) {
     const next = state.queued
     state.queued = undefined
     if (released && next.confirmed && (!live(next) || next.display !== state.display)) return
-    const ticket = Object.freeze({})
-    state.writing = ticket
+    const slot = state.slot
+    const write = {}
+    state.writing = write
     function finish(applied) {
-      if (pages.get(page) !== state || state.writing !== ticket) return
+      if (pages.get(page) !== state || state.writing !== write) return
       state.writing = undefined
       if (applied && !state.queued && next.display === state.display && next.confirmed) next.confirmed()
       flush(true)
       if (!state.writing) state.display?.resume?.()
     }
+    // setData 内可同步换挂载或回调，返回前不释放原写，也不提前询证。
+    let returned = false, acknowledged = false, failed = false
     try {
       "#,
     );
     js.mark("update", &show.update.setter_span, "page.setData");
     js.contents.push_str(
-        r#"({value: next.value}, () => finish(true))
-    } catch {
-      if (pages.get(page) !== state || state.writing !== ticket) return
-      // 抛错也可能已受理。排空只能释放原票，不能代替本帧的显示确认。
+        r#"({value: next.value}, () => {
+        if (returned) finish(true)
+        else acknowledged = true
+      })
+    } catch { failed = true }
+    returned = true
+    if (acknowledged) return finish(true)
+    if (pages.get(page) !== state) return
+    function inquire() {
+      // 宿主也可同步重入。同一写入仅询证一次，排空不能代替显示确认。
+      write.handoff = undefined
+      const ticket = Object.freeze({})
+      const release = proof => { if (proof === ticket) finish(false) }
       try {
-        state.slot?.uncertain?.(ticket, proof => {
-          if (proof === ticket) finish(false)
-        })
+        if (failed) slot?.uncertain?.(ticket, release)
+        else slot?.handoff?.(ticket, release)
       } catch { /* 证明不可用时继续遮蔽并等待原回调。 */ }
     }
+    // 换挂载已在等待时，后发的清空也须按原挂载核对。
+    if (failed || state.display?.resume) inquire()
+    else write.handoff = inquire
   }
   function paint(value, confirmed, live) {
     if (pages.get(page) !== state || !state.slot || state.paint !== paint) return false
@@ -324,6 +338,7 @@ Page({
       display.resume = () => {
         if (getApp().showHost === attach) start()
       }
+      state.writing.handoff?.()
     } else start()
   },
   onHide() {
@@ -414,15 +429,29 @@ cleanup()
     assert!(status.success());
 }
 
-#[test]
-fn wechat_changes_mount_after_the_original_write_drains() {
+#[cfg(test)]
+fn check_wechat(test: &str) {
     let mut files = vec![];
     wechat(&test_show(), "build", &mut files);
     let page = files
         .iter()
         .find(|f| f.path == "pages/home/index.js")
         .unwrap();
-    let test = r#"
+    let status = std::process::Command::new("node")
+        .args([
+            "--input-type=module",
+            "--eval",
+            &test.replace("PAGE_SOURCE", &page.contents),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn wechat_changes_mount_after_the_original_write_drains() {
+    check_wechat(
+        r#"
 import assert from "node:assert/strict"
 const app = {}, writes = [], events = []
 let page, oldPaint, drain
@@ -468,14 +497,64 @@ assert.equal(oldPaint(""), false)
 page.onHide()
 assert.deepEqual(events, ["dispose", "show", "new", "hide"])
 assert.equal(writes.length, 3)
-"#;
-    let status = std::process::Command::new("node")
-        .args([
-            "--input-type=module",
-            "--eval",
-            &test.replace("PAGE_SOURCE", &page.contents),
-        ])
-        .status()
-        .unwrap();
-    assert!(status.success());
+"#,
+    );
+}
+
+#[test]
+fn wechat_handoff_checks_each_outstanding_write_once() {
+    check_wechat(
+        r#"
+import assert from "node:assert/strict"
+for (const mode of ["waiting", "reentrant", "throw"]) {
+  let page, writing = false
+  const app = {}, writes = [], checks = [], events = []
+  function Page(options) { page = options }
+  function getApp() { return app }
+  PAGE_SOURCE
+  function switchMount() {
+    page.onHide()
+    app.showHost = () => ({ show() { events.push("show") } })
+    page.onShow()
+  }
+  page.setData = ({value}, ack) => {
+    writing = true
+    writes.push({value, ack})
+    if (writes.length === 1 && mode !== "waiting") switchMount()
+    writing = false
+    if (writes.length === 1 && mode === "throw") throw Error()
+  }
+  function check(ticket, release, reason) {
+    checks.push({ticket, release, reason, writing})
+    if (checks.length === 1) switchMount()
+  }
+  app.showHost = (_, owner, paint) => ({
+    show() { paint("a", () => events.push("confirmed"), () => true) },
+    hide() { if (writes.length === 1) paint("") },
+    dispose() { events.push("dispose") },
+    handoff(ticket, release) { check(ticket, release, "handoff") },
+    uncertain(ticket, release) { check(ticket, release, "error") }
+  })
+  page.onLoad()
+  page.onShow()
+  if (mode === "waiting") {
+    assert.equal(checks.length, 0)
+    switchMount()
+  }
+  assert.deepEqual(checks.map(c => c.reason), [mode === "throw" ? "error" : "handoff"])
+  const [first] = checks
+  first.release(first.ticket)
+  assert.deepEqual(writes.map(w => w.value), ["a", ""])
+  assert.deepEqual(checks.map(c => c.writing), [false, false])
+  const clear = checks[1]
+  assert.equal(clear.reason, "handoff")
+  writes[0].ack()
+  clear.release(first.ticket)
+  assert.deepEqual(events, [])
+  clear.release(clear.ticket)
+  writes[1].ack()
+  assert.deepEqual(events, ["dispose", "show"])
+}
+"#,
+    );
 }
