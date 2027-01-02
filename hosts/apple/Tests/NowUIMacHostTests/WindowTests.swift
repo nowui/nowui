@@ -67,7 +67,33 @@ func hiddenWindows() async throws {
         #expect(b.resolve(other, discard: false))
         #expect(!b.closed && b.dirty)
         let t: Int64 = 1 << 53
-        _ = try a.channel.post(source: 1, mount: 1, micros: t, bytes: [0])
+        let firstA = try a.channel.post(source: 1, mount: 1, micros: t, bytes: [0])
+        let secondA = try a.channel.post(source: 1, mount: 1, micros: t+1, bytes: [1])
+        // 只占 2 字节，直接投递由槽位上限拒绝。已取走但未回收的原件仍占槽。
+        @MainActor func postThird() throws -> UInt64 {
+            try a.channel.post(source: 1, mount: 1, micros: t+2, bytes: [2])
+        }
+        @MainActor func expectFull() throws {
+            do {
+                _ = try postThird()
+                Issue.record("队列已满仍接受新消息")
+            } catch let error as Channel.Failure {
+                #expect(error.status == NOWUI_LIMIT)
+            }
+        }
+        try expectFull()
+        try a.channel.reclaim()
+        #expect(a.channel.returned.isEmpty)
+        let taken = try a.channel.take()
+        #expect(taken.sequence == firstA && taken.bytes == [0])
+        try expectFull()
+        try a.channel.reclaim()
+        #expect(a.channel.returned.map(\.sequence) == [firstA])
+        #expect(a.channel.returned.map(\.end) == [UInt32(NOWUI_USED)])
+        let thirdA = try postThird()
+        #expect(thirdA == secondA + 1)
+        let next = try a.channel.take()
+        #expect(next.sequence == secondA && next.bytes == [1])
         let firstID = try b.channel.post(source: 1, mount: 1, micros: t, bytes: [1])
         let nextID = try b.channel.post(source: 1, mount: 1, micros: t+1, bytes: [2])
         #expect(throws: Channel.Failure.self) {
@@ -79,7 +105,10 @@ func hiddenWindows() async throws {
         let valid = try #require(a.decision)
         #expect(a.resolve(valid, discard: true))
         #expect(a.closed && !a.focus() && !a.resolve(valid, discard: true))
-        #expect(a.channel.returned.map(\.end) == [UInt32(NOWUI_ON_CLOSE)])
+        #expect(a.channel.returned.map(\.sequence) == [secondA, thirdA])
+        #expect(a.channel.returned.map(\.end) == [UInt32(NOWUI_USED), UInt32(NOWUI_ON_CLOSE)])
+        try a.channel.reclaim()
+        #expect(a.channel.returned.isEmpty)
         #expect(!b.closed && b.controller.window?.firstResponder === b.editor)
         b.editor?.insertText(".", replacementRange: NSRange(location: 1, length: 0))
         #expect(b.editor?.string == "a.")
