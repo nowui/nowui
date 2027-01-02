@@ -6,6 +6,14 @@ pub(super) fn style(tree: &Layout, target: Target, css: &mut String) {
     if matches!(target, Target::Browser) {
         css.push_str("body{margin:0}");
     }
+    if matches!(tree, Layout::Wrap(_)) {
+        // 整项放不下先换行。单项超过父宽时才在正文内折行。
+        css.push_str(concat!(
+            ".wrap{display:flex;flex-wrap:wrap;align-items:baseline;align-content:flex-start}",
+            ".wrap>.leaf{flex:0 0 auto;min-width:0;max-width:100%}"
+        ));
+        return;
+    }
     if let Layout::Column(column) = tree
         && column
             .children
@@ -59,7 +67,7 @@ pub(super) fn emit<'a>(
         (None, texts, None) if !texts.is_empty() => texts.iter().try_for_each(|t| writer.text(t)),
         _ => Err(Error {
             span: &content.tag_span,
-            reason: "静态根页需要直接文本或单个行列布局",
+            reason: "静态根页需要直接文本或单个布局根",
         }),
     }
 }
@@ -105,12 +113,7 @@ impl Writer<'_> {
             Layout::Text(t) => return self.text(t),
             Layout::Row(c) => ("row", c, bounds.width),
             Layout::Column(c) => ("column", c, bounds.height),
-            Layout::Wrap(c) => {
-                return Err(Error {
-                    span: &c.tag_span,
-                    reason: "当前目标尚不支持 Wrap 布局",
-                });
-            }
+            Layout::Wrap(c) => ("wrap", c, bounds.width),
             Layout::Expanded(c) => ("expanded", c, true),
         };
         let (open, close) = if self.data.is_some() {
@@ -140,8 +143,8 @@ impl Writer<'_> {
                     width: bounds.width,
                     height: grow,
                 },
-                Layout::Expanded(_) => bounds,
-                Layout::Text(_) | Layout::Wrap(_) => unreachable!(),
+                Layout::Wrap(_) | Layout::Expanded(_) => bounds,
+                Layout::Text(_) => unreachable!(),
             };
             self.node(child, assigned)?;
         }
