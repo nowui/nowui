@@ -56,8 +56,8 @@ export function singleCallInstalled(call: ConsumerCall, expected: NonNullable<Co
 // 只有编译器掌握实际解析及声明字节。这里按同一快照核对关联，不按包名猜测类型或运行状态。
 export function clientSites(client: ClientFacts, revision: string, checked: (file: string) => boolean,
   resolve: (span: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
-  reference: (span: SourceSpan) => Declaration | null | undefined, matches: MatchOrigin, consumer: ConsumerFacts | undefined,
-  changed: ReadonlySet<string>) {
+  reference: (span: SourceSpan) => Declaration | null | undefined, currentSpread: (span: SourceSpan) => boolean,
+  matches: MatchOrigin, consumer: ConsumerFacts | undefined, changed: ReadonlySet<string>) {
   function uniqueReference(span: SourceSpan, target?: string) {
     const ref = reference(span)
     return !!ref && (target === undefined || ref.id === target)
@@ -191,9 +191,11 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
       const kind = source ? "clientImport" : "clientSdk"
       check(sites.get(spanKey(origin.importSpan))?.[0]?.kind === kind)
     } else check(source)
-    const { component, locations, hasValue } = componentSite(raw, Object.freeze(source
+    const site = componentSite(raw, Object.freeze(source
       ? { kind: "source", declaration: copy(origin.declaration), ...(origin.importSpan && { importSpan: copy(origin.importSpan) }) }
-      : { kind: "sdk", importSpan: copy(origin.importSpan) }), selected)
+      : { kind: "sdk", importSpan: copy(origin.importSpan) }), selected, currentSpread)
+    if (!site) continue
+    const { component, locations, hasValue } = site
     // 只登记静态依赖。双端单色图标要求主题边界，实际用色由宿主另核。
     // 独立输入有 value，表单主编辑器由字段托管。数值输入仅 Web 生成主题边界。
     const input = component.name === "Input" || target === "web" && component.name === "InputNumber"
@@ -212,7 +214,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
   }
   if (client.localization !== undefined) catalogSites(client.localization, selected, resolve, uses,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
-  resourceSites(client, selected, resolve, uses, uniqueReference,
+  resourceSites(client, selected, resolve, uses, uniqueReference, currentSpread,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   formSites(client, resolve, uses, uniqueReference,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
@@ -239,7 +241,8 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
         for (const key of new Set([itemSpan, nameSpan, valueSpan].map(spanKey))) link(key, row)
       }
     }
-    requestSites(client, selected, calls, matches, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
+    requestSites(client, selected, calls, matches, currentSpread,
+      (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
     if (client.listUpdates) {
       for (const { update, positions } of listUpdateSites(client.listUpdates, sites, resolve, uniqueReference)) {
         const binding = Object.freeze({ ...context, kind: "clientListUpdate" as const, update })

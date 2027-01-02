@@ -112,18 +112,25 @@ const sdkEvents = new Map([
 ])
 
 export function requestSites(client: ClientFacts, selected: ReadonlySet<string>, calls: ReadonlyMap<string, ConsumerCall>,
-  matches: MatchOrigin, link: (key: string, binding: RequestBinding) => void) {
+  matches: MatchOrigin, currentSpread: (span: SourceSpan) => boolean,
+  link: (key: string, binding: RequestBinding) => void) {
   if (client.requests === undefined) return
   check(client.requests.length && client.requests.length === calls.size)
   const hooks = new Set(client.pages.flatMap(p => p.hooks.map(h => spanKey(h.span))))
-  const events = new Set<string>()
+  const events = new Map<string, boolean>()
   for (const c of client.components) {
     if (c.origin.kind !== "sdk") continue
     const names = sdkEvents.get(c.name)
     if (!names) continue
-    for (const attr of c.attributes) {
+    // 失效展开及其可能覆盖的前项待核。后写的事件或另一处有效展开仍可独立证明入口。
+    let current = true
+    for (let i = c.attributes.length - 1; i >= 0; i--) {
+      const attr = c.attributes[i]!
+      if (attr.kind === "spread" && attr.properties && !currentSpread(attr.valueSpan)) current = false
       for (const p of attr.kind === "spread" ? attr.properties ?? [] : [attr]) {
-        if (names.includes(p.name) && !p.overriddenBy && !p.uncertain) events.add(spanKey(p.valueSpan))
+        if (!names.includes(p.name) || p.overriddenBy || p.uncertain) continue
+        const key = spanKey(p.valueSpan)
+        events.set(key, current || events.get(key) === true)
       }
     }
   }
@@ -138,6 +145,7 @@ export function requestSites(client: ClientFacts, selected: ReadonlySet<string>,
       const { kind } = raw
       const span = Object.freeze(location(raw.span))
       check(kind === "event" ? events.has(spanKey(span)) : kind === "lifecycle" && hooks.has(spanKey(span)))
+      if (kind === "event" && !events.get(spanKey(span))) continue
       const handlerReferences = raw.handlerReferences?.map(ref => {
         check(selected.has(ref.file))
         spanKey(ref)

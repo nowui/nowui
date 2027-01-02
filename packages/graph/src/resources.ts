@@ -14,7 +14,8 @@ function check(ok: unknown): asserts ok {
 // 编译器已读原件。只沿本端 SDK 的实际属性核对来源，不推断加载、回退或交付。
 export function resourceSites(client: ClientFacts, selected: ReadonlySet<string>,
   resolve: (span: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
-  uniqueReference: (span: SourceSpan) => boolean, link: (key: string, binding: ResourceBinding) => void) {
+  uniqueReference: (span: SourceSpan) => boolean, currentSpread: (span: SourceSpan) => boolean,
+  link: (key: string, binding: ResourceBinding) => void) {
   const facts = client.resources
   const file = "src/resources/index.d.ts"
   function copy(span: SourceSpan) {
@@ -80,6 +81,8 @@ export function resourceSites(client: ClientFacts, selected: ReadonlySet<string>
           span.start < match.span.start && span.file === field.valueSpan.file &&
           field.valueSpan.start <= span.start && span.end <= field.valueSpan.end)
         used.add(raw.name)
+        // 原成员仍有声明。失效展开不能再把该成员关联到这个标签。
+        if (attr.kind === "spread" && !currentSpread(attr.valueSpan)) continue
         const use = Object.freeze({ name: raw.name, span, attributeSpan: copy(field.span) })
         const record = Object.freeze({ kind: "clientResourceUse" as const, digest: facts.digest,
           declaration: copy(facts.declaration), resource: match.resource, tagSpan: copy(tagSpan), attribute: slot, use })

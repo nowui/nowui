@@ -17,7 +17,8 @@ function inside(outer: SourceSpan, inner: SourceSpan) {
 }
 
 // 只留本组件的直接子项位置。重复使用同一对象时，每次展开有各自的后续覆盖。
-export function componentSite(raw: ComponentSite, origin: Origin, selected: ReadonlySet<string>) {
+export function componentSite(raw: ComponentSite, origin: Origin, selected: ReadonlySet<string>,
+  currentSpread: (span: SourceSpan) => boolean) {
   const locations = new Set<string>()
   function at({ file, start, end }: SourceSpan, outer?: SourceSpan) {
     const span = Object.freeze({ file, start, end })
@@ -52,10 +53,13 @@ export function componentSite(raw: ComponentSite, origin: Origin, selected: Read
   }
   // 无法定位属性全集的展开可能改写前值。带有部分属性时以编译器标记为准。
   let opaque = -1
+  let current = true
   const attributes = Object.freeze(raw.attributes.map((attr, index) => {
     next(attr.span)
     if (attr.kind === "property") return property(attr)
     check(attr.kind === "spread" && (attr.dynamic || attr.properties))
+    // 仅含 key 的展开也有空属性表。目标变更后，原属性、覆盖顺序和实例键不能拆开复用。
+    if (attr.properties && !currentSpread(attr.valueSpan)) current = false
     if (!attr.properties) opaque = index
     else for (let i = 1; i < attr.properties.length; i++) {
       const a = attr.properties[i - 1]!.span, b = attr.properties[i]!.span
@@ -65,6 +69,7 @@ export function componentSite(raw: ComponentSite, origin: Origin, selected: Read
     return Object.freeze({ kind: "spread" as const, span, valueSpan: at(attr.valueSpan, span),
       dynamic: flag(attr.dynamic), ...(attr.properties && { properties: Object.freeze(attr.properties.map(property)) }) })
   }))
+  if (!current) return
   for (const item of last.values()) check(!item.overriddenBy)
   for (let i = 0; i < opaque; i++) {
     const attr = attributes[i]!
