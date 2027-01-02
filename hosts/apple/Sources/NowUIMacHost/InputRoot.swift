@@ -2,6 +2,15 @@
 import AppKit
 import CNowUI
 
+extension NowuiLabel {
+    func string(in page: [UInt8]) throws -> String {
+        let start = Int(offset), end = start + Int(length)
+        guard end <= page.count, let text = String(bytes: page[start..<end], encoding: .utf8)
+        else { throw TextFailure.invalid }
+        return text
+    }
+}
+
 /// 普通输入即时回显。表单由原控件编辑草稿，保留原正文。
 final class InputRoot: NSStackView, NSTextFieldDelegate {
     let field = NSTextField(string: "")
@@ -16,25 +25,18 @@ final class InputRoot: NSStackView, NSTextFieldDelegate {
                      edited: @escaping @MainActor () -> Void) throws -> InputRoot {
         let index = try lifetime.channel.inputIndex(manifest, page, approved)
         guard index.initial.length == 0 else { throw TextFailure.invalid }
-        return try make(index.input, index.echo, string(index.label, page), lifetime, authorized, edited)
+        return try make(index.input, index.echo, index.label.string(in: page), lifetime, authorized, edited)
     }
 
     static func formEditor(_ index: NowuiTextFormIndex, _ page: [UInt8], _ lifetime: ControlLifetime,
                            authorized: @escaping @MainActor () -> Bool,
                            edited: @escaping @MainActor () -> Void) throws -> InputRoot {
-        let name = try string(index.label, page)
+        let name = try index.label.string(in: page)
         let root = make(index.input, index.echo, name, lifetime, authorized, edited)
-        root.echo.stringValue = try string(index.initial, page)
-        let draft = try string(index.draft, page)
+        root.echo.stringValue = try index.initial.string(in: page)
+        let draft = try index.draft.string(in: page)
         root.form = FormEditor.bind(root, draft: draft)
         return root
-    }
-
-    private static func string(_ s: NowuiLabel, _ page: [UInt8]) throws -> String {
-        let start = Int(s.offset), end = start + Int(s.length)
-        guard end <= page.count, let text = String(bytes: page[start..<end], encoding: .utf8)
-        else { throw TextFailure.invalid }
-        return text
     }
 
     private static func make(_ input: UInt32, _ output: UInt32, _ name: String, _ lifetime: ControlLifetime,
