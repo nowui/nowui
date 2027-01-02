@@ -51,6 +51,18 @@ package final class Channel {
     }
 
     #if os(macOS)
+    package func navigationIndex(_ manifest: [UInt8], _ entry: [UInt8], _ detail: [UInt8],
+                                 _ approved: TextInstallation) throws -> NowuiNavigationIndex {
+        guard !stopped, let m = UInt32(exactly: manifest.count), let a = UInt32(exactly: entry.count),
+              let b = UInt32(exactly: detail.count) else { throw TextFailure.unavailable }
+        var record = approved.record
+        let size = record.size
+        var index = NowuiNavigationIndex()
+        try Self.check(nowui_navigation_index(producer, target, &record, size, manifest, m,
+            entry, a, detail, b, &index, UInt32(MemoryLayout<NowuiNavigationIndex>.stride)))
+        return index
+    }
+
     package func treeIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation) throws
         -> (NowuiLabel, ArraySlice<NowuiTreeNode>) {
         guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)

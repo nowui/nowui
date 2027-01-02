@@ -78,6 +78,12 @@ Flutter OHOS `a82fc2f1` 的 macOS `FlutterTextInputPlugin.mm` 在 `setMarkedText
 
 挂载前按当前窗口语言设置 `WindowHost.layoutDirection`，默认采用应用方向。只有标注方向性的图标在从右向左布局时镜像。换向会立即停用旧图标。外观、主题、系统覆盖、倍率或许可变化时，宿主须先撤销并停止原挂载，再按新环境核准。绘制前会再次比对安装、窗口与视图，任一失效就放弃交付。
 
+## 在 macOS 原窗核对无结果导航
+
+内部入口 `WindowHost.mountNavigation` 按页序传入入口块和目标块。`nowui_navigation_index` 同时核验两页，按钮标题和实参取自入口，参数声明取自目标。禁用阻断操作，加载只显示进度。窗口始终为进度指示器留位，放不下完整按钮和指示器时暂停交接。
+
+受信宿主须独立确认一次激活。调用 `offer` 时传入原按钮和该次 `action`，按原导航和目标引用在通道收发前后核权。取件序号只表示本窗已接手，操作仍待定。结果不明时不重发，明确取消或拒绝才用原 `action` 调用 `cancel`。安装、展示或操作资格失效时立即调用该挂载的 `stop`，重新获准后重新挂载。当前没有注册系统激活或展示目标页，不对应用开放。
+
 ## 在 macOS 窗口显示状态页
 
 在主线程为每次展示分配新的 `display`，通过 [WindowHost](../../hosts/apple/Sources/NowUIMacHost/WindowHost.swift) 的 `mountState` 传入已核实的清单与单页内容。宿主在 `installation` 中提供本次安装依据，在 `environment` 中核准展示并返回当前测量环境的非零代次。窗口回调若需要访问宿主，请使用弱引用。
