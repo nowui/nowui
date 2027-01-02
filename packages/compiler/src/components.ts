@@ -309,6 +309,9 @@ export async function componentSites(project: Project, sdk: string, files: ts.So
     const site = { span: location(element), tagSpan: location(open.tagName),
       ...binding, ...properties(open, objects, display || binding.origin.kind === "sdk" && isControl(binding.name) ? values : undefined), children }
     components.push(site)
+    if (binding.origin.kind === "sdk" && (binding.name === "Column" || binding.name === "Button")) {
+      controls.set(element, site)
+    }
     // 仅跟随本层正文。另一弹窗的按钮、属性表达式和回调里的 JSX 不归属外层决定。
     if (display && binding.name === "Button" && dialogs.size) {
       for (let node = element.parent; ts.isJsxElement(node) || ts.isJsxFragment(node) || ts.isJsxExpression(node); node = node.parent) {

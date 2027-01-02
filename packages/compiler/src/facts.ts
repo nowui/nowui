@@ -171,6 +171,11 @@ export interface FormSite {
   readonly submitSpan: SourceSpan
   readonly callbackSpan: SourceSpan
   readonly draftSpan: SourceSpan
+  readonly submitter?: {
+    readonly columnSpan: SourceSpan
+    readonly buttonSpan: SourceSpan
+    readonly typeSpan: SourceSpan
+  }
   readonly fields: readonly {
     readonly name: string
     readonly kind: "text" | "boolean"
