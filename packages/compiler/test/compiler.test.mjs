@@ -15,6 +15,7 @@ import { checkClientCalls } from "../dist/pages.js"
 import { checkResources } from "../dist/resources.js"
 import { checkEvents, checkStates } from "../dist/state.js"
 import { checkLists } from "../dist/lists.js"
+import { listUpdates } from "../dist/list-updates.js"
 import { lowerChoice } from "../dist/lower-choice.js"
 import { lowerIndexList } from "../dist/lower-index-list.js"
 import { lowerTable } from "../dist/lower-table.js"
@@ -1033,6 +1034,49 @@ test("时间选择器和独立数值输入按子路径的实际声明识别别�
   const blank = source.replace('"时间"', '"　" as const')
   await assert.rejects(inspect(blank), ({ diagnostic }) => diagnostic.span.start === blank.indexOf('"　"'))
   await inspect(blank.replace('as const}}', 'as const}} accessibilityLabel="时刻"'))
+})
+
+test("首次展示只拦两个钩子无条件执行的同一列表加载", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
+  const source = `
+    type Row = { id: string }
+    declare const rows: unique symbol
+    declare function request(op: typeof rows, options: {}): Promise<{ list: Row[] }>
+    declare function useState<T>(initial: T): readonly [T, (items: T) => void]
+    function setup() {
+      const [items, set] = useState<readonly Row[]>([])
+      async function load() {
+        const result = await request(rows, {})
+        set(result.list)
+      }
+      const start = load
+      return { onShow: load, onLoad: start, render: () =>
+        <List items={items} rowKey="id">{row => <Text>{row.id}</Text>}</List> }
+    }
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  async function inspect(text) {
+    const current = await createProject(api, config, entry, createFileSystemLayer([[entry, text]]))
+    await using snapshot = current.snapshot
+    const project = snapshot.getProject(current.id)
+    const file = await project.program.getSourceFile(entry)
+    paths.set(file, "view.tsx")
+    const [state, loader, , exit] = file.statements.at(-1).body.statements
+    const [show, load, render] = exit.expression.properties
+    const bindings = new Map([[render.initializer.body, state.declarationList.declarations[0].initializer]])
+    const query = loader.body.statements.at(-2).declarationList.declarations[0].initializer.expression
+    const span = location(query)
+    const projection = { operations: [{ name: "rows", kind: "query", output: { kind: "page", name: "list" } }] }
+    const result = await listUpdates(project, bindings, [show, load], { requests: new Map([[query, span]]), projection },
+      [{ span, name: "rows" }])
+    return result.duplicate
+  }
+  const error = await inspect(source)
+  const cut = d => source.slice(d.span.start, d.span.end)
+  assert.deepEqual([error, ...error.related].map(cut), ["onLoad: start", "request(rows, {})", "onShow: load"])
+  assert.equal(await inspect(source.replace("const result", "if (items.length) return; const result")), undefined)
+  assert.equal(await inspect(source.replace("start = load", "start = () => set([])")), undefined)
+  assert.equal(await inspect(source.replace("set(result.list)", "set([])")), undefined)
 })
 
 test("同一函数逐项调用不同的实参，区分注册、改绑和实际调用", async () => {
