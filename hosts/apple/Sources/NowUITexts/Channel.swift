@@ -51,6 +51,21 @@ package final class Channel {
     }
 
     #if os(macOS)
+    package func treeIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation) throws
+        -> (NowuiLabel, ArraySlice<NowuiTreeNode>) {
+        guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
+        else { throw TextFailure.unavailable }
+        var record = approved.record
+        let size = record.size
+        var index = NowuiTreeIndex()
+        var nodes = [NowuiTreeNode](repeating: .init(), count: Int(NOWUI_MAX_LABELS))
+        try Self.check(nowui_tree_index(producer, target, &record, size, manifest, m, page, p,
+            &index, UInt32(MemoryLayout<NowuiTreeIndex>.stride),
+            &nodes, UInt32(MemoryLayout<NowuiTreeNode>.stride), NOWUI_MAX_LABELS))
+        guard index.count > 0, index.count <= NOWUI_MAX_LABELS else { throw TextFailure.invalid }
+        return (index.label, nodes.prefix(Int(index.count)))
+    }
+
     package func tableIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation) throws
         -> (NowuiTableIndex, [NowuiTableRow], [NowuiLabel]) {
         guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
