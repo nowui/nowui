@@ -2676,6 +2676,52 @@ function requestFacts() {
   return facts
 }
 
+test("组件常量右值和命名空间成员分别复核原引用，撤下对应使用点和转交请求", () => {
+  for (const namespace of [false, true]) {
+    const facts = requestFacts()
+    const { revision, client } = facts
+    const report = facts.coverage[1]
+    const at = (start, end) => ({ file: report.file, start, end })
+    const view = { id: "view", name: "View", span: at(30, 34) }
+    const alias = { id: "alias", name: "Left", span: at(40, 44) }
+    const tagSpan = at(201, namespace ? 210 : 205)
+    const use = at(201, 205), last = namespace ? at(206, 210) : at(49, 53)
+    const references = namespace ? [use, last] : [last]
+    client.components.push({ name: view.name, span: at(200, 229), tagSpan, attributes: [], children: [],
+      origin: { kind: "source", declaration: view.span, references } })
+    facts.declarations.push(view, alias)
+    const edge = { span: last, target: view.id }
+    const handler = at(178, 181)
+    client.requests[0].origins[1] = { kind: "event", span: handler, via: [], handlerReferences: [handler, use, last] }
+    client.components[0].attributes[0].valueSpan = handler
+    facts.references.push({ span: use, target: alias.id }, edge)
+    report.referenceCount += 2
+    const refs = facts.references.filter(r => r.span.file === report.file)
+    const graph = new SourceGraph(facts)
+    const verify = (present, index = graph) => {
+      const links = span => index.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+      for (const span of [last, view.span]) {
+        assert.deepEqual(links(span).filter(b => b.kind === "clientComponentUse").map(b => b.tagSpan), present ? [tagSpan] : [])
+      }
+      const call = links(client.requests[0].span)
+      assert.deepEqual(call.filter(b => b.kind === "clientRequest").map(b => b.origin.kind),
+        present ? ["lifecycle", "event"] : ["lifecycle"])
+    }
+    verify(true)
+    const wrong = r => r === edge ? { span: last, target: "first" } : r
+    verify(false, new SourceGraph({ ...facts, references: facts.references.map(wrong) }))
+    let version = report.version
+    for (const span of [use, last]) {
+      const changed = refs.map(r => r.span === span ? { span, target: "first" } : r)
+      for (const inputs of [refs.filter(r => r.span !== span), changed, refs]) {
+        assert.ok(graph.update(revision, { revision, declarations: [], references: inputs,
+          coverage: [{ ...report, replaces: version, version: ++version, referenceCount: inputs.length }] }))
+        verify(inputs === refs)
+      }
+    }
+  }
+})
+
 test("共用具名 setup 时分别复核页面，最后一处撤下才失去钩子来源", () => {
   const facts = requestFacts()
   const { client, revision } = facts

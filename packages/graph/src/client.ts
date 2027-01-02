@@ -184,6 +184,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     binding: Extract<ClientBinding, { kind: "clientComponent" }>
     use: Extract<ClientBinding, { kind: "clientComponentUse" }>
   }[] = []
+  const conflictingTags = new Set<string>()
   const previous = new Map<string, number>()
   for (const raw of client.components) {
     const { file, start } = raw.span
@@ -192,17 +193,36 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     const { origin } = raw
     const source = origin.kind === "source"
     check(source || origin.kind === "sdk")
+    let references: readonly SourceSpan[] | undefined
     if (source) {
-      check(selected.has(origin.declaration.file) && resolve(origin.declaration)?.name === raw.name)
-      // 标签可经局部别名指向组件，只复核原处引用，不用改绑后的目标重建组件。
-      if (!currentBinding(raw.tagSpan)) continue
+      const declaration = resolve(origin.declaration)
+      check(selected.has(origin.declaration.file) && declaration?.name === raw.name)
+      // 整个标签和常量右值分别核对。命名空间标签只在各个标识符上有普通引用。
+      const refs = "references" in origin ? origin.references : undefined
+      if (refs === undefined) {
+        if (!currentBinding(raw.tagSpan)) continue
+      } else {
+        check(Array.isArray(refs) && refs.length && refs.every(ref => selected.has(ref.file)))
+        const first = refs[0]!, tag = raw.tagSpan
+        const member = first.file === tag.file && first.start === tag.start
+        if (member) check(refs.length > 1 && ordered(first, refs[1]!) && refs[1]!.end === tag.end)
+        else if (!currentBinding(tag, true)) continue
+        if (!refs.every(ref => currentBinding(ref, true))) continue
+        // 初始事实的末跳与组件声明冲突时，经过该标签的转交也不能作为请求来源。
+        if (!uniqueReference(refs.at(-1)!, declaration.id)) {
+          conflictingTags.add(spanKey(member ? first : tag))
+          continue
+        }
+        references = Object.freeze(refs.map(copy))
+      }
     }
     if (origin.importSpan) {
       const kind = source ? "clientImport" : "clientSdk"
       check(sites.get(spanKey(origin.importSpan))?.[0]?.kind === kind)
     } else check(source)
     const site = componentSite(raw, Object.freeze(source
-      ? { kind: "source", declaration: copy(origin.declaration), ...(origin.importSpan && { importSpan: copy(origin.importSpan) }) }
+      ? { kind: "source", declaration: copy(origin.declaration), ...(references && { references }),
+        ...(origin.importSpan && { importSpan: copy(origin.importSpan) }) }
       : { kind: "sdk", importSpan: copy(origin.importSpan) }), selected, currentBinding)
     if (!site) continue
     const { component, locations, properties } = site
@@ -217,6 +237,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     const use = { ...componentContext, kind: "clientComponentUse" as const,
       name: component.name, span: component.span, tagSpan: component.tagSpan }
     if (source) link(spanKey(origin.declaration), use)
+    for (const ref of references ?? []) link(spanKey(ref), use)
     if (origin.importSpan) link(spanKey(origin.importSpan), use)
     const editor = !source && target === "web" && client.forms &&
       (component.name === "Input" || component.name === "Switch")
@@ -282,7 +303,9 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
         for (const key of new Set([itemSpan, nameSpan, valueSpan].map(spanKey))) link(key, row)
       }
     }
-    requestSites(client, selected, calls, matches, currentBinding, detached,
+    const currentOrigin: MatchOrigin = !conflictingTags.size ? matches : (origin, call) =>
+      !origin.handlerReferences?.some(ref => conflictingTags.has(spanKey(ref))) && matches(origin, call)
+    requestSites(client, selected, calls, currentOrigin, currentBinding, detached,
       (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
     if (client.listUpdates) {
       for (const { update, positions } of listUpdateSites(client.listUpdates, sites, resolve, uniqueReference)) {
