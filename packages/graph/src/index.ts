@@ -2,7 +2,7 @@ import { clientSites, type ClientBinding } from "./client.js"
 import { apiPageSites, type ApiPageBinding } from "./api-pages.js"
 import { bindSourceQuery, type CurrentSourceQuery, type SourceReader } from "./source-query.js"
 import { importSites, type ImportBinding } from "./import-bindings.js"
-import { copySpan, sourceLinks, sourcePlans } from "./source-links.js"
+import { copySpan, sourceChanges, sourceLinks, sourcePlans } from "./source-links.js"
 import type { ApiGraph } from "./api.js"
 import { collectionReferences } from "./lists.js"
 import { requestTargets } from "./requests.js"
@@ -293,7 +293,6 @@ function bindingPage(graph: SourceGraph, index: Index, generation: number, key: 
 export class SourceGraph {
   #index: Index
   #generation = 0
-  #correction = 0
 
   constructor(facts: SourceFacts, api?: ApiGraph) {
     this.#index = buildIndex(this, facts, api)
@@ -304,11 +303,11 @@ export class SourceGraph {
     if (this.#index.revision !== expectedRevision) return false
     if (facts.revision === expectedRevision) {
       if (api || !correct(this.#index, facts)) return false
-      this.#correction++
-      return true
+    } else {
+      this.#index = buildIndex(this, facts, api)
+      this.#generation++
     }
-    this.#index = buildIndex(this, facts, api)
-    this.#generation++
+    sourceChanges.set(this, (sourceChanges.get(this) ?? 0) + 1)
     return true
   }
 
@@ -316,7 +315,7 @@ export class SourceGraph {
   bindQuery(current: CurrentSourceQuery, now: () => number = () => performance.now()): SourceReader | undefined {
     const generation = this.#generation
     return bindSourceQuery(this, this.#index.revision,
-      () => this.#generation === generation ? this.#correction : undefined, current, now)
+      () => this.#generation === generation ? sourceChanges.get(this) ?? 0 : undefined, current, now)
   }
 
   query({ revision, roots }: SourceQuery): SourceAnswer {

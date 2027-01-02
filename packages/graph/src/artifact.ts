@@ -5,6 +5,7 @@ import type { Binding, SourceGraph, SourceResult } from "./index.js"
 import { count, exactNumber, list, location, only, record, text } from "./evidence.js"
 import { imageSites } from "./image.js"
 import { maxRoots, spanKey } from "./locations.js"
+import { sourceChanges } from "./source-links.js"
 
 export type SourceBasis = {
   revision: string
@@ -51,7 +52,7 @@ export function artifactBasis<B extends { signal: AbortSignal }>(original: B) {
 
 // 受信宿主仅在原批准与实际安装代次仍有效时返回同一份基准。重授须重新绑定。
 export function bindArtifact<B extends { signal: AbortSignal }, A extends unknown[], R>(current: () => B | undefined,
-  inspect: (basis: Omit<B, "signal">, check: ArtifactCheck, ...args: A) => R) {
+  inspect: (basis: Omit<B, "signal">, check: ArtifactCheck, ...args: A) => R, graph?: SourceGraph) {
   try {
     const original = current()
     if (!original) return
@@ -68,9 +69,11 @@ export function bindArtifact<B extends { signal: AbortSignal }, A extends unknow
     }
     return (...args: A) => {
       try {
-        if (active()) {
-          const result = inspect(basis, { signal, active }, ...args)
-          if (active()) return result
+        const change = graph && sourceChanges.get(graph)
+        const ready = graph ? () => active() && sourceChanges.get(graph) === change : active
+        if (ready()) {
+          const result = inspect(basis, { signal, active: ready }, ...args)
+          if (ready()) return result
         }
       } catch {
         // 旧件、缺证及宿主异常均不得返回部分映射或错误原文。
@@ -228,7 +231,8 @@ export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "source
   files: {
     plan: Uint8Array
     input: Uint8Array
-    originals?: ReadonlyMap<string, Uint8Array> | ((image: Record<string, unknown>) => ReadonlyMap<string, Uint8Array>)
+    originals?: ReadonlyMap<string, Uint8Array>
+    pictureOriginals?: (image: Record<string, unknown>, stacked: boolean) => ReadonlyMap<string, Uint8Array>
     iconOriginals?: (icon: Record<string, unknown>) => ReadonlyMap<string, Uint8Array>
   }) {
   const web = basis.target === "web"
@@ -242,10 +246,11 @@ export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "source
   let imageSource
   const stack = body.stack === undefined ? undefined : record(body.stack)
   if (body.image !== undefined || body.icon !== undefined || stack) {
-    // Stack 仅核静态原件，不能借用单图或图标的宿主取件资格。
-    const { originals: supplied, iconOriginals } = files
-    if (body.icon !== undefined || stack) check(typeof supplied !== "function")
-    check(iconOriginals === undefined || body.icon !== undefined && supplied === undefined)
+    // 离线原件和受信取件分开。图标与普通图片不能互借宿主。
+    const { originals: supplied, pictureOriginals, iconOriginals } = files
+    check(body.icon === undefined ? !iconOriginals : !pictureOriginals)
+    const select = iconOriginals ?? pictureOriginals
+    check(typeof supplied !== "function" && (!select || !supplied))
     const image = record(body.icon === undefined ? (stack ?? body).image : body.icon), resources = record(image.resources)
     const raw = record(input.imageSource), catalog = text(raw.catalog), declaration = text(raw.declaration)
     const manifest = record(resources.catalog)
@@ -256,8 +261,7 @@ export function clientInput(graph: SourceGraph, basis: Omit<SourceBasis, "source
       hash(JSON.stringify([catalog, declaration])) === resources.digest)
     const binding = hash(JSON.stringify([record(origin.application).id, record(origin.sdk).abi, origin.sources, stack ?? image]))
     imageSource = { catalog, declaration, binding }
-    const select = iconOriginals ?? supplied
-    const originals = typeof select === "function" ? select(image) : select
+    const originals = select ? select(image, !!stack) : supplied
     const entries = record(JSON.parse(catalog))
     for (const entry of list(resources.entries).map(record)) {
       const file = text(entry.file), bytes = originals?.get(file)
