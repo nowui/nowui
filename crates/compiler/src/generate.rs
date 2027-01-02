@@ -162,16 +162,34 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                         reason: "原生 Wrap 页块最多支持 256 种不同正文",
                     });
                 }
-                if let Some(form) = content.state.as_ref().and_then(|state| state.form.as_ref())
-                    && error.reason == nowui_client::native::Reason::Capability
+                if let Some(state) = &content.state
+                    && let Some(form) = &state.form
                 {
-                    return Failure::from(static_page::Error {
-                        span: form
-                            .submitter
-                            .as_ref()
-                            .map_or(&form.tag_span, |s| &s.button.tag_span),
-                        reason: "原生目标尚不支持提交表单并显示正文",
-                    });
+                    use nowui_client::native::Reason;
+                    let button = form.submitter.as_ref().map(|s| &s.button);
+                    if error.reason == Reason::Capability {
+                        return Failure::from(static_page::Error {
+                            span: button.map_or(&form.tag_span, |b| &b.tag_span),
+                            reason: "单文本表单的原生页块目前只支持 macOS",
+                        });
+                    }
+                    // 取编码器首次拒绝的原引用。显式列使字段标签顺延一位。
+                    let (value, span) = match (error.reference, button) {
+                        (Some(4), _) => (&state.initial, &state.initial_span),
+                        (Some(6), _) => (&form.name, &form.name_span),
+                        (Some(7), _) => (&form.initial, &form.value_span),
+                        (Some(15), None) | (Some(16), Some(_)) => {
+                            (&form.item.label, &form.item.label_span)
+                        }
+                        (Some(20), Some(b)) => (&b.value, &b.value_span),
+                        _ => return block_error(error),
+                    };
+                    let reason = match error.reason {
+                        Reason::Budget => "表单文字按使用次数合计不能超过 49152 个 UTF-8 字节",
+                        Reason::Encoding if value.contains('\0') => "原生表单文字不能含空字符",
+                        _ => return block_error(error),
+                    };
+                    return Failure::from(static_page::Error { span, reason });
                 }
                 let label = content
                     .state
