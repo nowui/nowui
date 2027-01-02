@@ -39,8 +39,12 @@ abstract class TextActivity : Activity() {
     }
 
     /** 结束动作只撤本次展示。已聚焦、组字中或有草稿的输入页不能被直接替换。 */
-    protected fun mountInput(manifest: ByteArray, block: ByteArray): () -> Unit {
-        val mounted = mount { InputRoot(this, it.readInput(manifest, block)) { resumed } }
+    protected fun mountInput(manifest: ByteArray, block: ByteArray) = mountEditor(manifest, block, number = false)
+
+    protected fun mountNumberInput(manifest: ByteArray, block: ByteArray) = mountEditor(manifest, block, number = true)
+
+    private fun mountEditor(manifest: ByteArray, block: ByteArray, number: Boolean): () -> Unit {
+        val mounted = mount { InputRoot(this, it.readInput(manifest, block, number)) { resumed } }
         val owner = WeakReference(this)
         return {
             check(Looper.myLooper() === Looper.getMainLooper())

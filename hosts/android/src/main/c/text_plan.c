@@ -80,30 +80,79 @@ JNIEXPORT jboolean JNICALL Java_nowui_android_InstantReader_check(
         ? JNI_TRUE : JNI_FALSE;
 }
 
-/* 只交付本页输入与回显的引用、名称区间。编辑文本和选区不跨 JNI。 */
-JNIEXPORT jint JNICALL Java_nowui_android_InputReader_index(
-    JNIEnv *env, jobject self, jlong generation, jbyteArray digest, jbyteArray build,
+/* 两种静态绑定共用安装与快照检查。数值页没有回显正文。 */
+static jint input_index(
+    JNIEnv *env, int number, jlong generation, jbyteArray digest, jbyteArray build,
     jbyteArray abi, jbyteArray theme, jbyteArray manifest, jbyteArray page, jintArray index) {
-    (void)self;
     NowuiInstallation record;
     if (!manifest || !page || !index ||
         !installed(env, &record, generation, digest, build, abi, theme)) return NOWUI_ARGUMENT;
-    if ((*env)->GetArrayLength(env, index) != 4) return NOWUI_SIZE_ERROR;
+    if ((*env)->GetArrayLength(env, index) != (number ? 3 : 4)) return NOWUI_SIZE_ERROR;
     const jsize m = (*env)->GetArrayLength(env, manifest), p = (*env)->GetArrayLength(env, page);
     if (m <= 0 || m > 16384 || p <= 0 || p > 65536) return NOWUI_LIMIT;
     uint8_t *input = malloc(m + p);
     if (!input) return NOWUI_INTERNAL;
-    NowuiInputIndex row;
-    uint32_t status = NOWUI_ARGUMENT;
-    if (copy(env, manifest, input, m) && copy(env, page, input + m, p)) {
-        status = nowui_scene_input_index(&record, record.size, input, m, input + m, p, &row, sizeof(row));
+    if (!copy(env, manifest, input, m) || !copy(env, page, input + m, p)) {
+        free(input);
+        return NOWUI_ARGUMENT;
     }
+    if (number) {
+        NowuiNumberIndex row;
+        uint32_t status = nowui_android_number_index(&record, record.size, input, m, input + m, p, &row, sizeof(row));
+        free(input);
+        if (status != NOWUI_OK) return (jint)status;
+        const jint positions[] = {row.input, row.label.offset, row.label.length};
+        (*env)->SetIntArrayRegion(env, index, 0, 3, positions);
+        return NOWUI_OK;
+    }
+    NowuiInputIndex row;
+    uint32_t status = nowui_scene_input_index(&record, record.size, input, m, input + m, p, &row, sizeof(row));
     free(input);
     if (status != NOWUI_OK) return (jint)status;
     if (row.initial.length != 0) return NOWUI_UNVERIFIED;
     const jint positions[] = {row.input, row.echo, row.label.offset, row.label.length};
     (*env)->SetIntArrayRegion(env, index, 0, 4, positions);
     return NOWUI_OK;
+}
+
+JNIEXPORT jint JNICALL Java_nowui_android_InputReader_index(
+    JNIEnv *env, jobject self, jlong generation, jbyteArray digest, jbyteArray build,
+    jbyteArray abi, jbyteArray theme, jbyteArray manifest, jbyteArray page, jintArray index) {
+    (void)self;
+    return input_index(env, 0, generation, digest, build, abi, theme, manifest, page, index);
+}
+
+JNIEXPORT jint JNICALL Java_nowui_android_InputReader_numberIndex(
+    JNIEnv *env, jobject self, jlong generation, jbyteArray digest, jbyteArray build,
+    jbyteArray abi, jbyteArray theme, jbyteArray manifest, jbyteArray page, jintArray index) {
+    (void)self;
+    return input_index(env, 1, generation, digest, build, abi, theme, manifest, page, index);
+}
+
+/* 正数为规范小数的 ASCII 长度，0 为清空，负数保留原草稿。 */
+JNIEXPORT jint JNICALL Java_nowui_android_InputReader_numberValue(
+    JNIEnv *env, jobject self, jstring text, jbyteArray output) {
+    (void)self;
+    if (!text || !output) return -4;
+    jchar units[1024];
+    jsize count = (*env)->GetStringLength(env, text);
+    if (count > 1024) return -3;
+    (*env)->GetStringRegion(env, text, 0, count, units);
+    if ((*env)->ExceptionCheck(env)) return -4;
+    NowuiNumberValue value;
+    if (nowui_android_number_value(units, count, &value, sizeof(value)) != NOWUI_OK) return -4;
+    switch (value.kind) {
+        case NOWUI_NUMBER_CLEAR: return 0;
+        case NOWUI_NUMBER_INCOMPLETE: return -1;
+        case NOWUI_NUMBER_FORMAT: return -2;
+        case NOWUI_NUMBER_LIMIT: return -3;
+        case NOWUI_NUMBER_EXACT:
+            if (!value.length || value.length > sizeof(value.bytes) ||
+                value.length > (uint32_t)(*env)->GetArrayLength(env, output)) return -4;
+            (*env)->SetByteArrayRegion(env, output, 0, (jsize)value.length, (const jbyte *)value.bytes);
+            return (jint)value.length;
+        default: return -4;
+    }
 }
 
 /* 每个位置指向本次调用保留的页快照。没有原生跨帧指针。 */

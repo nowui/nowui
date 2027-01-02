@@ -202,6 +202,33 @@ uint32_t nowui_scene_input_index(const NowuiInstallation *, uint32_t size,
     NowuiInputIndex *out, uint32_t index_size);
 #endif
 
+#ifdef __ANDROID__
+/* 独立数值页。借用和原窗核对同上。initial 只指 null 来源，event 是直接 setter。 */
+typedef struct {
+    uint32_t state, initial, input, read;
+    NowuiLabel label;
+    uint32_t event;
+} NowuiNumberIndex;
+uint32_t nowui_android_number_index(const NowuiInstallation *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length,
+    NowuiNumberIndex *out, uint32_t index_size);
+
+/* 只借入已确认的 UTF-16，count 为单元数，超过 1024 直接交 LIMIT，不读 units。
+ * 只有 EXACT 返回规范 ASCII，长度为 length，不附终止符。CLEAR 表示 null。
+ * 其余结果保留草稿，不更新状态。结构大小须匹配，失败不写输出。 */
+enum {
+    NOWUI_NUMBER_CLEAR, NOWUI_NUMBER_EXACT, NOWUI_NUMBER_INCOMPLETE,
+    NOWUI_NUMBER_FORMAT, NOWUI_NUMBER_LIMIT
+};
+typedef struct {
+    uint32_t kind, length;
+    uint8_t bytes[1003];
+} NowuiNumberValue;
+uint32_t nowui_android_number_value(const uint16_t *units, uint32_t count,
+    NowuiNumberValue *out, uint32_t value_size);
+#endif
+
 /* 仅 macOS 已核的状态单页。每展示独占，一次一帧，创建线程串行调用。
  * Frame 初次清零。指针只借到返回，须对齐、有效且互不重叠。每步核原窗当前安装与展示。
  * size 是 sizeof(NowuiStateFrame)。换安装、换展示须关闭。先 close 再 release，
