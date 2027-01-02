@@ -37,6 +37,14 @@ export interface ConsumerCall {
   readonly requestSpan: SourceSpan
   readonly operationSpan: SourceSpan
   readonly inputSpan: SourceSpan
+  // 只列本次源码可证的最终输入位置。缺项不证明省略，也不证明请求实际发出。
+  readonly assignments?: readonly {
+    readonly inputIndex: number
+    readonly fieldPath: string
+    readonly itemSpan: SourceSpan
+    readonly nameSpan: SourceSpan
+    readonly valueSpan: SourceSpan
+  }[]
 }
 
 export interface ConsumerFacts {

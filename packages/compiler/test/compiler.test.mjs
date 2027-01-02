@@ -19,6 +19,7 @@ import { lowerTree } from "../dist/lower-tree.js"
 import { checkTables } from "../dist/tables.js"
 import { checkTimeArguments } from "../dist/time.js"
 import { checkTrees } from "../dist/trees.js"
+import { updateInputs } from "../dist/update-inputs.js"
 import { createProject, projectPaths } from "../dist/project.js"
 
 const tsconfig = fileURLToPath(new URL("../fixtures/tsconfig.json", import.meta.url))
@@ -98,6 +99,31 @@ test("const 断言不缺引用，同名属性保留绑定，未知类型仍缺�
   const invalid = await analyze("invalid", text.replace("as const", "as Missing"))
   assert.deepEqual(invalid.diagnostics.map(d => d.code), ["TS2304"])
   assert.equal(invalid.facts.coverage[0].status, "incomplete")
+})
+
+test("批量更新按原项定位生效赋值，未知覆盖与转义标识符不回退到早先的值", async () => {
+  const source = String.raw`send(op, { rows: [
+    { ...base, x: first }, { x: first, ...base }, { ...{ x: first }, x: second },
+    { ...{ x: first }, \u0078: second, y }, { "x": first }
+  ] })`
+  const { root } = projectPaths(tsconfig, "main.ts")
+  await using api = new API({ cwd: root, runExternalCode: false })
+  await using parsed = await api.createSourceFile("main.ts", source)
+  paths.set(parsed.sourceFile, "main.ts")
+  const call = parsed.sourceFile.statements[0].expression
+  const span = { file: "main.ts", start: call.getStart(), end: call.end }
+  const names = ["id", "version", "x", "y"]
+  const map = { operations: [{ operationId: "op", kind: "command", input: names.map(n => "rows." + n) }] }
+  const assignments = maxItems => {
+    const input = { kind: "batchUpdate", name: "rows", minItems: 1, maxItems, fields: names.map(name => ({ name })) }
+    const inputs = updateInputs({ projection: { map, operations: [{ input }] }, requests: new Map([[call, span]]) })
+    return inputs.attach({ calls: [{ operationId: "op", span }] }).calls[0].assignments
+  }
+  const text = s => source.slice(s.start, s.end)
+  assert.deepEqual(assignments(5).map(a => [a.inputIndex, a.fieldPath, text(a.nameSpan), text(a.valueSpan)]), [
+    [0, "rows.x", "x", "first"], [2, "rows.x", "x", "second"], [3, "rows.y", "y", "y"], [4, "rows.x", '"x"', "first"],
+  ])
+  assert.equal(assignments(4), undefined)
 })
 
 test("内建 undefined 不缺引用，局部同名仍指向参数，动态下标仍缺证", async () => {

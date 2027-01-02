@@ -31,6 +31,7 @@ import {
 import { SymbolFlags, type Program, type Project, type Symbol as TypeScriptSymbol } from "typescript/async"
 import { suppressedCheck, type Diagnostic } from "./diagnostics.js"
 import { readConsumer, type ClientInstallation } from "./consumer.js"
+import { updateInputs } from "./update-inputs.js"
 import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "./facts.js"
 
 const arrayCallbacks = new Set(["map", "flatMap", "forEach", "filter", "some", "every",
@@ -152,6 +153,7 @@ export async function readFacts(root: string, project: Project, revision: string
   client?: ClientInstallation): Promise<SourceFacts> {
   const { checker } = project
   const consumer = await readConsumer(root, project, files.values(), client)
+  const inputs = client && updateInputs(client)
   const declarations = new Map<string, Declaration>()
   const references: Reference[] = []
   const coverage: ReferenceCoverage[] = []
@@ -204,6 +206,7 @@ export async function readFacts(root: string, project: Project, revision: string
       const id = position(location)
       const target = { id, name: name.getText(), span: location }
       declarations.set(id, target)
+      if (inputs && declaration && isVariableDeclaration(declaration)) inputs.declare(id, declaration)
       result.push(target)
     }
     return { declarations: result.sort(byLocation), complete }
@@ -234,6 +237,7 @@ export async function readFacts(root: string, project: Project, revision: string
         const items = resolved?.declarations ?? []
         const id = position(location)
         if (items.some(item => item.id === id)) continue
+        if (inputs && items.length === 1) inputs.use(items[0]!.id, node)
         for (const item of items) {
           references.push({ target: item.id, span: location })
           referenceCount++
@@ -248,8 +252,9 @@ export async function readFacts(root: string, project: Project, revision: string
     })
   }
 
+  const consumed = consumer?.facts(revision, coverage.every(c => c.status === "checked"))
   return {
     revision, declarations: [...declarations.values()].sort(byLocation), references, coverage,
-    ...(consumer && { consumer: consumer.facts(revision, coverage.every(c => c.status === "checked")) }),
+    ...(consumed && { consumer: inputs && consumed.status === "checked" ? inputs.attach(consumed) : consumed }),
   }
 }
