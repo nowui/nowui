@@ -132,6 +132,14 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 }
             }
             let bundle = native::compile(&plan, t).map_err(|error| {
+                if let Some(form) = content.state.as_ref().and_then(|state| state.form.as_ref())
+                    && error.reason == nowui_client::native::Reason::Capability
+                {
+                    return Failure::from(static_page::Error {
+                        span: &form.tag_span,
+                        reason: "原生目标尚不支持提交表单并显示正文",
+                    });
+                }
                 let label = content
                     .state
                     .as_ref()

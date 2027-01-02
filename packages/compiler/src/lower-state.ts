@@ -4,7 +4,8 @@ import { check, location } from "./api/source.js"
 import { staticLabel } from "./components.js"
 import { corePackage } from "./consumer.js"
 import { children, imported, inlineAction } from "./lower-navigation.js"
-import type { StateSite } from "./facts.js"
+import type { FormSite, StateSite } from "./facts.js"
+import { lowerForm } from "./lower-form.js"
 
 // 只承接同一页面实例的一个状态，初值由各自的展示形状核对。
 export function stateBindings(root: ts.JsxElement, prefix: readonly ts.Statement[], state: StateSite) {
@@ -115,12 +116,12 @@ export async function lowerNumberInput(project: Project, root: ts.JsxElement, pr
 }
 
 export async function lowerState(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
-  state: StateSite, sdk: string) {
+  state: StateSite, sdk: string, form?: FormSite) {
   const { value, setter, initial, id, call } = stateBinding(root, prefix, state)
   const [first, second, extra] = children(root)
   check(!extra, extra ?? root, "不能跳过其他子项")
   const input = first && ts.isJsxSelfClosingElement(first) ? first : undefined
-  const text = input ? second : first
+  const text = input || form ? second : first
   check(text && ts.isJsxElement(text), text ?? root, "状态页须用 Text 直接回显状态")
   const [expr, tail] = text.children
   check(!tail && expr && ts.isJsxExpression(expr) && !expr.dotDotDotToken && expr.expression &&
@@ -130,6 +131,11 @@ export async function lowerState(project: Project, root: ts.JsxElement, prefix: 
     initial: initial.text, initialSpan: state.initialSpan, bindingSpan: state.bindings[0]!, setterSpan: state.bindings[1]!,
   }
   const expressionSpan = location(expr.expression)
+  if (form) {
+    check(first && ts.isJsxElement(first), first ?? root, "请在正文前直接声明表单")
+    check(!call.questionDotToken && !call.typeArguments?.length, call, "请直接初始化文本状态")
+    return { init, text, expressionSpan, ...await lowerForm(project, first, form, value, setter, expr.expression) }
+  }
   if (input) {
     check(initial.text === "" && initial.end - initial.getStart() === 2, initial, "独立 Input 只支持空字符串初值")
     check(!call.questionDotToken && !call.typeArguments?.length, call, "请直接初始化文本状态")

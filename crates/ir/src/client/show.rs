@@ -95,12 +95,4 @@ pub struct DefaultPage {
     pub span: SourceSpan,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ListUpdate {
-    pub span: SourceSpan,
-    pub setter_span: SourceSpan,
-    pub argument_span: SourceSpan,
-    pub receiver_span: SourceSpan,
-    pub member_span: SourceSpan,
-}
+pub use super::MemberUpdate as ListUpdate;

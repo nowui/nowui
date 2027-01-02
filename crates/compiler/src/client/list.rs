@@ -1,14 +1,10 @@
 //! 核对同一次固定集合、直接行参数和逐项原值。展示只读取正文。
-use super::{Input, has_label, inside, state::quoted};
+use super::{Input, has_label, inside, state::quoted, width};
 use nowui_ir::{
     SourceSpan,
     client::{ListRow, StaticIndexList, StaticList, TextReference},
 };
 use std::collections::HashSet;
-
-fn width(span: &SourceSpan, name: &str) -> bool {
-    span.start < span.end && (span.end - span.start) as usize >= name.encode_utf16().count()
-}
 
 pub(super) fn separate(a: &SourceSpan, b: &SourceSpan) -> bool {
     a.end < b.start || b.end < a.start
@@ -22,7 +18,7 @@ impl Input {
     pub(super) fn valid_index_list(&self, index: &StaticIndexList) -> bool {
         let root = &self.page.root;
         if index.sections.is_empty()
-            || !self.collection_tag(&root.span, &index.span, &index.tag_span, &index.import_span)
+            || !self.component_tag(&root.span, &index.span, &index.tag_span, &index.import_span)
             || index.span.start <= root.tag_span.end
             || index.span.end >= root.span.end
         {
@@ -43,7 +39,7 @@ impl Input {
                 || !has_label(&part.value)
                 || !values.insert(&part.value)
                 || !has_label(&part.label)
-                || !self.collection_tag(&index.span, &part.span, &part.tag_span, &part.import_span)
+                || !self.component_tag(&index.span, &part.span, &part.tag_span, &part.import_span)
                 || part.span.start <= end
                 || part.span.end >= index.span.end
                 || !inside(&part.span, value)
@@ -81,20 +77,6 @@ impl Input {
         })
     }
 
-    fn collection_tag(
-        &self,
-        outer: &SourceSpan,
-        span: &SourceSpan,
-        name: &SourceSpan,
-        import: &SourceSpan,
-    ) -> bool {
-        inside(outer, span)
-            && inside(span, name)
-            && span.start < name.start
-            && self.imported(span, import)
-            && separate(import, &self.page.span)
-    }
-
     pub(super) fn valid_collection(
         &self,
         (span, tag, import): (&SourceSpan, &SourceSpan, &SourceSpan),
@@ -117,7 +99,7 @@ impl Input {
             && separate(&page.path_span, &page.setup_span)
             && root.span.start < root.tag_span.start
             && separate(&root.import_span, &page.span)
-            && self.collection_tag(&root.span, span, tag, import)
+            && self.component_tag(&root.span, span, tag, import)
             && root.tag_span.end < span.start
             && span.end < root.span.end
             && inside(span, items)
@@ -157,7 +139,7 @@ impl Input {
             && callback.end < collection.end
             && inside(callback, row)
             && row.end < text.span.start
-            && self.collection_tag(callback, &text.span, &text.tag_span, &text.import_span)
+            && self.component_tag(callback, &text.span, &text.tag_span, &text.import_span)
             && text.span.end == callback.end
             && inside(&text.span, &text.expression_span)
             && text.tag_span.end < text.expression_span.start

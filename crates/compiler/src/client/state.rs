@@ -1,13 +1,28 @@
 //! 核对同页初始化、正文读取和唯一更新方式的顺序与来源。
-use super::{Input, inside, literal};
+use super::{Input, inside, literal, width};
 use nowui_ir::{
     SourceSpan,
-    client::{NumberInput, StateButton, StateInput, StateText, StringState},
+    client::{MemberUpdate, NumberInput, StateButton, StateInput, StateText, StringState},
 };
 
 // 允许字符串转义，源码中的引号及原文不可短于其解码结果。
 pub(super) fn quoted(span: &SourceSpan, value: &str) -> bool {
     span.start < span.end && (span.end - span.start) as usize >= 2 + value.encode_utf16().count()
+}
+
+pub(super) fn member_update(update: &MemberUpdate, name: &str) -> bool {
+    let arg = &update.argument_span;
+    inside(&update.span, &update.setter_span)
+        && update.setter_span.start == update.span.start
+        && update.setter_span.end < arg.start
+        && inside(&update.span, arg)
+        && arg.end < update.span.end
+        && inside(arg, &update.receiver_span)
+        && update.receiver_span.start == arg.start
+        && update.receiver_span.end < update.member_span.start
+        && inside(arg, &update.member_span)
+        && width(&update.member_span, name)
+        && arg.end == update.member_span.end
 }
 
 impl Input {
@@ -50,9 +65,10 @@ impl Input {
             &state.setter_span,
             (&state.initial, &state.initial_span),
             &state.text,
-        ) && match (&state.button, &state.input) {
-            (Some(button), None) => self.valid_state_button(state, button),
-            (None, Some(editor)) => self.valid_state_input(state, editor),
+        ) && match (&state.button, &state.input, &state.form) {
+            (Some(button), None, None) => self.valid_state_button(state, button),
+            (None, Some(editor), None) => self.valid_state_input(state, editor),
+            (None, None, Some(form)) => self.valid_form(state, form),
             _ => false,
         }
     }
