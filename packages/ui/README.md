@@ -16,7 +16,7 @@
 
 来源动作必须等待 `const answer = await navigate(ChooseMemberPage.route, { organizationId })`，外层处理器也要等待或返回这次异步动作。只有 `answer.outcome === "confirmed"` 时可读 `answer.value.memberId`。普通退栈为 `cancelled`，打开失败为 `failed`。取消返回预览时继续等待。结果只交给本次发起且实际恢复的原来源一次。
 
-本阶段支持双端编写与来源检查。结果页尚未开放成品生成和平台交互。
+Web 和 App 都能检查结果导航的写法与来源。当前仅 Web 的单参数、单结果两页计划可以生成 macOS 页块。原窗宿主可核对等待、退栈和回写。系统激活与返回手势尚未接入。详见[原窗结果导航](../../crates/client/README.md#在-macos-原窗核对结果导航)。
 
 ## 布局与状态
 
