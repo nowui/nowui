@@ -6,7 +6,7 @@ import { copySpan, sourceLinks, sourcePlans } from "./source-links.js"
 import type { ApiGraph } from "./api.js"
 import { collectionReferences } from "./lists.js"
 import { requestTargets } from "./requests.js"
-import { digest, maxRoots, page, spanKey, type Page } from "./locations.js"
+import { digest, maxRoots, page, pageKey, pageSize, readerKey, slicePage, spanKey, type Page } from "./locations.js"
 import { count, sourceFile, text } from "./evidence.js"
 import type { Declaration, Reference, ReferenceCoverage, SourceFacts, SourceSpan } from "@nowui/compiler"
 
@@ -227,7 +227,8 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
   const client = linkClient()
   if (reads) collectionReferences.set(graph, reads)
   else collectionReferences.delete(graph)
-  return { revision, byId, declarations, files, pending, triggers, linkClient, client, links }
+  const wide = new Map<string, { reader: string; stamp: string; bindings: readonly Binding[] }>()
+  return { revision, byId, declarations, files, pending, triggers, linkClient, client, links, wide }
 }
 
 type Index = ReturnType<typeof buildIndex>
@@ -246,6 +247,8 @@ function correct(index: Index, facts: SourceFacts) {
   // 先校验完整个输入。同步切换正反向关系，保留同一声明在其他文件的引用。
   index.files.set(file, published)
   index.links.replace(file)
+  // 跨文件的客户端关联会随更正重建。原游标仍按新依据逐页校验。
+  index.wide.clear()
   if (change.status === "pending") index.pending.add(file)
   else index.pending.delete(file)
   for (const id of new Set([...old.targets, ...targets.keys()])) {
@@ -260,6 +263,30 @@ function correct(index: Index, facts: SourceFacts) {
     index.client = undefined
   }
   return true
+}
+
+function bindingPage(graph: SourceGraph, index: Index, generation: number, key: string,
+  file: Partition | undefined, offset: string | undefined) {
+  const cached = index.wide.get(key)
+  if (cached && cached.reader === readerKey(graph)) return slicePage(cached.stamp, cached.bindings, offset)
+
+  const client = index.client?.sites.get(key) ?? []
+  const coverage = client.some(b => b.kind === "clientCall" || b.kind === "clientAssignment" ||
+    b.kind === "clientRequest" || b.kind === "clientListUpdate")
+    ? index.client?.coverage : undefined
+  const declarations = index.declarations.get(key) ?? []
+  const references = file?.bindings.get(key) ?? []
+  const base = [...declarations, ...references, ...client]
+  const site = index.links.at(key, base)
+  const bindings = site?.bindings ?? base
+  const stamp = pageKey(graph, [index.revision, "bindings", key, file?.report, coverage,
+    site ? [generation, site.stamp] : bindings])
+  // 转出等关联已有独立快照。普通位置只在跨页时保留摘要，单一来源直接借原数组。
+  if (!site && bindings.length > pageSize) {
+    const items = [declarations, references, client].find(group => group.length === bindings.length) ?? bindings
+    index.wide.set(key, { reader: readerKey(graph), stamp, bindings: items })
+  }
+  return slicePage(stamp, bindings, offset)
 }
 
 /** 每个实例仅接收宿主已经授权的输入。源码查询不会启动编译器。 */
@@ -323,18 +350,10 @@ export class SourceGraph {
 
       const key = spanKey(root.span)
       const file = index.files.get(root.span.file)
-      const client = index.client?.sites.get(key) ?? []
-      const coverage = client.some(b => b.kind === "clientCall" || b.kind === "clientAssignment" ||
-        b.kind === "clientRequest" || b.kind === "clientListUpdate")
-        ? index.client?.coverage : undefined
-      const base = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? []), ...client]
-      const site = index.links.at(key, base)
-      const bindings = site?.bindings ?? base
-      const result = page(this, bindings, root.offset,
-        [revision, "bindings", key, file?.report, coverage, site ? [this.#generation, site.stamp] : bindings])
+      const result = bindingPage(this, index, this.#generation, key, file, root.offset)
       if (!result) return stale
       if (file?.scope.status === "pending") return { kind: "gap", reason: "coverage-pending" }
-      if (!bindings.length) return { kind: "gap", reason: "span-not-found" }
+      if (!result.items.length) return { kind: "gap", reason: "span-not-found" }
       return { kind: "bindings", bindings: result.items, ...result.next }
     })
     return { revision: index.revision, coverage: "provided-facts", results }

@@ -138,3 +138,28 @@ test("无关更正恰用完末次额度时，未交付的首页和中间页仍�
     assert.equal(h.call.prepare(key), undefined)
   }
 })
+
+test("同位多页绑定复用原序，末项更正撤下旧游标和待交付的首页", () => {
+  const span = { file: report.file, start: 8, end: 11 }
+  const declarations = hits.slice(0, 33).map(({ span }, i) => ({ id: String(i), span, name: "key" }))
+  const references = declarations.map(({ id }) => ({ span, target: id }))
+  const coverage = [{ ...report, referenceCount: references.length }]
+  const source = { revision, declarations, references, coverage }
+  const graph = new SourceGraph(source)
+  const query = (offset, index = graph) => index.query({ revision, roots: [{ span, offset }] }).results[0]
+  const first = query()
+  const next = first.nextOffset
+  assert.deepEqual(query(first.offset), first)
+  assert.deepEqual(query(next).bindings.map(b => b.declaration), declarations.slice(32))
+  assert.equal(query(next, new SourceGraph(source)).reason, "stale-offset")
+  const { call } = start(graph, { roots: [{ span }] })
+  const queued = call.prepare()
+  assert(queued)
+  assert(graph.update(revision, { revision, declarations: [], references: references.slice(0, 32),
+    coverage: [{ ...report, replaces: 1, version: 2, referenceCount: 32 }] }))
+  assert.equal(call.deliver(queued), undefined)
+  assert.equal(query(next).reason, "stale-offset")
+  assert.equal(query(first.offset).reason, "stale-offset")
+  assert.deepEqual(query().bindings, first.bindings)
+  assert.equal(query().nextOffset, undefined)
+})
