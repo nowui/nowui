@@ -98,6 +98,7 @@ impl<'a> Action<'a> {
         path: &'a str,
         to: &'a PageSite,
         body: &'a Content,
+        target: super::Target,
     ) -> Result<Self, Error<'a>> {
         let segment = segment(path).ok_or(Error {
             span: &to.path_span,
@@ -119,6 +120,9 @@ impl<'a> Action<'a> {
                 },
                 reason: "按钮或导航参数不能保留空字符",
             });
+        }
+        if target == super::Target::WeChat {
+            super::check_wechat_value(&arg.value, &arg.value_span)?;
         }
         let mut action = Self {
             segment,
@@ -361,9 +365,10 @@ pub(super) fn wechat(action: Action<'_>, files: &mut Vec<File>) {
     );
     display.mark("read", action.read, "value");
     display.contents.push_str("}}</text></view>");
-    let mut detail = File::new(
-        format!("{segment}/index.js"),
-        r#"Page({
+    let mut detail = File::new(format!("{segment}/index.js"), super::WECHAT_VALUE_GUARD);
+    detail.contents.push_str(
+        r#"
+Page({
   onLoad(args) {
     if (!args || Object.keys(args).length !== 1 || !Object.prototype.hasOwnProperty.call(args, "#,
     );
@@ -384,7 +389,12 @@ pub(super) fn wechat(action: Action<'_>, files: &mut Vec<File>) {
       wx.showToast({ title: "页面参数解码失败", icon: "none" })
       return
     }
-    this.setData({ value })
+    const patch = { value }
+    if (!fits(patch)) {
+      wx.showToast({ title: "文字过长，暂时无法回显", icon: "none" })
+      return
+    }
+    this.setData(patch)
   }
 })"#,
     );
