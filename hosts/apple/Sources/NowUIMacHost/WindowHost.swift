@@ -126,6 +126,24 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         try mountEditor(manifest, page, formDisplay: display)
     }
 
+    // 仅内部对照草稿与提交的交接。尚未接入系统独立激活，不对应用开放。
+    func mountSwitchForm(manifest: [UInt8], page: [UInt8], display: UInt64) throws -> @MainActor () -> Void {
+        let root: SwitchFormRoot = try mountStatic { approved, _, lifetime in
+            guard display != 0, controlMount < .max, let window = controller.window
+            else { throw TextFailure.unavailable }
+            controlMount += 1
+            let index = try lifetime.channel.switchFormIndex(manifest, page, approved,
+                                                            display: display, mount: controlMount)
+            return try SwitchFormRoot(index, page, lifetime, edited: { [weak self] in self?.markEdited() }) {
+                [weak self, weak window] in
+                guard let self, let window, !closed, !mounting, installation() == approved,
+                      !closed, controller.window === window else { return nil }
+                return self
+            }
+        }
+        return { [weak root] in root?.stop() }
+    }
+
     private func mountEditor(_ manifest: [UInt8], _ page: [UInt8],
                              formDisplay: UInt64?) throws -> @MainActor () -> Void {
         let root: InputRoot = try mountStatic { approved, _, lifetime in
@@ -245,10 +263,12 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         func ready() -> Bool {
             current(root) == approved && (root as? ImageRoot)?.ready != false
                 && (root as? InputRoot)?.active != false
+                && (root as? SwitchFormRoot)?.active != false
                 && !closed && window.contentView === root && root.window === window
         }
         func withdraw() -> TextFailure {
             (root as? InputRoot)?.stop()
+            (root as? SwitchFormRoot)?.stop()
             (root as? ListRoot)?.stop()
             (root as? ImageRoot)?.stop()
             (root as? SwitchRoot)?.stop()
@@ -268,6 +288,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         root.isHidden = false
         guard ready(), !root.isHidden else { throw withdraw() }
         do {
+            try (root as? SwitchFormRoot)?.start()
             try (root as? SwitchRoot)?.start()
             try (root as? ChoiceRoot)?.start()
         } catch { _ = withdraw(); throw error }
@@ -436,6 +457,8 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
             guard !composing else { return false }
             dirty = false
             window.close()
+        } else {
+            (window.contentView as? SwitchFormRoot)?.resumeEditing()
         }
         return true
     }
@@ -444,6 +467,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard !closed, let window = controller.window, notification.object as? NSWindow === window else { return }
         closed = true
         input?.stop()
+        (window.contentView as? SwitchFormRoot)?.stop()
         (window.contentView as? SwitchRoot)?.stop()
         (window.contentView as? ChoiceRoot)?.binding.stop()
         for reader in imageReaders.allObjects { reader.cancel() }

@@ -75,6 +75,27 @@ package final class Channel {
                                              manifest, m, page, p))
         return index
     }
+
+    package func switchFormIndex(_ manifest: [UInt8], _ page: [UInt8], _ approved: TextInstallation,
+                                 display: UInt64, mount: UInt64) throws -> NowuiSwitchFormIndex {
+        guard !stopped, let m = UInt32(exactly: manifest.count), let p = UInt32(exactly: page.count)
+        else { throw TextFailure.unavailable }
+        var index = NowuiSwitchFormIndex()
+        index.installation = approved.record
+        index.target = target
+        index.display = display
+        index.mount = mount
+        let size = UInt32(MemoryLayout<NowuiSwitchFormIndex>.stride)
+        try Self.check(nowui_switch_form_index(producer, &index, size, manifest, m, page, p))
+        return index
+    }
+
+    package func submitSwitchForm(_ index: NowuiSwitchFormIndex, checked: Bool) throws {
+        guard index.target.window == target.window, index.target.generation == target.generation
+        else { throw TextFailure.unavailable }
+        _ = try action(source: UInt64(index.event), mount: index.mount,
+                       micros: Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000), bytes: [checked ? 1 : 0])
+    }
     #endif
 
     package func post(source: UInt64, mount: UInt64, micros: Int64, bytes: [UInt8]) throws -> UInt64 {
