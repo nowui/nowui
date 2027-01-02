@@ -1,6 +1,6 @@
 import * as ts from "typescript/ast"
 import type { Project } from "typescript/async"
-import { checkSpread, isChoice, type componentSites } from "./components.js"
+import { checkSpread, isChoice, isInput, type componentSites } from "./components.js"
 import { checkDialogs, extraActions, forwarded } from "./dialogs.js"
 import { check, location, paths } from "./api/source.js"
 import type { PageSite, SourceSpan, StateSite } from "./facts.js"
@@ -84,7 +84,7 @@ export async function checkEvents(project: Project, sites: Awaited<ReturnType<ty
     if (site.origin.kind !== "sdk") continue
     const events = site.name === "Dialog" ? ["onConfirm", "onCancel"] :
       site.name === "Button" ? ["onClick"] : site.name === "Form" ? ["onSubmit"] :
-      site.name === "Input" || site.name === "Switch" || isChoice(site.name) ? ["onChange"] : undefined
+      isInput(site.name) || site.name === "Switch" || isChoice(site.name) ? ["onChange"] : undefined
     if (!events) continue
     for (const attr of site.attributes) {
       if (attr.kind === "spread" && attr.dynamic) {

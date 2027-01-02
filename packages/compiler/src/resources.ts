@@ -129,10 +129,10 @@ async function checkSize(project: Project, value: ts.Node) {
 
 type Values = ReadonlyMap<ComponentSite["attributes"][number], ts.Node>
 
-// Input、FormItem 和 Tree 只核辅助名称，没有资源槽。
+// 输入控件、FormItem 和 Tree 只核辅助名称，没有资源槽。
 const resourceSlots = new Map<string, string[]>([
   ["Icon", ["source"]], ["Image", ["source", "fallback"]], ["Button", ["icon"]],
-  ["Input", []], ["FormItem", []], ["Tree", []],
+  ["Input", []], ["InputNumber", []], ["FormItem", []], ["Tree", []],
 ])
 
 async function displayUses(project: Project, components: readonly ComponentSite[], values: Values) {

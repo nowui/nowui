@@ -19,7 +19,7 @@ import { checkTables } from "./tables.js"
 import { checkTrees } from "./trees.js"
 import { listUpdates } from "./list-updates.js"
 import { checkForms } from "./forms.js"
-import { componentSites, isTimePicker, onlyChild } from "./components.js"
+import { componentSites, controlEntry, onlyChild } from "./components.js"
 import { apiPackage, corePackage, type ClientInstallation } from "./consumer.js"
 import type { CoreSelection } from "./core.js"
 import { projectFiles, readFacts } from "./symbols.js"
@@ -143,7 +143,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
   let jsxDeclaration: string | undefined
   const apiImports: ts.StringLiteral[] = []
   let core: CoreSelection | undefined
-  let time: { at: ts.StringLiteral, file: string, sources: Set<string> } | undefined
+  const extensions = new Map<string, { at: ts.StringLiteral, file: string, sources: Set<string> }>()
   let sdkFile: string | undefined
   const sdkLinks = new Map<string, string>()
   for (const { source } of files.values()) {
@@ -178,7 +178,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
         core.sources.add(source.fileName)
         continue
       }
-      if (at.text === sdk || at.text === sdk + "/time") {
+      if (at.text === sdk || at.text === sdk + "/time" || at.text === sdk + "/number") {
         const dep = owner.metadata.dependencies?.[sdk]
         check(!shared && resolved.isExternalLibraryImport && resolved.packageId?.name === sdk &&
           resolved.packageId.version === sdkVersion && directSdk(dep), at,
@@ -188,14 +188,17 @@ async function validate(api: API, revision: string, project: Project, root: stri
           declaration = resolved.packageId.subModuleName
           sdkFile = file
         } else {
+          const part = at.text.slice(sdk.length + 1)
+          const previous = extensions.get(part)
           const clause = ts.isImportDeclaration(statement) && statement.importClause
           const names = clause && clause.namedBindings
           check(names && !clause.name && ts.isNamedImports(names) && names.elements.length &&
-            names.elements.every(item => isTimePicker((item.propertyName ?? item.name).text)) &&
-            resolved.packageId.subModuleName === "dist/time.d.ts" && (!time || time.file === file),
-            at, "请从本端 SDK 的 time 子路径具名导入日期或时间选择器")
-          time ??= { at, file, sources: new Set() }
-          time.sources.add(source.fileName)
+            names.elements.every(item => controlEntry((item.propertyName ?? item.name).text) === part) &&
+            resolved.packageId.subModuleName === "dist/" + part + ".d.ts" && (!previous || previous.file === file),
+            at, "请从本端 SDK 的 " + part + " 子路径具名导入对应控件")
+          const selected = previous ?? { at, file, sources: new Set<string>() }
+          selected.sources.add(source.fileName)
+          if (!previous) extensions.set(part, selected)
         }
         references.push({ consumerId: owner.identity.id, span: location(at), reexport: ts.isExportDeclaration(statement) })
         if (resolved.originalPath) sdkLinks.set(resolved.originalPath, file)
@@ -232,27 +235,28 @@ async function validate(api: API, revision: string, project: Project, root: stri
   }
   check(jsxDeclaration, main, "未找到本端 JSX 类型入口")
   const { abi, loaded } = await sdkAbi(project, main, sdk, sdkFile, declaration, jsxDeclaration)
-  if (time) {
-    const picker = loaded.get("dist/time.d.ts")
-    check(declaration === "dist/index.d.ts" && picker?.fileName === time.file, time.at, "时间选择器须来自同一份本端 SDK")
-    // 页面可以只消费 API 返回值。即使没有直接导入 Core，也要核实应用及选择器各自选中的物理副本。
+  // 页面可以只消费 API 返回值。即使没有直接导入 Core，也要核实应用及各控件选中的物理副本。
+  for (const [part, selected] of extensions) {
+    const control = loaded.get("dist/" + part + ".d.ts")
+    const { at } = selected
+    check(declaration === "dist/index.d.ts" && control?.fileName === selected.file, at, "控件须来自同一份本端 SDK")
     const dependency = workspace.owner(main).metadata.dependencies?.[corePackage]
-    check(typeof dependency === "string" && directSdk(dependency), time.at, "使用时间选择器的应用须直接依赖 Core")
-    const file = await (await import("./core.js")).pickerPeer(project, picker, time.at)
-    check(file && (!core || core.file === file), time.at, "应用和时间选择器必须使用同一份 Core")
-    core ??= { at: time.at, file, dependency, sources: new Set() }
-    for (const source of time.sources) core.sources.add(source)
-    core.sources.add(picker.fileName)
+    check(typeof dependency === "string" && directSdk(dependency), at, "使用该控件的应用须直接依赖 Core")
+    const file = await (await import("./core.js")).controlPeer(project, part, control, at)
+    check(file && (!core || core.file === file), at, "应用和控件必须使用同一份 Core")
+    core ??= { at, file, dependency, sources: new Set() }
+    for (const source of selected.sources) core.sources.add(source)
+    core.sources.add(control.fileName)
   }
   const selected = new Set<string>([entry])
   for (const file of selected) {
     for (const dependency of dependencies.get(file) ?? []) selected.add(dependency)
   }
   const selectedSources = [...files.values()].map(item => item.source).filter(source => selected.has(source.fileName))
-  const bindings = await checkClientCalls(project, sdkFile, selectedSources, time?.file)
+  const bindings = await checkClientCalls(project, sdkFile, selectedSources, extensions)
   const { pages, pageSites, navigations, calls, setters, iterations, callbacks, renders, lifecycle, stateCalls, owners,
     translations, escaped, indirect } = bindings
-  const sites = await componentSites(project, sdkFile, selectedSources, escaped, time?.file)
+  const sites = await componentSites(project, sdkFile, selectedSources, escaped, extensions)
   const { components, values, controls, functions, indexes, lists: listElements, tables: tableElements, trees: treeElements } = sites
   const states = checkStates(stateCalls, owners, functions)
   const stateSet = new Set(stateCalls)
@@ -268,7 +272,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
   checkCycles(graph)
   const { checkClientSdk } = await import("./client-sdk.js")
   const checkedSdk = await checkClientSdk(target, loaded.get(declaration)!, loaded, sdkLinks, entryFacts.entry, color,
-    time && { at: time.at, version: sdkVersion })
+    extensions, sdkVersion)
   // 联编与普通引用共用一次符号分析，客户端不得借其他工程的安装补齐来源。
   const requestCalls = new Map<ts.CallExpression, SourceSpan>()
   const apiImport = apiImports[0]
