@@ -1,5 +1,6 @@
 //! 按钮与文本输入用字符串初值。独立数值输入的 null 和开关的布尔值不占字符串表。
 use super::*;
+mod dialog;
 mod form;
 
 pub(super) const STATE: u8 = 14;
@@ -29,6 +30,10 @@ impl PickerType {
 
 pub(super) fn has_label(value: &str) -> bool {
     value.chars().any(|c| !c.is_whitespace() && c != '\u{feff}')
+}
+
+fn valid_caption(text: &str) -> bool {
+    has_label(text) && !text.contains(['&', '\r', '\n', '\u{2028}', '\u{2029}'])
 }
 
 fn charge_literal(tag: u8, value: &str, remaining: &mut usize) -> std::result::Result<(), E> {
@@ -121,6 +126,14 @@ impl<'a> Writer<'a> {
         charge_literal(tag, &text.value, remaining).map_err(|e| self.fail(e))?;
         self.string(&text.value, tag != TEXT)
     }
+
+    fn caption(&mut self, text: &'a Text, remaining: &mut usize) -> Result<()> {
+        self.literal(TEXT, text, remaining)?;
+        if !valid_caption(&text.value) {
+            return Err(self.fail(E::Encoding));
+        }
+        Ok(())
+    }
 }
 
 impl<'a> Reader<'a> {
@@ -133,6 +146,11 @@ impl<'a> Reader<'a> {
                 reference: self.expect(BOOL_INITIAL)?,
                 value: self.flag()?,
             };
+            if self.input.first() == Some(&STATE) {
+                return self
+                    .dialog(host, required, state, initial, &mut remaining)
+                    .map(View::Dialog);
+            }
             let input = self.expect(SWITCH_INPUT)?;
             self.require(&mut required.switch_input, cap.switch_input)?;
             let read = self.expect(STATE_READ)?;
@@ -269,5 +287,13 @@ impl<'a> Reader<'a> {
             reference: self.reference,
             value,
         })
+    }
+
+    fn caption(&mut self, remaining: &mut usize) -> Result<Label<'a>> {
+        let text = self.literal(TEXT, remaining)?;
+        if !valid_caption(text.value) {
+            return Err(self.fail(E::Encoding));
+        }
+        Ok(text)
     }
 }

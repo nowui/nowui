@@ -104,6 +104,8 @@ pub struct Capabilities {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub picker_input: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dialog: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -127,6 +129,7 @@ pub enum View<'a> {
     },
     Icon(Box<Icon<&'a str>>),
     State(State<Label<'a>>),
+    Dialog(Dialog<Label<'a>>),
     Input(Input<Label<'a>>),
     TextForm(TextForm<Label<'a>>),
     SwitchForm(SwitchForm<Label<'a>>),
@@ -172,6 +175,7 @@ pub enum Body {
     },
     Icon(Box<Icon>),
     State(State),
+    Dialog(Dialog),
     Input(Input),
     TextForm(TextForm),
     SwitchForm(SwitchForm),
@@ -262,6 +266,33 @@ pub struct State<T = Text> {
     pub event: u32,
     pub update: u32,
     pub value: T,
+}
+
+/// 单页受控弹窗。展示与结果是两个不同的状态，确认写入结果再关闭，取消只关闭。
+#[derive(Debug)]
+pub struct Dialog<T = Text> {
+    pub open: u32,
+    pub open_initial: Flag,
+    pub result: u32,
+    pub initial: T,
+    pub button: u32,
+    pub caption: T,
+    pub event: u32,
+    pub show: u32,
+    pub show_value: Flag,
+    pub read: u32,
+    pub panel: u32,
+    pub open_read: u32,
+    pub title: T,
+    pub body: T,
+    pub confirm: u32,
+    pub update: u32,
+    pub value: T,
+    pub finish: u32,
+    pub finish_value: Flag,
+    pub cancel: u32,
+    pub dismiss: u32,
+    pub dismiss_value: Flag,
 }
 
 /// 输入框与回显正文读取同一空初值状态。处理器将原参数直接交给 setter。
