@@ -31,12 +31,20 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         super.init()
     }
 
-    private func active(_ stamp: NSObject, _ controller: UIViewController) -> Bool {
+    private func owns(_ stamp: NSObject, _ controller: UIViewController) -> Bool {
         guard let scene, let window else { return false }
         return stamp === generation && controller === root && window.windowScene === scene &&
-            scene.activationState == .foregroundActive && !window.isHidden &&
             window.rootViewController === controller && controller.viewIfLoaded?.window === window &&
-            controller.presentedViewController == nil && !controller.isBeingDismissed
+            !controller.isBeingDismissed
+    }
+
+    private var visible: Bool {
+        scene?.activationState == .foregroundActive && window?.isHidden == false &&
+            root?.presentedViewController == nil
+    }
+
+    private func active(_ stamp: NSObject, _ controller: UIViewController) -> Bool {
+        owns(stamp, controller) && visible
     }
 
     public func mountTexts(manifest: [UInt8], page: [UInt8]) throws {
@@ -133,14 +141,16 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
             scroll.removeFromSuperview()
             throw TextFailure.unavailable
         }
-        let attached: @MainActor () -> Bool = { [weak self, weak controller, weak view, weak scroll, weak body] in
+        let installed: @MainActor () -> Bool = { [weak self, weak controller, weak view, weak scroll, weak body] in
             guard let self, let controller, let view, let scroll, let body,
-                  installation() == approved, active(stamp, controller), controller.viewIfLoaded === view,
+                  installation() == approved, owns(stamp, controller), controller.viewIfLoaded === view,
                   content === scroll, !view.isHidden, scroll.superview === view,
                   body === scroll || body.superview === scroll, (body as? IndexListRoot)?.stopped != true,
                   body.window === window else { return false }
             return true
         }
+        let exposed: @MainActor () -> Bool = { [weak self] in self?.visible == true }
+        let attached: @MainActor () -> Bool = { installed() && exposed() }
         content = scroll
         input = body as? InputRoot
         previous?.removeFromSuperview()
@@ -153,7 +163,7 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
             if content === scroll { unmount() }
             throw TextFailure.unavailable
         }
-        input?.start(attached)
+        input?.start(installed, visible: exposed)
         if let table {
             table.start(attached)
             guard attached() else {
@@ -272,6 +282,7 @@ public final class SceneHost: NSObject, PHPickerViewControllerDelegate, UIAdapti
         guard selection.pending === request else { return }
         selection.settle(request, result) { source.flatMap(origin) }
         clearPicker()
+        input?.refresh()
     }
 
     private func clearPicker() {
