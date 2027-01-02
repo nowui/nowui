@@ -13,8 +13,28 @@ pub(super) struct Action<'a> {
     key: String,
     value: String,
     label: String,
-    disabled: bool,
-    loading: bool,
+    disabled: Flag<'a>,
+    loading: Flag<'a>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Flag<'a> {
+    value: bool,
+    source: Option<&'a SourceSpan>,
+}
+
+impl Flag<'_> {
+    fn literal(self, file: &mut File, name: &'static str) {
+        self.emit(file, name, if self.value { "true" } else { "false" });
+    }
+
+    fn emit(self, file: &mut File, name: &'static str, text: &str) {
+        if let Some(span) = self.source {
+            file.mark(name, span, text);
+        } else {
+            file.contents.push_str(text);
+        }
+    }
 }
 
 // 两端共享普通单段。排除框架入口、主包目录和保留设备名，不解码或改写路径。
@@ -108,8 +128,8 @@ impl<'a> Action<'a> {
             key: quoted(&arg.name),
             value: quoted(&arg.value),
             label: quoted(&button.value),
-            disabled: false,
-            loading: false,
+            disabled: Flag::default(),
+            loading: Flag::default(),
         };
         // CheckedPlan 只允许单层静态展开，后写的同名属性覆盖先前值。
         for attr in button.named.iter().flat_map(|n| &n.attributes) {
@@ -121,10 +141,14 @@ impl<'a> Action<'a> {
                 let Attribute::Property(p) = item else {
                     unreachable!("已核单层属性展开")
                 };
-                if let AttributeValue::Boolean(v) = p.value {
+                if let AttributeValue::Boolean(value) = p.value {
+                    let flag = Flag {
+                        value,
+                        source: Some(&p.value_span),
+                    };
                     match p.name.as_str() {
-                        "disabled" => action.disabled = v,
-                        "loading" => action.loading = v,
+                        "disabled" => action.disabled = flag,
+                        "loading" => action.loading = flag,
                         _ => unreachable!("已核按钮属性"),
                     }
                 }
@@ -185,12 +209,10 @@ export default function Action() {
   useEffect(() => { if (!pending) active.current = false }, [pending])
   function "#,
     );
-    super::button_handler(
-        &mut js,
-        &button.handler_span,
-        "navigate",
-        &format!("{disabled} || !ready || active.current"),
-    );
+    super::button_handler(&mut js, &button.handler_span, "navigate", |js| {
+        disabled.literal(js, "disabled");
+        js.contents.push_str(" || !ready || active.current");
+    });
     js.contents.push_str(
         r#"active.current = true
     setFailed(false)
@@ -199,15 +221,21 @@ export default function Action() {
         "#,
     );
     action.call(&mut js, "router.push", &format!(r#"("/{segment}?" + "#));
-    js.contents.push_str(&format!(r#")
-      }} catch {{
+    js.contents.push_str(
+        r#")
+      } catch {
         active.current = false
         setFailed(true)
-      }}
-    }})
-  }}
+      }
+    })
+  }
   return <>
-    <button className="leaf" disabled={{{disabled} || !ready || pending}} aria-busy={{{loading} || pending}} onClick={{"#));
+    <button className="leaf" disabled={"#,
+    );
+    disabled.literal(&mut js, "disabled");
+    js.contents.push_str(" || !ready || pending} aria-busy={");
+    loading.literal(&mut js, "loading");
+    js.contents.push_str(" || pending} onClick={");
     js.mark("event", &button.handler_span, "navigate");
     js.contents.push_str("}>{");
     js.mark("text", &button.value_span, &action.label);
@@ -250,22 +278,29 @@ pub(super) fn wechat(action: Action<'_>, files: &mut Vec<File>) {
     files.push(File::new("pages/home/index.json", "{}"));
     let mut wxml = File::new(
         "pages/home/index.wxml",
-        r#"<view class="root"><button class="leaf" hover-class="pressed" disabled="{{disabled}}" loading="{{loading}}" bindtap=""#,
+        r#"<view class="root"><button class="leaf" hover-class="pressed" disabled="{{"#,
     );
+    disabled.emit(&mut wxml, "disabled", "disabled");
+    wxml.contents.push_str(r#"}}" loading="{{"#);
+    loading.emit(&mut wxml, "loading", "loading");
+    wxml.contents.push_str(r#"}}" bindtap=""#);
     wxml.mark("event", &button.handler_span, "navigate");
     wxml.contents.push_str(r#"">{{"#);
     wxml.mark("text", &button.value_span, "label");
     wxml.contents.push_str("}}</button></view>");
-    let mut js = File::new(
-        "pages/home/index.js",
-        format!("Page({{\n  data: {{ disabled: {disabled}, loading: {loading}, label: "),
-    );
+    let mut js = File::new("pages/home/index.js", "Page({\n  data: { disabled: ");
+    disabled.literal(&mut js, "disabled");
+    js.contents.push_str(", loading: ");
+    loading.literal(&mut js, "loading");
+    js.contents.push_str(", label: ");
     js.mark("text", &button.value_span, &action.label);
     js.contents.push_str(" },\n  ");
     js.mark("event", &button.handler_span, "navigate");
+    js.contents
+        .push_str("() {\n    if (!this.visible || this.opening || this.data.");
+    disabled.emit(&mut js, "disabled", "disabled");
     js.contents.push_str(
-        r#"() {
-    if (!this.visible || this.opening || this.data.disabled) return
+        r#") return
     const attempt = { accepted: false, hidden: false }
     this.opening = attempt
     const success = () => {
