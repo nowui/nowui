@@ -194,6 +194,21 @@ uint32_t nowui_input_index(const NowuiProducer *, NowuiTarget target,
     NowuiInputIndex *out, uint32_t index_size);
 
 #if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+/* macOS 固定树。原窗生产端创建线程同步读取，不入队、不持有指针。
+ * size、index_size、node_size 为各自结构的 sizeof。capacity 按节点数计，
+ * 可用 NOWUI_MAX_LABELS。失败不写输出。label 为树引用及整树辅助名称。
+ * nodes 按原前序含全部后代。根的 level 为 1，父项为前序路径上的上一层。
+ * row 的原键只作树内身份，按 UTF-8 原字节核对，显示只取正文。所有区间均指向
+ * 本次不可变 page。宿主在挂载和使用前重核原窗、当前安装和挂载，旧索引不可复用。 */
+typedef struct { NowuiLabel label; uint32_t count; } NowuiTreeIndex;
+typedef struct { NowuiListRow row; uint32_t level; } NowuiTreeNode;
+uint32_t nowui_tree_index(const NowuiProducer *, NowuiTarget target,
+    const NowuiInstallation *, uint32_t size,
+    const uint8_t *manifest, uint32_t manifest_length,
+    const uint8_t *page, uint32_t page_length,
+    NowuiTreeIndex *out, uint32_t index_size,
+    NowuiTreeNode *nodes, uint32_t node_size, uint32_t capacity);
+
 /* macOS 固定只读表格。原窗生产端创建线程同步调用，不入队、不持有指针。
  * size、index_size、row_size、label_size 为各自结构的 sizeof。容量按项计，
  * 两组均可用 NOWUI_MAX_LABELS。失败不写输出。区间为本次 page 的 UTF-8 字节。
