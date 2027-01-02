@@ -531,6 +531,44 @@ test("消息原声明串联各译项和使用处，语言回退与实际选择�
     "stale-offset")
 })
 
+test("消息键同时指向同名局部声明时只撤下该次调用，引用更正后可恢复", () => {
+  const facts = catalogFacts()
+  const { revision, references, coverage, client: { localization } } = facts
+  const [first] = localization.calls
+  const [route, key] = references
+  const move = ({ file, start, end }) => ({ file, start: start + 40, end: end + 40 })
+  const second = { ...first, span: move(first.span), calleeSpan: move(first.calleeSpan),
+    keySpan: move(first.keySpan), argumentSpan: move(first.argumentSpan), countSpan: move(first.countSpan) }
+  localization.calls.push(second)
+  const other = { ...key, span: move(key.span) }
+  const local = { target: "local", span: key.span }
+  facts.declarations.push({ id: local.target, name: first.name, span: { ...key.span, start: 165, end: 169 } })
+  for (const conflict of [[key, local], [local, key]]) {
+    const refs = [route, ...conflict, other]
+    coverage[0].referenceCount = refs.length
+    const graph = new SourceGraph({ ...facts, references: refs })
+    const at = span => graph.query({ revision, roots: [{ span }] }).results[0].bindings ?? []
+    const calls = span => at(span).filter(b => b.kind === "clientMessageCall").map(b => b.call)
+    function verify(keys) {
+      assert.deepEqual(at(key.span).filter(b => b.kind === "reference").map(b => b.declaration.id),
+        keys.map(k => k.target))
+      const valid = keys.length === 1
+      for (const span of [first.span, first.calleeSpan, first.keySpan, key.span, first.argumentSpan, first.countSpan]) {
+        assert.deepEqual(calls(span), valid ? [first] : [])
+      }
+      assert.deepEqual(calls(localization.messages[0].declaration), valid ? [first, second] : [second])
+      assert.deepEqual(calls(other.span), [second])
+    }
+    verify(conflict)
+    for (const [i, keys] of [[key], conflict, [key]].entries()) {
+      const references = [route, ...keys, other]
+      assert.ok(graph.update(revision, { revision, declarations: [], references,
+        coverage: [{ ...coverage[0], referenceCount: references.length, replaces: i + 1, version: i + 2 }] }))
+      verify(keys)
+    }
+  }
+})
+
 test("消息不能串用另一语言、参数位置或同形引用", () => {
   for (const edit of [
     loc => loc.fallback[0].name = "fr",

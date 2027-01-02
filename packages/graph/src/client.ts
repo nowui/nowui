@@ -229,7 +229,7 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
         spanKey(site.component.span) === key) return site.component
     }
   }
-  if (client.localization !== undefined) catalogSites(client.localization, selected, resolve, uses,
+  if (client.localization !== undefined) catalogSites(client.localization, selected, resolve, uses, uniqueReference,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   resourceSites(client, selected, resolve, uses, uniqueReference, currentSpread,
     (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
