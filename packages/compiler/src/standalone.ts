@@ -1,6 +1,7 @@
 import * as ts from "typescript/ast"
-import { SymbolFlags, type Project, type Symbol as Binding } from "typescript/async"
+import { SymbolFlags, type API, type Project, type Symbol as Binding } from "typescript/async"
 import { ApiError, paths } from "./api/source.js"
+import type { ConsumerInstallation } from "./consumer.js"
 import type { Diagnostic } from "./diagnostics.js"
 import { checkEvaluation } from "./evaluation.js"
 import type { SourceSpan } from "./facts.js"
@@ -65,15 +66,16 @@ async function consumerRoots(project: Project, main: ts.SourceFile, files: Reado
 }
 
 // 复用引用收集时的本次绑定，独立入口只诊断逐行请求，不生成页面事件或生命周期。
-export function standaloneConsumer(project: Project, entry: string, diagnostics: Diagnostic[]) {
+export function standaloneConsumer(api: API, project: Project, entry: string, diagnostics: Diagnostic[]) {
   const requests = new Map<ts.CallExpression, SourceSpan>()
+  const installation: ConsumerInstallation = { api, requests }
   const iterations = new Set<ts.Node>()
   const callbacks = new Map<ts.Node, ts.ParameterDeclaration>()
   const files = new Map<string, ts.SourceFile>()
   const edges = project.program.getCompilerOptions().verbatimModuleSyntax ? undefined : new Set<ts.Node>()
 
   return {
-    requests,
+    installation,
     async collect(source: ts.SourceFile, file: string, names: ReadonlyMap<ts.Node, Binding>) {
       if (source.isDeclarationFile) return
       paths.set(source, file)
