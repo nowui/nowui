@@ -238,15 +238,17 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
         for (const { span } of group.choices) rows.push({ kind: "choiceOption", span })
       }
     } else if (state && "form" in state) {
-      const action = state.submitter
-      check(!state.branches && isDeepStrictEqual(manifest.required, { content: true, text: true, button: !!action, disabled: false,
-        loading: false, navigate: false, parameter: false, state: true, input: true, textForm: true,
+      const { submitter: action, branches } = state
+      check(isDeepStrictEqual(manifest.required, { content: true, text: true, button: !!action, disabled: false,
+        loading: false, navigate: false, parameter: false, state: true,
+        ...(branches ? { switchInput: true, switchForm: true } : { input: true, textForm: true }),
         ...(action && { column: true }) }))
       // 页块为表单的 onSubmit 和草稿字段各保留一次引用。按钮只提供显式提交的原位。
       rows.push(state.init, state.initial, state.form, state.fieldName, state.fieldInitial, state.event,
         state.parameter, state.write, state.receiver, state.argument)
+      for (const { source } of branches ?? []) rows.push(source)
       if (action) rows.push(action.column)
-      rows.push(state.item, state.draftField, state.label, state.input)
+      rows.push(state.item, state.draftField, state.label, branches ? { kind: "switchInput", span: state.input.span } : state.input)
       if (action) rows.push(action.button, action.type, action.caption)
       rows.push(state.read)
     } else if (state) {
@@ -268,7 +270,7 @@ function locate(artifact: ReturnType<typeof clientArtifact>, basis: Snapshot, ma
       check(required.state === undefined && required.input === undefined && required.list === undefined && required.indexList === undefined &&
         required.image === undefined && required.icon === undefined && required.numberInput === undefined &&
         required.switchInput === undefined && required.choiceInput === undefined && required.textForm === undefined &&
-        required.wrap === undefined && required.stack === undefined)
+        required.switchForm === undefined && required.wrap === undefined && required.stack === undefined)
     }
     check(entry.route === (web ? item.address : item.route) && isDeepStrictEqual(rows, mappings[i]))
     const refs = list(entry.references)

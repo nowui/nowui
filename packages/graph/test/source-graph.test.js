@@ -3959,7 +3959,9 @@ test("普通原生定位遇到未知内容时不能只交付页面和容器", ()
   for (const reference of [1, 2]) assert.throws(() => locate(reference), /客户端产物/)
   ir.root.content = content
   const ordinary = nativeEditor(graph, editorProject(ir, "android", revision, []), rows, { content: true })
-  assert.throws(() => ordinary(1, rows, { content: true, textForm: true }), /原生引用/)
+  for (const key of ["textForm", "switchForm"]) {
+    assert.throws(() => ordinary(1, rows, { content: true, [key]: true }), /原生引用/)
+  }
 })
 
 test("原生选择组按候选原序定位同文项，反序初值按键关联", () => {
@@ -4042,35 +4044,49 @@ test("Android 数值页按八处引用核原绑定，不能借用普通文本输
 })
 
 for (const [title, explicit, toggle] of formCases) test(title +
-  (toggle ? "不能借用 macOS 文本表单" : "的 macOS 表单按引用区分同文初值、字段、提交事件和回显"), () => {
+  "的 macOS 表单按引用区分同文初值、字段、提交事件和回显", () => {
   const { graph, ir, revision, refs, replace } = formFixture(explicit, toggle)
   const { page, body } = ir.document, { state } = body, { form } = state
-  const { item, update, submitter } = form
+  const { item, update, submitter, branches } = form
   const rows = [
     ["page", page.declaration], ["content", body.tagSpan], ["state", state.span], ["initial", state.initialSpan],
     ["form", form.tagSpan], ["fieldName", form.nameSpan], ["fieldInitial", form.valueSpan], ["event", form.submitSpan],
     ["parameter", form.parameterSpan], ["update", update.setterSpan], ["receiver", update.receiverSpan],
-    ["argument", update.memberSpan], ...(explicit ? [["column", submitter.column.tagSpan]] : []),
-    ["item", item.tagSpan], ["field", item.fieldSpan], ["label", item.labelSpan], ["input", (item.input ?? item.switch).tagSpan],
+    ["argument", update.memberSpan],
+    ...(toggle ? [["whenTrue", branches.whenTrue.valueSpan], ["whenFalse", branches.whenFalse.valueSpan]] : []),
+    ...(explicit ? [["column", submitter.column.tagSpan]] : []),
+    ["item", item.tagSpan], ["field", item.fieldSpan], ["label", item.labelSpan],
+    toggle ? ["switchInput", item.switch.tagSpan] : ["input", item.input.tagSpan],
     ...(explicit ? [["button", submitter.button.tagSpan], ["submitType", submitter.button.typeSpan],
       ["text", submitter.button.valueSpan]] : []), ["read", state.text.expressionSpan],
   ].map(([kind, span]) => ({ kind, span }))
-  const required = { content: true, text: true, button: explicit, disabled: false, loading: false,
-    navigate: false, parameter: false, state: true, input: true, textForm: true, ...(explicit && { column: true }) }
-  const locate = nativeEditor(graph, editorProject(ir, "macOS", revision, []), rows, required)
-  if (toggle) return assert.throws(() => locate(5, rows, required, "macOS"))
+  const common = { content: true, text: true, button: explicit, disabled: false, loading: false,
+    navigate: false, parameter: false, state: true, ...(explicit && { column: true }) }
+  const text = { ...common, input: true, textForm: true }
+  const required = toggle ? { ...common, switchInput: true, switchForm: true } : text
+  const project = editorProject(ir, "macOS", revision, [])
+  const locate = nativeEditor(graph, project, rows, required)
   for (const [i, site] of rows.entries()) {
     assert.deepEqual(locate(i + 1, rows, required, "macOS"),
       { scope: i ? "site" : "page", reason: "Capability", ...site, direct: true })
   }
   const formAt = (sites = rows, caps = required) => locate(5, sites, caps, "macOS")
-  for (const key of ["textForm", "input", "button", "column"].filter(k => required[k])) {
+  for (const key of Object.keys(required).filter(k => required[k])) {
     assert.throws(() => formAt(rows, { ...required, [key]: undefined }))
+  }
+  if (toggle) {
+    const old = rows.with(18, { ...rows[18], kind: "input" })
+    assert.throws(() => formAt(old))
+    old.splice(12, 2)
+    assert.throws(() => nativeEditor(graph, project, old, text)(5, old, text, "macOS"))
+    assert.throws(() => formAt(rows, text))
+    assert.throws(() => formAt(rows.with(12, { ...rows[12], span: rows[13].span })
+      .with(13, { ...rows[13], span: rows[12].span })))
   }
   assert.throws(() => locate(5, rows, required, "windows"))
   assert.throws(() => formAt(rows.with(3, { ...rows[3], span: form.valueSpan })))
   assert.throws(() => formAt(rows.with(11, { ...rows[11], span: item.memberSpan })))
-  if (explicit) assert.throws(() => formAt(rows.with(19, { ...rows[19], span: item.labelSpan })))
+  if (explicit) assert.throws(() => formAt(rows.with(-2, { ...rows.at(-2), span: item.labelSpan })))
   replace(refs.with(2, { ...refs[2], target: "draft" }))
   assert.throws(() => formAt())
   replace(refs)
