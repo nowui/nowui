@@ -1,5 +1,5 @@
 //! 同端图片和图标的成员绑定由 TypeScript 核对。原始清单与派生声明只用于本次检查。
-use super::{Input, inside, state::quoted};
+use super::{Input, inside, layout, state::quoted};
 use crate::valid_digest;
 use nowui_ir::{
     SourceSpan,
@@ -164,8 +164,26 @@ impl Input {
         let Some(files) = &self.image_source else {
             return false;
         };
-        // 两类共用实际引用与目录位置。只有 Image 声明展示尺寸和可选回退。
-        let (image, kind, binding) = match (&root.image, &root.icon) {
+        // Stack 仍只选一幅受管图。按原序核两个直属子项，整组绑定本次来源。
+        let stack = root.stack.as_deref();
+        if let Some(s) = stack {
+            let text = &s.text;
+            if !self.component_tag(&root.span, &s.span, &s.tag_span, &s.import_span)
+                || s.span.start <= root.tag_span.end
+                || s.span.end >= root.span.end
+                || !inside(&s.span, &s.image.span)
+                || s.image.span.start <= s.tag_span.end
+                || s.image.decorative.is_none()
+                || text.span.start < s.image.span.end
+                || text.span.end >= s.span.end
+                || !self.component_tag(&s.span, &text.span, &text.tag_span, &text.import_span)
+                || !layout::valid_text(text, text.value.len())
+            {
+                return false;
+            }
+        }
+        let picture = root.image.as_deref().or_else(|| stack.map(|s| &s.image));
+        let (image, kind, binding) = match (picture, &root.icon) {
             (Some(i), None) => (
                 Display {
                     span: &i.span,
@@ -180,7 +198,10 @@ impl Input {
                     resources: &i.resources,
                 },
                 "image",
-                digest(&(&self.application.id, &self.sdk.abi, &self.sources, i)),
+                match stack {
+                    Some(s) => digest(&(&self.application.id, &self.sdk.abi, &self.sources, s)),
+                    None => digest(&(&self.application.id, &self.sdk.abi, &self.sources, i)),
+                },
             ),
             (None, Some(i)) => (
                 Display {

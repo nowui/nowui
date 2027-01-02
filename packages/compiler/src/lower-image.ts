@@ -2,7 +2,6 @@ import * as ts from "typescript/ast"
 import { check, location } from "./api/source.js"
 import type { ClientSource } from "./client.js"
 import type { SourceSpan } from "./facts.js"
-import { children } from "./lower-navigation.js"
 import { staticLabel } from "./components.js"
 import type { ImageInput } from "./resources.js"
 
@@ -11,11 +10,9 @@ function same(a: SourceSpan, b: SourceSpan) {
 }
 
 // 成员绑定及原件摘要由同一 Project 的 checkResources 核实。用途取自实际属性，不按资源内容合并。
-export function lowerImage(client: ClientSource, root: ts.JsxElement, input: ImageInput) {
-  const [element, extra] = children(root)
-  check(element && ts.isJsxSelfClosingElement(element) && !extra, extra ?? element ?? root, "只支持直接声明单个 Image 或 Icon")
+export function lowerImage(client: ClientSource, element: ts.JsxSelfClosingElement, input: ImageInput) {
   const site = client.components.find(c => same(c.span, location(element)))
-  check((site?.name === "Image" || site?.name === "Icon") && site.origin.kind === "sdk" && client.components.length === 2,
+  check((site?.name === "Image" || site?.name === "Icon") && site.origin.kind === "sdk",
     element.tagName, "只支持本端 Image 或 Icon 原声明")
   const icon = site.name === "Icon"
   const kind = icon ? "icon" : "image"
@@ -34,7 +31,7 @@ export function lowerImage(client: ClientSource, root: ts.JsxElement, input: Ima
   }
   function property(name: string) {
     const attr = fields.get(name)
-    check(attr, root, "Image 缺少 " + name)
+    check(attr, element, "Image 缺少 " + name)
     const init = attr.initializer
     check(init && ts.isJsxExpression(init) && init.expression && !init.dotDotDotToken, attr, "须直接指定资源成员或固定值")
     return { attr, value: init.expression }

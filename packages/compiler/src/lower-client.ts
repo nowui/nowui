@@ -248,6 +248,13 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
       attribute ?? element, "静态页暂不支持标签属性")
     return { span: at, tagSpan: site.tagSpan, importSpan: site.origin.importSpan }
   }
+  let textBytes = 0
+  function layoutText(element: ts.JsxElement) {
+    const text = { ...tag(element, "Text"), ...literal(element) }
+    textBytes += Buffer.byteLength(text.value)
+    check(textBytes <= 49_152, element, "布局正文合计超过 49152 个 UTF-8 字节")
+    return text
+  }
   const container = tag(root, "Page")
   const result = { kind: "client", sources, target, application: { ...application }, entry, sdk, theme, initialRoute } as const
   const home = { declaration, span, setupSpan, renderSpan, path, pathSpan }
@@ -275,7 +282,23 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   if (image) {
     check(sources.some(s => s.file === index) && path === "/" && !nav && !state && !listSite && !show &&
       !client.requests && !client.forms && !client.localization && client.pages.length === 1, root, "图片或图标只支持独立静态根页")
-    const { kind, body } = lowerImage(client, root, image)
+    const [child, extra] = children(root)
+    check(!extra, extra ?? root, "图片页只允许单个根组件")
+    const stack = child && ts.isJsxElement(child) && component(child)?.name === "Stack" ? child : undefined
+    const [picture, caption, more] = stack ? children(stack) : [child]
+    check(picture && ts.isJsxSelfClosingElement(picture), picture ?? stack ?? root,
+      stack ? "Stack 首项须为直接装饰图" : "只支持直接声明单个 Image 或 Icon")
+    const selected = lowerImage(client, picture, image)
+    let overlay
+    if (stack) {
+      const site = tag(stack, "Stack")
+      check(selected.kind === "image" && "decorative" in selected.body, picture, "Stack 首项须为固定宽高的装饰性 Image")
+      check(caption && ts.isJsxElement(caption), caption ?? stack, "Stack 第二项须为静态 Text")
+      check(!more, more ?? stack, "Stack 只支持一幅装饰图和一份静态正文")
+      overlay = { ...site, image: selected.body, text: layoutText(caption) }
+    }
+    check(client.components.length === (stack ? 4 : 2), root, "图片页不能包含其他组件")
+    const { kind, body } = overlay ? { kind: "stack", body: overlay } : selected
     // 同值的尺寸或同内容的成员仍有不同使用位置。绑定本次 TS 展示事实和实际选用文件。
     const binding = createHash("sha256").update(JSON.stringify([application.id, sdk.abi, sources, body])).digest("hex")
     // 仅 CLI 降级使用磁盘文件，不能拿编辑草稿或已经换掉的页面配现有目录。
@@ -345,19 +368,14 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   if (first && ts.isJsxElement(first) && component(first)?.name !== "Text") {
     check(!top[1], top[1] ?? first, "Page 只允许单个布局根")
     // 页身份和 Page 已各占一个节点，布局根深度从 2 起。
-    let nodes = 2, bytes = 0
+    let nodes = 2
     function layout(element: ts.JsxChild, depth: number, parent?: string): object {
       check(depth <= 16, element, "布局深度超过 16")
       check(++nodes <= 512, element, "布局节点总数超过 512")
       check(ts.isJsxElement(element), element, "需要直接静态布局子项")
       const name = component(element)?.name
-      if (name === "Text") {
-        const site = tag(element, name)
-        const text = literal(element)
-        bytes += Buffer.byteLength(text.value)
-        check(bytes <= 49_152, element, "布局正文合计超过 49152 个 UTF-8 字节")
-        return { kind: "text", ...site, ...text }
-      }
+      if (name === "Text") return { kind: "text", ...layoutText(element) }
+      check(name !== "Stack", element.openingElement, "静态 Stack 须为唯一根，依次放置装饰性 Image 和 Text")
       check(parent !== "Wrap", element.openingElement, "静态 Wrap 只支持直接 Text 子项")
       check(name === "Row" || name === "Column" || name === "Expanded" || name === "Wrap",
         element.openingElement, "只支持静态行列、Wrap 与正文")

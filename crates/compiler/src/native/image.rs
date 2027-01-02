@@ -44,6 +44,13 @@ pub fn prepare_image<'p>(
     let selected =
         select(plan, target).map_err(|_| Failure::configuration("图片与原生目标不符"))?;
     let (_, _, content) = selected.first;
+    if let Some(stack) = &content.stack {
+        return Err(Error {
+            span: &stack.tag_span,
+            reason: "原生目标尚不支持 Stack 图文叠放",
+        }
+        .into());
+    }
     let image = content
         .image
         .as_deref()

@@ -1,6 +1,16 @@
 //! 保留原始嵌套和展开位置，实际剩余量由运行时按父轴约束判断。
 use super::{Input, inside, literal};
-use nowui_ir::{SourceSpan, client::Layout};
+use nowui_ir::{
+    SourceSpan,
+    client::{Layout, Text},
+};
+
+pub(super) fn valid_text(t: &Text, total_bytes: usize) -> bool {
+    total_bytes <= 49_152
+        && t.tag_span.end < t.value_span.start
+        && t.value_span.end < t.span.end
+        && literal(&t.span, &t.value_span, &t.value)
+}
 
 struct Budget {
     nodes: usize,
@@ -50,10 +60,7 @@ impl Input {
         match node {
             Layout::Text(t) => {
                 budget.bytes += t.value.len();
-                budget.bytes <= 49_152
-                    && tag.end < t.value_span.start
-                    && t.value_span.end < span.end
-                    && literal(span, &t.value_span, &t.value)
+                valid_text(t, budget.bytes)
             }
             Layout::Row(c) | Layout::Column(c) | Layout::Wrap(c) | Layout::Expanded(c) => {
                 if matches!(node, Layout::Expanded(_))

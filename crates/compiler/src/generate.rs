@@ -204,6 +204,14 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                         reason: "独立图标尚未核实目标展示条件",
                     });
                 }
+                if let Some(stack) = &content.stack
+                    && error.reason == nowui_client::native::Reason::Capability
+                {
+                    return Failure::from(static_page::Error {
+                        span: &stack.tag_span,
+                        reason: "原生目标尚不支持 Stack 图文叠放",
+                    });
+                }
                 if let Some(image) = &content.image
                     && error.reason == nowui_client::native::Reason::Capability
                 {

@@ -295,6 +295,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
             || content.table.is_some()
             || content.tree.is_some()
             || content.show.is_some()
+            || content.stack.is_some()
             || content.image.is_some()
             || content.icon.is_some()
         {

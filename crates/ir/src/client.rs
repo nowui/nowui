@@ -222,6 +222,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub show_list: Option<Box<ShowList>>,
+    /// 按源码顺序叠放一幅装饰图和一份正文。目标另核原件许可及实际承载面。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub stack: Option<Box<StaticStack>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -419,6 +426,16 @@ pub struct Container {
     pub tag_span: SourceSpan,
     pub import_span: SourceSpan,
     pub children: Vec<Layout>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StaticStack {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub image: StaticImage,
+    pub text: Text,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
