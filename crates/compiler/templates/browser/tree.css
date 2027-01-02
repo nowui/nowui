@@ -1,9 +1,10 @@
 [role=tree],[role=group]{margin:0;padding:0;list-style:none}
 [role=tree][aria-disabled=true]{pointer-events:none}
 [role=group]{padding-inline-start:1.25em}
-[role=treeitem]>.leaf{display:block;padding:.3em .5em .3em 1.5em}
+[role=treeitem]>.leaf{display:block;padding-block:.3em;padding-inline:1.5em .5em}
 [role=treeitem]:focus{outline:none}
 [role=treeitem]:focus>.leaf{outline:2px solid currentColor;outline-offset:-2px}
 [role=treeitem][aria-expanded]>.leaf{cursor:pointer}
 [role=treeitem][aria-expanded]>.leaf::before{display:inline-block;content:"";margin-inline:-1em .45em;border:solid currentColor;border-width:0 .13em .13em 0;inline-size:.36em;block-size:.36em;vertical-align:.12em;transform:rotate(-45deg)}
+[role=treeitem][aria-expanded=false]:dir(rtl)>.leaf::before{transform:scaleX(-1) rotate(-45deg)}
 [role=treeitem][aria-expanded=true]>.leaf::before{transform:rotate(45deg)}
