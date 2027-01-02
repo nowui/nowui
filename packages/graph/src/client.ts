@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
-import type { ClientFacts, ConsumerCall, ConsumerFacts, Declaration, ListUpdateSite, SourceSpan } from "@nowui/compiler"
+import type { ClientFacts, CoreParseSite, ConsumerCall, ConsumerFacts, Declaration, ListUpdateSite, SourceSpan } from "@nowui/compiler"
 import { requestSites, type MatchOrigin, type RequestBinding } from "./requests.js"
 import { consumerCalls, withoutAssignments } from "./consumer.js"
 import { componentSite, type ComponentBinding } from "./components.js"
@@ -20,6 +20,7 @@ type Context = {
   sdk: Omit<ClientFacts["sdk"], "references" | "jsxFiles">
 }
 export type ClientBinding = Context & (
+  | { kind: "clientCoreParse"; digest: string; parse: CoreParseSite }
   | { kind: "clientCall"; call: ConsumerCall }
   | { kind: "clientAssignment"; span: SourceSpan; assignment: NonNullable<ConsumerCall["assignments"]>[number] }
   | { kind: "clientListUpdate"; update: ListUpdateSite }
@@ -55,8 +56,12 @@ export function singleCallInstalled(call: ConsumerCall, expected: NonNullable<Co
 // 只有编译器掌握实际解析及声明字节。这里按同一快照核对关联，不按包名猜测类型或运行状态。
 export function clientSites(client: ClientFacts, revision: string, checked: (file: string) => boolean,
   resolve: (span: SourceSpan) => Declaration | undefined, uses: (id: string) => readonly SourceSpan[],
-  uniqueReference: (span: SourceSpan, target?: string) => boolean, matches: MatchOrigin, consumer: ConsumerFacts | undefined,
+  reference: (span: SourceSpan) => Declaration | null | undefined, matches: MatchOrigin, consumer: ConsumerFacts | undefined,
   changed: ReadonlySet<string>) {
+  function uniqueReference(span: SourceSpan, target?: string) {
+    const ref = reference(span)
+    return !!ref && (target === undefined || ref.id === target)
+  }
   const { target, entry, application, sdk } = client
   check(client.revision === revision && (target === "web" || target === "app") &&
     entry.file === "src/main.tsx" && application.manifest === "package.json")
@@ -170,6 +175,8 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     rows.push(binding)
     sites.set(key, rows)
   }
+  if (client.core !== undefined) coreSites(client.core, selected,
+    span => !!resolve(span) || reference(span) !== undefined, sites, context, link)
   pageSites(client, selected, resolve, refersToPage, (key, binding) => link(key, Object.freeze({ ...context, ...binding })))
   const previous = new Map<string, number>()
   for (const raw of client.components) {
@@ -241,6 +248,55 @@ export function clientSites(client: ClientFacts, revision: string, checked: (fil
     }
   }
   return sites
+}
+
+// TS 已按符号核实 Core 根和实际类型。这里只连接本端选中的文件和原导入，不从拼写推断调用。
+function coreSites(core: NonNullable<ClientFacts["core"]>, selected: ReadonlySet<string>,
+  hasLocal: (span: SourceSpan) => boolean, sites: ReadonlyMap<string, readonly ClientBinding[]>,
+  context: Context, link: (key: string, binding: ClientBinding) => void) {
+  const { digest, parses } = core
+  check(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest) && Array.isArray(core.parses))
+  if (!parses.length) return
+  const roles = new Map<string, string>()
+  for (const raw of parses) {
+    const { name, span, receiverSpan, methodSpan } = raw
+    check(["DateOnly", "TimeOnly", "LocalDateTime", "Instant", "Decimal", "Int64"].includes(name) &&
+      selected.has(span.file) && span.file === receiverSpan.file && span.start === receiverSpan.start &&
+      ordered(receiverSpan, methodSpan) && methodSpan.end < span.end && raw.via.length)
+    // 本地对象或常量转交有独立的普通绑定。旧的 Core 路径不能覆盖本次引用。
+    if (hasLocal(receiverSpan) || hasLocal(methodSpan) || raw.via.some(hop =>
+      hasLocal(hop.span) || hop.originalSpan && hasLocal(hop.originalSpan))) continue
+    // 调用点独立，导入和转出可被多次共用。同一模块字符串也可提供不同类型。
+    const keys = new Set<string>()
+    function mark(at: SourceSpan, shared?: string) {
+      const key = spanKey(at)
+      check(!keys.has(key) && (!roles.has(key) || shared && roles.get(key) === shared))
+      keys.add(key)
+      roles.set(key, shared ?? "")
+      return copy(at)
+    }
+    const via = raw.via.map(({ span: local, originalSpan, moduleSpan, reexport }, i) => {
+      const next = raw.via[i + 1]
+      check(selected.has(local.file) && (i !== 0 || local.file === span.file && !reexport))
+      if (originalSpan !== undefined) check(ordered(originalSpan, local))
+      if (moduleSpan !== undefined) {
+        check(ordered(local, moduleSpan))
+        const ref = sites.get(spanKey(moduleSpan))?.[0]
+        if (next) check(ref?.kind === "clientImport" && ref.site.reexport === reexport &&
+          ref.site.target === next.span.file && next.reexport)
+        else check(!ref || ref.kind === "clientCoreParse")
+      } else {
+        check(reexport && next && !next.reexport && next.span.file === local.file)
+      }
+      return Object.freeze({ span: mark(local, "local:" + name), reexport: flag(reexport),
+        ...(originalSpan && { originalSpan: mark(originalSpan, "original:" + name) }),
+        ...(moduleSpan && { moduleSpan: mark(moduleSpan, "module:" + reexport) }) })
+    })
+    const parse = Object.freeze({ name, span: mark(span), receiverSpan: mark(receiverSpan),
+      methodSpan: mark(methodSpan), via: Object.freeze(via) })
+    const binding = Object.freeze({ ...context, kind: "clientCoreParse" as const, digest, parse })
+    for (const key of keys) link(key, binding)
+  }
 }
 
 // 回填沿本次编译记录的请求和状态关联。局部更正只撤下失配的回填，独立调用与列表仍可查。

@@ -216,11 +216,7 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
         return site?.kind === "declaration" ? site.declaration : undefined
       },
       id => byId.get(id)?.references ?? [],
-      (span, target) => {
-        const ref = reference(span)
-        return !!ref && (target === undefined || ref.id === target)
-      },
-      triggers.matches, consumer, withheld)
+      reference, triggers.matches, consumer, withheld)
     // 调用与触发点可能分属不同文件，联合查询依赖本次消费入口的完整覆盖。
     const coverage = consumer && digest(Array.from(files.values(), part => part.report))
     return { sites, coverage }
