@@ -70,6 +70,22 @@ pub enum Source<'a> {
     InputParameter(&'a StateInput),
     InputUpdate(&'a InputUpdate),
     InputArgument(&'a InputUpdate),
+    Form(&'a StateForm),
+    FieldName(&'a StateForm),
+    FieldInitial(&'a StateForm),
+    FormEvent(&'a StateForm),
+    FormParameter(&'a StateForm),
+    FormUpdate(&'a MemberUpdate),
+    FormReceiver(&'a MemberUpdate),
+    FormArgument(&'a MemberUpdate),
+    FormColumn(&'a FormColumn),
+    FormItem(&'a FormItem),
+    Field(&'a FormItem),
+    Label(&'a FormItem),
+    FormInput(&'a FormInput),
+    SubmitButton(&'a SubmitButton),
+    SubmitType(&'a SubmitButton),
+    SubmitText(&'a SubmitButton),
     NumberState(&'a NumberInput),
     NumberInitial(&'a NumberInput),
     NumberInput(&'a NumberField),
@@ -137,7 +153,15 @@ impl<'a> Source<'a> {
             | Self::NumberInitial(_)
             | Self::SwitchInitial(_)
             | Self::ChoiceInitial(_) => "initial",
-            Self::StateInput(_) => "input",
+            Self::StateInput(_) | Self::FormInput(_) => "input",
+            Self::Form(_) => "form",
+            Self::FieldName(_) => "fieldName",
+            Self::FieldInitial(_) => "fieldInitial",
+            Self::FormReceiver(_) => "receiver",
+            Self::FormItem(_) => "item",
+            Self::Field(_) => "field",
+            Self::Label(_) => "label",
+            Self::SubmitType(_) => "submitType",
             Self::NumberInput(_) => "numberInput",
             Self::SwitchInput(_) => "switchInput",
             Self::ChoiceInput(_) => "choiceInput",
@@ -145,10 +169,11 @@ impl<'a> Source<'a> {
             Self::SwitchDisabled(_) | Self::ChoiceDisabled(_) => "disabled",
             Self::Event(_)
             | Self::InputEvent(_)
+            | Self::FormEvent(_)
             | Self::NumberEvent(_)
             | Self::SwitchEvent(_)
             | Self::ChoiceEvent(_) => "event",
-            Self::Update(_) | Self::InputUpdate(_) => "update",
+            Self::Update(_) | Self::InputUpdate(_) | Self::FormUpdate(_) => "update",
             Self::Value(_) => "value",
             Self::Page(_) => "page",
             Self::Content(_) => "content",
@@ -170,25 +195,25 @@ impl<'a> Source<'a> {
             Self::List(_) => "list",
             Self::ListRow(_) => "listRow",
             Self::Row(_) => "row",
-            Self::Column(_) => "column",
+            Self::Column(_) | Self::FormColumn(_) => "column",
             Self::Wrap(_) => "wrap",
             Self::Expanded(_) => "expanded",
-            Self::Text(_) | Self::Caption(_) => "text",
-            Self::Button(_) | Self::StateButton(_) => "button",
+            Self::Text(_) | Self::Caption(_) | Self::SubmitText(_) => "text",
+            Self::Button(_) | Self::StateButton(_) | Self::SubmitButton(_) => "button",
             Self::Setting { property, .. } => match property.name.as_str() {
                 "disabled" => "disabled",
                 "loading" => "loading",
                 _ => unreachable!("已核按钮设置"),
             },
             Self::Navigation(_) => "navigation",
-            Self::Argument(_) | Self::InputArgument(_) => "argument",
+            Self::Argument(_) | Self::InputArgument(_) | Self::FormArgument(_) => "argument",
             Self::Read(_)
             | Self::StateRead(_)
             | Self::InputRead(_)
             | Self::NumberRead(_)
             | Self::SwitchRead(_)
             | Self::ChoiceRead(_) => "read",
-            Self::Parameter(_) | Self::InputParameter(_) => "parameter",
+            Self::Parameter(_) | Self::InputParameter(_) | Self::FormParameter(_) => "parameter",
         }
     }
 
@@ -204,6 +229,22 @@ impl<'a> Source<'a> {
             Self::InputParameter(s) => &s.parameter_span,
             Self::InputUpdate(s) => &s.setter_span,
             Self::InputArgument(s) => &s.argument_span,
+            Self::Form(f) => &f.tag_span,
+            Self::FieldName(f) => &f.name_span,
+            Self::FieldInitial(f) => &f.value_span,
+            Self::FormEvent(f) => &f.submit_span,
+            Self::FormParameter(f) => &f.parameter_span,
+            Self::FormUpdate(u) => &u.setter_span,
+            Self::FormReceiver(u) => &u.receiver_span,
+            Self::FormArgument(u) => &u.member_span,
+            Self::FormColumn(c) => &c.tag_span,
+            Self::FormItem(i) => &i.tag_span,
+            Self::Field(i) => &i.field_span,
+            Self::Label(i) => &i.label_span,
+            Self::FormInput(i) => &i.tag_span,
+            Self::SubmitButton(b) => &b.tag_span,
+            Self::SubmitType(b) => &b.type_span,
+            Self::SubmitText(b) => &b.value_span,
             Self::NumberState(s) => &s.span,
             Self::NumberInitial(s) => &s.initial_span,
             Self::NumberInput(s) => &s.tag_span,
@@ -341,7 +382,7 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
         if content.show_list.is_some()
-            || content.state.as_ref().is_some_and(|s| s.form.is_some())
+            || (target != Target::MacOs && content.state.as_ref().is_some_and(|s| s.form.is_some()))
             || (content.number_input.is_some() && target != Target::Android)
             || (content.index_list.is_some() && target != Target::Ios)
             || content.table.is_some()
@@ -569,7 +610,10 @@ fn lower_state<'a>(
             echo: assign(Source::StateRead(&state.text)),
         });
     }
-    let button = state.button.as_deref().expect("已核状态页只有输入框或按钮");
+    if let Some(form) = &state.form {
+        return codec::Body::TextForm(lower_form(reference, initial, form, &state.text, assign));
+    }
+    let button = state.button.as_deref().expect("已核状态页中剩余动作为按钮");
     let update = &button.update;
     codec::Body::State(codec::State {
         state: reference,
@@ -587,6 +631,56 @@ fn lower_state<'a>(
             value: update.value.clone(),
         },
     })
+}
+
+fn lower_form<'a>(
+    state: u32,
+    initial: codec::Text,
+    form: &'a StateForm,
+    echo: &'a StateText,
+    assign: &mut impl FnMut(Source<'a>) -> u32,
+) -> codec::TextForm {
+    let item = &form.item;
+    let text = |reference, value: &str| codec::Text {
+        reference,
+        value: value.to_owned(),
+    };
+    let form_site = assign(Source::Form(form));
+    let name = text(assign(Source::FieldName(form)), &form.name);
+    let value = text(assign(Source::FieldInitial(form)), &form.initial);
+    let event = assign(Source::FormEvent(form));
+    let parameter = assign(Source::FormParameter(form));
+    let update = assign(Source::FormUpdate(&form.update));
+    let receiver = assign(Source::FormReceiver(&form.update));
+    let argument = assign(Source::FormArgument(&form.update));
+    // 显式列先于字段项，提交按钮紧随编辑器。直属项没有这两处来源。
+    let submitter = form
+        .submitter
+        .as_deref()
+        .map(|s| (assign(Source::FormColumn(&s.column)), &s.button));
+    codec::TextForm {
+        state,
+        initial,
+        form: form_site,
+        name,
+        value,
+        event,
+        parameter,
+        update,
+        receiver,
+        argument,
+        item: assign(Source::FormItem(item)),
+        field: assign(Source::Field(item)),
+        label: text(assign(Source::Label(item)), &item.label),
+        input: assign(Source::FormInput(&item.input)),
+        submitter: submitter.map(|(column, button)| codec::FormSubmitter {
+            column,
+            button: assign(Source::SubmitButton(button)),
+            kind: assign(Source::SubmitType(button)),
+            text: text(assign(Source::SubmitText(button)), &button.value),
+        }),
+        echo: assign(Source::StateRead(echo)),
+    }
 }
 
 fn lower_button<'a>(
@@ -718,7 +812,7 @@ impl Bundle<'_> {
                 number_input: self.target == Target::Android,
                 switch_input: true,
                 choice_input: true,
-                text_form: false,
+                text_form: self.target == Target::MacOs,
                 index_list: true,
             },
             limits: codec::MAX,
