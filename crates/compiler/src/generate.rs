@@ -142,10 +142,11 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 .state
                 .as_ref()
                 .and_then(|state| state.route_action.as_ref())
+                && (t != Target::MacOs || !matches!(plan.plan(), Plan::WebDocument { .. }))
             {
                 return Err(Failure::from(static_page::Error {
                     span: &route.await_span,
-                    reason: "原生目标暂不支持导航结果的等待与交付",
+                    reason: "原生导航结果的等待与交付仅支持 macOS 的 Web 工程",
                 }));
             }
             if let Some(dialog) = &content.dialog
@@ -175,6 +176,42 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 check_core(&number.core_digest, "Core 清单与本次数值输入的构建不符")?;
             }
             let bundle = native::compile(&plan, t).map_err(|error| {
+                if let Plan::WebDocument {
+                    destination: Some(target),
+                    ..
+                } = plan.plan()
+                    && let Some(state) = &content.state
+                    && let Some(action) = &state.route_action
+                    && let (Some(parameter), Some(result), Some(finish)) = (
+                        &target.page.parameter,
+                        &target.page.result,
+                        &target.body.finish,
+                    )
+                {
+                    use nowui_client::native::Reason;
+                    let button = &action.button;
+                    let input = &button.navigation.parameter;
+                    let output = &finish.call.argument;
+                    // 两页固定指令分别计费。即便同名或同文也只标出实际越界的引用。
+                    let (value, span) = match (error.page, error.reference) {
+                        (0, Some(4)) => (&state.initial, &state.initial_span),
+                        (0, Some(6)) => (&button.value, &button.value_span),
+                        (0, Some(10)) => (&input.name, &input.span),
+                        (0, Some(11)) => (&input.value, &input.value_span),
+                        (0, Some(13)) => (&result.name, &action.field_span),
+                        (1, Some(18)) => (&parameter.name, &parameter.span),
+                        (1, Some(19)) => (&result.name, &result.name_span),
+                        (1, Some(24)) => (&output.name, &output.span),
+                        (1, Some(25)) => (&output.value, &output.value_span),
+                        _ => return block_error(error),
+                    };
+                    let reason = match error.reason {
+                        Reason::Budget => "导航页文字按使用次数合计不能超过 49152 个 UTF-8 字节",
+                        Reason::Encoding if value.contains('\0') => "原生导航页文字不能含空字符",
+                        _ => return block_error(error),
+                    };
+                    return Failure::from(static_page::Error { span, reason });
+                }
                 if let Some(dialog) = &content.dialog {
                     use nowui_client::native::Reason;
                     let panel = &dialog.panel;
