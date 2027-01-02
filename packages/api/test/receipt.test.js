@@ -151,6 +151,33 @@ test("同动作并发登记只提交一次，保留原序，重启仅凭最小�
   assert.equal(events.at(-1), "lookup")
 })
 
+test("无任职须显式登记 null，恢复只接受原任职，重聘不沿用旧登记", async () => {
+  const assignments = [null, "first", "rehired"]
+  for (const original of assignments) {
+    const { writer, reader, send, events } = fixture()
+    writer.history = () => ({ ...history, appointment: original })
+    await send(input)
+    assert.equal((await reader.restore()).appointment, original)
+    for (const appointment of assignments) {
+      reader.history = () => ({ ...history, appointment })
+      assert.equal(await receiptCheck(installed, reader)(), appointment === original ? "committed" : "denied")
+    }
+    assert.deepEqual(events, ["digest", "register", "submit", "lookup"])
+  }
+})
+
+test("任职缺项或无效不能视为无任职，其他身份项仍必填", async () => {
+  const { writer, reader, send, events } = fixture()
+  const { appointment, ...rest } = history
+  for (const invalid of [rest, { ...rest, appointment: undefined }, { ...rest, appointment: "" },
+    { ...rest, appointment: null, subject: null }]) {
+    writer.history = reader.history = () => invalid
+    await assert.rejects(send(input), { code: "FORBIDDEN" })
+    assert.equal(await receiptCheck(installed, reader)(), "denied")
+  }
+  assert.deepEqual(events, [])
+})
+
 test("失联、查无、受理中和终态独立核对，回执错配不交付，不重发", async () => {
   const { writer, reader, send, events } = fixture()
   let original
