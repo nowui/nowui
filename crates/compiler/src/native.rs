@@ -464,7 +464,12 @@ pub fn compile(plan: &CheckedPlan, target: Target) -> Result<Bundle<'_>, Failure
         };
         let id = assign(Source::Page(site));
         let root = assign(Source::Content(content));
-        if (content.picker_input.is_some() && target != Target::MacOs)
+        if content
+            .state
+            .as_ref()
+            .is_some_and(|s| s.route_action.is_some())
+            || content.finish.is_some()
+            || (content.picker_input.is_some() && target != Target::MacOs)
             || (content.dialog.is_some() && target != Target::MacOs)
             || content.show_list.is_some()
             || (target != Target::MacOs && content.state.as_ref().is_some_and(|s| s.form.is_some()))

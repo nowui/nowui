@@ -147,14 +147,8 @@ export async function lowerNumberInput(project: Project, root: ts.JsxElement, pr
   } }
 }
 
-export async function lowerState(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
-  state: StateSite, sdk: string, form?: FormSite) {
-  const { value, setter, initial, id, call } = stateBinding(root, prefix, state)
-  const [first, second, extra] = children(root)
-  check(!extra, extra ?? root, "不能跳过其他子项")
-  const input = first && ts.isJsxSelfClosingElement(first) ? first : undefined
-  const text = input || form ? second : first
-  check(text && ts.isJsxElement(text), text ?? root, "状态页须用 Text 直接回显状态")
+export async function stateText(project: Project, sdk: string, text: ts.JsxElement, state: StateSite,
+  { initial, id }: ReturnType<typeof stateBinding>) {
   const [expr, tail] = text.children
   check(!tail && expr && ts.isJsxExpression(expr) && !expr.dotDotDotToken && expr.expression &&
     ts.isIdentifier(expr.expression), tail ?? expr ?? text, "正文只支持直接读取状态标识符")
@@ -163,20 +157,33 @@ export async function lowerState(project: Project, root: ts.JsxElement, prefix: 
     initial: initial.text, initialSpan: state.initialSpan, bindingSpan: state.bindings[0]!, setterSpan: state.bindings[1]!,
   }
   const expressionSpan = location(expr.expression)
+  return { init, read: expr.expression, expressionSpan }
+}
+
+export async function lowerState(project: Project, root: ts.JsxElement, prefix: readonly ts.Statement[],
+  state: StateSite, sdk: string, form?: FormSite) {
+  const binding = stateBinding(root, prefix, state)
+  const { value, setter, initial, call } = binding
+  const [first, second, extra] = children(root)
+  check(!extra, extra ?? root, "不能跳过其他子项")
+  const input = first && ts.isJsxSelfClosingElement(first) ? first : undefined
+  const text = input || form ? second : first
+  check(text && ts.isJsxElement(text), text ?? root, "状态页须用 Text 直接回显状态")
+  const { init, read: displayRead, expressionSpan } = await stateText(project, sdk, text, state, binding)
   if (form) {
     check(first && ts.isJsxElement(first), first ?? root, "请在正文前直接声明表单")
     check(!call.questionDotToken && !call.typeArguments?.length, call, "请直接初始化文本状态")
-    return { init, text, expressionSpan, ...await lowerForm(project, first, form, value, setter, expr.expression) }
+    return { init, text, expressionSpan, ...await lowerForm(project, first, form, value, setter, displayRead) }
   }
   if (input) {
     check(initial.text === "" && initial.end - initial.getStart() === 2, initial, "独立 Input 只支持空字符串初值")
     check(!call.questionDotToken && !call.typeArguments?.length, call, "请直接初始化文本状态")
     const action = inputAction(input)
     const [bound, display, write, invoked, read, parameter, argument] = await project.checker.getSymbolAtLocation([
-      value, expr.expression, setter, action.invoked, action.read, action.parameter, action.argument,
+      value, displayRead, setter, action.invoked, action.read, action.parameter, action.argument,
     ])
     check(bound && read === bound, action.read, "输入值未绑定本次状态")
-    check(display === bound, expr.expression, "正文读取未绑定本次状态")
+    check(display === bound, displayRead, "正文读取未绑定本次状态")
     check(write && invoked === write, action.invoked, "更新函数未绑定本次状态")
     check(parameter && parameter === argument, action.argument, "实参须为本次变更参数")
     return { init, text, expressionSpan, input, fields: action.fields }
@@ -189,9 +196,9 @@ export async function lowerState(project: Project, root: ts.JsxElement, prefix: 
   check(argument && ts.isStringLiteral(argument) && argument.text.isWellFormed(), argument ?? update,
     "状态更新仅支持字符串字面量")
   const [bound, read, write, invoked] = await project.checker.getSymbolAtLocation([
-    value, expr.expression, setter, update.expression,
+    value, displayRead, setter, update.expression,
   ])
-  check(bound && read === bound, expr.expression, "正文读取未绑定本次状态")
+  check(bound && read === bound, displayRead, "正文读取未绑定本次状态")
   check(write && invoked === write, update.expression, "更新函数未绑定本次状态")
   return { init, text, expressionSpan, button: second, fields: {
     clickSpan: location(click), handlerSpan: location(handler),

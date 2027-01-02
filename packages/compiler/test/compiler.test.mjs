@@ -19,6 +19,8 @@ import { listUpdates } from "../dist/list-updates.js"
 import { lowerChoice } from "../dist/lower-choice.js"
 import { lowerIndexList } from "../dist/lower-index-list.js"
 import { lowerTable } from "../dist/lower-table.js"
+import { lowerReference } from "../dist/lower-navigation.js"
+import { lowerFinish, lowerWait } from "../dist/lower-result.js"
 import { lowerSwitch } from "../dist/lower-state.js"
 import { lowerTree } from "../dist/lower-tree.js"
 import { checkTables } from "../dist/tables.js"
@@ -1181,6 +1183,66 @@ test("结果导航按页面确认交付字段，没有 API 调用也要检查外
   const { navigationError } = await inspect(drop)
   assert.equal(navigationError.span.start, source.lastIndexOf("choose()"))
   assert.deepEqual(navigationError.related.at(-1).span, navigations[0].awaitSpan)
+})
+
+test("两页计划只接受本次等待结果的声明，入参同名也不能替代", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "home.tsx")
+  const detail = projectPaths(tsconfig, "detail.tsx").entry
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const source = String.raw`
+    import { page, Page, Button, Text, useState, navigate as open } from "./source.js"
+    import { Target } from "./detail.js"
+    const Home = page({ route: { path: "/" }, setup() {
+      async function choose() {
+        const next = await open(Target.route, { id: "X" })
+        if (next.outcome === "confirmed") { set(next.value.i\u0064) }
+      }
+      const [value, set] = useState("X")
+      return { render: () => <Page><Button onClick={choose}>X</Button><Text>{value}</Text></Page> }
+    } })
+  `
+  const target = String.raw`
+    import { page, Page, Button, finishRoute as finish } from "./source.js"
+    export const Target = page({
+      route: { path: "/pick", params: { id: "string" }, result: { \u0069d: "string" } },
+      setup({ id }: { id: string }) {
+        function done() { finish({ id: "" }) }
+        return { render: () => <Page><Button onClick={done}>{id}</Button></Page> }
+      }
+    })
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  const layer = createFileSystemLayer([[entry, source], [detail, target], [sdk, `
+    export declare function page<T>(options: T): T
+    export declare function useState(v: string): readonly [string, (v: string) => void]
+    export declare function navigate<R>(route: { result: R }, args: object):
+      Promise<{ outcome: "confirmed", value: { [K in keyof R]: string } } | { outcome: "cancelled" }>
+    export declare function finishRoute(value: Record<string, string>): void
+    export declare function Button(p: unknown): unknown
+    export declare function Page(p: unknown): unknown
+    export declare function Text(p: unknown): unknown
+  `]])
+  const { snapshot, id } = await createProject(api, config, entry, layer)
+  await using current = snapshot
+  const project = current.getProject(id)
+  const files = await Promise.all([entry, detail].map(file => project.program.getSourceFile(file)))
+  paths.set(files[0], "home.tsx")
+  paths.set(files[1], "detail.tsx")
+  const { owners, stateCalls, navigations, finishes, renders, pages } = await checkClientCalls(project, sdk, files)
+  const [home, destination] = owners.keys()
+  const [state] = checkStates(stateCalls, owners, new Map())
+  const { params, result } = owners.get(destination).route
+  const wait = field => lowerWait(project, "./source.js", renders[0].initializer.body,
+    home.body.statements.slice(0, -1), state, navigations[0], params[0].name, field)
+  const { action } = await wait(result[0])
+  assert.equal(source.slice(action.update.span.start, action.update.span.end), String.raw`set(next.value.i\u0064)`)
+  const parameter = Array.from(pages.values())[1].params.properties[0].name
+  await assert.rejects(wait({ ...result[0], nameSpan: location(parameter) }), error =>
+    error.diagnostic.span.start === action.fieldSpan.start)
+  const { text } = await lowerReference(project, renders[1].initializer.body, destination.parameters[0], params[0])
+  const done = await lowerFinish(project, "./source.js", text,
+    destination.body.statements.slice(0, -1), finishes[0], result[0])
+  assert.equal(done.call.argument.value, "")
 })
 
 test("同一函数逐项调用不同的实参，区分注册、改绑和实际调用", async () => {

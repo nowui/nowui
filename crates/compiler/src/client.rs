@@ -55,7 +55,15 @@ struct Page {
     path_span: SourceSpan,
     root: Content,
     parameter: Option<Parameter>,
+    #[serde(default, deserialize_with = "route_result")]
+    result: Option<Box<RouteResult>>,
     destination: Option<Box<Page>>,
+}
+
+fn route_result<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Box<RouteResult>>, D::Error> {
+    Box::<RouteResult>::deserialize(d).map(Some)
 }
 
 fn inside(outer: &SourceSpan, inner: &SourceSpan) -> bool {
@@ -100,6 +108,7 @@ fn single_content(root: &Content) -> bool {
         root.icon.is_some(),
         root.button.is_some(),
         root.reference.is_some(),
+        root.finish.is_some(),
     ];
     variants.into_iter().filter(|selected| *selected).count() == 1
 }
@@ -199,6 +208,8 @@ impl Input {
         let root = &p.root;
         if !self.valid_page(p)
             || p.parameter.is_some()
+            || p.result.is_some()
+            || root.finish.is_some()
             || root.reference.is_some()
             || !single_content(root)
         {
@@ -245,7 +256,7 @@ impl Input {
             return self.valid_list(list);
         }
         if let Some(state) = &root.state {
-            return self.valid_state(state);
+            return state.route_action.is_none() && self.valid_state(state);
         }
         if let Some(dialog) = &root.dialog {
             return self.valid_dialog(dialog);
@@ -303,6 +314,7 @@ impl Page {
             path_span,
             root,
             parameter,
+            result,
             ..
         } = self;
         let site = PageSite {
@@ -312,6 +324,7 @@ impl Page {
             render_span,
             path_span,
             parameter,
+            result,
         };
         (path, site, root)
     }

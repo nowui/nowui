@@ -138,6 +138,16 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 Plan::WebDocument { document, .. } => &document.body,
                 Plan::AppNavigation { root, .. } => &root.content,
             };
+            if let Some(route) = content
+                .state
+                .as_ref()
+                .and_then(|state| state.route_action.as_ref())
+            {
+                return Err(Failure::from(static_page::Error {
+                    span: &route.await_span,
+                    reason: "原生目标暂不支持导航结果的等待与交付",
+                }));
+            }
             if let Some(dialog) = &content.dialog
                 && (t != Target::MacOs || !matches!(plan.plan(), Plan::WebDocument { .. }))
             {

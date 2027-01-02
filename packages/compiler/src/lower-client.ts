@@ -9,6 +9,7 @@ import { lowerList } from "./lower-list.js"
 import { lowerIndexList } from "./lower-index-list.js"
 import { lowerTable } from "./lower-table.js"
 import { lowerTree } from "./lower-tree.js"
+import { lowerFinish, lowerWait } from "./lower-result.js"
 import { lowerDialog } from "./lower-dialog.js"
 import { lowerPicker } from "./lower-picker.js"
 import { lowerChoice } from "./lower-choice.js"
@@ -135,9 +136,6 @@ export async function extractShow(api: API, project: Project, root: string, entr
 async function lowerPage(project: Project, client: ClientSource, files: Awaited<ReturnType<typeof projectFiles>>,
   show?: ReturnType<typeof showSource>, image?: ImageInput) {
   const { target, application, entry, sdk, theme } = client
-  const resultAt = client.navigations?.find(n => n.awaitSpan)?.awaitSpan ?? client.finishes?.[0]?.span ??
-    client.pages.find(p => p.route?.result)?.route?.result?.[0]?.span
-  if (resultAt) throw new ApiError(resultAt, "当前目标暂不支持导航结果的等待与交付")
   const [control, otherControl] = client.components.filter(site => site.origin.kind === "sdk" &&
     (controlEntry(site.name) || isChoiceGroup(site.name) || site.name === "Switch" && !client.forms))
   const choice = control && isChoiceGroup(control.name) ? control.name : undefined
@@ -164,6 +162,9 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   let foundEntry = false
   const [nav, extraNav] = client.navigations ?? []
   if (extraNav) throw new ApiError(extraNav.span, "仅支持一个导航动作")
+  const resultAt = client.finishes?.[0]?.span ??
+    client.pages.find(p => p.route?.result)?.route?.result?.[0]?.span
+  if (resultAt && !nav?.awaitSpan) throw new ApiError(resultAt, "需要由初始页直接等待目标页交付结果")
   const [state, secondState, moreState] = client.states ?? []
   const [dialog, extraDialog] = client.components.filter(c => c.name === "Dialog" && c.origin.kind === "sdk")
   if (extraDialog) throw new ApiError(extraDialog.tagSpan, "只支持一个静态受控弹窗")
@@ -175,7 +176,9 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
   if (control && !state) throw new ApiError(control.tagSpan, kind + "须直接绑定本页的" + stateKind + "状态")
   if (secondState && !dialog) throw new ApiError(secondState.span, control ? "仅支持一个" + stateKind + "状态" :
     show?.list ? "仅支持一个列表状态" : "仅支持一个字符串状态")
-  if (state && (nav || !same(state.owner, declaration))) throw new ApiError(state.span, "只支持初始单页 setup 的状态")
+  if (state && (!same(state.owner, declaration) || nav && !nav.awaitSpan)) {
+    throw new ApiError(state.span, "只支持初始单页 setup 的状态")
+  }
   const dest = nav && client.pages.find(p => same(p.declaration, nav.target))
   if (nav && (!nav.source || !same(nav.source, declaration) || !dest?.route || dest === page ||
     dest.route.params.length !== 1)) throw new ApiError(nav.span, "需要独立目标页和单个字符串参数")
@@ -372,6 +375,40 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     const body = { ...read, text: { ...tag(text, "Text"), expressionSpan } }
     return { ...result, page: { ...home, root: { ...container, texts: [], show: body } } }
   }
+  if (nav) {
+    if (!dest?.route || !targetCall) throw new ApiError(nav.span, "未能定位导航目标")
+    const param = dest.route.params[0]!
+    const statements: ts.Statement[] = []
+    const detail = renderPage(targetCall, true, nav.awaitSpan ? statements : undefined)
+    check(detail.binding, targetCall, "目标页须接收路由参数")
+    const { text, bindingSite, ...access } = await lowerReference(project, detail.root, detail.binding, param)
+    const destination = {
+      declaration: dest.declaration, span: dest.span, setupSpan: dest.setupSpan, renderSpan: detail.renderSpan,
+      path: detail.path, pathSpan: dest.route.pathSpan, parameter: { ...param, ...bindingSite },
+    }
+    const targetRoot = { ...tag(detail.root, "Page"), texts: [] }
+    if (nav.awaitSpan) {
+      const [field, other] = dest.route.result ?? []
+      const [finish, more] = client.finishes ?? []
+      if (!state || !field || other || !finish || more || !same(finish.source, dest.declaration) ||
+        client.pages.length !== 2 || client.forms || client.requests) {
+        throw new ApiError(other?.span ?? more?.span ?? nav.awaitSpan, "仅支持一次结果导航和目标页的单字段交付")
+      }
+      const wait = await lowerWait(project, sdk.name, root, prefix, state, nav, param.name, field)
+      const output = await lowerFinish(project, sdk.name, text, statements, finish, field)
+      const button = { ...tag(wait.button, "Button"), ...literal(wait.button), ...wait.click }
+      const body = { ...wait.init, text: { ...tag(wait.text, "Text"), expressionSpan: wait.expressionSpan },
+        routeAction: { ...wait.action, button } }
+      const delivery = { ...tag(text, "Button"), ...output, label: access }
+      return { ...result, page: { ...home, root: { ...container, texts: [], state: body },
+        destination: { ...destination, result: field, root: { ...targetRoot, finish: delivery } } } }
+    }
+    const { button, ...click } = await lowerClick(project, root, client, nav, param.name, prefix)
+    const action = { ...tag(button, "Button"), ...literal(button), ...click }
+    const reference = { ...tag(text, "Text"), ...access }
+    return { ...result, page: { ...home, root: { ...container, texts: [], button: action },
+      destination: { ...destination, root: { ...targetRoot, reference } } } }
+  }
   if (state) {
     const [form, extra] = client.forms ?? []
     if (extra) throw new ApiError(extra.span, "只支持一个表单实例")
@@ -391,22 +428,6 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
       : { button: { ...tag(action.button, "Button"), ...literal(action.button), ...action.fields } }
     const body = { ...action.init, text, ...control }
     return { ...result, page: { ...home, root: { ...container, texts: [], state: body } } }
-  }
-  if (nav) {
-    if (!dest?.route || !targetCall) throw new ApiError(nav.span, "未能定位导航目标")
-    const param = dest.route.params[0]!
-    const { button, ...click } = await lowerClick(project, root, client, nav, param.name, prefix)
-    const action = { ...tag(button, "Button"), ...literal(button), ...click }
-    const detail = renderPage(targetCall, true)
-    check(detail.binding, targetCall, "目标页须接收路由参数")
-    const { text, bindingSite, ...access } = await lowerReference(project, detail.root, detail.binding, param)
-    const destination = {
-      declaration: dest.declaration, span: dest.span, setupSpan: dest.setupSpan, renderSpan: detail.renderSpan,
-      path: detail.path, pathSpan: dest.route.pathSpan,
-      parameter: { ...param, ...bindingSite },
-      root: { ...tag(detail.root, "Page"), texts: [], reference: { ...tag(text, "Text"), ...access } },
-    }
-    return { ...result, page: { ...home, root: { ...container, texts: [], button: action }, destination } }
   }
   const top = children(root)
   const first = top[0]
