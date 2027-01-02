@@ -181,6 +181,58 @@ test("本地退出、共享撤销或换代，同步停止未领首显并清空�
   }
 })
 
+test("沿原宿主方法读取，切换只停本窗，任职结束再停同任职的展示和待领首显", async () => {
+  const session = Object.freeze({ signal: new AbortController().signal })
+  const reads = sessionReads(new AbortController().signal, session, () => session)
+  const s = sample()
+  function bind(appointment) {
+    const end = new AbortController()
+    const origin = Object.freeze({
+      session, application: "app", domain: "domain", account: "account", appointment, signal: end.signal
+    })
+    const role = reads.appointment(origin, () => origin)
+    const host = Object.create({
+      query: s.query, report: assert.fail,
+      approved() { return this === host },
+      capture(_, window, page) {
+        return Object.freeze({
+          origin, window, page, query: this.query, signal: page.record,
+          current: () => true, request: async () => "visible"
+        })
+      },
+      confirm: (_, token) => token, cover: (_, token) => token,
+      adopt: (_, token) => token, mask: (_, token) => token
+    })
+    function mount() {
+      const stop = new AbortController(), node = {}
+      const display = role.display(stop.signal)
+      const view = display.showHost("build", s.query, host)("build", node, (text, confirm) => {
+        node.text = text
+        confirm?.()
+        return true
+      })
+      assert(view.show())
+      return { node, stop, display }
+    }
+    return { origin, end, mount }
+  }
+  const a = bind("a"), b = bind("b")
+  const one = a.mount(), two = a.mount(), peer = b.mount()
+  const task = Object.freeze({ ...s.task, scope: Object.freeze({ ...s.scope, origin: a.origin }) })
+  assert(two.display.initialRead(() => task).keep(task))
+  const texts = () => [one, two, peer].map(view => view.node.text)
+  await turn()
+  assert.deepEqual(texts(), ["visible", "visible", "visible"])
+  one.stop.abort()
+  assert.deepEqual(texts(), ["", "visible", "visible"])
+  assert(!task.stop.signal.aborted)
+  a.end.abort()
+  assert.deepEqual(texts(), ["", "", "visible"])
+  assert(task.stop.signal.aborted)
+  s.resolve("late")
+  b.end.abort()
+})
+
 test("首次登记时已退出，原错误也有接收方，换代不能再领", async () => {
   const s = sample(), local = new AbortController()
   const original = Object.freeze({ signal: new AbortController().signal })
