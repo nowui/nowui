@@ -1,7 +1,8 @@
 //! 静态布局。先从叶子向上收集固有尺寸，再从内容区向下分配外框。
 //! 每个逻辑节点都有一份位置，重复正文和弹性包装也不折叠。
 use super::{Axis, Basis, Leaf, MeasureError, Track, allocate};
-use crate::native::{Container, Label, Layout, MAX};
+use crate::native::{Container, Label, Layout, MAX, View};
+use crate::text::{Current, Paragraph, Ticket, Window};
 
 #[derive(Clone, Copy)]
 pub struct ContentArea {
@@ -37,6 +38,23 @@ pub enum PlacementError {
 
 type Result<T> = std::result::Result<T, PlacementError>;
 const FREE: Axis = Axis { min: 0., max: None };
+
+impl ContentArea {
+    fn check(self) -> Result<()> {
+        if self.environment == 0 || !self.size.into_iter().all(|v| v.is_finite() && v >= 0.) {
+            return Err(PlacementError::Invalid(0));
+        }
+        Ok(())
+    }
+
+    fn mirror_rtl(self, frames: &mut [Frame]) {
+        if self.rtl {
+            for f in frames {
+                f.origin[0] = self.size[0] - (f.origin[0] + f.size[0]);
+            }
+        }
+    }
+}
 
 enum Kind {
     Text(Axis),
@@ -300,9 +318,7 @@ pub fn place(
     area: ContentArea,
     lookup: impl Fn(&Label<'_>) -> Option<Leaf>,
 ) -> Result<Vec<Frame>> {
-    if area.environment == 0 || !area.size.into_iter().all(|v| v.is_finite() && v >= 0.) {
-        return Err(PlacementError::Invalid(0));
-    }
+    area.check()?;
     let mut frames = match tree {
         Layout::Wrap(root) => wrap(root, area, &lookup)?,
         Layout::Column(_) | Layout::Row(_) => {
@@ -323,11 +339,84 @@ pub fn place(
         }
         _ => return Err(PlacementError::Invalid(0)),
     };
-    if area.rtl {
-        for f in &mut frames {
-            f.origin[0] = area.size[0] - (f.origin[0] + f.size[0]);
+    area.mirror_rtl(&mut frames);
+    Ok(frames)
+}
+
+/// 传入本次打开的页，依次返回根、固定装饰图和完整正文框。
+/// 用正文引用作 Origin.node，按父可用宽度登记 max_width，以实际排字宽度测出完整高度。
+/// current 核同一窗口、页面、挂载、修订和展示资格。宿主绘制前复核原段落、
+/// 字形范围和原图资格，在正文框铺同主题不透明底面，只向读屏提供这份正文。
+pub fn place_stack<P: Paragraph>(
+    view: &View<'_>,
+    area: ContentArea,
+    window: &Window<P>,
+    ticket: &Ticket,
+    current: &Current<'_>,
+) -> Result<[Frame; 3]> {
+    use PlacementError::*;
+    area.check()?;
+    let View::Stack {
+        reference,
+        image,
+        text,
+    } = view
+    else {
+        return Err(Invalid(0));
+    };
+    let fixed = [image.width.value as f64, image.height.value as f64];
+    for (axis, required) in fixed.into_iter().enumerate() {
+        let available = area.size[axis];
+        if required > available {
+            return Err(Insufficient {
+                reference: image.reference,
+                axis,
+                available,
+                required,
+            });
         }
     }
+    let site = text.reference;
+    let (origin, input, measured) = window.measurement(ticket, current).ok_or(Stale(site))?;
+    if origin.node != u64::from(site)
+        || input.raw.as_ref() != text.value
+        || input.environment != area.environment
+        || input.rtl != area.rtl
+        || input.link.is_some()
+        || !input.inline.is_empty()
+    {
+        return Err(Stale(site));
+    }
+    // 父宽放大也可能改变换行。不能把原来的多行高度带到新宽度。
+    if input.max_width != area.size[0] {
+        return Err(Remeasure {
+            reference: site,
+            width: area.size[0],
+        });
+    }
+    let size = measured.leaf().intrinsic;
+    if measured.metrics().truncated || size.contains(&0.) {
+        return Err(Invalid(site));
+    }
+    if size[1] > area.size[1] {
+        return Err(Insufficient {
+            reference: site,
+            axis: 1,
+            available: area.size[1],
+            required: size[1],
+        });
+    }
+    let frame = |reference, size| Frame {
+        reference,
+        origin: [0., 0.],
+        size,
+    };
+    let mut frames = [
+        frame(*reference, [fixed[0].max(size[0]), fixed[1].max(size[1])]),
+        frame(image.reference, fixed),
+        frame(site, size),
+    ];
+    area.mirror_rtl(&mut frames);
     Ok(frames)
 }
 

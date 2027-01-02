@@ -6,7 +6,7 @@ mod place;
 pub use measure::{
     Axis, Baseline, Basis, Leaf, Line, MeasureError, Problem, Track, align, allocate,
 };
-pub use place::{ContentArea, Frame, PlacementError, place};
+pub use place::{ContentArea, Frame, PlacementError, place, place_stack};
 
 /// 阅读顺序固定。视觉方向只在放置时处理。
 pub fn field_slots() -> impl Iterator<Item = &'static str> {

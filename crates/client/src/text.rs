@@ -295,9 +295,17 @@ impl<P: Paragraph> Window<P> {
     }
 
     pub fn get(&self, ticket: &Ticket, current: &Current<'_>) -> Option<&Measured<P>> {
-        self.slots[self.index(ticket, current).ok()?]
-            .result
-            .as_ref()
+        self.measurement(ticket, current)
+            .map(|(_, _, measured)| measured)
+    }
+
+    pub(crate) fn measurement(
+        &self,
+        ticket: &Ticket,
+        current: &Current<'_>,
+    ) -> Option<(Origin, &Input, &Measured<P>)> {
+        let slot = &self.slots[self.index(ticket, current).ok()?];
+        Some((slot.origin, &slot.input, slot.result.as_ref()?))
     }
 
     pub fn hit(&self, ticket: &Ticket, point: [f64; 2], current: &Current<'_>) -> bool {
