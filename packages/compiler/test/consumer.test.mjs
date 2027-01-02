@@ -149,10 +149,15 @@ test("分页按实装查询检查最终页长，换入旧入口时撤下上限�
     export declare function request(op: typeof read, input: { pageSize?: number }): void
   `)
   const query = { operationId, input: { kind: "page", minPageSize: 1, defaultPageSize: 1, maxPageSize: 4 }, output }
+  await writeFile(join(api, "client.js"), "export function queries() {}\nexport function createClient() {}")
   const script = `${imports}
+    import { queries as pages, createClient as make } from "./client.js"
+    import { bind } from "@nowui/api-host"
     const context = Object.freeze(${JSON.stringify(context)})
-    const lookup = queries(context, bind(context))
-    const handle = client.operation(lookup(${JSON.stringify(query)}))
+    const lookup = pages(context, bind(context))
+    const instance = make()
+    export const request = instance.request
+    const handle = instance.operation(lookup(${JSON.stringify(query)}))
     export { handle as read }`
   await writeFile(index, script)
   await using compiler = new Compiler({ tsconfig, entry })
@@ -174,6 +179,10 @@ test("分页按实装查询检查最终页长，换入旧入口时撤下上限�
     ["build", script.replace(context.buildId, "c".repeat(64))],
     ["operation", script.replace(operationId, context.providerApplicationId)],
     ["limit", script.replace('"maxPageSize":4', '"maxPageSize":9')],
+    ["missing", script.replace("queries as pages, ", "")],
+    ["factory", script.replace("queries as pages", "createClient as pages")],
+    ["client", script.replace("createClient as make", "queries as make")],
+    ["receiver", script.replace("const handle = instance.", "const other = make()\nconst handle = other.")],
   ]) {
     await writeFile(index, changed)
     assert.deepEqual(await analyze(revision, "params"), { status: "incomplete", at: ["load"] })

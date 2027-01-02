@@ -71,18 +71,38 @@ type Projection = NonNullable<ConsumerInstallation["projection"]>
 // 新旧包可以有完全相同的声明。沿实际导出回到生成器写入的查询与上下文常量，
 // 不从导出名、局部变量名或数组序号推断限额。
 function pageLimits(source: ts.SourceFile, { map, operations }: Projection, pages: Map<string, number | undefined>) {
-  const locals = new Map<string, ts.CallExpression>()
+  const imports = new Map<string, string>()
+  const locals = new Map<string, ts.Expression>()
   const exports = new Map<string, string>()
   for (const s of source.statements) {
+    if (ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "./client.js") {
+      const names = s.importClause?.namedBindings
+      if (names && ts.isNamedImports(names)) for (const e of names.elements) {
+        if (!ts.isTypeOnlyImportDeclaration(e)) imports.set(e.name.text, (e.propertyName ?? e.name).text)
+      }
+    }
     if (ts.isVariableStatement(s) && s.declarationList.flags & ts.NodeFlags.Const) {
+      const exported = s.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)
       for (const d of s.declarationList.declarations) {
-        if (ts.isIdentifier(d.name) && d.initializer && ts.isCallExpression(d.initializer))
-          locals.set(d.name.text, d.initializer)
+        if (!ts.isIdentifier(d.name) || !d.initializer) continue
+        locals.set(d.name.text, d.initializer)
+        if (exported) exports.set(d.name.text, d.name.text)
       }
     }
     if (ts.isExportDeclaration(s) && !s.moduleSpecifier && s.exportClause && ts.isNamedExports(s.exportClause))
       for (const e of s.exportClause.elements) exports.set(e.name.text, (e.propertyName ?? e.name).text)
   }
+  function factoryCall(local: string, name: string) {
+    const call = locals.get(local)
+    return call && ts.isCallExpression(call) && ts.isIdentifier(call.expression) &&
+      imports.get(call.expression.text) === name ? call : undefined
+  }
+  // 每个 createClient 实例只识别自己登记的句柄。
+  const request = locals.get(exports.get("request") ?? "")
+  if (!request || !ts.isPropertyAccessExpression(request) || request.name.text !== "request" ||
+    !ts.isIdentifier(request.expression)) return false
+  const receiver = request.expression.text
+  if (!factoryCall(receiver, "createClient")) return false
   const { operations: mapped, ...context } = map
   const checked = new Set<ts.CallExpression>()
   for (const [i, m] of mapped.entries()) {
@@ -96,16 +116,17 @@ function pageLimits(source: ts.SourceFile, { map, operations }: Projection, page
       !Number.isInteger(size.default) || !Number.isInteger(size.max) || size.default < 1 || size.default > size.max ||
       size.max > 100 || output.maxItems !== size.max) return false
     const call = locals.get(exports.get(m.name) ?? "")
-    const query = call?.arguments[0]
-    if (!call || call.arguments.length !== 1 || !ts.isPropertyAccessExpression(call.expression) ||
-      call.expression.name.text !== "operation" || !query || !ts.isCallExpression(query) ||
-      query.arguments.length !== 1 || !ts.isIdentifier(query.expression)) return false
-    const factory = locals.get(query.expression.text)
-    if (!factory || !ts.isIdentifier(factory.expression) || factory.expression.text !== "queries") return false
+    if (!call || !ts.isCallExpression(call) || call.arguments.length !== 1 || !ts.isPropertyAccessExpression(call.expression) ||
+      call.expression.name.text !== "operation" || !ts.isIdentifier(call.expression.expression) ||
+      call.expression.expression.text !== receiver) return false
+    const query = call.arguments[0]
+    if (!query || !ts.isCallExpression(query) || query.arguments.length !== 1 || !ts.isIdentifier(query.expression)) return false
+    const factory = factoryCall(query.expression.text, "queries")
+    if (!factory) return false
     if (!checked.has(factory)) {
       const arg = factory.arguments[0]
       const binding = arg && ts.isIdentifier(arg) ? locals.get(arg.text) : undefined
-      const value = binding?.arguments[0]
+      const value = binding && ts.isCallExpression(binding) && binding.arguments[0]
       if (!value || !ts.isObjectLiteralExpression(value) || !isDeepStrictEqual(JSON.parse(value.getText()), context)) return false
       checked.add(factory)
     }
