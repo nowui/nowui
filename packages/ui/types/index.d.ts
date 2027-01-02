@@ -184,8 +184,7 @@ export declare function List<R extends object, Render extends (row: Readonly<NoI
 
 // 选项决定允许的键。值和回调不能扩大候选范围。
 type Option = { readonly key: string, readonly label: string }
-type Selection<O extends readonly Option[], V> = Editor & {
-  accessibilityLabel: string
+type Selection<O extends readonly Option[], V> = Editor & { accessibilityLabel: string } & {
   options: O
   checked?: never
   children?: never
