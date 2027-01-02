@@ -104,6 +104,37 @@ func hiddenWindows() async throws {
 }
 
 @Test @MainActor
+func revokingWindowAccessInvalidatesOnlyTheOriginalBindings() throws {
+    let app = NSApplication.shared
+    try #require(app.activationPolicy() == .prohibited && !app.isActive && app.keyWindow == nil)
+    let frame = NSRect(x: -18000, y: -18000, width: 240, height: 90)
+    let a = try WindowHost(windowID: 51, generation: 4, frame: frame, slots: 1, bytes: 8)
+    let b = try WindowHost(windowID: 52, generation: 4, frame: frame, slots: 1, bytes: 8)
+    defer { a.requestClose(); b.requestClose() }
+    let left = try #require(a.access)
+    let right = try #require(b.access)
+    let editor = try #require(a.editor)
+    let item = try #require(a.menu.items.first)
+    let peer = try #require(b.menu.items.first)
+    let window = try #require(a.controller.window)
+    try #require(window.firstResponder === editor && !window.isVisible)
+
+    WindowHost.revoke([left, left])
+    #expect(a.access == nil && !a.closed && !a.focus())
+    #expect(window.contentView == nil && window.firstResponder !== editor && editor.window == nil)
+    #expect(a.menu.numberOfItems == 0 && item.menu == nil && item.action == nil && !item.isEnabled)
+    #expect(b.access === right && peer.menu === b.menu && b.controller.window?.firstResponder === b.editor)
+
+    let renewed = try a.renewAccess()
+    WindowHost.revoke([left])
+    #expect(a.access === renewed && renewed !== left && a.editor == nil && !a.focus())
+    #expect(throws: TextFailure.self) { _ = try a.renewAccess() }
+    WindowHost.revoke([left, renewed, right])
+    #expect(a.access == nil && b.access == nil && !b.focus() && peer.menu == nil)
+    #expect(!app.isActive && app.keyWindow == nil)
+}
+
+@Test @MainActor
 func closeSheetBlocksOnlyItsEditor() async throws {
     let app = NSApplication.shared
     try #require(app.activationPolicy() == .prohibited && !app.isActive && app.keyWindow == nil)
