@@ -66,6 +66,7 @@ async function checkRoot(project: Project, entry: ts.SourceFile, sdk: string,
     const page = await original(project, route.expression)
     check(page && ts.isVariableDeclaration(page) && ts.isIdentifier(page.name) && pages.has(page),
       route, "请引用本端具名页面的直接路由，嵌入页不能作为入口")
+    check(!pages.get(page)?.site.result, route, "需要返回结果的页面不能作为入口或登录页")
     check(!pages.get(page)?.params, route, "入口页面不能要求路由参数")
     routes.push({ name, span: location(route), declaration: location(page.name) })
   }
@@ -307,10 +308,10 @@ async function validate(api: API, revision: string, project: Project, root: stri
     }
     const checked = await checkEvaluation(project, calls, iterations, callbacks, requestCalls, {
       setup: owners.keys(), render: [...renders, ...functions.keys()], row: rows, event: events, lifecycle,
-      aggregates: bindings.aggregates,
+      aggregates: bindings.aggregates, navigationWaits: bindings.waits,
     }, setters)
     requests = checked.requests
-    if (sources?.consumer?.status === "checked") unhandled = checked.unhandled
+    unhandled = checked.navigationError ?? (sources?.consumer?.status === "checked" ? checked.unhandled : undefined)
   }
   const { updates, duplicate } = listBindings.size && installation && sources?.consumer?.status === "checked"
     ? await listUpdates(project, listBindings, lifecycle, installation, sources.consumer.calls) : { updates: [] }
@@ -319,6 +320,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     ...(coreSource && { core: coreSource }),
     ...(requests.length && { requests }),
     ...(navigations.length && { navigations }),
+    ...(bindings.finishes.length && { finishes: bindings.finishes }),
     ...(states.length && { states }),
     ...(lists.length && { lists }),
     ...(indexLists.length && { indexLists }),
@@ -345,7 +347,7 @@ async function validate(api: API, revision: string, project: Project, root: stri
     return changed
   }
   return { client, verify, sources, palette: checkedSdk.palette, installation, imageInput: display?.imageInput,
-    requestError: duplicate ?? unhandled }
+    actionError: duplicate ?? unhandled }
 }
 
 // 在当前快照的 TypeScript 诊断通过后使用。只核入口与可达依赖，不生成 API 计划。
@@ -366,13 +368,14 @@ export async function checkClient(api: API, revision: string, project: Project, 
   try {
     const result = await validate(api, revision, project, root, entry, files ?? await projectFiles(root, project), edits)
     // 依赖实际查询合同的诊断在复核安装后交付，保留独立核过的调用位置。
-    const { sources, installation, requestError } = result
-    if (sources && installation && (requestError || installation.pages && (!installation.projection || installation.pageErrors))) {
+    const { sources, installation, actionError } = result
+    if (actionError && !installation) return { diagnostics: [await result.verify() ?? actionError] }
+    if (sources && installation && (actionError || installation.pages && (!installation.projection || installation.pageErrors))) {
       const changed = await result.verify()
       if (changed) return { sources: installation.projection ? invalidateConsumer(sources) : sources, diagnostics: [changed] }
       const [first, ...rest] = installation.pageErrors ?? []
       if (first) return { sources, diagnostics: [first, ...rest] }
-      if (requestError) return { sources, diagnostics: [requestError] }
+      if (actionError) return { sources, diagnostics: [actionError] }
     }
     return { ...result, diagnostics: [] }
   } catch (error) {

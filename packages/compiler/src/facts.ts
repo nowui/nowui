@@ -263,6 +263,7 @@ export interface PageSite {
   readonly route?: {
     readonly span: SourceSpan
     readonly pathSpan: SourceSpan
+    readonly result?: readonly { readonly name: string, readonly span: SourceSpan }[]
     readonly params: readonly { readonly name: string, readonly span: SourceSpan }[]
   }
   readonly hooks: readonly {
@@ -272,6 +273,7 @@ export interface PageSite {
 }
 
 export interface NavigationSite {
+  readonly awaitSpan?: SourceSpan
   readonly span: SourceSpan
   readonly routeSpan: SourceSpan
   readonly target: SourceSpan
@@ -327,6 +329,11 @@ export interface ClientFacts {
   readonly states?: readonly StateSite[]
   readonly pages: readonly PageSite[]
   readonly navigations?: readonly NavigationSite[]
+  readonly finishes?: readonly {
+    readonly span: SourceSpan
+    readonly source: SourceSpan
+    readonly fields: NavigationSite["params"]
+  }[]
   readonly lists?: readonly ListSite[]
   readonly indexLists?: readonly IndexListSite[]
   readonly tables?: readonly TableSite[]

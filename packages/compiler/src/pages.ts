@@ -97,21 +97,26 @@ export function directPages(renders: readonly ts.Node[], roots: ReadonlySet<ts.N
   return pages
 }
 
+function routeFields(value: ts.Node, result: boolean) {
+  const entries = object(value)
+  check(entries.size, value, result ? "无结果路由请省略 result" : "无参路由请省略 params")
+  return Array.from(entries, ([name, { node, value }]) => {
+    check(ts.isStringLiteral(value) && value.text === "string", value,
+      result ? "路由结果须直接声明为 string" : "路由参数须直接声明为 string")
+    return { name, span: location(node) }
+  })
+}
+
 function checkRoute(route: ts.Expression) {
-  const fields = object(route, ["path", "params"])
+  const fields = object(route, ["path", "params", "result"])
   const path = fields.get("path")?.value
   check(path && ts.isStringLiteral(path) && path.text.startsWith("/"), path ?? route, "请直接声明以 / 开头的路由字符串")
-  const keys: { name: string, span: ReturnType<typeof location> }[] = []
   const params = fields.get("params")?.value
-  if (params) {
-    const entries = object(params)
-    check(entries.size, params, "无参路由请省略 params")
-    for (const [name, { node, value }] of entries) {
-      keys.push({ name, span: location(node) })
-      check(ts.isStringLiteral(value) && value.text === "string", value, "路由参数须直接声明为 string")
-    }
-  }
-  return { path, params, site: { span: location(route), pathSpan: location(path), params: keys } }
+  const result = fields.get("result")?.value
+  return { path, params, site: {
+    span: location(route), pathSpan: location(path), params: params ? routeFields(params, false) : [],
+    ...(result && { result: routeFields(result, true) }),
+  } }
 }
 
 async function checkPage(project: Project, call: ts.CallExpression, lifecycle: ts.Node[]) {
@@ -227,7 +232,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
   const timeArguments: TimeArgument[] = []
   const parseBindings = new Map<ts.Identifier, { symbol: Binding; target: Binding }>()
   const setters = new Set<ts.Node>()
-  const navigation = new Set<ts.Node>()
+  const navigation = new Map<ts.Node, "navigate" | "finishRoute">()
   const paths = new Map<string, ts.StringLiteral>()
   for (const source of files) {
     // 收齐本文件的分批绑定再核对计数和回调，不为每处调用重查符号。
@@ -286,7 +291,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
           refs.push(node)
           references.set(target, refs)
         }
-        if (target.name !== "page" && target.name !== "t" && target.name !== "navigate" &&
+        if (target.name !== "page" && target.name !== "t" && target.name !== "navigate" && target.name !== "finishRoute" &&
           target.name !== "useState" && !isControl(target.name)) continue
         const factory = await target.valueDeclaration?.resolve()
         if (!factory || !ts.isFunctionDeclaration(factory) ||
@@ -298,8 +303,8 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
           stateCalls.push(use.parent)
           continue
         }
-        if (target.name === "navigate") {
-          navigation.add(node)
+        if (target.name === "navigate" || target.name === "finishRoute") {
+          navigation.set(node, target.name)
           continue
         }
         if (isControl(target.name)) {
@@ -338,7 +343,7 @@ export async function checkClientCalls(project: Project, sdk: string, files: Ite
       if (next) aliases.add(next)
     }
   }
-  const { navigations, calls } = await checkNavigations(project, navigation, references, owners, pages)
-  return { pages, pageSites, navigations, calls, setters, iterations, aggregates, callbacks, renders, lifecycle, stateCalls,
+  const { navigations, finishes, calls, waits } = await checkNavigations(project, navigation, references, owners, pages)
+  return { pages, pageSites, navigations, finishes, calls, waits, setters, iterations, aggregates, callbacks, renders, lifecycle, stateCalls,
     timeArguments, parseBindings, owners, translations, escaped, indirect, references }
 }
