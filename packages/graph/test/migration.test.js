@@ -179,9 +179,10 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
   const { previous, current, report, previousStructureDigest, execution, copy, batch, keys, trace } = expansion()
   for (const maxLength of [1, 4096]) assert.equal(expansion({ maxLength }).trace().batch.outcome, "committed")
   for (const invalid of [{ kind: "integer", min: null, maxLength: null },
-    { nullable: false, default: null }, { maxLength: 4097 }]) {
+    { nullable: false, default: null }, { default: { text: "null" } }]) {
     assert.throws(() => expansion(invalid).trace(), /回填复制关系/)
   }
+  assert.throws(() => expansion({ maxLength: 4097 }), /文本长度上限/)
   for (const edit of [r => r.changes[0].aspect = "name", r => r.migration.proposals[0].kind = "rename"]) {
     const other = structuredClone(report)
     edit(other)

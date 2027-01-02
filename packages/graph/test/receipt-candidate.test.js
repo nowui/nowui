@@ -71,7 +71,7 @@ test("创建候选只认两层原项字段及单个原序父键，不给普通�
     result: { name: parent.items, order: "parentInput" },
     uses: [
       { insert: "insertParent", path: "first", role: "write", field, input },
-      { insert: "insertChild", path: "second", role: "write", field, input: { ...input, optional: true },
+      { insert: "insertChild", path: "second", role: "write", field: { ...field, createDefault: "null" }, input: { ...input, optional: true },
         inputConstraint: { maxLength: 4 } },
       { insert: "insertChild", role: "write", field, path: "derived" },
       { role: "read", path: "result", field: { kind: "primaryKey", nullable: false }, output: "id" },
@@ -89,6 +89,7 @@ test("创建候选只认两层原项字段及单个原序父键，不给普通�
   const project = (data, trusted = true, approval = scope) => projectCandidate({ buildId: "build" }, approval, data,
     identity.providerApplicationId, new Map([["create", entry]]), new Map(), trusted)
   const link = project(offered).links.get("create")
+  assert.deepEqual(link.contract.input, offered.operations[0].input)
   assert.deepEqual(link.input.map(i => i.source), ["first", "second"])
   assert.equal(link.output[0].source, "result")
   assert.throws(() => project(offered, false), /受信回执/)
@@ -97,6 +98,7 @@ test("创建候选只认两层原项字段及单个原序父键，不给普通�
     o => o.recovery = null, o => o.input.maxTotalItems++, o => o.input.child.minItems++,
     o => o.input.child.optional = true, o => o.input.child.fields[0].maxLength++,
     o => o.input.child.fields[0].optional = false, o => o.input.fields[0].default = null,
+    o => o.input.child.fields[0].createDefault = "null",
     o => o.input.child.fields.push({ ...field, name: "derived" }), o => o.output.fields[0].nullable = true,
     o => o.output.maxItems++, o => o.output.fields[0].name = "other",
   ]) {

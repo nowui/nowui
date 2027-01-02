@@ -343,7 +343,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl \
 
 ### 从原字段核对取值范围和创建默认值
 
-用 `modelId` 和 `fieldId` 查字段声明，再用 `field.span` 反查赋值和投影。普通整数的 `min`、`max` 保留实际声明，未声明的一端按安全整数边界核对。可空性见 `nullable`。没有 `createDefault` 表示未声明默认值，属性存在时分别保留 `0`、`false` 和 `null` 等声明值。
+用 `modelId` 和 `fieldId` 查字段声明，再用 `field.span` 反查赋值和投影。普通整数的 `min`、`max` 保留实际声明，未声明的一端按安全整数边界核对。可空性见 `nullable`。没有 `createDefault` 表示未声明默认值，属性存在时保留声明值，包括 `0`、`false`、`null`、空串和文本 `"null"`。普通文本按 Unicode 码点核对模型长度上限，创建默认值不进入客户端候选。
 
 按原项定位到本次语句后，`paths` 标明实际写列，`defaulted` 标明创建时缺省的列。创建输入从未开放的列直接指向模型默认值。缺省列不计入用户提交的写列。更新的 `omitted` 列表标明本组省略的赋值，更新不会回填创建默认值。具体落库值须另核同版状态，不能从声明或列名推断。
 
@@ -514,7 +514,7 @@ node packages/graph/dist/cli.js graph --plan plan.json --traces traces.jsonl --r
 
 可选的 `evidence` 接收受信的编译器紧凑原件字节 `diffBytes` 和独立执行器输出 `execution`。优先传执行器的原始字节以核对重复键。传已解析对象时，宿主须先拒绝重复键。原件与查询的差异一致、原字节摘要及两版账本匹配且执行器确认提交时，`execution.outcome` 为 `committed`。此时 `verification.phase` 为 `in-transaction`，表示同一事务内变更后的复验，不证明提交后的持续保护或恢复能力。续页须保留同一份证据。
 
-可选的 `evidence.batch` 只核对一次回填。扩展发布须已确认提交，且执行器的 `copy` 指向同一模型的原列和新增列。只接受 `newInTarget` 对应的字段新增差异（`field`、`presence`）。两列均须为可空文本，长度上限相同且在 1 至 4096 之间。发布和批次的 `batchSize` 须一致，范围为 1 至 100。每批至少一项且不得超过该上限。核对原键、旧版本和命中下标，只返回声明位置及批内状态。`verified` 是快照复核，不能作为单批回填证据。回滚时所有原项均未提交。单批记录不能证明全量完成或可恢复，列值为空也不能证明未处理。
+可选的 `evidence.batch` 只核对一次回填。扩展发布须已确认提交，且执行器的 `copy` 指向同一模型的原列和新增列。只接受 `newInTarget` 对应的字段新增差异（`field`、`presence`）。两列均须为可空文本，显式默认值均为 `null`，长度上限相同且在 1 至 4096 之间。发布和批次的 `batchSize` 须一致，范围为 1 至 100。每批至少一项且不得超过该上限。核对原键、旧版本和命中下标，只返回声明位置及批内状态。`verified` 是快照复核，不能作为单批回填证据。回滚时所有原项均未提交。单批记录不能证明全量完成或可恢复，列值为空也不能证明未处理。
 
 单列普通索引追加时，`traceMigration` 的 `index` 给出应用、模块、模型和原字段绑定，以及列名、字段声明和索引成员位置。将登记后建成的原件传入 `evidence.indexAttempt`，与 `diffBytes` 核对后可查 `indexAttempt.outcome` 为 `created`。最终发布记录另传 `execution`。两份记录须对应同一发布和原件，登记与发布事务须不同。核对通过才返回 `indexOid` 和提交结果。缺少任一份记录时提交状态为 `unknown`，记录矛盾时拒绝归因。交接结果不证明后续仍有效、查询采用了该索引或已有恢复点。
 
