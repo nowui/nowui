@@ -74,6 +74,53 @@ func endingLaunchKeepsTheWriterUntilItUnwinds() throws {
 }
 
 @Test
+func cancellationIsOrderedAgainstReplacement() throws {
+    // 在两次短锁操作之间结束启动，不依赖线程调度或磁盘速度。
+    var before = LaunchRecord.Access(folder: .nullDevice)
+    let checking = try before.begin()
+    let first = before.end()
+    #expect(first === checking)
+    #expect(throws: LaunchRecord.Failure.denied) { try before.beginReplacement() }
+    #expect(throws: LaunchRecord.Failure.denied) { try before.finish(checking) }
+
+    var after = LaunchRecord.Access(folder: .nullDevice)
+    let replacing = try after.begin()
+    try after.beginReplacement()
+    #expect(throws: LaunchRecord.Failure.busy) { try after.begin() }
+    let second = after.end()
+    #expect(second === replacing)
+    #expect(throws: LaunchRecord.Failure.unconfirmed) { try after.finish(replacing) }
+    #expect(throws: LaunchRecord.Failure.denied) { try after.begin() }
+}
+
+@Test
+func failedReplacementKeepsTheOriginalRecordForInspection() throws {
+    let folder = try launchDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let namespace = [UInt8](repeating: 4, count: 32)
+    let record = try LaunchRecord(directory: folder, namespace: namespace)
+    let original = Data([1])
+    try record.replace(expected: nil, next: original) { true }
+    var checks = 0
+    func approve() -> Bool {
+        checks += 1
+        if checks == 2 {
+            // 使实际改名失败，核对失败后原写者和重开者读到的记录。
+            do { try FileManager.default.removeItem(at: folder.appendingPathComponent("pending")) }
+            catch { Issue.record(error); return false }
+        }
+        return true
+    }
+    #expect(throws: LaunchRecord.Failure.unconfirmed) {
+        try record.replace(expected: original, next: Data([2]), current: approve)
+    }
+    #expect(try record.inspect() == original)
+    record.end()
+    let reopened = try LaunchRecord(directory: folder, namespace: namespace)
+    #expect(try reopened.inspect() == original)
+}
+
+@Test
 func launchBindingChecksTheOriginalPresentation() throws {
     let id = String(repeating: "a", count: 64)
     func install(_ generation: UInt64) throws -> TextInstallation {
