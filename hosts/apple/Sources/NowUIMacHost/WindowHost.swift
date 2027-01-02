@@ -545,16 +545,24 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     // 隐藏父窗的 attachedSheet 可能为空，仍须核对本窗已呈现的提示。
     private var editorWindow: NSWindow? {
-        guard access != nil, !mounting, !closed, decision?.presented != true, let window = controller.window,
-              window.attachedSheet == nil else { return nil }
-        if let input { return input.current() && input.window === window ? window : nil }
-        guard editor?.window === window else { return nil }
+        guard let access, let window = controller.window else { return nil }
+        func available() -> Bool {
+            self.access === access && controller.window === window && !mounting && !closed &&
+                decision?.presented != true && window.attachedSheet == nil
+        }
+        guard available() else { return nil }
+        if let input {
+            guard input.current(), self.input === input, input.window === window, available() else { return nil }
+        } else if editor?.window !== window { return nil }
         return window
     }
 
     @discardableResult
     public func focus() -> Bool {
-        guard let window = editorWindow else { return false }
+        guard let window = controller.window else { return false }
+        // 安装核验可能同步转焦。只在原窗仍由原响应者接收输入时继续。
+        let responder = window.firstResponder
+        guard editorWindow === window, window.firstResponder === responder else { return false }
         if let input {
             return window.makeFirstResponder(input.field) && editorWindow === window &&
                 self.input === input && input.editor != nil && window.firstResponder === input.editor
