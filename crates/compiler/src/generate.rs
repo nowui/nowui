@@ -138,10 +138,12 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 Plan::WebDocument { document, .. } => &document.body,
                 Plan::AppNavigation { root, .. } => &root.content,
             };
-            if let Some(dialog) = &content.dialog {
+            if let Some(dialog) = &content.dialog
+                && (t != Target::MacOs || !matches!(plan.plan(), Plan::WebDocument { .. }))
+            {
                 return Err(Failure::from(static_page::Error {
                     span: &dialog.panel.tag_span,
-                    reason: "原生目标尚不支持受控弹窗",
+                    reason: "原生受控弹窗仅支持 macOS 的 Web 工程",
                 }));
             }
             if let Some(picker) = &content.picker_input {
@@ -163,6 +165,27 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 check_core(&number.core_digest, "Core 清单与本次数值输入的构建不符")?;
             }
             let bundle = native::compile(&plan, t).map_err(|error| {
+                if let Some(dialog) = &content.dialog {
+                    use nowui_client::native::Reason;
+                    let panel = &dialog.panel;
+                    let (value, span) = match error.reference {
+                        Some(6) => (&dialog.result.initial, &dialog.result.initial_span),
+                        Some(8) => (&dialog.button.value, &dialog.button.value_span),
+                        Some(15) => (&panel.title, &panel.title_span),
+                        Some(16) => (&panel.text.value, &panel.text.value_span),
+                        Some(19) => {
+                            let update = panel.confirm.update.as_ref().expect("已核确认先更新结果");
+                            (&update.value, &update.value_span)
+                        }
+                        _ => return block_error(error),
+                    };
+                    let reason = match error.reason {
+                        Reason::Budget => "弹窗页文字按使用次数合计不能超过 49152 个 UTF-8 字节",
+                        Reason::Encoding if value.contains('\0') => "原生弹窗页文字不能含空字符",
+                        _ => return block_error(error),
+                    };
+                    return Failure::from(static_page::Error { span, reason });
+                }
                 // 固定引用 1–8 后，只有显式 disabled 另占一项。按编码器退回的原引用定位。
                 if let Some(choice) = &content.choice_input
                     && let Some(reference) = error.reference
