@@ -1,10 +1,10 @@
-//! 仅在同一目标的原批准下编码单页图片或独立图标。安装与打开仍须由宿主独立核准。
-use super::{Bundle, CheckedPlan, Page, Selected, Source, Target, codec, select};
+//! 仅在同一目标的原批准下编码单图、图文叠放或独立图标。安装与打开仍须由宿主独立核准。
+use super::{Bundle, CheckedPlan, Page, Selected, Source, Target, codec, lower_text, select};
 use crate::{
     Failure,
     static_page::{
         Error,
-        image::{Approval, Assets, Originals, with_icon, with_originals},
+        image::{Approval, Assets, Originals, picture, with_icon, with_originals},
     },
 };
 use nowui_ir::{
@@ -44,16 +44,7 @@ pub fn prepare_image<'p>(
     let selected =
         select(plan, target).map_err(|_| Failure::configuration("图片与原生目标不符"))?;
     let (_, _, content) = selected.first;
-    if let Some(stack) = &content.stack {
-        return Err(Error {
-            span: &stack.tag_span,
-            reason: "原生目标尚不支持 Stack 图文叠放",
-        }
-        .into());
-    }
-    let image = content
-        .image
-        .as_deref()
+    let image = picture(content)
         .filter(|_| selected.second.is_none())
         .ok_or_else(|| Failure::configuration("需要单页静态图片"))?;
     with_originals(
@@ -119,14 +110,14 @@ fn encode<'p>(
     originals: Originals<'_>,
 ) -> Result<Bundle<'p>, Failure> {
     let (route, site, content) = selected.first;
-    let mut sources = Vec::with_capacity(8);
+    let mut sources = Vec::with_capacity(10);
     let mut assign = |source| {
         sources.push(source);
         sources.len() as u32
     };
     let page = assign(Source::Page(site));
     let root = assign(Source::Content(content));
-    let (span, body) = match (content.image.as_deref(), content.icon.as_deref()) {
+    let (span, body) = match (picture(content), content.icon.as_deref()) {
         (None, Some(icon)) => {
             let icon_body = codec::Icon {
                 reference: assign(Source::Icon(icon)),
@@ -139,6 +130,10 @@ fn encode<'p>(
             (&icon.tag_span, codec::Body::Icon(Box::new(icon_body)))
         }
         (Some(image), None) => {
+            let stack = content
+                .stack
+                .as_deref()
+                .map(|s| (assign(Source::Stack(s)), s));
             let reference = assign(Source::Image(image));
             let source = member(
                 assign(Source::ImageSource(&image.source)),
@@ -159,15 +154,26 @@ fn encode<'p>(
                 reference: assign(Source::ImageHeight(&image.height)),
                 value: image.height.value,
             };
-            let image_body = codec::Image {
+            let image_body = Box::new(codec::Image {
                 reference,
                 source,
                 fallback,
                 width,
                 height,
                 access: access(&image.decorative, &image.accessibility_label, &mut assign)?,
-            };
-            (&image.tag_span, codec::Body::Image(Box::new(image_body)))
+            });
+            if let Some((reference, s)) = stack {
+                (
+                    &s.tag_span,
+                    codec::Body::Stack {
+                        reference,
+                        image: image_body,
+                        text: lower_text(&s.text, &mut assign),
+                    },
+                )
+            } else {
+                (&image.tag_span, codec::Body::Image(image_body))
+            }
         }
         _ => return Err(Failure::configuration("需要单个图片或图标")),
     };
@@ -182,7 +188,11 @@ fn encode<'p>(
             .and_then(|r| r.checked_sub(1))
             .and_then(|n| sources.get(n as usize))
             .map_or(span, Source::span),
-        reason: "图片页的原件标识、辅助名称或大小不符合原生页块限制",
+        reason: if content.stack.is_some() && e.reason == codec::Reason::Budget {
+            "Stack 的图片成员名、文件路径与正文合计不能超过 49152 个 UTF-8 字节"
+        } else {
+            "图片页的原件标识、辅助名称或大小不符合原生页块限制"
+        },
     })?;
     Ok(Bundle {
         build_id: selected.build_id,

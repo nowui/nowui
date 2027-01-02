@@ -209,7 +209,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 {
                     return Failure::from(static_page::Error {
                         span: &stack.tag_span,
-                        reason: "原生目标尚不支持 Stack 图文叠放",
+                        reason: "Stack 需要本次构建与目标的图片批准及原件",
                     });
                 }
                 if let Some(image) = &content.image
