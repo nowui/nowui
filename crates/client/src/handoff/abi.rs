@@ -6,6 +6,8 @@ mod image;
 #[cfg(target_os = "macos")]
 mod launch;
 mod list;
+#[cfg(any(target_os = "android", test))]
+mod number;
 mod state;
 mod texts;
 use std::{

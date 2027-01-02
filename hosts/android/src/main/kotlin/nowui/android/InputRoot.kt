@@ -3,6 +3,7 @@ package nowui.android
 import android.content.Context
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.ContentInfo
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
 import android.widget.EditText
@@ -29,8 +30,17 @@ internal class InputRoot(
     private var current: (() -> Boolean)? = null
     private var checking = false
     private var batching = false
+    private var receiving = false
     private var changed = false
-    private val echo = TextView(context)
+    private val echo = when (binding) {
+        is InputBinding.Text -> TextView(context).apply {
+            tag = binding.echo
+            text = ""
+        }
+        is InputBinding.Number -> null
+    }
+    // 独立数值页只有一个直接绑定的状态。原文始终留在编辑器内。
+    private var numberValue: String? = null
     private val field = object : EditText(context) {
         override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
             super.onInitializeAccessibilityNodeInfo(info)
@@ -47,6 +57,25 @@ internal class InputRoot(
             super.onEndBatchEdit()
             batching = false
             if (changed) reflect()
+        }
+
+        // 多项粘贴会依次替换选区、插入换行和下一项，且可能没有输入法批次。
+        // 让系统完成原操作后再判一次，不能把第一个合法前缀交给数值状态。
+        override fun onReceiveContent(payload: ContentInfo): ContentInfo? {
+            if (echo != null) return super.onReceiveContent(payload)
+            if (current == null || receiving) return payload
+            receiving = true
+            var completed = false
+            try {
+                val remaining = super.onReceiveContent(payload)
+                completed = true
+                return remaining
+            } finally {
+                receiving = false
+                if (current == null) text.clear()
+                else if (completed) refresh()
+                else changed = false
+            }
         }
     }
 
@@ -69,13 +98,11 @@ internal class InputRoot(
         field.filters = filters
         field.isSaveEnabled = false
         field.setText("")
-        echo.tag = binding.echo
-        echo.text = ""
         addView(field)
-        addView(echo)
+        if (echo != null) addView(echo)
     }
 
-    private fun confirmed() = !batching &&
+    private fun confirmed() = !batching && !receiving &&
         BaseInputConnection.getComposingSpanStart(field.text) == -1 &&
         BaseInputConnection.getComposingSpanEnd(field.text) == -1
 
@@ -90,7 +117,7 @@ internal class InputRoot(
 
     private fun active(): Boolean {
         if (current?.invoke() == true && current != null &&
-            field.parent === this && echo.parent === this) return ready()
+            field.parent === this && (echo == null || echo.parent === this)) return ready()
         stop()
         return false
     }
@@ -106,21 +133,47 @@ internal class InputRoot(
     }
 
     private fun reflect() {
-        if (current == null || !ready()) return
+        if (current == null || receiving || !ready()) return
         if (checking) return stop()
         checking = true
         try {
-            val value = if (confirmed()) field.text.toString() else null
-            if (!active() || value == null || !confirmed() || !value.completeText() ||
-                !value.contentEquals(field.text)) return
-            changed = false
-            if (!value.contentEquals(echo.text)) {
-                echo.text = value
-                active()
+            val raw = field.text
+            val wasConfirmed = confirmed()
+            val value = if (wasConfirmed && (echo != null || raw.length <= 1024)) raw.toString() else null
+            if (!active() || !wasConfirmed || raw !== field.text || !confirmed()) return
+            if (value != null && (!value.completeText() || !value.contentEquals(raw))) return
+            if (echo == null) {
+                confirmNumber(raw, value)
+            } else if (value != null) {
+                changed = false
+                if (!value.contentEquals(echo.text)) {
+                    echo.text = value
+                    active()
+                }
             }
         } finally {
             checking = false
         }
+    }
+
+    private fun confirmNumber(raw: Editable, snapshot: String?) {
+        // 已确认但超长时，连原文快照也不复制。
+        val bytes = ByteArray(1003)
+        val count = if (snapshot == null) -3 else InputReader.numberValue(snapshot, bytes)
+        val message = when (count) {
+            -1 -> null // 允许保留末尾小数点，等待继续输入。
+            -2 -> "请输入有效的小数"
+            -3 -> "数值超出输入上限"
+            in 0..bytes.size -> null
+            else -> return stop()
+        }
+        if (field.error != message) field.error = message
+        if (!active() || !confirmed() || raw !== field.text) return
+        if (snapshot == null && raw.length <= 1024 || snapshot != null && !snapshot.contentEquals(raw)) return
+        changed = false
+        if (count < 0) return
+        val next = if (count == 0) null else bytes.decodeToString(0, count)
+        if (next != numberValue) numberValue = next
     }
 
     fun stop() {
@@ -130,7 +183,8 @@ internal class InputRoot(
         visibility = GONE
         field.isEnabled = false
         field.text.clear()
-        echo.text = ""
+        numberValue = null
+        if (echo != null) echo.text = "" else field.error = null
     }
 
     override fun onDetachedFromWindow() {
