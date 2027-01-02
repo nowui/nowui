@@ -260,17 +260,19 @@ export interface PageSite {
   readonly declaration: SourceSpan
   readonly span: SourceSpan
   readonly setupSpan: SourceSpan
+  // setup({ id: local }) 的原键引用与局部声明。即使同名也各有原位，简写省略。
+  readonly parameterBindings?: readonly { readonly keySpan: SourceSpan, readonly bindingSpan: SourceSpan }[]
   readonly route?: {
     readonly span: SourceSpan
     readonly pathSpan: SourceSpan
+    // 参数和结果字段均以 TS 解析后的 name 匹配。只有原标识符含转义时才保留 rawName。
     readonly result?: readonly {
       readonly name: string
       readonly span: SourceSpan
       readonly nameSpan: SourceSpan
-      // 原标识符含转义时保留声明中的拼写。字段匹配仍使用 TS 解析后的 name。
       readonly rawName?: string
     }[]
-    readonly params: readonly { readonly name: string, readonly span: SourceSpan }[]
+    readonly params: readonly { readonly name: string, readonly span: SourceSpan, readonly rawName?: string }[]
   }
   readonly hooks: readonly {
     readonly name: "onLoad" | "onShow" | "onHide" | "onDispose"

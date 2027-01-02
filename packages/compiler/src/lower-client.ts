@@ -384,7 +384,7 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     const { text, bindingSite, ...access } = await lowerReference(project, detail.root, detail.binding, param)
     const destination = {
       declaration: dest.declaration, span: dest.span, setupSpan: dest.setupSpan, renderSpan: detail.renderSpan,
-      path: detail.path, pathSpan: dest.route.pathSpan, parameter: { ...param, ...bindingSite },
+      path: detail.path, pathSpan: dest.route.pathSpan, parameter: { name: param.name, span: param.span, ...bindingSite },
     }
     const targetRoot = { ...tag(detail.root, "Page"), texts: [] }
     if (nav.awaitSpan) {

@@ -55,6 +55,8 @@ Web 输出 `webDocument`，在 `document` 查看文档地址和正文。App 输�
 
 两页导航可由初始页的单个 `Button` 触发。目标页通过本地具名导入选定，声明一个字符串路由参数。在目标页的 `setup` 接收参数对象或直接解构该字段，用 `Text` 读取原值。Web 将目标文档放在 `destination`，App 将可压入的屏幕放在 `pushTarget`。处理器位置和参数绑定都可回查，真实转页仍需所在窗口确认。
 
+编写时，`setup({ id: local })` 的原键引用和局部声明分别记在 `PageSite.parameterBindings` 的 `keySpan` 和 `bindingSpan`。显式同名也分开记录。简写和直接接收参数对象时省略此项。路由声明中的参数名或结果名含转义时，`rawName` 保留原拼写，`name` 仍为 TypeScript 解析后的名称。
+
 按钮的 `onClick` 可以是直接调用 `navigate` 的无参箭头函数。若需要先展开按钮选项，在 `setup` 中依次声明布尔选项常量对象和只执行一次导航的具名无参函数。在按钮上先展开原对象，按需用显式布尔值覆盖 `disabled` 或 `loading`，最后绑定这个函数。`button.named` 记录初值、覆盖次序、函数和使用位置。目标生成从同次编译的 `CheckedPlan` 取值，不能仅凭重算的摘要接纳外部计划。
 
 编写检查还可核对有结果的导航。目标页在 `route.result` 中声明非空的具名字符串字段，在本页动作中用 `finishRoute` 交付。调用页用 `await navigate(...)` 等待本次结果，只有 `outcome === "confirmed"` 时可以读取 `value`。外层动作也要等待或返回这个异步调用。`navigations[].awaitSpan` 记录等待位置，`finishes` 记录交付调用、所属页面和实际字段。经本地函数别名或常量对象转交时，两种调用都用 `references` 保留实际经过的引用位置。需要返回结果的页面不能作为应用入口或登录页。
