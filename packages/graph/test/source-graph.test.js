@@ -144,6 +144,83 @@ test("已检查的空文件有范围依据，漏收记录或未解目标时不�
   assert.equal(check(1, [{ target: "absent", span: read }]).verifiedZero, false)
 })
 
+function importedClass() {
+  const revision = "draft"
+  const point = (start, file = "read.ts") => ({ file, start, end: start + 1 })
+  const type = { id: "type", name: "T", span: point(1, field.span.file) }
+  const via = { span: point(8, "export.ts"), reexport: true, moduleSpan: point(16, "export.ts"), uses: [] }
+  const first = { span: point(14), originalSpan: point(9), moduleSpan: point(22), reexport: false,
+    viaSpan: via.span, uses: [{ span: point(75), fieldSpan: point(84) }] }
+  const second = { span: point(48), originalSpan: point(43), moduleSpan: point(56), reexport: false,
+    uses: [{ span: point(90), fieldSpan: point(99) }] }
+  const importBindings = [first, second, via]
+  const references = importBindings.flatMap(({ span, uses }) => [
+    { span, target: type.id }, ...uses.flatMap(use => [
+      { span: use.span, target: type.id }, { span: use.fieldSpan, target: field.id },
+    ]),
+  ])
+  const coverage = ["read.ts", "export.ts", field.span.file].map(file => ({
+    file, revision, version: 1, producer: "compiler", status: "checked",
+    referenceCount: references.filter(r => r.span.file === file).length,
+  }))
+  return { revision, declarations: [type, field], references, coverage, importBindings }
+}
+
+test("同一字段经两个别名读取，更正中转引用只撤相关路径，保留普通终点", () => {
+  const facts = importedClass()
+  const { revision, importBindings: [first, second, via] } = facts
+  const graph = new SourceGraph(facts)
+  const at = (span, offset) => graph.query({ revision, roots: [{ span, offset }] }).results[0]
+  const [a, b] = [first, second].map(item => item.uses[0].fieldSpan)
+  const original = at(a), direct = at(b)
+  assert.deepEqual(original.bindings[1].binding.viaSpan, via.span)
+  assert.deepEqual(at(via.span).bindings.slice(1).map(x => x.binding.span), [first.span, via.span])
+  assert.deepEqual(at(first.originalSpan).bindings[0].use, first.uses[0])
+  const ref = facts.references.find(r => r.span.file === via.span.file)
+  const correct = (version, references) => graph.update(revision, { revision, declarations: [], references,
+    coverage: [{ ...facts.coverage[1], version, replaces: version - 1, referenceCount: references.length }] })
+  for (const [i, refs] of [[], [ref, ref], [{ ...ref, target: field.id }]].entries()) {
+    assert.ok(correct(2 + i, refs))
+    assert.deepEqual(at(a).bindings, [{ kind: "reference", declaration: field }])
+    assert.deepEqual(at(b, direct.offset), direct)
+  }
+  assert.ok(correct(5, [ref]))
+  assert.deepEqual(at(a).bindings, original.bindings)
+  assert.equal(at(a, original.offset).reason, "stale-offset")
+  assert.equal(correct(5, []), false)
+  const remaining = facts.references.filter(r => r.span.file === a.file && r.span !== a)
+  assert.ok(graph.update(revision, { revision, declarations: [], references: remaining,
+    coverage: [{ ...facts.coverage[0], replaces: 1, version: 2, referenceCount: remaining.length }] }))
+  assert.equal(at(a).reason, "span-not-found")
+  assert.deepEqual(at(first.uses[0].span).bindings[1].use, { span: first.uses[0].span })
+  assert.deepEqual(at(b).bindings, direct.bindings)
+  facts.importBindings.pop()
+  const lost = new SourceGraph(facts).query({ revision, roots: [{ span: a }, { span: b }] })
+  assert.deepEqual(lost.results.map(x => x.bindings.length), [1, 2])
+})
+
+test("具名导入逐次分页，重复归属不借相同声明补证", () => {
+  const facts = importedClass()
+  const [first, second] = facts.importBindings
+  for (let start = 100; start < 132; start++) {
+    const span = { file: first.span.file, start, end: start + 1 }
+    first.uses.push({ span })
+    facts.references.push({ span, target: "type" })
+    facts.coverage[0].referenceCount++
+  }
+  const graph = new SourceGraph(facts)
+  const read = offset => graph.query({ revision: facts.revision, roots: [{ span: first.span, offset }] }).results[0]
+  const head = read(), tail = read(head.nextOffset)
+  assert.deepEqual([head.bindings.length, tail.bindings.length], [32, 2])
+  const links = [...head.bindings.slice(1), ...tail.bindings]
+  assert.deepEqual(links.map(link => link.use), first.uses)
+  assert.ok(links.every(link => !("uses" in link.binding)))
+  second.uses.push(first.uses[0])
+  const roots = [first.uses[0].span, first.uses[0].fieldSpan, second.uses[0].span].map(span => ({ span }))
+  const result = new SourceGraph(facts).query({ revision: facts.revision, roots })
+  assert.deepEqual(result.results.map(item => item.bindings.length), [1, 1, 2])
+})
+
 function clientFacts(target = "web") {
   const revision = "first"
   const entry = { file: "src/main.tsx", start: 100, end: 160 }

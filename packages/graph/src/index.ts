@@ -1,5 +1,7 @@
 import { clientSites, type ClientBinding } from "./client.js"
 import { apiPageSites, type ApiPageBinding } from "./api-pages.js"
+import { importSites, type ImportBinding } from "./import-bindings.js"
+import { copySpan, sourceLinks, sourcePlans } from "./source-links.js"
 import type { ApiGraph } from "./api.js"
 import { collectionReferences } from "./lists.js"
 import { requestTargets } from "./requests.js"
@@ -16,7 +18,7 @@ export interface SourceQuery {
   roots: readonly SourceRoot[]
 }
 
-export type Binding = ClientBinding | ApiPageBinding
+export type Binding = ClientBinding | ApiPageBinding | ImportBinding
   | { kind: "declaration" | "reference"; declaration: Declaration }
   | { kind: "missing-declaration"; target: string }
 
@@ -43,11 +45,6 @@ interface SymbolEntry {
   references: SourceSpan[]
   ranges: Map<string, { start: number; end: number; stamp: string }>
   stamp: string
-}
-
-function copySpan({ file, start, end }: SourceSpan): SourceSpan {
-  sourceFile(file)
-  return Object.freeze({ file, start, end })
 }
 
 function copyCoverage(raw: ReferenceCoverage, revision: string): ReferenceCoverage {
@@ -182,12 +179,17 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
     const ref = refs[0]
     return refs.length === 1 && ref?.kind === "reference" ? ref.declaration : null
   }
-  const pages = apiPageSites(facts, api, available, span => {
+  const links = sourceLinks(available)
+  const plan = api && sourcePlans.get(api)
+  const pages = facts.apiPages
+  const same = plan && pages && !facts.client && pages.revision === revision && pages.planRevision === plan.revision
+  if (same) apiPageSites(pages.pages, plan, links.add, span => {
     const matches = declarations.get(spanKey(span))
     if (!matches) return
     const site = matches[0]
     return matches.length === 1 && site?.kind === "declaration" ? site.declaration : null
   }, reference)
+  if (facts.importBindings) importSites(facts.importBindings, links.add, reference, same ? plan.moduleAt : undefined)
   // 同版只更正引用。保留本次编译的客户端依据，避免重新关联时读取调用方后来改过的对象。
   const source = facts.client && structuredClone({ client: facts.client, consumer: facts.consumer })
   // 赋值只提供终点，没有中间常量和展开的完整依赖。文件引用变化后保留调用，直到原绑定恢复。
@@ -224,14 +226,15 @@ function buildIndex(graph: SourceGraph, facts: SourceFacts, api?: ApiGraph) {
   const client = linkClient()
   if (reads) collectionReferences.set(graph, reads)
   else collectionReferences.delete(graph)
-  return { revision, byId, declarations, files, pending, triggers, linkClient, client, pages }
+  return { revision, byId, declarations, files, pending, triggers, linkClient, client, links }
 }
 
 type Index = ReturnType<typeof buildIndex>
 
 /** 同一源码只接收原生产方明确替代一个文件的引用，不允许趁机改写声明。 */
 function correct(index: Index, facts: SourceFacts) {
-  if (facts.client || facts.consumer || facts.apiPages || facts.declarations.length || facts.coverage?.length !== 1) return false
+  if (facts.client || facts.consumer || facts.apiPages || facts.importBindings ||
+    facts.declarations.length || facts.coverage?.length !== 1) return false
   const change = copyCoverage(facts.coverage[0]!, index.revision)
   const file = change.file
   const old = index.files.get(file)
@@ -241,7 +244,7 @@ function correct(index: Index, facts: SourceFacts) {
   const { targets, published } = partition(file, facts.references, index.byId, index.triggers, change)
   // 先校验完整个输入。同步切换正反向关系，保留同一声明在其他文件的引用。
   index.files.set(file, published)
-  index.pages?.replace(file)
+  index.links.replace(file)
   if (change.status === "pending") index.pending.add(file)
   else index.pending.delete(file)
   for (const id of new Set([...old.targets, ...targets.keys()])) {
@@ -312,7 +315,7 @@ export class SourceGraph {
         b.kind === "clientRequest" || b.kind === "clientListUpdate")
         ? index.client?.coverage : undefined
       const base = [...(index.declarations.get(key) ?? []), ...(file?.bindings.get(key) ?? []), ...client]
-      const site = index.pages?.at(key, base)
+      const site = index.links.at(key, base)
       const bindings = site?.bindings ?? base
       const result = page(this, bindings, root.offset,
         [revision, "bindings", key, file?.report, coverage, site ? [this.#generation, site.stamp] : bindings])
