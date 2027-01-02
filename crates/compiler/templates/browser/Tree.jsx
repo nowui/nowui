@@ -46,13 +46,15 @@ export default function Tree() {
         move(item, event.key)
         break
       case "ArrowRight":
-        if (expanded) item.querySelector('[role="treeitem"]').focus()
-        else if (node.children.length) toggle(node.id)
-        break
-      case "ArrowLeft":
-        if (expanded) toggle(node.id)
+      case "ArrowLeft": {
+        const rtl = item.ownerDocument.defaultView.getComputedStyle(item).direction === "rtl"
+        if ((event.key === "ArrowRight") !== rtl) {
+          if (expanded) item.querySelector('[role="treeitem"]').focus()
+          else if (node.children.length) toggle(node.id)
+        } else if (expanded) toggle(node.id)
         else item.parentElement.closest('[role="treeitem"]')?.focus()
         break
+      }
       case "Enter":
       case " ":
         if (node.children.length && !event.repeat) toggle(node.id)
