@@ -633,6 +633,38 @@ test("仅同步求值到本端状态更新时报告原调用，事件注册、�
   assert.deepEqual(await inspect({ render: [register, replaced, deferred], event: [pass, each] }), [])
 })
 
+test("Wrap 只拒绝本端直接放入的 Expanded，别名和同名组件按实际绑定区分", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const types = `
+    export declare function Wrap(props: any): any
+    export declare function Expanded(props: any): any
+    export declare function Row(props: any): any
+  `
+  const source = `
+    import { Wrap as Flow, Expanded as Flex, Row } from "./source.js"
+    function Wrap() {}
+    function Expanded() {}
+    const local = <Wrap><Flex /></Wrap>
+    const child = <Flow><Expanded /></Flow>
+    const nested = <Flow><Row><Flex /></Row></Flow>
+  `
+  await using api = new API({ cwd: root, runExternalCode: false })
+  async function inspect(text) {
+    const layer = createFileSystemLayer([[entry, text], [sdk, types]])
+    const current = await createProject(api, config, entry, layer)
+    await using snapshot = current.snapshot
+    const project = snapshot.getProject(current.id)
+    const file = await project.program.getSourceFile(entry)
+    paths.set(file, "view.tsx")
+    await componentSites(project, sdk, [file], new Set())
+  }
+  await inspect(source)
+  const invalid = source + "const bad = <Flow><Flex /></Flow>"
+  await assert.rejects(inspect(invalid), ({ diagnostic }) =>
+    diagnostic.span.start === invalid.lastIndexOf("Flex") && diagnostic.message.includes("Expanded"))
+})
+
 test("弹窗按本端真实绑定分别保留确认和取消的事件来源，只拦同一决定的重复入口", async () => {
   const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
   const sdk = projectPaths(tsconfig, "source.ts").entry

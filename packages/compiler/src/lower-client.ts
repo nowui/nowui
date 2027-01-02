@@ -346,7 +346,7 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
     check(!top[1], top[1] ?? first, "Page 只允许单个布局根")
     // 页身份和 Page 已各占一个节点，布局根深度从 2 起。
     let nodes = 2, bytes = 0
-    function layout(element: ts.JsxChild, depth: number, canExpand: boolean): object {
+    function layout(element: ts.JsxChild, depth: number, parent?: string): object {
       check(depth <= 16, element, "布局深度超过 16")
       check(++nodes <= 512, element, "布局节点总数超过 512")
       check(ts.isJsxElement(element), element, "需要直接静态布局子项")
@@ -358,17 +358,20 @@ async function lowerPage(project: Project, client: ClientSource, files: Awaited<
         check(bytes <= 49_152, element, "布局正文合计超过 49152 个 UTF-8 字节")
         return { kind: "text", ...site, ...text }
       }
-      check(name === "Row" || name === "Column" || name === "Expanded", element.openingElement, "只支持静态行列与正文")
+      check(parent !== "Wrap", element.openingElement, "静态 Wrap 只支持直接 Text 子项")
+      check(name === "Row" || name === "Column" || name === "Expanded" || name === "Wrap",
+        element.openingElement, "只支持静态行列、Wrap 与正文")
       const site = tag(element, name)
       const items = children(element)
+      if (name === "Wrap") check(depth === 2, element.openingElement, "静态 Wrap 必须是 Page 的唯一布局根")
       if (name === "Expanded") {
-        check(canExpand, element.openingElement, "Expanded 必须直接属于 Row 或 Column")
+        check(parent === "Row" || parent === "Column", element.openingElement, "Expanded 必须直接属于 Row 或 Column")
         check(items.length === 1, items[1] ?? element, "Expanded 仅可包含一个直接子项")
       }
       check(items.length, element.openingElement, "布局不能为空")
-      return { kind: name.toLowerCase(), ...site, children: items.map(item => layout(item, depth + 1, name !== "Expanded")) }
+      return { kind: name.toLowerCase(), ...site, children: items.map(item => layout(item, depth + 1, name)) }
     }
-    return { ...result, page: { ...home, root: { ...container, texts: [], layout: layout(first, 2, false) } } }
+    return { ...result, page: { ...home, root: { ...container, texts: [], layout: layout(first, 2) } } }
   }
   const texts = top.map(child => {
     if (ts.isJsxText(child)) {

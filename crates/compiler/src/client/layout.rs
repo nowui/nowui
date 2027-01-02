@@ -13,7 +13,7 @@ impl Input {
         // 页身份和 Page 各占一个节点。
         let mut budget = Budget { nodes: 2, bytes: 0 };
         let mut end = page.tag_span.end;
-        matches!(root, Layout::Row(_) | Layout::Column(_))
+        matches!(root, Layout::Row(_) | Layout::Column(_) | Layout::Wrap(_))
             && self.valid_node(root, &page.span, &mut end, 2, &mut budget)
     }
 
@@ -31,7 +31,7 @@ impl Input {
         }
         let (span, tag, import) = match node {
             Layout::Text(t) => (&t.span, &t.tag_span, &t.import_span),
-            Layout::Row(c) | Layout::Column(c) | Layout::Expanded(c) => {
+            Layout::Row(c) | Layout::Column(c) | Layout::Wrap(c) | Layout::Expanded(c) => {
                 (&c.span, &c.tag_span, &c.import_span)
             }
         };
@@ -55,7 +55,7 @@ impl Input {
                     && t.value_span.end < span.end
                     && literal(span, &t.value_span, &t.value)
             }
-            Layout::Row(c) | Layout::Column(c) | Layout::Expanded(c) => {
+            Layout::Row(c) | Layout::Column(c) | Layout::Wrap(c) | Layout::Expanded(c) => {
                 if matches!(node, Layout::Expanded(_))
                     && !matches!(
                         c.children.as_slice(),
@@ -65,10 +65,13 @@ impl Input {
                     return false;
                 }
                 let mut previous = tag.end;
+                let wrap = matches!(node, Layout::Wrap(_));
                 !c.children.is_empty()
-                    && c.children
-                        .iter()
-                        .all(|child| self.valid_node(child, span, &mut previous, depth + 1, budget))
+                    && (!wrap || depth == 2)
+                    && c.children.iter().all(|child| {
+                        (!wrap || matches!(child, Layout::Text(_)))
+                            && self.valid_node(child, span, &mut previous, depth + 1, budget)
+                    })
             }
         }
     }
