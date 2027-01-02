@@ -119,7 +119,12 @@ export function authenticationCalls(selected: Selection, host: Host) {
       if (reason) return reason
       const access = permission(host, attempt)
       if (!access) return "denied"
-      const invalid = () => blocked() ?? (access.active() ? undefined : "denied")
+      const invalid = () => {
+        const reason = blocked()
+        if (reason) return reason
+        if (!access.active()) return "denied"
+        if (login) return "stale"
+      }
       const beforeLookup = invalid()
       if (beforeLookup) return beforeLookup
       let state
@@ -153,26 +158,31 @@ export function authenticationCalls(selected: Selection, host: Host) {
     const root = host.root
     const authorize = installed.authorize(host.authorize)
     return async (input, failure) => {
+      // 核准期间宿主可能同步发起新动作。只允许通过核准的动作占位。
+      const priorLogin = login, priorApplication = application
+      const unchanged = () => login === priorLogin && application === priorApplication
       const access = authorizeCall(context, operationId, authorize)
-      if (!access) throw failure("FORBIDDEN")
+      if (!access || !unchanged()) throw failure("FORBIDDEN")
       const { ticket, signal } = access
-      let attempt
+      let attempt: Attempt
       try {
         attempt = Object.freeze({ ...fields(root, host.action(ticket)), attemptId: crypto.randomUUID() })
       } catch {
         throw failure("EXECUTION_FAILED")
       }
-      const active = () => {
+      let proofAccess: typeof access | undefined
+      const owns = () => (intent === "sendLoginCode" ? application : login) === attempt
+      const active = (current = owns) => {
         try {
-          return (intent === "sendLoginCode" ? application : login) === attempt &&
-            access.active() && host.current(attempt) === true && access.active()
+          return current() && access.active() && host.current(attempt) === true && access.active() &&
+            (!proofAccess || proofAccess.active()) && !signal.aborted && current()
         } catch {
           return false
         }
       }
+      if (!active(unchanged)) throw failure("FORBIDDEN")
       if ("apply" in host) {
         application = attempt
-        if (!active()) throw failure("FORBIDDEN")
         try {
           const pending = host.apply(ticket, attempt, input)
           input = undefined
@@ -188,7 +198,6 @@ export function authenticationCalls(selected: Selection, host: Host) {
 
       application = undefined
       login = attempt
-      if (!active()) throw failure("FORBIDDEN")
       try {
         if (await waitForHost(host.register(ticket, attempt), signal) !== attempt) throw new Error()
       } catch {
@@ -204,7 +213,6 @@ export function authenticationCalls(selected: Selection, host: Host) {
         input = undefined
       }
       let state
-      let proofAccess: typeof access | undefined
       try {
         if (active() && (decision?.attempt !== attempt || decision.state === "unknown")) {
           proofAccess = permission(host, attempt)
@@ -220,12 +228,11 @@ export function authenticationCalls(selected: Selection, host: Host) {
       }
       if (state === "rejected") throw failure("FORBIDDEN")
       if (state !== "committed") throw failure("COMMIT_UNKNOWN")
-      const current = () => active() && (!proofAccess || proofAccess.active())
       try {
         const valid = proofAccess ? AbortSignal.any([signal, proofAccess.signal]) : signal
-        if (current() && await waitForHost(host.adopt(attempt, decision), valid) === true &&
-            current() && host.verified(attempt, decision) === true &&
-            host.applies(attempt) === true && current()) return
+        if (active() && await waitForHost(host.adopt(attempt, decision), valid) === true &&
+            active() && host.verified(attempt, decision) === true &&
+            active() && host.applies(attempt) === true && active()) return
       } catch {
         // 已确认提交不因设备写入或交付失败而改变。
       }
