@@ -1,5 +1,6 @@
 import { authorizeCall, waitForHost, type Authorize, type Ticket } from "./authorization.js"
-import type { Call } from "./client.js"
+import { createClient, type Call } from "./client.js"
+import { clientDeclarations } from "./client-declarations.js"
 import { authentication } from "./authentication.js"
 import { Response } from "./contracts.js"
 import { decodeOutput } from "./input.js"
@@ -60,6 +61,21 @@ function verifiedState(host: Pick<Login, "verified">, attempt: Attempt, decision
 
 // 一个受信实例共享登录次序。业务只接触原操作句柄，设备接管和核对均无业务入口。
 type Host = Installation & { bind: (context: Scope, root: Root) => Application | Login }
+
+function contract(intent: Root["intent"]) {
+  if (intent === "sendLoginCode") return {
+    input: "{ readonly phone: string }",
+    output: "{ readonly verificationId: string }",
+    error: '{ readonly code: "FORBIDDEN" | "EXECUTION_FAILED" }'
+  }
+  return {
+    input: intent === "loginWithPassword"
+      ? "{ readonly userAccount: string; readonly password: string }"
+      : "{ readonly verificationId: string; readonly code: string }",
+    output: "void",
+    error: '{ readonly code: "FORBIDDEN" | "EXECUTION_FAILED" | "COMMIT_UNKNOWN"; readonly outcome?: never } | { readonly code: "EXECUTION_FAILED"; readonly outcome: "committed" }'
+  }
+}
 
 export function authenticationCalls(selected: Selection, host: Host) {
   const { context } = selected
@@ -239,5 +255,22 @@ export function authenticationCalls(selected: Selection, host: Host) {
       throw failure("EXECUTION_FAILED", "committed")
     }
   }
-  return Object.assign(call, { check, ...installed.sessionCalls })
+
+  // 同一装配只创建一组句柄。只向页面交 api，原证明核对、会话与退出仍由宿主持有。
+  function bind(roots: NonNullable<typeof installed.named>) {
+    const { operation, request, isApiError } = createClient()
+    const handles: Record<string, object> = Object.create(null)
+    const contracts = roots.map(root => {
+      handles[root.name] = operation(call(root))
+      return { name: root.name, ...contract(root.intent) }
+    })
+    const api = Object.freeze(Object.assign(handles, { request, isApiError }))
+    return Object.freeze({ api, declaration: clientDeclarations(contracts) })
+  }
+  const bound = installed.named && bind(installed.named)
+  function client() {
+    if (!bound || !installed.live()) throw new TypeError("认证导出与本次装配不符")
+    return bound
+  }
+  return Object.assign(call, { client, check, ...installed.sessionCalls })
 }

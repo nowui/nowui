@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { nameOf, operationName } from "./client-declarations.js"
 import type { CalendarKind } from "./calendar.js"
 import type { Column, CursorPage, CursorResult, Field, Filter, Input, Output, Page } from "./client.js"
 import { commandErrors, isDeclaredError } from "./error-codes.js"
@@ -32,12 +33,6 @@ function exact(value: Record<string, unknown>, ...keys: string[]) {
 function id(value: unknown) {
   check(typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value),
     "候选身份需要规范 UUIDv4")
-  return value
-}
-
-function nameOf(value: unknown) {
-  check(typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(value) &&
-    !["prototype", "constructor"].includes(value), "公开名称无效")
   return value
 }
 
@@ -368,9 +363,7 @@ function operationOf(value: unknown) {
   object(value)
   const properties = ["operationId", "name", "kind", "input", "output", "errors"]
   const operationId = id(value.operationId)
-  const name = nameOf(value.name)
-  check(!["request", "InputOf", "OutputOf", "ErrorOf", "isApiError", "default", "then"].includes(name),
-    "操作名称与公开入口冲突")
+  const name = operationName(value.name)
   const codes = value.errors
   const known = Object.keys(value.kind === "command" ? commandErrors : queryErrors)
   check(Array.isArray(codes) && known.every((code, i) => codes[i] === code),
