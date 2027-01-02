@@ -3,7 +3,7 @@ import { constants, lstat, open, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import * as ts from "typescript/ast"
 import type { Project, Symbol as Binding } from "typescript/async"
-import { checkLiteralLabel, checkSpread } from "./components.js"
+import { checkLiteralLabel, checkSpread, isChoiceGroup } from "./components.js"
 import { ApiError, check, location } from "./api/source.js"
 import { document } from "./catalog.js"
 import type { ComponentSite, ResourceFacts, SourceSpan } from "./facts.js"
@@ -168,7 +168,7 @@ async function displayUses(project: Project, components: readonly ComponentSite[
     if (name === "Tree" && !component.attributes.some(a => a.kind === "property" && a.name === label)) {
       throw new ApiError(component.tagSpan, "Tree 须为整棵树声明 accessibilityLabel")
     }
-    const group = name === "RadioGroup" || name === "CheckboxGroup"
+    const group = isChoiceGroup(name)
     let missingGroupLabel = group
     for (const attr of component.attributes) {
       if (attr.kind === "spread" && attr.dynamic) {

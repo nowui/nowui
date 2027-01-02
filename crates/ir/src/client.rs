@@ -215,6 +215,13 @@ pub struct Content {
         deserialize_with = "crate::protection::present"
     )]
     pub switch_input: Option<Box<SwitchInput>>,
+    /// 独立选择组。候选和初值各按源码顺序保存，按键关联。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub choice_input: Option<Box<ChoiceInput>>,
     /// 初始页 onShow 的读取与回填。保留静态来源，不表示已授权或已经执行。
     #[serde(
         default,
@@ -718,6 +725,74 @@ pub struct SwitchDisabled {
     pub span: SourceSpan,
     /// 简写时指向 disabled 本身。
     pub value_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChoiceInput {
+    pub span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub binding_span: SourceSpan,
+    pub setter_span: SourceSpan,
+    pub initial_span: SourceSpan,
+    /// 单选保留唯一原值，多选保留每个原项，空数组表示已知未选。
+    pub initial: Vec<ChoiceKey>,
+    pub input: ChoiceGroup,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChoiceKey {
+    pub key: String,
+    pub span: SourceSpan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChoiceKind {
+    Radio,
+    Checkbox,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChoiceGroup {
+    pub span: SourceSpan,
+    pub tag_span: SourceSpan,
+    pub import_span: SourceSpan,
+    pub kind: ChoiceKind,
+    pub label: String,
+    pub label_span: SourceSpan,
+    pub value_span: SourceSpan,
+    pub read_span: SourceSpan,
+    pub change_span: SourceSpan,
+    pub handler_span: SourceSpan,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub disabled: Option<SwitchDisabled>,
+    /// options 的右值。具名时另存声明标识符，内联时与 array_span 相同。
+    pub options_span: SourceSpan,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::protection::present"
+    )]
+    pub options_binding_span: Option<SourceSpan>,
+    pub array_span: SourceSpan,
+    pub options: Vec<ChoiceOption>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChoiceOption {
+    pub span: SourceSpan,
+    pub key: String,
+    pub key_span: SourceSpan,
+    pub label: String,
+    pub label_span: SourceSpan,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

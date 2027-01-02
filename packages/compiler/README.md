@@ -48,6 +48,7 @@ Web 输出 `webDocument`，在 `document` 查看文档地址和正文。App 输�
 
 - 点击赋值时，先放读取状态的 `Text`，再放文字按钮。`onClick` 用无参箭头函数直接调用更新函数。初值和新值都使用字符串字面量。
 - 独立开关用布尔字面量初始化，`Page` 内只放 `<Switch checked={enabled} accessibilityLabel="显示进度" onChange={setEnabled} />`。`checked` 和 `onChange` 直接绑定同一状态的值和更新函数。名称须为非空白字符串字面量。`disabled` 可省略、简写或使用布尔字面量。`switchInput` 仅在显式声明时保留禁用值及其位置。
+- 独立选择组在 `Page` 内只放一个 `RadioGroup` 或 `CheckboxGroup`。`value` 和 `onChange` 直接绑定同一状态，组名与禁用方式同独立开关。`options` 直接写数组或引用 `setup` 中的本地常量数组。每项用字符串字面量给出唯一非空 `key` 和可读的 `label`，标签可同名。单选初值为一个候选键，多选为不重复的候选键数组，空候选只接受空多选。`choiceInput` 分别保留候选和初值的原序与位置。最多 509 项，组名、候选键与标签、初始键合计最多 49,152 个 UTF-8 字节。两端目前可编译计划，生成目标会在控件标签处提示尚未支持。
 - 输入回显时，用 `useState("")` 初始化。先放独立的 `Input`，再放 `Text`。输入值和正文直接读取同一个状态。用非空白的 `accessibilityLabel` 字符串字面量提供名称，`onChange` 把本次变更直接传给更新函数。计划只记绑定和来源，不保存用户输入。
 - 提交后才回显时，在 `Page` 内先放 `Form`，再放读取页面状态的 `Text`。`initialValues` 直接声明一个单行字符串字段。草稿子函数只返回一个 `FormItem`，用 `field={draft.fields.note}` 绑定原字段，用非空白的 `label` 命名，内部放一个无属性的 `Input`。对应的 `onSubmit={values => setShown(values.note)}` 读取提交快照。字段名和绑定变量按实际声明解析。草稿初值与 `useState` 的正文初值各自独立。
 

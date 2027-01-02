@@ -3,8 +3,8 @@ use super::{Input, inside, literal, width};
 use nowui_ir::{
     SourceSpan,
     client::{
-        MemberUpdate, NumberInput, StateButton, StateInput, StateText, StringState, SwitchDisabled,
-        SwitchInput,
+        ChoiceInput, ChoiceKind, MemberUpdate, NumberInput, StateButton, StateInput, StateText,
+        StringState, SwitchDisabled, SwitchInput,
     },
 };
 
@@ -99,6 +99,7 @@ impl Input {
         (value, read, prefix): (&SourceSpan, &SourceSpan, &str),
         (change, handler): (&SourceSpan, &SourceSpan),
         disabled: Option<&SwitchDisabled>,
+        options: Option<&SourceSpan>,
     ) -> bool {
         let root = &self.page.root;
         let attribute = |span: &SourceSpan| {
@@ -129,6 +130,13 @@ impl Input {
             && prop(value, read, prefix)
             && prop(change, handler, "onChange={")
             && separate(value, change)
+            && options.is_none_or(|at| {
+                setting(at)
+                    && at.start - tag.end >= "options={".len() as u32
+                    && separate(at, value)
+                    && separate(at, change)
+                    && disabled.is_none_or(|flag| separate(at, &flag.span))
+            })
             && disabled.is_none_or(|flag| {
                 let span = &flag.span;
                 let at = &flag.value_span;
@@ -159,7 +167,94 @@ impl Input {
                 (&input.checked_span, &input.read_span, "checked={"),
                 (&input.change_span, &input.handler_span),
                 input.disabled.as_ref(),
+                None,
             )
+    }
+
+    pub(super) fn valid_choice(&self, state: &ChoiceInput) -> bool {
+        let input = &state.input;
+        let array = &input.array_span;
+        let initial = &state.initial_span;
+        if input.options.len() > 509
+            || state.initial.len() > input.options.len()
+            || !self.valid_initializer(
+                &state.span,
+                &state.import_span,
+                &state.binding_span,
+                &state.setter_span,
+                initial,
+            )
+            || !self.valid_editor(
+                (&input.span, &input.tag_span, &input.import_span),
+                (&input.label, &input.label_span),
+                (&input.value_span, &input.read_span, "value={"),
+                (&input.change_span, &input.handler_span),
+                input.disabled.as_ref(),
+                Some(&input.options_span),
+            )
+        {
+            return false;
+        }
+        if let Some(binding) = &input.options_binding_span {
+            let page = &self.page;
+            if !inside(&page.setup_span, binding)
+                || !inside(&page.setup_span, array)
+                || binding.end >= array.start
+                || array.end > page.render_span.start
+                || !(array.end < state.binding_span.start || state.span.end < binding.start)
+            {
+                return false;
+            }
+        } else if *array != input.options_span {
+            return false;
+        }
+        let radio = input.kind == ChoiceKind::Radio;
+        if array.end - array.start < 2
+            || initial.end - initial.start < 2
+            || (radio && state.initial.len() != 1)
+        {
+            return false;
+        }
+        let mut bytes = input.label.len();
+        let mut keys = std::collections::HashSet::new();
+        let mut end = array.start;
+        for option in &input.options {
+            let (item, key, label) = (&option.span, &option.key_span, &option.label_span);
+            if !inside(array, item)
+                || item.start <= end
+                || item.end >= array.end
+                || !inside(item, key)
+                || !inside(item, label)
+                || item.start >= key.start.min(label.start)
+                || key.end.max(label.end) >= item.end
+                || !super::list::separate(key, label)
+                || !quoted(key, &option.key)
+                || option.key.is_empty()
+                || !quoted(label, &option.label)
+                || !super::has_label(&option.label)
+                || !keys.insert(&option.key)
+            {
+                return false;
+            }
+            end = item.end;
+            bytes += option.key.len() + option.label.len();
+        }
+        // 按原序核实每一处初值。消费同一候选两次或引用候选外的键均失败。
+        end = initial.start;
+        for selection in &state.initial {
+            let span = &selection.span;
+            let located = if radio {
+                span == initial
+            } else {
+                inside(initial, span) && end < span.start && span.end < initial.end
+            };
+            if !located || !quoted(span, &selection.key) || !keys.remove(&selection.key) {
+                return false;
+            }
+            end = span.end;
+            bytes += selection.key.len();
+        }
+        bytes <= 49_152
     }
 
     pub(super) fn valid_number(&self, state: &NumberInput) -> bool {
@@ -197,6 +292,7 @@ impl Input {
                 (&input.value_span, &input.read_span, "value={"),
                 (&input.change_span, &input.handler_span),
                 None,
+                None,
             )
     }
 
@@ -210,6 +306,7 @@ impl Input {
                 (&input.label, &input.label_span),
                 (&input.value_span, &input.read_span, "value={"),
                 (&input.change_span, &input.handler_span),
+                None,
                 None,
             )
             && inside(&input.handler_span, &input.parameter_span)

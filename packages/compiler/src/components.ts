@@ -24,8 +24,12 @@ export function isInput(name: string) {
   return name === "Input" || name === "InputNumber"
 }
 
+export function isChoiceGroup(name: string) {
+  return name === "RadioGroup" || name === "CheckboxGroup"
+}
+
 export function isChoice(name: string) {
-  return name === "RadioGroup" || name === "CheckboxGroup" || controlEntry(name) === "time"
+  return isChoiceGroup(name) || controlEntry(name) === "time"
 }
 
 export function isControl(name: string) {

@@ -14,6 +14,7 @@ import { checkClientCalls } from "../dist/pages.js"
 import { checkResources } from "../dist/resources.js"
 import { checkEvents, checkStates } from "../dist/state.js"
 import { checkLists } from "../dist/lists.js"
+import { lowerChoice } from "../dist/lower-choice.js"
 import { lowerIndexList } from "../dist/lower-index-list.js"
 import { lowerTable } from "../dist/lower-table.js"
 import { lowerSwitch } from "../dist/lower-state.js"
@@ -703,6 +704,45 @@ test("开关分别核对 checked 右值与本次 setter，禁用简写和省略�
   assert.equal((await inspect(source.replace("disabled", "disabled={false}"))).fields.disabled.value, false)
   await assert.rejects(inspect(source.replace("{checked}", "{other}")), /输入值未绑定/)
   await assert.rejects(inspect(source.replace("{set}", "{send}")), /更新函数未绑定/)
+})
+
+test("选择组分别保留候选和初值的原序，按键核实每一项", async () => {
+  const { config, root, entry } = projectPaths(tsconfig, "view.tsx")
+  const sdk = projectPaths(tsconfig, "source.ts").entry
+  const types = "export declare function useState<T>(v: T): readonly [T, (v: T) => void]"
+  const source = `
+    import { useState } from "./source.js"
+    function Screen() {
+      const items = [{key:"a", label:"X"}, {label:"X", key:"b"}] as const
+      const [value, set] = useState(["b","a"])
+      return <Page><CheckboxGroup options={items} value={value} onChange={set} accessibilityLabel="Y" /></Page>
+    }`
+  await using api = new API({ cwd: root, runExternalCode: false })
+  async function inspect(text) {
+    const layer = createFileSystemLayer([[entry, text], [sdk, types]])
+    const { snapshot, id } = await createProject(api, config, entry, layer)
+    await using current = snapshot
+    const project = current.getProject(id)
+    const file = await project.program.getSourceFile(entry)
+    paths.set(file, "view.tsx")
+    const fn = file.statements[1]
+    const [options, init, view] = fn.body.statements
+    const [state] = checkStates([init.declarationList.declarations[0].initializer], new Map(), new Map([[fn, location(fn.name)]]))
+    return await lowerChoice(project, view.expression, [options, init], state, "./source.js", "CheckboxGroup")
+  }
+  const { init, fields } = await inspect(source)
+  assert.deepEqual(init.initial.map(i => i.key), ["b", "a"])
+  assert.deepEqual(fields.options.map(i => i.key), ["a", "b"])
+  assert.equal(fields.options[1].labelSpan.start, source.lastIndexOf('"X"'))
+  assert.equal(fields.optionsBindingSpan.start, source.indexOf("items"))
+  assert.equal(fields.optionsSpan.start, source.lastIndexOf("items"))
+  const empty = source.replace('["b","a"]', "[]").replace(/= \[\{key:.* as const/, "= [] as const")
+  assert.deepEqual((await inspect(empty)).init.initial, [])
+  await assert.rejects(inspect(empty.replace("useState([])", 'useState(["a"])')), /本组选项/)
+  const duplicate = source.replace('["b","a"]', '["a","\\u0061"]')
+  await assert.rejects(inspect(duplicate), ({ diagnostic }) =>
+    diagnostic.span.start === duplicate.indexOf('"\\u0061"') &&
+    diagnostic.related[0].span.start === duplicate.lastIndexOf('"a"'))
 })
 
 test("选择组按生效选项核名称和键，同文异键可共用，重复键回指两处原值", async () => {
