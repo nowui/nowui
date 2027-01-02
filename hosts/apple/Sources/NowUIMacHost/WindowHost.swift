@@ -257,7 +257,7 @@ public final class WindowHost: NSObject, NSWindowDelegate, NSTextViewDelegate {
         return { [weak root] in root?.stop() }
     }
 
-    // 仅供受信宿主核对当前展示和原动作。独立激活及目标展示尚未接入。
+    // 仅供受信宿主核对原窗、目标挂载和返回。没有注册系统激活。
     func mountNavigation(manifest: [UInt8], entry: [UInt8], detail: [UInt8],
                          display: UInt64) throws -> NavigationRoot {
         try mountStatic { approved, _, lifetime in
