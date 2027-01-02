@@ -10,7 +10,7 @@ function identity(name) {
 }
 
 const span = start => ({ file: "module/schema.ts", start, end: start + 1 })
-function graph(buildId, modelId, position, selected = [], table = modelId, columns = [], constraints = {}, indexes = []) {
+function build(revision, modelId, position, selected = [], table = modelId, columns = [], constraints = {}, indexes = []) {
   const project = { id: identity("project"), name: "project", version: "1", manifest: "package.json" }
   const module = { id: identity("module"), name: "module", version: "1", manifest: "module/package.json" }
   const field = (id, name, kind, column, site) => ({
@@ -23,8 +23,8 @@ function graph(buildId, modelId, position, selected = [], table = modelId, colum
       key: match("key", start + 2), version: match("version", start + 4) },
   }))
   const members = operations.map(({ id, name, span: declaration }, i) => ({ id, name, declaration, span: span(100 + i) }))
-  return new ApiGraph({
-    buildId, revision: buildId, maxRequestBytes: 1024, operations,
+  const plan = {
+    buildId: "", revision, maxRequestBytes: 1024, operations,
     assembly: { project, application: { id: identity("application"), span: { file: "src/main.ts", start: 1, end: 10 } },
       sdkVersion: "1", sdkAbi: "1", modules: [module], imports: [{ consumerId: project.id, providerId: module.id, specifier: "module/api",
         target: "module/schema.ts", span: { file: "src/main.ts", start: 0, end: 1 }, reexport: false }],
@@ -39,16 +39,18 @@ function graph(buildId, modelId, position, selected = [], table = modelId, colum
         ...["version", "createdAt", "updatedAt"].map((kind, i) =>
           field(identity(modelId) + "/" + kind, kind, kind, ["version", "created_at", "updated_at"][i], span(2))),
       ] }],
-  })
+  }
+  plan.buildId = createHash("sha256").update(JSON.stringify(plan)).digest("hex")
+  return { graph: new ApiGraph(plan), buildId: plan.buildId, plan }
 }
 
 test("迁移下标只对应本报告的差异，字段归属和物理位置逐版核对", () => {
-  const previous = graph("before", "a", 3, [["both", 10], ["old", 20]])
-  const current = graph("after", "b", 4, [["both", 30], ["next", 40]])
+  const { graph: previous, buildId: previousBuildId } = build("before", "a", 3, [["both", 10], ["old", 20]])
+  const { graph: current, buildId } = build("after", "b", 4, [["both", 30], ["next", 40]])
   const change = { entity: "field", id: identity("key"), aspect: "model", beforeSpan: span(3), afterSpan: span(4), operationIds: ["both", "old", "next"].map(identity) }
   const proposal = { changeIndex: 1, conflictingId: null, kind: "ownershipChanged",
     before: { table: "a", column: "key" }, after: { table: "b", column: "key" } }
-  const report = { previousBuildId: "before", buildId: "after", changes: [{}, change],
+  const report = { previousBuildId, buildId, changes: [{}, change],
     migration: { status: "reviewRequired", basis: { verificationId: "ref" }, blockers: ["manualResolutionRequired"], proposals: [proposal] } }
   const trace = () => current.traceMigration(previous, report, 1)
   const result = trace()
@@ -64,9 +66,9 @@ test("迁移下标只对应本报告的差异，字段归属和物理位置逐�
   assert.deepEqual([both.before.span, both.after.span], [span(10), span(30)])
   assert.equal(old.after.reason, "not-in-selected-plan")
   assert.equal(next.before.reason, "not-in-selected-plan")
-  const other = graph("before", "a", 3, [["both", 10], ["old", 20]])
+  const other = build("before", "a", 3, [["both", 10], ["old", 20]]).graph
   assert.equal(current.traceMigration(other, report, 1, result.offset).reason, "stale-offset")
-  const read = (index, offset) => index.query({ buildId: "before", revision: "before",
+  const read = (index, offset) => index.query({ buildId: previousBuildId, revision: "before",
     roots: [{ operationId: identity("both"), offset }] }).results[0]
   const first = read(previous)
   assert.deepEqual(read(previous, first.offset), first)
@@ -91,10 +93,8 @@ test("迁移下标只对应本报告的差异，字段归属和物理位置逐�
 })
 
 test("迁移提交绑定原字节、两份账本和事务内复验，不能代替恢复点", () => {
-  const previousBuildId = "a".repeat(64)
-  const buildId = "b".repeat(64)
-  const previous = graph(previousBuildId, "a", 3)
-  const current = graph(buildId, "a", 4, [], "b")
+  const { graph: previous, buildId: previousBuildId, plan: before } = build("before", "a", 3)
+  const { graph: current, buildId, plan: after } = build("after", "a", 4, [], "b")
   const targetDigest = "c".repeat(64)
   const previousStructureDigest = "d".repeat(64)
   const targetStructureDigest = "e".repeat(64)
@@ -116,6 +116,11 @@ test("迁移提交绑定原字节、两份账本和事务内复验，不能代�
   assert.equal(observed.execution.outcome, "committed")
   assert.equal(observed.verification.phase, "in-transaction")
   assert.equal(observed.recoveryPoint, "unknown")
+  const stale = plan => new ApiGraph({ ...plan, revision: "edited" })
+  for (const [old, next] of [[stale(before), current], [previous, stale(after)]]) {
+    assert.equal(next.traceMigration(old, report, 0).execution, "unknown")
+    assert.equal(next.traceMigration(old, report, 0, undefined, { diffBytes, execution }).reason, "build-mismatch")
+  }
   assert.equal(trace({ execution }).execution, "unknown")
   assert.equal(trace({ diffBytes }).execution, "unknown")
   assert.equal(trace({ diffBytes, execution: {} }).execution, "unknown")
@@ -142,11 +147,9 @@ test("迁移提交绑定原字节、两份账本和事务内复验，不能代�
   assert.throws(() => trace({ diffBytes: bytes(report), execution }), /阻断/)
 })
 
-test("单批回填核对复制关系和原项，命中后回滚不算提交，不交付原键与版本", () => {
-  const previousBuildId = "1".repeat(64)
-  const buildId = "2".repeat(64)
-  const previous = graph(previousBuildId, "a", 3, [], "a", ["source"])
-  const current = graph(buildId, "a", 3, [], "a", ["source", "target"])
+function expansion(constraints) {
+  const { graph: previous, buildId: previousBuildId } = build("before", "a", 3, [], "a", ["source"], constraints)
+  const { graph: current, buildId } = build("after", "a", 3, [], "a", ["source", "target"], constraints)
   const targetDigest = "3".repeat(64)
   const previousStructureDigest = "4".repeat(64)
   const targetStructureDigest = "5".repeat(64)
@@ -169,15 +172,15 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
     keys, versions: ["1", "9223372036854775807"], matchedIndexes: [1, 0] }
   const trace = (patch = {}, submit = execution, offset) =>
     current.traceMigration(previous, report, 0, offset, { diffBytes, execution: submit, batch: { ...batch, ...patch } })
-  const checkColumns = constraints => {
-    const old = graph(previousBuildId, "a", 3, [], "a", ["source"], constraints)
-    const next = graph(buildId, "a", 3, [], "a", ["source", "target"], constraints)
-    return next.traceMigration(old, report, 0, undefined, { diffBytes, execution, batch })
-  }
-  for (const maxLength of [1, 4096]) assert.equal(checkColumns({ maxLength }).batch.outcome, "committed")
+  return { previous, current, report, previousStructureDigest, execution, copy, batch, keys, trace }
+}
+
+test("单批回填核对复制关系和原项，命中后回滚不算提交，不交付原键与版本", () => {
+  const { previous, current, report, previousStructureDigest, execution, copy, batch, keys, trace } = expansion()
+  for (const maxLength of [1, 4096]) assert.equal(expansion({ maxLength }).trace().batch.outcome, "committed")
   for (const invalid of [{ kind: "integer", min: null, maxLength: null },
     { nullable: false, default: null }, { maxLength: 4097 }]) {
-    assert.throws(() => checkColumns(invalid), /回填复制关系/)
+    assert.throws(() => expansion(invalid).trace(), /回填复制关系/)
   }
   for (const edit of [r => r.changes[0].aspect = "name", r => r.migration.proposals[0].kind = "rename"]) {
     const other = structuredClone(report)
@@ -223,20 +226,18 @@ test("单批回填核对复制关系和原项，命中后回滚不算提交，�
 })
 
 test("字段和操作不能冒用其他声明的永久身份", () => {
-  assert.throws(() => graph("before", "a", 3, [["key", 10]]), /不同声明不能共用永久身份/)
-  assert.throws(() => graph("after", "a", 3, [], "a", ["application"]), /不同声明不能共用永久身份/)
+  assert.throws(() => build("before", "a", 3, [["key", 10]]), /不同声明不能共用永久身份/)
+  assert.throws(() => build("after", "a", 3, [], "a", ["application"]), /不同声明不能共用永久身份/)
 })
 
 test("普通索引按原列和两次事务核实，单次建成不能证明发布", () => {
-  const previousBuildId = "a".repeat(64)
-  const buildId = "b".repeat(64)
   const binding = { applicationId: identity("application"), moduleId: identity("module"),
     modelId: identity("a"), fieldId: identity("ref") }
   const group = { fields: [{ fieldId: binding.fieldId, span: span(61) }], span: { ...span(60), end: 63 } }
-  const model = (id, indexes) => graph(id, "a", 3, [], "a", ["ref"],
+  const model = (revision, indexes) => build(revision, "a", 3, [], "a", ["ref"],
     { kind: "reference", references: "a", nullable: false, default: null, maxLength: null }, indexes)
-  const previous = model(previousBuildId, [])
-  const current = model(buildId, [group])
+  const { graph: previous, buildId: previousBuildId } = model("before", [])
+  const { graph: current, buildId } = model("after", [group])
   const targetDigest = "c".repeat(64)
   const previousStructureDigest = "d".repeat(64)
   const targetStructureDigest = "e".repeat(64)
