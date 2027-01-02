@@ -9,6 +9,8 @@ mod capacity;
 mod collection;
 mod collection_read;
 mod command_result;
+#[cfg(any(unix, feature = "security-openssl"))]
+mod commit;
 mod create;
 mod cursor;
 mod db;

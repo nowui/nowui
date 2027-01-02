@@ -1,4 +1,15 @@
 //! 本次有效任职的直接汇报关系。每段任职有独立的永久身份，重聘不得复用。
+#[cfg(feature = "security-openssl")]
+mod catalog;
+#[cfg(feature = "security-openssl")]
+mod store;
+#[cfg(feature = "security-openssl")]
+pub use super::commit::CommitPermit;
+#[cfg(feature = "security-openssl")]
+pub use store::{
+    Action, Appointment, AppointmentOutcome, Approval, Authority, Installation, State, Store,
+};
+
 use super::{Error, Result, access::MAX_KEYS, input::MAX_ITEMS};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
