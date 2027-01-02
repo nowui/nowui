@@ -85,6 +85,21 @@ test("文件有未解析引用时保留已知绑定与覆盖修订，不能证�
   }])
 })
 
+test("const 断言不缺引用，同名属性保留绑定，未知类型仍缺证", async () => {
+  await using compiler = new Compiler(options)
+  const analyze = (revision, text) => compiler.analyze({ revision, edits: [{ file: "main.ts", text }] })
+  const text = "const row = { const: 1 } as const\nconst items = [row.const] as const satisfies readonly number[]"
+  const { facts, diagnostics } = await analyze("first", text)
+  assert.deepEqual(diagnostics, [])
+  assert.equal(facts.coverage[0].status, "checked")
+  const property = facts.declarations.find(d => d.name === "const")
+  assert.equal(property.span.start, text.indexOf("const:"))
+  assert.equal(facts.references.find(r => r.target === property.id).span.start, text.indexOf(".const") + 1)
+  const invalid = await analyze("invalid", text.replace("as const", "as Missing"))
+  assert.deepEqual(invalid.diagnostics.map(d => d.code), ["TS2304"])
+  assert.equal(invalid.facts.coverage[0].status, "incomplete")
+})
+
 test("内建 undefined 不缺引用，局部同名仍指向参数，动态下标仍缺证", async () => {
   await using compiler = new Compiler(options)
   const analyze = (revision, text) => compiler.analyze({ revision, edits: [{ file: "main.ts", text }] })
