@@ -932,40 +932,53 @@ test("时间选择器和独立数值输入按子路径的实际声明识别别�
   const time = projectPaths(tsconfig, "time.d.ts").entry
   const number = projectPaths(tsconfig, "number.d.ts").entry
   const types = `
-    type Props = { value: number, onChange(value: number): void }
+    type Props = { value: number, onChange(value: number): void, accessibilityLabel: string }
     export declare function DatePicker(p: Props): unknown
     export declare function TimePicker(p: Props): unknown
   `
   const source = `
     import { DatePicker as Day, TimePicker } from "./time.js"
     import { InputNumber as Numeric } from "./number.js"
-    function DatePicker(p: Parameters<typeof Day>[0]) { return <Day value={p.value} onChange={p.onChange} /> }
+    function DatePicker(p: Omit<Parameters<typeof Day>[0], "accessibilityLabel">) {
+      return <Day value={p.value} onChange={p.onChange} accessibilityLabel="日期" />
+    }
     function change() {}
-    const clock = <TimePicker value={0} onChange={change} />
+    const clock = <TimePicker value={0} onChange={change} {...{accessibilityLabel:"时间"}} />
     const local = <DatePicker value={0} onChange={change} />
     const input = <Numeric value={null} onChange={change} accessibilityLabel="数值" />
   `
   await using api = new API({ cwd: root, runExternalCode: false })
-  const layer = createFileSystemLayer([[entry, source], [time, types],
-    [number, "export declare function InputNumber(p: unknown): unknown"]])
-  const { snapshot, id } = await createProject(api, config, entry, layer)
-  const project = snapshot.getProject(id)
-  const file = await project.program.getSourceFile(entry)
-  paths.set(file, "view.tsx")
-  const entries = new Map([["number", { file: number }], ["time", { file: time }]])
-  const { escaped, setters } = await checkClientCalls(project, "", [file], entries)
-  const sites = await componentSites(project, "", [file], escaped, entries)
+  async function inspect(text) {
+    const layer = createFileSystemLayer([[entry, text], [time, types],
+      [number, "export declare function InputNumber(p: unknown): unknown"]])
+    const { snapshot, id } = await createProject(api, config, entry, layer)
+    await using current = snapshot
+    const project = current.getProject(id)
+    const file = await project.program.getSourceFile(entry)
+    paths.set(file, "view.tsx")
+    const entries = new Map([["number", { file: number }], ["time", { file: time }]])
+    const { escaped, setters, references } = await checkClientCalls(project, "", [file], entries)
+    const sites = await componentSites(project, "", [file], escaped, entries)
+    const handlers = await checkEvents(project, sites, setters, new Set())
+    await checkResources(project, root, "web", sites.components, sites.values, references)
+    return { components: sites.components, handlers: handlers.map(node => node.getStart()) }
+  }
+  const { components, handlers } = await inspect(source)
   const cut = s => source.slice(s.start, s.end)
-  assert.deepEqual(sites.components.map(c => [c.name, c.origin.kind, cut(c.tagSpan)]), [
+  assert.deepEqual(components.map(c => [c.name, c.origin.kind, cut(c.tagSpan)]), [
     ["DatePicker", "sdk", "Day"], ["TimePicker", "sdk", "TimePicker"], ["DatePicker", "source", "DatePicker"],
     ["InputNumber", "sdk", "Numeric"],
   ])
-  assert.equal(cut(sites.components[0].origin.importSpan), '"./time.js"')
-  assert.equal(cut(sites.components[3].origin.importSpan), '"./number.js"')
-  const handlers = await checkEvents(project, sites, setters, new Set())
-  assert.deepEqual(handlers.map(node => node.getStart()), [
+  assert.equal(cut(components[0].origin.importSpan), '"./time.js"')
+  assert.equal(cut(components[3].origin.importSpan), '"./number.js"')
+  assert.deepEqual(handlers, [
     source.indexOf("p.onChange"), source.indexOf("change}"), source.lastIndexOf("change}"),
   ])
+  const missing = source.replace(' accessibilityLabel="日期"', "")
+  await assert.rejects(inspect(missing), ({ diagnostic }) => diagnostic.span.start === missing.indexOf("<Day") + 1)
+  const blank = source.replace('"时间"', '"　" as const')
+  await assert.rejects(inspect(blank), ({ diagnostic }) => diagnostic.span.start === blank.indexOf('"　"'))
+  await inspect(blank.replace('as const}}', 'as const}} accessibilityLabel="时刻"'))
 })
 
 test("同一函数逐项调用不同的实参，区分注册、改绑和实际调用", async () => {
