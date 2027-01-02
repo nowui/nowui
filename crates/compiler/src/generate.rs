@@ -1,6 +1,6 @@
 use nowui_client::native::{Failure as BlockError, Target};
 use nowui_compiler::{Failure, client, native, static_page};
-use nowui_ir::client::Plan;
+use nowui_ir::client::{Layout, Plan};
 use serde::Deserialize;
 use std::{
     ffi::{OsStr, OsString},
@@ -132,12 +132,15 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
                 }
             }
             let bundle = native::compile(&plan, t).map_err(|error| {
-                if let Some(nowui_ir::client::Layout::Wrap(wrap)) = content.layout.as_deref()
-                    && error.reason == nowui_client::native::Reason::Capability
+                // 单页 Wrap 的前三个引用固定为页面、Page、Wrap。同文项仍各占一个引用。
+                if let Some(Layout::Wrap(wrap)) = content.layout.as_deref()
+                    && error.reason == nowui_client::native::Reason::Budget
+                    && let Some(index) = error.reference.and_then(|r| r.checked_sub(4))
+                    && let Some(Layout::Text(text)) = wrap.children.get(index as usize)
                 {
                     return Failure::from(static_page::Error {
-                        span: &wrap.tag_span,
-                        reason: "原生目标尚不支持 Wrap 布局",
+                        span: &text.value_span,
+                        reason: "原生 Wrap 页块最多支持 256 种不同正文",
                     });
                 }
                 if let Some(form) = content.state.as_ref().and_then(|state| state.form.as_ref())
