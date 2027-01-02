@@ -18,6 +18,7 @@ function inside(outer: SourceSpan, inner: SourceSpan) {
 
 export function pageSites(client: ClientFacts, selected: ReadonlySet<string>,
   resolve: (span: SourceSpan) => Declaration | undefined, refersToPage: (page: Declaration, span: SourceSpan) => boolean,
+  uniqueReference: (span: SourceSpan, id: string) => boolean,
   currentBinding: (span: SourceSpan, required?: boolean) => boolean, correcting: boolean,
   link: (key: string, binding: PageBinding) => void) {
   function copy({ file, start, end }: SourceSpan) {
@@ -27,6 +28,7 @@ export function pageSites(client: ClientFacts, selected: ReadonlySet<string>,
     return span
   }
   const pages = new Map<string, PageSite>()
+  const detached = new Set<string>()
   const owners = new Map<string, PageSite | undefined>()
   for (const raw of client.pages) {
     const { declaration, span, setupSpan, route } = raw
@@ -79,13 +81,26 @@ export function pageSites(client: ClientFacts, selected: ReadonlySet<string>,
         ordered(keySpan, bindingSpan) && (!i || ordered(all[i - 1]!.bindingSpan, keySpan)))
       return Object.freeze({ keySpan: copy(keySpan), bindingSpan: copy(bindingSpan) })
     })
+    // 具名 setup 的声明可以在函数体之外。只沿本次页面实参的唯一引用核对。
+    let setupReference: PageSite["setupReference"]
+    if (raw.setupReference !== undefined) {
+      const use = copy(raw.setupReference.span), target = copy(raw.setupReference.declaration)
+      check(inside(span, use) && (!route || !inside(route.span, use)) &&
+        !inside(span, setupSpan) && target.file === setupSpan.file)
+      const fn = resolve(target)
+      if (!fn || !uniqueReference(use, fn.id)) detached.add(key)
+      setupReference = Object.freeze({ span: use, declaration: target })
+      positions.push(use, target)
+    }
     const page = Object.freeze({ declaration: copy(declaration), span: copy(span), setupSpan: copy(setupSpan),
+      ...(setupReference && { setupReference }),
       hooks: Object.freeze(hooks), ...(address && { route: address }),
       ...(parameterBindings?.length && { parameterBindings: Object.freeze(parameterBindings) }) })
     pages.set(key, page)
     // 多页可复用同一 setup，不能据此给闭包指定唯一来源。
     const setup = spanKey(setupSpan)
     owners.set(setup, owners.has(setup) ? undefined : page)
+    if (detached.has(key)) continue
     for (const site of positions) link(spanKey(site), { kind: "clientPage", page })
   }
   for (const entry of client.routes) {
@@ -141,6 +156,7 @@ export function pageSites(client: ClientFacts, selected: ReadonlySet<string>,
     } else check(awaitSpan === undefined)
     if (source) {
       owner(source, awaitSpan ?? span)
+      if (detached.has(spanKey(source))) continue
       positions.push(source)
     }
     const params = supplied(raw.params, route.params, positions)
@@ -153,6 +169,7 @@ export function pageSites(client: ClientFacts, selected: ReadonlySet<string>,
   for (const { span, source, fields, references } of client.finishes ?? []) {
     const { route } = owner(source, span)
     check(route?.result && !calls.has(spanKey(span)))
+    if (detached.has(spanKey(source))) continue
     calls.add(spanKey(span))
     const positions = [span, source, route.span, route.pathSpan]
     const values = supplied(fields, route.result, positions)
@@ -161,4 +178,5 @@ export function pageSites(client: ClientFacts, selected: ReadonlySet<string>,
     const finish = Object.freeze({ span: copy(span), source: copy(source), fields: values, ...via })
     for (const key of new Set(positions.map(spanKey))) link(key, { kind: "clientFinish", finish })
   }
+  return detached
 }
