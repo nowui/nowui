@@ -8,6 +8,7 @@ pub(super) fn browser<'a>(
     files: &mut Vec<File>,
 ) -> Result<(), Error<'a>> {
     let item = &form.item;
+    let submitter = form.submitter.as_deref();
     let update = &form.update;
     let initial = browser_text(&state.initial, &state.initial_span)?;
     let value = browser_text(&form.initial, &form.value_span)?;
@@ -65,14 +66,23 @@ const name = "#,
     js.mark("receiver", &update.receiver_span, "values");
     js.contents.push('[');
     js.mark("argument", &update.member_span, &key);
+    js.contents.push_str("])");
+    if submitter.is_some() {
+        js.contents.push_str(", true");
+    }
     js.contents.push_str(
-        r#"]))
+        r#")
     return () => lifetime.abort()
   }, [])
   return <>
     <"#,
     );
     js.mark("form", &form.tag_span, "form");
+    if let Some(action) = submitter {
+        js.contents.push_str(" className=\"");
+        js.mark("column", &action.column.tag_span, "column");
+        js.contents.push('"');
+    }
     js.contents.push_str(">\n      <");
     js.mark("item", &item.tag_span, "label");
     js.contents.push_str("><span className=\"leaf\">{");
@@ -80,12 +90,23 @@ const name = "#,
     js.contents.push_str("}</span><");
     js.mark("input", &item.input.tag_span, "input");
     // 接管前阻止隐式提交刷新整页。接管后同一节点的文字与选区都留在原生控件中。
-    js.contents.push_str(
-        r#" type="text" ref={field} defaultValue={original} /></label>
-      <button ref={submitter} type="submit" hidden disabled />
-    </form>
-    <span className="leaf">{"#,
-    );
+    js.contents
+        .push_str(" type=\"text\" ref={field} defaultValue={original} /></label>\n      <");
+    if let Some(action) = submitter {
+        let b = &action.button;
+        let caption = browser_text(&b.value, &b.value_span)?;
+        js.mark("button", &b.tag_span, "button");
+        js.contents.push_str(" ref={submitter} type=");
+        js.mark("submitType", &b.type_span, "\"submit\"");
+        js.contents.push_str(" disabled className=\"leaf\">{");
+        js.mark("text", &b.value_span, &caption);
+        js.contents.push_str("}</button>");
+    } else {
+        js.contents
+            .push_str("button ref={submitter} type=\"submit\" hidden disabled />");
+    }
+    js.contents
+        .push_str("\n    </form>\n    <span className=\"leaf\">{");
     js.mark("read", &state.text.expression_span, "shown");
     js.contents.push_str("}</span>\n  </>\n}");
     files.push(js);

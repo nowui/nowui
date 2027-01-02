@@ -216,19 +216,12 @@ fn render<'a>(
         });
     }
     let form = state.and_then(|s| s.form.as_deref().map(|f| (s, f)));
-    if let Some((_, form)) = form
-        && let Some(submitter) = &form.submitter
-    {
-        return Err(Error {
-            span: &submitter.button.tag_span,
-            reason: "当前目标尚不支持显式表单提交按钮",
-        });
-    }
+    let submitter = form.and_then(|(_, f)| f.submitter.as_deref());
     if let Some((_, form)) = form
         && target != Target::Browser
     {
         return Err(Error {
-            span: &form.tag_span,
+            span: submitter.map_or(&form.tag_span, |s| &s.button.tag_span),
             reason: "当前目标尚不支持提交表单并显示正文",
         });
     }
@@ -344,6 +337,8 @@ fn render<'a>(
     let theme = &origin.theme;
     let control = if button.is_some() || state_button.is_some() {
         Control::Button
+    } else if submitter.is_some() {
+        Control::SubmitForm
     } else if switch.is_some() {
         Control::Switch
     } else if choice.is_some() {
@@ -381,6 +376,14 @@ fn render<'a>(
             "gap:8px;align-items:baseline}form>label>input{min-inline-size:0;inline-size:100%}",
             "form+.leaf{display:block;margin-block-start:.5em}"
         ));
+        if submitter.is_some() {
+            css.push_str(concat!(
+                "form.column{display:flex;flex-direction:column;gap:8px}",
+                "form.column>button{align-self:flex-start;max-inline-size:100%}",
+                "form.column input,form.column button{font:inherit;box-sizing:border-box;min-block-size:40px}",
+                "@media (pointer:coarse){form.column input,form.column button{min-block-size:48px}}"
+            ));
+        }
     }
     if state_button.is_some() && matches!(target, Target::Browser) {
         // 正文换行时也要给按钮的键盘焦点环留出页面底色。
@@ -536,6 +539,7 @@ fn browser_text<'a>(value: &str, span: &'a SourceSpan) -> Result<String, Error<'
 enum Control {
     None,
     Button,
+    SubmitForm,
     Icon,
     Input,
     Switch,
@@ -611,6 +615,11 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
         Target::Browser => "body,.root",
         Target::WeChat => "page,.root",
     };
+    let button = matches!(control, Control::Button | Control::SubmitForm);
+    let input = matches!(
+        control,
+        Control::Input | Control::SubmitForm | Control::Switch | Control::Choice
+    );
     let rule = |mode: Mode<'_>| {
         let ink = mode.text.base;
         let bg = mode.surface;
@@ -625,10 +634,7 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
             "{selector}{{background-color:{bg};color:{ink};--brand:{};}}",
             p.brand
         );
-        if matches!(
-            control,
-            Control::Icon | Control::Input | Control::Switch | Control::Choice
-        ) {
+        if input || control == Control::Icon {
             let boundary = mode.boundary?;
             let contrasted = |background: &str| {
                 boundary.checks.iter().any(|check| {
@@ -661,7 +667,7 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
                 ));
             }
         }
-        if control == Control::Button {
+        if button {
             let fg = mode.solid.foreground;
             let b = mode.solid.background;
             if ![fg, b.normal, b.hover, b.pressed, b.disabled]
@@ -682,24 +688,19 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
                 b.normal, b.hover, b.pressed, b.disabled
             ));
         }
-        if target == Target::Browser
-            && matches!(
-                control,
-                Control::Button | Control::Input | Control::Switch | Control::Choice
-            )
-        {
+        if target == Target::Browser && (input || button) {
             // 主题按页面底色核对焦点环，两侧都要留出底色。系统强制配色仍可覆盖。
             let ring = mode.focus.base;
             if !color(ring) {
                 return None;
             }
-            let tag = if control == Control::Button {
-                "button"
-            } else {
-                "input"
+            let focus = match control {
+                Control::Button => "button:focus-visible",
+                Control::SubmitForm => "input:focus-visible,button:focus-visible",
+                _ => "input:focus-visible",
             };
             css.push_str(&format!(
-                "{tag}:focus-visible{{outline:2px solid {ring};outline-offset:2px}}"
+                "{focus}{{outline:2px solid {ring};outline-offset:2px}}"
             ));
         }
         Some(css)
@@ -718,8 +719,10 @@ fn stylesheet(theme: &Theme, raw: &[u8], target: Target, control: Control) -> Op
     if control == Control::Choice {
         css.push_str(include_str!("../templates/browser/choice.css"));
     }
-    if control == Control::Button && matches!(target, Target::Browser) {
-        css.push_str("button+[role=alert]{display:block;margin-block-start:6px}");
+    if button && matches!(target, Target::Browser) {
+        if control == Control::Button {
+            css.push_str("button+[role=alert]{display:block;margin-block-start:6px}");
+        }
         // 强制配色下填充可能与页面同色，避免默认立体边框把系统描边色变浅。
         css.push_str("@media (forced-colors:active){button{border-style:solid}}");
     }
