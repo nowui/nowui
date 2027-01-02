@@ -4757,7 +4757,7 @@ test("macOS 两页结果导航分别核同名入参和结果，任一页改绑�
     initial: "", initialSpan: home(129, 131), routeAction: action, text }
   client.states = [{ span: state.span, initialSpan: state.initialSpan, owner: page.declaration,
     bindings: [state.bindingSpan, state.setterSpan] }]
-  const parameter = { ...param, bindingSpan: dest(157), destructureSpan: dest(156, 159) }
+  const parameter = { ...param, bindingSpan: dest(157), destructureSpan: dest(152, 159) }
   const finish = { ...button(dest(244, 285), dest(261, 265), { kind: "expression", span: dest(267, 270) }),
     actionNameSpan: dest(176, 180), actionSpan: dest(166, 205), label: { fieldSpan: dest(268), expressionSpan: dest(268) },
     call: { span: call.span, importSpan: second, argument: { ...output, value: "甲" } } }
@@ -4831,9 +4831,33 @@ test("macOS 两页结果导航分别核同名入参和结果，任一页改绑�
   mismatch.declarations.find(d => d.id === "result").name = "y"
   const stale = new SourceGraph(mismatch)
   assert.throws(() => locate(1, 19, rows, required, "macOS", stale))
+
+  // 显式 { x: x } 的原键与按钮中的 x 分指入参和局部声明，结果也叫 x。
+  const explicit = structuredClone(facts)
+  const key = { span: dest(153), target: "key" }, rawName = "\\u0078"
+  const detail = explicit.client.pages[1]
+  detail.parameterBindings = [{ keySpan: key.span, bindingSpan: parameter.bindingSpan }]
+  detail.route.params[0].rawName = rawName
+  explicit.declarations.push({ id: key.target, name: rawName, span: dest(90, 96) })
+  explicit.references.push(key)
+  const part = explicit.coverage[2]
+  part.referenceCount++
+  const linked = new SourceGraph(explicit)
+  const title = () => locate(1, 21, rows, required, "macOS", linked)
+  assert.deepEqual(title().span, finish.label.fieldSpan)
+  const wrong = { ...key, target: "result" }
+  const rest = explicit.references.filter(r => r.span.file === second.file && r !== key)
+  for (const [i, replacements] of [[], [wrong], [key, wrong], [key]].entries()) {
+    const references = rest.concat(replacements)
+    assert.ok(linked.update(revision, { revision, declarations: [], references,
+      coverage: [{ ...part, version: i + 2, replaces: i + 1, referenceCount: references.length }] }))
+    if (i < 3) assert.throws(title)
+    else assert.deepEqual(title().span, finish.label.fieldSpan)
+  }
 })
 
-for (const destructured of [false, true]) test(`具名导航复核处理函数、目标路径和${destructured ? "解构" : "直接"}参数`, () => {
+for (const mode of ["直接", "解构", "转义声明"]) test(`具名导航复核处理函数、目标路径和${mode}参数`, () => {
+  const destructured = mode === "解构"
   const facts = navigationFacts("app")
   const { revision, client } = facts
   const [, dest] = client.pages, [nav] = client.navigations
@@ -4842,13 +4866,15 @@ for (const destructured of [false, true]) test(`具名导航复核处理函数�
   const tagSpan = at(246, 252), valueSpan = at(269, 271), expressionSpan = at(390, 395)
   const bindingSpan = at(373, 378)
   const parameter = { ...dest.route.params[0], bindingSpan, ...(destructured && { destructureSpan: at(372, 379) }) }
+  if (mode === "转义声明") dest.route.params[0].rawName = "k\\u0065y"
+  const token = dest.route.params[0].rawName ?? "key"
   const reference = destructured ? { expressionSpan, fieldSpan: expressionSpan }
     : { expressionSpan, receiverSpan: at(390, 391), fieldSpan: at(392, 395) }
   const reads = destructured ? [{ target: "binding", span: expressionSpan }]
     : [{ target: "binding", span: reference.receiverSpan }, { target: "property", span: reference.fieldSpan }]
   facts.declarations.push({ id: "action", name: "open", span: actionNameSpan },
     { id: "other", name: "open", span: at(211, 215) },
-    { id: "binding", name: "local", span: bindingSpan }, { id: "property", name: "key", span: at(345, 348) },
+    { id: "binding", name: "local", span: bindingSpan }, { id: "property", name: token, span: at(345, 345 + token.length) },
     { id: "shadow", name: "key", span: at(380, 383) })
   const handler = { span: handlerSpan, target: "action" }
   const refs = facts.references.slice(1)

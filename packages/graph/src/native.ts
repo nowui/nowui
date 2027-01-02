@@ -106,7 +106,7 @@ function routeSources(artifact: ReturnType<typeof clientArtifact>) {
   check(bindings(location(result.nameSpan)).some(b => b.kind === "clientPage" && same(b.page.declaration, second) &&
     same(b.page.span, page.span) && same(b.page.setupSpan, page.setupSpan) && b.page.route &&
     same(b.page.route.pathSpan, page.pathSpan) && isDeepStrictEqual(b.page.route.result, [result]) &&
-    isDeepStrictEqual(b.page.route.params, [{ name: parameter.name, span: parameter.span }])))
+    b.page.route.params.length === 1)) // 入参的名称、原位和读取已由 parameterRead 核过。
   for (const operation of [navigation, call]) {
     const sdk = location(operation.importSpan)
     check(sdk.file === location(operation.span).file && bindings(sdk).some(b => b.kind === "clientSdk" && !b.reexport))
