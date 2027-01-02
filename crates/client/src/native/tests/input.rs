@@ -264,3 +264,125 @@ fn number_input_is_a_separate_android_binding() {
     let raw = serde_json::to_value(host.capabilities).unwrap();
     assert!(raw.get("numberInput").is_none());
 }
+
+fn switch(initial: bool, disabled: Option<bool>) -> Page {
+    Page {
+        page: 1,
+        content: 2,
+        body: Body::SwitchInput(SwitchInput {
+            state: 3,
+            initial: Flag {
+                reference: 4,
+                value: initial,
+            },
+            input: 5,
+            read: 6,
+            label: Text {
+                reference: 7,
+                value: "L".into(),
+            },
+            event: 8,
+            disabled: disabled.map(|value| Flag {
+                reference: 9,
+                value,
+            }),
+        }),
+    }
+}
+
+#[test]
+fn switch_preserves_boolean_sites_including_explicit_false() {
+    for (initial, disabled) in [(false, None), (true, Some(false)), (false, Some(true))] {
+        let bytes = encode(&switch(initial, disabled)).unwrap();
+        let count = if disabled.is_some() { 9 } else { 8 };
+        let pages = &[Block {
+            bytes: &bytes,
+            references: &REFS[..count],
+        }];
+        let mut h = host();
+        h.capabilities = Capabilities {
+            content: true,
+            state: true,
+            switch_input: true,
+            disabled: disabled.is_some(),
+            ..Default::default()
+        };
+        let (stats, view) = codec::inspect(&h, h.target, pages, Some(0)).unwrap();
+        assert_eq!((stats.nodes, stats.depth), (count, 4));
+        assert_eq!(stats.required, h.capabilities);
+        let Some(View::SwitchInput(s)) = view else {
+            panic!()
+        };
+        assert_eq!(
+            [
+                s.state,
+                s.initial.reference,
+                s.input,
+                s.read,
+                s.label.reference,
+                s.event
+            ],
+            HOME[2..]
+        );
+        assert_eq!((s.initial.value, s.label.value), (initial, "L"));
+        assert_eq!(
+            s.disabled,
+            disabled.map(|value| Flag {
+                reference: 9,
+                value
+            })
+        );
+        if disabled.is_some() {
+            h.capabilities.disabled = false;
+            assert_eq!(verify(&h, h.target, pages).unwrap_err().reference, Some(9));
+        }
+        h.capabilities.input = true;
+        h.capabilities.switch_input = false;
+        let e = verify(&h, h.target, pages).unwrap_err();
+        assert_eq!((e.reason, e.reference), (Reason::Capability, Some(5)));
+        assert!(
+            serde_json::to_value(h.capabilities)
+                .unwrap()
+                .get("switchInput")
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn switch_rejects_invalid_flags_and_substituted_instructions() {
+    let mut h = host();
+    h.capabilities.state = true;
+    h.capabilities.switch_input = true;
+    let bytes = encode(&switch(false, Some(true))).unwrap();
+    let check = |raw: &[u8]| {
+        verify(
+            &h,
+            h.target,
+            &[Block {
+                bytes: raw,
+                references: &REFS[..9],
+            }],
+        )
+    };
+    // 一项单字节名称。初值和禁用值各占一个布尔字节。
+    assert_eq!(&bytes[..7], &[1, 0, 1, 0, 1, 0, b'L']);
+    let mut pos = 7;
+    for (&site, tag) in REFS.iter().zip([1, 2, 14, 39, 40, 16, 28, 17, 5]) {
+        assert_eq!(bytes[pos], tag);
+        let mut bad = bytes.clone();
+        bad[pos] = 6; // loading 不能替代开关的任何来源。
+        assert_eq!(check(&bad).unwrap_err().reference, Some(site));
+        pos += 5;
+        if matches!(tag, 39 | 5) {
+            let mut bad = bytes.clone();
+            bad[pos] = 2;
+            let err = check(&bad).unwrap_err();
+            assert_eq!((err.reason, err.reference), (Reason::Options, Some(site)));
+            pos += 1;
+        } else if matches!(tag, 2 | 28) {
+            pos += 2;
+        }
+    }
+    assert_eq!(pos, bytes.len());
+}

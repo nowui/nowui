@@ -68,6 +68,12 @@ pub struct Capabilities {
     pub wrap: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stack: bool,
+    #[serde(
+        default,
+        rename = "switchInput",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub switch_input: bool,
 }
 #[derive(Debug)]
 pub struct Page {
@@ -91,6 +97,7 @@ pub enum View<'a> {
     State(State<Label<'a>>),
     Input(Input<Label<'a>>),
     NumberInput(NumberInput<Label<'a>>),
+    SwitchInput(SwitchInput<Label<'a>>),
     Layout(Layout<Label<'a>>),
     Button {
         label: Label<'a>,
@@ -129,6 +136,7 @@ pub enum Body {
     State(State),
     Input(Input),
     NumberInput(NumberInput),
+    SwitchInput(SwitchInput),
     Layout(Layout),
     Button(Button),
     Parameter {
@@ -206,6 +214,25 @@ pub struct NumberInput<T = Text> {
     pub read: u32,
     pub label: T,
     pub event: u32,
+}
+
+/// 独立开关。read 是 checked 读取，event 是直接绑定的同一状态 setter。
+/// 未声明 disabled 时没有对应引用，显式 false 仍保留来源。
+#[derive(Debug)]
+pub struct SwitchInput<T = Text> {
+    pub state: u32,
+    pub initial: Flag,
+    pub input: u32,
+    pub read: u32,
+    pub label: T,
+    pub event: u32,
+    pub disabled: Option<Flag>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Flag {
+    pub reference: u32,
+    pub value: bool,
 }
 
 /// 编译时持有正文，打开时借用局部字符串表。两处共用同一种树结构。
