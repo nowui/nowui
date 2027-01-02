@@ -1821,6 +1821,15 @@ test("浏览器表格按列和原项核生成区间，同标题、同文不能�
     const current = { ...basis, sourceMapSha256: hash(sourceMap) }
     assert.equal(listGenerated(graph, { ...files, sourceMap }, () => current)(query), undefined)
   }
+  let checks = 0, changed = false
+  const late = listGenerated(graph, files, () => {
+    if (++checks === 3) changed = graph.update(facts.revision, { revision: facts.revision, declarations: [], references: [],
+      coverage: [{ ...facts.coverage[1], replaces: 1, version: 2, referenceCount: 0 }] })
+    return basis
+  })
+  assert.equal(late(query), undefined)
+  assert(changed)
+  assert.equal(read(query), undefined)
 })
 
 test("浏览器树按直接父项及共同读取定位同文，转绑到另一处同名声明时失效", () => {
@@ -2058,8 +2067,14 @@ test("原生只读列表按清单逐行定位，同文不共用原项，改绑�
     let calls = 0
     assert.equal(nativeListFailure(graph, data, () => ++calls < 3 ? approved : other)(failure), undefined)
     const refs = facts.references.slice(1, -1)
-    assert(graph.update(facts.revision, { revision: facts.revision, declarations: [], references: refs,
-      coverage: [{ ...facts.coverage[1], replaces: 1, version: 2, referenceCount: refs.length }] }))
+    let checks = 0, changed = false
+    const late = nativeListFailure(graph, data, () => {
+      if (++checks === 3) changed = graph.update(facts.revision, { revision: facts.revision, declarations: [], references: refs,
+        coverage: [{ ...facts.coverage[1], replaces: 1, version: 2, referenceCount: refs.length }] })
+      return approved
+    })
+    assert.equal(late(failure), undefined)
+    assert(changed)
     assert.equal(lookup(failure), undefined)
   }
 })

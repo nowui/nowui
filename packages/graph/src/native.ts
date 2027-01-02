@@ -83,7 +83,7 @@ export function nativeListFailure(graph: SourceGraph, files: Files & { input: Ui
     const input = clientInput(graph, { ...basis, target }, files)
     const list = input.body.indexList === undefined ? listSources(input) : indexListSources(input, graph, basis.revision)
     return locate({ ...input, map: read(files.sourceMap) }, basis, manifest, failure, { list })
-  })
+  }, graph)
 }
 
 // 只有受信宿主确认目标能力、归档、当前作用域与原件许可时才提供票据。
