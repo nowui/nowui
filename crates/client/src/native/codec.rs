@@ -134,6 +134,10 @@ pub fn encode(page: &Page) -> Result<Vec<u8>> {
             w.count(1)?;
             w.input(input)?;
         }
+        Body::NumberInput(input) => {
+            w.count(1)?;
+            w.number_input(input)?;
+        }
         Body::Layout(root) => {
             w.count(1)?;
             w.layout(root)?;

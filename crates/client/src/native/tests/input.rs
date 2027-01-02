@@ -192,3 +192,75 @@ fn input_rejects_wrong_literals_and_swapped_sites() {
         }
     );
 }
+
+#[test]
+fn number_input_is_a_separate_android_binding() {
+    let bytes = encode(&Page {
+        page: 1,
+        content: 2,
+        body: Body::NumberInput(NumberInput {
+            state: 3,
+            initial: 4,
+            input: 5,
+            read: 6,
+            label: Text {
+                reference: 7,
+                value: "N".into(),
+            },
+            event: 8,
+        }),
+    })
+    .unwrap();
+    let pages = &[Block {
+        bytes: &bytes,
+        references: HOME,
+    }];
+    let mut host = Host {
+        target: Target::Android,
+        ..host()
+    };
+    host.capabilities = Capabilities {
+        content: true,
+        state: true,
+        number_input: true,
+        ..Default::default()
+    };
+    let (stats, view) = codec::inspect(&host, host.target, pages, Some(0)).unwrap();
+    assert_eq!((stats.nodes, stats.depth), (8, 4));
+    assert_eq!(stats.required, host.capabilities);
+    let Some(View::NumberInput(n)) = view else {
+        panic!()
+    };
+    assert_eq!(
+        [
+            n.state,
+            n.initial,
+            n.input,
+            n.read,
+            n.label.reference,
+            n.event
+        ],
+        HOME[2..]
+    );
+    assert_eq!(n.label.value, "N");
+    let denied = |h: &Host, pages: &[Block<'_>]| {
+        let e = verify(h, h.target, pages).unwrap_err();
+        assert_eq!((e.reason, e.reference), (Reason::Capability, Some(5)));
+    };
+    denied(&host, &[block(&encode(&input("", "N")).unwrap())]);
+    for target in [
+        Target::Ios,
+        Target::MacOs,
+        Target::Windows,
+        Target::Linux,
+        Target::HarmonyOs,
+    ] {
+        denied(&Host { target, ..host }, pages);
+    }
+    host.capabilities.number_input = false;
+    host.capabilities.input = true;
+    host.capabilities.text = true;
+    denied(&host, pages);
+    let raw = serde_json::to_value(host.capabilities).unwrap();
+    assert!(raw.get("numberInput").is_none());
+}
